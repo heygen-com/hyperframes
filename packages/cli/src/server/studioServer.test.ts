@@ -27,6 +27,7 @@ import { loadHyperframeRuntimeSource } from "@hyperframes/core";
 import { loadRuntimeSource } from "./runtimeSource.js";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
+import { acquireRenderLock } from "../utils/renderLock.js";
 
 // Forces loadStudioProducer() down its production import branch (real
 // isDevMode() is true for a .ts test file, which instead throws a
@@ -603,52 +604,85 @@ describe("createStudioServer shutdown", () => {
     expect(existsSync(join(rendersDir, "job-cancel.meta.json"))).toBe(false);
   });
 
-  it("blocks family deletion through the CLI routes until cancelled producer work settles", async () => {
-    let finish!: () => void;
-    let aborted = false;
-    producerState.executeRenderJob = (_job, _dir, output, _progress, signal) => {
-      writeFileSync(output, "partial");
-      signal.addEventListener("abort", () => {
-        aborted = true;
-      });
-      return new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-    };
-    const projectDir = tmpProject();
-    server = createStudioServer({ projectDir });
-    const response = await server.app.request(`/api/projects/${basename(projectDir)}/render`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: '{"format":"mp4"}',
-    });
-    expect(response.status).toBe(200);
-    const { jobId } = await response.json();
-    await vi.waitFor(() => expect(typeof finish).toBe("function"));
-    const mov = join(projectDir, "renders", `${jobId}.mov`);
-    writeFileSync(mov, "keep");
-    const history = await (
-      await server.app.request(`/api/projects/${basename(projectDir)}/renders`)
-    ).json();
-    const alias = history.renders.find((row: { filename: string }) =>
-      row.filename.endsWith(".mov"),
-    ).id;
-    const cancelling = server.app.request(`/api/render/${jobId}/cancel`, { method: "POST" });
-    try {
-      await vi.waitFor(() => expect(aborted).toBe(true));
-      expect((await server.app.request(`/api/render/${alias}`, { method: "DELETE" })).status).toBe(
-        409,
+  it.each(["visible", "missing"])(
+    "settles the CLI family-deletion fixture with %s history",
+    async (historyMode) => {
+      let finish!: () => void;
+      let aborted = false;
+      producerState.executeRenderJob = (_job, _dir, output, _progress, signal) => {
+        writeFileSync(output, "partial");
+        signal.addEventListener("abort", () => {
+          aborted = true;
+        });
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      };
+      const projectDir = tmpProject();
+      const activeServer = createStudioServer({ projectDir });
+      server = activeServer;
+      const response = await activeServer.app.request(
+        `/api/projects/${basename(projectDir)}/render`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"format":"mp4"}',
+        },
       );
-      expect(readFileSync(mov, "utf8")).toBe("keep");
-    } finally {
-      finish();
-      await cancelling;
-    }
-    expect((await server.app.request(`/api/render/${alias}`, { method: "DELETE" })).status).toBe(
-      200,
-    );
-    expect(existsSync(mov)).toBe(false);
-  });
+      expect(response.status).toBe(200);
+      const { jobId } = await response.json();
+      await vi.waitFor(() => expect(typeof finish).toBe("function"));
+      const checkDeletion = async () => {
+        const renderRoot = join(projectDir, "renders");
+        const hiddenRoot = join(projectDir, "hidden-renders");
+        const mov = join(renderRoot, `${jobId}.mov`);
+        let alias = "";
+        let cancelling: ReturnType<typeof activeServer.app.request> | undefined;
+        try {
+          writeFileSync(mov, "keep");
+          const history = await (async () => {
+            if (historyMode === "missing") renameSync(renderRoot, hiddenRoot);
+            try {
+              return await (
+                await activeServer.app.request(`/api/projects/${basename(projectDir)}/renders`)
+              ).json();
+            } finally {
+              if (historyMode === "missing") renameSync(hiddenRoot, renderRoot);
+            }
+          })();
+          alias = history.renders.find((row: { filename: string }) =>
+            row.filename.endsWith(".mov"),
+          ).id;
+          cancelling = activeServer.app.request(`/api/render/${jobId}/cancel`, { method: "POST" });
+          await vi.waitFor(() => expect(aborted).toBe(true));
+          expect(
+            (await activeServer.app.request(`/api/render/${alias}`, { method: "DELETE" })).status,
+          ).toBe(409);
+          expect(readFileSync(mov, "utf8")).toBe("keep");
+        } finally {
+          cancelling ??= activeServer.app.request(`/api/render/${jobId}/cancel`, {
+            method: "POST",
+          });
+          finish();
+          await cancelling;
+        }
+        expect(
+          (await activeServer.app.request(`/api/render/${alias}`, { method: "DELETE" })).status,
+        ).toBe(200);
+        expect(existsSync(mov)).toBe(false);
+      };
+      try {
+        if (historyMode === "missing") {
+          await expect(checkDeletion()).rejects.toThrow(TypeError);
+          const release = await acquireRenderLock({ project: projectDir, wait: false });
+          release();
+        } else await checkDeletion();
+      } finally {
+        finish();
+        await activeServer.shutdown();
+      }
+    },
+  );
 
   it("cancels an in-flight render's signal and waits for it before draining the browser pool", async () => {
     const events: string[] = [];

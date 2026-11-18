@@ -49,12 +49,26 @@ interface ParsedEntry {
 function parseZip64(archive: Buffer): ParsedEntry[] {
   const eocd = archive.length - 22;
   expect(archive.readUInt32LE(eocd)).toBe(0x06054b50);
+  expect(archive.readUInt16LE(eocd + 4)).toBe(0);
+  expect(archive.readUInt16LE(eocd + 6)).toBe(0);
+  expect(archive.readUInt16LE(eocd + 8)).toBe(0xffff);
+  expect(archive.readUInt16LE(eocd + 10)).toBe(0xffff);
+  expect(archive.readUInt32LE(eocd + 12)).toBe(0xffffffff);
   expect(archive.readUInt32LE(eocd + 16)).toBe(0xffffffff);
+  expect(archive.readUInt16LE(eocd + 20)).toBe(0);
   const locator = eocd - 20;
   expect(archive.readUInt32LE(locator)).toBe(0x07064b50);
+  expect(archive.readUInt32LE(locator + 4)).toBe(0);
+  expect(archive.readUInt32LE(locator + 16)).toBe(1);
   const zip64End = Number(archive.readBigUInt64LE(locator + 8));
   expect(archive.readUInt32LE(zip64End)).toBe(0x06064b50);
+  expect(archive.readBigUInt64LE(zip64End + 4)).toBe(44n);
+  expect(archive.readUInt16LE(zip64End + 12)).toBe(45);
+  expect(archive.readUInt16LE(zip64End + 14)).toBe(45);
+  expect(archive.readUInt32LE(zip64End + 16)).toBe(0);
+  expect(archive.readUInt32LE(zip64End + 20)).toBe(0);
   const count = Number(archive.readBigUInt64LE(zip64End + 32));
+  expect(archive.readBigUInt64LE(zip64End + 24)).toBe(BigInt(count));
   const directorySize = archive.readBigUInt64LE(zip64End + 40);
   let cursor = Number(archive.readBigUInt64LE(zip64End + 48));
   expect(BigInt(cursor) + directorySize).toBe(BigInt(zip64End));
@@ -62,6 +76,9 @@ function parseZip64(archive: Buffer): ParsedEntry[] {
   const entries: ParsedEntry[] = [];
   for (let index = 0; index < count; index += 1) {
     expect(archive.readUInt32LE(cursor)).toBe(0x02014b50);
+    expect(archive.readUInt16LE(cursor + 4)).toBe(45);
+    expect(archive.readUInt16LE(cursor + 6)).toBe(45);
+    expect(archive.readUInt16LE(cursor + 8)).toBe(0x0808);
     expect(archive.readUInt16LE(cursor + 10)).toBe(0); // STORE
     const modified = {
       time: archive.readUInt16LE(cursor + 12),
@@ -69,26 +86,48 @@ function parseZip64(archive: Buffer): ParsedEntry[] {
     };
     const crc = archive.readUInt32LE(cursor + 16);
     expect(archive.readUInt32LE(cursor + 20)).toBe(0xffffffff);
+    expect(archive.readUInt32LE(cursor + 24)).toBe(0xffffffff);
     const nameLength = archive.readUInt16LE(cursor + 28);
     const extraLength = archive.readUInt16LE(cursor + 30);
+    expect(extraLength).toBe(28);
+    expect(archive.readUInt16LE(cursor + 32)).toBe(0);
+    expect(archive.readUInt16LE(cursor + 34)).toBe(0);
+    expect(archive.readUInt16LE(cursor + 36)).toBe(0);
+    expect(archive.readUInt32LE(cursor + 38)).toBe(0);
+    expect(archive.readUInt32LE(cursor + 42)).toBe(0xffffffff);
     const name = archive.toString("utf8", cursor + 46, cursor + 46 + nameLength);
     const extra = cursor + 46 + nameLength;
     expect(archive.readUInt16LE(extra)).toBe(0x0001);
+    expect(archive.readUInt16LE(extra + 2)).toBe(24);
     const size = archive.readBigUInt64LE(extra + 4);
     expect(archive.readBigUInt64LE(extra + 12)).toBe(size);
     const localOffset = Number(archive.readBigUInt64LE(extra + 20));
 
     expect(archive.readUInt32LE(localOffset)).toBe(0x04034b50);
+    expect(archive.readUInt16LE(localOffset + 4)).toBe(45);
+    expect(archive.readUInt16LE(localOffset + 6)).toBe(0x0808);
+    expect(archive.readUInt16LE(localOffset + 8)).toBe(0);
     expect(archive.readUInt16LE(localOffset + 10)).toBe(modified.time);
     expect(archive.readUInt16LE(localOffset + 12)).toBe(modified.date);
+    expect(archive.readUInt32LE(localOffset + 14)).toBe(0);
+    expect(archive.readUInt32LE(localOffset + 18)).toBe(0xffffffff);
+    expect(archive.readUInt32LE(localOffset + 22)).toBe(0xffffffff);
     const localName = archive.readUInt16LE(localOffset + 26);
     const localExtra = archive.readUInt16LE(localOffset + 28);
+    expect(localExtra).toBe(20);
+    expect(archive.toString("utf8", localOffset + 30, localOffset + 30 + localName)).toBe(name);
+    const localExtraOffset = localOffset + 30 + localName;
+    expect(archive.readUInt16LE(localExtraOffset)).toBe(0x0001);
+    expect(archive.readUInt16LE(localExtraOffset + 2)).toBe(16);
+    expect(archive.readBigUInt64LE(localExtraOffset + 4)).toBe(size);
+    expect(archive.readBigUInt64LE(localExtraOffset + 12)).toBe(size);
     const dataStart = localOffset + 30 + localName + localExtra;
     const data = archive.subarray(dataStart, dataStart + Number(size));
     const descriptor = dataStart + Number(size);
     expect(archive.readUInt32LE(descriptor)).toBe(0x08074b50);
     expect(archive.readUInt32LE(descriptor + 4)).toBe(crc);
     expect(archive.readBigUInt64LE(descriptor + 8)).toBe(size);
+    expect(archive.readBigUInt64LE(descriptor + 16)).toBe(size);
 
     entries.push({ name, crc, size, data, modified });
     cursor = extra + extraLength;
@@ -155,7 +194,7 @@ describe("directoryZipResponse", () => {
     expect(entries[0]?.data.equals(large)).toBe(true);
     expect(entries[1]?.data.toString()).toBe("second");
     // Extracted frames keep the time they were rendered, not a 1980 placeholder.
-    expect(entries[1]?.modified).toEqual(dosDateTime(rendered));
+    expect(entries[1]?.modified).toEqual({ time: 19394, date: 23239 });
     for (const entry of entries) expect(entry.crc).toBe(referenceCrc32(entry.data));
   });
 

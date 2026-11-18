@@ -119,28 +119,36 @@ export function calculateZip64ContentLength(entries: readonly ZipEntrySize[]): b
   return length;
 }
 
-function localFileHeader(entry: ArchiveEntry): Buffer {
+function fileHeader(entry: ArchiveEntry, crc = 0, localOffset?: bigint): Buffer {
+  const central = localOffset !== undefined;
+  const fixedLength = central ? 46 : 30;
+  const extraLength = central ? 28 : 20;
+  // The central header adds a creator version before the shared file fields.
+  const shift = central ? 2 : 0;
   const filename = Buffer.from(entry.name, "utf8");
-  const header = Buffer.alloc(30 + filename.length + 20);
-  header.writeUInt32LE(ZIP_LOCAL_FILE_HEADER, 0);
-  header.writeUInt16LE(45, 4);
-  header.writeUInt16LE(ZIP_FLAGS, 6);
-  header.writeUInt16LE(ZIP_METHOD_STORE, 8);
+  const header = Buffer.alloc(fixedLength + filename.length + extraLength);
+  header.writeUInt32LE(central ? ZIP_CENTRAL_DIRECTORY_HEADER : ZIP_LOCAL_FILE_HEADER, 0);
+  if (central) header.writeUInt16LE(45, 4);
+  header.writeUInt16LE(45, 4 + shift);
+  header.writeUInt16LE(ZIP_FLAGS, 6 + shift);
+  header.writeUInt16LE(ZIP_METHOD_STORE, 8 + shift);
   const modified = dosDateTime(entry.mtime);
-  header.writeUInt16LE(modified.time, 10);
-  header.writeUInt16LE(modified.date, 12);
-  header.writeUInt32LE(0, 14); // CRC is written in the data descriptor.
-  header.writeUInt32LE(UINT32_MAX, 18);
-  header.writeUInt32LE(UINT32_MAX, 22);
-  header.writeUInt16LE(filename.length, 26);
-  header.writeUInt16LE(20, 28);
-  filename.copy(header, 30);
+  header.writeUInt16LE(modified.time, 10 + shift);
+  header.writeUInt16LE(modified.date, 12 + shift);
+  header.writeUInt32LE(crc, 14 + shift);
+  header.writeUInt32LE(UINT32_MAX, 18 + shift);
+  header.writeUInt32LE(UINT32_MAX, 22 + shift);
+  header.writeUInt16LE(filename.length, 26 + shift);
+  header.writeUInt16LE(extraLength, 28 + shift);
+  if (central) header.writeUInt32LE(UINT32_MAX, 42);
+  filename.copy(header, fixedLength);
 
-  const extraOffset = 30 + filename.length;
+  const extraOffset = fixedLength + filename.length;
   header.writeUInt16LE(0x0001, extraOffset);
-  header.writeUInt16LE(16, extraOffset + 2);
+  header.writeUInt16LE(extraLength - 4, extraOffset + 2);
   header.writeBigUInt64LE(entry.size, extraOffset + 4);
   header.writeBigUInt64LE(entry.size, extraOffset + 12);
+  if (localOffset !== undefined) header.writeBigUInt64LE(localOffset, extraOffset + 20);
   return header;
 }
 
@@ -153,64 +161,26 @@ function dataDescriptor(crc: number, size: bigint): Buffer {
   return descriptor;
 }
 
-function centralDirectoryHeader(entry: ArchiveEntry, crc: number, localOffset: bigint): Buffer {
-  const filename = Buffer.from(entry.name, "utf8");
-  const header = Buffer.alloc(46 + filename.length + 28);
-  header.writeUInt32LE(ZIP_CENTRAL_DIRECTORY_HEADER, 0);
-  header.writeUInt16LE(45, 4); // ZIP64 creator version.
-  header.writeUInt16LE(45, 6);
-  header.writeUInt16LE(ZIP_FLAGS, 8);
-  header.writeUInt16LE(ZIP_METHOD_STORE, 10);
-  const modified = dosDateTime(entry.mtime);
-  header.writeUInt16LE(modified.time, 12);
-  header.writeUInt16LE(modified.date, 14);
-  header.writeUInt32LE(crc, 16);
-  header.writeUInt32LE(UINT32_MAX, 20);
-  header.writeUInt32LE(UINT32_MAX, 24);
-  header.writeUInt16LE(filename.length, 28);
-  header.writeUInt16LE(28, 30);
-  header.writeUInt16LE(0, 32); // Comment length, disk number, internal and external attributes.
-  header.writeUInt16LE(0, 34);
-  header.writeUInt16LE(0, 36);
-  header.writeUInt32LE(0, 38);
-  header.writeUInt32LE(UINT32_MAX, 42);
-  filename.copy(header, 46);
-
-  const extraOffset = 46 + filename.length;
-  header.writeUInt16LE(0x0001, extraOffset);
-  header.writeUInt16LE(24, extraOffset + 2);
-  header.writeBigUInt64LE(entry.size, extraOffset + 4);
-  header.writeBigUInt64LE(entry.size, extraOffset + 12);
-  header.writeBigUInt64LE(localOffset, extraOffset + 20);
-  return header;
-}
-
 function endRecords(entryCount: number, directorySize: bigint, directoryOffset: bigint): Buffer {
   const records = Buffer.alloc(Number(ZIP64_END_RECORDS_LENGTH));
   records.writeUInt32LE(ZIP64_END_RECORD, 0);
   records.writeBigUInt64LE(44n, 4); // ZIP64 end-record payload length.
   records.writeUInt16LE(45, 12);
   records.writeUInt16LE(45, 14);
-  records.writeUInt32LE(0, 16);
-  records.writeUInt32LE(0, 20);
   records.writeBigUInt64LE(BigInt(entryCount), 24);
   records.writeBigUInt64LE(BigInt(entryCount), 32);
   records.writeBigUInt64LE(directorySize, 40);
   records.writeBigUInt64LE(directoryOffset, 48);
 
   records.writeUInt32LE(ZIP64_END_LOCATOR, 56);
-  records.writeUInt32LE(0, 60);
   records.writeBigUInt64LE(directoryOffset + directorySize, 64);
   records.writeUInt32LE(1, 72);
 
   records.writeUInt32LE(ZIP_END_RECORD, 76);
-  records.writeUInt16LE(0, 80);
-  records.writeUInt16LE(0, 82);
   records.writeUInt16LE(0xffff, 84);
   records.writeUInt16LE(0xffff, 86);
   records.writeUInt32LE(UINT32_MAX, 88);
   records.writeUInt32LE(UINT32_MAX, 92);
-  records.writeUInt16LE(0, 96);
   return records;
 }
 
@@ -257,7 +227,7 @@ async function* zipChunks(entries: readonly ArchiveEntry[]): AsyncGenerator<Uint
 
   for (const entry of entries) {
     const localOffset = offset;
-    const header = localFileHeader(entry);
+    const header = fileHeader(entry);
     yield header;
     offset += BigInt(header.length);
 
@@ -267,7 +237,7 @@ async function* zipChunks(entries: readonly ArchiveEntry[]): AsyncGenerator<Uint
     const descriptor = dataDescriptor(crc, entry.size);
     yield descriptor;
     offset += BigInt(descriptor.length);
-    centralHeaders.push(centralDirectoryHeader(entry, crc, localOffset));
+    centralHeaders.push(fileHeader(entry, crc, localOffset));
   }
 
   const directoryOffset = offset;

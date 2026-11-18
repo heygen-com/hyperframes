@@ -3,12 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import {
   chmodSync,
+  closeSync,
+  constants,
   cpSync,
   existsSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -23,19 +27,49 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import type { RenderJobState, StudioApiAdapter } from "../types";
 import { registerRenderRoutes } from "./render";
 import { RenderIdentityStore } from "../helpers/renderIdentityStore";
+import { readRenderHistory } from "../helpers/renderHistory";
 
 const inspection: {
   before?: (operation: string, path: unknown) => void;
   after?: (operation: string, path: unknown) => void;
+  classicRoot?: { root: string; alias: string };
+  followLinks?: boolean;
 } = vi.hoisted(() => ({}));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
+    realpathSync: Object.assign(
+      (...args: Parameters<typeof fs.realpathSync>) => {
+        const result = fs.realpathSync(...args);
+        const classic = inspection.classicRoot;
+        return classic && (args[0] === classic.root || args[0] === classic.alias)
+          ? classic.alias
+          : result;
+      },
+      {
+        native: (...args: Parameters<typeof fs.realpathSync.native>) => {
+          inspection.before?.("native", args[0]);
+          return fs.realpathSync.native(...args);
+        },
+      },
+    ),
+    openSync: (...args: Parameters<typeof fs.openSync>) => {
+      inspection.before?.("open", args[0]);
+      const result = fs.openSync(
+        args[0],
+        inspection.followLinks && typeof args[1] === "number"
+          ? args[1] & ~fs.constants.O_NOFOLLOW
+          : args[1],
+        args[2],
+      );
+      inspection.after?.("open", args[0]);
+      return result;
+    },
     lstatSync: (...args: Parameters<typeof fs.lstatSync>) => {
       inspection.before?.("stat", args[0]);
       const result = fs.lstatSync(...args);
@@ -49,6 +83,7 @@ vi.mock("node:fs", async (importOriginal) => {
       return result;
     },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
+      inspection.before?.("read", args[0]);
       const result = fs.readFileSync(...args);
       inspection.after?.("read", args[0]);
       return result;
@@ -60,6 +95,8 @@ const roots: string[] = [];
 const publishers = new Set<ChildProcess>();
 afterEach(async () => {
   inspection.before = inspection.after = undefined;
+  inspection.classicRoot = undefined;
+  inspection.followLinks = undefined;
   for (const child of publishers) await stopPublisher(child);
   vi.clearAllTimers();
   vi.useRealTimers();
@@ -121,13 +158,24 @@ function publicationPair(root: string) {
   return { registry, record, temporary };
 }
 
+function recordSnapshot(path: string) {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    expect(stat.isFile()).toBe(true);
+    return { bytes: readFileSync(fd), stat };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function pairSnapshot(pair: { registry: string; record: string; temporary: string }) {
   return {
     names: readdirSync(pair.registry).sort(),
-    files: [pair.record, pair.temporary].map((path) => ({
-      bytes: readFileSync(path),
-      stat: lstatSync(path, { bigint: true }),
-    })),
+    files: [pair.record, pair.temporary].map(recordSnapshot),
   };
 }
 
@@ -149,7 +197,7 @@ function sequence(path: string) {
 }
 
 function fixture() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-identities-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-identities-")));
   roots.push(dir);
   const project = { id: "proj", dir };
   const root = join(dir, "renders");
@@ -268,6 +316,145 @@ function damageRegistry(fault: string, root: string, record: string) {
 }
 
 describe("durable render ownership", () => {
+  describe("live root canonicalization", () => {
+    function differentRootNames(source: ReturnType<typeof fixture>) {
+      const canonical = realpathSync.native(source.root);
+      inspection.classicRoot = { root: source.root, alias: `${canonical}${sep}` };
+      return canonical;
+    }
+
+    it("lists renders when classic and native realpath spell the same directory differently", async () => {
+      const source = fixture();
+      const canonical = differentRootNames(source);
+      const id = await start(source.app, "mp4");
+      expect(await rows(source.app)).toEqual([
+        expect.objectContaining({ id, filename: `${id}.mp4` }),
+      ]);
+      expect(await new RenderIdentityStore(async () => [source.root]).resolve(id)).toMatchObject({
+        root: canonical,
+      });
+    });
+
+    it("keeps active-family deletion blocked across classic and native root names", async () => {
+      const source = fixture();
+      differentRootNames(source);
+      const id = await start(source.app, "mp4");
+      const mov = join(source.root, `${id}.mov`);
+      writeFileSync(mov, "sibling");
+      const listed = await new RenderIdentityStore(async () => [source.root]).history();
+      const alias = listed.find((row) => row.filename === `${id}.mov`)!.id;
+      expect(alias).not.toBe(id);
+      source.states[0]!.status = "rendering";
+      expect((await remove(source.app, alias)).status).toBe(409);
+      expect(readFileSync(mov, "utf8")).toBe("sibling");
+    });
+
+    it("fails closed when a checked live root cannot be canonicalized", () => {
+      const source = fixture();
+      inspection.before = (operation, path) => {
+        if (operation === "native" && path === source.root)
+          throw Object.assign(new Error("root unavailable"), { code: "EACCES" });
+      };
+      expect(() => new RenderIdentityStore(async () => []).includeRoot(source.root)).toThrow(
+        "root unavailable",
+      );
+      expect(existsSync(join(source.root, ".hf-render-identities"))).toBe(false);
+    });
+
+    it("retains core's EISDIR-only fallback for a live root", () => {
+      const source = fixture();
+      inspection.before = (operation, path) => {
+        if (operation === "native" && path === source.root)
+          throw Object.assign(new Error("native unavailable"), { code: "EISDIR" });
+      };
+      expect(() => new RenderIdentityStore(async () => []).includeRoot(source.root)).not.toThrow();
+    });
+
+    it("keeps a previously persisted root spelling as an immutable reservation", async () => {
+      const source = fixture();
+      const id = await start(source.app, "mp4");
+      const registry = join(source.root, ".hf-render-identities");
+      const record = join(registry, readdirSync(registry)[0]!);
+      const value = JSON.parse(readFileSync(record, "utf8"));
+      const canonical = differentRootNames(source);
+      writeFileSync(record, JSON.stringify({ ...value, root: `${canonical}${sep}` }));
+      const saved = readFileSync(record);
+      expect(await new RenderIdentityStore(async () => [source.root]).resolve(id)).toBeNull();
+      const listed = await rows(source.restart());
+      expect(listed).toHaveLength(1);
+      const alias = listed[0]!.id;
+      expect(alias).not.toBe(id);
+      expect((await source.restart().request(`/render/${id}/download`)).status).toBe(404);
+      const download = await source.restart().request(`/render/${alias}/download`);
+      expect(download.status).toBe(200);
+      expect(await download.text()).toBe("video");
+      expect(readFileSync(record)).toEqual(saved);
+    });
+  });
+
+  describe.each(["hardlink", "symlink"])("metadata acquisition through a %s", (link) => {
+    it.each(["file", "directory"])("ignores replaced %s metadata outside the root", (kind) => {
+      const source = fixture();
+      if (kind === "directory") sequence(join(source.root, "clip"));
+      else writeFileSync(join(source.root, "clip.mp4"), "video");
+      const metadata = join(source.root, "clip.meta.json");
+      writeFileSync(metadata, '{"durationMs":12}');
+      const outside = join(source.project.dir, "outside.json");
+      writeFileSync(
+        outside,
+        JSON.stringify({
+          durationMs: 987654,
+          kind: "directory",
+          outputName: "clip",
+          frameCount: 444,
+          size: 333,
+          audioSidecar: true,
+        }),
+      );
+      let replaced = false;
+      inspection.before = (operation, path) => {
+        if (replaced || path !== metadata || (operation !== "open" && operation !== "read")) return;
+        replaced = true;
+        unlinkSync(metadata);
+        if (link === "symlink") symlinkSync(outside, metadata);
+        else linkSync(outside, metadata);
+      };
+      const [row] = readRenderHistory(source.root);
+      expect(replaced).toBe(true);
+      expect(row).toMatchObject({ size: 5 });
+      expect(row?.durationMs).toBeUndefined();
+      if (kind === "directory")
+        expect(row).toMatchObject({ kind: "directory", frameCount: 1, audioSidecar: false });
+    });
+  });
+
+  it("keeps large valid metadata and explicit empty-directory facts compatible", () => {
+    const source = fixture();
+    mkdirSync(join(source.root, "clip"));
+    writeFileSync(
+      join(source.root, "clip.meta.json"),
+      JSON.stringify({
+        kind: "directory",
+        outputName: "clip",
+        frameCount: 0,
+        size: 0,
+        audioSidecar: false,
+        durationMs: 12,
+        padding: "x".repeat(1024 * 1024 + 1),
+      }),
+    );
+    expect(readRenderHistory(source.root)).toEqual([
+      expect.objectContaining({
+        filename: "clip",
+        kind: "directory",
+        frameCount: 0,
+        size: 0,
+        audioSidecar: false,
+        durationMs: 12,
+      }),
+    ]);
+  });
+
   describe("interrupted identity publication", () => {
     it.each(["mp4", "png-sequence"])(
       "recovers a completed %s pair across restarts without reader writes",
@@ -281,7 +468,7 @@ describe("durable render ownership", () => {
         try {
           const store = () => new RenderIdentityStore(async () => [source.root]);
           const owner = {
-            root: realpathSync(source.root),
+            root: realpathSync.native(source.root),
             output: format === "mp4" ? `${id}.mp4` : id,
             kind: format === "mp4" ? "file" : "directory",
           };
@@ -343,8 +530,8 @@ describe("durable render ownership", () => {
           try {
             const registry = join(source.root, ".hf-render-identities");
             const record = join(registry, readdirSync(registry).find((n) => n.endsWith(".json"))!);
-            const bytes = readFileSync(record, "utf8");
-            const owner = JSON.parse(bytes);
+            const { bytes } = recordSnapshot(record);
+            const owner = JSON.parse(bytes.toString("utf8"));
             if (format === "mp4") writeFileSync(join(source.root, owner.output), "video");
             else sequence(join(source.root, owner.output));
             const read = async () => {
@@ -371,7 +558,7 @@ describe("durable render ownership", () => {
               "file",
             );
             expect(competitor.id).not.toBe(owner.id);
-            expect(readFileSync(record, "utf8")).toBe(bytes);
+            expect(recordSnapshot(record).bytes).toEqual(bytes);
             if (ending === "release") await held.release();
             else await stopPublisher(held.child);
             expect(lstatSync(record).nlink).toBe(ending === "release" ? 1 : 2);
@@ -522,6 +709,33 @@ describe("durable render ownership", () => {
       };
       expect(await new RenderIdentityStore(async () => [source.root]).resolve(id)).not.toBeNull();
       expect(scans).toBe(1);
+    });
+
+    describe.each(["before", "after"])("descriptor acquisition: %s open", (phase) => {
+      it.each(["replacement", "symlink"])(
+        "rejects a %s at the acquisition boundary",
+        async (fault) => {
+          const source = fixture();
+          const id = await start(source.app, "mp4");
+          const registry = join(source.root, ".hf-render-identities");
+          const record = join(registry, readdirSync(registry)[0]!);
+          const original = join(source.project.dir, "original-record");
+          let replaced = false;
+          inspection.followLinks = fault === "symlink";
+          inspection[phase] = (operation, path) => {
+            if (operation !== "open" || path !== record || replaced) return;
+            replaced = true;
+            renameSync(record, original);
+            if (fault === "symlink") symlinkSync(original, record);
+            else writeFileSync(record, readFileSync(original));
+          };
+          await expect(
+            new RenderIdentityStore(async () => [source.root]).resolve(id),
+          ).rejects.toBeDefined();
+          expect(replaced).toBe(true);
+          expect(lstatSync(original).nlink).toBe(1);
+        },
+      );
     });
 
     it.each([
@@ -742,7 +956,7 @@ describe("durable render ownership", () => {
           kind: row.kind ?? "file",
         });
       }
-      const copyRows = history.filter((row) => row.root !== realpathSync(source.root));
+      const copyRows = history.filter((row) => row.root !== realpathSync.native(source.root));
       for (const row of copyRows) expect(original.map((r) => r.id)).not.toContain(row.id);
       expect(await fresh().history()).toEqual(history);
       for (const copy of [first, second]) {
@@ -757,7 +971,7 @@ describe("durable render ownership", () => {
         "source-video",
       );
       const copyId = history.find(
-        (r) => r.root === realpathSync(first.root) && r.filename === "intro.mp4",
+        (r) => r.root === realpathSync.native(first.root) && r.filename === "intro.mp4",
       )!.id;
       expect((await remove(source.restart(), copyId)).status).toBe(200);
       expect(existsSync(join(first.root, "intro.mp4"))).toBe(false);
@@ -773,7 +987,7 @@ describe("durable render ownership", () => {
     const source = fixture();
     const oldId = await start(source.app, "mp4");
     const local = relocate(source, "copy");
-    const root = realpathSync(local.root);
+    const root = realpathSync.native(local.root);
     const candidate = `reserved-${createHash("sha256").update(root).digest("hex").slice(0, 32)}`;
     const registry = join(root, ".hf-render-identities");
     writeFileSync(
@@ -781,7 +995,7 @@ describe("durable render ownership", () => {
       JSON.stringify({
         version: 1,
         id: candidate,
-        root: realpathSync(source.root),
+        root: realpathSync.native(source.root),
         output: "gone.mp4",
         kind: "file",
       }),
@@ -809,7 +1023,7 @@ describe("durable render ownership", () => {
     sequence(join(source.root, "intro"));
     const original = await new RenderIdentityStore(async () => [source.root]).history();
     const local = relocate(source, "copy");
-    const root = realpathSync(local.root);
+    const root = realpathSync.native(local.root);
     const alias = `.hf-render~${createHash("sha256")
       .update(JSON.stringify([root, "file", "intro.mp4"]))
       .digest("hex")}`;
@@ -819,7 +1033,12 @@ describe("durable render ownership", () => {
         ".hf-render-identities",
         `${createHash("sha256").update(alias).digest("hex")}.json`,
       ),
-      JSON.stringify({ version: 1, id: alias, root: realpathSync(source.root), blocked: true }),
+      JSON.stringify({
+        version: 1,
+        id: alias,
+        root: realpathSync.native(source.root),
+        blocked: true,
+      }),
     );
     const roots = async () => [root, source.root];
     const history = await new RenderIdentityStore(roots).history();

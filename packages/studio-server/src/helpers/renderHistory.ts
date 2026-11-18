@@ -1,7 +1,7 @@
-import { lstatSync, readFileSync, readdirSync, type Dirent } from "node:fs";
+import { lstatSync, readdirSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { readRenderDirectoryStats, type RenderDirectoryStats } from "./renderDirectoryStats.js";
-import { isLinkFreeWithinProject, resolveWithinProject } from "./safePath.js";
+import { isLinkFreeWithinProject, readProjectCacheFile, resolveWithinProject } from "./safePath.js";
 
 export const RENDER_FILE_EXTENSIONS = [".mp4", ".webm", ".mov", ".gif"] as const;
 export const RENDER_FILE_PATTERN = /\.(mp4|webm|mov|gif)$/;
@@ -21,8 +21,8 @@ interface RenderMeta {
 function readRenderMeta(root: string, stem: string): RenderMeta | null {
   const path = join(root, `${stem}.meta.json`);
   try {
-    if (!lstatSync(path).isFile()) return null;
-    const meta: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const bytes = readProjectCacheFile(root, path, Number.MAX_SAFE_INTEGER);
+    const meta: unknown = bytes ? JSON.parse(bytes.toString("utf8")) : null;
     return meta && typeof meta === "object" ? meta : null;
   } catch {
     return null;

@@ -12,13 +12,12 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   unlinkSync,
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, win32 } from "node:path";
-import { isLinkFreeWithinProject } from "./safePath.js";
+import { isLinkFreeWithinProject, realpath } from "./safePath.js";
 import {
   readRenderHistory,
   RENDER_FILE_PATTERN,
@@ -73,7 +72,7 @@ function checkedRoot(root: string): string {
     throw new RenderIdentityError("Unsafe render root", 403);
   }
   if (!stat?.isDirectory()) throw new RenderIdentityError("Render root is not available");
-  return realpathSync(root);
+  return realpath(root);
 }
 
 function registryPath(root: string, create: boolean): string | null {
@@ -129,6 +128,10 @@ function identityLinkState(path: string, fd: number) {
 function readIdentity(path: string): Identity {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isFile()) throw new RenderIdentityError("Unsafe identity record", 403);
+  return readOpenedIdentity(path, stat);
+}
+
+function readOpenedIdentity(path: string, stat: BigIntStats): Identity {
   const fd = openSync(
     path,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
