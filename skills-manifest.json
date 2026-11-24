@@ -1,45 +1,40 @@
 {
   "source": "heygen-com/hyperframes",
   "skills": {
-    "agent-wrapped": {
-      "hash": "84f73e0e6fb90d2a",
-      "files": 44,
-      "community": true
-    },
     "figma": {
       "hash": "09d532370df2e133",
       "files": 4
     },
     "hyperframes": {
-      "hash": "4de6da66ee0c8dac",
+      "hash": "ea1de21d09d76d06",
       "files": 87
     },
     "hyperframes-cli": {
-      "hash": "94332b5aaea4ea33",
+      "hash": "abad7afec0ee7ed8",
       "files": 14
     },
     "hyperframes-registry": {
-      "hash": "ccb2b07f786324e2",
+      "hash": "09559f0d178c08f5",
       "files": 13
     },
     "media-use": {
-      "hash": "70baec012fb1095c",
-      "files": 140
+      "hash": "691512b346d6c774",
+      "files": 139
     },
     "remotion-to-hyperframes": {
-      "hash": "c6236de24fd17a2d",
+      "hash": "3a1dd4a513701ef6",
       "files": 77
     },
     "reverse-any-video": {
-      "hash": "802599079f123105",
+      "hash": "d2f7f1c2f3967e5e",
       "files": 5
     },
     "slideshow": {
-      "hash": "7a5c7ecc36ba231c",
+      "hash": "85dd76ed51ef78ab",
       "files": 2
     },
     "style-sampling": {
-      "hash": "14a15ceb1f027339",
+      "hash": "995ce900ea5b358f",
       "files": 2
     }
   }
