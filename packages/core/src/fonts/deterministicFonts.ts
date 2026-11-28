@@ -1216,8 +1216,9 @@ function subsetToken(woff2Url: string): string {
   return createHash("sha1").update(woff2Url).digest("hex").slice(0, 12);
 }
 
-function cachedWoff2Path(slug: string, weight: string, style: string, subset: string): string {
-  return join(fontCacheDir(slug), `${weight}-${style}-${subset}.woff2`);
+/** One file per address: a variable font names the same address for every weight it covers. */
+function cachedWoff2Path(slug: string, woff2Url: string): string {
+  return join(fontCacheDir(slug), `${subsetToken(woff2Url)}.woff2`);
 }
 
 type GoogleFontFace = {
@@ -1822,7 +1823,7 @@ async function fetchGoogleFontStylesheet(
     if (!source) continue;
     const { weight, style, unicodeRange, url: woff2Url } = source;
 
-    const cachePath = cachedWoff2Path(slug, weight, style, subsetToken(woff2Url));
+    const cachePath = cachedWoff2Path(slug, woff2Url);
     const dataUri = await ensureWoff2DataUri(
       cachePath,
       woff2Url,
