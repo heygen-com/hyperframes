@@ -362,7 +362,9 @@ describe("previewEditingClient", () => {
     expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "timeout" }]);
   });
 
+  // fails without the fix: the timeout was reported from the request's send, after the read's wait for its port.
   it("gives a read whose load came late only what is left of its timeout for the answer", async () => {
+    const misses = watchMisses();
     const frame = offeringFrame();
     await frame.write("/api/projects/demo/preview");
     const started = Date.now();
@@ -385,6 +387,8 @@ describe("previewEditingClient", () => {
     frame.load();
     await expect(answer).resolves.toBeNull();
     expect(Date.now() - started).toBeLessThan(330);
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "timeout" }]);
+    expect(misses[0]?.elapsedMs).toBeGreaterThanOrEqual(245);
   });
 
   it("takes no port that arrives after a later load of the frame", async () => {

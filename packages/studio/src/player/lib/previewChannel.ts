@@ -145,6 +145,7 @@ export type PreviewRequestMiss = {
   outcome: "timeout" | "rejected" | "frame-gone";
   elapsedMs: number;
 };
+let readAskedAt: number | null = null;
 const missListeners = new Set<(miss: PreviewRequestMiss) => void>();
 
 export function onPreviewRequestMiss(listener: (miss: PreviewRequestMiss) => void): () => void {
@@ -192,7 +193,7 @@ export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClie
     onTextEditSelection((event) => listener(frameColoursOnly(event)));
   const request = client.request;
   client.request = (kind, params, options) => {
-    const startedAt = missListeners.size ? performance.now() : null;
+    const startedAt = missListeners.size ? (readAskedAt ?? performance.now()) : null;
     const sent = request(kind, params, options);
     if (startedAt !== null) void sent.catch((err) => reportMiss(kind, missOutcome(err), startedAt));
     return sent;
@@ -319,18 +320,18 @@ export async function previewAnswer<K extends EditingRequestKind>(
   priority: ReadPriority = "now",
 ): Promise<EditingResult<K> | typeof PREVIEW_REJECTED | typeof PREVIEW_STALE | null> {
   frameRequestSent(kind);
-  const startedAt = missListeners.size ? performance.now() : null;
+  const askedAt = performance.now();
+  const startedAt = missListeners.size ? askedAt : null;
   const client = previewEditingClient(iframe);
   const connected = agentConnectedInCallOrder(client);
   const earlier = turnsWaiting.get(client);
   if (typeof connected === "boolean" && !earlier)
     return connected
-      ? sendInTurn(client, kind, params, timeoutMs, admit, priority)
+      ? sendInTurn(client, kind, params, timeoutMs, admit, priority, askedAt)
       : noRuntime(kind, startedAt);
   const turn = (earlier ?? Promise.resolve()).then(() => connected);
   turnsWaiting.set(client, turn);
   const budget = timeoutMs ?? EDITING_REQUEST_TIMEOUT_MS;
-  const calledAt = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const outOfTime = new Promise<"late">((resolve) => (timer = setTimeout(resolve, budget, "late")));
   const ready = await Promise.race([turn, outOfTime]);
@@ -340,9 +341,9 @@ export async function previewAnswer<K extends EditingRequestKind>(
     if (startedAt !== null) reportMiss(kind, "timeout", startedAt);
     return null;
   }
-  const left = budget - (performance.now() - calledAt);
+  const left = budget - (performance.now() - askedAt);
   return ready
-    ? sendInTurn(client, kind, params, left, admit, priority)
+    ? sendInTurn(client, kind, params, left, admit, priority, askedAt)
     : noRuntime(kind, startedAt);
 }
 
@@ -391,9 +392,10 @@ function sendInTurn<K extends EditingRequestKind>(
   timeoutMs: number | undefined,
   admit: (() => boolean) | undefined,
   priority: ReadPriority,
+  askedAt: number,
 ): Answer<K> | Promise<Answer<K>> {
   if (priority === "now" || !gestureHeld()) {
-    const sent = sendForAnswer(client, kind, params, timeoutMs, admit);
+    const sent = sendForAnswer(client, kind, params, timeoutMs, admit, askedAt);
     if (kind === "draft") releaseHeldReads(client);
     return sent;
   }
@@ -405,7 +407,7 @@ function sendInTurn<K extends EditingRequestKind>(
   }
   const held = queue;
   return new Promise<Answer<K>>((resolve) =>
-    held.push(() => resolve(sendForAnswer(client, kind, params, timeoutMs, admit))),
+    held.push(() => resolve(sendForAnswer(client, kind, params, timeoutMs, admit, askedAt))),
   );
 }
 
@@ -413,11 +415,15 @@ function sendForAnswer<K extends EditingRequestKind>(
   client: EditingPortClient,
   kind: K,
   params: EditingParams<K>,
-  timeoutMs?: number,
-  admit?: () => boolean,
+  timeoutMs: number | undefined,
+  admit: (() => boolean) | undefined,
+  askedAt: number,
 ): typeof PREVIEW_STALE | Promise<EditingResult<K> | typeof PREVIEW_REJECTED | null> {
   if (admit && !admit()) return PREVIEW_STALE;
-  return client.request(kind, params, { timeoutMs }).catch((err: unknown) => {
+  readAskedAt = askedAt;
+  const sent = client.request(kind, params, { timeoutMs });
+  readAskedAt = null;
+  return sent.catch((err: unknown) => {
     const noReply =
       err instanceof EditingPortError && (err.code === "timeout" || err.code === "disposed");
     return noReply ? null : PREVIEW_REJECTED;
