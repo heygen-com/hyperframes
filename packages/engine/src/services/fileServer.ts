@@ -12,7 +12,7 @@ import { readFileSync, openSync, fstatSync, closeSync, statSync, constants } fro
 import { join, extname } from "node:path";
 import { hostname as machineName, networkInterfaces } from "node:os";
 import { injectScriptsIntoHtml } from "@hyperframes/core/compiler";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
+import { insertWhereScriptsFirstRun } from "@hyperframes/core/compiler/html-document";
 import {
   PREVIEW_FOR_ANOTHER_SITE_META,
   serviceWorkerScriptFetch,
@@ -208,7 +208,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
         relativePath === "index.html"
           ? injectScriptsIntoHtml(rawHtml, headScripts, bodyScripts, stripEmbeddedRuntime)
           : rawHtml;
-      return c.text(injectTagsAtHeadStart(html, OFFER_NO_FRAMING_SITE_AN_EDITING_PORT), 200, {
+      return c.text(insertWhereScriptsFirstRun(html, OFFER_NO_FRAMING_SITE_AN_EDITING_PORT), 200, {
         "Content-Type": contentType,
       });
     }

@@ -1,6 +1,6 @@
 import { Hono, type Context, type Next } from "hono";
 import { routePath } from "hono/route";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
+import { insertWhereScriptsFirstRun } from "@hyperframes/core/compiler/html-document";
 import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
 import { registerProjectRoutes } from "./routes/projects.js";
@@ -74,7 +74,7 @@ async function markPreviewForAnotherSite(c: Context) {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
+  const marked = insertWhereScriptsFirstRun(
     await c.res.text(),
     `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
   );

@@ -419,7 +419,7 @@ export function insertRuntimeTag(html: string, tag: string, atHeadStart = false)
   return (atHeadStart ? insertWhereScriptsFirstRun : injectTagsAtHeadStart)(withRuntime, tracker);
 }
 
-function insertWhereScriptsFirstRun(html: string, tags: string): string {
+export function insertWhereScriptsFirstRun(html: string, tags: string): string {
   const at = headContentStart(html);
   const opensWithMarkup = html.charAt(at - 1) === ">";
   return `${html.slice(0, at)}${opensWithMarkup ? "\n" : ""}${tags}${html.slice(at)}`;
