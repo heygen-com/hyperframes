@@ -35,7 +35,10 @@ vi.mock("node:fs", async () => {
   return { ...fs, ...overrides, default: { ...fs, ...overrides } };
 });
 
-vi.mock("../utils/receivedRender.js", () => ({ outsideAssetsAllowed: () => true }));
+vi.mock("../utils/receivedRender.js", () => ({
+  outsideAssetsAllowed: () => true,
+  outsideAssetsAllowedOff: async () => true,
+}));
 
 const { createStudioServer } = await import("./studioServer.js");
 const { cleanupStudioServerRoot, makeStudioServerRoot } =
