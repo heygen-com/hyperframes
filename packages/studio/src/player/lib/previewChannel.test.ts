@@ -312,6 +312,28 @@ describe("previewEditingClient", () => {
     expect(frame.asked).toEqual([[]]);
   });
 
+  it("keeps a sealed page to the port its runtime posted first, refusing a later page's before the load", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  it("keeps no channel to a page a sealed frame navigates to after its runtime's offer", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
   it("takes the port a sealed page's runtime posts before its load", async () => {
     const frame = sealed(offeringFrame());
     await frame.write("/api/projects/demo/preview");
