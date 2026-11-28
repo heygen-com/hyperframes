@@ -1525,13 +1525,15 @@ async function ensureWoff2DataUri(
     tally.fetchedOk += 1;
   } catch (err) {
     throwIfCallerAborted(options.abortSignal);
-    if (err instanceof FontFetchError) throw err;
     if ((err as NodeJS.ErrnoException).code === "EEXIST") {
       // Concurrent call wrote it — read their result below.
       tally.diskCacheHit += 1;
-    } else if (options.failClosedFontFetch) {
-      throw fontFetchError(familyName, woff2Url, woff2What, { error: err });
     } else {
+      tally.errored += 1;
+      if (err instanceof FontFetchError) throw err;
+      if (options.failClosedFontFetch) {
+        throw fontFetchError(familyName, woff2Url, woff2What, { error: err });
+      }
       return null;
     }
   }

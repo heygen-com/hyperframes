@@ -44,7 +44,9 @@ async function compile(
     fontFetchRetryPolicy: { maxAttempts: 1, baseDelayMs: 0, attemptTimeoutMs: 2000 },
     logger: { info: (line) => lines.push(line), warn: (line) => lines.push(line) },
   }).catch(() => undefined);
-  return lines.filter((line) => line.startsWith(SUMMARY));
+  const summaries = lines.filter((line) => line.startsWith(SUMMARY));
+  for (const summary of summaries) expectEveryFileHasOneOutcome(summary);
+  return summaries;
 }
 
 const fields = (line: string | undefined): Record<string, string> =>
@@ -54,6 +56,14 @@ const fields = (line: string | undefined): Record<string, string> =>
       .split(" ")
       .map((pair) => pair.split("=")),
   );
+
+function expectEveryFileHasOneOutcome(line: string): void {
+  const counted = fields(line);
+  const outcomes = ["files_cache_hit", "files_fetched", "files_failed", "files_errored"];
+  expect(outcomes.reduce((total, name) => total + Number(counted[name]), 0)).toBe(
+    Number(counted.files),
+  );
+}
 
 beforeEach(() => {
   process.env.HYPERFRAMES_FONT_CACHE_DIR = mkdtempSync(join(tmpdir(), "hf-summary-cache-"));
@@ -83,6 +93,7 @@ describe("one font summary line per compile", () => {
       files_cache_hit: "0",
       files_fetched: "3",
       files_failed: "0",
+      files_errored: "0",
     });
     expect(warm).toHaveLength(1);
     expect(fields(warm[0])).toMatchObject({
@@ -151,6 +162,29 @@ describe("one font summary line per compile", () => {
 
     expect(lines).toHaveLength(1);
     expect(fields(lines[0])).toMatchObject({ mode: "closed", unresolved_required: "1" });
+  });
+
+  it.each([
+    ["open", false],
+    ["closed", true],
+  ] as const)("counts a file fetch that rejects, in %s mode", async (mode, failClosed) => {
+    const lines = await compile(
+      page(`.a{font-family:'${FAMILY}',sans-serif}`),
+      (url) => new Response(faces(familyIn(url), 1), { status: 200 }),
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      failClosed,
+    );
+
+    expect(lines).toHaveLength(1);
+    expect(fields(lines[0])).toMatchObject({
+      mode,
+      files: "1",
+      files_fetched: "0",
+      files_failed: "0",
+      files_errored: "1",
+    });
   });
 
   it("is not written for a page that asks for no font", async () => {

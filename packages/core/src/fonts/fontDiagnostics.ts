@@ -5,6 +5,8 @@ export interface FontAssetDiag {
   diskCacheHit: number;
   fetchedOk: number;
   nonOk: Record<string, number>;
+  /** Fetches that ended in an error instead of an HTTP response. */
+  errored: number;
 }
 
 export interface FontAttemptDiag {
@@ -58,7 +60,7 @@ export class FontDiagCollector {
       cssStatus: null,
       blocksTotal: 0,
       regexMatches: 0,
-      assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {} },
+      assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {}, errored: 0 },
     };
     this.current?.attempts.push(attempt);
     return attempt;
@@ -108,6 +110,7 @@ export function summarizeFontDiagnostics(
       "files_failed",
       sum(attempts, (attempt) => sum(Object.values(attempt.assets.nonOk), (failed) => failed)),
     ],
+    ["files_errored", sum(attempts, (attempt) => attempt.assets.errored)],
   ];
   return fields.map(([name, value]) => `${name}=${value}`).join(" ");
 }
