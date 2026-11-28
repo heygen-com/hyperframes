@@ -99,10 +99,14 @@ function hostileCodecEntry(
   return BROWSER_PLAYABLE_CODECS.has(codecName) ? undefined : UNLISTED_HOSTILE;
 }
 
+export function browsersCannotDecode(codecName: string, pixelFormat?: string): boolean {
+  return hostileCodecEntry(codecName, pixelFormat)?.prewarm === true;
+}
+
 /** The pre-warm gate: true only for codecs with no cross-platform browser
  * decode, so some client will ask. See `BrowserHostileCodec.prewarm`. */
 export function shouldPrewarmProxy(facts: AssetCodecFacts): boolean {
-  return hostileCodecEntry(facts.codecName, facts.pixelFormat)?.prewarm === true;
+  return browsersCannotDecode(facts.codecName, facts.pixelFormat);
 }
 
 // Per process, and deliberately in one unit — a call to `resolveProxy` — so
