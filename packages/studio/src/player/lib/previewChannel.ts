@@ -93,7 +93,6 @@ export function watchStudioNavigations(iframe: HTMLIFrameElement): () => void {
     if (!port) return;
     if (state.awaiting) hand(port);
     else if (state.wrote && state.writes === 1 && !state.offered) state.offered = port;
-    else port.close();
   };
   window.addEventListener("message", onOffer);
   const onLoad = () => {

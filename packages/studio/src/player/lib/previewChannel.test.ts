@@ -262,6 +262,27 @@ describe("previewEditingClient", () => {
     expect(frame.posted).toHaveBeenCalledOnce();
   });
 
+  // fails without the fix: Studio closed a port it ignored, which another listener on its window held too.
+  it("leaves open a port it does not take, for any other listener holding it", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await frame.waited();
+    const { port1: page, port2: other } = new MessageChannel();
+    closers.push(() => page.close());
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.iframe.contentWindow,
+        data: { source: "hf-preview", type: "editing-port", v: 1 },
+        ports: [other],
+      }),
+    );
+    const heard = new Promise((resolve) => (other.onmessage = (event) => resolve(event.data)));
+    page.postMessage("still open");
+    await expect(heard).resolves.toBe("still open");
+  });
+
   it("asks nothing of a page whose runtime posted its port, so only that port is taken", async () => {
     const frame = offeringFrame();
     await frame.write("/api/projects/demo/preview");
