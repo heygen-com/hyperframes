@@ -42,6 +42,7 @@ export const SHADOW_READY_TIMEOUT_MS = 15_000;
 // A busy machine can need more than one budget; the shadow keeps loading for this many before it is dropped.
 export const SHADOW_READY_BUDGETS = 3;
 const STILL_RELEASE_MAX_MS = 3_000;
+export const BEFORE_PROMOTE_MAX_MS = 250;
 
 type HeldStill = {
   release: () => void;
@@ -62,6 +63,31 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
   void (restoreSeekPainted(iframe) ?? Promise.resolve()).then(() =>
     requestAnimationFrame(() => requestAnimationFrame(go)),
   );
+}
+
+function hostStepWithin(
+  step: (shadow: HTMLIFrameElement) => Promise<void> | void,
+  shadow: HTMLIFrameElement,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      console.warn(
+        `[studio] The host did not prepare the new preview within ${BEFORE_PROMOTE_MAX_MS} ms.`,
+      );
+      resolve();
+    }, BEFORE_PROMOTE_MAX_MS);
+    const done = (error?: unknown) => {
+      clearTimeout(timer);
+      if (error !== undefined) console.error("[studio] Preparing the new preview failed:", error);
+      resolve();
+    };
+    Promise.resolve()
+      .then(() => step(shadow))
+      .then(
+        () => done(),
+        (error: unknown) => done(error ?? new Error("rejected")),
+      );
+  });
 }
 
 function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | undefined {
@@ -109,6 +135,7 @@ type UseShadowPreviewReloadParams = Omit<
   handOverPlayback: (time: number, playing: boolean) => void;
   /** Covers the stage with the live frame so a reload holds one page; returns what drops it, null keeps two pages. */
   holdStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
+  beforePromote?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 };
 
 export function useShadowPreviewReload({
@@ -127,6 +154,7 @@ export function useShadowPreviewReload({
   onReloadFailed,
   handOverPlayback,
   holdStill,
+  beforePromote,
 }: UseShadowPreviewReloadParams) {
   const shadowIframeRef = useRef<HTMLIFrameElement | null>(null);
   const shadowProbeIntervalRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
@@ -159,6 +187,9 @@ export function useShadowPreviewReload({
   slotsRef.current = previewSlots;
   const holdStillRef = useRef(holdStill);
   holdStillRef.current = holdStill;
+  const beforePromoteRef = useRef(beforePromote);
+  beforePromoteRef.current = beforePromote;
+  const hostStepRef = useRef<{ gen: number; settled: boolean } | null>(null);
   const heldRef = useRef<HeldStill | null>(null);
   // The newest reload asked for while a still is being taken; it starts once the still is up.
   const holdingUrlRef = useRef<string | null>(null);
@@ -295,6 +326,16 @@ export function useShadowPreviewReload({
       const promotable = shadowReadyToPromote(gen);
       if (!promotable || heldOrStale(gen)) return;
       const { shadow, pending } = promotable;
+      const step = beforePromoteRef.current;
+      if (step && hostStepRef.current?.gen !== gen) {
+        hostStepRef.current = { gen, settled: false };
+        void hostStepWithin(step, shadow).then(() => {
+          hostStepRef.current = { gen, settled: true };
+          promoteWhenReadyRef.current(gen);
+        });
+        return;
+      }
+      if (step && !hostStepRef.current?.settled) return;
       stopPendingShadow();
       // The live frame kept playing, stopped at the end or was seeked while the shadow loaded.
       const held = heldRef.current;
