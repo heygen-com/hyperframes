@@ -56,9 +56,12 @@ import {
 import { mountShareRoutes } from "./shareRoutes.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import { outsideAssetsAllowed, outsideAssetsAllowedOff } from "../utils/receivedRender.js";
-import { receivedStateFilesAround } from "../utils/privateProjectFile.js";
-import { stat } from "node:fs/promises";
+import {
+  outsideAssetsAllowed,
+  outsideAssetsAllowedOff,
+  outsideAssetsDecisionOff,
+} from "../utils/receivedRender.js";
+import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { lintHtmlOutOfProcess } from "../utils/lintHtmlWorker.js";
@@ -516,18 +519,6 @@ function createStateFolderBeforeWatching(projectDir: string): void {
   recordFolder(projectDir, "");
 }
 
-const filesStamp = async (files: string[]): Promise<string> =>
-  (
-    await Promise.all(
-      files.map((file) =>
-        stat(file).then(
-          (s) => `${s.mtimeMs}:${s.size}`,
-          () => "-",
-        ),
-      ),
-    )
-  ).join("|");
-
 export function createStudioServer(options: StudioServerOptions): StudioServer {
   const { projectDir, projectName } = options;
   const projectId = projectName || basename(projectDir);
@@ -542,10 +533,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const project: ResolvedProject = { id: projectId, dir: projectDir, title: projectId };
   let cachedProjectSignature: string | null = null;
-  let cachedOutsideAssetsAllowed: { stamp: string; allowed: Promise<boolean> } | null = null;
-  const receivedStateFiles = receivedStateFilesAround(projectDir);
+  let cachedOutsideAssets: { allowed: boolean; inputs: Map<string, string> } | null = null;
+  let refreshingOutsideAssets: Promise<boolean> | null = null;
   watcher.addListener((changedPath) => {
-    cachedOutsideAssetsAllowed = null;
+    cachedOutsideAssets = null;
     if (changedPath === "." || affectsProjectSignature(projectDir, join(projectDir, changedPath))) {
       cachedProjectSignature = null;
     }
@@ -602,15 +593,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   };
   const previewOutsideAssetsAllowed = async (dir: string): Promise<boolean> => {
     if (resolve(dir) !== resolve(projectDir)) return outsideAssetsAllowedOff(dir, warnPreviewOnce);
-    const stamp = await filesStamp(receivedStateFiles);
-    if (cachedOutsideAssetsAllowed?.stamp !== stamp) {
-      const entry = { stamp, allowed: outsideAssetsAllowedOff(projectDir, warnPreviewOnce) };
-      entry.allowed.catch(() => {
-        if (cachedOutsideAssetsAllowed === entry) cachedOutsideAssetsAllowed = null;
+    const kept = cachedOutsideAssets;
+    if (kept && (await inputsUnchanged(kept.inputs)) && cachedOutsideAssets === kept)
+      return kept.allowed;
+    refreshingOutsideAssets ??= outsideAssetsDecisionOff(projectDir, warnPreviewOnce)
+      .then((decision) => {
+        cachedOutsideAssets = decision;
+        return decision.allowed;
+      })
+      .finally(() => {
+        refreshingOutsideAssets = null;
       });
-      cachedOutsideAssetsAllowed = entry;
-    }
-    return cachedOutsideAssetsAllowed.allowed;
+    return refreshingOutsideAssets;
   };
 
   const adapter: PreviewApiAdapter = {

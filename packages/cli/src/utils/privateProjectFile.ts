@@ -505,16 +505,6 @@ function* walkStartSteps(projectDir: string): Steps<string> {
 
 const walkStart = (projectDir: string) => runSteps(walkStartSteps(projectDir));
 
-export function receivedStateFilesAround(projectDir: string): string[] {
-  const files: string[] = [];
-  for (let dir = walkStart(projectDir); ; dir = dirname(dir)) {
-    files.push(join(dir, RECEIVED_RECORD), receivedContentFile(dir));
-    if (dirname(dir) === dir) break;
-  }
-  const host = process.env[RECEIVED_STATE_ENV];
-  return host ? [...files, host] : files;
-}
-
 function* receivedRecordsSteps(projectDir: string): Steps<ReceivedRecord[] | null> {
   const start = yield* walkStartSteps(projectDir);
   const below = yield* receivedRecordsBelow(start);

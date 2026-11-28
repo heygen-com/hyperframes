@@ -7,7 +7,7 @@ import {
   mayHoldLoadedFiles,
   receivedRecordStatusSteps,
 } from "./privateProjectFile.js";
-import { runSteps, runStepsOff, step, type Steps } from "./fsSteps.js";
+import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
 import {
   htmlReferences,
@@ -410,4 +410,15 @@ export async function outsideAssetsAllowedOff(
   const refusal = await runStepsOff(outsideAssetsRefusal(resolve(projectDir)));
   if (refusal !== null) warn(terminalText(refusal.reason));
   return refusal === null;
+}
+
+export async function outsideAssetsDecisionOff(
+  projectDir: string,
+  warn: (line: string) => void,
+): Promise<{ allowed: boolean; inputs: Map<string, string> }> {
+  const { value: refusal, inputs } = await runStepsOffStamped(
+    outsideAssetsRefusal(resolve(projectDir)),
+  );
+  if (refusal !== null) warn(terminalText(refusal.reason));
+  return { allowed: refusal === null, inputs };
 }
