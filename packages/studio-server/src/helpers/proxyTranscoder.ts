@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { utimes } from "node:fs/promises";
 import os, { availableParallelism, totalmem } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { hdrToSdrToneMapFilter, type PreviewProxyBox } from "@hyperframes/core";
 import { previewToken } from "@hyperframes/core/preview-proof";
+import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import {
   concatListInputArgs,
   concatListText,
@@ -667,7 +668,7 @@ async function encodeInChunks(
             inFlight.set(index, encodedSeconds);
             onDone(doneSeconds + [...inFlight.values()].reduce((sum, seconds) => sum + seconds, 0));
           });
-          renameSync(pieceTemp, piece);
+          await renameWithRetryAsync(pieceTemp, piece);
           inFlight.delete(index);
           doneSeconds += range.lengthSeconds;
           onDone(doneSeconds);
@@ -1135,7 +1136,7 @@ async function transcodeToCache(
     );
     const sameContent = await readCopyIndex(projectDir, contentIndex);
     if (sameContent) {
-      writeCopyIndex(fastIndexPath(cachePath), sameContent);
+      await writeCopyIndex(fastIndexPath(cachePath), sameContent);
       return sameContent;
     }
     const copyMade = (path: string) => isProjectCacheFile(projectDir, path);
@@ -1171,8 +1172,8 @@ async function transcodeToCache(
         (progress) => reportProgress(job, progress),
         () => job.background && !job.priority,
       );
-      renameSync(tempPath, cachePath);
-      writeCopyIndex(contentIndex, cachePath);
+      await renameWithRetryAsync(tempPath, cachePath);
+      await writeCopyIndex(contentIndex, cachePath);
       maintainProxyCache(cacheDir);
       return cachePath;
     } finally {
@@ -1480,7 +1481,7 @@ async function makeStill(
     ];
     args.push("-frames:v", "1", "-vf", filter, "-pix_fmt", "yuvj420p", "-q:v", "3", tempPath);
     await spawnFfmpeg(ffmpegPath, args, TRANSCODE_STALL_MS, signal);
-    renameSync(tempPath, cachePath);
+    await renameWithRetryAsync(tempPath, cachePath);
   } finally {
     rmSync(tempPath, { force: true });
   }

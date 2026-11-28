@@ -89,7 +89,7 @@ describe("readCopyIndex", () => {
     const cache = join(project, ".transcode-cache");
     mkdirSync(cache);
     writeFileSync(join(cache, COPY), "video");
-    writeCopyIndex(join(cache, ".fast-x"), join(cache, COPY));
+    await writeCopyIndex(join(cache, ".fast-x"), join(cache, COPY));
     expect(await readCopyIndex(project, join(cache, ".fast-x"))).toBe(join(cache, COPY));
   });
 
@@ -101,7 +101,7 @@ describe("readCopyIndex", () => {
       const secret = join(tempDir(), "id_rsa");
       writeFileSync(secret, "PRIVATE KEY");
       symlinkSync(secret, join(cache, COPY));
-      writeCopyIndex(join(cache, ".fast-x"), join(cache, COPY));
+      await writeCopyIndex(join(cache, ".fast-x"), join(cache, COPY));
       expect(await readCopyIndex(project, join(cache, ".fast-x"))).toBeNull();
     });
 
@@ -112,7 +112,7 @@ describe("readCopyIndex", () => {
       const outside = join(tempDir(), "notes.txt");
       writeFileSync(outside, "mine");
       symlinkSync(outside, join(cache, ".fast-x"));
-      writeCopyIndex(join(cache, ".fast-x"), join(cache, COPY));
+      await writeCopyIndex(join(cache, ".fast-x"), join(cache, COPY));
       expect(readFileSync(outside, "utf8")).toBe("mine");
       expect(lstatSync(join(cache, ".fast-x")).isSymbolicLink()).toBe(false);
     });

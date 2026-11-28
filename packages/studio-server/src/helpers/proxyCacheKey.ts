@@ -3,7 +3,7 @@ import { closeSync, createReadStream, fstatSync, openSync, readFileSync } from "
 import { stat as statAsync } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { formatPreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { isProjectCacheFileAsync, readProjectCacheFileAsync } from "./safePath.js";
 
 const SMALL_FILE_BYTES = 16 * 1024 * 1024;
@@ -87,6 +87,6 @@ export async function readCopyIndex(projectDir: string, indexPath: string): Prom
     : null;
 }
 
-export function writeCopyIndex(indexPath: string, copyPath: string): void {
-  replaceFileAtomically(indexPath, basename(copyPath), 0o644);
+export async function writeCopyIndex(indexPath: string, copyPath: string): Promise<void> {
+  await replaceFileAtomicallyAsync(indexPath, basename(copyPath), 0o644);
 }
