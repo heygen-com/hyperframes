@@ -57,7 +57,7 @@ export function checkFiles(rows, exists) {
 }
 
 /** One mode's vitest JSON report, reduced to the verdict of each test the manifest names. */
-export function verdicts(rows, report) {
+export function verdicts(rows, report, mode) {
   const byFile = new Map();
   for (const file of report.testResults ?? [])
     byFile.set(file.name.replace(/\\/g, "/"), file.assertionResults ?? []);
@@ -66,8 +66,9 @@ export function verdicts(rows, report) {
     for (const test of row.tests ?? []) {
       const suffix = `/packages/${test.package}/${test.file}`;
       const results = [...byFile].find(([name]) => name.endsWith(suffix))?.[1];
+      const name = mode ? test.name?.replaceAll("%s", mode) : test.name;
       const named = (results ?? []).filter(
-        (r) => !test.name || r.fullName === test.name || r.fullName.startsWith(`${test.name} `),
+        (r) => !name || r.fullName === name || r.fullName.startsWith(`${name} `),
       );
       out[testKey(test)] = verdictOf(named.map((r) => r.status));
     }
@@ -186,7 +187,7 @@ function runMode(rows, [mode, out]) {
     });
     if (existsSync(json)) results.testResults.push(...readJson(json).testResults);
   }
-  writeFileSync(out, JSON.stringify(verdicts(rows, results), null, 2));
+  writeFileSync(out, JSON.stringify(verdicts(rows, results, mode), null, 2));
   return 0;
 }
 

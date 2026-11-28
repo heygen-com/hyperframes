@@ -12,6 +12,7 @@ import {
   type Preview,
   type Studio,
 } from "../../tests/sealedPreviewHarness";
+import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
@@ -19,7 +20,6 @@ const require = createRequire(import.meta.url);
 const STUDIO_MARK =
   '<meta name="hyperframes-studio-preview" content="1" />' +
   '<meta name="hyperframes-gsap-base-url" content="https://fixture.hyperframes.test/npm" />';
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
 let browser: Browser;
 let studioBundle: string;
 
