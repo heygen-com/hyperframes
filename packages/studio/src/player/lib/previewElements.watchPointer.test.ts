@@ -137,3 +137,32 @@ it("gives a new watch none of a stopped watch's late pushes", async () => {
   await previewRequest(iframe, "set-loop-start", { seconds: 0 });
   expect(answers).toEqual(["pending", { target: SUB, stack: [SUB] }]);
 });
+
+it("stops the frame's watch when the caller stops from the pending answer", async () => {
+  const { iframe, asked } = sealedFrame({ knowsWatch: true });
+  await previewRequest(iframe, "set-loop-start", { seconds: 0 });
+  const watch = watchPreviewPointer(iframe, (answer) => {
+    if (answer === "pending") watch.stop();
+  });
+  watch.at(0.5, 0.5);
+  await vi.waitFor(() => expect(asked).toHaveLength(2));
+  await previewRequest(iframe, "set-loop-start", { seconds: 0 });
+  expect(asked).toEqual([{ point: { x: 0.5, y: 0.5 }, seq: expect.any(Number) }, { point: null }]);
+});
+
+it("watches the point a caller moves to from the pending answer, and hands on its answer", async () => {
+  const { iframe, asked, push } = sealedFrame({ knowsWatch: true });
+  await previewRequest(iframe, "set-loop-start", { seconds: 0 });
+  const answers: unknown[] = [];
+  const watch = watchPreviewPointer(iframe, (answer) => {
+    answers.push(answer);
+    if (answers.length === 1) watch.at(0.9, 0.9);
+  });
+  watch.at(0.1, 0.1);
+  await vi.waitFor(() => expect(asked).toHaveLength(2));
+  expect(asked[1]).toMatchObject({ point: { x: 0.9, y: 0.9 } });
+  push(SUB, seqOf(asked[1]));
+  await vi.waitFor(() => expect(answers).toHaveLength(3));
+  expect(answers).toEqual(["pending", "pending", { target: SUB, stack: [SUB] }]);
+  watch.stop();
+});
