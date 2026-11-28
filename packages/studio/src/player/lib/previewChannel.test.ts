@@ -198,6 +198,15 @@ describe("previewEditingClient", () => {
   });
 
   /** A frame whose pages post Studio an editing port each, as the runtime does; `asked` holds each port's requests. */
+  function sealed<T extends { iframe: HTMLIFrameElement }>(frame: T): T {
+    Object.defineProperty(frame.iframe.contentWindow, "document", {
+      get: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    return frame;
+  }
+
   function offeringFrame(srcBeforeWatch?: string) {
     const posted = vi.fn();
     const frame: Record<string, unknown> = { postMessage: posted };
@@ -285,17 +294,30 @@ describe("previewEditingClient", () => {
 
   // fails without the fix: a sealed page that posted no port at load was asked, and could answer with its own.
   it("asks nothing of a sealed page whose load brought no port, and edits nothing there", async () => {
-    const frame = offeringFrame();
-    Object.defineProperty(frame.iframe.contentWindow, "document", {
-      get: () => {
-        throw new DOMException("blocked", "SecurityError");
-      },
-    });
+    const frame = sealed(offeringFrame());
     frame.posted.mockImplementation(() => frame.offer());
     await frame.write("/api/projects/demo/preview");
     frame.load();
     await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
     expect(frame.posted).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: a sealed page whose load brought no port still had its next handoff taken.
+  it("rejects a port a sealed page hands over after its load", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    frame.offer();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked).toEqual([[]]);
+  });
+
+  it("takes the port a sealed page's runtime posts before its load", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
   });
 
   it("asks nothing of a page whose runtime posted its port, so only that port is taken", async () => {

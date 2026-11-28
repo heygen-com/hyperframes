@@ -365,7 +365,7 @@ describe("overlay rects on an opaque frame match a scriptable one", () => {
 });
 
 /** A sealed frame whose runtime never answers, as a frame the page has dropped. */
-function silentFrame() {
+function silentFrame({ loaded = true } = {}) {
   const frameWindow = new Proxy({ postMessage() {} } as Record<string, unknown>, {
     get: (target, key) => {
       if (key === "postMessage") return target.postMessage;
@@ -374,10 +374,10 @@ function silentFrame() {
   });
   const iframe = detachedFakeIframe(frameWindow);
   Object.defineProperty(iframe, "contentDocument", { value: null });
-  // Studio's write has loaded, and no runtime port came with it.
+  // Studio's write, and unless still loading, that write's load with no runtime port.
   onTestFinished(watchStudioNavigations(iframe));
   iframe.setAttribute("src", "/api/projects/demo/preview");
-  queueMicrotask(() => iframe.dispatchEvent(new Event("load")));
+  if (loaded) queueMicrotask(() => iframe.dispatchEvent(new Event("load")));
   return sized(iframe, [100, 50, 960, 540]) as HTMLIFrameElement;
 }
 
@@ -764,7 +764,7 @@ describe("a press held across a preview change on an opaque frame", () => {
     const turned = document.getElementById("turned")!;
     const drawn = { left: 1, top: 2, width: 3, height: 4 } as OverlayRect;
     const { opts, overlay } = await pressDuringChange(makeSelection("turned", turned), {
-      iframe: silentFrame(),
+      iframe: silentFrame({ loaded: false }),
       overlayRect: drawn,
     });
     await new Promise((resolve) => setTimeout(resolve, 50));
