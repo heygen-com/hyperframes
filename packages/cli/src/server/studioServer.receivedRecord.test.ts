@@ -757,6 +757,17 @@ describe("a project whose received-files record is written while Studio serves i
     expect(await linkedPicture(app)).toBe(404);
   });
 
+  it.each([["dist/received"], ["scenes/received"]])(
+    "stops serving them once a received folder with its own record lands in %s",
+    async (folder) => {
+      const { projectDir, app } = servedWithLink();
+      expect(await linkedPicture(app)).toBe(200);
+      write(join(projectDir, folder, "scene.html"), "<p></p>");
+      recordReceivedFiles(join(projectDir, folder), ["scene.html"]);
+      expect(await linkedPicture(app)).toBe(404);
+    },
+  );
+
   it("stops serving them once a record in a folder above it lists one of its pages", async () => {
     const { app } = servedWithLink();
     expect(await linkedPicture(app)).toBe(200);
