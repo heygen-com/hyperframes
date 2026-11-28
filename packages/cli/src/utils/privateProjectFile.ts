@@ -216,21 +216,31 @@ function* hostKeptRecord(
   return { file, files: keptFilesFor(naming, read.text) };
 }
 
-function* withEntriesHostKept(dir: string, listed: unknown[]): Steps<ReadRecord> {
-  const states = yield* hostStates();
-  if (!states || (yield* hostState(dir, states)) !== "expected") return { listed };
+function* keptCopies(dir: string, states: HostStates): Steps<{ file: string; files: KeptFiles }[]> {
   const copies: { file: string; files: KeptFiles }[] = [];
   for (const naming of yield* namings(dir, states)) {
     const copy = yield* hostKeptRecord(states.file, naming);
     if (copy) copies.push(copy);
   }
-  const unread = copies.find((copy) => copy.files === "all");
-  if (unread) return { listed, unreadKeptCopy: unread.file };
+  return copies;
+}
+
+function* keptBackOnDisk(dir: string, listed: unknown[], kept: string[]): Steps<string[]> {
   const present = new Set(listed.map(String));
-  const kept = copies.flatMap((copy) => (copy.files === "all" ? [] : copy.files));
   const back: string[] = [];
   for (const entry of new Set(kept))
     if (!present.has(entry) && (yield* onDiskSteps(join(dir, entry)))) back.push(entry);
+  return back;
+}
+
+function* withEntriesHostKept(dir: string, listed: unknown[]): Steps<ReadRecord> {
+  const states = yield* hostStates();
+  if (!states || (yield* hostState(dir, states)) !== "expected") return { listed };
+  const copies = yield* keptCopies(dir, states);
+  const unread = copies.find((copy) => copy.files === "all");
+  if (unread) return { listed, unreadKeptCopy: unread.file };
+  const kept = copies.flatMap((copy) => (copy.files === "all" ? [] : copy.files));
+  const back = yield* keptBackOnDisk(dir, listed, kept);
   return { listed: back.length === 0 ? listed : [...listed, ...back] };
 }
 

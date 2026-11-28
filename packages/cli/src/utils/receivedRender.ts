@@ -364,7 +364,15 @@ function* receivedRefusal(
   if (listedRefusal !== null) return listedRefusal;
   const contentRefusal = yield* receivedContentRefusal(projectDir, record.hashes, realProjectDir);
   if (contentRefusal !== null || record.listed.length === 0) return contentRefusal;
-  const received = yield* receivedIdentities(record.listed);
+  return yield* aliasRefusal(projectDir, record.listed, shown);
+}
+
+function* aliasRefusal(
+  projectDir: string,
+  listed: string[],
+  shown: (path: string) => string,
+): Steps<Refusal | null> {
+  const received = yield* receivedIdentities(listed);
   const aliases = received === null ? null : yield* nonMediaAliases(projectDir, received);
   if (aliases === null) {
     const reason = `Could not check every project file for another name of a received file, ${READS_NOTHING_OUTSIDE}`;

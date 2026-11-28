@@ -96,7 +96,7 @@ async function headOff(path: string, bytes: number): Promise<Buffer | null> {
   }
 }
 
-export interface StampedText {
+interface StampedText {
   stamp: string;
   read: () => string;
 }

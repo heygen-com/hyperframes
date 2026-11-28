@@ -66,7 +66,7 @@ function plainFileAt(fd: number, path: string) {
     : null;
 }
 
-export const readPlainTail = plainTailSync;
+const readPlainTail = plainTailSync;
 
 export function readPlainFile(path: string, maxBytes: number): string {
   return readPlainTail(path, maxBytes)?.text ?? "";
