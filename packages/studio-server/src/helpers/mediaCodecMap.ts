@@ -36,6 +36,8 @@ export interface AssetCodecFacts {
   hasAlpha: boolean;
   /** Size, bit depth and bitrate, for deciding whether a playable file deserves a lighter copy. */
   source?: PreviewSourceFacts;
+  /** ffprobe's `pix_fmt`: H.264 plays in browsers only as 8-bit 4:2:0. */
+  pixelFormat?: string;
 }
 
 /** Server-root-relative URL pathname -> that asset's codec facts. */
@@ -82,17 +84,25 @@ const BROWSER_PLAYABLE_CODECS: ReadonlySet<string> = new Set(["h264", "vp8"]);
 
 const UNLISTED_HOSTILE: BrowserHostileCodec = { representativeMime: null, prewarm: true };
 
+/** The only H.264 pixel formats browsers decode: 8-bit 4:2:0. A 10-bit or 4:2:2/4:4:4 H.264 file shows blank. */
+const BROWSER_H264_PIXEL_FORMATS: ReadonlySet<string> = new Set(["yuv420p", "yuvj420p"]);
+
 /** `Object.hasOwn` rather than a bare index: a codec named `constructor` or
  * `toString` would otherwise resolve against `Object.prototype`. */
-function hostileCodecEntry(codecName: string): BrowserHostileCodec | undefined {
+function hostileCodecEntry(
+  codecName: string,
+  pixelFormat?: string,
+): BrowserHostileCodec | undefined {
   if (Object.hasOwn(BROWSER_HOSTILE_CODECS, codecName)) return BROWSER_HOSTILE_CODECS[codecName];
+  if (codecName === "h264" && pixelFormat && !BROWSER_H264_PIXEL_FORMATS.has(pixelFormat))
+    return UNLISTED_HOSTILE;
   return BROWSER_PLAYABLE_CODECS.has(codecName) ? undefined : UNLISTED_HOSTILE;
 }
 
 /** The pre-warm gate: true only for codecs with no cross-platform browser
  * decode, so some client will ask. See `BrowserHostileCodec.prewarm`. */
 export function shouldPrewarmProxy(facts: AssetCodecFacts): boolean {
-  return hostileCodecEntry(facts.codecName)?.prewarm === true;
+  return hostileCodecEntry(facts.codecName, facts.pixelFormat)?.prewarm === true;
 }
 
 // Per process, and deliberately in one unit — a call to `resolveProxy` — so
@@ -215,8 +225,9 @@ function codecFactsFor(
   hasAlpha: boolean,
   source?: PreviewSourceFacts,
   toneMapsToSdr = false,
+  pixelFormat?: string,
 ): AssetCodecFacts {
-  const hostile = hostileCodecEntry(codecName);
+  const hostile = hostileCodecEntry(codecName, pixelFormat);
   return {
     codecName,
     browserHostile: hostile !== undefined || toneMapsToSdr,
@@ -224,6 +235,7 @@ function codecFactsFor(
     representativeMime: toneMapsToSdr ? null : (hostile?.representativeMime ?? null),
     hasAlpha,
     ...(source && { source }),
+    ...(pixelFormat && { pixelFormat }),
   };
 }
 
@@ -241,7 +253,7 @@ async function probeCodecFacts(
   if (!codecName) return null;
   const hasAlpha = metadata.hasAlpha === true;
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps);
+  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps, metadata.color.pixelFormat);
 }
 
 let warnedNoHdrFilters = false;
