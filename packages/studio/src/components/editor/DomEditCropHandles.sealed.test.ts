@@ -335,8 +335,8 @@ it("keeps reading a sealed cropped card's size while a resize is live, so its in
 });
 
 // fails without the fix: before the frame measured the card, its crop handles drew at the last press's size, or at
-// the canvas zoom alone.
-it("draws a sealed card's crop handles only once the frame has measured it", async () => {
+// the canvas zoom alone; and its clip was lifted with no handles over it.
+it("draws a sealed card's crop handles, and lifts its clip, only once the frame has measured it", async () => {
   const tap = answerTap();
   const [card] = await sealedCards(
     [
@@ -350,14 +350,21 @@ it("draws a sealed card's crop handles only once the frame has measured it", asy
     { wrapHandedOverPort: tap.wrapHandedOverPort },
   );
   const { root, show, outline } = cropHandles(card!);
-  const release = tap.hold(({ kind }) => kind === "gesture-start");
+  const lifts: unknown[] = [];
+  const liftsIn = ({ kind, params }: { kind?: unknown; params?: unknown }) =>
+    kind === "crop-lift" && lifts.push((params as { lift: boolean }).lift);
+  const release = tap.hold((request) => (liftsIn(request), request.kind === "gesture-start"));
   show({ left: 0, top: 0, width: 400, height: 200 });
   await vi.waitFor(() => expect(tap.held).toHaveLength(1));
 
   expect(document.querySelector("[data-dom-edit-crop-frame]")).toBeNull();
+  expect(lifts).toEqual([]);
+  expect(document.getElementById("card")!.style.clipPath).toBe("inset(0px 20px 0px 0px)");
 
   release();
+  tap.hold((request) => (liftsIn(request), false));
   await vi.waitFor(() => expect(outline()).toBe("360px"));
+  await vi.waitFor(() => expect(lifts).toEqual([true]));
   act(() => root.unmount());
 });
 

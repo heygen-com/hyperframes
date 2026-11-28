@@ -333,14 +333,14 @@ export function DomEditCropHandles({
   const insets = shownCropInsets(dragging, state.insets, selection.element);
   const hasCrop = hasCropInsets(insets);
 
-  // Lift the clip while the element is selected so the full content shows and the
-  // cropped-away area can be dimmed. Keyed on the element so a direct A→B switch drops A's lift.
+  const ready = drawsHandles(state, selection.element);
+  // Lift the clip while the handles show, so the full content shows and the cropped-away area can
+  // be dimmed. Keyed on the element so a direct A→B switch drops A's lift.
   useEffect(() => {
     const el = selection.element;
-    if (readElementCropInsets(el) === null) return;
-    liftElementCrop(el);
+    if (ready) liftElementCrop(el);
     return () => dropElementCropLift(el);
-  }, [selection.element]);
+  }, [selection.element, ready]);
 
   const reads = useStandInStart(selection.element, overlayRect, dragging, setState);
 
@@ -467,7 +467,7 @@ export function DomEditCropHandles({
 
   // Uneditable clip (circle/polygon/non-px inset): the element renders exactly
   // as authored and the crop tool shows nothing. All hooks above stay mounted.
-  if (!drawsHandles(state, selection.element)) return null;
+  if (!ready) return null;
 
   return (
     <>
