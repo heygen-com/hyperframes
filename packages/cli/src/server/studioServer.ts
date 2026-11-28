@@ -56,7 +56,7 @@ import {
 import { mountShareRoutes } from "./shareRoutes.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowed, outsideAssetsAllowedOff } from "../utils/receivedRender.js";
 import { receivedStateFilesAround } from "../utils/privateProjectFile.js";
 import { stat } from "node:fs/promises";
 import { insideHostApp } from "../utils/desktopApp.js";
@@ -542,7 +542,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const project: ResolvedProject = { id: projectId, dir: projectDir, title: projectId };
   let cachedProjectSignature: string | null = null;
-  let cachedOutsideAssetsAllowed: { stamp: string; allowed: boolean } | null = null;
+  let cachedOutsideAssetsAllowed: { stamp: string; allowed: Promise<boolean> } | null = null;
   const receivedStateFiles = receivedStateFilesAround(projectDir);
   watcher.addListener((changedPath) => {
     cachedOutsideAssetsAllowed = null;
@@ -601,12 +601,14 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     console.warn(`[studio] ${line}`);
   };
   const previewOutsideAssetsAllowed = async (dir: string): Promise<boolean> => {
-    if (resolve(dir) !== resolve(projectDir))
-      return outsideAssetsAllowed(dir, undefined, warnPreviewOnce);
+    if (resolve(dir) !== resolve(projectDir)) return outsideAssetsAllowedOff(dir, warnPreviewOnce);
     const stamp = await filesStamp(receivedStateFiles);
     if (cachedOutsideAssetsAllowed?.stamp !== stamp) {
-      const allowed = outsideAssetsAllowed(projectDir, undefined, warnPreviewOnce);
-      cachedOutsideAssetsAllowed = { stamp, allowed };
+      const entry = { stamp, allowed: outsideAssetsAllowedOff(projectDir, warnPreviewOnce) };
+      entry.allowed.catch(() => {
+        if (cachedOutsideAssetsAllowed === entry) cachedOutsideAssetsAllowed = null;
+      });
+      cachedOutsideAssetsAllowed = entry;
     }
     return cachedOutsideAssetsAllowed.allowed;
   };
