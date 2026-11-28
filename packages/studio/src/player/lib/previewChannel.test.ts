@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_FONT_FACES, MAX_QUERY_MATCHES } from "@hyperframes/core/runtime/editing-port";
+import {
+  MAX_FONT_FACES,
+  MAX_QUERY_MATCHES,
+  PAGE_LEFT,
+  PAGE_SHOWN,
+} from "@hyperframes/core/runtime/editing-port";
 import { MAX_FRAME_CLIPS } from "./manifestClips";
 import {
   AGENT_PROBE_MS,
@@ -18,8 +23,11 @@ import {
   previewEditingClient,
   previewFrameOpaque,
   previewRequest,
+  onPreviewRequestMiss,
+  type PreviewRequestMiss,
   previewSeekPainted,
   setFrameLoopStart,
+  watchStudioNavigations,
 } from "./previewChannel";
 import { bridgePlaybackAdapter, watchPreviewFrame } from "./bridgePlayback";
 import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
@@ -71,6 +79,89 @@ function servedFrame(answer: (kind: string, params: unknown) => unknown, opaque 
   return { iframe, frame, handed };
 }
 
+function refusingFrame() {
+  const frame: Record<string, unknown> = {};
+  const iframe = detachedFakeIframe(frame);
+  const refuse = (port: MessagePort) =>
+    queueMicrotask(() => {
+      port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+        if (event.data.kind === "runtime-snapshot") return;
+        if (event.data.kind === "hello")
+          return port.postMessage({ v: 2, id: event.data.id, ok: true });
+        const error = { code: "invalid-params", message: "bad params" };
+        port.postMessage({ v: 2, id: event.data.id, ok: false, error });
+      };
+    });
+  closers.push(serveEditingRequests(frame, () => null, refuse));
+  return iframe;
+}
+
+function watchMisses() {
+  const misses: PreviewRequestMiss[] = [];
+  closers.push(onPreviewRequestMiss((miss) => misses.push(miss)));
+  return misses;
+}
+
+const kindsAndOutcomes = (misses: PreviewRequestMiss[]) =>
+  misses.map(({ kind, outcome }) => ({ kind, outcome }));
+
+describe("onPreviewRequestMiss", () => {
+  it("reports one timeout with its kind for a request the frame never answers", async () => {
+    const misses = watchMisses();
+    expect(await previewAnswer(refusingFrame(), "runtime-snapshot", {}, 50)).toBeNull();
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "runtime-snapshot", outcome: "timeout" }]);
+    expect(misses[0]?.elapsedMs).toBeGreaterThanOrEqual(45);
+  });
+
+  it("reports a refused request as rejected and an answered one not at all", async () => {
+    const misses = watchMisses();
+    expect(await previewAnswer(refusingFrame(), "wait-for-seek", {})).toBe(PREVIEW_REJECTED);
+    const { iframe } = servedFrame(() => ({ waited: true }));
+    expect(await previewRequest(iframe, "wait-for-seek", {})).toEqual({ waited: true });
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "rejected" }]);
+  });
+
+  it("reports a request cut off by the frame's next load, and a frame with no runtime, as frame-gone", async () => {
+    const misses = watchMisses();
+    const iframe = refusingFrame();
+    const cutOff = previewEditingClient(iframe).request("runtime-snapshot", {});
+    iframe.dispatchEvent(new Event("load"));
+    await expect(cutOff).rejects.toMatchObject({ code: "disposed" });
+    expect(await previewRequest(opaqueFrame().iframe, "wait-for-seek", {})).toBeNull();
+    expect(kindsAndOutcomes(misses)).toEqual([
+      { kind: "runtime-snapshot", outcome: "frame-gone" },
+      { kind: "wait-for-seek", outcome: "frame-gone" },
+    ]);
+  });
+
+  it("keeps the request and later listeners whole when a listener throws", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    closers.push(() => quiet.mockRestore());
+    closers.push(
+      onPreviewRequestMiss(() => {
+        throw new Error("listener broke");
+      }),
+    );
+    const misses = watchMisses();
+    expect(await previewAnswer(refusingFrame(), "wait-for-seek", {})).toBe(PREVIEW_REJECTED);
+    expect(misses).toHaveLength(1);
+  });
+
+  it("tells a listener that re-registers while it is told about a miss only once", async () => {
+    let calls = 0;
+    let unsubscribe = () => {};
+    const listener = () => {
+      calls += 1;
+      unsubscribe();
+      if (calls < 5) unsubscribe = onPreviewRequestMiss(listener);
+    };
+    unsubscribe = onPreviewRequestMiss(listener);
+    closers.push(() => unsubscribe());
+    expect(await previewAnswer(refusingFrame(), "wait-for-seek", {})).toBe(PREVIEW_REJECTED);
+    expect(calls).toBe(1);
+  });
+});
+
 describe("previewFrameOpaque", () => {
   it("is true only for a frame whose window refuses a read", () => {
     expect(previewFrameOpaque(document.body.appendChild(document.createElement("iframe")))).toBe(
@@ -108,6 +199,68 @@ describe("previewEditingClient", () => {
     iframe.dispatchEvent(new Event("load"));
     expect(previewEditingClient(iframe)).not.toBe(first);
     await expect(asked).resolves.toEqual({ waited: false });
+    expect(handed).toHaveBeenCalledOnce();
+  });
+
+  it("opens a channel only for the load that follows Studio's first write to the frame", async () => {
+    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+    closers.push(watchStudioNavigations(iframe));
+    iframe.setAttribute("src", "/api/projects/demo/preview");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).resolves.toEqual({
+      waited: false,
+    });
+    const posted = vi.spyOn(iframe.contentWindow!, "postMessage");
+
+    iframe.setAttribute("src", "/api/projects/demo/preview?again=1");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_LEFT, page: "studios" });
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).rejects.toMatchObject({
+      code: "disposed",
+    });
+
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).rejects.toMatchObject({
+      code: "disposed",
+    });
+    expect(posted).not.toHaveBeenCalled();
+    expect(handed).toHaveBeenCalledOnce();
+  });
+
+  it("opens no channel to a page that replaced Studio's before its own load", async () => {
+    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+    const stop = watchStudioNavigations(iframe);
+    closers.push(stop);
+    const posted = vi.spyOn(iframe.contentWindow!, "postMessage");
+    fromFrame(frame, { type: PAGE_SHOWN, page: "before" });
+    iframe.setAttribute("src", "/api/projects/demo/preview");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_LEFT, page: "before" });
+    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
+    fromFrame(frame, { type: PAGE_LEFT, page: "studios" });
+    fromFrame(frame, { type: PAGE_SHOWN, page: "posted by the page that came next" });
+    iframe.dispatchEvent(new Event("load"));
+    const client = previewEditingClient(iframe);
+    await expect(client.request("wait-for-seek", {})).rejects.toMatchObject({ code: "disposed" });
+    expect(posted).not.toHaveBeenCalled();
+    expect(handed).not.toHaveBeenCalled();
+  });
+
+  it("keeps the channel when the page Studio navigated away from says it left", async () => {
+    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+    closers.push(watchStudioNavigations(iframe));
+    fromFrame(frame, { type: PAGE_SHOWN, page: "before" });
+    iframe.setAttribute("src", "/api/projects/demo/preview");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_LEFT, page: "before" });
+    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).resolves.toEqual({
+      waited: false,
+    });
     expect(handed).toHaveBeenCalledOnce();
   });
 
