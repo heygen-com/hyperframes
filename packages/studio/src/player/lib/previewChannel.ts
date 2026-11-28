@@ -104,7 +104,7 @@ export function watchStudioNavigations(iframe: HTMLIFrameElement): () => void {
     state.offered = null;
     if (writesLoad && !port) {
       state.awaiting = setTimeout(() => hand(null), AGENT_PROBE_MS);
-      askReleasedRuntime(iframe);
+      if (!previewFrameOpaque(iframe)) askReleasedRuntime(iframe);
       return;
     }
     hand(port);

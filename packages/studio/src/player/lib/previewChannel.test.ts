@@ -283,6 +283,21 @@ describe("previewEditingClient", () => {
     await expect(heard).resolves.toBe("still open");
   });
 
+  // fails without the fix: a sealed page that posted no port at load was asked, and could answer with its own.
+  it("asks nothing of a sealed page whose load brought no port, and edits nothing there", async () => {
+    const frame = offeringFrame();
+    Object.defineProperty(frame.iframe.contentWindow, "document", {
+      get: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    frame.posted.mockImplementation(() => frame.offer());
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.posted).not.toHaveBeenCalled();
+  });
+
   it("asks nothing of a page whose runtime posted its port, so only that port is taken", async () => {
     const frame = offeringFrame();
     await frame.write("/api/projects/demo/preview");
