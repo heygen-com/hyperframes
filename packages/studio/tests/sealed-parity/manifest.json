@@ -47,7 +47,20 @@
     {
       "id": "property-panel-edits",
       "behaviour": "Property panel style and attribute edits show at once",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/propertyPanelSealedReads.browser.test.ts",
+          "name": "the property panel reads corner radii and the source line in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/elementPickerWrites.browser.test.ts",
+          "name": "the element picker's style, data and text edits draw in a %s preview"
+        }
+      ]
     },
     {
       "id": "text-fields",
@@ -57,7 +70,32 @@
     {
       "id": "inline-text",
       "behaviour": "Inline text editing on the canvas",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/InlineTextToolbar.browser.test.ts",
+          "name": "words selected in a %s text edit show the toolbar, and Bold saves one span"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/InlineTextToolbar.browser.test.ts",
+          "name": "a %s text edit's swatch and picker show each word's colour as it paints"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/InlineTextToolbar.browser.test.ts",
+          "name": "a %s text edit's swatch shows a colour the stylesheet paints"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/lib/previewTextStyleReads.browser.test.ts",
+          "name": "the frame answers a text toolbar's authored styles and fonts the same in a %s preview"
+        }
+      ]
     },
     {
       "id": "inline-text-long",
@@ -102,17 +140,68 @@
     {
       "id": "reload-waits-for-drag",
       "behaviour": "A reload waits for a drag in progress",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/manualEditGesture.test.ts",
+          "name": "%s preview"
+        }
+      ]
     },
     {
       "id": "timeline-sync",
       "behaviour": "Timeline live retime, playhead and the first timing edit",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/previewTimingPatch.browser.test.ts",
+          "name": "a timing edit patches the clip and the duration in a %s preview"
+        }
+      ]
     },
     {
       "id": "gsap-route",
       "behaviour": "A GSAP-animated layer is edited through its animation",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSealedReads.browser.test.ts",
+          "name": "a rotation commit reads only the rotation tween's channels (%s)"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSealedReads.browser.test.ts",
+          "name": "a commit's read waits for the frame's values at the playhead (%s)"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSnapshotMoveRoute.browser.test.ts",
+          "name": "a move after a GSAP read still saves as a CSS translate (%s,"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSnapshotGlobalTweens.browser.test.ts",
+          "name": "a tween only GSAP's global timeline runs is in the snapshot once, in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSnapshotLargeFilm.browser.test.ts",
+          "name": "a film past 2,048 tweens on 512 layers is read whole, in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapKeyframeMarkers.browser.test.ts",
+          "name": "keyframe markers after a tween write, %s preview"
+        }
+      ]
     },
     {
       "id": "agent-tools",

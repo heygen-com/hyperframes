@@ -68,6 +68,25 @@ test("a test named by its describe block counts every test inside it", () => {
   assert.equal(Object.values(verdicts(block, results(["passed", "failed"])))[0], "failed");
 });
 
+test("a listed name's %s is the mode, as a test.each over the modes names its cases", () => {
+  const each = [{ id: "e", behaviour: "x", tests: [{ ...select, name: "a %s edit saves" }] }];
+  const ran = (mode) => ({
+    testResults: [
+      {
+        name: "/w/packages/studio/src/a.test.ts",
+        assertionResults: [{ fullName: `a ${mode} edit saves`, status: "passed" }],
+      },
+    ],
+  });
+  const [row] = compare(
+    each,
+    verdicts(each, ran("unsealed"), "unsealed"),
+    verdicts(each, ran("sealed"), "sealed"),
+  );
+  assert.equal(row.verdict, "parity");
+  assert.equal(Object.values(verdicts(each, ran("unsealed"), "sealed"))[0], "missing");
+});
+
 test("a listed test that is skipped or did not run fails whatever the default", () => {
   const parity = compare(rows, verdicts(rows, report("passed")), verdicts(rows, report("skipped")));
   assert.deepEqual(unranTests(parity), ["row select: studio/src/a.test.ts > selects was skipped"]);

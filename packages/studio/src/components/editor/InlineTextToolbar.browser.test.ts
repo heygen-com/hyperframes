@@ -7,9 +7,9 @@ import { file, page } from "../../../tests/inlineTextFixture";
 import type { TextEditing } from "../../../tests/inlineTextMount";
 import { buildStudioBundle } from "../../../tests/sealedPreviewHarness";
 import { openStudio } from "../../../tests/sealedPreviewSequence";
+import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
 const WORDS = "Launch day news";
 let browser: Browser;
 let bundle: string;
