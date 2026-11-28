@@ -116,7 +116,10 @@ describe("a host step before a reloaded preview is shown", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const onPreviewReloadFailed = vi.fn();
     const step = () => new Promise<void>((resolve) => setTimeout(resolve, 200));
-    const harness = renderTimelinePlayerHarness({ beforePreviewShown: step, onPreviewReloadFailed });
+    const harness = renderTimelinePlayerHarness({
+      beforePreviewShown: step,
+      onPreviewReloadFailed,
+    });
     act(() => {
       harness.getApi().iframeRef.current = makeFakeIframe(makeAdapterWindow().win);
       harness.getApi().onIframeLoad();
