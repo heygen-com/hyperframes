@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import {
   compare,
   DEFAULT_READERS,
@@ -113,5 +114,21 @@ test("each package's test files run once, in one call per package", () => {
       ["studio", ["src/a.test.ts"]],
       ["player", ["src/p.test.ts"]],
     ],
+  );
+});
+
+// Without pipefail a piped step exits with its last command's code, so `gate | tee` never fails the job.
+test("every CI step that runs the parity script fails the job when the script fails", () => {
+  const jobs = Object.values(parse(read(".github/workflows/ci.yml")).jobs);
+  const steps = jobs.flatMap((job) =>
+    (job.steps ?? [])
+      .filter((step) => step.run?.includes("sealed-parity.mjs"))
+      .map((step) => ({ run: step.run, shell: step.shell ?? job.defaults?.run?.shell })),
+  );
+  assert.ok(steps.length > 0);
+  const unsafe = steps.filter((s) => s.run.includes("|") && s.shell !== "bash");
+  assert.deepEqual(
+    unsafe.map((s) => s.run),
+    [],
   );
 });
