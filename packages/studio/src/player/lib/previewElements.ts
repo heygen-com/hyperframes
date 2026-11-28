@@ -160,7 +160,6 @@ export function watchPreviewPointer(
       if (stopped) return;
       const asked = ++lastPointerSeq;
       seq = asked;
-      // Sent before "pending" is heard, so a stop or a newer point sent from that callback reaches the frame after it.
       void previewRequest(iframe, "watch-pointer", { point: { x, y }, seq: asked }).then(
         (reply) => {
           if (reply || stopped || asked !== seq) return;
