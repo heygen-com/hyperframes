@@ -53,6 +53,7 @@ import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import { initialModelForLanguage } from "../whisper/transcribe.js";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { browsersCannotDecode } from "@hyperframes/studio-server/media-codec-map";
+import { proxyScaleFilter } from "@hyperframes/studio-server/proxy-transcoder";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { VERSION } from "../version.js";
 import {
@@ -254,6 +255,8 @@ export function transcodeToMp4(inputPath: string, outputPath: string): Promise<b
         ...mediaInputArgs(ffmpegPath, inputPath),
         "-i",
         inputPath,
+        "-vf",
+        proxyScaleFilter(),
         "-c:v",
         "libx264",
         "-pix_fmt",

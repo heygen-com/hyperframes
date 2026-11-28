@@ -477,7 +477,7 @@ function proxyScaleSize(box?: PreviewProxyBox): { width: string; height: string 
   return { width: side("iw"), height: side("ih") };
 }
 
-function proxyScaleFilter(box?: PreviewProxyBox): string {
+export function proxyScaleFilter(box?: PreviewProxyBox): string {
   const { width, height } = proxyScaleSize(box);
   return `scale=${width}:${height}`;
 }

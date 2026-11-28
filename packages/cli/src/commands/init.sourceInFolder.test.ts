@@ -49,6 +49,13 @@ const pixelFormatOf = (file: string) =>
   ])
     .toString()
     .trim();
+const sizeOf = (file: string) =>
+  execFileSync("ffprobe", [
+    ...["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height"],
+    ...["-of", "csv=p=0:s=x", "--", file],
+  ])
+    .toString()
+    .trim();
 const codecOf = (file: string) =>
   execFileSync("ffprobe", [
     ...["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name"],
@@ -147,6 +154,28 @@ it.skipIf(!highBitDepth)(
     const out = join(project, "original.h264.mp4");
     expect(codecOf(out)).toBe("h264");
     expect(pixelFormatOf(out)).toBe("yuv420p");
+    expect(readFileSync(join(project, "index.html"), "utf-8")).toContain("original.h264.mp4");
+  },
+  60_000,
+);
+
+// fails without the fix: 4:2:0 needs even sides, so libx264 refused an odd-sized 4:4:4 source and init kept the
+// original it had just found unplayable.
+it.skipIf(!ffmpeg)(
+  "converts an odd-sized 4:4:4 H.264 original.mp4 to even sides",
+  async () => {
+    const source = join(project, "original.mp4");
+    execFileSync("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=1"],
+      ...["-vf", "scale=161:91", "-c:v", "libx264", "-pix_fmt", "yuv444p", source],
+    ]);
+    expect(sizeOf(source)).toBe("161x91");
+    const video = readFileSync(source);
+    await initWithVideo(source, false);
+    expect(readFileSync(source).equals(video)).toBe(true);
+    const out = join(project, "original.h264.mp4");
+    expect(pixelFormatOf(out)).toBe("yuv420p");
+    expect(sizeOf(out)).toBe("160x90");
     expect(readFileSync(join(project, "index.html"), "utf-8")).toContain("original.h264.mp4");
   },
   60_000,
