@@ -23,6 +23,7 @@ import { fontToDataUri } from "./fontCompression.js";
 import { authoredGoogleFontStylesheets, withPageText } from "./authoredGoogleFonts.js";
 import {
   FontDiagCollector,
+  summarizeFontDiagnostics,
   type FontAssetDiag,
   type FontAttemptDiag,
   type FontDiagnostics,
@@ -2213,6 +2214,10 @@ export async function injectDeterministicFontFaces(
     fetchOptions,
     () => (declaredFamilies ??= collectDeclaredFontFamilies(html)),
     extractGoogleFontsText(html),
+  ).finally(() =>
+    fetchOptions.log.info(
+      `[Compiler] font_resolution ${summarizeFontDiagnostics(diag.snapshot(), failClosedFontFetch ? "closed" : "open")}`,
+    ),
   );
   // An optional family that no source serves, or that stayed unavailable, is tolerated.
   const required = unresolved.filter(
