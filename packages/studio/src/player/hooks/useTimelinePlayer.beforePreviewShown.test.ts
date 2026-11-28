@@ -4,7 +4,7 @@
 
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BEFORE_PROMOTE_MAX_MS } from "./useShadowPreviewReload";
+import { BEFORE_PROMOTE_MAX_MS } from "./hostStepWithin";
 import {
   makeAdapterWindow,
   makeFakeIframe,
