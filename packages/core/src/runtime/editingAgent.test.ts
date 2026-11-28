@@ -1,23 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installEditingAgent } from "./editingAgent";
+import { installEditingAgent, offerEditingPort } from "./editingAgent";
+import { offeredPort, parentTaking } from "./editingAgent.test-helpers";
 import { handleFor } from "./editingHandles";
 import { PREVIEW_FOR_ANOTHER_SITE_META, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
-const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
 const H = "0123456789abcdef:1";
 const studioMark = document.createElement("meta");
 studioMark.name = STUDIO_PREVIEW_MARK_META;
 document.head.append(studioMark);
-
-function frameWindow(): Window {
-  const iframe = document.createElement("iframe");
-  document.body.appendChild(iframe);
-  return iframe.contentWindow!;
-}
-
-function post(source: Window | null, data: unknown) {
-  window.dispatchEvent(new MessageEvent("message", { source, data }));
-}
 
 function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
@@ -26,20 +16,25 @@ function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>>
   });
 }
 
+/** Whether the agent serves the port: a port it did not take never answers. */
+function served(port: MessagePort): Promise<boolean> {
+  return Promise.race([
+    ask(port, { v: 1, id: 9000, kind: "hello" }).then((reply) => reply.ok === true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+  ]);
+}
+
 describe("installEditingAgent", () => {
-  let parent: Window;
-  let handoff: ReturnType<typeof vi.fn>;
   let agent: { dispose: () => void };
+  let opened: MessagePort[];
 
   beforeEach(() => {
-    parent = frameWindow();
-    handoff = vi.fn();
-    parent.postMessage = handoff as unknown as Window["postMessage"];
-    agent = installEditingAgent(parent);
+    opened = [];
+    agent = installEditingAgent();
   });
   afterEach(() => {
     agent.dispose();
-    for (const call of handoff.mock.calls) (call[2] as MessagePort[])[0]?.close();
+    for (const port of opened) port.close();
     document.body.innerHTML = "";
     delete window.__clipManifest;
     delete window.__clipTree;
@@ -51,21 +46,21 @@ describe("installEditingAgent", () => {
   });
 
   const connectedPort = (): MessagePort => {
-    post(parent, CONNECT);
-    return (handoff.mock.calls[0][2] as MessagePort[])[0];
+    const port = offeredPort();
+    opened.push(port);
+    return port;
   };
 
-  it("hands a port to the parent on its connect", () => {
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
-    const [message, targetOrigin, transfer] = handoff.mock.calls[0];
-    expect(message).toEqual({ source: "hf-preview", type: "editing-port", v: 1 });
-    expect(targetOrigin).toBe("*");
-    expect(transfer).toHaveLength(1);
+  it("posts its parent one port per offer, keeps the other end and serves it", async () => {
+    const { parent, offers, ports } = parentTaking();
+    offerEditingPort(parent);
+    opened.push(...ports);
+    expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1 }]);
+    expect(ports).toHaveLength(1);
+    expect(await served(ports[0]!)).toBe(true);
   });
 
-  // fails without the fix: the plugin preload ran before the handoff, so a page it threw on never got a port.
-  it("hands the port over before the optional plugin preload", () => {
+  it("serves the port before the optional plugin preload", async () => {
     Object.defineProperty(window, "gsap", {
       configurable: true,
       get: () => {
@@ -75,96 +70,59 @@ describe("installEditingAgent", () => {
     const reported = (event: ErrorEvent) => event.preventDefault();
     window.addEventListener("error", reported);
     try {
-      post(parent, CONNECT);
-      expect(handoff).toHaveBeenCalledOnce();
+      expect(await served(connectedPort())).toBe(true);
     } finally {
       window.removeEventListener("error", reported);
       Reflect.deleteProperty(window, "gsap");
     }
   });
 
-  it("hands a fresh port to each later connect from the parent and keeps the earlier one working", async () => {
+  it("serves each later port from the parent and keeps the earlier one working", async () => {
     const old = connectedPort();
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledTimes(2);
-    const fresh = (handoff.mock.calls[1][2] as MessagePort[])[0];
-    expect(fresh).not.toBe(old);
+    const fresh = connectedPort();
     expect(await ask(old, { v: 1, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
     expect(await ask(fresh, { v: 1, id: 2, kind: "hello" })).toMatchObject({ id: 2, ok: true });
   });
 
-  it("closes every port it handed over when disposed", async () => {
-    const first = connectedPort();
-    post(parent, CONNECT);
-    const second = (handoff.mock.calls[1][2] as MessagePort[])[0];
-    const closed = [first, second].map(
+  it("closes every port it served when disposed", async () => {
+    const closed = [connectedPort(), connectedPort()].map(
       (port) => new Promise<void>((resolve) => port.addEventListener("close", () => resolve())),
     );
     agent.dispose();
     await Promise.all(closed);
   });
 
-  it("ignores a connect from the page itself or another frame, without using up the handoff", () => {
-    post(window, CONNECT);
-    post(frameWindow(), CONNECT);
-    post(null, CONNECT);
-    post(parent, { ...CONNECT, v: 2 });
-    post(parent, { ...CONNECT, source: "hf-preview" });
-    expect(handoff).not.toHaveBeenCalled();
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
+  it("offers no port on a top-level page, where the page is its own parent", () => {
+    const posted = vi.spyOn(window, "postMessage");
+    offerEditingPort(window);
+    expect(posted).not.toHaveBeenCalled();
   });
 
-  it("keeps the parent's port when another frame asks after it", async () => {
-    const port = connectedPort();
-    post(frameWindow(), CONNECT);
-    post(window, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
-    expect(await ask(port, { v: 1, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
-  });
-
-  it("never hands off on a top-level page, where the page is its own parent", () => {
-    const selfPost = vi.spyOn(window, "postMessage").mockImplementation(() => {});
-    const topLevel = installEditingAgent(window);
-    try {
-      post(window, CONNECT);
-      expect(selfPost).not.toHaveBeenCalled();
-    } finally {
-      topLevel.dispose();
-      selfPost.mockRestore();
-    }
-  });
-
-  it("never hands off in a document its server answered to another site", () => {
+  it("never serves in a document its server answered to another site", async () => {
     const mark = document.createElement("meta");
     mark.name = PREVIEW_FOR_ANOTHER_SITE_META;
     document.head.appendChild(mark);
     try {
-      post(parent, CONNECT);
-      expect(handoff).not.toHaveBeenCalled();
+      expect(await served(connectedPort())).toBe(false);
     } finally {
       mark.remove();
     }
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
+    expect(await served(connectedPort())).toBe(true);
   });
 
-  it("never hands off in a document Studio's preview server did not mark", () => {
+  it("never serves in a document Studio's preview server did not mark", async () => {
     studioMark.remove();
     try {
-      post(parent, CONNECT);
-      expect(handoff).not.toHaveBeenCalled();
+      expect(await served(connectedPort())).toBe(false);
     } finally {
       document.head.append(studioMark);
     }
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
+    expect(await served(connectedPort())).toBe(true);
   });
 
-  it("stops listening for a connect once disposed", () => {
+  it("serves no port offered once disposed", async () => {
     agent.dispose();
-    post(parent, CONNECT);
-    expect(handoff).not.toHaveBeenCalled();
+    expect(await served(connectedPort())).toBe(false);
   });
 
   it("answers each request kind from the runtime's state", async () => {

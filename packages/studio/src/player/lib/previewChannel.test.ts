@@ -1,12 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  MAX_FONT_FACES,
-  MAX_QUERY_MATCHES,
-  PAGE_LEFT,
-  PAGE_SHOWN,
-} from "@hyperframes/core/runtime/editing-port";
+import { MAX_FONT_FACES, MAX_QUERY_MATCHES } from "@hyperframes/core/runtime/editing-port";
 import { MAX_FRAME_CLIPS } from "./manifestClips";
 import {
   AGENT_PROBE_MS,
@@ -87,9 +82,9 @@ function refusingFrame() {
       port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
         if (event.data.kind === "runtime-snapshot") return;
         if (event.data.kind === "hello")
-          return port.postMessage({ v: 2, id: event.data.id, ok: true });
+          return port.postMessage({ v: 1, id: event.data.id, ok: true });
         const error = { code: "invalid-params", message: "bad params" };
-        port.postMessage({ v: 2, id: event.data.id, ok: false, error });
+        port.postMessage({ v: 1, id: event.data.id, ok: false, error });
       };
     });
   closers.push(serveEditingRequests(frame, () => null, refuse));
@@ -202,66 +197,198 @@ describe("previewEditingClient", () => {
     expect(handed).toHaveBeenCalledOnce();
   });
 
-  it("opens a channel only for the load that follows Studio's first write to the frame", async () => {
-    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+  /** A frame whose pages post Studio an editing port each, as the runtime does; `asked` holds each port's requests. */
+  function offeringFrame(srcBeforeWatch?: string) {
+    const posted = vi.fn();
+    const frame: Record<string, unknown> = { postMessage: posted };
+    const iframe = detachedFakeIframe(frame);
+    if (srcBeforeWatch) iframe.setAttribute("src", srcBeforeWatch);
     closers.push(watchStudioNavigations(iframe));
-    iframe.setAttribute("src", "/api/projects/demo/preview");
-    await Promise.resolve();
-    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
-    iframe.dispatchEvent(new Event("load"));
-    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).resolves.toEqual({
-      waited: false,
-    });
-    const posted = vi.spyOn(iframe.contentWindow!, "postMessage");
+    const asked: string[][] = [];
+    const offer = () => {
+      const { port1: page, port2: studio } = new MessageChannel();
+      const kinds: string[] = [];
+      asked.push(kinds);
+      closers.push(() => page.close());
+      page.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+        kinds.push(event.data.kind);
+        page.postMessage({ v: 1, id: event.data.id, ok: true, result: { waited: false } });
+      };
+      const data = { source: "hf-preview", type: "editing-port", v: 1 };
+      window.dispatchEvent(
+        new MessageEvent("message", { source: frame as unknown as Window, data, ports: [studio] }),
+      );
+    };
+    const write = async (src: string) => {
+      iframe.setAttribute("src", src);
+      await Promise.resolve();
+    };
+    const load = () => iframe.dispatchEvent(new Event("load"));
+    const waited = () => previewEditingClient(iframe).request("wait-for-seek", {});
+    return { iframe, posted, asked, offer, write, load, waited };
+  }
 
-    iframe.setAttribute("src", "/api/projects/demo/preview?again=1");
-    await Promise.resolve();
-    fromFrame(frame, { type: PAGE_LEFT, page: "studios" });
-    iframe.dispatchEvent(new Event("load"));
-    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).rejects.toMatchObject({
-      code: "disposed",
-    });
+  // fails without the fix: a page that reopened itself before load got the channel Studio offered it.
+  it("talks only over the first port offered after Studio's only write, from that write's load", async () => {
+    const frame = offeringFrame();
+    frame.offer();
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.asked).toEqual([[], ["hello", "wait-for-seek"], []]);
 
-    iframe.dispatchEvent(new Event("load"));
-    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).rejects.toMatchObject({
-      code: "disposed",
-    });
-    expect(posted).not.toHaveBeenCalled();
-    expect(handed).toHaveBeenCalledOnce();
+    await frame.write("/api/projects/demo/preview?again=1");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked[3]).toEqual([]);
+    expect(frame.posted).not.toHaveBeenCalled();
   });
 
-  it("opens no channel to a page that replaced Studio's before its own load", async () => {
-    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
-    const stop = watchStudioNavigations(iframe);
-    closers.push(stop);
-    const posted = vi.spyOn(iframe.contentWindow!, "postMessage");
-    fromFrame(frame, { type: PAGE_SHOWN, page: "before" });
-    iframe.setAttribute("src", "/api/projects/demo/preview");
-    await Promise.resolve();
-    fromFrame(frame, { type: PAGE_LEFT, page: "before" });
-    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
-    fromFrame(frame, { type: PAGE_LEFT, page: "studios" });
-    fromFrame(frame, { type: PAGE_SHOWN, page: "posted by the page that came next" });
-    iframe.dispatchEvent(new Event("load"));
-    const client = previewEditingClient(iframe);
-    await expect(client.request("wait-for-seek", {})).rejects.toMatchObject({ code: "disposed" });
-    expect(posted).not.toHaveBeenCalled();
-    expect(handed).not.toHaveBeenCalled();
+  // fails without the fix: Studio only took a port offered at load, which no released runtime offers.
+  it("edits a page on a released runtime, which hands over its port only when asked", async () => {
+    const frame = offeringFrame();
+    frame.posted.mockImplementation((data: unknown) => {
+      expect(data).toEqual({ source: "hf-parent", type: "editing-connect", v: 1 });
+      frame.offer();
+    });
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.posted).toHaveBeenCalledOnce();
   });
 
-  it("keeps the channel when the page Studio navigated away from says it left", async () => {
-    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
-    closers.push(watchStudioNavigations(iframe));
-    fromFrame(frame, { type: PAGE_SHOWN, page: "before" });
-    iframe.setAttribute("src", "/api/projects/demo/preview");
-    await Promise.resolve();
-    fromFrame(frame, { type: PAGE_LEFT, page: "before" });
-    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
-    iframe.dispatchEvent(new Event("load"));
-    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).resolves.toEqual({
-      waited: false,
-    });
-    expect(handed).toHaveBeenCalledOnce();
+  it("asks nothing of a page whose runtime posted its port, so only that port is taken", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    frame.offer();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.posted).not.toHaveBeenCalled();
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  it("holds a client made before the write's load until that load, and asks nothing of the frame before it", async () => {
+    const frame = offeringFrame();
+    frame.load();
+    await frame.write("/api/projects/demo/preview");
+    const asking = frame.waited();
+    frame.offer();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(frame.asked).toEqual([[]]);
+    frame.load();
+    await expect(asking).resolves.toEqual({ waited: false });
+    expect(frame.posted).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the early client lived on into Studio's page, past what it set up for the empty one.
+  it("ends a client made before Studio's write, and serves the written page with a fresh one", async () => {
+    const frame = offeringFrame("about:blank");
+    const early = previewEditingClient(frame.iframe);
+    await expect(early.ready).rejects.toMatchObject({ code: "disposed" });
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    expect(previewEditingClient(frame.iframe)).not.toBe(early);
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+  });
+
+  it("counts a write made earlier in the same task when a client is made", async () => {
+    const frame = offeringFrame();
+    frame.iframe.setAttribute("src", "/api/projects/demo/preview");
+    const asking = frame.waited();
+    frame.offer();
+    frame.load();
+    await expect(asking).resolves.toEqual({ waited: false });
+  });
+
+  // fails without the fix: a load processed before the runtime's queued offer left the load with no channel.
+  it("takes the runtime's port when its offer arrives just after the write's load", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const asking = frame.waited();
+    frame.load();
+    frame.offer();
+    frame.offer();
+    await expect(asking).resolves.toEqual({ waited: false });
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  // fails without the fix: the read's own one-second probe answered null while the load was still to come.
+  it("answers a read asked before a slow load from the port offered just after that load", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const answer = previewAnswer(frame.iframe, "wait-for-seek", {});
+    await new Promise((resolve) => setTimeout(resolve, AGENT_PROBE_MS + 200));
+    frame.load();
+    frame.offer();
+    await expect(answer).resolves.toEqual({ waited: false });
+  });
+
+  // fails without the fix: a written frame that never loaded held the read with no timer running.
+  it("answers a read on a written frame that never loads at the read's own timeout, as a timeout", async () => {
+    const misses = watchMisses();
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const started = Date.now();
+    await expect(previewAnswer(frame.iframe, "wait-for-seek", {}, 100)).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(400);
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "timeout" }]);
+  });
+
+  it("gives a read whose load came late only what is left of its timeout for the answer", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const started = Date.now();
+    const answer = previewAnswer(frame.iframe, "wait-for-seek", {}, 250);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const { port1: page, port2: studio } = new MessageChannel();
+    closers.push(() => page.close());
+    page.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+      const reply = { v: 1, id: event.data.id, ok: true, result: { waited: false } };
+      if (event.data.kind === "hello") page.postMessage(reply);
+      else setTimeout(() => page.postMessage(reply), 150);
+    };
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.iframe.contentWindow,
+        data: { source: "hf-preview", type: "editing-port", v: 1 },
+        ports: [studio],
+      }),
+    );
+    frame.load();
+    await expect(answer).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(330);
+  });
+
+  it("takes no port that arrives after a later load of the frame", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    frame.load();
+    frame.offer();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked).toEqual([[]]);
+  });
+
+  it("takes no port that arrives after the wait the write's load gives it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const frame = offeringFrame();
+      await frame.write("/api/projects/demo/preview");
+      frame.load();
+      vi.advanceTimersByTime(AGENT_PROBE_MS);
+      frame.offer();
+      await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+      expect(frame.asked).toEqual([[]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends an opaque frame's loop start over the port, only when it changes", async () => {
@@ -298,11 +425,11 @@ describe("previewEditingClient", () => {
     expect(Date.now() - started).toBeLessThan(AGENT_PROBE_MS + 500);
   });
 
-  it("answers a frame whose runtime never came at once, rather than after another probe", async () => {
+  it("answers at once for a frame whose load brought no runtime port", async () => {
     const { iframe } = opaqueFrame();
     const started = Date.now();
     await previewSeekPainted(iframe, 15_000);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(AGENT_PROBE_MS - 50);
+    expect(Date.now() - started).toBeLessThan(100);
     const again = Date.now();
     await previewSeekPainted(iframe, 15_000);
     expect(Date.now() - again).toBeLessThan(100);
@@ -372,6 +499,8 @@ describe("previewEditingClient", () => {
       queueMicrotask(() => {
         port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
           if (event.data.kind === "runtime-snapshot") return;
+          if (event.data.kind === "hello")
+            return port.postMessage({ v: 1, id: event.data.id, ok: true });
           const error = { code: "invalid-params", message: "timing value too long" };
           port.postMessage({ v: 1, id: event.data.id, ok: false, error });
         };

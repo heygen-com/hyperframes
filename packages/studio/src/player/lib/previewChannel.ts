@@ -1,9 +1,11 @@
 // Runtime-state reads over a preview frame's editing port; an opaque frame's window is out of reach.
 import {
   createEditingPortClient,
+  EDITING_CONNECT,
+  EDITING_PORT,
+  EDITING_PROTOCOL_VERSION,
+  EDITING_REQUEST_TIMEOUT_MS,
   EditingPortError,
-  PAGE_LEFT,
-  PAGE_SHOWN,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
   type EditingParams,
@@ -38,50 +40,105 @@ const beforeOtherLoadHandlers = { capture: true } as const;
 type StudioLoads = {
   writes: number;
   wrote: boolean;
-  shown: Set<unknown>;
-  shownPageLeft: boolean;
-  open: Promise<boolean>;
+  offered: MessagePort | null;
+  awaiting: ReturnType<typeof setTimeout> | null;
+  takeWrites: () => void;
+  port: Promise<MessagePort | null>;
+  settle: ((port: MessagePort | null) => void) | null;
+  unclaimed: MessagePort | null;
 };
 const studioLoads = new WeakMap<HTMLIFrameElement, StudioLoads>();
+
+function portOffer(event: MessageEvent<unknown>): MessagePort | null {
+  const data = event.data as { source?: unknown; type?: unknown; v?: unknown } | null;
+  if (data?.source !== "hf-preview" || data.type !== EDITING_PORT) return null;
+  return data.v === EDITING_PROTOCOL_VERSION && event.ports.length === 1 ? event.ports[0]! : null;
+}
 
 export function watchStudioNavigations(iframe: HTMLIFrameElement): () => void {
   if (studioLoads.has(iframe)) return () => {};
   const state: StudioLoads = {
     writes: 0,
     wrote: false,
-    shown: new Set(),
-    shownPageLeft: false,
-    open: Promise.resolve(true),
+    offered: null,
+    awaiting: null,
+    takeWrites: () => {},
+    port: null!,
+    settle: null,
+    unclaimed: null,
   };
+  state.port = new Promise((resolve) => (state.settle = resolve));
   studioLoads.set(iframe, state);
-  const writes = new MutationObserver(() => {
+  const hand = (port: MessagePort | null) => {
+    if (state.awaiting) clearTimeout(state.awaiting);
+    state.awaiting = null;
+    state.unclaimed?.close();
+    state.unclaimed = state.settle ? null : port;
+    if (state.settle) state.settle(port);
+    else state.port = Promise.resolve(port);
+    state.settle = null;
+  };
+  const onWrite = () => {
     state.writes += 1;
     state.wrote = true;
-    state.shown.clear();
-    state.shownPageLeft = false;
-  });
-  writes.observe(iframe, { attributeFilter: ["src", "srcdoc"] });
-  const onPageLife = (event: MessageEvent<unknown>) => {
-    const data = event.data as { source?: unknown; type?: unknown; page?: unknown } | null;
-    if (event.source !== iframe.contentWindow || data?.source !== "hf-preview") return;
-    if (data.type === PAGE_SHOWN) state.shown.add(data.page);
-    else if (data.type === PAGE_LEFT && state.shown.has(data.page)) state.shownPageLeft = true;
+    state.offered?.close();
+    state.offered = null;
   };
-  window.addEventListener("message", onPageLife);
+  const writes = new MutationObserver(onWrite);
+  writes.observe(iframe, { attributeFilter: ["src", "srcdoc"] });
+  state.takeWrites = () => void (writes.takeRecords().length && onWrite());
+  const onOffer = (event: MessageEvent<unknown>) => {
+    if (event.source !== iframe.contentWindow) return;
+    const port = portOffer(event);
+    if (!port) return;
+    if (state.awaiting) hand(port);
+    else if (state.wrote && state.writes === 1 && !state.offered) state.offered = port;
+    else port.close();
+  };
+  window.addEventListener("message", onOffer);
   const onLoad = () => {
-    const firstWriteLoaded = state.wrote && state.writes === 1;
+    const frameEmptyFirstDocument = state.writes === 0;
+    if (frameEmptyFirstDocument) return;
+    const writesLoad = state.wrote && state.writes === 1;
+    const port = writesLoad ? state.offered : null;
     state.wrote = false;
-    state.open = new Promise((resolve) =>
-      setTimeout(() => resolve(firstWriteLoaded && !state.shownPageLeft)),
-    );
+    state.offered = null;
+    if (writesLoad && !port) {
+      state.awaiting = setTimeout(() => hand(null), AGENT_PROBE_MS);
+      askReleasedRuntime(iframe);
+      return;
+    }
+    hand(port);
   };
   iframe.addEventListener("load", onLoad, beforeOtherLoadHandlers);
   return () => {
     writes.disconnect();
-    window.removeEventListener("message", onPageLife);
+    window.removeEventListener("message", onOffer);
     iframe.removeEventListener("load", onLoad, beforeOtherLoadHandlers);
+    if (state.awaiting) clearTimeout(state.awaiting);
+    state.offered?.close();
+    state.unclaimed?.close();
+    state.settle?.(null);
     studioLoads.delete(iframe);
   };
+}
+
+function askReleasedRuntime(iframe: HTMLIFrameElement): void {
+  try {
+    iframe.contentWindow?.postMessage(
+      { source: "hf-parent", type: EDITING_CONNECT, v: EDITING_PROTOCOL_VERSION },
+      "*",
+    );
+  } catch {}
+}
+
+const testPorts = new WeakMap<HTMLIFrameElement, () => MessagePort>();
+export function openPreviewPortsForTests(
+  iframe: HTMLIFrameElement,
+  open: () => MessagePort,
+): () => void {
+  testPorts.set(iframe, open);
+  return () => testPorts.delete(iframe);
 }
 
 export type PreviewRequestMiss = {
@@ -118,8 +175,19 @@ function reportMiss(kind: EditingRequestKind, outcome: PreviewRequestMiss["outco
 export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClient {
   const open = clients.get(iframe);
   if (open) return open.client;
-  const gate = studioLoads.get(iframe)?.open;
-  const client = createEditingPortClient(gate ? { iframe, gate } : { iframe });
+  const loads = studioLoads.get(iframe);
+  loads?.takeWrites();
+  const emptyFirstDocument = loads?.writes === 0;
+  const opened = emptyFirstDocument ? undefined : testPorts.get(iframe)?.();
+  const beforeLoad = !opened && !emptyFirstDocument && !!loads?.settle;
+  const port = opened
+    ? Promise.resolve(opened)
+    : (!emptyFirstDocument && loads?.port) || Promise.resolve(null);
+  if (loads && !emptyFirstDocument) {
+    loads.port = Promise.resolve(null);
+    loads.unclaimed = null;
+  }
+  const client = createEditingPortClient({ port });
   const onTextEditSelection = client.onTextEditSelection;
   client.onTextEditSelection = (listener) =>
     onTextEditSelection((event) => listener(frameColoursOnly(event)));
@@ -130,13 +198,19 @@ export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClie
     if (startedAt !== null) void sent.catch((err) => reportMiss(kind, missOutcome(err), startedAt));
     return sent;
   };
+  if (emptyFirstDocument) return client;
   const retire = () => {
     iframe.removeEventListener("load", retire, beforeOtherLoadHandlers);
     client.dispose();
     if (clients.get(iframe)?.client === client) clients.delete(iframe);
   };
   clients.set(iframe, { client, retire });
-  iframe.addEventListener("load", retire, { ...beforeOtherLoadHandlers, once: true });
+  const retireOnNextLoad = () => {
+    if (clients.get(iframe)?.client === client)
+      iframe.addEventListener("load", retire, { ...beforeOtherLoadHandlers, once: true });
+  };
+  if (beforeLoad) void port.then(retireOnNextLoad);
+  else retireOnNextLoad();
   return client;
 }
 
@@ -225,23 +299,11 @@ function agentConnectedInCallOrder(client: EditingPortClient): boolean | Promise
 }
 
 async function probeAgent(client: EditingPortClient): Promise<boolean> {
-  client.ready.then(
-    () => agents.set(client, true),
-    () => agents.set(client, false),
+  const connected = await client.ready.then(
+    () => true,
+    () => false,
   );
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const probe = new Promise<boolean>(
-    (resolve) => (timer = setTimeout(resolve, AGENT_PROBE_MS, false)),
-  );
-  const connected = await Promise.race([
-    client.ready.then(
-      () => true,
-      () => false,
-    ),
-    probe,
-  ]);
-  clearTimeout(timer);
-  if (!agents.has(client)) agents.set(client, connected);
+  agents.set(client, connected);
   return connected;
 }
 
@@ -268,10 +330,20 @@ export async function previewAnswer<K extends EditingRequestKind>(
       : noRuntime(kind, startedAt);
   const turn = (earlier ?? Promise.resolve()).then(() => connected);
   turnsWaiting.set(client, turn);
-  const ready = await turn;
+  const budget = timeoutMs ?? EDITING_REQUEST_TIMEOUT_MS;
+  const calledAt = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<"late">((resolve) => (timer = setTimeout(resolve, budget, "late")));
+  const ready = await Promise.race([turn, outOfTime]);
+  clearTimeout(timer);
   if (turnsWaiting.get(client) === turn) turnsWaiting.delete(client);
+  if (ready === "late") {
+    if (startedAt !== null) reportMiss(kind, "timeout", startedAt);
+    return null;
+  }
+  const left = budget - (performance.now() - calledAt);
   return ready
-    ? sendInTurn(client, kind, params, timeoutMs, admit, priority)
+    ? sendInTurn(client, kind, params, left, admit, priority)
     : noRuntime(kind, startedAt);
 }
 
