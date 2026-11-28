@@ -29,7 +29,12 @@ vi.mock("./bridge", () => ({
 import { postRuntimeMessage } from "./bridge";
 import { resetSeekDispatchState, waitForSeekCompletion } from "./adapters/seek-dispatch";
 import { resetCopyReporting } from "./previewCopies";
-import { STUDIO_PREVIEW_CAPTURE_MODE, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
+import {
+  CAPTURE_STILL_ATTR,
+  CAPTURE_STILLS,
+  STUDIO_PREVIEW_CAPTURE_MODE,
+  STUDIO_PREVIEW_MARK_META,
+} from "../studioPreviewMark";
 
 const postRuntimeMessageMock = vi.mocked(postRuntimeMessage);
 
@@ -77,6 +82,9 @@ function isProxied(el: HTMLMediaElement): boolean {
 const settle = () => new Promise((resolveSettle) => setTimeout(resolveSettle, 0));
 
 const STILL = "data:image/jpeg;base64,c3RpbGw=";
+/** The server's answer for a still, and the poster a sealed frame shows from it. */
+const jpegStill = () => new Response("jpeg", { headers: { "Content-Type": "image/jpeg" } });
+const JPEG_STILL = "data:image/jpeg;base64,anBlZw==";
 /** The element shows a frame, and a 2D canvas can draw it (jsdom has none). */
 function showingFrame(el: HTMLVideoElement) {
   Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
@@ -716,6 +724,292 @@ describe("waiting for the proxy copy", () => {
     expect(active.hasAttribute("poster")).toBe(false);
   });
 
+  describe("the still a copy waits behind", () => {
+    const atPlayhead = (el: HTMLVideoElement) =>
+      syncRuntimeMedia({
+        clips: [
+          {
+            el,
+            start: 0,
+            mediaStart: 4,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: false,
+        playbackRate: 1,
+      });
+    /** The still answers at once; the copy is made after the first ask and served from then on. */
+    const routeServedLater = () => {
+      let served = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (new URL(String(input), document.baseURI).searchParams.has("hf-proxy-still"))
+            return jpegStill();
+          if (served) return new Response("x", { status: 206 });
+          served = true;
+          return new Response(null, { status: 202, headers: { "Retry-After": "2" } });
+        }),
+      );
+    };
+
+    for (const origin of ["null", "http://localhost:3000"]) {
+      // fails without the fix: the copy swap kept the runtime's still as the page's own poster and put it back after
+      // the still was dropped, so the clip kept a stale still (open) or its fetched still (sealed) as its poster.
+      it(`never puts its still back once dropped, when the copy draws only after seeking (origin ${origin})`, async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("origin", origin);
+        routeServedLater();
+        const el = createVideo("/active.mp4");
+        showingFrame(el);
+        atPlayhead(el);
+
+        swapToProxy(el, HEVC_ENTRY, "proactive");
+        await vi.advanceTimersByTimeAsync(10);
+        expect(el.getAttribute("poster")).toMatch(
+          origin === "null" ? /^data:image\/jpeg;base64,/ : /hf-proxy-still=5\.0/,
+        );
+        await vi.advanceTimersByTimeAsync(10_000);
+        Object.defineProperty(el, "seeking", { configurable: true, value: true });
+        el.dispatchEvent(new Event("loadeddata"));
+        await vi.advanceTimersByTimeAsync(0);
+        Object.defineProperty(el, "seeking", { configurable: true, value: false });
+        el.dispatchEvent(new Event("seeked"));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(el.hasAttribute("poster")).toBe(false);
+      });
+    }
+
+    // fails without the fix: the copy landing removed whatever poster the clip had, the page's own included.
+    it("keeps a poster the page sets while the copy is made", async () => {
+      vi.useFakeTimers();
+      routeServedLater();
+      const el = createVideo("/active.mp4");
+      atPlayhead(el);
+
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(0);
+      el.setAttribute("poster", "/cover.jpg");
+      await vi.advanceTimersByTimeAsync(10_000);
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.getAttribute("poster")).toBe("/cover.jpg");
+    });
+
+    const servedCopy = async (origin: string) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("origin", origin);
+      routeServedLater();
+      const el = createVideo("/active.mp4");
+      atPlayhead(el);
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.hasAttribute("poster")).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(el.getAttribute("src")).toContain("hf-proxy=");
+      return el;
+    };
+
+    for (const origin of ["null", "http://localhost:3000"]) {
+      // fails without the fix: only the copy drawing or failing dropped the still, so a clip that left the page
+      // after its copy was served kept the still (a sealed frame's full image) as its poster.
+      it(`drops its still when the clip leaves the page after its copy is served (origin ${origin})`, async () => {
+        const el = await servedCopy(origin);
+        el.remove();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(el.hasAttribute("poster")).toBe(false);
+      });
+
+      it(`drops its still when the clip gets another file before its copy draws (origin ${origin})`, async () => {
+        const el = await servedCopy(origin);
+        el.dispatchEvent(new Event("emptied"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(el.hasAttribute("poster")).toBe(true);
+
+        el.setAttribute("src", "/other.mp4");
+        el.dispatchEvent(new Event("emptied"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(el.hasAttribute("poster")).toBe(false);
+      });
+    }
+
+    it("keeps a poster the page sets when the clip leaves the page before its copy draws", async () => {
+      const el = await servedCopy("null");
+      el.setAttribute("poster", "/cover.jpg");
+      el.remove();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.getAttribute("poster")).toBe("/cover.jpg");
+    });
+  });
+
+  describe("in a sealed frame", () => {
+    const atPlayhead = (el: HTMLVideoElement) =>
+      syncRuntimeMedia({
+        clips: [
+          {
+            el,
+            start: 0,
+            mediaStart: 4,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: false,
+        playbackRate: 1,
+      });
+    /** The proxy route: the still answers when `stillAnswer` settles, the copy is still being made. */
+    const routeWithStill = (stillAnswer: Promise<Response>) => {
+      const route = vi.fn(async (input: RequestInfo | URL) =>
+        new URL(String(input), document.baseURI).searchParams.has("hf-proxy-still")
+          ? stillAnswer
+          : new Response(null, { status: 202, headers: { "Retry-After": "2" } }),
+      );
+      vi.stubGlobal("fetch", route);
+      return route;
+    };
+    const stillAsked = (route: ReturnType<typeof routeWithStill>) =>
+      route.mock.calls
+        .map(([input]) => new URL(String(input), document.baseURI))
+        .find((url) => url.searchParams.has("hf-proxy-still"));
+
+    // fails without the fix: the still's URL became the poster, and the browser held that load back in a sealed frame
+    // for as long as the copy took, so the clip showed nothing where its frame had been.
+    it("fetches the still and shows it from the answer, then drops it with the copy", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("origin", "null");
+      const route = routeWithStill(Promise.resolve(jpegStill()));
+      const el = createVideo("/active.mp4");
+      atPlayhead(el);
+
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(stillAsked(route)?.searchParams.get("hf-proxy-still")).toBe("5.0");
+      expect(el.getAttribute("poster")).toBe(JPEG_STILL);
+
+      route.mockImplementation(async () => new Response("x", { status: 206 }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.hasAttribute("poster")).toBe(false);
+    });
+
+    // fails without the fix: the answer replaced a poster the page set while the still was being fetched, and the
+    // copy landing then removed the page's poster.
+    it("keeps a poster the page sets while the still is fetched", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("origin", "null");
+      let answerStill: (res: Response) => void = () => {};
+      const route = routeWithStill(new Promise((answer) => (answerStill = answer)));
+      const el = createVideo("/active.mp4");
+      atPlayhead(el);
+
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(0);
+      el.setAttribute("poster", "/cover.jpg");
+      answerStill(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.getAttribute("poster")).toBe("/cover.jpg");
+
+      route.mockImplementation(async () => new Response("x", { status: 206 }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.getAttribute("poster")).toBe("/cover.jpg");
+    });
+
+    it("never shows a still that answers after its copy has landed", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("origin", "null");
+      let answerStill: (res: Response) => void = () => {};
+      const route = routeWithStill(new Promise((answer) => (answerStill = answer)));
+      const el = createVideo("/active.mp4");
+      atPlayhead(el);
+
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(0);
+      route.mockImplementation(async () => new Response("x", { status: 206 }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      answerStill(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.hasAttribute("poster")).toBe(false);
+    });
+  });
+
+  describe("on a hidden capture page", () => {
+    const clipAt = (el: HTMLVideoElement) =>
+      syncRuntimeMedia({
+        clips: [
+          {
+            el,
+            start: 0,
+            mediaStart: 4,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: false,
+        playbackRate: 1,
+      });
+    const onCapturePage = () => {
+      const mark = document.head.appendChild(document.createElement("meta"));
+      mark.name = STUDIO_PREVIEW_MARK_META;
+      mark.content = STUDIO_PREVIEW_CAPTURE_MODE;
+    };
+
+    // fails without the fix: a thumbnail capture page asked for its copy ahead of the rest whenever its clip was at the
+    // playhead, and the server made it before the copy the person's preview was waiting on.
+    it("asks for its copy behind the rest, even with the clip at the playhead", async () => {
+      vi.useFakeTimers();
+      onCapturePage();
+      const route = stubProxyRoute(202, 206);
+      const el = createVideo("/clip.mov");
+      clipAt(el);
+
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(route.mock.calls.map((call) => (call[1] as RequestInit).headers)).toEqual([
+        { Range: "bytes=0-0", "X-HF-Proxy-Priority": "0" },
+        { Range: "bytes=0-0", "X-HF-Proxy-Priority": "0" },
+      ]);
+    });
+
+    // `hyperframes check` pages carry the same capture mark, and audit each sample time with the copy's frames.
+    it("still swaps to its copy once it is served", async () => {
+      vi.useFakeTimers();
+      onCapturePage();
+      stubProxyRoute(206);
+      const el = createVideo("/clip.mov");
+      clipAt(el);
+
+      swapToProxy(el, HEVC_ENTRY, "proactive");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(proxyVariant(el)).toBe("h264");
+      expect(el.load).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("ignores the original's own metadata and error while the copy is being made", async () => {
     vi.useFakeTimers();
     window.__HF_MEDIA_CODEC_MAP__ = {};
@@ -1262,6 +1556,106 @@ describe("preview quality: lighter copies of heavy files", () => {
     }
     const making = () => new Response(null, { status: 202, headers: { "Retry-After": "2" } });
 
+    for (const origin of ["null", "http://localhost:3000"]) {
+      // A held clip whose newer copy started with no src gets its file back, not an empty src, so its file's first
+      // frame drops the still.
+      it(`drops its still once its file draws again, after a copy that started with no src (origin ${origin})`, async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("origin", origin);
+        let made = false;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string) => {
+            if (String(url).includes("hf-proxy-still")) return jpegStill();
+            if (!String(url).includes("hf-proxy")) return new Response("x", { status: 206 });
+            return made ? new Response("x", { status: 206 }) : making();
+          }),
+        );
+        // Heavy below Full, not oversized at Full: Full puts the original back.
+        const staged = await stage({ "/video.mp4": MID });
+        const el = staged.video();
+        const media = await import("./media");
+        media.syncRuntimeMedia({
+          getCompositionDuration: () => 0,
+          clips: [
+            {
+              el,
+              start: 0,
+              mediaStart: 4,
+              duration: 10,
+              end: 10,
+              volume: null,
+              playbackRate: 1,
+              loop: false,
+              sourceDuration: null,
+            },
+          ],
+          timeSeconds: 1,
+          playing: false,
+          playbackRate: 1,
+        });
+        staged.setPreviewQuality(0.5);
+        await vi.advanceTimersByTimeAsync(0);
+        // The level drops again while the clip is held: the new copy's job starts with no src on the clip.
+        staged.setPreviewQuality(0.25);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(el.hasAttribute("src")).toBe(false);
+        expect(el.hasAttribute("poster")).toBe(true);
+
+        made = true;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(params(el).get("hf-proxy-light")).toBe("1");
+        staged.setPreviewQuality(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(el.getAttribute("src")).toBe("/video.mp4");
+        el.dispatchEvent(new Event("loadeddata"));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(el.hasAttribute("poster")).toBe(false);
+      });
+
+      it(`drops its still when the clip leaves the page while its copy is made (origin ${origin})`, async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("origin", origin);
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string) =>
+            String(url).includes("hf-proxy-still") ? jpegStill() : making(),
+          ),
+        );
+        const staged = await stage({ "/video.mp4": HEAVY });
+        const el = staged.video();
+        const media = await import("./media");
+        media.syncRuntimeMedia({
+          getCompositionDuration: () => 0,
+          clips: [
+            {
+              el,
+              start: 0,
+              mediaStart: 4,
+              duration: 10,
+              end: 10,
+              volume: null,
+              playbackRate: 1,
+              loop: false,
+              sourceDuration: null,
+            },
+          ],
+          timeSeconds: 1,
+          playing: false,
+          playbackRate: 1,
+        });
+        staged.maybeProxyProactively(el);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(el.hasAttribute("poster")).toBe(true);
+
+        el.remove();
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(el.hasAttribute("poster")).toBe(false);
+      });
+    }
+
     it("never loads the file while its copy is made, and plays a copy at the shown box", async () => {
       let made = false;
       const { el, proxySrc } = await waitingForItsCopy(() =>
@@ -1292,6 +1686,310 @@ describe("preview quality: lighter copies of heavy files", () => {
       } finally {
         mark.remove();
       }
+    });
+
+    describe("on a one-shot capture page that asked for stills", () => {
+      const marks: HTMLMetaElement[] = [];
+      beforeEach(() => {
+        for (const [name, content] of [
+          [STUDIO_PREVIEW_MARK_META, STUDIO_PREVIEW_CAPTURE_MODE],
+          [CAPTURE_STILLS, ""],
+        ]) {
+          const mark = document.head.appendChild(document.createElement("meta"));
+          mark.name = name!;
+          mark.content = content!;
+          marks.push(mark);
+        }
+      });
+      afterEach(() => marks.splice(0).forEach((mark) => mark.remove()));
+
+      const loads: Array<{
+        url: string;
+        onload: (() => void) | null;
+        onerror: (() => void) | null;
+      }> = [];
+      async function capturedAt(seconds: number, facts = HEAVY) {
+        loads.length = 0;
+        vi.stubGlobal(
+          "Image",
+          class {
+            onload: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            url = "";
+            set src(url: string) {
+              this.url = url;
+              loads.push(this);
+            }
+          },
+        );
+        vi.useFakeTimers();
+        const fetches = vi.fn(async () => new Response("x", { status: 206 }));
+        vi.stubGlobal("fetch", fetches);
+        const staged = await stage({ "/video.mp4": facts });
+        const el = staged.video();
+        staged.maybeProxyProactively(el);
+        const media = await import("./media");
+        const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
+        media.syncRuntimeMedia({
+          clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
+          timeSeconds: seconds,
+          playing: false,
+          playbackRate: 1,
+          getCompositionDuration: () => 0,
+        });
+        const seeks = await import("./adapters/seek-dispatch");
+        let captured = false;
+        void seeks.waitForSeekCompletion().then(() => (captured = true));
+        staged.standInCaptureStill(el, true);
+        await vi.advanceTimersByTimeAsync(100);
+        return { el, fetches, captured: () => captured, standIn: staged.standInCaptureStill };
+      }
+
+      // fails without the fix: the page decoded each 4K original on screen to paint a frame taken at tile size; three
+      // such clips at once took a Desktop poster page to 3.1 GB, and its memory guard closed it before the poster.
+      it("never loads a file twice its box, and shows the server's frame at the playhead, which the capture waits for", async () => {
+        const { el, fetches, captured } = await capturedAt(1.25);
+
+        expect([el.hasAttribute("src"), fetches.mock.calls.length]).toEqual([false, 0]);
+        const poster = new URL(el.getAttribute("poster")!, document.baseURI);
+        expect([...poster.searchParams]).toEqual([
+          ["hf-proxy", "auto"],
+          ["hf-proxy-box", "2048x1218"],
+          ["hf-proxy-light", "1"],
+          ["hf-proxy-still", "5.250"],
+        ]);
+        expect(loads.map((load) => load.url)).toEqual([poster.href]);
+        expect([captured(), el.hasAttribute(CAPTURE_STILL_ATTR)]).toEqual([false, false]);
+        loads[0]!.onload!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect([captured(), el.hasAttribute(CAPTURE_STILL_ATTR)]).toEqual([true, true]);
+      });
+
+      // fails without the fix: the visibility pass gave a stilled clip on screen its file turn, decoding the original.
+      it("never gives a clip its still stands in for its file turn", async () => {
+        const { el } = await capturedAt(1.25);
+        const { decideFileTurn } = await import("./mediaProxy");
+
+        decideFileTurn(el, true);
+
+        expect(el.hasAttribute("src")).toBe(false);
+      });
+
+      // fails without the fix: a still the server failed to cut released the capture with the clip marked drawn and no
+      // source, so the frame showed nothing where the clip was.
+      it("decodes its own file when the server cannot cut the frame, and the capture waits for that frame", async () => {
+        const { el, captured } = await capturedAt(1.25);
+
+        loads[0]!.onerror!();
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect([
+          el.getAttribute("src"),
+          el.hasAttribute("poster"),
+          el.hasAttribute(CAPTURE_STILL_ATTR),
+        ]).toEqual(["/video.mp4", false, false]);
+        expect(captured()).toBe(false);
+        el.dispatchEvent(new Event("loadeddata"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(captured()).toBe(true);
+      });
+
+      it("asks for the frame again at each seek, so a page seeked to many times follows them", async () => {
+        const { el, standIn } = await capturedAt(1.25);
+        const media = await import("./media");
+        const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
+        media.syncRuntimeMedia({
+          clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
+          timeSeconds: 3,
+          playing: false,
+          playbackRate: 1,
+          getCompositionDuration: () => 0,
+        });
+        standIn(el, true);
+        standIn(el, true);
+
+        const at = (url: string) => new URL(url).searchParams.get("hf-proxy-still");
+        expect(loads.map((load) => at(load.url))).toEqual(["5.250", "7.000"]);
+      });
+
+      // fails without the fix: the first A was told from the latest A by its address alone, so its late error
+      // undid the latest A's loaded frame and gave the clip its 4K file back.
+      it("takes only the latest ask's answer, after a seek away and back", async () => {
+        const { el, standIn } = await capturedAt(1.25);
+        const media = await import("./media");
+        const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
+        const seek = (timeSeconds: number) => {
+          media.syncRuntimeMedia({
+            clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
+            timeSeconds,
+            playing: false,
+            playbackRate: 1,
+            getCompositionDuration: () => 0,
+          });
+          standIn(el, true);
+        };
+        seek(3);
+        seek(1.25);
+        expect(loads.length).toBe(3);
+
+        loads[2]!.onload!();
+        loads[0]!.onerror!();
+        loads[1]!.onerror!();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect([el.hasAttribute("src"), el.hasAttribute(CAPTURE_STILL_ATTR)]).toEqual([
+          false,
+          true,
+        ]);
+      });
+
+      // fails without the fix: an answer checked only its own ask: once the page set its own poster, a late load marked
+      // that poster drawn, and a late error took it away and gave the clip its 4K file.
+      it("leaves a poster the page set meanwhile alone, whatever the still's answer", async () => {
+        const { el } = await capturedAt(1.25);
+        el.setAttribute("poster", "/own.jpg");
+
+        loads[0]!.onload!();
+        loads[0]!.onerror!();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect([
+          el.getAttribute("poster"),
+          el.hasAttribute("src"),
+          el.hasAttribute(CAPTURE_STILL_ATTR),
+        ]).toEqual(["/own.jpg", false, false]);
+      });
+
+      // fails without the fix: a JPEG has no alpha, so a see-through clip's still covered whatever was behind it.
+      it("keeps a see-through file on its own decode", async () => {
+        const { el } = await capturedAt(1.25, { ...HEAVY, hasAlpha: true });
+
+        expect([el.getAttribute("src"), el.hasAttribute("poster"), loads.length]).toEqual([
+          "/video.mp4",
+          false,
+          0,
+        ]);
+      });
+
+      it("keeps a file under twice its box, and decodes it as before", async () => {
+        const { el } = await capturedAt(1.25, LIGHT);
+
+        expect([el.getAttribute("src"), el.hasAttribute("poster"), loads.length]).toEqual([
+          "/video.mp4",
+          false,
+          0,
+        ]);
+      });
+    });
+
+    // fails without the fix: the still was asked without the lighter-copy mark, so Studio's server refused it for a
+    // browser-safe H.264 file (422 browser_safe_codec) and the held clip showed black for as long as its copy took.
+    it("stands in its own frame from the server, asked as a lighter copy's still, while it is held", async () => {
+      const { el } = await waitingForItsCopy(making);
+      const media = await import("./media");
+      media.syncRuntimeMedia({
+        clips: [
+          {
+            el,
+            start: 0,
+            mediaStart: 4,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: false,
+        playbackRate: 1,
+        getCompositionDuration: () => 0,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const poster = new URL(el.getAttribute("poster")!, document.baseURI);
+      expect([...poster.searchParams]).toEqual([
+        ["hf-proxy", "auto"],
+        ["hf-proxy-box", "2048x1218"],
+        ["hf-proxy-light", "1"],
+        ["hf-proxy-still", "5.0"],
+      ]);
+    });
+
+    async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
+      vi.useFakeTimers();
+      let made = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          !String(url).includes("hf-proxy") || made ? new Response("x", { status: 206 }) : making(),
+        ),
+      );
+      const staged = await stage({ "/a.mp4": facts, "/b.mp4": facts });
+      const [a, b] = [staged.video("/a.mp4"), staged.video("/b.mp4")];
+      for (const el of [a, b]) staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+      const preload = await import("./preloadMedia");
+      const proxySrc = await import("./proxySrc");
+      // One media tick, as init.ts runs it: each clip and whether it is on screen.
+      const tick = (onScreen: HTMLVideoElement | null) => {
+        for (const el of [a, b]) staged.decideFileTurn(el, el === onScreen);
+        return [a.getAttribute("src"), b.getAttribute("src")];
+      };
+      return { ...staged, a, b, tick, preload, proxySrc, made: () => (made = true) };
+    }
+
+    // fails without the fix: every clip near the playhead stayed held with no picture until its copy was made, so a
+    // 4K clip on screen showed a frozen frame for as long as its copy took (6.7 s for a 15 s clip).
+    it("lets one clip on screen play its own file while its copy is made, and keeps the rest held", async () => {
+      const { a, b, decideFileTurn } = await twoHeldOnScreen();
+      expect([a.hasAttribute("src"), b.hasAttribute("src")]).toEqual([false, false]);
+
+      decideFileTurn(a, true);
+      decideFileTurn(b, true);
+
+      expect([a.getAttribute("src"), b.getAttribute("src")]).toEqual(["/a.mp4", null]);
+    });
+
+    // A scrub or a loop crosses clips whose copies are still being made: a clip that leaves the screen goes back on
+    // hold, or each one shown once would keep its oversized file for good.
+    it("holds a clip again once it leaves the screen, so clips crossing the playhead play their own file one at a time", async () => {
+      const { a, b, tick, preload, proxySrc } = await twoHeldOnScreen();
+
+      expect(tick(a)).toEqual(["/a.mp4", null]);
+      expect(tick(b)).toEqual([null, "/b.mp4"]);
+      expect(proxySrc.heldForCopy.has(a)).toBe(true);
+
+      preload.giveBackWhenDue(a);
+      expect(a.hasAttribute("src")).toBe(false);
+      expect(tick(a)).toEqual([null, null]);
+      expect(tick(a)).toEqual(["/a.mp4", null]);
+    });
+
+    it("still swaps the clip that played its own file to its copy once the copy is made", async () => {
+      const { a, decideFileTurn, made } = await twoHeldOnScreen();
+      decideFileTurn(a, true);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(params(a).get("hf-proxy-box")).toBe("2048x1218");
+    });
+
+    it("keeps a file deeper than 8 bits held where the browser does not name its codec at that depth", async () => {
+      const { a, decideFileTurn } = await twoHeldOnScreen({
+        ...HEAVY,
+        bitDepth: 10,
+        codec: "h264",
+      });
+      a.canPlayType = vi.fn((mime: string) =>
+        mime.includes("avc1.6E") ? "" : "probably",
+      ) as never;
+
+      decideFileTurn(a, true);
+
+      expect(a.hasAttribute("src")).toBe(false);
     });
 
     it("is not given its file back as its clip comes due", async () => {

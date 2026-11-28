@@ -195,15 +195,17 @@ describe("a marquee on an opaque frame matches a same-origin one", () => {
     return { picked, pointer };
   }
 
+  // Past the cap the frame describes over 2,048 elements, 1 to 3 s in happy-dom: longer than waitFor's 1 s default.
+  const settled = { timeout: 15_000 };
   const ids = async (iframe: HTMLIFrameElement) => {
     const { picked, pointer } = band(iframe);
     pointer("pointerdown", 130, 70);
     pointer("pointermove", 500, 200);
     pointer("pointermove", 520, 220);
-    await vi.waitFor(() => expect(picked.candidates).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(picked.candidates).toBeGreaterThan(0), settled);
     const candidates = picked.candidates;
     pointer("pointerup", 520, 220);
-    await vi.waitFor(() => expect(picked.selections).not.toBeNull());
+    await vi.waitFor(() => expect(picked.selections).not.toBeNull(), settled);
     return { candidates, ids: picked.selections!.map((s) => s.id ?? s.hfId), picked };
   };
 
@@ -263,8 +265,6 @@ it("refuses a layers reply that names an unknown kind", async () => {
       throw new DOMException("blocked", "SecurityError");
     },
   });
-  const { port1, port2 } = new MessageChannel();
-  closers.push(() => port1.close());
   const layer = {
     handle: "0123456789abcdef:1",
     depth: 0,
@@ -272,20 +272,15 @@ it("refuses a layers reply that names an unknown kind", async () => {
     zIndex: 0,
     kind: "plugin",
   };
-  port1.onmessage = ({ data }) =>
-    port1.postMessage({
-      v: 1,
-      id: data.id,
-      ok: true,
-      result: { layers: [layer], truncated: false, missingGroup: false },
-    });
-  frame.postMessage = () =>
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        source: frame as unknown as Window,
-        data: { source: "hf-preview", type: "editing-port", v: 1 },
-        ports: [port2],
-      }),
-    );
+  frame.postMessage = (_message: unknown, _origin: string, [port]: MessagePort[]) => {
+    closers.push(() => port!.close());
+    port!.onmessage = ({ data }) =>
+      port!.postMessage({
+        v: 2,
+        id: data.id,
+        ok: true,
+        result: { layers: [layer], truncated: false, missingGroup: false },
+      });
+  };
   expect(await previewLayers(iframe)).toBeNull();
 });
