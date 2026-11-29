@@ -139,4 +139,48 @@ describe("a host step before a reloaded preview is shown", () => {
     expect(harness.getApi().iframeRef.current).toBe(shadow);
     act(() => harness.root.unmount());
   });
+
+  it("runs one step per reload and leaves a newer reload's step alone when an older one settles", async () => {
+    vi.useFakeTimers();
+    const finishes: Array<() => void> = [];
+    const step = vi.fn(() => new Promise<void>((resolve) => finishes.push(resolve)));
+    const harness = renderTimelinePlayerHarness({ beforePreviewShown: step });
+    act(() => {
+      harness.getApi().iframeRef.current = makeFakeIframe(makeAdapterWindow().win);
+      harness.getApi().onIframeLoad();
+    });
+    const readyShadow = async () => {
+      act(() => harness.getApi().refreshPlayer());
+      const slot = harness.getApi().previewSlots.find((s) => s.role === "shadow")!;
+      const shadow = makeFakeIframe(makeAdapterWindow().win);
+      act(() => {
+        harness.getApi().setShadowIframeNode(shadow);
+        harness.getApi().onShadowIframeLoad(slot.gen);
+        harness.getApi().onShadowReadyChange(slot.gen, true);
+      });
+      await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+      return { gen: slot.gen, shadow };
+    };
+    await readyShadow();
+    const second = await readyShadow();
+    expect(step).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      finishes[0]();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      harness.getApi().onShadowReadyChange(second.gen, false);
+      harness.getApi().onShadowReadyChange(second.gen, true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      finishes[1]();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(harness.getApi().iframeRef.current).toBe(second.shadow);
+    act(() => harness.root.unmount());
+  });
 });
