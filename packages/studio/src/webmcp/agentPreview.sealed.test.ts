@@ -14,7 +14,7 @@ import {
 } from "./tools/animationTools";
 import { studioSetStyle, studioSetText } from "./tools/contentTools";
 import { studioInspect } from "./tools/inspectTools";
-import { buildStudioLook, type StudioLook } from "./tools/lookTools";
+import { buildStudioLook, collectStudioLookScene, type StudioLook } from "./tools/lookTools";
 import { studioSelect } from "./tools/selectionTools";
 import { studioTransform, type StudioTransformResult } from "./tools/transformTools";
 import type { StudioSelectResult } from "./tools/selectionTools";
@@ -66,24 +66,23 @@ function studioIn(mode: ParityMode) {
     getAnimationsForSelection: async (selection) =>
       selection.id === "target" ? [{ id: "fade" }] : [],
   });
-  return { preview, deps, target, box, applySelection, handle: sourceHandle("target") };
+  return { page, preview, deps, target, box, applySelection, handle: sourceHandle("target") };
 }
 
-const targetId = (selection: DomEditSelection) => selection.id;
-
 describe.each(MODES)("agent tools on a %s preview", (mode) => {
-  it("looks at the scene, with a handle for each layer", async () => {
-    const { preview } = studioIn(mode);
+  it("looks at the scene the preview's page holds, with a handle for each layer", async () => {
+    const { page, preview } = studioIn(mode);
+    const look = (scene: Awaited<ReturnType<typeof preview.scene>>) =>
+      expectOk<StudioLook>(buildStudioLook(lookSnapshot({ projectId: "project-a", scene })));
 
-    const look = expectOk<StudioLook>(
-      buildStudioLook(lookSnapshot({ projectId: "project-a", scene: await preview.scene(null) })),
-    );
+    const seen = look(await preview.scene(null));
 
-    expect(look.sceneStatus).toBe("ready");
-    expect(look.elements.map((element) => element.handle)).toEqual([
+    expect(seen.sceneStatus).toBe("ready");
+    expect(seen.elements.map((element) => element.handle)).toEqual([
       sourceHandle("card"),
       sourceHandle("target"),
     ]);
+    expect(seen.elements).toEqual(look(collectStudioLookScene(page, "index.html", null)).elements);
   });
 
   it("selects an element by its handle", async () => {
@@ -93,7 +92,7 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
 
     expect(selected.tagName).toBe("h1");
     expect(selected.box).toEqual({ x: 10, y: 20, width: 300, height: 60 });
-    expect(applySelection.mock.calls.map(([selection]) => targetId(selection))).toEqual(["target"]);
+    expect(applySelection.mock.calls.map(([selection]) => selection.id)).toEqual(["target"]);
   });
 
   it("inspects an element by its handle", async () => {
@@ -119,7 +118,7 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     );
 
     expect(result).toMatchObject({ ok: true, applied: { opacity: "0.5" } });
-    expect(setStyle.mock.calls.map(([selection]) => targetId(selection))).toEqual(["target"]);
+    expect(setStyle.mock.calls.map(([selection]) => selection.id)).toEqual(["target"]);
   });
 
   it("reads a move, resize and turn it made off the preview's element", async () => {
@@ -145,7 +144,7 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
 
     expect(moved.applied).toEqual(["resize", "move"]);
     expect(moved.box).toEqual({ x: 40, y: 50, width: 200, height: 80 });
-    expect(rotateTo.mock.calls.map(([selection, next]) => [targetId(selection), next])).toEqual([
+    expect(rotateTo.mock.calls.map(([selection, next]) => [selection.id, next])).toEqual([
       ["target", { angle: 15 }],
     ]);
   });
@@ -160,14 +159,14 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     const result = await studioSetText({ ...deps, setText }, { handle, text: "Shipped" });
 
     expect(result).toMatchObject({ ok: true, text: "Shipped", changed: true });
-    expect(setText.mock.calls.map(([selection]) => targetId(selection))).toEqual(["target"]);
+    expect(setText.mock.calls.map(([selection]) => selection.id)).toEqual(["target"]);
   });
 
   it("adds, changes, keyframes and deletes an animation on the element by its handle", async () => {
     const { deps, handle } = studioIn(mode);
     const written: string[] = [];
     const wrote = (what: string) => async (selection: DomEditSelection) => {
-      written.push(`${what} ${targetId(selection)}`);
+      written.push(`${what} ${selection.id}`);
       return true;
     };
     const animated = {
