@@ -17,7 +17,7 @@ import { type FSWatcher, watch } from "chokidar";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
 import { previewConfigPayload } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
-import type { openProjectHistory } from "@hyperframes/studio-server";
+import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
 import { previewChangeOwner } from "./vite.preview-watch";
 import {
   carriesOAuthReturn,
@@ -171,7 +171,7 @@ export function devProjectApi(): Plugin {
       let _studioServerModule: {
         createStudioApi: (
           adapter: ReturnType<typeof createViteAdapter>,
-          options?: { allowedHosts?: readonly string[] },
+          options?: StudioApiOptions,
         ) => {
           fetch: (req: Request) => Promise<Response>;
         };
@@ -304,7 +304,7 @@ export function devProjectApi(): Plugin {
           const api = await getApi();
           const url = new URL(req.url, `http://${req.headers.host}`);
           url.pathname = url.pathname.slice(4);
-          let body: Buffer | undefined;
+          let body: Buffer<ArrayBuffer> | undefined;
           if (req.method !== "GET" && req.method !== "HEAD") {
             const bytes = await readNodeRequestBody(req);
             body = bytes.byteLength > 0 ? bytes : undefined;

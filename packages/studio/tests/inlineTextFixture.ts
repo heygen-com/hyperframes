@@ -215,7 +215,10 @@ async function gesture(studioPage: Page, frame: Frame, step: Step, random: () =>
       const key = field(s.field);
       if (key) void text.commits().handleDomRemoveTextField(key);
     },
-    step as Exclude<Step, { type: unknown }>,
+    step as Extract<
+      Step,
+      { open: true } | { end: unknown } | { cancel: true } | { panel: unknown }
+    >,
   );
 }
 
