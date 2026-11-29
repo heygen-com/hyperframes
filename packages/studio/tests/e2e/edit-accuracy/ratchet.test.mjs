@@ -56,6 +56,18 @@ describe("accurate", () => {
   });
 });
 
+describe("a sealed run judged against the same head's unsealed run", () => {
+  it("fails a case unsealed newly passes and sealed fails, which the stored baseline lets through", () => {
+    const stored = baseline({ a: good, b: { ...good, drop: 2 } });
+    const sealed = [run("a"), run("b", 2)];
+    expect(gate(stored, stored, sealed).ok).toBe(true);
+    const unsealed = bankable([run("a"), run("b")]);
+    const sameHead = baseline(Object.fromEntries(unsealed.map((r) => [r.id, entry(r)])));
+    const cross = gate(sameHead, sameHead, sealed);
+    expect([cross.ok, cross.regressed]).toEqual([false, ["b"]]);
+  });
+});
+
 describe("quarantine", () => {
   const base = baseline({ a: good, b: good });
   const q = { a: "#1234" };

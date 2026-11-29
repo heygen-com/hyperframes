@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 /** The frame's colour grading runtime, on the window the agent serves. */
-function installFrameGrading(frameWindow: object = window) {
+function installFrameGrading(frameWindow: object = window, page = "") {
   const stopPlayback = vi.fn();
   const grading = {
     getStatus: vi.fn(() => ({ state: "active", message: "Shader active" })),
@@ -32,7 +32,10 @@ function installFrameGrading(frameWindow: object = window) {
       height: 90,
       images: candidates.map(({ id }) => ({
         id,
-        dataUrl: id === "neutral" ? "https://example.com/x.png" : `data:image/png;base64,${id}`,
+        dataUrl:
+          id === "neutral"
+            ? "https://example.com/x.png"
+            : `data:image/png;base64,${page ? `${page}-${id}` : id}`,
       })),
     })),
     startPreviewPlayback: vi.fn(() => stopPlayback),
@@ -169,15 +172,29 @@ describe("grade preview sealed", () => {
   });
 });
 
-function gradedFrame(mode: ParityMode) {
+function gradedFrame(mode: ParityMode, page = "first") {
   if (mode === "sealed") {
     const { iframe, frame, reload, dispose } = sealedPreviewFrame();
-    return { iframe, frameWindow: frame, reload, dispose, ...installFrameGrading() };
+    return {
+      iframe,
+      frameWindow: frame,
+      host: window,
+      reload,
+      dispose,
+      ...installFrameGrading(window, page),
+    };
   }
   const iframe = document.body.appendChild(document.createElement("iframe"));
   const frameWindow = iframe.contentWindow!;
   const reload = () => void iframe.dispatchEvent(new Event("load"));
-  return { iframe, frameWindow, reload, dispose: () => {}, ...installFrameGrading(frameWindow) };
+  return {
+    iframe,
+    frameWindow,
+    host: frameWindow,
+    reload,
+    dispose: () => {},
+    ...installFrameGrading(frameWindow, page),
+  };
 }
 
 function gradesSentTo(frameWindow: { postMessage?: unknown }) {
@@ -200,13 +217,13 @@ describe.each(MODES)("grading on a %s preview after a reload", (mode) => {
   const reloads = {
     "in place": (shown: ReturnType<typeof gradedFrame>) => {
       shown.reload();
-      return shown;
+      return { ...shown, ...installFrameGrading(shown.host, "reloaded") };
     },
     "into a new frame": (
       shown: ReturnType<typeof gradedFrame>,
       previewIframeRef: { current: HTMLIFrameElement },
     ) => {
-      const next = gradedFrame(mode);
+      const next = gradedFrame(mode, "reloaded");
       shown.iframe.remove();
       shown.dispose();
       previewIframeRef.current = next.iframe;
@@ -239,10 +256,43 @@ describe.each(MODES)("grading on a %s preview after a reload", (mode) => {
       act(() => state().requestPresetPreviews());
       await settle(() =>
         expect(state().presetPreviews.images["bright-pop"]).toBe(
-          "data:image/png;base64,bright-pop",
+          "data:image/png;base64,reloaded-bright-pop",
         ),
       );
-      expect(shown.grading.renderPreviews).toHaveBeenCalled();
+    },
+  );
+
+  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
+    "plays a hovered card and captures a graded frame in the preview, after a reload %s",
+    async (reload) => {
+      const first = gradedFrame(mode);
+      const previewIframeRef = { current: first.iframe };
+      usePreviewIframeStore.setState({ iframe: first.iframe });
+      const state = renderController(first.iframe, previewIframeRef, vi.fn());
+      await settle(() => expect(state().runtimeStatus.state).toBe("active"));
+
+      const shown = reloads[reload](first, previewIframeRef);
+      const look = normalizeHfColorGrading({ preset: "bright-pop", intensity: 1 })!;
+      act(() =>
+        state().previewColorGrading(look, {
+          animatedPreview: { kind: "presets", id: "bright-pop" },
+        }),
+      );
+      await settle(() => expect(shown.grading.startPreviewPlayback).toHaveBeenCalledWith(target));
+      await settle(() =>
+        expect(state().presetPreviews.images["bright-pop"]).toBe(
+          "data:image/png;base64,reloaded-bright-pop",
+        ),
+      );
+      act(() => state().previewColorGrading(null));
+      await settle(() => expect(shown.stopPlayback).toHaveBeenCalledTimes(1));
+
+      const frame = await act(() => state().captureGradedFrame());
+      expect(frame).toEqual({
+        dataUrl: "data:image/png;base64,reloaded-capture",
+        width: 160,
+        height: 90,
+      });
     },
   );
 });

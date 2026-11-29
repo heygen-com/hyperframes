@@ -19,6 +19,7 @@ import { dirname, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
+import { screenshotOnBlankPage } from "../utils/blankPageShot.js";
 import { waitForRuntimeReady } from "../capture/captureCompositionFrame.js";
 import {
   assertWebGpuAdapterAvailable,
@@ -731,11 +732,9 @@ async function captureRenderedSvgStrip(
     height: size.height,
     label: `${cameraLabel(camera)}  ·  filmstrip  ·  ${times.length} frames${windowStr}`,
   });
-  await page.evaluate((svg: string) => document.body.insertAdjacentHTML("beforeend", svg), markup);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 60));
-  const output = await page.screenshot({ type: "png" });
+  const output = await screenshotOnBlankPage(page, (blank) => blank.setContent(markup));
   if (!output) throw new Error("screenshot returned no data");
-  replaceFileAtomically(outPath, output as Uint8Array);
+  replaceFileAtomically(outPath, Buffer.from(output, "base64"));
   return outPath;
 }
 
