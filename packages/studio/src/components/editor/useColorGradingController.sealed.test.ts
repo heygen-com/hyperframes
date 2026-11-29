@@ -171,13 +171,13 @@ describe("grade preview sealed", () => {
 
 function gradedFrame(mode: ParityMode) {
   if (mode === "sealed") {
-    const { iframe, frame, reload } = sealedPreviewFrame();
-    return { iframe, frameWindow: frame, reload, ...installFrameGrading() };
+    const { iframe, frame, reload, dispose } = sealedPreviewFrame();
+    return { iframe, frameWindow: frame, reload, dispose, ...installFrameGrading() };
   }
   const iframe = document.body.appendChild(document.createElement("iframe"));
   const frameWindow = iframe.contentWindow!;
   const reload = () => void iframe.dispatchEvent(new Event("load"));
-  return { iframe, frameWindow, reload, ...installFrameGrading(frameWindow) };
+  return { iframe, frameWindow, reload, dispose: () => {}, ...installFrameGrading(frameWindow) };
 }
 
 function gradesSentTo(frameWindow: { postMessage?: unknown }) {
@@ -208,6 +208,7 @@ describe.each(MODES)("grading on a %s preview after a reload", (mode) => {
     ) => {
       const next = gradedFrame(mode);
       shown.iframe.remove();
+      shown.dispose();
       previewIframeRef.current = next.iframe;
       act(() => usePreviewIframeStore.setState({ iframe: next.iframe }));
       return next;
