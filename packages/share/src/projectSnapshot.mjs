@@ -98,17 +98,18 @@ export async function snapshotProject(
   /** @type {Snapshot} */
   const result = new Map();
   const ignored = await ignoreFor(dir, lenientIgnore);
+  const tick = progress ?? (() => {});
   /** @param {string} current @param {Set<string>} ancestors */
   async function walk(current, ancestors) {
     const real = await fs.realpath(current).catch(() => null);
     if (!real || ancestors.has(real)) return;
-    progress?.();
+    tick();
     const parents = new Set([...ancestors, real]);
     /** @type {import("node:fs").Dirent[]} */
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
-      progress?.();
+      tick();
     } catch {
       return;
     }
