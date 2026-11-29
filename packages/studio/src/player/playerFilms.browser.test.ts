@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import puppeteer, { type Browser, type Frame, type Page } from "puppeteer-core";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
 import { buildStudioBundle } from "../../tests/sealedPreviewHarness";
 import { PARITY_MODES as MODES } from "../../tests/parityModes";
@@ -27,6 +27,9 @@ beforeAll(async () => {
     }),
   );
 });
+
+const pages: Page[] = [];
+afterEach(() => Promise.all(pages.splice(0).map((page) => page.close())));
 
 afterAll(async () => {
   await closeTestChrome(browser);
@@ -78,6 +81,7 @@ type Player = HTMLElement & {
 /** A page with one player showing `html` from the same site, sealed with `sandbox-origin` in sealed mode. */
 async function openPlayer(on: Browser, mode: string, html: string, muted = true) {
   const page: Page = await on.newPage();
+  pages.push(page);
   // WebKit's rule for the frame: it may not start sound itself, whatever the page's tap allowed.
   if (on === gestureBrowser)
     await page.evaluateOnNewDocument(() => {
@@ -108,7 +112,7 @@ async function openPlayer(on: Browser, mode: string, html: string, muted = true)
       });
     const body = Buffer.from(file.body);
     const start = Number(range[1]);
-    const end = range[2] ? Number(range[2]) : body.length - 1;
+    const end = Math.min(range[2] ? Number(range[2]) : Infinity, body.length - 1);
     void request.respond({
       status: 206,
       contentType: file.type,
@@ -190,7 +194,6 @@ it.each(MODES)("a %s player's film is heard when its frame may not start sound",
   await expect
     .poll(async () => (await sounding())[0] ?? 0, { timeout: 5_000 })
     .toBeGreaterThan(first! + 0.3);
-  await page.close();
 });
 
 it.each(MODES)("a %s player keeps a video's pixels readable for effects", async (mode) => {
@@ -219,8 +222,8 @@ it.each(MODES)("a %s player keeps a video's pixels readable for effects", async 
       return { refused: String(error) };
     }
   });
+  // A decoded h.264 red lands within about 16 of pure red per channel.
   expect(read).toEqual({
     pixel: [expect.closeTo(255, -1.5), expect.closeTo(0, -1.5), expect.closeTo(0, -1.5), 255],
   });
-  await page.close();
 });
