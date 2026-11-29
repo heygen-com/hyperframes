@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": ["src", "tests/*.ts", "*.ts"],
+  "exclude": ["dist", "node_modules", "**/*.test.ts", "**/*.test.tsx", "src/**/*.test-helpers.ts"]
+}
