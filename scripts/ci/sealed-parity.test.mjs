@@ -269,3 +269,22 @@ test("every CI step that runs the parity script fails the job when the script fa
     [],
   );
 });
+
+test("a row that differs names each test that did not pass in both modes, with each side's verdict", () => {
+  const row = {
+    id: "sync",
+    behaviour: "Sync",
+    tests: [
+      { kind: "vitest", package: "studio", file: "a.test.ts", name: "plays" },
+      { kind: "vitest", package: "studio", file: "a.test.ts", name: "seeks" },
+    ],
+  };
+  const both = { "studio/a.test.ts > plays": "passed", "studio/a.test.ts > seeks": "passed" };
+  const { lines } = gate(compare([row], both, { ...both, "studio/a.test.ts > seeks": "failed" }), [
+    { sealed: false },
+  ]);
+  assert.deepEqual(lines.slice(1, 3), [
+    "  differs: sync (Sync)",
+    "    studio/a.test.ts > seeks: unsealed passed, sealed failed",
+  ]);
+});
