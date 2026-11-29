@@ -5,8 +5,8 @@ import { EDITING_ELEMENT_HANDLE, type EditingElementHandle } from "../editingEle
 import { elementForHandle } from "../editingHandles";
 import { isDomNode, isStylableElement, type StylableElement } from "../domRealm";
 import { sanitizeRichTextChildren } from "../../utils/richTextSanitize";
-import { openTextEdits, isTextMarkup, MAX_EDIT_VALUE } from "./editElement";
-import { isEditableText } from "./textMarkup";
+import { openTextEdits, isTextMarkup } from "./editElement";
+import { isEditableText, MAX_TEXT_MARKUP } from "./textMarkup";
 import {
   caretBoxIn,
   caretColorOf,
@@ -179,7 +179,7 @@ export function textEditAwayEvent(data: unknown, version: number): TextEditAwayE
 }
 
 const isValue = (value: unknown) =>
-  value === null || (typeof value === "string" && value.length <= MAX_EDIT_VALUE);
+  value === null || (typeof value === "string" && value.length <= MAX_TEXT_MARKUP);
 const isTextMarkupOrNull = (value: unknown): value is string | null =>
   value === null || (typeof value === "string" && isTextMarkup(value));
 

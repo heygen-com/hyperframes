@@ -232,14 +232,15 @@ function previewOf(mode: ParityMode, markup: string) {
   if (mode === "sealed") {
     document.body.innerHTML = markup;
     (window as { __player?: unknown }).__player = { seek: () => {} };
-    return { iframe: sealedPreviewFrame().iframe, page: document };
+    const { iframe, reload } = sealedPreviewFrame();
+    return { iframe, page: document, reload };
   }
   const iframe = document.createElement("iframe");
   document.body.append(iframe);
   const page = iframe.contentDocument!;
   page.body.innerHTML = markup;
   (iframe.contentWindow as { __player?: unknown }).__player = { seek: () => {} };
-  return { iframe, page };
+  return { iframe, page, reload: () => iframe.dispatchEvent(new Event("load")) };
 }
 
 describe.each(MODES)("%s preview", (mode) => {
@@ -257,6 +258,43 @@ describe.each(MODES)("%s preview", (mode) => {
     await vi.waitFor(() => expect(shown.getElementById("back")!.style.zIndex).toBe("3"));
     expect(reload).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(rows()).toEqual(["Back", "Front"]));
+  });
+
+  // Studio's reload after an undo it cannot apply in place: the restored file shows and the frame loads again.
+  const undoThroughReload = async (preview: ReturnType<typeof previewOf>, restored: string) => {
+    const page = (body: string) => `<html><body>${body}</body></html>`;
+    const files = { "index.html": { previous: page(restack(1)), restored: page(restored) } };
+    const reloadPreview = vi.fn(() => {
+      preview.page.querySelector("main")!.outerHTML = restored;
+      preview.reload();
+      announcePreviewDocumentLoaded(preview.iframe);
+    });
+    const outcome = await act(() =>
+      applyUndoRestoreToPreview(preview.iframe, "index.html", files, 0, reloadPreview),
+    );
+    expect(outcome).toBe("full");
+    expect(reloadPreview).toHaveBeenCalledOnce();
+  };
+
+  const EXTRA = `<div id="extra" data-hf-id="extra" style="z-index: 5"></div>`;
+  const added = restack(1).replace("</main>", `${EXTRA}</main>`);
+  const removed = restack(1).replace(/<div id="front"[^>]*><\/div>/, "");
+  const renamed = restack(1).replace('id="front"', 'id="lead"');
+
+  it.each([
+    { change: "adds", restored: added, after: ["Extra", "Front", "Back"] },
+    { change: "removes", restored: removed, after: ["Back"] },
+    { change: "renames", restored: renamed, after: ["Lead", "Back"] },
+  ])("lists the layers after an undo that $change one, once the preview reloads", async (undo) => {
+    const preview = previewOf(mode, restack(1));
+    const rows = renderPanel(preview.iframe);
+    await vi.waitFor(() => expect(rows()).toEqual(["Front", "Back"]));
+    // Past the panel's settle timer, so only the reload can bring the new rows.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    await undoThroughReload(preview, undo.restored);
+
+    await vi.waitFor(() => expect(rows()).toEqual(undo.after));
   });
 });
 
