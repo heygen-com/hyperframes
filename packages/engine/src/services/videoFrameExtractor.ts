@@ -107,6 +107,7 @@ import {
   privateCacheRoot,
   rehydrateCacheEntry,
   touchCacheEntry,
+  type CacheLease,
   type CacheEntry,
   type CacheFrameFormat,
 } from "./extractionCache.js";
@@ -326,6 +327,7 @@ export interface ExtractionOptions {
   assetRoots?: readonly string[];
   shownBox?: { width: number; height: number };
   shownBoxes?: ReadonlyMap<string, { width: number; height: number }>;
+  cacheLease?: CacheLease;
 }
 
 const DOWNLOAD_SUBDIR = "_downloads";
@@ -2675,6 +2677,7 @@ export async function extractAllVideoFrames(
   }
 
   function rehydratePublishedCache(work: PreparedExtraction, target: CacheMissTarget) {
+    options.cacheLease?.hold(target.entry.dir);
     const rehydrated = rehydrateCacheEntry(target.entry, {
       videoId: work.video.id,
       srcPath: target.srcPath,
@@ -2798,6 +2801,7 @@ export async function extractAllVideoFrames(
     const published = publishCacheEntry(cacheTarget.entry, partialDir, result.totalFrames);
     if (!published.published) {
       breakdown.cachePublishFailures += 1;
+      options.cacheLease?.hold(partialDir);
       return { ...result, ownedByLookup: false };
     }
     return rehydratePublishedCache(work, cacheTarget);
@@ -2924,6 +2928,7 @@ export async function extractAllVideoFrames(
     const published = publishCacheEntry(cacheTarget.entry, partialDir, sliced.totalFrames);
     if (!published.published) {
       breakdown.cachePublishFailures += 1;
+      options.cacheLease?.hold(partialDir);
       return { ...sliced, ownedByLookup: false };
     }
     return rehydratePublishedCache(work, cacheTarget);
