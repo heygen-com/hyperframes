@@ -22,6 +22,7 @@ import {
   type PreviewRequestMiss,
   previewSeekPainted,
   setFrameLoopStart,
+  expectPreviewDocument,
   watchStudioNavigations,
 } from "./previewChannel";
 import { bridgePlaybackAdapter, watchPreviewFrame } from "./bridgePlayback";
@@ -197,8 +198,20 @@ describe("previewEditingClient", () => {
     expect(handed).toHaveBeenCalledOnce();
   });
 
+  const PAGE = "the written page's secret";
+  const NONE = Symbol("no doc");
+
   /** A frame whose pages post Studio an editing port each, as the runtime does; `asked` holds each port's requests. */
-  function sealed<T extends { iframe: HTMLIFrameElement }>(frame: T): T {
+  function sealed<T extends { iframe: HTMLIFrameElement }>(
+    frame: T,
+    secret = PAGE as string | null,
+  ): T {
+    expectPreviewDocument(frame.iframe, secret);
+    return sandboxed(frame);
+  }
+
+  function sandboxed<T extends { iframe: HTMLIFrameElement }>(frame: T): T {
+    frame.iframe.setAttribute("sandbox", "allow-scripts");
     Object.defineProperty(frame.iframe.contentWindow, "document", {
       get: () => {
         throw new DOMException("blocked", "SecurityError");
@@ -214,7 +227,7 @@ describe("previewEditingClient", () => {
     if (srcBeforeWatch) iframe.setAttribute("src", srcBeforeWatch);
     closers.push(watchStudioNavigations(iframe));
     const asked: string[][] = [];
-    const offer = () => {
+    const offer = (doc: unknown = PAGE) => {
       const { port1: page, port2: studio } = new MessageChannel();
       const kinds: string[] = [];
       asked.push(kinds);
@@ -223,10 +236,16 @@ describe("previewEditingClient", () => {
         kinds.push(event.data.kind);
         page.postMessage({ v: 1, id: event.data.id, ok: true, result: { waited: false } });
       };
-      const data = { source: "hf-preview", type: "editing-port", v: 1 };
+      const data = {
+        source: "hf-preview",
+        type: "editing-port",
+        v: 1,
+        ...(doc !== NONE && { doc }),
+      };
       window.dispatchEvent(
         new MessageEvent("message", { source: frame as unknown as Window, data, ports: [studio] }),
       );
+      return page;
     };
     const write = async (src: string) => {
       iframe.setAttribute("src", src);
@@ -332,6 +351,62 @@ describe("previewEditingClient", () => {
     frame.load();
     await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
     expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  const PUSHES = [
+    { v: 1, event: "key", key: { type: "keydown", key: "z", code: "KeyZ", metaKey: true } },
+    { v: 1, event: "canvas-key-action", action: "delete", actionId: 1, revision: 1, handles: [] },
+    { v: 1, event: "text-edit-ended", reason: "blur" },
+    { v: 1, id: 1, ok: true, result: { waited: true } },
+  ];
+
+  // fails without the fix: the first port a sealed frame posted was Studio's channel, whichever script posted it.
+  it.each([
+    ["no secret", NONE],
+    ["another page's secret", "guess"],
+    ["a null secret", null],
+    ["an object", { toString: () => PAGE }],
+  ])("never talks over a page script's port, sent with %s", async (_name, doc) => {
+    const frame = sealed(offeringFrame());
+    const forged = [frame.offer(doc)];
+    await frame.write("/api/projects/demo/preview");
+    forged.push(frame.offer(doc));
+    frame.offer();
+    forged.push(frame.offer(doc));
+    frame.load();
+    const client = previewEditingClient(frame.iframe);
+    const heard = vi.fn();
+    client.onKey(heard);
+    client.onCanvasKeyAction(heard);
+    client.onTextEditEnded(heard);
+    forged.push(frame.offer(doc));
+    for (const port of forged) for (const push of PUSHES) port.postMessage(push);
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heard).not.toHaveBeenCalled();
+    expect(frame.asked).toEqual([[], [], ["hello", "wait-for-seek"], [], []]);
+  });
+
+  // fails without the fix: with the runtime kept from posting, a page script's port became the channel.
+  it.each([
+    ["the runtime posted none", PAGE],
+    ["Studio has no secret for the page", null],
+  ])("has no channel from page scripts when %s", async (_name, secret) => {
+    const frame = sealed(offeringFrame(), secret);
+    await frame.write("/api/projects/demo/preview");
+    for (const doc of [NONE, null, ""]) frame.offer(doc);
+    frame.load();
+    for (const doc of [NONE, null, ""]) frame.offer(doc);
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked.flat()).toEqual([]);
+  });
+
+  it("has no channel to a sealed frame whose write named no page", async () => {
+    const frame = sandboxed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
   });
 
   it("takes the port a sealed page's runtime posts before its load", async () => {

@@ -9,10 +9,13 @@ import { expect } from "vitest";
 import { emptyNodeBuiltins } from "./chromeTestUtils";
 
 const require = createRequire(import.meta.url);
+const RUNTIME = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
+const RUNTIME_TAG_START = `<script>${RUNTIME.slice(0, 200)}`;
 
 export type Studio = typeof import("../src/utils/gsapSoftReload") & {
   previewRequest: typeof import("../src/player/lib/previewChannel").previewRequest;
   watchStudioNavigations: typeof import("../src/player/lib/previewChannel").watchStudioNavigations;
+  expectPreviewDocument: typeof import("../src/player/lib/previewChannel").expectPreviewDocument;
   patchRuntimeTweenInPlace: typeof import("../src/hooks/gsapRuntimePatch").patchRuntimeTweenInPlace;
   applyPreviewSync: typeof import("../src/hooks/useGsapScriptCommits").applyPreviewSync;
   applyUndoRestoreToPreview: typeof import("../src/utils/gsapUndoRestore").applyUndoRestoreToPreview;
@@ -39,7 +42,7 @@ export async function buildStudioBundle(extra: string[] = []): Promise<string> {
         `export { markStudioWriteToken, studioFileRevision } from "./utils/studioFileVersion";`,
         `export { previewLoadShows } from "./utils/sealedPreviewLedger";`,
         `export { watchPreviewFrame } from "./player/lib/bridgePlayback";`,
-        `export { watchStudioNavigations } from "./player/lib/previewChannel";`,
+        `export { expectPreviewDocument, watchStudioNavigations } from "./player/lib/previewChannel";`,
         ...extra,
       ].join(" "),
       resolveDir: fileURLToPath(new URL("../src", import.meta.url)),
@@ -77,6 +80,13 @@ function holdReplies() {
   w.__neverAnswer = false;
   w.__refusals = 0;
   const own = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage")!;
+  // The hello a client connects with is its channel coming up, not a request a test holds or counts.
+  const connects = new WeakMap<MessagePort, unknown>();
+  const connectsWith = (port: MessagePort, request: { id?: unknown; kind?: string } | null) => {
+    if (request?.kind !== "hello" || connects.has(port)) return false;
+    connects.set(port, request.id);
+    return true;
+  };
   // A request of a swallowed kind never reaches the frame; the test answers it as the frame would.
   const post = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (
@@ -85,6 +95,7 @@ function holdReplies() {
     ...rest: never[]
   ) {
     const request = data as { v?: unknown; id?: unknown; kind?: string } | null;
+    if (connectsWith(this, request)) return post.call(this, data, ...rest);
     if (typeof request?.id === "number") w.__posted++;
     if (typeof request?.id !== "number" || !w.__swallow.has(request.kind ?? ""))
       return post.call(this, data, ...rest);
@@ -122,7 +133,7 @@ function holdReplies() {
       };
       own.set!.call(this, (event: MessageEvent) => {
         const reply = typeof event.data?.id === "number";
-        if (!reply) return handler?.call(this, event);
+        if (!reply || connects.get(this) === event.data.id) return handler?.call(this, event);
         if (!w.__hold) return deliver(event.data);
         w.__held.push((result) =>
           deliver(result === undefined ? event.data : { ...event.data, result }),
@@ -172,14 +183,19 @@ export async function openPreview(
   await page.evaluate(holdReplies);
   await page.evaluate(studioBundle);
   await page.evaluate(
-    (srcdoc, sealed) => {
+    (srcdoc, sealed, runtimeTag) => {
       const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
       // A load Studio starts is watched before its write, as each new player's frame is.
       const watches = new Map<HTMLIFrameElement, () => void>();
       const loads = (frame: HTMLIFrameElement, page: string) => {
         watches.get(frame)?.();
         watches.set(frame, studio.watchStudioNavigations(frame));
-        frame.srcdoc = page;
+        // The preview server puts each write's secret on the runtime's tag.
+        const secret = "the harness page";
+        if (frame.hasAttribute("sandbox")) studio.expectPreviewDocument(frame, secret);
+        frame.srcdoc = page.replace(runtimeTag, () =>
+          runtimeTag.replace("<script", `<script data-hf-doc="${secret}"`),
+        );
       };
       (window as unknown as { __studioLoads: typeof loads }).__studioLoads = loads;
       const iframe = document.createElement("iframe");
@@ -192,6 +208,7 @@ export async function openPreview(
     },
     html,
     mode === "sealed",
+    RUNTIME_TAG_START,
   );
   const frame: Frame = await (async () => {
     for (;;) {

@@ -57,6 +57,7 @@ import { previewAssetsUnloaded } from "../lottieReadiness";
 import {
   getLogicalOpacity,
   markedForStudio,
+  PREVIEW_DOCUMENT_ATTR,
   previewConsoleErrorText,
   STUDIO_PREVIEW_ERRORS,
 } from "../studioPreviewMark";
@@ -408,14 +409,32 @@ const waiting = portMap<true>();
 const hold = (port: MessagePort) => void waiting.set(port, true);
 let takeAtLoad: (port: MessagePort) => void = hold;
 
-export function offerEditingPort(parent = parentAtLoad): void {
+/** The secret the preview route put on this runtime's own tag, taken off before any page script can read it. */
+export function takePreviewDocumentSecret(
+  script = typeof document === "undefined" ? null : document.currentScript,
+): string | null {
+  if (!script) return null;
+  const secret = script.getAttribute(PREVIEW_DOCUMENT_ATTR);
+  script.removeAttribute(PREVIEW_DOCUMENT_ATTR);
+  return secret;
+}
+
+export function offerEditingPort(
+  parent = parentAtLoad,
+  documentSecret: string | null = null,
+): void {
   if (!parent || parent === window) return;
   const channel = openRuntimeChannel();
   if (!channel) return;
   takeAtLoad(channel.keep);
   try {
     parent.postMessage(
-      { source: "hf-preview", type: EDITING_PORT, v: EDITING_PROTOCOL_VERSION },
+      {
+        source: "hf-preview",
+        type: EDITING_PORT,
+        v: EDITING_PROTOCOL_VERSION,
+        ...(documentSecret && { doc: documentSecret }),
+      },
       "*",
       [channel.give],
     );

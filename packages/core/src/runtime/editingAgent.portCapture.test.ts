@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { installEditingAgent, offerEditingPort } from "./editingAgent";
+import { installEditingAgent, offerEditingPort, takePreviewDocumentSecret } from "./editingAgent";
 import { parentTaking } from "./editingAgent.test-helpers";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
@@ -184,4 +184,27 @@ it("offers no port when the port's own methods could not be read at load", async
   const { parent, offers } = parentTaking();
   loaded.offerEditingPort(parent);
   expect(offers).toEqual([]);
+});
+
+function tagWithSecret(secret?: string): HTMLScriptElement {
+  const script = document.createElement("script");
+  if (secret) script.setAttribute("data-hf-doc", secret);
+  return script;
+}
+
+// fails without the fix: the runtime's port named no page, so Studio could not tell it from a page script's.
+it("sends the secret on its own tag with its port, and leaves none on the tag", () => {
+  const script = tagWithSecret("s1");
+  const { parent, offers } = parentTaking();
+  offerEditingPort(parent, takePreviewDocumentSecret(script));
+  expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1, doc: "s1" }]);
+  expect(script.hasAttribute("data-hf-doc")).toBe(false);
+  expect(takePreviewDocumentSecret(script)).toBeNull();
+});
+
+it("sends no secret from a page without one, or asked again after load", () => {
+  const { parent, offers } = parentTaking();
+  offerEditingPort(parent, takePreviewDocumentSecret(tagWithSecret()));
+  offerEditingPort(parent);
+  expect(offers).toEqual(Array(2).fill({ source: "hf-preview", type: "editing-port", v: 1 }));
 });

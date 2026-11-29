@@ -9,8 +9,18 @@ import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../scene
 import { handFrameToRef, hideWhileLoading, staleTokenSwap } from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
-import { previewUnderFrameToken, underCurrentFrameToken } from "../lib/frameToken";
-import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
+import {
+  type DocumentTicket,
+  fetchDocumentTicket,
+  previewUnderFrameToken,
+  underCurrentFrameToken,
+  underDocumentTicket,
+} from "../lib/frameToken";
+import {
+  expectPreviewDocument,
+  retirePreviewEditingClient,
+  watchStudioNavigations,
+} from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 // Importing "@hyperframes/player" registers a class extending HTMLElement at
 // module load, which throws under SSR, hence the dynamic import behind a
@@ -108,6 +118,14 @@ async function playerSrc(
   return opaque ? previewUnderFrameToken(src, onStale) : src;
 }
 
+function expectTicketedPage(
+  iframe: HTMLIFrameElement,
+  sealed: boolean,
+  ticket: DocumentTicket | null,
+): void {
+  if (sealed) expectPreviewDocument(iframe, ticket?.secret ?? null);
+}
+
 const runtimeBootedIn = (iframe: HTMLIFrameElement) =>
   (iframe.contentWindow as IframeWindow | null)?.__playerReady === true;
 
@@ -195,16 +213,21 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
 
       const swap = staleTokenSwap(() => canceled);
       const source = playerSrc(previewSource, opaque, swap.onStale);
+      const ticketed = opaque ? fetchDocumentTicket(previewSource) : null;
 
-      void Promise.all([loadPlayerModule(), source]).then(([, primed]) => {
+      void Promise.all([loadPlayerModule(), source, ticketed]).then((opened) => {
+        const [, primed, firstTicket] = opened;
         if (canceled) return;
         let shownIframe: HTMLIFrameElement | null = null;
         // A new player loads beside the shown one and takes its place once loaded, as a shadow reload does.
-        const remount = (src: string, retrying = false) => {
-          if (canceled) return;
+        let remounts = 0;
+        const remount = async (src: string, retrying = false) => {
+          const asked = ++remounts;
+          const ticket = opaque ? await fetchDocumentTicket(src) : null;
+          if (canceled || asked !== remounts) return;
           replacement?.();
           const retired = { iframe: shownIframe, unmount: cleanup };
-          const unmount = mount(src, retrying, (live) => {
+          const unmount = mount(src, ticket, retrying, (live) => {
             retired.unmount?.();
             cleanup = unmount;
             replacement = null;
@@ -215,6 +238,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         };
         const mount = (
           src: string,
+          ticket: DocumentTicket | null,
           retrying: boolean,
           takeOver?: (live: HTMLIFrameElement) => void,
         ): (() => void) => {
@@ -228,7 +252,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             const load = (current: string) => {
               const retryUrl = new URL(current, window.location.origin);
               retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
-              remount(retryUrl.pathname + retryUrl.search, true);
+              void remount(retryUrl.pathname + retryUrl.search, true);
             };
             const askAgain = () => underCurrentFrameToken(swap.src(primed));
             swap.retry(primed, load, opaque ? askAgain : undefined);
@@ -236,6 +260,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           retryPreviewRef.current = retryPreview;
           const iframe = player.iframeElement;
           const stopWatchingLoads = watchStudioNavigations(iframe);
+          expectTicketedPage(iframe, opaque, ticket);
           const preventToggle = (e: Event) => e.stopImmediatePropagation();
           const handleShaderTransitionState = (event: Event) => {
             const loading = getShaderTransitionLoading(event);
@@ -344,7 +369,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           player.style.background = "transparent";
           loadStartedAtRef.current = performance.now();
           loadIdRef.current += 1;
-          player.setAttribute("src", src);
+          player.setAttribute("src", underDocumentTicket(src, ticket));
           hideWhileLoading(player, !!takeOver);
           container.appendChild(player);
           watchPreviewFrame(iframe);
@@ -388,8 +413,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           };
           return unmount;
         };
-        cleanup = mount(swap.src(primed), false);
-        swap.show((fresh) => remount(fresh));
+        cleanup = mount(swap.src(primed), firstTicket, false);
+        swap.show((fresh) => void remount(fresh));
       });
 
       return () => {
