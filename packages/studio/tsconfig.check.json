@@ -4,5 +4,5 @@
     "incremental": false
   },
   "include": ["src", "tests/*.ts", "*.ts"],
-  "exclude": ["dist", "node_modules", "**/*.test.ts", "**/*.test.tsx", "src/**/*.test-helpers.ts"]
+  "exclude": ["dist", "node_modules", "**/*.test.ts", "src/**/*.test-helpers.ts"]
 }
