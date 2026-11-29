@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 
 import { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
 import { PARITY_MODES as MODES, type ParityMode } from "../../../tests/parityModes";
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
 import { usePlayerStore } from "../store/playerStore";
 import {
   makeAdapterWindow,
   makeFakeIframe,
+  paintShadow,
   renderTimelinePlayerHarness,
   resetPlayerStore,
 } from "./timelinePlayerTestHarness";
@@ -30,7 +32,22 @@ function playablePreview(mode: ParityMode) {
       return post.call(frame, message, ...rest);
     };
     const played = () => actions.filter((action) => action === "play").length;
-    return { iframe, keys: window as EventTarget, played, reload };
+    const reportTimeline = () =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: iframe.contentWindow,
+          origin: "null",
+          data: {
+            source: "hf-preview",
+            type: "timeline",
+            clips: [],
+            durationSeconds: 10,
+            durationInFrames: 300,
+            ...runtimeProtocolMetadata(30),
+          },
+        }),
+      );
+    return { iframe, keys: window as EventTarget, played, reload, reportTimeline };
   }
   const page = () => {
     const { adapter, win } = makeAdapterWindow();
@@ -54,6 +71,7 @@ function playablePreview(mode: ParityMode) {
     },
     played: () => shown.adapter.play.mock.calls.length,
     reload,
+    reportTimeline: () => {},
   };
 }
 
@@ -73,6 +91,39 @@ describe.each(MODES)("playback keys in a %s preview", (mode) => {
     act(() => void preview.keys.dispatchEvent(space));
 
     expect(preview.played()).toBe(1);
+    act(() => root.unmount());
+  });
+
+  it("play once per Space after the preview reloads into a new frame", async () => {
+    const first = playablePreview(mode);
+    const { getApi, root } = renderTimelinePlayerHarness();
+    act(() => {
+      getApi().iframeRef.current = first.iframe;
+      getApi().onIframeLoad();
+    });
+
+    const next = playablePreview(mode);
+    // A scene swap that cannot fetch falls back to loading the whole film into a new frame.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("offline");
+      }),
+    );
+    act(() => getApi().refreshPlayer());
+    await vi.waitFor(() =>
+      expect(getApi().previewSlots.some((slot) => slot.role === "shadow")).toBe(true),
+    );
+    vi.unstubAllGlobals();
+    await paintShadow(getApi, next.iframe);
+    act(() => next.reportTimeline());
+    await vi.waitFor(() => expect(getApi().iframeRef.current).toBe(next.iframe));
+    act(() => usePlayerStore.setState({ timelineReady: true }));
+    const space = new KeyboardEvent("keydown", { key: " ", code: "Space", cancelable: true });
+    act(() => void next.keys.dispatchEvent(space));
+
+    expect(next.played()).toBe(1);
+    expect(first.played()).toBe(0);
     act(() => root.unmount());
   });
 });
