@@ -233,8 +233,9 @@ function refusalServer(response: Response): string | undefined {
 }
 
 async function refusalCode(response: Response): Promise<string | undefined> {
-  // A response that will be asked for again is not read: its retry starts at once.
-  if (response.status === 408 || response.status === 429 || response.status >= 500) {
+  // A response that will be asked for again is not read, only let go, so its retry starts at once.
+  if (classifyHttpFailure(response.status).retryable) {
+    await cancelResponseBody(response);
     return undefined;
   }
   const code = REFUSAL_CODE.exec(await readRefusalBody(response));
@@ -1208,9 +1209,6 @@ async function fetchToPartial(
   }
   if (!response.ok) {
     const refusal = await describeRefusal(response, [url, finalUrl]);
-    // Do not leave a streaming error response holding an Undici connection
-    // while the bounded retry starts.
-    await cancelResponseBody(response);
     const classified = classifyHttpFailure(response.status);
     throw new UrlDownloadError(
       classified.kind,
