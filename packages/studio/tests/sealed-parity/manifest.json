@@ -28,7 +28,14 @@
     {
       "id": "player-plays-without-runtime",
       "behaviour": "The player plays a composition that does not include the runtime",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player plays a film that does not include the runtime, and its sound"
+        }
+      ]
     },
     {
       "id": "player-iphone-audio",
