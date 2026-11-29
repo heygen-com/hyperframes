@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const MANIFEST = "packages/studio/tests/sealed-parity/manifest.json";
+const BENCH_BASELINE = "packages/studio/tests/e2e/edit-accuracy/baseline.json";
 export const MODES = ["unsealed", "sealed"];
 
 // Where the code reads each default. A source that stops matching fails the gate, so no refactor hides a flip.
@@ -73,7 +74,7 @@ export function checkFiles(rows, exists) {
 }
 
 /** One mode's vitest JSON report and bench gate report, reduced to the verdict of each test the manifest names. */
-export function verdicts(rows, report, mode, benchGate = null) {
+export function verdicts(rows, report, mode, benchGate = null, benchListed = []) {
   const byFile = new Map();
   for (const file of report.testResults ?? [])
     byFile.set(file.name.replace(/\\/g, "/"), file.assertionResults ?? []);
@@ -81,7 +82,7 @@ export function verdicts(rows, report, mode, benchGate = null) {
   for (const row of rows)
     for (const test of row.tests ?? []) {
       if (test.kind === EDIT_ACCURACY) {
-        out[testKey(test)] = benchVerdict(benchGate, test.cases);
+        out[testKey(test)] = benchVerdict(benchGate, test.cases, benchListed);
         continue;
       }
       const suffix = `/packages/${test.package}/${test.file}`;
@@ -95,17 +96,23 @@ export function verdicts(rows, report, mode, benchGate = null) {
   return out;
 }
 
-/** No gate report: the bench did not run here (pull requests run it unsealed only). `cases` reads only those. */
-function benchVerdict(g, cases) {
+/**
+ * No gate report: the bench did not run here (pull requests run it unsealed only). With `cases`, every listed
+ * case they match must have run and passed: a case a dead shard left out of the report fails.
+ */
+function benchVerdict(g, cases, listed) {
   if (g === null) return "not measured";
   if (cases === undefined) return g.ok === true ? "passed" : "failed";
   // A report with no cases (no shard reported) measured nothing it could pass.
   if (!g.results) return "failed";
+  // The pull request slice runs only some cases.
+  if (g.grid !== "full") return "not measured";
   const pattern = new RegExp(cases);
+  const quarantined = new Set((g.quarantined ?? []).map((q) => q.id));
   return verdictOf(
-    Object.entries(g.results)
-      .filter(([id]) => pattern.test(id))
-      .map(([, passed]) => (passed ? "passed" : "failed")),
+    listed
+      .filter((id) => pattern.test(id) && !quarantined.has(id))
+      .map((id) => (g.results[id] ? "passed" : "failed")),
   );
 }
 
@@ -216,6 +223,7 @@ function runMode(rows, [mode, out, flag, benchGatePath]) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
   if (flag !== undefined && flag !== "--edit-accuracy") throw new Error(`unknown option ${flag}`);
   const benchGate = benchGatePath && existsSync(benchGatePath) ? readJson(benchGatePath) : null;
+  const benchListed = Object.keys(JSON.parse(readRepo(BENCH_BASELINE)).cases);
   const results = { testResults: [] };
   for (const [pkg, files] of filesByPackage(rows)) {
     const json = join(tmpdir(), `sealed-parity-${pkg}-${mode}.json`);
@@ -227,7 +235,10 @@ function runMode(rows, [mode, out, flag, benchGatePath]) {
     });
     if (existsSync(json)) results.testResults.push(...readJson(json).testResults);
   }
-  writeFileSync(out, JSON.stringify(verdicts(rows, results, mode, benchGate), null, 2));
+  writeFileSync(
+    out,
+    JSON.stringify(verdicts(rows, results, mode, benchGate, benchListed), null, 2),
+  );
   return 0;
 }
 
