@@ -270,7 +270,14 @@
     {
       "id": "layers-after-undo",
       "behaviour": "The layers panel after an undo that adds, removes or renames a layer",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview lists the layers after an undo that"
+        }
+      ]
     },
     {
       "id": "reload-waits-for-drag",
