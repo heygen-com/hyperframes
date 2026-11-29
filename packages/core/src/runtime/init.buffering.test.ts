@@ -174,11 +174,21 @@ it("the music plays on while a video shows a still across a copy swap", () => {
 it("the film plays on while a clip given its own file until its copy is made is still loading", () => {
   const { music, voice, states, playFor } = playPodcast(0, "video");
   vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
 
   playFor(2);
   expect(window.__player!.getTime()).toBeGreaterThan(1.9);
   expect(music.paused).toBe(false);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("the film still waits for such a clip that has its own sound, so its first words are not lost", () => {
+  const { voice, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+
+  playFor(2);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
 it("a copy that never lands stops standing in, and the film waits for it", () => {
