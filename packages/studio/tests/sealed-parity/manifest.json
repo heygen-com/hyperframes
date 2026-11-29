@@ -4,12 +4,26 @@
     {
       "id": "preview-loads",
       "behaviour": "Studio preview loads and plays",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "Studio's preview loads and plays in a %s preview"
+        }
+      ]
     },
     {
       "id": "late-ready-recovers",
       "behaviour": "A preview that answers after the player's first load check still comes up",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "a %s preview whose runtime answers after the player's load check still comes up"
+        }
+      ]
     },
     {
       "id": "player-plays-without-runtime",
