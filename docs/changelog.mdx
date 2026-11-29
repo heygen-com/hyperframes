@@ -9,6 +9,43 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.9.107"
+  description="Released - 2026-11-29"
+  tags={["Release", "CLI", "Studio", "Player"]}
+>
+Sealed previews find and click clips by id again, after 0.9.106 could leave a clip without one. Reading video frames for a render uses less memory on machines with many cores. The player now plays the sound and video of a film that does not include the runtime.
+
+## Features
+
+- **CLI:** Check warns on a blank stretch between two hard cuts ([bf582adaa](https://github.com/heygen-com/hyperframes/commit/bf582adaa326a0f8e3381cceb0c17add5bcab6ce), [#9059](https://github.com/heygen-com/hyperframes/pull/9059)).
+
+## Fixes
+
+- **CLI:** Reject bad keyframes --shot --samples, --from and --to values as usage errors ([8482be04b](https://github.com/heygen-com/hyperframes/commit/8482be04b2cef9c8c83fefef30ba5290d8d9c878), [#9057](https://github.com/heygen-com/hyperframes/pull/9057)).
+- **Studio:** A clip list read again keeps every change, so sealed clips get their ids ([68a6d733d](https://github.com/heygen-com/hyperframes/commit/68a6d733d1991355adc9c7a74f94433962e2bfe7), [#9076](https://github.com/heygen-com/hyperframes/pull/9076)).
+- **Player:** A film without the runtime plays its sound unsealed, as sealed does ([e113bfd6d](https://github.com/heygen-com/hyperframes/commit/e113bfd6d3134ae267933090cb511b3d80dfa67d), [#9071](https://github.com/heygen-com/hyperframes/pull/9071)).
+- **Studio:** A sealed preview edits text over 200,000 characters in place, as unsealed does ([17f10469e](https://github.com/heygen-com/hyperframes/commit/17f10469e086be216fe3bbd80f1922e7d514c6f4), [#9074](https://github.com/heygen-com/hyperframes/pull/9074)).
+- **Engine:** Give each video frame extraction its share of the CPUs ([0a82f611e](https://github.com/heygen-com/hyperframes/commit/0a82f611ea77c35da5f851db6b1ad413b6219b78), [#8951](https://github.com/heygen-com/hyperframes/pull/8951)).
+- **Studio:** A typed caption position draws in a preview without GSAP ([bbd229f02](https://github.com/heygen-com/hyperframes/commit/bbd229f02ec1967b8b65d1d672815a08602cdfb5), [#9055](https://github.com/heygen-com/hyperframes/pull/9055)).
+
+## Internal
+
+- **Studio:** The sealed parity gate counts the agent's tools and resize draft ([c3d34ead4](https://github.com/heygen-com/hyperframes/commit/c3d34ead4e341a5753196dae96679fc0f9c81412), [#9062](https://github.com/heygen-com/hyperframes/pull/9062)).
+- **Windows:** The test step logs the machine's memory every minute ([ef1d5db76](https://github.com/heygen-com/hyperframes/commit/ef1d5db76f14dca65e4abcbe9af43965a82272a4), [#9075](https://github.com/heygen-com/hyperframes/pull/9075)).
+- **Studio:** The sealed parity gate counts caption editing and colour grading after a reload ([66278ba4c](https://github.com/heygen-com/hyperframes/commit/66278ba4cb2145d3f1d2094032a383c46dc303a4), [#9066](https://github.com/heygen-com/hyperframes/pull/9066)).
+- **Studio:** The sealed parity gate counts the player's iPhone sound and video pixels ([782155aa4](https://github.com/heygen-com/hyperframes/commit/782155aa4ca509aacf0199084c5fc2ca4ef10f03), [#9070](https://github.com/heygen-com/hyperframes/pull/9070)).
+- **Studio:** The sealed parity gate counts the layers panel after an undo that reloads ([4fcb463f1](https://github.com/heygen-com/hyperframes/commit/4fcb463f12bd51a01d52d0bd451f88f5c6c3834c), [#9073](https://github.com/heygen-com/hyperframes/pull/9073)).
+- **Studio:** The sealed parity gate counts preview loading and a late runtime ([bf7d90ad9](https://github.com/heygen-com/hyperframes/commit/bf7d90ad907b81c8ae22e440e3958b9906918751), [#9067](https://github.com/heygen-com/hyperframes/pull/9067)).
+- **Studio:** The sealed parity gate counts typing and committing inline text in both modes ([3b8b857d8](https://github.com/heygen-com/hyperframes/commit/3b8b857d833137379bd76e463588fa5ef4039319), [#9064](https://github.com/heygen-com/hyperframes/pull/9064)).
+- **Studio:** The sealed parity gate counts Studio's shortcuts after a reload ([7d332a025](https://github.com/heygen-com/hyperframes/commit/7d332a0252b97ea04e3452a6b900d4a40092fa4c), [#9065](https://github.com/heygen-com/hyperframes/pull/9065)).
+- **Studio:** The sealed parity gate counts the property panel's typed fields in both modes ([ade37bfed](https://github.com/heygen-com/hyperframes/commit/ade37bfed300e80d9a9fce7015ee956ed32f1d4a), [#9061](https://github.com/heygen-com/hyperframes/pull/9061)).
+- **Studio:** The sealed parity gate counts only rows its tests fully cover, and undo in place ([487502e3e](https://github.com/heygen-com/hyperframes/commit/487502e3e3fbc011eb4cc08f47a647780f2ae948), [#9058](https://github.com/heygen-com/hyperframes/pull/9058)).
+- **Studio:** The sealed parity gate counts text fields and copy-paste in both modes ([746d59123](https://github.com/heygen-com/hyperframes/commit/746d591230c5de1d603d807c0dcc63effdd75483), [#9054](https://github.com/heygen-com/hyperframes/pull/9054)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.9.106...v0.9.107).
+</Update>
+
+<Update
   label="HyperFrames v0.9.106"
   description="Released - 2026-11-29"
   tags={["Release", "Core", "Studio", "CLI"]}
