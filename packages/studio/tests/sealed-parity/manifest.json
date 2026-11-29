@@ -482,7 +482,14 @@
     {
       "id": "thumbnails",
       "behaviour": "Thumbnails",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/clipThumbnails.sealed.test.ts",
+          "name": "timeline thumbnails in a %s preview"
+        }
+      ]
     },
     {
       "id": "copy-paste",
