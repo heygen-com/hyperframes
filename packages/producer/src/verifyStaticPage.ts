@@ -68,8 +68,7 @@ export async function checkPageLoads(
   return { failures };
 }
 
-// A font only changes how text looks, so the check answers Google's font hosts itself: a dropped
-// connection there failed the check for a payload that loads (fonts.gstatic.com ERR_CONNECTION_CLOSED).
+// A font only changes how text looks, so a dropped Google Fonts connection must not fail the check.
 async function answerGoogleFontsLocally(page: Page): Promise<void> {
   const session = await page.createCDPSession();
   session.on("Fetch.requestPaused", ({ requestId, request }) => {
