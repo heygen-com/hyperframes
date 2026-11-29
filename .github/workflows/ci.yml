@@ -663,8 +663,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # On 2 shards the first took 8-10 min and ran out its limit in the merge queue (2026-11-29).
-    timeout-minutes: 10
+    # The two slowest files hash to one shard, which takes 8-10 min: 10 ran out in the merge queue (2026-11-29).
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
