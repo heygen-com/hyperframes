@@ -333,6 +333,18 @@
       "tests": []
     },
     {
+      "id": "caption-editing",
+      "behaviour": "Caption words move by drag, typed position, arrow key and model update",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/captions/components/CaptionOverlay.sealed.test.ts",
+          "name": "%s preview"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
       "behaviour": "Captions editing, colour grading and hotkeys after a reload",
       "tests": []
