@@ -25,6 +25,7 @@ function publishCaptureFileSync(
     const staged = join(stagingDir, basename(path));
     writeCaptureFileSync(staged, data, { ...options, flag: "wx" });
     renameSync(staged, path);
+    rememberSavedFile(path);
   } finally {
     removeTreeBestEffort(stagingDir);
   }

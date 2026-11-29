@@ -6,7 +6,15 @@ import {
   type ServerResponse,
 } from "node:http";
 import { Duplex, Writable } from "node:stream";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  createReadStream,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
 import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
@@ -145,9 +153,54 @@ export function inProcessAnswer(url: string) {
   return inProcessAnswers.get(new URL(url).origin);
 }
 
-function serveUntaggedPng(filePath: string, res: ServerResponse): boolean {
-  if (getMimeType(filePath) !== "image/png") return false;
-  const untagged = stripSdrPngColourTags(readFileSync(filePath));
+// Non-blocking, so a pipe in the project cannot hold the process; undefined on Windows.
+const OPEN_FILE = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+
+/** Opens `filePath` once for `serve`, which answers from that handle and says whether it kept it. */
+function withOpenFile(
+  filePath: string,
+  res: ServerResponse,
+  serve: (file: number) => boolean,
+): void {
+  let file: number | undefined;
+  let kept = false;
+  try {
+    file = openSync(filePath, OPEN_FILE);
+    kept = serve(file);
+  } catch {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  } finally {
+    if (file !== undefined && !kept) closeSync(file);
+  }
+}
+
+function notServed(res: ServerResponse): false {
+  res.writeHead(404);
+  res.end();
+  return false;
+}
+
+function serveProjectFile(
+  filePath: string,
+  rangeHeader: string | undefined,
+  anotherSite: boolean,
+  res: ServerResponse,
+): void {
+  withOpenFile(filePath, res, (file) => {
+    if (savedThisRun(filePath, file) || !fstatSync(file).isFile()) return notServed(res);
+    const contentType = getMimeType(filePath);
+    if (anotherSite && contentType.startsWith("text/html")) {
+      serveMarkedDocument(file, res, contentType);
+      return false;
+    }
+    if (contentType === "image/png" && serveUntaggedPng(file, res)) return false;
+    return serveFileWithRange(file, rangeHeader, res, contentType);
+  });
+}
+
+function serveUntaggedPng(file: number, res: ServerResponse): boolean {
+  const untagged = stripSdrPngColourTags(readFileSync(file));
   if (!untagged) return false;
   res.writeHead(200, { "Content-Type": "image/png", "Content-Length": String(untagged.length) });
   res.end(untagged);
@@ -163,12 +216,12 @@ function serveUntaggedPng(filePath: string, res: ServerResponse): boolean {
  * that a perfectly valid local WAV's duration "could not be read".
  */
 function serveFileWithRange(
-  filePath: string,
+  file: number,
   rangeHeader: string | undefined,
   res: ServerResponse,
-  contentType = getMimeType(filePath),
-) {
-  const size = statSync(filePath).size;
+  contentType: string,
+): boolean {
+  const size = fstatSync(file).size;
   const headers: Record<string, string> = {
     "Content-Type": contentType,
     "Accept-Ranges": "bytes",
@@ -194,7 +247,7 @@ function serveFileWithRange(
     if (start > end || start > last) {
       res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}` });
       res.end();
-      return;
+      return false;
     }
     status = 206;
     headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
@@ -204,24 +257,21 @@ function serveFileWithRange(
   if (size === 0) {
     res.writeHead(status, headers);
     res.end();
-    return;
+    return false;
   }
 
   // Stream only the requested window instead of buffering the whole file: a
   // 1KB Range of a 50MB asset must not allocate 50MB. createReadStream reads
-  // just `[start, end]` and closes its own fd on end/error. writeHead is
-  // deferred to `open` so a failed open can still answer 500.
-  const stream = createReadStream(filePath, { start, end });
+  // just `[start, end]` and closes the handle on end/error.
+  const stream = createReadStream("", { fd: file, start, end });
   res.once("close", () => stream.destroy());
-  stream.on("open", () => {
-    res.writeHead(status, headers);
-    stream.pipe(res);
-  });
   stream.on("error", () => {
-    if (!res.headersSent) res.writeHead(500);
     res.end();
     stream.destroy();
   });
+  res.writeHead(status, headers);
+  stream.pipe(res);
+  return true;
 }
 
 /**
@@ -292,7 +342,10 @@ async function serveProxyRequest(
     });
     // The await above can span a whole transcode; the client may be gone.
     if (res.writableEnded || res.destroyed) return;
-    serveFileWithRange(proxyPath, rangeHeader, res, PROXY_VARIANT_CONFIG[variant].contentType);
+    // This run may have saved over the source while its copy was made.
+    if (savedThisRun(filePath)) return void notServed(res);
+    const { contentType: copyType } = PROXY_VARIANT_CONFIG[variant];
+    withOpenFile(proxyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, copyType));
   } catch (err) {
     writeProxyError(err, res);
   }
@@ -326,9 +379,9 @@ function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean
   return anotherSite;
 }
 
-function serveMarkedDocument(filePath: string, res: ServerResponse): void {
-  const body = markForAnotherSite(readFileSync(filePath, "utf-8"));
-  res.writeHead(200, { "Content-Type": getMimeType(filePath) });
+function serveMarkedDocument(file: number, res: ServerResponse, contentType: string): void {
+  const body = markForAnotherSite(readFileSync(file, "utf-8"));
+  res.writeHead(200, { "Content-Type": contentType });
   res.end(body);
 }
 
@@ -431,11 +484,8 @@ export async function serveStaticProjectHtml(
             copies.signal,
             proxyLimits.get(filePath),
           );
-        } else if (anotherSite && getMimeType(filePath).startsWith("text/html")) {
-          serveMarkedDocument(filePath, res);
         } else {
-          if (!serveUntaggedPng(filePath, res))
-            serveFileWithRange(filePath, req.headers.range, res);
+          serveProjectFile(filePath, req.headers.range, anotherSite, res);
         }
         return;
       }

@@ -17,6 +17,7 @@ import {
   serveStaticProjectHtml,
   type StaticProjectServer,
 } from "./staticProjectServer.js";
+import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { injectMediaCodecMapIntoHtml } from "@hyperframes/studio-server/media-proxy-preview";
 import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server";
 
@@ -490,6 +491,20 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     const html = await (await fetch(server.url)).text();
     expect(html).not.toContain("__HF_MEDIA_CODEC_MAP__");
     expect(mocks.scanProjectMediaCodecMap).not.toHaveBeenCalled();
+  });
+
+  it("leaves out a copy of what this run saved while the copy was made", async () => {
+    const projectDir = mk();
+    const clip = join(projectDir, "clip.mp4");
+    writeFileSync(clip, "original-hevc-bytes");
+    writeFileSync(join(projectDir, "proxy.mp4"), "transcoded-h264-bytes");
+    mocks.resolveProxy.mockImplementation(async () => {
+      writeCaptureFileSync(clip, "this run's own picture");
+      return join(projectDir, "proxy.mp4");
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    expect((await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE)).status).toBe(404);
   });
 
   it("serves the resolved proxy's bytes for ?hf-proxy=h264 on a hostile video asset", async () => {
