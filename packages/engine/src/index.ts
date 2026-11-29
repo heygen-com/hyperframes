@@ -307,10 +307,13 @@ export {
 export { qualifyVideoLayer } from "./services/videoLayerPassthrough.js";
 export { isSelfOrAncestorHidden } from "./services/mediaHidden.js";
 export {
+  createCacheLease,
   directorySizeBytes,
   gcExtractionCache,
   privateCacheRoot,
+  type CacheLease,
 } from "./services/extractionCache.js";
+export { ownerRecordState, processOwnerRecord, type OwnerRecord } from "./utils/processOwner.js";
 
 export {
   resolveReferencedStart,
