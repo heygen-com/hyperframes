@@ -413,6 +413,13 @@ const stills = new WeakSet<HTMLMediaElement>();
 const stillPosters = new WeakMap<HTMLMediaElement, string>();
 const stillHolds = new WeakMap<HTMLMediaElement, object>();
 
+// The still each clip's copy job would put up, asked for on the tick the clip comes on screen, not at its next poll.
+const stillsWhenDue = new WeakMap<HTMLMediaElement, () => void>();
+
+export function showStillWhenDue(el: HTMLMediaElement, onScreen: boolean): void {
+  if (onScreen) stillsWhenDue.get(el)?.();
+}
+
 /** While a file the browser cannot play is being copied, its own frame at the playhead stands in as the poster. */
 function showStill(
   el: HTMLMediaElement,
@@ -630,14 +637,17 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   );
   const light = lightFacts !== undefined;
   noteCopy(el, "making", null, light);
+  const still = light && !held ? undefined : () => showStill(el, originalSrc, variant, box, light);
+  if (still) stillsWhenDue.set(el, still);
   const served = await waitForServedProxy(
     proxiedSrc,
     live,
     (fraction) => noteCopy(el, "making", fraction, light),
     () => isActiveAtPlayhead(el),
     false,
-    light && !held ? undefined : () => showStill(el, originalSrc, variant, box, light),
+    still,
   );
+  if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
   if (!served || !wanted) sizedBeforeCopy.delete(el);
   if (held) endCopyHold(el, served && wanted ? null : originalAttr);

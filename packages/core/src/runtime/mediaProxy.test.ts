@@ -1917,6 +1917,34 @@ describe("preview quality: lighter copies of heavy files", () => {
       ]);
     });
 
+    // fails without the fix: the still went up only at the copy's next poll, 2 s (5 s with the queue full) after the
+    // clip came on screen, so a held clip showed nothing until then.
+    it("puts its still up on the tick it comes on screen, not at the copy's next poll", async () => {
+      const { el, showStillWhenDue } = await waitingForItsCopy(making);
+      const media = await import("./media");
+      showStillWhenDue(el, true);
+      expect(el.hasAttribute("poster")).toBe(false);
+      const clip = {
+        el,
+        start: 0,
+        mediaStart: 4,
+        duration: 10,
+        end: 10,
+        volume: null,
+        playbackRate: 1,
+      };
+      media.syncRuntimeMedia({
+        clips: [{ ...clip, loop: false, sourceDuration: null }],
+        ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
+      });
+      showStillWhenDue(el, false);
+      expect(el.hasAttribute("poster")).toBe(false);
+      showStillWhenDue(el, true);
+      expect(
+        new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
+      ).toBe("5.0");
+    });
+
     async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
       vi.useFakeTimers();
       let made = false;
