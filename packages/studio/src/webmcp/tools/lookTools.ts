@@ -332,7 +332,7 @@ export const STUDIO_LOOK_INPUT_SCHEMA = {
       type: "integer",
       minimum: 1,
       maximum: DEFAULT_LIMIT,
-      description: `Cap the returned elements and clips (default and max ${DEFAULT_LIMIT} each). elementCount and clipCount always report the full match count.`,
+      description: `Cap the returned elements and clips (default and max ${DEFAULT_LIMIT} each). elementCount and clipCount report the full match count, except a scene the preview could not list in full: truncated is then true and elementCount counts the layers it listed.`,
     },
   },
   additionalProperties: false,

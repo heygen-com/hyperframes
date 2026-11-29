@@ -203,6 +203,7 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     );
 
     expect(result).toMatchObject({ ok: true, changed: true });
+    expect(setText.mock.calls.map(([, , field]) => field)).toEqual(["child:1:span"]);
     expect(target.innerHTML).toBe("<span>Ship</span><span>now</span>");
   });
 
