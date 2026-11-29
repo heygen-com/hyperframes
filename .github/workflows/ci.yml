@@ -86,7 +86,7 @@ jobs:
       studio: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.studio }}
       edit_accuracy: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.edit_accuracy }}
       # The previews the edit accuracy bench measures: the merge queue's sealed one as well.
-      edit_accuracy_previews: ${{ github.event_name == 'merge_group' && '["unsealed","sealed"]' || '["unsealed","sealed"]' }}
+      edit_accuracy_previews: ${{ github.event_name == 'merge_group' && '["unsealed","sealed"]' || '["unsealed"]' }}
     steps:
       # Force git-based change detection instead of the pull_request REST API.
       # The API path can fail the whole workflow on transient listFiles
