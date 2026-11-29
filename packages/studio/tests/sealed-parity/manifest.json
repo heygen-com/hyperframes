@@ -4,12 +4,26 @@
     {
       "id": "preview-loads",
       "behaviour": "Studio preview loads and plays",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "Studio's preview loads and plays in a %s preview"
+        }
+      ]
     },
     {
       "id": "late-ready-recovers",
       "behaviour": "A preview that answers after the player's first load check still comes up",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "a %s preview whose runtime answers after the player's load check still comes up"
+        }
+      ]
     },
     {
       "id": "player-plays-without-runtime",
@@ -65,7 +79,14 @@
     {
       "id": "property-panel-edits",
       "behaviour": "Property panel typed style and attribute fields show at once",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditCommits.sealed.test.ts",
+          "name": "the property panel's typed fields in a %s preview"
+        }
+      ]
     },
     {
       "id": "text-fields",
@@ -388,8 +409,20 @@
       ]
     },
     {
+      "id": "shortcuts-after-reload",
+      "behaviour": "Studio's shortcuts act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useAppHotkeys.previewForwarding.test.tsx",
+          "name": "Studio's shortcuts in a %s preview"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
-      "behaviour": "Captions editing, colour grading and hotkeys after a reload",
+      "behaviour": "Captions editing, colour grading, playback keys and a selected layer's canvas keys after a reload",
       "tests": []
     }
   ]
