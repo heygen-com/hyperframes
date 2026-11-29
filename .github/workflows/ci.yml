@@ -659,22 +659,23 @@ jobs:
       - run: bun run --filter '@hyperframes/{core,engine}' test
 
   test-cli:
-    name: Test (cli ${{ matrix.shard }}/2)
+    name: Test (cli ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    # On 2 shards the first took 8-10 min and ran out its limit in the merge queue (2026-11-29).
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
-      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/2
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
 
   test-support:
     name: Test (support)
