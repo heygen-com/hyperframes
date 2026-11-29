@@ -1,4 +1,4 @@
-// Real Chrome: undo and redo of a style, a clip's timing and a tween show in the live preview, with no reload.
+// Real Chrome: undo and redo of a style, timing or tween show in place; one that changes which elements exist reloads.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Browser, Frame, Page } from "puppeteer-core";
@@ -50,7 +50,7 @@ const scripts = () => ({
 });
 
 /** Studio's history applying the file `restored` over `previous` at 2 s, as undo and redo both do. */
-const restore = (page: Page, previous: Film, restored: Film, version: number) =>
+const restoreHtml = (page: Page, previous: string, restored: string, version: number) =>
   page.evaluate(
     (files, at) => {
       const w = window as unknown as { hfStudio: Studio; __reloads?: number };
@@ -64,9 +64,11 @@ const restore = (page: Page, previous: Film, restored: Film, version: number) =>
         at,
       );
     },
-    { "index.html": { previous: file(previous), restored: file(restored) } },
+    { "index.html": { previous, restored } },
     version,
   );
+const restore = (page: Page, previous: Film, restored: Film, version: number) =>
+  restoreHtml(page, file(previous), file(restored), version);
 
 const shown = (frame: Frame) =>
   frame.evaluate(() => {
@@ -124,3 +126,31 @@ it.each(MODES)("a %s preview shows a tween edit undone in place", async (mode) =
   expect(await reloads(page)).toBe(0);
   await page.close();
 });
+
+const C_CARD = `<div id="c" data-hf-id="hf-cccc" class="clip" data-start="0" data-duration="4" data-track-index="3"></div>`;
+const STRUCTURAL: Array<[string, (saved: string) => string]> = [
+  ["adds", (saved) => saved.replace("</div><script>", () => `  ${C_CARD}\n  </div><script>`)],
+  ["removes", (saved) => saved.replace(/\s*<div id="b"[^>]*><\/div>/, "")],
+  [
+    "renames",
+    (saved) => saved.replace('id="b" data-hf-id="hf-bbbb"', 'id="b2" data-hf-id="hf-b222"'),
+  ],
+];
+const CASES = MODES.flatMap((mode) =>
+  STRUCTURAL.map(([change, edit]) => [mode, change, edit] as const),
+);
+
+// Applying an added, removed or renamed element in place could leave the frame half-restored, so both modes reload.
+it.each(CASES)(
+  "a %s preview reloads, patching nothing in place, for an undo that %s an element",
+  async (mode, _, edit) => {
+    const { page, frame } = await open(mode);
+    const before = await frame.evaluate(() => document.getElementById("root")!.outerHTML);
+    const strategy = await restoreHtml(page, file(SAVED), edit(file(SAVED)), 1);
+    expect(strategy).toBe("full");
+    expect(await reloads(page)).toBe(1);
+    expect(await frame.evaluate(() => document.getElementById("root")!.outerHTML)).toBe(before);
+    expect(await shown(frame)).toMatchObject({ sameDocument: true });
+    await page.close();
+  },
+);

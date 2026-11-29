@@ -344,8 +344,27 @@
     },
     {
       "id": "undo-structural",
-      "behaviour": "An undo that adds, removes or renames an element",
-      "tests": []
+      "behaviour": "An undo that adds, removes or renames an element reloads the preview",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that adds an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that removes an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that renames an element"
+        }
+      ]
     },
     {
       "id": "layers-after-undo-restack",
