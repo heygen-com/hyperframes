@@ -29,36 +29,50 @@ export function contentKey(html) {
   return sha256(html.replace(HF_ID_ATTRIBUTE, ""));
 }
 
+const noTick = () => {};
+
+/** A throw from the caller's `progress`, carried past the catches that skip one unreadable entry. */
+class ProgressThrew {
+  /** @param {unknown} cause */
+  constructor(cause) {
+    this.cause = cause;
+  }
+}
+
 /** A file renamed away between readdir and stat (atomic writes), or one the app may not read, is simply not there
  * (undefined): one unreadable entry must not blind the whole scan. @param {string} full @param {boolean} byContent
  * @param {() => void} [progress] */
 async function snapshotKey(full, byContent, progress) {
+  const tick = progress ?? noTick;
   const resolved = await fs.realpath(full).catch(() => null);
   if (!resolved) return undefined;
-  progress?.();
+  tick();
   const handle = await fs
     .open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW)
     .catch(() => null);
   if (!handle) return undefined;
   try {
     const stat = await handle.stat();
-    progress?.();
+    tick();
     if (!stat.isFile()) return undefined;
-    if (full.endsWith(".html")) return contentKey(await readText(handle, progress));
+    if (full.endsWith(".html")) return contentKey(await readText(handle, stat.size, progress));
     if (byContent) return await hashFile(handle, progress);
     return `${stat.mtimeMs}:${stat.size}`;
-  } catch {
+  } catch (error) {
+    if (error instanceof ProgressThrew) throw error;
     return undefined;
   } finally {
     await handle.close();
   }
 }
 
-/** @param {import("node:fs/promises").FileHandle} handle @param {() => void} [progress] */
-async function readText(handle, progress) {
-  if (!progress) return handle.readFile("utf8");
+// Read up to the size stat saw, as readFile does, so a writer appending meanwhile changes nothing.
+/** @param {import("node:fs/promises").FileHandle} handle @param {number} size @param {() => void} [progress] */
+async function readText(handle, size, progress) {
+  if (!progress || size === 0) return handle.readFile("utf8");
   const chunks = [];
-  for await (const chunk of handle.createReadStream({ encoding: "utf8", autoClose: false })) {
+  const stream = handle.createReadStream({ encoding: "utf8", end: size - 1, autoClose: false });
+  for await (const chunk of stream) {
     chunks.push(chunk);
     progress();
   }
@@ -98,7 +112,8 @@ export async function snapshotProject(
   /** @type {Snapshot} */
   const result = new Map();
   const ignored = await ignoreFor(dir, lenientIgnore);
-  const tick = progress ?? (() => {});
+  const tick = progress ? () => callProgress(progress) : noTick;
+  const fileTick = progress && tick;
   /** @param {string} current @param {Set<string>} ancestors */
   async function walk(current, ancestors) {
     const real = await fs.realpath(current).catch(() => null);
@@ -109,23 +124,36 @@ export async function snapshotProject(
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
-      tick();
     } catch {
       return;
     }
+    tick();
     for (const entry of entries) {
       const full = path.join(current, entry.name);
       if (excludedFromSnapshot(dir, full, ignored)) continue;
       const kind = await entryKind(entry, full, followSymlinks);
       if (kind?.isDirectory()) await walk(full, parents);
       else if (kind?.isFile()) {
-        const key = await snapshotKey(full, byContent, progress);
+        const key = await snapshotKey(full, byContent, fileTick);
         if (key !== undefined) result.set(path.relative(dir, full), key);
       }
     }
   }
-  await walk(dir, new Set());
+  try {
+    await walk(dir, new Set());
+  } catch (error) {
+    throw error instanceof ProgressThrew ? error.cause : error;
+  }
   return result;
+}
+
+/** @param {() => void} progress */
+function callProgress(progress) {
+  try {
+    progress();
+  } catch (cause) {
+    throw new ProgressThrew(cause);
+  }
 }
 
 /** What an export's sidecar records of the project, from a snapshot already taken.
