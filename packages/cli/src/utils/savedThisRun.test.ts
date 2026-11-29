@@ -74,15 +74,22 @@ it("serves the file it checked when this run saves over it during the request", 
   writeFileSync(join(project, "asset.jpg"), "the project's own picture");
   writeCaptureFileSync(join(project, "out", "frame-00.png"), "frame");
   const open = fs.createReadStream;
+  let refusal: unknown;
   const opened = vi.spyOn(fs, "createReadStream").mockImplementation((...args) => {
-    writeCaptureFileSync(join(project, "asset.jpg"), "this run's own frame");
+    try {
+      writeCaptureFileSync(join(project, "asset.jpg"), "this run's own frame");
+    } catch (error) {
+      refusal = error;
+    }
     return open(...args);
   });
   syncBuiltinESMExports();
   const response = await fetch(new URL("asset.jpg", server.url));
   expect(await response.text()).toBe("the project's own picture");
   expect(opened).toHaveBeenCalledTimes(1);
-  expect(await status("asset.jpg")).toBe(404);
+  // Windows may refuse to replace a file while it is open; then the project's own picture stays.
+  if (process.platform !== "win32") expect(refusal).toBeUndefined();
+  expect(await status("asset.jpg")).toBe(refusal ? 200 : 404);
 });
 
 const cannotLookUp = () => {
