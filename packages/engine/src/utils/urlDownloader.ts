@@ -505,7 +505,7 @@ function undiciTransport(lookup: LookupFunction): Promise<DownloadFetch> {
   let transport = undiciTransports.get(lookup);
   if (!transport) {
     transport = importUndiciPackageEvenUnderBun().then(({ Agent, fetch: undiciFetch }) => {
-      const dispatcher = new Agent({ connect: { lookup } });
+      const dispatcher = new Agent({ allowH2: false, connect: { lookup } });
       return (target, options) =>
         undiciFetch(target, { ...(options as object), dispatcher }) as unknown as Promise<Response>;
     });
@@ -538,6 +538,7 @@ function egressProxyTransport(proxy: UpstreamProxy): Promise<DownloadFetch> {
       ({ Pool, ProxyAgent, fetch: undiciFetch }) => {
         const dispatcher = new ProxyAgent({
           uri,
+          allowH2: false,
           token: proxy.authorization,
           factory: (origin, options) =>
             new Pool(origin, {

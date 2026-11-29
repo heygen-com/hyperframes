@@ -89,6 +89,7 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null) {
     headPassing: passing.length,
     headSmooth: passing.filter((c) => mostlySmooth(c.entries)).length,
     regressed: cases.filter((c) => c.basePassed && !c.passed).map((c) => c.id),
+    results: Object.fromEntries(cases.map((c) => [c.id, c.passed])),
     unstable: cases
       .filter((c) => new Set(c.entries.map(accurate)).size > 1)
       .map((c) => ({ id: c.id, runs: c.entries.map(summary) })),

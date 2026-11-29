@@ -257,3 +257,23 @@ test("the filter keeps the root manifest, lockfile and install script, and drops
   ])
     assert.ok(!covered(path), `${path} should not run the bench`);
 });
+
+// A change the sealed preview runs makes a sealed drop fail the required gate; Studio bundles the player and the
+// frame's inline script, so a player-only change counts, and an engine-only change only gets a warning.
+test("the sealed preview filter counts player and runtime changes, not an engine-only one", () => {
+  const block = ci.match(/\n {12}sealed_preview:\n((?: {14}- .*\n)+)/);
+  assert.ok(block, "sealed_preview filter not found");
+  const sealed = matcher([...block[1].matchAll(/- "(.*)"/g)].map((m) => m[1]));
+  for (const path of [
+    "packages/player/src/hyperframes-player.ts",
+    "packages/core/src/inline-scripts/hyperframe.ts",
+    "packages/core/src/runtime/editing/dragChrome.ts",
+    "packages/studio/src/hooks/useDomEditNudge.ts",
+  ])
+    assert.ok(sealed(path), `${path} should count as a sealed preview change`);
+  assert.ok(!sealed("packages/engine/src/services/videoFrameExtractor.ts"));
+  assert.ok(
+    !sealed("scripts/ci/sealed-parity.mjs"),
+    "a sealed preview never runs the parity script",
+  );
+});
