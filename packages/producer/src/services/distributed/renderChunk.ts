@@ -40,12 +40,13 @@ import { join } from "node:path";
 import {
   assertSwiftShader,
   BROWSER_GPU_NOT_SOFTWARE,
-  calculateOptimalWorkers,
   classifyCaptureFailure,
+  computeWorkerSizing,
   type CaptureOptions,
   type CaptureMode,
   type CapturePerfSummary,
   type CaptureSession,
+  type WorkerSizing,
   closeCaptureSession,
   createCaptureSession,
   createFrameLookupTable,
@@ -246,6 +247,39 @@ export function resolveChunkCaptureWorkers(
   if (maxCaptureWorkers === undefined) return machineSized;
   const byFrames = Math.floor(framesInChunk / MIN_FRAMES_PER_CHUNK_BROWSER);
   return Math.max(machineSized, Math.floor(Math.min(maxCaptureWorkers, byFrames)));
+}
+
+/** One chunk's capture in a line: how many browsers it ran and why, and what a frame cost in wall time. */
+export function chunkCaptureSizingLog(input: {
+  chunkIndex: number;
+  framesEncoded: number;
+  workers: number;
+  machineSizing: Pick<
+    WorkerSizing,
+    "workers" | "boundBy" | "cpuBasedWorkers" | "memoryBasedWorkers" | "frameBasedWorkers"
+  >;
+  maxCaptureWorkers: number | undefined;
+  captureMode: CaptureMode;
+  captureStageMs: number;
+}): Record<string, string | number | null> {
+  const { machineSizing } = input;
+  return {
+    chunkIndex: input.chunkIndex,
+    frames: input.framesEncoded,
+    workers: input.workers,
+    machineSizedWorkers: machineSizing.workers,
+    boundBy: machineSizing.boundBy,
+    cpuBasedWorkers: machineSizing.cpuBasedWorkers,
+    memoryBasedWorkers: machineSizing.memoryBasedWorkers,
+    frameBasedWorkers: machineSizing.frameBasedWorkers,
+    maxCaptureWorkers: input.maxCaptureWorkers ?? null,
+    captureMode: input.captureMode,
+    captureStageMs: input.captureStageMs,
+    captureMsPerFrame:
+      input.framesEncoded > 0
+        ? Math.round((input.captureStageMs / input.framesEncoded) * 10) / 10
+        : null,
+  };
 }
 
 /** The frames a chunk renders: its slice, or a validated sub-range of it. */
@@ -764,9 +798,10 @@ export async function renderChunk(
     // directly. The existing adaptive-retry path reduces workers if
     // compositor contention surfaces as CDP timeouts.
     const captureFrames = effectiveChunkFrames(framesInChunk, slice.captureCost);
+    const machineSizing = computeWorkerSizing(captureFrames, undefined, cfg);
     const chunkWorkerCount = resolveChunkCaptureWorkers(
       captureFrames,
-      calculateOptimalWorkers(captureFrames, undefined, cfg),
+      machineSizing.workers,
       options?.maxCaptureWorkers,
     );
 
@@ -1200,6 +1235,18 @@ export async function renderChunk(
       ffmpegVersion,
     };
     writeFileSync(perfPath, `${JSON.stringify(perfPayload, null, 2)}\n`, "utf-8");
+    log.info(
+      "[renderChunk] capture sizing",
+      chunkCaptureSizingLog({
+        chunkIndex,
+        framesEncoded,
+        workers: chunkWorkerCount,
+        machineSizing,
+        maxCaptureWorkers: options?.maxCaptureWorkers,
+        captureMode,
+        captureStageMs,
+      }),
+    );
 
     // Clean up only after the hash + perf sidecar landed. Any failure above
     // leaves the framesDir in place for inspection.
