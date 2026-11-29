@@ -14,7 +14,6 @@
     "src/components/**/*.test.ts",
     "src/hooks/**/*.test.ts",
     "src/player/**/*.test.ts",
-    "src/utils/**/*.test.ts",
     "src/webmcp/**/*.test.ts"
   ]
 }
