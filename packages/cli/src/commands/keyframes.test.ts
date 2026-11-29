@@ -17,6 +17,7 @@ import keyframesCommand from "./keyframes.js";
 import {
   collectCompositions,
   collectShotSelectors,
+  onionShotOptions,
   resolveScope,
   singleFileStage,
   surfaceComposition,
@@ -646,4 +647,58 @@ describe("keyframes text output", () => {
       expect(output).not.toContain("\u0007");
     },
   );
+});
+
+describe("keyframes --shot numeric flags", () => {
+  it("keeps the defaults when the flags are unset", () => {
+    expect(onionShotOptions({})).toMatchObject({ samples: 9, from: null, to: null });
+  });
+
+  it("accepts valid samples and times", () => {
+    expect(onionShotOptions({ samples: "60", from: "0", to: "1.5" })).toMatchObject({
+      samples: 60,
+      from: 0,
+      to: 1.5,
+    });
+  });
+
+  it.each(["abc", "0", "-3", "2.5", "61", ""])("rejects --samples %j as a usage error", (value) => {
+    expect(() => onionShotOptions({ samples: value })).toThrow(
+      expect.objectContaining({
+        message: "--samples must be an integer from 1 to 60",
+        result: expect.objectContaining({ exitCode: 2, kind: "usage_error" }),
+      }),
+    );
+  });
+
+  it.each([
+    ["--from", "abc"],
+    ["--from", "-1"],
+    ["--to", "xyz"],
+    ["--to", ""],
+    ["--to", "Infinity"],
+  ] as const)("rejects %s %j as a usage error", (flag, value) => {
+    const args = flag === "--from" ? { from: value } : { to: value };
+    expect(() => onionShotOptions(args)).toThrow(
+      expect.objectContaining({
+        message: `${flag} must be a number of seconds, 0 or more`,
+        result: expect.objectContaining({ exitCode: 2, kind: "usage_error" }),
+      }),
+    );
+  });
+
+  it("reports a bad flag before checking for animated elements or opening a browser", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-flags-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "index.html"), wrap(""));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+
+    await expect(
+      runCommand(keyframesCommand, {
+        rawArgs: [dir, "--shot", join(dir, "shot.png"), "--samples", "abc"],
+      }),
+    ).rejects.toThrow("--samples must be an integer from 1 to 60");
+    expect(existsSync(join(dir, "shot.png"))).toBe(false);
+  });
 });
