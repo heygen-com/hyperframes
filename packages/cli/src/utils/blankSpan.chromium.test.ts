@@ -163,6 +163,16 @@ describe.skipIf(!RUNS_CHROMIUM)("blank_span in Chromium", () => {
         `<div id="outside" style="position: fixed; left: 0; top: 0; width: 80px; height: 80px; background: #fff"></div><script>`,
       ),
     ],
+    [
+      "paint outside the composition root at one time of the stretch",
+      film(
+        "",
+        `${CUTS(2, 3.5)} document.getElementById("outside").style.display = t >= 2.5 && t < 2.625 ? "" : "none";`,
+      ).replace(
+        "<script>",
+        `<div id="outside" style="position: fixed; left: 0; top: 0; width: 80px; height: 80px; background: #fff"></div><script>`,
+      ),
+    ],
     ["a film with no opaque stage", film("", CUTS(2, 3.5), { stage: "html, body { margin: 0; }" })],
     [
       "a blank marked deliberate",

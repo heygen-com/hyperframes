@@ -137,10 +137,14 @@ describe.skipIf(!RUNS_CHROMIUM)("pixel verdicts and what the page is asked", () 
     "reads the stage colour before it takes the frame compared with it",
     async () => {
       const { calls } = await check(blankBetweenCuts("#0a0a0a"));
-      const colour = calls.findIndex((call) => call.includes("__hyperframesEmptyStageColor"));
+      const reads = calls.flatMap((call, index) =>
+        call.startsWith("evaluate ") && call.includes("__hyperframesEmptyStageColor")
+          ? [index]
+          : [],
+      );
 
-      expect(colour).toBeGreaterThan(-1);
-      expect(calls[colour + 1]).toMatch(/^screenshot /);
+      expect(reads.length).toBeGreaterThan(1);
+      for (const index of reads) expect(calls[index + 1]).toMatch(/^screenshot /);
     },
     CASE_TIMEOUT_MS,
   );
