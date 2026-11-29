@@ -1,8 +1,7 @@
-// blank_span's page half (utils/blankSpan.ts): does a frame show only the bare stage, by motion-signature's framesDiffer.
+// blank_span's page half (utils/blankSpan.ts): the stage's own colour while nothing on it renders, else null.
 (function () {
   const CONTENT_TAGS = new Set(["IMG", "VIDEO", "CANVAS", "SVG", "IFRAME", "OBJECT", "EMBED"]);
   const RENDERED_OPTIONS = { opacityProperty: true, visibilityProperty: true };
-  const PNG_PREFIX = "data:image/png;base64,";
 
   // An `rgb()` or `rgba()` colour's alpha; null for any other notation, which is never read as transparent.
   function alphaOf(color) {
@@ -49,23 +48,19 @@
     );
   }
 
-  async function stageFrame(color, png) {
-    const image = new Image();
-    image.src = PNG_PREFIX + png;
-    await image.decode();
+  // Any CSS colour notation, as the canvas paints it.
+  function painted(color) {
     const canvas = document.createElement("canvas");
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
+    canvas.width = canvas.height = 1;
     const context = canvas.getContext("2d");
     context.fillStyle = color;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/png").slice(PNG_PREFIX.length);
+    context.fillRect(0, 0, 1, 1);
+    return Array.from(context.getImageData(0, 0, 1, 1).data);
   }
 
-  window.__hyperframesStageIsEmpty = async function stageIsEmpty(png) {
+  window.__hyperframesEmptyStageColor = function emptyStageColor() {
     const root = window.__hyperframesMotionSignature.compositionRoot();
     const color = stageColor(root);
-    if (color === null || rendersAnything(root)) return false;
-    return !(await window.__hyperframesFramesDiffer(await stageFrame(color, png), png));
+    return color === null || rendersAnything(root) ? null : painted(color);
   };
 })();

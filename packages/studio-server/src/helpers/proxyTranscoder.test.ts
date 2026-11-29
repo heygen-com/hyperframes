@@ -1956,6 +1956,24 @@ describe("resolveProxy", () => {
       expect(calls).toHaveLength(2);
     });
 
+    it("makes a new copy for a file of the same size copied over with its modified time kept", async () => {
+      const { spawn, calls } = createSpawnSpy();
+      const env = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const sourcePath = join(projectDir, "clip.mov");
+      const pinned = new Date("2026-01-01T00:00:00Z");
+      writeFileSync(sourcePath, "first clip");
+      utimesSync(sourcePath, pinned, pinned);
+      const first = await made(env, calls, projectDir, sourcePath);
+
+      writeFileSync(sourcePath, "other clip");
+      utimesSync(sourcePath, pinned, pinned);
+      const second = await made(env, calls, projectDir, sourcePath);
+
+      expect(second).not.toBe(first);
+      expect(calls).toHaveLength(2);
+    });
+
     it("makes a new copy when a link is retargeted to other bytes", async () => {
       const { spawn, calls } = createSpawnSpy();
       const env = await loadModule(spawn, FFMPEG_PATH);

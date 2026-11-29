@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import {
+  checkFiles,
   compare,
   DEFAULT_READERS,
+  EDIT_ACCURACY,
   filesByPackage,
   gate,
   readManifest,
+  sealedDefault,
+  UNSEALED_DEFAULT,
   sealedDefaults,
   unranTests,
   verdicts,
@@ -117,9 +122,86 @@ test("the gate refuses a sealed Studio default while any behaviour is not at par
   assert.equal(gate(compare(rows.slice(0, 1), passed, passed), defaults).ok, true);
 });
 
+test("a sealed or unreadable default counts as sealed for the required bench gate", () => {
+  assert.equal(sealedDefault(sealedDefaults(read)).sealed, false);
+  const sealed = sealedDefaults((path) => (path === STUDIO ? sealedStudio(path) : read(path)));
+  assert.equal(sealedDefault(sealed).sealed, true);
+  const unreadable = sealedDefaults((path) =>
+    path === STUDIO ? "export const X = 1;" : read(path),
+  );
+  assert.equal(sealedDefault(unreadable).sealed, true);
+});
+
+test("sealed-default exits 3 only when every default reads as unsealed, which today's do", () => {
+  const script = fileURLToPath(new URL("./sealed-parity.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, "sealed-default"], { encoding: "utf8" });
+  assert.equal(result.status, UNSEALED_DEFAULT);
+  assert.equal(UNSEALED_DEFAULT, 3);
+});
+
 test("a default the gate can no longer read fails it", () => {
   const defaults = sealedDefaults((path) => (path === STUDIO ? "export const X = 1;" : read(path)));
   assert.equal(gate([], defaults).ok, false);
+});
+
+const bench = [{ id: "bench", behaviour: "edit accuracy", tests: [{ kind: EDIT_ACCURACY }] }];
+const benchIn = (gate) => verdicts(bench, { testResults: [] }, "sealed", gate);
+
+test("the edit accuracy bench reads each mode's gate report, and no report as not measured", () => {
+  assert.deepEqual(readManifest(JSON.stringify({ rows: bench })).problems, []);
+  assert.deepEqual(
+    checkFiles(bench, () => false),
+    [],
+  );
+  assert.deepEqual([...filesByPackage(bench)], []);
+  const passed = benchIn({ ok: true });
+  assert.equal(compare(bench, passed, passed)[0].verdict, "parity");
+  assert.equal(compare(bench, passed, benchIn({ ok: false }))[0].verdict, "differs");
+  const queueOnly = compare(bench, passed, benchIn(null));
+  assert.equal(queueOnly[0].verdict, "not measured");
+  assert.deepEqual(unranTests(queueOnly), []);
+});
+
+test("a sealed default is refused for a bench that differs, not for one this run did not measure", () => {
+  const defaults = sealedDefaults((path) => (path === STUDIO ? sealedStudio(path) : read(path)));
+  const passed = benchIn({ ok: true });
+  assert.equal(gate(compare(bench, passed, benchIn(null)), defaults).ok, true);
+  assert.equal(gate(compare(bench, passed, benchIn({ ok: false })), defaults).ok, false);
+});
+
+const scaled = [
+  {
+    id: "scaled",
+    behaviour: "scale resize",
+    tests: [{ kind: EDIT_ACCURACY, cases: "^resize-scale-" }],
+  },
+];
+const scaledIn = (results) =>
+  verdicts(scaled, { testResults: [] }, "sealed", { ok: false, results });
+
+test("a bench row with cases reads only those cases, and passes when all of them passed", () => {
+  assert.deepEqual(readManifest(JSON.stringify({ rows: scaled })).problems, []);
+  const passed = scaledIn({ "resize-scale-a": true, "resize-scale-b": true, "move-x": false });
+  assert.deepEqual(passed, { "edit accuracy bench > ^resize-scale-": "passed" });
+  const oneFailed = scaledIn({ "resize-scale-a": true, "resize-scale-b": false, "move-x": true });
+  assert.equal(compare(scaled, passed, oneFailed)[0].verdict, "differs");
+  const none = compare(scaled, passed, scaledIn({ "move-x": true }));
+  assert.deepEqual(unranTests(none), [
+    "row scaled: edit accuracy bench > ^resize-scale- was missing",
+  ]);
+  assert.equal(
+    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed", { ok: false }))[0]
+      .verdict,
+    "differs",
+  );
+  assert.equal(
+    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed"))[0].verdict,
+    "not measured",
+  );
+  const bad = [{ id: "bad", behaviour: "b", tests: [{ kind: EDIT_ACCURACY, cases: "(" }] }];
+  assert.deepEqual(readManifest(JSON.stringify({ rows: bad })).problems, [
+    'row bad: bench cases "(" is not a pattern',
+  ]);
 });
 
 test("each package's test files run once, in one call per package", () => {
@@ -139,7 +221,8 @@ test("each package's test files run once, in one call per package", () => {
 // Without pipefail a piped step exits with its last command's code, so `gate | tee` never fails the job.
 test("every CI step that runs the parity script fails the job when the script fails", () => {
   const jobs = Object.values(parse(read(".github/workflows/ci.yml")).jobs);
-  const steps = jobs.flatMap((job) =>
+  const action = parse(read(".github/actions/sealed-parity/action.yml")).runs;
+  const steps = [...jobs, action].flatMap((job) =>
     (job.steps ?? [])
       .filter((step) => step.run?.includes("sealed-parity.mjs"))
       .map((step) => ({ run: step.run, shell: step.shell ?? job.defaults?.run?.shell })),
