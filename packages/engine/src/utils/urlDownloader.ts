@@ -95,6 +95,10 @@ export interface UrlDownloadTelemetry {
   localSize?: number;
   localSha256?: string;
   failureKind?: UrlDownloadFailureKind;
+  /** Product token of the refusing response's `Server` header. */
+  refusedBy?: string;
+  /** Error code named in a small XML or JSON body of the refusing response. */
+  refusalCode?: string;
 }
 
 export interface UrlDownloadOptions {
@@ -171,6 +175,85 @@ export function isUrlNotPermittedError(error: unknown): boolean {
   return (
     error instanceof UrlDownloadError &&
     (error.message === URL_NOT_PERMITTED || error.message === REDIRECT_NOT_PERMITTED)
+  );
+}
+
+const REFUSAL_BODY_BYTES = 2048;
+const REFUSAL_BODY_MS = 500;
+const REFUSAL_SERVER = /^[A-Za-z0-9._-]{1,32}$/;
+const REFUSAL_CODE =
+  /<Code>\s*([A-Za-z][A-Za-z0-9._-]{0,47})\s*<\/Code>|"code"\s*:\s*"([A-Za-z][A-Za-z0-9._-]{0,47})"/i;
+
+function afterOrigin(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`.toLowerCase();
+  } catch {
+    return url.toLowerCase();
+  }
+}
+
+async function readRefusalBody(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let stopWaiting = (): void => {};
+  const waited = new Promise<undefined>((resolve) => {
+    const waitId = setTimeout(resolve, REFUSAL_BODY_MS);
+    stopWaiting = () => clearTimeout(waitId);
+  });
+  try {
+    while (size < REFUSAL_BODY_BYTES) {
+      const read = await Promise.race([reader.read(), waited]);
+      if (!read || read.done || !read.value) break;
+      chunks.push(Buffer.from(read.value));
+      size += read.value.byteLength;
+    }
+  } catch {
+    // The status stays the failure; a body that cannot be read names no code.
+  }
+  stopWaiting();
+  try {
+    await reader.cancel();
+  } catch {
+    // The HTTP status remains the useful failure if teardown also fails.
+  }
+  return Buffer.concat(chunks).subarray(0, REFUSAL_BODY_BYTES).toString("latin1");
+}
+
+function refusalServer(response: Response): string | undefined {
+  const server = response.headers
+    .get("server")
+    ?.trim()
+    .split(/[\s/(]/, 1)[0];
+  return server && REFUSAL_SERVER.test(server) ? server : undefined;
+}
+
+async function refusalCode(response: Response): Promise<string | undefined> {
+  // A response that will be asked for again is not read: its retry starts at once.
+  if (response.status === 408 || response.status === 429 || response.status >= 500) {
+    return undefined;
+  }
+  const code = REFUSAL_CODE.exec(await readRefusalBody(response));
+  return code?.[1] ?? code?.[2];
+}
+
+/**
+ * Which server refused a download and the error code it named. Both values are
+ * remote-controlled, so each is kept only in a short fixed alphabet, and is
+ * left out when the requested URL's path or query contains it.
+ */
+async function describeRefusal(
+  response: Response,
+  urls: readonly string[],
+): Promise<Pick<UrlDownloadTelemetry, "refusedBy" | "refusalCode">> {
+  const requested = urls.map(afterOrigin);
+  const named = { refusedBy: refusalServer(response), refusalCode: await refusalCode(response) };
+  return Object.fromEntries(
+    Object.entries(named).filter(
+      ([, value]) => value && !requested.some((url) => url.includes(value.toLowerCase())),
+    ),
   );
 }
 
@@ -1117,20 +1200,17 @@ async function fetchToPartial(
     );
   }
   if (!response.ok) {
+    const refusal = await describeRefusal(response, [url, finalUrl]);
     // Do not leave a streaming error response holding an Undici connection
     // while the bounded retry starts.
-    try {
-      await response.body?.cancel();
-    } catch {
-      // The HTTP status remains the useful failure if teardown also fails.
-    }
+    await cancelResponseBody(response);
     const classified = classifyHttpFailure(response.status);
     throw new UrlDownloadError(
       classified.kind,
       classified.retryable,
       classified.message,
       classified.status,
-      { finalHost: finalIdentity.host, status: response.status, rangeDisposition },
+      { finalHost: finalIdentity.host, status: response.status, rangeDisposition, ...refusal },
     );
   }
   if (!response.body) {
