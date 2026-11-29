@@ -56,6 +56,10 @@ test("a shard is marked for a re-run when it timed out or its bench stopped on a
   });
 });
 
+const unsealed = { PREVIEWS: '["unsealed"]' };
+const planned = (...pairs) =>
+  `shards=${JSON.stringify(pairs.map(([preview, shard]) => ({ preview, shard })))}\n`;
+
 test("the retry plan lists exactly the marked shards", () => {
   const plan = step("studio-edit-accuracy-retry-plan", "List the shards marked for a re-run").run;
   withTree((root) => {
@@ -65,11 +69,14 @@ test("the retry plan lists exactly the marked shards", () => {
       });
     writeFileSync(join(root, "edit-accuracy-shards/edit-accuracy-shard-7/retry"), "");
     writeFileSync(join(root, "edit-accuracy-shards/edit-accuracy-shard-12/retry"), "");
-    assert.equal(runStep(plan, root, { EDIT_ACCURACY_SHARDS: "12" }), "shards=[7,12]\n");
+    assert.equal(
+      runStep(plan, root, { ...unsealed, EDIT_ACCURACY_SHARDS: "12" }),
+      planned(["unsealed", 7], ["unsealed", 12]),
+    );
   });
   withTree((root) => {
     mkdirSync(join(root, "edit-accuracy-shards/edit-accuracy-shard-1"), { recursive: true });
-    assert.equal(runStep(plan, root, { EDIT_ACCURACY_SHARDS: "1" }), "shards=[]\n");
+    assert.equal(runStep(plan, root, { ...unsealed, EDIT_ACCURACY_SHARDS: "1" }), "shards=[]\n");
   });
 });
 
@@ -81,7 +88,23 @@ test("the retry plan also re-runs a shard whose evidence never uploaded", () => 
         recursive: true,
       });
     writeFileSync(join(root, "edit-accuracy-shards/edit-accuracy-shard-2/retry"), "");
-    assert.equal(runStep(plan, root, { EDIT_ACCURACY_SHARDS: "5" }), "shards=[2,3,5]\n");
+    assert.equal(
+      runStep(plan, root, { ...unsealed, EDIT_ACCURACY_SHARDS: "5" }),
+      planned(["unsealed", 2], ["unsealed", 3], ["unsealed", 5]),
+    );
+  });
+});
+
+test("in the merge queue the retry plan lists each preview's marked and missing shards apart", () => {
+  const plan = step("studio-edit-accuracy-retry-plan", "List the shards marked for a re-run").run;
+  withTree((root) => {
+    const shard = (name) => join(root, "edit-accuracy-shards", name);
+    for (const n of [1, 2, 3]) mkdirSync(shard(`edit-accuracy-shard-${n}`), { recursive: true });
+    for (const n of [1, 3])
+      mkdirSync(shard(`edit-accuracy-sealed-shard-${n}`), { recursive: true });
+    writeFileSync(join(shard("edit-accuracy-sealed-shard-3"), "retry"), "");
+    const env = { PREVIEWS: '["unsealed","sealed"]', EDIT_ACCURACY_SHARDS: "3" };
+    assert.equal(runStep(plan, root, env), planned(["sealed", 2], ["sealed", 3]));
   });
 });
 
@@ -89,7 +112,7 @@ test("each marked shard re-runs once and replaces its evidence before the gate r
   const retry = jobs["studio-edit-accuracy-retry"];
   assert.match(retry.needs.join(" "), /studio-edit-accuracy-retry-plan/);
   assert.match(
-    retry.strategy.matrix.shard,
+    retry.strategy.matrix.include,
     /needs\.studio-edit-accuracy-retry-plan\.outputs\.shards/,
   );
   const shardRun = retry.steps.find((s) => s.run?.includes("edit-accuracy-shard.sh"));
@@ -100,7 +123,10 @@ test("each marked shard re-runs once and replaces its evidence before the gate r
     ),
   );
   const upload = retry.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
-  assert.equal(upload.with.name, "edit-accuracy-shard-${{ matrix.shard }}");
+  const shardUpload = jobs["studio-edit-accuracy"].steps.find((s) =>
+    s.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(upload.with.name, shardUpload.with.name);
   assert.equal(upload.with.overwrite, true);
   assert.ok(jobs["studio-edit-accuracy-gate"].needs.includes("studio-edit-accuracy-retry"));
   assert.match(jobs["studio-edit-accuracy-gate"].if, /!cancelled\(\)/);
