@@ -563,8 +563,15 @@
     },
     {
       "id": "captions-grading-hotkeys",
-      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after a reload",
-      "tests": []
+      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.ts",
+          "name": "a selected layer's canvas keys in a %s preview"
+        }
+      ]
     }
   ]
 }
