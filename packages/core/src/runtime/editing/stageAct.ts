@@ -70,7 +70,6 @@ export type StageActParams =
       acts: StageActHold[];
       deferred: boolean;
       caretColor: string;
-      /** Wall-clock ms past which the parent no longer waits: read later, the hold is not done. */
       expiresAt?: number | undefined;
     }
   | { op: "frame"; draws: { key: string; draw: StageActDraw }[] }
@@ -555,9 +554,8 @@ function start(
   return { op: "hold" as const, held };
 }
 
-function startInTime(...args: Parameters<typeof start>): StageActResult {
+function startUnlessParentGaveUp(...args: Parameters<typeof start>): StageActResult {
   const [, { expiresAt = Infinity }] = args;
-  // Read later, the page may be on screen by now: a hold would blank what the person already sees.
   return Date.now() >= expiresAt ? { op: "late" } : start(...args);
 }
 
@@ -578,7 +576,7 @@ export function stageAct(
 ): StageActResult {
   if (params.op === "capture")
     return { op: "capture", ghosts: captureStageGhosts(doc, params.targets) };
-  if (params.op === "hold") return startInTime(doc, params, port, version);
+  if (params.op === "hold") return startUnlessParentGaveUp(doc, params, port, version);
   const open = session?.port === port ? session : null;
   if (params.op === "frame") {
     const drawn = params.draws.flatMap(({ key, draw }) => {
