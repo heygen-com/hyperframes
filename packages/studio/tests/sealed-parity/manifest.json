@@ -169,7 +169,14 @@
     {
       "id": "inline-text-long",
       "behaviour": "Inline text editing on a text element over 200,000 characters",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed after a %s text over 200,000 characters save"
+        }
+      ]
     },
     {
       "id": "move-resize-commits",
