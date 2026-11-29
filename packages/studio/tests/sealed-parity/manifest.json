@@ -105,7 +105,32 @@
     {
       "id": "move-nudge-resize",
       "behaviour": "Move drag, arrow-key nudge and resize land where dropped",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws a resize from the agent on the card"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws a size typed in the inspector on the card"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws an offset typed in the inspector on the card"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/useDomEditNudge.sealed.test.tsx",
+          "name": "%s preview moves a layer by one step per arrow pressed, in one save"
+        }
+      ]
     },
     {
       "id": "scale-resize",
@@ -115,17 +140,38 @@
     {
       "id": "rotate",
       "behaviour": "Rotate lands where dropped",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws a rotation from the agent on the card"
+        }
+      ]
     },
     {
       "id": "crop",
       "behaviour": "Crop drag, spin, scale and the idle crop frame",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/DomEditCropHandles.sealed.test.ts",
+          "name": "%s preview"
+        }
+      ]
     },
     {
       "id": "crop-scaled-before-press",
       "behaviour": "Crop of a scaled layer before its first press",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/DomEditCropHandles.sealed.test.ts",
+          "name": "%s preview draws a scaled card's crop insets at the card's own scale before any press"
+        }
+      ]
     },
     {
       "id": "undo-in-place",
