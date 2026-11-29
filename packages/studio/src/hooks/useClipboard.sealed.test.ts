@@ -131,7 +131,7 @@ describe.each(MODES)("%s preview", (mode) => {
     const { clipboard, writes } = sealedClipboard(null, "", SAVED, {}, mode);
     expect(clipboard().handleCopy()).toBe(true);
     await clipboard().handlePaste();
-    expect(writes[0]).toContain(">Title</h1>");
+    expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
     expect(writes[0]).not.toContain("display: none");
   });
 
@@ -144,7 +144,7 @@ describe.each(MODES)("%s preview", (mode) => {
     const { clipboard, writes } = sealedClipboard(selection, "", SAVED, {}, mode);
     expect(clipboard().handleCopy()).toBe(true);
     await clipboard().handlePaste();
-    expect(writes[0]).toContain(">Title</h1>");
+    expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
     expect(writes[0]).not.toContain("display: none");
   });
 });
