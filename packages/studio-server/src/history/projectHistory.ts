@@ -1596,8 +1596,7 @@ class Engine {
     return entry;
   }
 
-  /** Bytes saves replaced, kept until history takes those saves in: dropping old entries frees none of them. */
-  replacedHashes(): string[] {
+  keptReplacedHashes(): string[] {
     return [
       ...[...this.overwritten.values()].flatMap((byAfter) => [...byAfter.values()]),
       ...[...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]),
@@ -1608,7 +1607,7 @@ class Engine {
   historyBytes(): number {
     let current = 0;
     const baseline = [...this.tracked.values()].map((file) => file.hash);
-    for (const hash of new Set([...baseline, ...this.blobs.pinned(), ...this.replacedHashes()]))
+    for (const hash of new Set([...baseline, ...this.blobs.pinned(), ...this.keptReplacedHashes()]))
       current += this.blobs.size(hash);
     return this.blobs.bytes() - current;
   }
@@ -1621,7 +1620,7 @@ class Engine {
         new Set([
           ...referencedHashes(this.log, this.manifest()),
           ...this.pendingHashes(),
-          ...this.replacedHashes(),
+          ...this.keptReplacedHashes(),
         ]),
       );
       if (this.historyBytes() <= budget || !foldOldest(this.log)) break;
