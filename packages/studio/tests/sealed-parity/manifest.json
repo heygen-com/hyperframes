@@ -4,27 +4,62 @@
     {
       "id": "preview-loads",
       "behaviour": "Studio preview loads and plays",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "Studio's preview loads and plays in a %s preview"
+        }
+      ]
     },
     {
       "id": "late-ready-recovers",
       "behaviour": "A preview that answers after the player's first load check still comes up",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "a %s preview whose runtime answers after the player's load check still comes up"
+        }
+      ]
     },
     {
       "id": "player-plays-without-runtime",
       "behaviour": "The player plays a composition that does not include the runtime",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player plays a film that does not include the runtime, and its sound"
+        }
+      ]
     },
     {
       "id": "player-iphone-audio",
       "behaviour": "The player keeps sound when the frame may not autoplay (iPhone)",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player's film is heard when its frame may not start sound"
+        }
+      ]
     },
     {
       "id": "player-video-pixels",
       "behaviour": "The player keeps a video's pixels readable for effects",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player keeps a video's pixels readable for effects"
+        }
+      ]
     },
     {
       "id": "select-click",
@@ -119,12 +154,50 @@
     {
       "id": "inline-text",
       "behaviour": "Typing and committing inline text on the canvas",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save on Enter and show on the canvas"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Shift+Enter in a %s text edit types a line break"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save when it loses focus"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Escape in a %s text edit keeps the typed words and saves them"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "a %s text edit whose save fails shows its words again and says so"
+        }
+      ]
     },
     {
       "id": "inline-text-long",
       "behaviour": "Inline text editing on a text element over 200,000 characters",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed after a %s text over 200,000 characters save"
+        }
+      ]
     },
     {
       "id": "move-resize-commits",
@@ -239,7 +312,14 @@
     {
       "id": "layers-after-undo",
       "behaviour": "The layers panel after an undo that adds, removes or renames a layer",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview lists the layers after an undo that"
+        }
+      ]
     },
     {
       "id": "reload-waits-for-drag",
@@ -357,8 +437,44 @@
       ]
     },
     {
+      "id": "shortcuts-after-reload",
+      "behaviour": "Studio's shortcuts act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useAppHotkeys.previewForwarding.test.tsx",
+          "name": "Studio's shortcuts in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "captions-after-reload",
+      "behaviour": "Caption editing by drag, field, arrow key and model update after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/captions/components/CaptionOverlay.sealed.test.ts",
+          "name": "%s preview after a reload"
+        }
+      ]
+    },
+    {
+      "id": "grading-after-reload",
+      "behaviour": "Colour grading's unsaved grade, shader status and preset cards after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/useColorGradingController.sealed.test.ts",
+          "name": "grading on a %s preview after a reload"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
-      "behaviour": "Captions editing, colour grading and hotkeys after a reload",
+      "behaviour": "Playback keys, a selected layer's canvas keys, and grading's hover playback and capture after a reload",
       "tests": []
     }
   ]
