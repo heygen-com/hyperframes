@@ -95,9 +95,7 @@ export interface UrlDownloadTelemetry {
   localSize?: number;
   localSha256?: string;
   failureKind?: UrlDownloadFailureKind;
-  /** Product token of the refusing response's `Server` header. */
   refusedBy?: string;
-  /** Error code named in a small XML or JSON body of the refusing response. */
   refusalCode?: string;
 }
 
@@ -184,17 +182,19 @@ const REFUSAL_SERVER = /^[A-Za-z0-9._-]{1,32}$/;
 const REFUSAL_CODE =
   /<Code>\s*([A-Za-z][A-Za-z0-9._-]{0,47})\s*<\/Code>|"code"\s*:\s*"([A-Za-z][A-Za-z0-9._-]{0,47})"/i;
 
+function decodedOrNothing(written: string): string {
+  try {
+    return decodeURIComponent(written);
+  } catch {
+    return "";
+  }
+}
+
 function afterOrigin(url: string): string {
   try {
     const parsed = new URL(url);
     const written = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    let decoded = "";
-    try {
-      decoded = decodeURIComponent(written);
-    } catch {
-      // A link that does not decode is compared as written only.
-    }
-    return `${written}\n${decoded}`.toLowerCase();
+    return `${written}\n${decodedOrNothing(written)}`.toLowerCase();
   } catch {
     return url.toLowerCase();
   }
@@ -210,22 +210,17 @@ async function readRefusalBody(response: Response): Promise<string> {
     const waitId = setTimeout(resolve, REFUSAL_BODY_MS);
     stopWaiting = () => clearTimeout(waitId);
   });
-  try {
+  const readPrefix = async (): Promise<void> => {
     while (size < REFUSAL_BODY_BYTES) {
       const read = await Promise.race([reader.read(), waited]);
       if (!read || read.done || !read.value) break;
       chunks.push(Buffer.from(read.value));
       size += read.value.byteLength;
     }
-  } catch {
-    // The status stays the failure; a body that cannot be read names no code.
-  }
+  };
+  await readPrefix().catch(() => undefined);
   stopWaiting();
-  try {
-    await reader.cancel();
-  } catch {
-    // The HTTP status remains the useful failure if teardown also fails.
-  }
+  await reader.cancel().catch(() => undefined);
   return Buffer.concat(chunks).subarray(0, REFUSAL_BODY_BYTES).toString("latin1");
 }
 
@@ -246,11 +241,7 @@ async function refusalCode(response: Response): Promise<string | undefined> {
   return code?.[1] ?? code?.[2];
 }
 
-/**
- * Which server refused a download and the error code it named. Both values are
- * remote-controlled, so each is kept only in a short fixed alphabet, and is
- * left out when the requested URL's path or query contains it.
- */
+// Both values are remote-controlled: none that the requested link's path or query contains is kept.
 async function describeRefusal(
   response: Response,
   urls: readonly string[],
@@ -1616,8 +1607,7 @@ async function runDownloadAttempt(
     if (callerAborted) {
       classified = new UrlDownloadError("cancelled", false, "Download cancelled");
     } else if (isFinalHttpRefusal(error)) {
-      // The server already answered; a time limit that ran out while the
-      // refusal was being read must not turn it into a timeout that is retried.
+      // A time limit that ends while an answered refusal is read must not make it a retried timeout.
       classified = error;
     } else if (pastDeadline) {
       classified = new UrlDownloadError(
