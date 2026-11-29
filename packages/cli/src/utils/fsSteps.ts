@@ -193,10 +193,14 @@ export function runSteps<T>(steps: Steps<T>): T {
   }
 }
 
-export async function runStepsOff<T>(steps: Steps<T>): Promise<T> {
+export async function runStepsOff<T>(
+  steps: Steps<T>,
+  beforeRead?: (path: string) => Promise<void>,
+): Promise<T> {
   for (let next = steps.next(); ; ) {
     if (next.done) return next.value;
     const { read, args } = next.value;
+    if (beforeRead) await beforeRead(args[0]);
     let outcome: Outcome;
     try {
       const off = READS[read].off as (...a: unknown[]) => unknown;
@@ -216,4 +220,22 @@ export function* lstatIfAny(path: string): Steps<Stats | undefined> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+const pathStamp = (path: string): Promise<string> =>
+  fsp.lstat(path, { bigint: true }).then(stampOf, () => "-");
+
+export async function runStepsOffStamped<T>(
+  steps: Steps<T>,
+): Promise<{ value: T; inputs: Map<string, string> }> {
+  const inputs = new Map<string, string>();
+  const value = await runStepsOff(steps, async (path) => {
+    if (!inputs.has(path)) inputs.set(path, await pathStamp(path));
+  });
+  return { value, inputs };
+}
+
+export async function inputsUnchanged(inputs: Map<string, string>): Promise<boolean> {
+  const checks = [...inputs].map(async ([path, stamp]) => (await pathStamp(path)) === stamp);
+  return (await Promise.all(checks)).every(Boolean);
 }
