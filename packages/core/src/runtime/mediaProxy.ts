@@ -562,6 +562,10 @@ let playingItsFile: HTMLMediaElement | null = null;
 const copyStillComing = (el: HTMLMediaElement) =>
   el.isConnected && !swappedElements.has(el) && proxyRequested.has(el);
 
+export function playsItsFileUntilCopy(el: HTMLMediaElement): boolean {
+  return el === playingItsFile && copyStillComing(el);
+}
+
 /** Each media tick re-decides a clip whose copy is still being made: the one on screen plays its own file, and every
  * other, one that played its file and left the screen included, is held, so at most one oversized file decodes. */
 export function decideFileTurn(el: HTMLMediaElement, onScreen: boolean): void {
