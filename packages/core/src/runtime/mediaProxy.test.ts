@@ -1947,32 +1947,64 @@ describe("preview quality: lighter copies of heavy files", () => {
       ).toBe("5.0");
     });
 
-    // fails without the fix: a job a new source or quality had made obsolete still put its old still up.
-    it("puts up no still for a copy job a new source or quality made obsolete", async () => {
-      for (const obsolete of [
-        (el: HTMLVideoElement) => el.setAttribute("src", "/other.mp4"),
-        (_: HTMLVideoElement, staged: { setPreviewQuality: (level: number) => void }) =>
-          staged.setPreviewQuality(0.5),
-      ]) {
-        const staged = await waitingForItsCopy(making);
-        const media = await import("./media");
-        const clip = {
-          el: staged.el,
-          start: 0,
-          mediaStart: 4,
-          duration: 10,
-          end: 10,
-          volume: null,
-        };
-        media.syncRuntimeMedia({
-          clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
-          ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
-        });
-        obsolete(staged.el, staged);
-        staged.showStillWhenDue(staged.el, true);
-        expect(staged.el.getAttribute("poster")).toBeNull();
-        cleanUp();
-      }
+    /** A held clip inside its window in a sealed frame, each still's answer left to the test. */
+    async function sealedHeld() {
+      vi.useFakeTimers();
+      vi.stubGlobal("origin", "null");
+      const answers: Array<(res: Response) => void> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (String(url).includes("hf-proxy-still"))
+            return new Promise<Response>((answer) => answers.push(answer));
+          if (!String(url).includes("hf-proxy"))
+            return Promise.resolve(new Response("x", { status: 206 }));
+          return Promise.resolve(making());
+        }),
+      );
+      const staged = await stage({ "/video.mp4": HEAVY, "/b.mp4": HEAVY });
+      const el = staged.video();
+      staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+      const media = await import("./media");
+      const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
+      media.syncRuntimeMedia({
+        clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
+        ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
+      });
+      return { ...staged, el, answers };
+    }
+
+    // fails without the fix: a job whose clip got a new source still asked for, and put up, its old source's still.
+    it("asks no still for a copy job whose clip has a new source", async () => {
+      const { el, showStillWhenDue, answers } = await sealedHeld();
+      el.setAttribute("src", "/other.mp4");
+      showStillWhenDue(el, true);
+      expect([answers.length, el.getAttribute("poster")]).toEqual([0, null]);
+    });
+
+    // fails without the fix: a sealed still answered after the clip got a new source went up as its poster.
+    it("puts up no sealed still that answers after the clip got a new source", async () => {
+      const { el, showStillWhenDue, answers } = await sealedHeld();
+      showStillWhenDue(el, true);
+      el.setAttribute("src", "/other.mp4");
+      answers[0]!(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.getAttribute("poster")).toBeNull();
+    });
+
+    // fails without the fix: the old job's cleanup cleared the new job's pending still, so the clip stayed blank.
+    it("keeps a replacement copy's pending still through the old copy's cleanup", async () => {
+      const { el, showStillWhenDue, swapToProxy, answers } = await sealedHeld();
+      showStillWhenDue(el, true);
+      el.setAttribute("src", "/b.mp4");
+      swapToProxy(el, null, "light", HEAVY);
+      await vi.advanceTimersByTimeAsync(0);
+      showStillWhenDue(el, true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      answers.at(-1)!(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect([answers.length, el.getAttribute("poster")]).toEqual([2, JPEG_STILL]);
     });
 
     // fails without the fix: the runtime's pass never asked, so a paused seek onto a held clip showed nothing until
