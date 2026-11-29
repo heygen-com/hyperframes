@@ -248,6 +248,7 @@ export {
 } from "./editingLayers";
 
 export const EDITING_PROTOCOL_VERSION = 1 as const;
+export const DRAFT_CHROME = "draft-chrome";
 /** Parent to frame, on the window: the ask every released editor sends; the runtime answers with a fresh port. */
 export const EDITING_CONNECT = "editing-connect";
 /** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
@@ -377,7 +378,7 @@ const MAX_FRAME_PRESENTED_WAIT_MS = 15_000;
 export interface EditingRequests {
   hello: {
     params: NoParams;
-    result: { version: typeof EDITING_PROTOCOL_VERSION; kinds: string[] };
+    result: { version: typeof EDITING_PROTOCOL_VERSION; kinds: string[]; accepts?: string[] };
   };
   "runtime-snapshot": { params: NoParams; result: EditingRuntimeSnapshot };
   /** `waited` is false when the runtime has no seek-completion hook. */

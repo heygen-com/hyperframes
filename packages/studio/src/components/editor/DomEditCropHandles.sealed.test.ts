@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PARITY_MODES as MODES, type ParityMode } from "../../../tests/parityModes";
 import { watchPreviewFrame } from "../../player/lib/bridgePlayback";
 import { usePlayerStore } from "../../player/store/playerStore";
 import {
@@ -42,14 +43,23 @@ function paint(element: Element, [width, height]: number[], painted: number[]) {
 
 type Card = { id: string; transform: string; painted: number[]; clip?: string };
 
-/** 200 x 100 cards painted under their `transform` on a frame Studio cannot script, and their stand-ins. */
-async function sealedCards(cards: Card[], options?: Parameters<typeof sealedPreviewFrame>[0]) {
+/** 200 x 100 cards painted under their `transform`. */
+function drawCards(cards: Card[]) {
   const markup = cards.map(
     ({ id, transform, clip }) =>
       `<div id="${id}" style="transform: ${transform};${clip ? ` clip-path: ${clip}` : ""}"></div>`,
   );
   document.body.innerHTML = `<div data-composition-id="main">${markup.join("")}</div>`;
-  for (const { id, painted } of cards) paint(document.getElementById(id)!, [200, 100], painted);
+  return cards.map(({ id, painted }) => {
+    const card = document.getElementById(id)!;
+    paint(card, [200, 100], painted);
+    return card;
+  });
+}
+
+/** The cards drawn on a frame Studio cannot script, and their stand-ins. */
+async function sealedCards(cards: Card[], options?: Parameters<typeof sealedPreviewFrame>[0]) {
+  drawCards(cards);
   const { iframe: sealed, frame } = sealedPreviewFrame(options);
   const iframe = sized(sealed, [0, 0, 1920, 1080]) as HTMLIFrameElement;
   watchPreviewFrame(iframe);
@@ -77,6 +87,12 @@ async function sealedCard(transform: string, painted: number[], clip?: string) {
   return (await sealedCards([{ id: "card", transform, painted, clip }]))[0]!;
 }
 
+/** A card as a selection takes it: the element itself in an unsealed preview, its stand-in in a sealed one. */
+async function cardIn(mode: ParityMode, transform: string, painted: number[], clip?: string) {
+  if (mode === "sealed") return sealedCard(transform, painted, clip);
+  return drawCards([{ id: "card", transform, painted, clip }])[0]!;
+}
+
 type Shown = { left: number; top: number; width: number; height: number; angle?: number };
 
 /** Studio's crop handles on the stand-in, over the oriented box the frame's geometry gives the selection. */
@@ -100,7 +116,11 @@ function cropHandles(standIn: HTMLElement, onStyleCommit = vi.fn()) {
       ),
     );
   const turn = () =>
-    document.querySelector<HTMLElement>("[data-dom-edit-crop-frame]")!.style.transform;
+    Number(
+      /rotate\((.+)deg\)/.exec(
+        document.querySelector<HTMLElement>("[data-dom-edit-crop-frame]")!.style.transform,
+      )?.[1],
+    );
   const outline = () =>
     document.querySelector<HTMLElement>("[data-dom-edit-crop-frame] .border-dashed")!.style.width;
   return { root, show, turn, outline };
@@ -134,70 +154,101 @@ async function cropRightOn(standIn: HTMLElement, shown: Shown, dx: number, dy: n
   return onStyleCommit.mock.calls[0];
 }
 
-// fails without the fix: a sealed crop measured the stand-in, which has no scale or turn of its own.
-it("crops a sealed card GSAP draws at twice its size by its own px, as an unsealed crop does", async () => {
-  const painted = [0, 0, 400, 200];
-  const standIn = await sealedCard("matrix(2, 0, 0, 2, 0, 0)", painted);
-  const shown = { left: 0, top: 0, width: 400, height: 200 };
-  expect(await cropRightOn(standIn, shown, -20, 0)).toEqual([
-    "clip-path",
-    "inset(0px 10px 0px 0px)",
-  ]);
-});
+describe.each(MODES)("%s preview", (mode) => {
+  // fails without the fix: a sealed crop measured the stand-in, which has no scale or turn of its own.
+  it("crops a card GSAP draws at twice its size by its own px", async () => {
+    const painted = [0, 0, 400, 200];
+    const standIn = await cardIn(mode, "matrix(2, 0, 0, 2, 0, 0)", painted);
+    const shown = { left: 0, top: 0, width: 400, height: 200 };
+    expect(await cropRightOn(standIn, shown, -20, 0)).toEqual([
+      "clip-path",
+      "inset(0px 10px 0px 0px)",
+    ]);
+  });
 
-it("crops a sealed card turned a quarter along its own width, as an unsealed crop does", async () => {
-  const painted = [0, 0, 100, 200];
-  const standIn = await sealedCard("matrix(0, 1, -1, 0, 0, 0)", painted);
-  const shown = { left: -50, top: 50, width: 200, height: 100, angle: 90 };
-  expect(await cropRightOn(standIn, shown, 0, -20)).toEqual([
-    "clip-path",
-    "inset(0px 20px 0px 0px)",
-  ]);
-});
+  it("crops a card turned a quarter along its own width", async () => {
+    const painted = [0, 0, 100, 200];
+    const standIn = await cardIn(mode, "matrix(0, 1, -1, 0, 0, 0)", painted);
+    const shown = { left: -50, top: 50, width: 200, height: 100, angle: 90 };
+    expect(await cropRightOn(standIn, shown, 0, -20)).toEqual([
+      "clip-path",
+      "inset(0px 20px 0px 0px)",
+    ]);
+  });
 
-// fails without the fix: before a press, a sealed crop frame was drawn on the stand-in, which has no turn.
-it("draws a sealed turned card's crop frame turned before any press", async () => {
-  const standIn = await sealedCard("rotate(30deg)", [0, 0, 223, 187]);
-  const { root, show, turn } = cropHandles(standIn);
+  // fails without the fix: before a press, a sealed crop frame was drawn on the stand-in, which has no turn.
+  it("draws a turned card's crop frame turned before any press", async () => {
+    const standIn = await cardIn(mode, "rotate(30deg)", [0, 0, 223, 187]);
+    const { root, show, turn } = cropHandles(standIn);
 
-  show({ left: 12, top: 44, width: 200, height: 100, angle: 30 });
+    show({ left: 12, top: 44, width: 200, height: 100, angle: 30 });
 
-  await vi.waitFor(() => expect(turn()).toBe("rotate(30deg)"));
-  act(() => root.unmount());
-});
+    await vi.waitFor(() => expect(turn()).toBeCloseTo(30, 6));
+    act(() => root.unmount());
+  });
 
-// fails without the fix: before a press, a sealed crop drew its insets at the overlay's zoom alone, as if the card
-// had no scale of its own, until a press measured its size.
-it("draws a sealed scaled card's crop insets at the card's own scale before any press", async () => {
-  const standIn = await sealedCard(
-    "matrix(2, 0, 0, 2, 0, 0)",
-    [0, 0, 400, 200],
-    "inset(0px 20px 0px 0px)",
-  );
-  const { root, show, outline } = cropHandles(standIn);
+  // fails without the fix: before a press, a sealed crop drew its insets at the overlay's zoom alone, as if the card
+  // had no scale of its own, until a press measured its size.
+  it("draws a scaled card's crop insets at the card's own scale before any press", async () => {
+    const standIn = await cardIn(
+      mode,
+      "matrix(2, 0, 0, 2, 0, 0)",
+      [0, 0, 400, 200],
+      "inset(0px 20px 0px 0px)",
+    );
+    const { root, show, outline } = cropHandles(standIn);
 
-  show({ left: 0, top: 0, width: 400, height: 200 });
+    show({ left: 0, top: 0, width: 400, height: 200 });
 
-  await vi.waitFor(() => expect(outline()).toBe("360px"));
-  act(() => root.unmount());
-});
+    await vi.waitFor(() => expect(outline()).toBe("360px"));
+    act(() => root.unmount());
+  });
 
-// fails without the fix: the size read at selection was kept while the card's size changed under it.
-it("re-reads a sealed card's size when it changes while selected, before any press", async () => {
-  const standIn = await sealedCard(
-    "matrix(2, 0, 0, 2, 0, 0)",
-    [0, 0, 400, 200],
-    "inset(0px 20px 0px 0px)",
-  );
-  const { root, show, outline } = cropHandles(standIn);
-  show({ left: 0, top: 0, width: 400, height: 200 });
-  await vi.waitFor(() => expect(outline()).toBe("360px"));
+  // fails without the fix: the size read at selection was kept while the card's size changed under it.
+  it("re-reads a card's size when it changes while selected, before any press", async () => {
+    const standIn = await cardIn(
+      mode,
+      "matrix(2, 0, 0, 2, 0, 0)",
+      [0, 0, 400, 200],
+      "inset(0px 20px 0px 0px)",
+    );
+    const { root, show, outline } = cropHandles(standIn);
+    show({ left: 0, top: 0, width: 400, height: 200 });
+    await vi.waitFor(() => expect(outline()).toBe("360px"));
 
-  paint(document.getElementById("card")!, [300, 100], [0, 0, 600, 200]);
-  show({ left: 0, top: 0, width: 600, height: 200 });
+    paint(document.getElementById("card")!, [300, 100], [0, 0, 600, 200]);
+    show({ left: 0, top: 0, width: 600, height: 200 });
 
-  await vi.waitFor(() => expect(outline()).toBe("560px"));
-  act(() => root.unmount());
+    await vi.waitFor(() => expect(outline()).toBe("560px"));
+    act(() => root.unmount());
+  });
+
+  // fails without the fix: the turn measured at a press was held until the selection changed.
+  it("redraws a crop frame at the turn the card has after a scrub, once a press measured it", async () => {
+    const standIn = await cardIn(mode, "rotate(30deg)", [0, 0, 223, 187]);
+    const { root, show, turn } = cropHandles(standIn);
+    show({ left: 12, top: 44, width: 200, height: 100, angle: 30 });
+    const edge = await shownEdge();
+    const send = (type: string, buttons: number) =>
+      edge.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 7,
+          buttons,
+          clientX: 200,
+          clientY: 100,
+        }),
+      );
+    act(() => send("pointerdown", 1));
+    act(() => send("pointerup", 0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    document.getElementById("card")!.style.transform = "rotate(50deg)";
+    show({ left: 12, top: 44, width: 200, height: 100, angle: 50 });
+
+    expect(turn()).toBeCloseTo(50, 6);
+    act(() => root.unmount());
+  });
 });
 
 // fails without the fix: the crop re-read when Studio's playhead moved, before the frame applied the seek, so a seek
@@ -256,26 +307,6 @@ it("draws a card selected again by its newest size, not by a read sent before it
   release();
 
   await vi.waitFor(() => expect(outline()).toBe("560px"));
-  act(() => root.unmount());
-});
-
-// fails without the fix: the turn measured at a press was held until the selection changed.
-it("redraws a sealed crop frame at the turn the card has after a scrub, once a press measured it", async () => {
-  const standIn = await sealedCard("rotate(30deg)", [0, 0, 223, 187]);
-  const { root, show, turn } = cropHandles(standIn);
-  show({ left: 12, top: 44, width: 200, height: 100, angle: 30 });
-  const edge = await shownEdge();
-  const send = (type: string, buttons: number) =>
-    edge.dispatchEvent(
-      new PointerEvent(type, { bubbles: true, pointerId: 7, buttons, clientX: 200, clientY: 100 }),
-    );
-  act(() => send("pointerdown", 1));
-  act(() => send("pointerup", 0));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-
-  show({ left: 12, top: 44, width: 200, height: 100, angle: 50 });
-
-  expect(turn()).toBe("rotate(50deg)");
   act(() => root.unmount());
 });
 

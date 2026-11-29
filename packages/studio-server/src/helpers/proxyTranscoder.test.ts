@@ -108,7 +108,9 @@ function fail(call: SpawnCall, code = 1, stderr = "boom"): void {
   call.proc.emit("close", code);
 }
 
-const fsPending = () => process.getActiveResourcesInfo().some((kind) => kind.startsWith("FSReq"));
+// A promise file write closes its file with a CloseReq after the write's own FSReq has answered.
+const fsPending = () =>
+  process.getActiveResourcesInfo().some((kind) => kind.startsWith("FSReq") || kind === "CloseReq");
 // Taken before any test fakes the clock, which fakes setImmediate too.
 const ioTurn = globalThis.setImmediate;
 

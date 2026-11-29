@@ -201,6 +201,7 @@ describe("installEditingAgent", () => {
           "stage-measure",
           "stage-act",
         ],
+        accepts: ["draft-chrome"],
       },
     });
     expect((await ask(port, { v: 1, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(

@@ -12,6 +12,7 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   EDITING_CONNECT,
   EDITING_PORT,
+  DRAFT_CHROME,
   EDITING_PROTOCOL_VERSION,
   isPlainRecord,
   EDITING_REQUEST_KINDS,
@@ -251,7 +252,11 @@ function waitForFramePresented({
 }
 
 const HANDLERS: Handlers = {
-  hello: () => ({ version: EDITING_PROTOCOL_VERSION, kinds: [...EDITING_REQUEST_KINDS] }),
+  hello: () => ({
+    version: EDITING_PROTOCOL_VERSION,
+    kinds: [...EDITING_REQUEST_KINDS],
+    accepts: [DRAFT_CHROME],
+  }),
   "runtime-snapshot": () => ({
     playerReady: Boolean(window.__player),
     startupError: typeof window.__hfStartupError === "string" ? window.__hfStartupError : null,
