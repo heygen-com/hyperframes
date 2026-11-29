@@ -362,8 +362,32 @@
       ]
     },
     {
+      "id": "captions-after-reload",
+      "behaviour": "Caption editing by drag, field, arrow key and model update after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/captions/components/CaptionOverlay.sealed.test.ts",
+          "name": "%s preview after a reload"
+        }
+      ]
+    },
+    {
+      "id": "grading-after-reload",
+      "behaviour": "Colour grading's unsaved grade, shader status and preset cards after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/useColorGradingController.sealed.test.ts",
+          "name": "grading on a %s preview after a reload"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
-      "behaviour": "Captions editing, colour grading, playback keys and a selected layer's canvas keys after a reload",
+      "behaviour": "Playback keys, a selected layer's canvas keys, and grading's hover playback and capture after a reload",
       "tests": []
     }
   ]
