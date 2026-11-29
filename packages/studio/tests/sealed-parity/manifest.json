@@ -119,7 +119,38 @@
     {
       "id": "inline-text",
       "behaviour": "Typing and committing inline text on the canvas",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save on Enter and show on the canvas"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Shift+Enter in a %s text edit types a line break"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save when it loses focus"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Escape in a %s text edit keeps the typed words and saves them"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "a %s text edit whose save fails shows its words again and says so"
+        }
+      ]
     },
     {
       "id": "inline-text-long",
