@@ -192,7 +192,13 @@ export function gate(parity, defaults) {
   // The merge queue's required edit accuracy gate refuses a sealed drop there while a default is sealed.
   const refusing = failing.filter((row) => row.verdict !== "not measured");
   const lines = [`${parity.length - failing.length} of ${parity.length} behaviours at parity`];
-  for (const row of failing) lines.push(`  ${row.verdict}: ${row.id} (${row.behaviour})`);
+  for (const row of failing) {
+    lines.push(`  ${row.verdict}: ${row.id} (${row.behaviour})`);
+    if (row.verdict !== "differs") continue;
+    for (const t of row.tests)
+      if (t.unsealed !== "passed" || t.sealed !== "passed")
+        lines.push(`    ${t.test}: unsealed ${t.unsealed}, sealed ${t.sealed}`);
+  }
   if (sealed.length === 0)
     return { ok: true, lines: [...lines, "every default is unsealed: nothing to refuse"] };
   const names = sealed.map((d) => d.surface).join(", ");
@@ -242,11 +248,22 @@ function runMode(rows, [mode, out, flag, benchGatePath]) {
   for (const [pkg, files] of filesByPackage(rows)) {
     const json = join(tmpdir(), `sealed-parity-${pkg}-${mode}.json`);
     rmSync(json, { force: true });
-    spawnSync("bunx", ["vitest", "run", ...files, "--reporter=json", `--outputFile=${json}`], {
-      cwd: join(REPO, "packages", pkg),
-      env: { ...process.env, HF_PARITY_MODE: mode },
-      stdio: "inherit",
-    });
+    spawnSync(
+      "bunx",
+      [
+        "vitest",
+        "run",
+        ...files,
+        "--reporter=default",
+        "--reporter=json",
+        `--outputFile.json=${json}`,
+      ],
+      {
+        cwd: join(REPO, "packages", pkg),
+        env: { ...process.env, HF_PARITY_MODE: mode },
+        stdio: "inherit",
+      },
+    );
     if (existsSync(json)) results.testResults.push(...readJson(json).testResults);
   }
   writeFileSync(
