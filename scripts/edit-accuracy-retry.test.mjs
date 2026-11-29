@@ -184,3 +184,18 @@ test("only the merge queue measures a sealed preview; a pull request measures th
   assert.deepEqual(JSON.parse(queue), ["unsealed", "sealed"]);
   assert.deepEqual(JSON.parse(pr), ["unsealed"]);
 });
+
+// fails without the fix: a sealed case failing 2 of 3 runs failed the required gate and dropped an engine-only PR
+// from the merge queue; the sealed default is refused by the merge queue's parity row instead.
+test("a sealed drop is reported by the required gate and does not fail it", () => {
+  const gate = jobs["studio-edit-accuracy-gate"].steps;
+  const onSealed = gate.filter((s) => /steps\.sealed\./.test(s.if ?? ""));
+  assert.ok(onSealed.length >= 2);
+  for (const s of onSealed) assert.doesNotMatch(s.run ?? "", /exit [1-9]/, s.name);
+  const warn = step("studio-edit-accuracy-gate", "Report a sealed drop");
+  assert.match(warn.run, /::warning::Sealed preview: /);
+  assert.match(
+    jobs["sealed-parity-merge-queue"].steps.map((s) => s.uses ?? "").join(),
+    /sealed-parity/,
+  );
+});

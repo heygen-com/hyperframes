@@ -1553,12 +1553,12 @@ jobs:
           verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate/gate.json 2>/dev/null)
           echo "::error::${verdict:-The edit accuracy gate could not finish; see its log.}"
           exit 1
-      - name: Fail if the sealed gate failed
+      # The sealed preview is not the default: a sealed drop refuses a sealed default in the parity row, not this PR.
+      - name: Report a sealed drop
         if: steps.sealed.conclusion != 'skipped' && steps.sealed.outputs.exit_code != '0'
         run: |
           verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate-sealed/gate.json 2>/dev/null)
-          echo "::error::Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
-          exit 1
+          echo "::warning::Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
 
   smoke-global-install:
     name: "Smoke: global install"
