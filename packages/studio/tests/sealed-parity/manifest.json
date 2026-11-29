@@ -65,7 +65,14 @@
     {
       "id": "property-panel-edits",
       "behaviour": "Property panel typed style and attribute fields show at once",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditCommits.sealed.test.ts",
+          "name": "the property panel's typed fields in a %s preview"
+        }
+      ]
     },
     {
       "id": "text-fields",
