@@ -1920,10 +1920,15 @@ describe("preview quality: lighter copies of heavy files", () => {
     async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
       vi.useFakeTimers();
       let made = false;
+      let failed = false;
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string) =>
-          !String(url).includes("hf-proxy") || made ? new Response("x", { status: 206 }) : making(),
+          !String(url).includes("hf-proxy") || made
+            ? new Response("x", { status: 206 })
+            : failed
+              ? new Response("no", { status: 500 })
+              : making(),
         ),
       );
       const staged = await stage({ "/a.mp4": facts, "/b.mp4": facts });
@@ -1937,7 +1942,12 @@ describe("preview quality: lighter copies of heavy files", () => {
         for (const el of [a, b]) staged.decideFileTurn(el, el === onScreen);
         return [a.getAttribute("src"), b.getAttribute("src")];
       };
-      return { ...staged, a, b, tick, preload, proxySrc, made: () => (made = true) };
+      return {
+        ...staged,
+        ...{ a, b, tick, preload, proxySrc },
+        made: () => (made = true),
+        fail: () => (failed = true),
+      };
     }
 
     // fails without the fix: every clip near the playhead stayed held with no picture until its copy was made, so a
@@ -1974,7 +1984,23 @@ describe("preview quality: lighter copies of heavy files", () => {
 
       made();
       await vi.advanceTimersByTimeAsync(2_000);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    // fails without the fix: a failed copy left its request on record, so the film never waited on that clip again.
+    it("names none once the clip's copy fails, so the film waits on its own file again", async () => {
+      const { a, tick, fail, playsItsFileUntilCopy } = await twoHeldOnScreen();
       tick(a);
+      fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    // fails without the fix: a new source kept the old one's request on record until the old job looked again.
+    it("names none once the page gives the clip another source", async () => {
+      const { a, tick, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      a.setAttribute("src", "/c.mp4");
       expect(playsItsFileUntilCopy(a)).toBe(false);
     });
 

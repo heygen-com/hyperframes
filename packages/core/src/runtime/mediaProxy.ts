@@ -559,8 +559,11 @@ function decodesItsFile(el: HTMLMediaElement, file: string): boolean {
 
 let playingItsFile: HTMLMediaElement | null = null;
 
+// The copy each clip's job is making, by whether that job still wants it; a failed, finished or replaced one is gone.
+const copiesMaking = new WeakMap<HTMLMediaElement, () => boolean>();
+
 const copyStillComing = (el: HTMLMediaElement) =>
-  el.isConnected && !swappedElements.has(el) && proxyRequested.has(el);
+  el.isConnected && !swappedElements.has(el) && copiesMaking.get(el)?.() === true;
 
 export function playsItsFileUntilCopy(el: HTMLMediaElement): boolean {
   return el === playingItsFile && copyStillComing(el);
@@ -733,7 +736,12 @@ export function swapToProxy(
       (heldForCopy.has(el) && el.getAttribute("src") === null)) &&
     (!lightFacts || previewQuality === level);
   const job: CopyJob = { originalSrc, originalAttr, variant, lightFacts, level, live };
-  const swap = shownScale().then((scale) => makeCopy(el, job, scale));
+  copiesMaking.set(el, live);
+  const swap = shownScale()
+    .then((scale) => makeCopy(el, job, scale))
+    .finally(() => {
+      if (copiesMaking.get(el) === live) copiesMaking.delete(el);
+    });
   if (lightFacts) return;
   // A frame capture holds for the copy as it held for a loading video before, up to the same cap.
   holdFrameCaptures(swap);
