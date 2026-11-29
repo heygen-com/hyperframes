@@ -3620,6 +3620,7 @@ describe("check pipeline", () => {
           : [],
         held: false,
         painted: time > 0,
+        presence: time > 0 ? 1 : 0,
         signature: time >= 7.5 && time <= 12.5 ? "still" : `moving-${time}`,
       };
     }
@@ -3628,7 +3629,7 @@ describe("check pipeline", () => {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
         collectCraftFrame: vi.fn(async (time: number) => craftFrame(time)),
-        collectCraftFilm: vi.fn(async () => ({ soundSources: 0 })),
+        collectCraftFilm: vi.fn(async () => ({ soundSources: 0, blankAllowed: false })),
         ...overrides,
       });
     }

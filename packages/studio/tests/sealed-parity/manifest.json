@@ -4,12 +4,26 @@
     {
       "id": "preview-loads",
       "behaviour": "Studio preview loads and plays",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "Studio's preview loads and plays in a %s preview"
+        }
+      ]
     },
     {
       "id": "late-ready-recovers",
       "behaviour": "A preview that answers after the player's first load check still comes up",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "a %s preview whose runtime answers after the player's load check still comes up"
+        }
+      ]
     },
     {
       "id": "player-plays-without-runtime",
@@ -65,7 +79,14 @@
     {
       "id": "property-panel-edits",
       "behaviour": "Property panel typed style and attribute fields show at once",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditCommits.sealed.test.ts",
+          "name": "the property panel's typed fields in a %s preview"
+        }
+      ]
     },
     {
       "id": "text-fields",
@@ -112,12 +133,50 @@
     {
       "id": "inline-text",
       "behaviour": "Typing and committing inline text on the canvas",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save on Enter and show on the canvas"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Shift+Enter in a %s text edit types a line break"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save when it loses focus"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Escape in a %s text edit keeps the typed words and saves them"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "a %s text edit whose save fails shows its words again and says so"
+        }
+      ]
     },
     {
       "id": "inline-text-long",
       "behaviour": "Inline text editing on a text element over 200,000 characters",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed after a %s text over 200,000 characters save"
+        }
+      ]
     },
     {
       "id": "move-resize-commits",
@@ -232,7 +291,14 @@
     {
       "id": "layers-after-undo",
       "behaviour": "The layers panel after an undo that adds, removes or renames a layer",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview lists the layers after an undo that"
+        }
+      ]
     },
     {
       "id": "reload-waits-for-drag",

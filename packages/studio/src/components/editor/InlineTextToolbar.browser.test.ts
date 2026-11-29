@@ -3,22 +3,14 @@
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "../../../tests/chromeTestUtils";
-import { file, page } from "../../../tests/inlineTextFixture";
-import type { TextEditing } from "../../../tests/inlineTextMount";
+import { openEdit, type Editing } from "../../../tests/inlineTextFixture";
 import { buildStudioBundle } from "../../../tests/sealedPreviewHarness";
-import { openStudio } from "../../../tests/sealedPreviewSequence";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const WORDS = "Launch day news";
 let browser: Browser;
 let bundle: string;
-
-type Editing = {
-  __text: TextEditing;
-  __hold: boolean;
-  hfStudio: { mountTextEditing: (...args: unknown[]) => TextEditing };
-};
 
 beforeAll(async () => {
   browser = await launchTestChrome();
@@ -28,32 +20,8 @@ beforeAll(async () => {
 });
 afterAll(() => closeTestChrome(browser));
 
-async function openEdit(mode: string, markup: string) {
-  const { page: studio, frame } = await openStudio(browser, bundle, page(markup), 2, mode);
-  // The test page has none of Studio's stylesheet; the toolbar's placement needs its own position.
-  await studio.addStyleTag({ content: ".fixed { position: fixed; }" });
-  await studio.evaluate(
-    async (sealed, saved) => {
-      const w = window as unknown as Editing;
-      w.__hold = false;
-      const iframe = document.querySelector("iframe");
-      w.__text = w.hfStudio.mountTextEditing(iframe, sealed, saved, "t", () => {});
-      w.__text.controls().start((await w.__text.select()).element);
-    },
-    mode === "sealed",
-    file(markup),
-  );
-  // The edit focuses the text and puts its caret on the next frame (useInlineTextEdit); a selection made before
-  // that is collapsed by it.
-  await frame.waitForFunction(() => {
-    const t = document.getElementById("t")!;
-    return t.isContentEditable && document.activeElement === t;
-  });
-  return { studio, frame };
-}
-
 async function boldMiddleWord(mode: string) {
-  const { studio, frame } = await openEdit(mode, WORDS);
+  const { studio, frame } = await openEdit(browser, bundle, mode, WORDS);
   try {
     await frame.evaluate(() => {
       const words = document.getElementById("t")!.firstChild!;
@@ -111,7 +79,7 @@ const COLOURED = Object.entries(COLOURS)
   .replace(/(<span id="current"[^>]*>current<\/span>)/, '<span style="color: blue">$1</span>');
 
 async function colourReadings(mode: string, lie?: string) {
-  const { studio, frame } = await openEdit(mode, COLOURED);
+  const { studio, frame } = await openEdit(browser, bundle, mode, COLOURED);
   try {
     // A composition owns its frame, so it can make the colour the runtime reads as painted say anything.
     if (lie)
@@ -176,6 +144,8 @@ it.each(["url(x)", "red; background: url(x)"])(
 // fails without the fix: text coloured by the composition's stylesheet, not inline, drew a white swatch.
 async function sheetReadings(mode: string) {
   const { studio, frame } = await openEdit(
+    browser,
+    bundle,
     mode,
     'Launch <span style="color: rgb(0, 255, 0)">day</span> news',
   );
