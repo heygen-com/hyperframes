@@ -52,8 +52,8 @@ export async function checkPageLoads(
       `console.error: ${msg.text()}${failedResourceUrl ? ` (${failedResourceUrl})` : ""}`,
     );
   });
-  await answerGoogleFontsLocally(page);
   try {
+    await answerGoogleFontsLocally(page);
     await page.goto(originUrl, { waitUntil: "domcontentloaded" });
     // Every real host (fileServer.ts's preHeadScripts) injects the runtime
     // into <head> before any composition script runs, so window.__timelines
@@ -71,14 +71,13 @@ export async function checkPageLoads(
 // A font only changes how text looks, so a dropped Google Fonts connection must not fail the check.
 async function answerGoogleFontsLocally(page: Page): Promise<void> {
   const session = await page.createCDPSession();
-  session.on("Fetch.requestPaused", ({ requestId, request }) => {
-    const isFontFile = request.url.startsWith("https://fonts.gstatic.com/");
+  session.on("Fetch.requestPaused", ({ requestId, resourceType }) => {
     session
       .send("Fetch.fulfillRequest", {
         requestId,
         responseCode: 200,
         responseHeaders: [
-          { name: "Content-Type", value: isFontFile ? "font/woff2" : "text/css" },
+          { name: "Content-Type", value: resourceType === "Font" ? "font/woff2" : "text/css" },
           { name: "Access-Control-Allow-Origin", value: "*" },
         ],
         body: "",
@@ -90,8 +89,8 @@ async function answerGoogleFontsLocally(page: Page): Promise<void> {
   });
   await session.send("Fetch.enable", {
     patterns: [
-      { urlPattern: "https://fonts.googleapis.com/*" },
-      { urlPattern: "https://fonts.gstatic.com/*" },
+      { urlPattern: "https://fonts.googleapis.com/*", resourceType: "Stylesheet" },
+      { urlPattern: "https://fonts.gstatic.com/*", resourceType: "Font" },
     ],
   });
 }

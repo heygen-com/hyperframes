@@ -183,6 +183,32 @@ describe("checkPageLoads with outside hosts unreachable", () => {
     assert.deepEqual(failures, []);
   });
 
+  it("still fails an image on Google's font host", async () => {
+    const failures = await failuresOf(
+      `<!doctype html><html><body><img src="https://fonts.gstatic.com/missing.png"></body></html>`,
+    );
+    assert.ok(
+      failures.some((failure) =>
+        failure.startsWith("request failed: https://fonts.gstatic.com/missing.png"),
+      ),
+      failures.join("\n"),
+    );
+  });
+
+  it("closes the page when answering the font hosts cannot be set up", async () => {
+    let closed = false;
+    const page = {
+      on: () => {},
+      createCDPSession: () => Promise.reject(new Error("no session")),
+      close: async () => void (closed = true),
+    };
+    const browser = { newPage: async () => page } as unknown as Parameters<
+      typeof checkPageLoads
+    >[0];
+    await assert.rejects(checkPageLoads(browser, "http://localhost/", "", 0), /no session/);
+    assert.equal(closed, true);
+  });
+
   it("still fails a script whose host is unreachable", async () => {
     const failures = await failuresOf(
       `<!doctype html><html><head><script src="https://cdn.unreachable.test/gsap.min.js"></script></head><body></body></html>`,
