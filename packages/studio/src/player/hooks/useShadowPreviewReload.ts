@@ -306,6 +306,7 @@ export function useShadowPreviewReload({
         hostStepRef.current = { gen, settled: false };
         clearTimeout(readyTimerRef.current);
         void hostStepWithin(step, shadow).then(() => {
+          if (hostStepRef.current?.gen !== gen) return;
           hostStepRef.current = { gen, settled: true };
           if (!shadowReadyToPromote(gen) && budgetGenRef.current === gen) {
             armReadyTimerRef.current(gen);
