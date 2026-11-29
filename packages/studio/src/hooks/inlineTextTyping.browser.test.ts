@@ -22,15 +22,15 @@ afterAll(() => closeTestChrome(browser));
 
 type End = "Enter" | "blur" | "Escape";
 
-/** Types `keys` over all of "Launch day news" (or after it), ends the edit with `end`, and reads what stuck. A
- * `fail` edit's save is refused. */
+/** Types `keys` over all of `markup` (or after it), ends the edit with `end`, and reads what stuck. A `fail`
+ * edit's save is refused. */
 async function typeAndEnd(
   mode: string,
   keys: Array<string | "Shift+Enter">,
   end: End,
-  { after = false, fail = false } = {},
+  { after = false, fail = false, markup = "Launch day news" } = {},
 ) {
-  const { studio, frame } = await openEdit(browser, bundle, mode, "Launch day news");
+  const { studio, frame } = await openEdit(browser, bundle, mode, markup);
   try {
     if (fail) await studio.evaluate(() => (window as unknown as Editing).__text.fates.push("fail"));
     await frame.evaluate((after) => {
@@ -120,3 +120,21 @@ it.each(MODES)(
     });
   },
 );
+
+// fails without the fix: a sealed frame would not open a text edit on markup over 200,000 characters.
+it.each(MODES)("words typed after a %s text over 200,000 characters save", async (mode) => {
+  const long = "Launch day news ".repeat(15_625).trimEnd();
+  const typed = await typeAndEnd(mode, [" today"], "Enter", { after: true, markup: long });
+  const shown = (text: string) => ({ length: text.length, end: text.slice(-10) });
+  expect({
+    saved: shown(typed.saved),
+    writes: typed.writes.map(shown),
+    reported: typed.reported,
+    canvas: shown(typed.canvas),
+  }).toEqual({
+    saved: { length: 250_005, end: "news today" },
+    writes: [{ length: 250_005, end: "news today" }],
+    reported: [],
+    canvas: { length: 250_005, end: "news today" },
+  });
+});
