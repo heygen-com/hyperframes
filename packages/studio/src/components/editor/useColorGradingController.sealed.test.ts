@@ -244,4 +244,30 @@ describe.each(MODES)("grading on a %s preview after a reload", (mode) => {
       expect(shown.grading.renderPreviews).toHaveBeenCalled();
     },
   );
+
+  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
+    "plays a hovered card and captures a graded frame in the preview, after a reload %s",
+    async (reload) => {
+      const first = gradedFrame(mode);
+      const previewIframeRef = { current: first.iframe };
+      usePreviewIframeStore.setState({ iframe: first.iframe });
+      const state = renderController(first.iframe, previewIframeRef, vi.fn());
+      await settle(() => expect(state().runtimeStatus.state).toBe("active"));
+
+      const shown = reloads[reload](first, previewIframeRef);
+      const look = normalizeHfColorGrading({ preset: "bright-pop", intensity: 1 })!;
+      act(() =>
+        state().previewColorGrading(look, {
+          animatedPreview: { kind: "presets", id: "bright-pop" },
+        }),
+      );
+      await settle(() => expect(shown.grading.startPreviewPlayback).toHaveBeenCalledWith(target));
+      act(() => state().previewColorGrading(null));
+      await settle(() => expect(shown.stopPlayback).toHaveBeenCalledTimes(1));
+
+      const frame = await act(() => state().captureGradedFrame());
+      expect(frame).toEqual({ dataUrl: "data:image/png;base64,capture", width: 160, height: 90 });
+      expect(shown.grading.renderPreviews.mock.calls.at(-1)?.[0]).toEqual(target);
+    },
+  );
 });
