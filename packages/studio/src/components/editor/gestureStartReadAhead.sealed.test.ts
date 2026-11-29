@@ -14,6 +14,7 @@ import type { UseDomEditOverlayGesturesOptions } from "./domEditOverlayGestures"
 import { gestureStartReadAhead, keepGestureStartReadAhead } from "./gestureStartReadAhead";
 import { createPreviewGestureStarts } from "./previewGestureStarts";
 import { standInFor } from "./previewSelection";
+import { sealedMotionPathHome } from "./useMotionPathData";
 import { useDomEditOverlayRects } from "./useDomEditOverlayRects";
 
 const frames = vi.hoisted(() => new Set<() => void>());
@@ -130,6 +131,19 @@ const press = () =>
 
 const asked = (kind: string) =>
   vi.mocked(previewRequest).mock.calls.filter(([, k]) => k === kind).length;
+
+// fails without the fix: a drawn motion path asks where it starts every frame, and each ask threw away the read
+// made before the press, so the press waited on the frame and its first move showed late.
+it("starts a press at once while a drawn motion path keeps asking the frame where it starts", async () => {
+  const { iframe, selection, opts } = await selectBoxOnSealedFrame();
+  expect(await sealedMotionPathHome(iframe, "#box")).not.toBeNull();
+
+  const starts = createPreviewGestureStarts(opts, vi.fn(), vi.fn());
+  expect(starts.startGesture("drag", press(), { selection })).toBe(true);
+
+  expect(opts.gestureRef.current?.selection.handle).toBe(selection.handle);
+  expect(opts.waitingPressRef.current).toBeNull();
+});
 
 // fails without the fix: the press waited on query, describe and gesture-start answers before its gesture started.
 it("starts a press on a sealed preview at once from the read made before it, asking the frame nothing", async () => {

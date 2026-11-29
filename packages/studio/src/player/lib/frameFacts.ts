@@ -51,6 +51,9 @@ const FRAME_READS: ReadonlySet<EditingRequestKind> = new Set<EditingRequestKind>
   "gsap-snapshot",
   "max-z-index",
   "stacking-family",
+  "motion-path-home",
+  "stage-measure",
+  "assets-unloaded",
 ]);
 
 export function frameRequestSent(kind: EditingRequestKind): void {
