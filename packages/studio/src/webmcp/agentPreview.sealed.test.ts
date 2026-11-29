@@ -132,7 +132,9 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
         Object.assign(box, next);
       },
     );
-    const rotateTo = vi.fn(async () => undefined);
+    const rotateTo = vi.fn(
+      async (_selection: DomEditSelection, _next: { angle: number }) => undefined,
+    );
 
     const moved = expectOk<StudioTransformResult>(
       await studioTransform(
@@ -141,9 +143,11 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
       ),
     );
 
-    expect(moved.applied).toEqual(expect.arrayContaining(["move", "resize", "rotate"]));
+    expect(moved.applied).toEqual(["resize", "move"]);
     expect(moved.box).toEqual({ x: 40, y: 50, width: 200, height: 80 });
-    expect(rotateTo.mock.calls[0]?.[1]).toEqual({ angle: 15 });
+    expect(rotateTo.mock.calls.map(([selection, next]) => [targetId(selection), next])).toEqual([
+      ["target", { angle: 15 }],
+    ]);
   });
 
   it("reads new text it wrote off the preview's element", async () => {

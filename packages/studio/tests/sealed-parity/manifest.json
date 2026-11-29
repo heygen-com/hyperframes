@@ -259,12 +259,26 @@
     {
       "id": "agent-tools",
       "behaviour": "Studio's agent sees and edits the film",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/webmcp/agentPreview.sealed.test.ts",
+          "name": "agent tools on a %s preview"
+        }
+      ]
     },
     {
       "id": "agent-resize-draft",
       "behaviour": "The agent's resize draft shows before it saves",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "the agent's resize in a %s preview"
+        }
+      ]
     },
     {
       "id": "thumbnails",
