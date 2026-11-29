@@ -65,7 +65,14 @@
     {
       "id": "text-fields",
       "behaviour": "Text fields and text edits show at once",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditTextCommits.sealed.test.ts",
+          "name": "text edits in a %s preview"
+        }
+      ]
     },
     {
       "id": "inline-text",
@@ -267,7 +274,14 @@
     {
       "id": "copy-paste",
       "behaviour": "Copy and paste layers",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useClipboard.sealed.test.ts",
+          "name": "%s preview"
+        }
+      ]
     },
     {
       "id": "edit-accuracy",
