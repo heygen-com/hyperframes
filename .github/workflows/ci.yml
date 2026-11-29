@@ -232,7 +232,6 @@ jobs:
               - "packages/studio/src/**"
               - "packages/studio-server/src/**"
               - "packages/studio/tests/sealed-parity/**"
-              - "scripts/ci/sealed-parity.mjs"
             edit_accuracy:
               - "packages/studio/src/**"
               - "packages/studio/index.html"

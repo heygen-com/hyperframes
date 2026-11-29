@@ -272,4 +272,8 @@ test("the sealed preview filter counts player and runtime changes, not an engine
   ])
     assert.ok(sealed(path), `${path} should count as a sealed preview change`);
   assert.ok(!sealed("packages/engine/src/services/videoFrameExtractor.ts"));
+  assert.ok(
+    !sealed("scripts/ci/sealed-parity.mjs"),
+    "a sealed preview never runs the parity script",
+  );
 });
