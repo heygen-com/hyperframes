@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,8 @@ import {
   filesByPackage,
   gate,
   readManifest,
+  sealedDefault,
+  UNSEALED_DEFAULT,
   sealedDefaults,
   unranTests,
   verdicts,
@@ -117,6 +120,23 @@ test("the gate refuses a sealed Studio default while any behaviour is not at par
   assert.equal(refused.ok, false);
   assert.match(refused.lines.at(-1), /refused: Studio preview sealed by default/);
   assert.equal(gate(compare(rows.slice(0, 1), passed, passed), defaults).ok, true);
+});
+
+test("a sealed or unreadable default counts as sealed for the required bench gate", () => {
+  assert.equal(sealedDefault(sealedDefaults(read)).sealed, false);
+  const sealed = sealedDefaults((path) => (path === STUDIO ? sealedStudio(path) : read(path)));
+  assert.equal(sealedDefault(sealed).sealed, true);
+  const unreadable = sealedDefaults((path) =>
+    path === STUDIO ? "export const X = 1;" : read(path),
+  );
+  assert.equal(sealedDefault(unreadable).sealed, true);
+});
+
+test("sealed-default exits 3 only when every default reads as unsealed, which today's do", () => {
+  const script = fileURLToPath(new URL("./sealed-parity.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, "sealed-default"], { encoding: "utf8" });
+  assert.equal(result.status, UNSEALED_DEFAULT);
+  assert.equal(UNSEALED_DEFAULT, 3);
 });
 
 test("a default the gate can no longer read fails it", () => {

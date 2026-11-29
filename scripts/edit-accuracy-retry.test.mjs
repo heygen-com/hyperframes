@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -183,4 +183,75 @@ test("only the merge queue measures a sealed preview; a pull request measures th
   const [, queue, pr] = previews.match(/merge_group' && '(\[[^']*\])' \|\| '(\[[^']*\])'/);
   assert.deepEqual(JSON.parse(queue), ["unsealed", "sealed"]);
   assert.deepEqual(JSON.parse(pr), ["unsealed"]);
+});
+
+// fails without the fix: a sealed case failing 2 of 3 runs failed the required gate and dropped an engine-only PR
+// from the merge queue, and a missing sealed report ended the step at its jq read before any message.
+test("a sealed drop fails the required gate only for a change a sealed preview runs, or a sealed default", () => {
+  const { run, env } = step(
+    "studio-edit-accuracy-gate",
+    "Report a sealed drop, and fail on it when the change reaches a sealed preview",
+  );
+  assert.equal(env.SEALED_PREVIEW_CHANGED, "${{ needs.changes.outputs.sealed_preview }}");
+  // No sealed gate.json under the tree: the step reads a missing report. A stand-in node answers sealed-default.
+  // The stand-in node is the default probe: 0 sealed, 3 unsealed, anything else a probe that failed.
+  const outcome = (changed, probe, exits = { SEALED_EXIT: "1" }, cross = null) =>
+    withTree((root) => {
+      if (cross) {
+        mkdirSync(join(root, "edit-accuracy-gate-sealed", "cross"), { recursive: true });
+        writeFileSync(
+          join(root, "edit-accuracy-gate-sealed", "cross", "gate.json"),
+          JSON.stringify(cross),
+        );
+      }
+      mkdirSync(join(root, "bin"));
+      writeFileSync(join(root, "bin", "node"), `#!/bin/sh\nexit ${probe}\n`, {
+        mode: 0o755,
+      });
+      const shell = run.replaceAll("/tmp/", `${root}/`);
+      const result = spawnSync("bash", ["-euo", "pipefail", "-c", shell], {
+        env: {
+          ...process.env,
+          ...exits,
+          PATH: `${root}/bin:${process.env.PATH}`,
+          SEALED_PREVIEW_CHANGED: changed,
+        },
+        encoding: "utf8",
+      });
+      return [result.status, result.stdout.trim()];
+    });
+  const missing = "Sealed preview: the sealed edit accuracy gate could not finish; see its log.";
+  assert.deepEqual(outcome("false", 3), [0, `::warning::${missing}`]);
+  assert.deepEqual(outcome("true", 3), [1, `::error::${missing}`]);
+  assert.deepEqual(outcome("false", 0), [1, `::error::${missing}`]);
+  assert.deepEqual(outcome("false", 1), [1, `::error::${missing}`]);
+  const fell = { verdict: "Edit accuracy fell against the base branch" };
+  const sameHead = `Sealed preview: ${fell.verdict} (against the unsealed runs on this head)`;
+  assert.deepEqual(outcome("true", 3, { SEALED_EXIT: "0" }, fell), [1, `::error::${sameHead}`]);
+  assert.deepEqual(outcome("false", 3, { SEALED_EXIT: "0" }, fell), [0, `::warning::${sameHead}`]);
+  assert.match(
+    step(
+      "studio-edit-accuracy-gate",
+      "Report a sealed drop, and fail on it when the change reaches a sealed preview",
+    ).if,
+    /steps\.cross\.outputs\.exit_code != '0'/,
+  );
+  assert.match(
+    step("studio-edit-accuracy-gate", "Compare every sealed run with this head's unsealed runs")
+      .run,
+    /echo "exit_code=\$\?" >> "\$GITHUB_OUTPUT"/,
+  );
+});
+
+test("the sealed preview's paths are named once, in the change filter the bench gate reads", () => {
+  assert.match(
+    jobs.changes.outputs.sealed_preview,
+    /steps\.edit_accuracy_filter\.outputs\.sealed_preview/,
+  );
+  const { filters } = jobs.changes.steps.find((s) => s.id === "edit_accuracy_filter").with;
+  const sealed = parse(filters).sealed_preview;
+  assert.ok(
+    sealed.includes("packages/core/src/runtime/**") && sealed.includes("packages/studio/src/**"),
+  );
+  assert.ok(!sealed.some((glob) => glob.startsWith("packages/engine")));
 });
