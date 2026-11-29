@@ -203,7 +203,6 @@ it.each(MODES)(
     );
     expect(await opacity()).toBeGreaterThan(0.2);
     expect((await sounding(page, frame))[0]).toBeGreaterThan(0.7);
-    await page.close();
   },
 );
 
