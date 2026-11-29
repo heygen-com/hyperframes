@@ -175,7 +175,7 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
 
   it("reads new text it wrote off the preview's element", async () => {
     const { deps, handle, target } = studioIn(mode);
-    const setText = vi.fn(async (_selection: DomEditSelection, value: string) => {
+    const setText = vi.fn(async (_selection: DomEditSelection, value: string, _field?: string) => {
       target.textContent = value;
       return { ok: true as const };
     });
@@ -183,9 +183,27 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     const result = await studioSetText({ ...deps, setText }, { handle, text: "Shipped" });
 
     expect(result).toMatchObject({ ok: true, text: "Shipped", changed: true });
-    expect(setText.mock.calls.map(([selection, text]) => [selection.id, text])).toEqual([
-      ["target", "Shipped"],
+    expect(setText.mock.calls.map(([selection, ...rest]) => [selection.id, ...rest])).toEqual([
+      ["target", "Shipped", "self:0:h1"],
     ]);
+  });
+
+  it("writes the text field it names on an element with two", async () => {
+    const film = FIXTURE.replace(">Ship it<", "><span>Ship</span><span>it</span><");
+    const { deps, handle, target } = studioIn(mode, film);
+    const setText = vi.fn(async (_selection: DomEditSelection, value: string, field?: string) => {
+      const index = Number(field?.split(":")[1]);
+      target.children[index]!.textContent = value;
+      return { ok: true as const };
+    });
+
+    const result = await studioSetText(
+      { ...deps, setText },
+      { handle, text: "now", field: "child:1:span" },
+    );
+
+    expect(result).toMatchObject({ ok: true, changed: true });
+    expect(target.innerHTML).toBe("<span>Ship</span><span>now</span>");
   });
 
   it("adds, changes, keyframes and deletes an animation on the element by its handle", async () => {

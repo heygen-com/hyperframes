@@ -38,7 +38,7 @@ async function sealedScene(
   if (!reply) return { status: "loading" };
   const group = activeGroupElement && standInHandle(activeGroupElement) ? activeGroupElement : null;
   const drillInItem = group ? (reply.items.find((item) => item.element === group) ?? null) : null;
-  return { status: "ready", items: reply.items, drillInItem };
+  return { status: "ready", items: reply.items, drillInItem, incomplete: reply.incomplete };
 }
 
 export function agentPreview(

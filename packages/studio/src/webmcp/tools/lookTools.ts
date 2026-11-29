@@ -21,6 +21,7 @@ export type StudioLookSceneSnapshot =
       status: "ready";
       items: readonly DomEditLayerItem[];
       drillInItem: DomEditLayerItem | null;
+      incomplete?: boolean;
     };
 
 export interface StudioLookSnapshot {
@@ -310,7 +311,8 @@ export function buildStudioLook(
     // The count is of everything that MATCHED, so a truncated list is visible
     // as a truncated list rather than reading as "that is all there is".
     elementCount: matched.length,
-    truncated: matched.length > limit,
+    truncated:
+      matched.length > limit || (snapshot.scene.status === "ready" && !!snapshot.scene.incomplete),
     elements: matched.slice(0, limit),
     clipCount: matchedClips.length,
     clipsTruncated: matchedClips.length > limit,
