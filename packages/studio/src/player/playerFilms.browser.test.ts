@@ -252,9 +252,19 @@ it.each(MODES)("a %s player keeps a video's pixels readable for effects", async 
         return { refused: String(error) };
       }
     });
-  // Until a frame is decoded the draw reads transparent; a refused read never matches, so it still fails.
+  // Until a frame is decoded the draw reads transparent. A refused read is final, so it ends the wait.
+  let last: Awaited<ReturnType<typeof read>> | undefined;
+  await expect
+    .poll(
+      async () => {
+        last = await read();
+        return "refused" in last || last.pixel[3] !== 0;
+      },
+      { timeout: 10_000, message: "the video never drew a frame" },
+    )
+    .toBe(true);
   // A decoded h.264 red lands within about 16 of pure red per channel.
-  await expect.poll(read, { timeout: 20_000 }).toEqual({
+  expect(last).toEqual({
     pixel: [expect.closeTo(255, -1.5), expect.closeTo(0, -1.5), expect.closeTo(0, -1.5), 255],
   });
 });
