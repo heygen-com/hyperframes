@@ -499,6 +499,8 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     writeFileSync(clip, "original-hevc-bytes");
     const { ino } = fs.statSync(clip, { bigint: true });
     mocks.probeAssetCodec.mockImplementationOnce(async () => {
+      // Windows refuses to replace the file until the server has closed the handle it checked.
+      await Promise.resolve();
       writeFileSync(join(projectDir, "other.mp4"), "other bytes");
       fs.renameSync(join(projectDir, "other.mp4"), clip);
       return {
