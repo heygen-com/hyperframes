@@ -81,12 +81,17 @@ const deFrame = (index: number) =>
 let hangRiskSessionOpen = false;
 // The capture session's own open answers only when the test settles it.
 let primaryOpen: Promise<unknown> | null = null;
+let lastCreateSessionSignal: AbortSignal | undefined;
 let hangInitializeSession = false;
 let failPrepareCaptureSessionForReuse = false;
 let initializeSessionErrorMessage = "initialize failed";
 const browserConsoleBuffer = ["[FrameCapture:ERROR] page.goto failed"];
 const closeCaptureSession = mock(async () => {});
 class DrawElementVerificationError extends Error {}
+// Ground truth the drawElement session arms, and the PSNR the fake comparison reports per frame.
+let sessionVerifyFrames: Map<number, Buffer> | undefined;
+let samplePsnr = (_frame: Buffer) => 50;
+const psnrCalls: number[] = [];
 
 async function replaySlowCapture(
   signal: AbortSignal | undefined,
@@ -165,6 +170,7 @@ function fakeSession(screenshot: boolean) {
     isScreenshotFallback: screenshot,
     onBeforeCapture: sessionHasBeforeCapture ? async () => {} : undefined,
     deRiskFrames: screenshot ? undefined : sessionRiskFrames,
+    deVerifyFrames: screenshot ? undefined : sessionVerifyFrames,
     isInitialized: false,
     browserConsoleBuffer,
     options: { captureBeyondViewport: false },
@@ -181,6 +187,11 @@ function fakeSession(screenshot: boolean) {
 
 mock.module("@hyperframes/engine", () => ({
   calculateOptimalWorkers: () => 1,
+  psnrDb: async (frame: Buffer, truth: Buffer) => {
+    psnrCalls.push(Number(truth.toString().split("-")[1]));
+    return samplePsnr(frame);
+  },
+  resolveDeVerifyMinDb: () => 32,
   convertTransfer: () => {},
   captureFrame: async () => {},
   captureFrameToBufferPipelined: async (_session: unknown, frameIndex: number) => {
@@ -232,8 +243,9 @@ mock.module("@hyperframes/engine", () => ({
     _dir: string,
     _options: unknown,
     _injector: unknown,
-    config?: { useDrawElement?: boolean },
+    config?: { useDrawElement?: boolean; signal?: AbortSignal },
   ) => {
+    lastCreateSessionSignal = config?.signal;
     const screenshot = config?.useDrawElement === false;
     return heldOpen(screenshot) ?? fakeSession(screenshot);
   },
@@ -379,11 +391,12 @@ mock.module("../../renderOrchestrator.js", () => ({
 mock.module("../../hdrCompositor.js", () => ({
   closeHdrVideoFrameSource: () => {},
   resolveCompositeTransfer: () => "srgb",
+  sanitizeTransitionMeta: (raw: unknown) => (Array.isArray(raw) ? raw : []),
 }));
 
 mock.module("./captureHdrResources.js", () => ({
   cleanupHdrVideoFrameSource: () => {},
-  decodeHdrImageBuffers: () => new Map(),
+  decodeHdrImageBuffers: () => ({ buffers: new Map(), releaseReservation: () => {} }),
   extractHdrVideoFrames: async () => ({
     sources: new Map(),
     estimatedBytes: 0,
@@ -471,6 +484,37 @@ describe("runCaptureStreamingStage", () => {
 
     expect(result.success).toBe(true);
     expect(spawnStreamingEncoder.mock.calls[0]?.[3]).toBe(cfg);
+  });
+
+  describe("drawElement self-verify on the sequential loop", () => {
+    const run = async (psnr: (frame: Buffer) => number) => {
+      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+      captureSessionMode = "drawelement";
+      sessionWorkerEncodeEnabled = false;
+      sessionVerifyFrames = new Map([[3, Buffer.from("truth-3")]]);
+      samplePsnr = psnr;
+      psnrCalls.length = 0;
+      const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+      try {
+        return await runCaptureStreamingStage({ ...createInput(cfg), totalFrames: 6 }).catch(
+          (e: unknown) => e,
+        );
+      } finally {
+        sessionVerifyFrames = undefined;
+        samplePsnr = () => 50;
+      }
+    };
+
+    it("compares the armed sample against its ground truth", async () => {
+      const result = await run(() => 50);
+      expect(result).toMatchObject({ success: true });
+      expect(psnrCalls).toEqual([3]);
+    });
+
+    it("fails the render on a sample below the floor", async () => {
+      const error = await run(() => 20);
+      expect((error as { cause?: unknown }).cause).toBeInstanceOf(DrawElementVerificationError);
+    });
   });
 
   it("wraps sequential capture failures with the browser console buffer", async () => {
@@ -1358,6 +1402,71 @@ describe("runCaptureStreamingStage", () => {
     expect((caught as Error).message).not.toContain("stalled");
     expect((caught as Error).message).toContain("aborted");
   });
+
+  it("aborts opening a sequential capture session immediately without waiting out the stall budget", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    let openLate: (session: unknown) => void = () => {};
+    primaryOpen = new Promise((resolve) => (openLate = resolve));
+    lastCreateSessionSignal = undefined;
+    closeCaptureSession.mockClear();
+    const controller = new AbortController();
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const run = runCaptureStreamingStage({
+      ...createInput(cfg),
+      totalFrames: 10,
+      abortSignal: controller.signal,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await Promise.resolve();
+      controller.abort(new Error("audio failed"));
+      const caught = await Promise.race([
+        run,
+        new Promise((resolve) => setTimeout(() => resolve("timed_out"), 1_000)),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("aborted");
+      expect(lastCreateSessionSignal?.aborted).toBe(true);
+
+      const late = { browserConsoleBuffer: [] };
+      openLate(late);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(closeCaptureSession).toHaveBeenCalledWith(late);
+    } finally {
+      primaryOpen = null;
+    }
+  });
+
+  it("aborts initializing a sequential capture session immediately and closes it", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    hangInitializeSession = true;
+    closeCaptureSession.mockClear();
+    const controller = new AbortController();
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const run = runCaptureStreamingStage({
+      ...createInput(cfg),
+      totalFrames: 10,
+      abortSignal: controller.signal,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      controller.abort(new Error("audio failed"));
+      const caught = await Promise.race([
+        run,
+        new Promise((resolve) => setTimeout(() => resolve("timed_out"), 1_000)),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("aborted");
+      expect(closeCaptureSession).toHaveBeenCalled();
+    } finally {
+      hangInitializeSession = false;
+    }
+  });
 });
 
 describe("runCaptureStage", () => {
@@ -1406,6 +1515,52 @@ describe("runCaptureStage", () => {
     expect((caught as Error).message).toContain("prepare reuse failed: ENOSPC");
     expect(closeCaptureSession).toHaveBeenCalledTimes(1);
     expect(closeCaptureSession).toHaveBeenCalledWith(probeSession);
+  });
+
+  it("aborts opening a sequential disk capture session immediately when abortSignal fires", async () => {
+    const { runCaptureStage } = await import("./captureStage.js");
+    let openLate: (session: unknown) => void = () => {};
+    primaryOpen = new Promise((resolve) => (openLate = resolve));
+    lastCreateSessionSignal = undefined;
+    closeCaptureSession.mockClear();
+    const controller = new AbortController();
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const run = runCaptureStage({
+      ...createInput(cfg),
+      plan: createCapturePlan({
+        workerCount: 1,
+        forceScreenshot: false,
+        useStreamingEncode: false,
+        useLayeredComposite: false,
+        usePageSideCompositing: false,
+        hasHdrContent: false,
+        needsAlpha: false,
+      }),
+      probeSession: null,
+      captureAttempts: [],
+      abortSignal: controller.signal,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await Promise.resolve();
+      controller.abort(new Error("audio failed"));
+      const caught = await Promise.race([
+        run,
+        new Promise((resolve) => setTimeout(() => resolve("timed_out"), 1_000)),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("aborted");
+      expect(lastCreateSessionSignal?.aborted).toBe(true);
+
+      const late = { browserConsoleBuffer: [] };
+      openLate(late);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(closeCaptureSession).toHaveBeenCalledWith(late);
+    } finally {
+      primaryOpen = null;
+    }
   });
 
   it("wraps sequential capture failures with the browser console buffer", async () => {

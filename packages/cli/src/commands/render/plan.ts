@@ -1,11 +1,9 @@
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
-  DISTRIBUTED_FPS,
   formatRenderOutputTimestamp,
   fpsToNumber,
   isAspectAgnosticResolutionAlias,
-  isDistributedFps,
   normalizeResolutionFlag,
   parseFps,
   type CanvasResolution,
@@ -17,6 +15,7 @@ import {
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   isVideoFrameFormat,
+  type ChromaSubsampling,
   type ProresProfile,
   type VideoFrameFormat,
 } from "@hyperframes/engine";
@@ -94,6 +93,7 @@ export interface RenderCommandArgs {
   "buffer-size"?: string;
   "prores-profile"?: string;
   "vp9-cpu-used"?: string;
+  "chroma-subsampling"?: string;
   gpu?: boolean;
   "browser-gpu"?: boolean;
   quiet?: boolean;
@@ -102,6 +102,8 @@ export interface RenderCommandArgs {
   wait?: boolean;
   strict?: boolean;
   "strict-all"?: boolean;
+  "include-outside-files"?: boolean;
+  "refuse-outside-files"?: boolean;
   "lint-verbose"?: boolean;
   "max-concurrent-renders"?: string;
   variables?: string;
@@ -129,6 +131,7 @@ export interface RenderPlan {
   renderTarget: string;
   fps: Fps;
   quality: RenderQuality;
+  qualityPreset: keyof typeof QUALITY_ALIASES;
   authoringSkill?: string;
   invalidAuthoringSkill?: string;
   /** Which resolution step provided authoringSkill: an explicit --skill flag, or the project's own config. */
@@ -165,6 +168,8 @@ export interface RenderPlan {
   /** Segmented capture: keep the segment directory after success. */
   keepSegments: boolean;
   bestEffort: boolean;
+  includeOutsideScripts: boolean;
+  refuseOutsideFiles: boolean;
   waitForRenderSlot: boolean;
   batchJson: boolean;
   effectiveQuiet: boolean;
@@ -178,6 +183,7 @@ export interface RenderPlan {
   proresProfile?: ProresProfile;
   maxBitrate?: string;
   bufferSize?: string;
+  chromaSubsampling: ChromaSubsampling;
   hdrMode: HdrMode;
   pageSideCompositing: boolean;
   experimentalFastCapture: boolean;
@@ -219,12 +225,7 @@ export interface RenderRange {
   endSeconds?: number;
 }
 
-function parseRenderRange(
-  args: Pick<RenderCommandArgs, "start" | "end">,
-  format: RenderFormat,
-  fps: Fps,
-  hdr: boolean | undefined,
-): RenderRange | undefined {
+function parseRenderRange(args: Pick<RenderCommandArgs, "start" | "end">): RenderRange | undefined {
   if (args.start === undefined && args.end === undefined) return undefined;
   const seconds = (flag: string, raw: string): number => {
     const parsed = raw.trim() === "" ? Number.NaN : Number(raw);
@@ -240,25 +241,7 @@ function parseRenderRange(
     errorBox("Invalid range", `--end (${endSeconds}) must be after --start (${startSeconds}).`);
     failUsage();
   }
-  const limit = rangeLimit(format, fps, hdr);
-  if (limit) {
-    errorBox(
-      "A range renders what chunked renders can",
-      limit,
-      "Remove --start/--end to render the whole film.",
-    );
-    failUsage();
-  }
   return { startSeconds, endSeconds };
-}
-
-function rangeLimit(format: RenderFormat, fps: Fps, hdr: boolean | undefined): string | undefined {
-  if (format !== "mp4") return `--start/--end render MP4 only, not ${format}.`;
-  if (fps.den !== 1 || !isDistributedFps(fps.num)) {
-    return `--start/--end need a whole frame rate in ${DISTRIBUTED_FPS.join(", ")}, not ${fps.num}/${fps.den}.`;
-  }
-  if (hdr) return "--start/--end render SDR only, not --hdr.";
-  return undefined;
 }
 
 function positiveInteger(raw: string, title: string, message: string, min = 1): number {
@@ -288,6 +271,31 @@ function resolveHfEnvOverrides(): readonly string[] {
     .filter((name) => HF_ENV_OVERRIDE_RE.test(name) && !CLI_INTERNAL_HF_ENV_KEYS.has(name))
     .sort()
     .slice(0, MAX_REPORTED_ENV_OVERRIDES);
+}
+
+/** 4:4:4 needs SDR MP4 from the software encoder; the producer refuses other pairings too. */
+function parseChromaSubsamplingArg(
+  args: RenderCommandArgs,
+  format: RenderFormat,
+): ChromaSubsampling {
+  const raw = args["chroma-subsampling"] ?? "420";
+  if (raw !== "420" && raw !== "444") {
+    errorBox("Invalid chroma-subsampling", `Got "${raw}". Must be 420 or 444.`);
+    failUsage();
+  }
+  if (raw === "420") return raw;
+  const conflict =
+    format !== "mp4" ? `--format ${format}` : args.gpu ? "--gpu" : args.hdr ? "--hdr" : undefined;
+  if (conflict) {
+    errorBox(
+      "Unsupported 4:4:4 output",
+      `--chroma-subsampling 444 cannot be combined with ${conflict}. ` +
+        "4:4:4 needs SDR MP4 from the software encoder (libx264).",
+      `Drop ${conflict}, or drop --chroma-subsampling 444.`,
+    );
+    failUsage();
+  }
+  return raw;
 }
 
 /** Parse and validate command input into an immutable execution plan. */
@@ -369,6 +377,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
   }
   const hlsSegmentSeconds =
     format === "hls" ? (hlsSegmentParse.value ?? DEFAULT_HLS_SEGMENT_SECONDS) : undefined;
+  const chromaSubsampling = parseChromaSubsamplingArg(args, format);
 
   const videoFrameFormatRaw = args["video-frame-format"] ?? "auto";
   if (!isVideoFrameFormat(videoFrameFormatRaw)) {
@@ -386,8 +395,9 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     if (!outputResolution) {
       errorBox(
         "Invalid resolution",
-        `Got "${args.resolution}". Must be one of: landscape, portrait, landscape-4k, portrait-4k, square, square-4k ` +
-          `(or aliases 1080p, 4k, uhd, 1080p-square, square-1080p, 4k-square).`,
+        `Got "${args.resolution}". Must be one of: landscape, portrait, landscape-4k, portrait-4k, square, square-4k, ` +
+          `landscape-1440p, portrait-1440p, square-1440p ` +
+          `(or aliases 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square).`,
       );
       failUsage();
     }
@@ -599,7 +609,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     failUsage();
   }
 
-  const range = parseRenderRange(args, format, fps, args.hdr);
+  const range = parseRenderRange(args);
   const quiet = args.quiet ?? false;
   const batchJson = args.json ?? false;
   return Object.freeze({
@@ -608,6 +618,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     renderTarget,
     fps,
     quality,
+    qualityPreset: qualityRaw as keyof typeof QUALITY_ALIASES,
     authoringSkill,
     invalidAuthoringSkill,
     authoringSkillSource,
@@ -639,6 +650,8 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     resumeSegments: args.resume ?? false,
     keepSegments: args["keep-segments"] ?? false,
     bestEffort: args["best-effort"] ?? true,
+    includeOutsideScripts: args["include-outside-files"] ?? false,
+    refuseOutsideFiles: args["refuse-outside-files"] ?? false,
     waitForRenderSlot: args.wait ?? true,
     batchJson,
     effectiveQuiet: quiet || batchJson,
@@ -649,6 +662,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     videoBitrate,
     ...delivery,
     range,
+    chromaSubsampling,
     hdrMode: args.sdr ? "force-sdr" : args.hdr ? "force-hdr" : "auto",
     pageSideCompositing: args["page-side-compositing"] !== false,
     experimentalFastCapture: args["experimental-fast-capture"] === true,

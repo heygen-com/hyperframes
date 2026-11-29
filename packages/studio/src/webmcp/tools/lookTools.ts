@@ -21,6 +21,7 @@ export type StudioLookSceneSnapshot =
       status: "ready";
       items: readonly DomEditLayerItem[];
       drillInItem: DomEditLayerItem | null;
+      incomplete?: boolean;
     };
 
 export interface StudioLookSnapshot {
@@ -214,11 +215,16 @@ export function collectStudioLookScene(
   };
 }
 
+const sceneStatusOnceTimelinePosted = (snapshot: StudioLookSnapshot) =>
+  snapshot.duration > 0 ? snapshot.scene.status : "loading";
+
 function describeScene(snapshot: StudioLookSnapshot): {
   elements: LookElement[];
   drillIn: StudioLook["drillIn"];
 } {
-  if (snapshot.scene.status === "loading") return { elements: [], drillIn: null };
+  const { scene } = snapshot;
+  if (scene.status === "loading" || sceneStatusOnceTimelinePosted(snapshot) === "loading")
+    return { elements: [], drillIn: null };
 
   const activeCompositionPath = snapshot.compositionPath ?? "index.html";
   const timelineByHandle = new Map<string, LookTimeline>();
@@ -230,7 +236,7 @@ function describeScene(snapshot: StudioLookSnapshot): {
   }
 
   const parentHandles: string[] = [];
-  const elements = snapshot.scene.items.map((item) => {
+  const elements = scene.items.map((item) => {
     const handle = mintElementHandle(
       patchTargetAddress(item, activeCompositionPath, snapshot.projectId),
     );
@@ -250,7 +256,7 @@ function describeScene(snapshot: StudioLookSnapshot): {
     };
   });
 
-  const drillInItem = snapshot.scene.drillInItem;
+  const drillInItem = scene.drillInItem;
   const drillInHandle = drillInItem
     ? mintElementHandle(patchTargetAddress(drillInItem, activeCompositionPath, snapshot.projectId))
     : null;
@@ -300,12 +306,13 @@ export function buildStudioLook(
           snapshot.projectId,
         )
       : null,
-    sceneStatus: snapshot.scene.status,
+    sceneStatus: sceneStatusOnceTimelinePosted(snapshot),
     drillIn: scene.drillIn,
     // The count is of everything that MATCHED, so a truncated list is visible
     // as a truncated list rather than reading as "that is all there is".
     elementCount: matched.length,
-    truncated: matched.length > limit,
+    truncated:
+      matched.length > limit || (snapshot.scene.status === "ready" && !!snapshot.scene.incomplete),
     elements: matched.slice(0, limit),
     clipCount: matchedClips.length,
     clipsTruncated: matchedClips.length > limit,
@@ -325,7 +332,7 @@ export const STUDIO_LOOK_INPUT_SCHEMA = {
       type: "integer",
       minimum: 1,
       maximum: DEFAULT_LIMIT,
-      description: `Cap the returned elements and clips (default and max ${DEFAULT_LIMIT} each). elementCount and clipCount always report the full match count.`,
+      description: `Cap the returned elements and clips (default and max ${DEFAULT_LIMIT} each). elementCount and clipCount report the full match count, except a scene the preview could not list in full: truncated is then true and elementCount counts the layers it listed.`,
     },
   },
   additionalProperties: false,

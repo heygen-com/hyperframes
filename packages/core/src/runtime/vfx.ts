@@ -15,6 +15,7 @@
  * prefix as a composition script error, which fails a render whose timeline wait times out.
  */
 
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   HF_VFX_ATTR,
   VfxChainError,
@@ -568,7 +569,7 @@ function watchContextLoss(entry: VfxEntry): void {
 }
 
 /** Rebuilds every chain once none is still waiting on its context: a rebuild on a lost one drops the host for good. */
-export function rebuildLostVfx(root: HTMLElement): void {
+export function rebuildLostVfx(root: HTMLElement | null): void {
   if (!registry.some((entry) => entry.contextLost)) return;
   if (registry.every((entry) => !entry.gl.isContextLost())) initVfx(root, registryFps);
 }
@@ -704,10 +705,11 @@ function releaseRegistry(): void {
  * unregistered host paints nothing and reports nothing. Re-initialising
  * forgets (and releases) the previous pass's hosts.
  */
-export function initVfx(root: HTMLElement, fps: number): VfxRegistry {
+export function initVfx(root: HTMLElement | null, fps: number): VfxRegistry {
   releaseRegistry();
   registry = [];
   registryFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
+  if (!root) return registry;
   const hosts = root.querySelectorAll(`[${HF_VFX_ATTR}]`);
   for (const host of hosts) {
     if (!isHtmlElement(host)) continue;
@@ -1210,14 +1212,14 @@ function awaitCanvasPaint(canvas: HTMLCanvasElement): Promise<"painted" | "timeo
     const finish = (outcome: "painted" | "timeout"): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      wallClearTimeout(timer);
       canvas.removeEventListener("paint", onPaint);
       resolve(outcome);
     };
     const onPaint = (): void => finish("painted");
     // Cleared by `finish`, so the common case adds no latency and leaves no
     // timer behind; on a canvas that never paints it is the only way out.
-    const timer = setTimeout(() => finish("timeout"), CAPTURE_PAINT_TIMEOUT_MS);
+    const timer = wallSetTimeout(() => finish("timeout"), CAPTURE_PAINT_TIMEOUT_MS);
     canvas.addEventListener("paint", onPaint, { once: true });
     try {
       (canvas as RequestPaintCanvas).requestPaint?.();

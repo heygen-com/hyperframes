@@ -62,6 +62,7 @@ import {
   distributeFramesInterleaved,
   executeParallelCapture,
   getCapturePerfSummary,
+  retainCapturePerf,
   psnrDb,
   resolveDeVerifyMinDb,
   recaptureDrawElementFrameForVerify,
@@ -177,11 +178,9 @@ function stallBudgetMs(
  * caller fails fast to the exactly-once fresh-session fallback instead of
  * waiting out the ~5min CDP protocol timeout.
  *
- * `signal` is read only at trip time to label the rejection, never to cancel
- * the race early — a parent abort during a wedge still has to wait out the
- * same deadline (nothing can unstick the underlying call), but the message
- * must say "aborted", not "stalled", so downstream logs/telemetry don't
- * misreport a deliberate cancellation as a capture failure.
+ * `signal` rejects the race as soon as it aborts so the caller's finally
+ * closes the browser immediately instead of waiting out the stall deadline,
+ * and labels the rejection as aborted rather than stalled.
  */
 function captureModeLabel(mode: CaptureSession["captureMode"]): string {
   if (mode === "drawelement") return "drawElement";
@@ -189,12 +188,24 @@ function captureModeLabel(mode: CaptureSession["captureMode"]): string {
   return "screenshot";
 }
 
-type StalledSession = { captureMode: CaptureSession["captureMode"]; captureStep?: string };
+export type StalledSession = { captureMode: CaptureSession["captureMode"]; captureStep?: string };
 
-const OPENING_CAPTURE_SESSION: StalledSession = {
+export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
   captureStep: "opening the capture session",
 };
+
+export async function openCaptureSessionWithinBudget(
+  withinInitBudget: ReturnType<typeof createSessionInitBudget>,
+  opening: Promise<CaptureSession>,
+): Promise<CaptureSession> {
+  try {
+    return await withinInitBudget(opening, OPENING_CAPTURE_SESSION);
+  } catch (error) {
+    void opening.then(closeCaptureSession).catch(() => {});
+    throw error;
+  }
+}
 
 const OPENING_RISK_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -233,14 +244,36 @@ export function raceAgainstStall<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const abortError = () =>
+      new Error(
+        `[Render] Sequential ${captureModeLabel(input.session.captureMode)} capture aborted ` +
+          `while a capture call was in flight (frame ${input.frameIndex}/${input.totalFrames}).`,
+      );
+    if (signal?.aborted) {
+      promise.catch(() => {});
+      reject(abortError());
+      return;
+    }
     const clock = createStallClock();
-    const trip = () =>
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError());
+    };
+    const trip = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(
         signal?.aborted
-          ? new Error(
-              `[Render] Sequential ${captureModeLabel(input.session.captureMode)} capture aborted ` +
-                `while a capture call was in flight (frame ${input.frameIndex}/${input.totalFrames}).`,
-            )
+          ? abortError()
           : new SequentialCaptureStallError(
               input.session,
               input.stallTimeoutMs,
@@ -248,9 +281,10 @@ export function raceAgainstStall<T>(
               input.totalFrames,
             ),
       );
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const deadline = Math.max(0, deadlineMs);
     let wait = Math.min(deadline, DE_STALL_POLL_MS);
-    let timer: ReturnType<typeof setTimeout>;
     const look = () => {
       const idle = clock.idle(wait);
       if (idle >= deadline) return trip();
@@ -260,15 +294,44 @@ export function raceAgainstStall<T>(
     timer = setTimeout(look, wait);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(value);
       },
       (error) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(error);
       },
     );
   });
+}
+
+/**
+ * The setup budget for opening a session, initializing it, and the deferred drawElement init.
+ * It bounds each step, not setup as a whole: the clock drops a step longer than its suspend gap.
+ */
+export function createSessionInitBudget(input: {
+  frameIndex: number;
+  totalFrames: number;
+  abortSignal: AbortSignal | undefined;
+}): <T>(work: Promise<T>, stalled: StalledSession) => Promise<T> {
+  const initStallMs = Math.max(SESSION_INIT_STALL_MS, resolveCaptureStallTimeoutMs());
+  const setup = createStallClock();
+  return (work, stalled) =>
+    raceAgainstStall(
+      work,
+      initStallMs - setup.idle(0),
+      {
+        session: stalled,
+        frameIndex: input.frameIndex,
+        totalFrames: input.totalFrames,
+        stallTimeoutMs: initStallMs,
+      },
+      input.abortSignal,
+    );
 }
 
 /**
@@ -462,43 +525,60 @@ function createDrainFrameGuard(args: {
       sizes.push(buf.length);
       if (sizes.length > 60) sizes.shift();
     }
-    const truth = session.deVerifyFrames?.get(idx);
-    if (truth) {
-      let db: number;
-      try {
-        db = await psnrDb(buf, truth);
-      } catch (err) {
-        // Infrastructure failure (ffmpeg spawn/parse/tmpdir), not evidence of
-        // damage — skip this sample rather than failing or falling back.
-        log.warn("[Render] drawElement self-verify sample skipped (psnr infrastructure)", {
-          frame: idx,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return buf;
-      }
-      if (db < verifyMinDb) {
-        // Keep the mismatched pair for diagnosis (tmpdir; OS-reaped).
-        const dumpDir = await mkdtemp(join(tmpdir(), "hf-de-verify-fail-")).catch(() => null);
-        if (dumpDir) {
-          await Promise.all([
-            writeFile(join(dumpDir, `frame-${idx}-de.jpg`), buf),
-            writeFile(join(dumpDir, `frame-${idx}-truth.jpg`), truth),
-          ]).catch(() => {});
-        }
-        throw new DrawElementVerificationError(
-          `drawElement self-verify failed at frame ${idx}: ${db.toFixed(1)}dB < ${verifyMinDb}dB vs pre-injection screenshot${dumpDir ? ` (pair: ${dumpDir})` : ""}`,
-          { kind: "psnr", frameIndex: idx, failedDb: db, verifyThresholdDb: verifyMinDb },
-        );
-      }
-      stats.verifyChecked += 1;
-      stats.verifyMinDb = stats.verifyMinDb === undefined ? db : Math.min(stats.verifyMinDb, db);
-      log.info("[Render] drawElement self-verify passed", {
-        frame: idx,
-        psnrDb: db === Infinity ? "inf" : Number(db.toFixed(1)),
-      });
-    }
+    await verifyDrawElementSample(session, idx, buf, { log, stats, verifyMinDb });
     return buf;
   };
+}
+
+/** At an armed sample index, a frame below the PSNR floor vs its pre-injection screenshot throws. */
+export async function verifyDrawElementSample(
+  session: CaptureSession,
+  idx: number,
+  buf: Buffer,
+  ctx: {
+    log: CaptureStreamingStageInput["log"];
+    /** Telemetry counters; the stages that report none pass nothing. */
+    stats?: Pick<DeDrainStats, "verifyChecked" | "verifyMinDb">;
+    verifyMinDb: number;
+  },
+): Promise<void> {
+  const { log, stats, verifyMinDb } = ctx;
+  const truth = session.deVerifyFrames?.get(idx);
+  if (!truth) return;
+  let db: number;
+  try {
+    db = await psnrDb(buf, truth);
+  } catch (err) {
+    // Infrastructure failure (ffmpeg spawn/parse/tmpdir), not evidence of
+    // damage — skip this sample rather than failing or falling back.
+    log.warn("[Render] drawElement self-verify sample skipped (psnr infrastructure)", {
+      frame: idx,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  if (db < verifyMinDb) {
+    // Keep the mismatched pair for diagnosis (tmpdir; OS-reaped).
+    const dumpDir = await mkdtemp(join(tmpdir(), "hf-de-verify-fail-")).catch(() => null);
+    if (dumpDir) {
+      await Promise.all([
+        writeFile(join(dumpDir, `frame-${idx}-de.jpg`), buf),
+        writeFile(join(dumpDir, `frame-${idx}-truth.jpg`), truth),
+      ]).catch(() => {});
+    }
+    throw new DrawElementVerificationError(
+      `drawElement self-verify failed at frame ${idx}: ${db.toFixed(1)}dB < ${verifyMinDb}dB vs pre-injection screenshot${dumpDir ? ` (pair: ${dumpDir})` : ""}`,
+      { kind: "psnr", frameIndex: idx, failedDb: db, verifyThresholdDb: verifyMinDb },
+    );
+  }
+  if (stats) {
+    stats.verifyChecked += 1;
+    stats.verifyMinDb = stats.verifyMinDb === undefined ? db : Math.min(stats.verifyMinDb, db);
+  }
+  log.info("[Render] drawElement self-verify passed", {
+    frame: idx,
+    psnrDb: db === Infinity ? "inf" : Number(db.toFixed(1)),
+  });
 }
 
 /** Frames drawElement cannot reproduce, and how to capture one by screenshot. */
@@ -1020,34 +1100,25 @@ export async function runCaptureStreamingStage(
       let resumes = 0;
       for (;;) {
         const videoInjector = createRenderVideoFrameInjector();
-        const initStallMs = Math.max(SESSION_INIT_STALL_MS, resolveCaptureStallTimeoutMs());
-        const setup = createStallClock();
-        const withinInitBudget = <T>(work: Promise<T>, stalled: StalledSession) =>
-          raceAgainstStall(
-            work,
-            initStallMs - setup.idle(0),
-            { session: stalled, frameIndex: resume.from, totalFrames, stallTimeoutMs: initStallMs },
-            abortSignal,
-          );
+        const withinInitBudget = createSessionInitBudget({
+          frameIndex: resume.from,
+          totalFrames,
+          abortSignal,
+        });
         const openSession = async (): Promise<CaptureSession> => {
-          const opening = createCaptureSession(
-            fileServer.url,
-            framesDir,
-            buildCaptureOptions(),
-            videoInjector,
-            captureCfg,
+          assertNotAborted();
+          return openCaptureSessionWithinBudget(
+            withinInitBudget,
+            createCaptureSession(fileServer.url, framesDir, buildCaptureOptions(), videoInjector, {
+              ...captureCfg,
+              signal: abortSignal,
+            }),
           );
-          try {
-            return await withinInitBudget(opening, OPENING_CAPTURE_SESSION);
-          } catch (error) {
-            void opening.then(closeCaptureSession, () => {});
-            throw error;
-          }
         };
         const session = probeSession ?? (await openSession());
         captureBeyondViewport = session.options.captureBeyondViewport;
         if (probeSession) {
-          prepareCaptureSessionForReuse(session, framesDir, videoInjector);
+          await prepareCaptureSessionForReuse(session, framesDir, videoInjector);
           probeSession = null;
         }
         // The screenshot capture of today: same config with fast capture off. Its frames are not
@@ -1066,6 +1137,7 @@ export async function runCaptureStreamingStage(
               useDrawElement: false,
               staticFrameDedup: false,
               enableBrowserPool: false,
+              signal: abortSignal,
             },
           );
           if (attemptClosed) {
@@ -1126,6 +1198,7 @@ export async function runCaptureStreamingStage(
             );
           } else {
             const stallTimeoutMs = resolveCaptureStallTimeoutMs();
+            const verifyMinDb = resolveDeVerifyMinDb();
             let lastProgressAt = Date.now();
             for (let i = resume.from; i < totalFrames; i++) {
               assertNotAborted();
@@ -1142,6 +1215,7 @@ export async function runCaptureStreamingStage(
                 { session, frameIndex: i, totalFrames, stallTimeoutMs: budget },
                 abortSignal,
               );
+              await verifyDrawElementSample(session, i, buffer, { log, verifyMinDb });
               await reorderBuffer.waitForFrame(i);
               ensureFrameWritten(await currentEncoder.writeFrame(buffer), i, currentEncoder);
               reorderBuffer.advanceTo(i + 1);
@@ -1168,7 +1242,7 @@ export async function runCaptureStreamingStage(
           }
           // Capture the session's static-dedup perf before close (counters valid
           // only while the session is live).
-          dedupPerfs.push(getCapturePerfSummary(session));
+          retainCapturePerf(dedupPerfs, getCapturePerfSummary(session));
           // This must mirror disk capture: catch wraps the original failure with
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication

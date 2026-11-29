@@ -6,6 +6,7 @@
 // check on their own, but they DO run render/lint/validate — so we piggyback
 // the reminder on the commands they already run.
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { resolve } from "node:path";
 import { readConfig, readConfigFresh, writeConfig } from "../telemetry/config.js";
 import { isUnattended } from "./attendedTerminal.js";
@@ -39,18 +40,21 @@ function cacheFresh(config: ReturnType<typeof readConfig>, now: number): boolean
 }
 
 /** Run the real check and persist the result to the cache. Skipped when DNS does not answer. */
-export async function refreshSkillsCache(): Promise<void> {
+export async function refreshSkillsCache(projectDir?: string): Promise<void> {
   if (!(await hostAnswers("github.com"))) return;
   // `canonical: true` so this nudge's counts agree with `updateSkills`'s
   // source of truth — otherwise a stale in-repo skills-manifest.json (e.g.
   // inside a hyperframes checkout) can produce a false-positive count here.
-  recordSkillsCheck(await checkSkills({ canonical: true, cliVersion: VERSION }));
+  recordSkillsCheck(await checkSkills({ canonical: true, cliVersion: VERSION, cwd: projectDir }));
 }
 
 /** Cache a canonical skills check (at this CLI's tag) for the nudge and `_meta.skillsOutdated`. */
 export function recordSkillsCheck(result: SkillsCheckResult): void {
   // Only record a meaningful check when skills were actually found.
-  if (!result.location) return;
+  if (!result.location) {
+    forgetInstalledSkills();
+    return;
+  }
   // Fresh read: this runs in a background child, beside the command's own config writes.
   const config = readConfigFresh();
   config.lastSkillsCheck = new Date().toISOString();
@@ -60,6 +64,13 @@ export function recordSkillsCheck(result: SkillsCheckResult): void {
   // Core-missing only: skills that install on demand (workflows not yet
   // triggered on this machine) are not "missing" worth nagging about.
   config.skillsMissingCount = result.summary.coreMissing;
+  // Which skills, for telemetry: an on-demand skill that never triggers may simply not be there.
+  const installed = result.skills.filter((s) => s.status !== "missing");
+  config.skillsInstalled = installed.map((s) => s.name).sort();
+  config.skillsOutdated = installed
+    .filter((s) => s.status === "outdated")
+    .map((s) => s.name)
+    .sort();
   writeConfig(config);
 }
 
@@ -81,6 +92,14 @@ export function recordSkillsCheck(result: SkillsCheckResult): void {
  * Best-effort: a config write failure must never fail the skills command
  * that just succeeded.
  */
+function forgetInstalledSkills(): void {
+  const config = readConfigFresh();
+  if (!config.skillsInstalled && !config.skillsOutdated) return;
+  delete config.skillsInstalled;
+  delete config.skillsOutdated;
+  writeConfig(config);
+}
+
 export function invalidateSkillsCache(): void {
   try {
     // Fresh read narrows the lost-update window against a concurrently
@@ -91,6 +110,8 @@ export function invalidateSkillsCache(): void {
     delete config.skillsUpdateAvailable;
     delete config.skillsOutdatedCount;
     delete config.skillsMissingCount;
+    delete config.skillsInstalled;
+    delete config.skillsOutdated;
     writeConfig(config);
   } catch {
     // best-effort — never break the command that just reconciled skills
@@ -113,7 +134,7 @@ function skillsNoticeText(meta: SkillsUpdateMeta): string | null {
   const total = meta.outdated + meta.missing;
   if (total < 1) return null;
   const noun = total === 1 ? "skill" : "skills";
-  return `\n  ${total} HyperFrames ${noun} out of date or missing.\n  For the user: npx hyperframes skills update refreshes them.\n\n`;
+  return `\n  ${terminalText(String(total))} HyperFrames ${noun} out of date or missing.\n  For the user: npx hyperframes skills update refreshes them.\n\n`;
 }
 
 /**

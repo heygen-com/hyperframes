@@ -1,4 +1,4 @@
-import { failCommand, failUsage } from "../../utils/commandResult.js";
+import { CliRuntimeError, failCommand, failUsage } from "../../utils/commandResult.js";
 /**
  * `hyperframes cloud render` — orchestrate a cloud-rendered HyperFrames
  * composition end-to-end:
@@ -40,6 +40,8 @@ import {
   CANVAS_DIMENSIONS,
   checkOutputResolutionCompatibility,
   type CanvasResolution,
+  terminalLines,
+  terminalText,
 } from "@hyperframes/core";
 import { c } from "../../ui/colors.js";
 import { errorBox, formatBytes, formatDuration } from "../../ui/format.js";
@@ -49,6 +51,7 @@ import { resolveProject, type ProjectDir } from "../../utils/project.js";
 import { readProjectConfig } from "../../utils/projectConfig.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import {
+  archiveKey,
   readStaged,
   type StagedFile,
   stagedSize,
@@ -62,6 +65,19 @@ import {
   validateVariablesAgainstProject,
 } from "../../utils/variables.js";
 import { withMeta } from "../../utils/updateCheck.js";
+import {
+  type LeftOutReference,
+  type OnLeftOut,
+  type OnOutsideFile,
+  type OutsideFileReference,
+  outsideFilesNotice,
+} from "../../utils/leftOutReference.js";
+import { trackUploadLeftOut } from "../../telemetry/uploadLeftOut.js";
+import { isUnattended } from "../../utils/attendedTerminal.js";
+import {
+  confirmOutsideFiles,
+  stageWithOutsideFileApproval,
+} from "../../utils/outsideFileApproval.js";
 import type { Example } from "../_examples.js";
 
 import {
@@ -73,9 +89,13 @@ import {
   pollUntilTerminal,
 } from "../../cloud/index.js";
 import { reportApiError } from "../../cloud/errors.js";
-import { describeUnresolvedFonts, embedSystemFonts } from "../../cloud/fontPreflight.js";
+import { describeSwappedFonts, embedSystemFonts } from "../../cloud/fontPreflight.js";
 import { parseEnumFlag, parseIntFlag, parseNumericFlag } from "../../cloud/parsing.js";
-import { uploadAssetViaDirectUpload, uploadZipViaDirectUpload } from "../../cloud/upload.js";
+import {
+  uploadAssetViaDirectUpload,
+  uploadZipViaDirectUpload,
+  type UploadProgressEvent,
+} from "../../cloud/upload.js";
 import {
   OFFLOAD_MIN_BYTES,
   offloadHeavyMedia,
@@ -102,6 +122,7 @@ const VALID_RESOLUTION = ["1080p", "4k"] as const;
 const VALID_ASPECT_RATIO = ["16:9", "9:16", "1:1"] as const;
 // Mirrors the binary-byte max_bytes contract used by direct asset uploads.
 const DIRECT_UPLOAD_LIMIT_BYTES = 200 * 1024 * 1024;
+const ZIP_BUDGET_BYTES_WITH_ROOM_FOR_ZIP_RECORDS = Math.floor(DIRECT_UPLOAD_LIMIT_BYTES * 0.95);
 const ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES = 150 * 1024 * 1024;
 const LARGEST_FILE_COUNT = 10;
 
@@ -196,7 +217,7 @@ export default defineCommand({
     wait: {
       type: "boolean",
       description:
-        "Poll until completion and download the video (default: true). Pass `--no-wait` for fire-and-forget — submits and exits with the render_id.",
+        "Poll until completion and download the video. Pass `--no-wait` for fire-and-forget — submits and exits with the render_id.",
       default: true,
     },
     output: {
@@ -220,6 +241,12 @@ export default defineCommand({
     "dry-run": {
       type: "boolean",
       description: "Build and inspect the project zip without authenticating or uploading",
+      default: false,
+    },
+    "include-outside-files": {
+      type: "boolean",
+      description:
+        "Upload the files the project uses from outside its folder without asking. Otherwise they are left out unless you approve them.",
       default: false,
     },
     "idempotency-key": {
@@ -271,9 +298,13 @@ export default defineCommand({
       resolution,
     );
 
+    const includeOutsideFiles = args["include-outside-files"] === true;
     if (args["dry-run"]) {
       if (project.kind !== "dir") throw new Error("Dry-run project must be a local directory");
-      reportDryRun(await prepareLocalArchive(project, args.composition, asJson), asJson);
+      reportDryRun(
+        await prepareLocalArchive(project, args.composition, asJson, includeOutsideFiles),
+        asJson,
+      );
       return;
     }
 
@@ -292,7 +323,13 @@ export default defineCommand({
             project,
             args.composition,
             asJson,
-            (file) => uploadAssetViaDirectUpload({ client, ...file }),
+            includeOutsideFiles,
+            (file) =>
+              uploadAssetViaDirectUpload({
+                client,
+                ...file,
+                onProgress: reportUploadProgress(file.filename, asJson),
+              }),
             variables && JSON.stringify(variables),
           )
         : undefined;
@@ -325,22 +362,27 @@ export default defineCommand({
       if (asJson) {
         console.log(
           JSON.stringify(
-            withMeta({ render: { render_id: renderId, status: "queued" as const } }),
+            withMeta({
+              render: { render_id: renderId, status: "queued" as const },
+              swapped_fonts: preparedArchive?.swappedFonts ?? [],
+              left_out: preparedArchive?.leftOut ?? [],
+              outside_files: preparedArchive?.outsideFiles ?? [],
+            }),
             null,
             2,
           ),
         );
       } else {
         console.log("");
-        console.log(`${c.success("✓")}  Submitted ${c.accent(renderId)}`);
-        console.log(c.dim(`   Poll with: hyperframes cloud get ${renderId}`));
+        console.log(`${c.success("✓")}  Submitted ${c.accent(terminalText(renderId))}`);
+        console.log(c.dim(`   Poll with: hyperframes cloud get ${terminalText(renderId)}`));
       }
       return;
     }
 
     if (!asJson) {
       console.log("");
-      console.log(c.dim(`  Polling ${renderId} every ${pollIntervalMs / 1000}s …`));
+      console.log(c.dim(`  Polling ${terminalText(renderId)} every ${pollIntervalMs / 1000}s …`));
     }
 
     const detail = await pollWithProgress(client, renderId, asJson, {
@@ -370,6 +412,9 @@ export default defineCommand({
             render: detail,
             output_path: outputPath,
             bytes_written: downloadResult.bytes,
+            swapped_fonts: preparedArchive?.swappedFonts ?? [],
+            left_out: preparedArchive?.leftOut ?? [],
+            outside_files: preparedArchive?.outsideFiles ?? [],
           }),
           null,
           2,
@@ -586,7 +631,7 @@ export function parseAspectRatioFlag(raw: string | undefined): string | undefine
 
 function logDetection(asJson: boolean, message: string): void {
   if (asJson) return;
-  console.log(c.dim(`   ${message}`));
+  console.log(c.dim(`   ${terminalText(message)}`));
 }
 
 // fallow-ignore-next-line complexity
@@ -649,6 +694,9 @@ interface PreparedLocalArchive {
   fileCount: number;
   largestFiles: ArchiveFileSummary[];
   offloaded: OffloadedMedia[];
+  swappedFonts: string[];
+  leftOut: LeftOutReference[];
+  outsideFiles: OutsideFileReference[];
 }
 
 function summarizeLargestFiles(fileMap: Map<string, StagedFile>): ArchiveFileSummary[] {
@@ -662,36 +710,30 @@ async function prepareLocalArchive(
   source: ProjectInputSource,
   composition: string | undefined,
   asJson: boolean,
+  includeOutsideFiles: boolean,
   upload?: OffloadOptions["upload"],
   variablesText?: string,
 ): Promise<PreparedLocalArchive> {
   const project = resolveProject(source.dir);
   if (!asJson) {
     console.log("");
-    console.log(`${c.accent("◆")}  Zipping ${c.accent(project.name)}`);
+    console.log(`${c.accent("◆")}  Zipping ${c.accent(terminalText(project.name))}`);
   }
-  const { fileMap, entryPath } = stageProjectFiles(project, composition);
-  const missingFonts = await embedSystemFonts({
+  const { fileMap, entryPath, leftOut, outsideFiles } = await stageAndReport(project, composition, {
+    asJson,
+    dryRun: !upload,
+    includeOutsideFiles,
+  });
+  const swappedFonts = await embedSystemFonts({
     dir: project.dir,
     entryFile: composition,
     entryPath,
     fileMap,
   });
-  if (missingFonts.length > 0) {
-    errorBox("Fonts not on this computer", describeUnresolvedFonts(missingFonts));
-    failCommand();
-  }
+  if (swappedFonts.length > 0 && !asJson) console.log(c.dim(describeSwappedFonts(swappedFonts)));
   const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
 
-  // Media left on disk barely compresses: past the limit, its size is the report and nothing is read.
-  const onDiskBytes = [...fileMap.values()]
-    .filter((file) => !Buffer.isBuffer(file))
-    .reduce((sum, file) => sum + stagedSize(file), 0);
-  const archive =
-    onDiskBytes > DIRECT_UPLOAD_LIMIT_BYTES
-      ? undefined
-      : zipPublishFileMap(new Map([...fileMap].map(([path, file]) => [path, readStaged(file)])));
-  const sizeBytes = archive?.buffer.byteLength ?? onDiskBytes;
+  const { archive, sizeBytes } = zipWithinUploadLimit(fileMap);
   if (!asJson) {
     console.log(c.dim(`   ${fileMap.size} files · ${formatBytes(sizeBytes)}`));
   }
@@ -703,6 +745,9 @@ async function prepareLocalArchive(
     fileCount: fileMap.size,
     largestFiles,
     offloaded,
+    swappedFonts,
+    leftOut,
+    outsideFiles,
   };
   if (upload) assertArchiveFits(sizeBytes, largestFiles);
   if (!asJson && sizeBytes >= ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES) {
@@ -711,16 +756,80 @@ async function prepareLocalArchive(
   return prepared;
 }
 
+// Media left on disk barely compresses: past the limit, its size is the report and nothing is read.
+function zipWithinUploadLimit(fileMap: Map<string, StagedFile>) {
+  const onDiskBytes = [...fileMap.values()]
+    .filter((file) => !Buffer.isBuffer(file))
+    .reduce((sum, file) => sum + stagedSize(file), 0);
+  const archive =
+    onDiskBytes > DIRECT_UPLOAD_LIMIT_BYTES
+      ? undefined
+      : zipPublishFileMap(new Map([...fileMap].map(([path, file]) => [path, readStaged(file)])));
+  return { archive, sizeBytes: archive?.buffer.byteLength ?? onDiskBytes };
+}
+
+function reportLeftOut(warning: string, reference: LeftOutReference, asJson: boolean): void {
+  if (!asJson) return console.log(c.warn(`   ${terminalLines(warning)}`));
+  console.error(c.warn(`   ${terminalLines(warning)}`));
+  console.error(JSON.stringify({ event: "left_out", ...reference }));
+}
+
+/** Asks about unapproved outside files only on a real upload a person watches; otherwise they stay out. */
+async function stageAndReport(
+  project: ProjectDir,
+  composition: string | undefined,
+  options: { asJson: boolean; dryRun: boolean; includeOutsideFiles: boolean },
+) {
+  const { asJson, dryRun } = options;
+  const { staged, outsideFiles } = await stageWithOutsideFileApproval(
+    project.dir,
+    {
+      includeAll: options.includeOutsideFiles,
+      ask: asJson || dryRun || isUnattended() ? undefined : confirmOutsideFiles,
+    },
+    (onOutsideFile) => {
+      const warnings: { warning: string; reference: LeftOutReference }[] = [];
+      const onLeftOut: OnLeftOut = (warning, reference) => warnings.push({ warning, reference });
+      return { ...stageProjectFiles(project, composition, onLeftOut, onOutsideFile), warnings };
+    },
+  );
+  for (const { warning, reference } of staged.warnings) reportLeftOut(warning, reference, asJson);
+  const leftOut = staged.warnings.map(({ reference }) => reference);
+  trackUploadLeftOut("cloud_render", leftOut, dryRun);
+  listOutsideFiles(outsideFiles, asJson);
+  return { fileMap: staged.fileMap, entryPath: staged.entryPath, leftOut, outsideFiles };
+}
+
+function listOutsideFiles(outsideFiles: OutsideFileReference[], asJson: boolean): void {
+  if (outsideFiles.length === 0) return;
+  if (!asJson) return console.log(c.dim(indentLines(outsideFilesNotice(outsideFiles))));
+  for (const reference of outsideFiles) {
+    console.error(JSON.stringify({ event: "outside_file", ...reference }));
+  }
+}
+
+const indentLines = (text: string) => text.replace(/^/gm, "   ");
+
 function stageProjectFiles(
   project: ProjectDir,
   composition: string | undefined,
+  onLeftOut: OnLeftOut,
+  onOutsideFile: OnOutsideFile,
 ): { fileMap: Map<string, StagedFile>; entryPath: string } {
   try {
-    const fileMap = stagePublishFiles(project.dir, OFFLOAD_MIN_BYTES);
-    const entryPath = relative(
+    const entryPath = archiveKey(
+      relative(project.dir, resolvePath(project.dir, composition ?? "index.html")).replaceAll(
+        "\\",
+        "/",
+      ),
+    );
+    const fileMap = stagePublishFiles(
       project.dir,
-      resolvePath(project.dir, composition ?? "index.html"),
-    ).replaceAll("\\", "/");
+      OFFLOAD_MIN_BYTES,
+      onLeftOut,
+      onOutsideFile,
+      entryPath,
+    );
     if (!fileMap.has(entryPath)) {
       throw new Error(
         `Composition "${composition ?? "index.html"}" is excluded from the archive. Check .hyperframesignore.`,
@@ -732,6 +841,21 @@ function stageProjectFiles(
     errorBox("Zip failed", msg, "Check the project and .hyperframesignore for missing files.");
     failCommand();
   }
+}
+
+const ZIP_RECORD_HEADROOM_PER_FILE = 256;
+const ZIP_TRAILER_HEADROOM_BYTES = 1024;
+
+function assertProjectedArchiveFits(projected: Map<string, StagedFile>): void {
+  const stagedBytes = [...projected.values()].reduce((sum, file) => sum + stagedSize(file), 0);
+  if (
+    stagedBytes + projected.size * ZIP_RECORD_HEADROOM_PER_FILE + ZIP_TRAILER_HEADROOM_BYTES <=
+    DIRECT_UPLOAD_LIMIT_BYTES
+  ) {
+    return;
+  }
+  const { sizeBytes } = zipWithinUploadLimit(projected);
+  assertArchiveFits(sizeBytes, summarizeLargestFiles(projected));
 }
 
 async function offloadMedia(
@@ -749,17 +873,21 @@ async function offloadMedia(
       upload,
       entryPath,
       variablesText,
+      zipBudgetBytes: ZIP_BUDGET_BYTES_WITH_ROOM_FOR_ZIP_RECORDS,
+      beforeUpload: upload ? assertProjectedArchiveFits : undefined,
       onFile: (item) =>
         (asJson ? console.error : console.log)(c.dim(`   ${describeOffload(item, !upload)}`)),
+      onReencodeProgress: asJson ? reencodeProgressLines() : undefined,
     });
   } catch (err) {
+    if (err instanceof CliRuntimeError) throw err;
     reportApiError("Media upload failed", err);
   }
   if (!asJson) {
     for (const item of offloaded.filter((entry) => entry.kept_in_archive)) {
       console.log(
         c.dim(
-          `   ${item.path} also stays in the zip: a script builds its path in a way that cannot be rewritten`,
+          `   ${terminalText(item.path)} also stays in the zip: a script builds its path in a way that cannot be rewritten`,
         ),
       );
     }
@@ -785,11 +913,64 @@ export function assertArchiveFits(sizeBytes: number, largestFiles: ArchiveFileSu
   errorBox(
     "Project too large for cloud render",
     `The zip is ${formatBytes(sizeBytes)} after moving media to HeyGen assets, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left in it:\n${largestFiles
-      .map((file) => `  ${formatBytes(file.size_bytes).padStart(9)}  ${file.path}`)
+      .map((file) => `  ${formatBytes(file.size_bytes).padStart(9)}  ${terminalText(file.path)}`)
       .join("\n")}`,
     "Exclude files the render does not need with .hyperframesignore.",
   );
   failCommand();
+}
+
+/** Under --json, a line on stderr per whole percent a re-encode makes (per second when its length is unknown),
+ * so a caller can tell a long encode from a dead one. */
+export function reencodeProgressLines(
+  now: () => number = Date.now,
+): NonNullable<OffloadOptions["onReencodeProgress"]> {
+  let last = { path: "", percent: -1, at: 0 };
+  return ({ path, doneSeconds, totalSeconds }) => {
+    const percent = totalSeconds
+      ? Math.min(100, Math.floor((doneSeconds / totalSeconds) * 100))
+      : null;
+    const at = now();
+    const same = path === last.path;
+    if (same && (percent === null ? at - last.at < 1000 : percent === last.percent)) return;
+    last = { path, percent: percent ?? -1, at };
+    console.error(
+      JSON.stringify({
+        event: "reencode_progress",
+        file: path,
+        percent,
+        done_seconds: Math.round(doneSeconds * 10) / 10,
+        total_seconds: totalSeconds === null ? null : Math.round(totalSeconds * 10) / 10,
+      }),
+    );
+  };
+}
+
+/** A line per PUT progress event: JSON on stderr under --json, so a caller can tell a slow upload from a dead one. */
+function reportUploadProgress(name: string, asJson: boolean): (event: UploadProgressEvent) => void {
+  return (event) => {
+    if (event.phase !== "upload" || event.sentBytes === undefined) return;
+    const { percent, sentBytes, totalBytes, attempt = 1 } = event;
+    if (asJson) {
+      console.error(
+        JSON.stringify({
+          event: "upload_progress",
+          file: name,
+          attempt,
+          percent,
+          sent_bytes: sentBytes,
+          total_bytes: totalBytes,
+        }),
+      );
+    } else {
+      const retry = attempt > 1 ? ` (try ${attempt}, from the first byte)` : "";
+      console.log(
+        c.dim(
+          `   ${terminalText(name)}: ${percent}% · ${formatBytes(sentBytes)} of ${formatBytes(totalBytes ?? 0)}${retry}`,
+        ),
+      );
+    }
+  };
 }
 
 function describeOffload(item: OffloadedMedia, dryRun: boolean): string {
@@ -803,13 +984,15 @@ function describeOffload(item: OffloadedMedia, dryRun: boolean): string {
         : dryRun
           ? "would upload"
           : "uploaded";
-  return `${formatBytes(item.size_bytes).padStart(9)}  ${item.path} · ${verb}`;
+  return `${formatBytes(item.size_bytes).padStart(9)}  ${terminalText(item.path)} · ${verb}`;
 }
 
 function reportLargestFiles(prepared: PreparedLocalArchive): void {
   console.log(c.dim("   Largest included files:"));
   for (const file of prepared.largestFiles) {
-    console.log(c.dim(`   ${formatBytes(file.size_bytes).padStart(9)}  ${file.path}`));
+    console.log(
+      c.dim(`   ${formatBytes(file.size_bytes).padStart(9)}  ${terminalText(file.path)}`),
+    );
   }
   console.log(c.dim("   Exclude verified-unneeded files with .hyperframesignore."));
 }
@@ -828,6 +1011,9 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
             exceeds_upload_limit: sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES,
             largest_files: prepared.largestFiles,
             offloaded_media: prepared.offloaded,
+            swapped_fonts: prepared.swappedFonts,
+            left_out: prepared.leftOut,
+            outside_files: prepared.outsideFiles,
           },
         }),
         null,
@@ -876,17 +1062,17 @@ async function maybeUploadProject(
       bytes: archive.buffer,
       filename: `${project.name}.zip`,
       idempotencyKey,
-      onProgress: !asJson
-        ? (ev) => {
-            if (ev.phase === "initialize") {
-              console.log(c.dim(`   initializing…`));
-            } else if (ev.phase === "upload" && ev.percent === 0) {
-              console.log(c.dim(`   uploading to S3…`));
-            } else if (ev.phase === "complete") {
-              console.log(c.dim(`   finalizing…`));
-            }
-          }
-        : undefined,
+      onProgress: (ev) => {
+        reportUploadProgress(`${project.name}.zip`, asJson)(ev);
+        if (asJson) return;
+        if (ev.phase === "initialize") {
+          console.log(c.dim(`   initializing…`));
+        } else if (ev.phase === "upload" && ev.percent === 0 && ev.attempt === undefined) {
+          console.log(c.dim(`   uploading to S3…`));
+        } else if (ev.phase === "complete") {
+          console.log(c.dim(`   finalizing…`));
+        }
+      },
     });
   } catch (err) {
     reportApiError("Upload failed", err);
@@ -894,7 +1080,7 @@ async function maybeUploadProject(
   if (!asJson) {
     console.log(
       c.dim(
-        `   asset_id: ${c.accent(uploaded.asset_id)} · ${formatDuration(Date.now() - uploadStart)}`,
+        `   asset_id: ${c.accent(terminalText(uploaded.asset_id))} · ${formatDuration(Date.now() - uploadStart)}`,
       ),
     );
   }
@@ -974,6 +1160,7 @@ async function pollWithProgress(
   // mode stays silent altogether.
   const interactive = !asJson && process.stdout.isTTY === true;
   let lastStatus = "";
+  let logged = { status: "", at: 0 };
   try {
     return await pollUntilTerminal(client, renderId, {
       intervalMs: poll.intervalMs,
@@ -989,10 +1176,11 @@ async function pollWithProgress(
             process.stdout.write(`  ${formatTickLine(detail, elapsedMs)}`);
             lastStatus = detail.status;
           }
-        } else if (detail.status !== lastStatus) {
-          // Non-TTY: one line per status transition, no carriage returns.
+        } else if (logsTick(detail.status, elapsedMs, logged)) {
+          // Non-TTY: a line per status change and one a minute while it holds, no carriage returns.
           console.log(`  ${formatTickLine(detail, elapsedMs)}`);
           lastStatus = detail.status;
+          logged = { status: detail.status, at: elapsedMs };
         }
       },
     });
@@ -1014,8 +1202,18 @@ async function pollWithProgress(
   }
 }
 
+const STILL_RUNNING_EVERY_MS = 60_000;
+
+export function logsTick(
+  status: string,
+  elapsedMs: number,
+  logged: { status: string; at: number },
+): boolean {
+  return status !== logged.status || elapsedMs - logged.at >= STILL_RUNNING_EVERY_MS;
+}
+
 function formatTickLine(detail: HyperframesRenderDetail, elapsedMs: number): string {
-  const status = colorStatus(detail.status);
+  const status = colorStatus(terminalText(detail.status));
   return `${status}  ${c.dim(formatDuration(elapsedMs))}`;
 }
 
@@ -1061,7 +1259,7 @@ async function streamVideo(
   // `downloadToFile` creates the parent directory and preserves existing output on failure.
   if (!asJson) {
     console.log("");
-    console.log(`${c.accent("◆")}  Downloading to ${c.accent(destPath)}`);
+    console.log(`${c.accent("◆")}  Downloading to ${c.accent(terminalText(destPath))}`);
   }
   try {
     const result = await downloadToFile(url, destPath);

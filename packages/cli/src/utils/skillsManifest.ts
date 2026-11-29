@@ -17,8 +17,9 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -111,17 +112,19 @@ const FETCH_TIMEOUT_MS = 4000;
 //              structurally (sibling `../hyperframes/references/…` paths,
 //              "call /media-use" preambles). These must be present and current
 //              for any video work, so `init` / `skills update` keep them fresh.
-//   on-demand — everything else: decks, Remotion ports, video rebuilds
-//              (reverse-any-video, style-sampling) and optional integrations (figma).
-//              They install when named (`hyperframes skills update <name>`),
+//              So are the video rebuilds, which only trigger when installed.
+//   on-demand — everything else: decks, Remotion ports and optional integrations
+//              (figma). They install when named (`hyperframes skills update <name>`),
 //              instead of being sprayed onto every machine that runs `init`.
 
 /** The entry skill — read first for any video request. */
 const ENTRY_SKILL = "hyperframes";
 
-/** True for skills every other skill depends on (see "Skill tiers" above). */
+const NAMED_CORE_SKILLS = new Set(["media-use", "reverse-any-video", "style-sampling"]);
+
+/** True for skills every machine gets with `init` / `skills update` (see "Skill tiers" above). */
 export function isCoreSkill(name: string): boolean {
-  return name === ENTRY_SKILL || name.startsWith("hyperframes-") || name === "media-use";
+  return name === ENTRY_SKILL || name.startsWith("hyperframes-") || NAMED_CORE_SKILLS.has(name);
 }
 
 /**
@@ -138,6 +141,8 @@ export const FALLBACK_CORE_SKILLS: readonly string[] = [
   "hyperframes-cli",
   "hyperframes-registry",
   "media-use",
+  "reverse-any-video",
+  "style-sampling",
 ];
 
 /**
@@ -629,10 +634,13 @@ async function fetchManifest(url: string): Promise<SkillsManifest> {
  * Credential Manager (the Git for Windows default) answers a private or missing
  * repo's auth challenge with a blocking sign-in window. An empty credential.helper
  * clears every helper; an empty GIT_ASKPASS also skips core.askPass and SSH_ASKPASS.
+ * Git's folder and repository are an empty folder of its own, so no project's repo config is read.
  */
 async function remoteHeadSha(repoSlug: string): Promise<string | null> {
   if (!REPO_SLUG_PATTERN.test(repoSlug)) return null;
+  let noRepo: string | undefined;
   try {
+    noRepo = mkdtempSync(join(tmpdir(), "hyperframes-git-"));
     const { stdout } = await execFileAsync(
       "git",
       [
@@ -644,8 +652,10 @@ async function remoteHeadSha(repoSlug: string): Promise<string | null> {
       ],
       {
         timeout: FETCH_TIMEOUT_MS,
+        cwd: noRepo,
         env: {
           ...process.env,
+          GIT_DIR: noRepo,
           GIT_TERMINAL_PROMPT: "0",
           GIT_ASKPASS: "",
           GCM_INTERACTIVE: "never",
@@ -657,6 +667,16 @@ async function remoteHeadSha(repoSlug: string): Promise<string | null> {
     return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
   } catch {
     return null;
+  } finally {
+    if (noRepo) await removeTempFolderIfPossible(noRepo);
+  }
+}
+
+async function removeTempFolderIfPossible(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {
+    return;
   }
 }
 
