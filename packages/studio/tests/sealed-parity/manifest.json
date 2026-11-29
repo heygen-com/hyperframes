@@ -256,7 +256,7 @@
     {
       "id": "scale-resize",
       "behaviour": "A resize of a scaled layer lands where dropped",
-      "tests": []
+      "tests": [{ "kind": "edit-accuracy", "cases": "^resize-scale-" }]
     },
     {
       "id": "rotate-commit",
@@ -320,8 +320,51 @@
     },
     {
       "id": "undo-in-place",
-      "behaviour": "Redo, and undo of anything but a style change, shows in place",
-      "tests": []
+      "behaviour": "Redo, and undo of a clip's timing or a tween, shows in place",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a style undone and then redone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a clip's timing undone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a tween edit undone in place"
+        }
+      ]
+    },
+    {
+      "id": "undo-structural",
+      "behaviour": "An undo that adds, removes or renames an element reloads the preview",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that adds an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that removes an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that renames an element"
+        }
+      ]
     },
     {
       "id": "layers-after-undo-restack",
@@ -386,6 +429,18 @@
           "package": "studio",
           "file": "src/hooks/timelineSync.browser.test.ts",
           "name": "the playhead follows a %s preview as it plays and moves it on a seek"
+        }
+      ]
+    },
+    {
+      "id": "clip-ids-on-reread",
+      "behaviour": "A clip list read again with the same clips gives them their ids on the timeline",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/useTimelinePlayer.reloadedTimeline.test.ts",
+          "name": "a %s preview gives a clip its ids when its list is read again with the same clips"
         }
       ]
     },
@@ -458,7 +513,14 @@
     {
       "id": "thumbnails",
       "behaviour": "Thumbnails",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/clipThumbnails.sealed.test.ts",
+          "name": "timeline thumbnails in a %s preview"
+        }
+      ]
     },
     {
       "id": "copy-paste",
@@ -475,7 +537,11 @@
     {
       "id": "edit-accuracy",
       "behaviour": "Edit accuracy bench",
-      "tests": [{ "kind": "edit-accuracy" }]
+      "tests": [
+        {
+          "kind": "edit-accuracy"
+        }
+      ]
     },
     {
       "id": "caption-editing",
@@ -539,8 +605,15 @@
     },
     {
       "id": "captions-grading-hotkeys",
-      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after a reload",
-      "tests": []
+      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.ts",
+          "name": "a selected layer's canvas keys in a %s preview"
+        }
+      ]
     }
   ]
 }

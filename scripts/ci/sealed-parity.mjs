@@ -41,7 +41,7 @@ function rowProblems(row) {
 }
 
 function testProblems(id, test) {
-  if (test.kind === EDIT_ACCURACY) return [];
+  if (test.kind === EDIT_ACCURACY) return benchCasesProblems(id, test.cases);
   const problems = [];
   if (test.kind !== "vitest") problems.push(`row ${id}: unknown test kind ${test.kind}`);
   if (!test.package || !test.file) problems.push(`row ${id}: a test needs a package and a file`);
@@ -50,6 +50,16 @@ function testProblems(id, test) {
 
 /** The edit accuracy bench: unsealed against the base branch, sealed against the same head's unsealed runs. */
 export const EDIT_ACCURACY = "edit-accuracy";
+
+function benchCasesProblems(id, cases) {
+  if (cases === undefined) return [];
+  try {
+    new RegExp(cases);
+    return [];
+  } catch {
+    return [`row ${id}: bench cases ${JSON.stringify(cases)} is not a pattern`];
+  }
+}
 const isVitest = (test) => test.kind === "vitest";
 
 export function checkFiles(rows, exists) {
@@ -71,7 +81,7 @@ export function verdicts(rows, report, mode, benchGate = null) {
   for (const row of rows)
     for (const test of row.tests ?? []) {
       if (test.kind === EDIT_ACCURACY) {
-        out[testKey(test)] = benchVerdict(benchGate);
+        out[testKey(test)] = benchVerdict(benchGate, test.cases);
         continue;
       }
       const suffix = `/packages/${test.package}/${test.file}`;
@@ -85,8 +95,19 @@ export function verdicts(rows, report, mode, benchGate = null) {
   return out;
 }
 
-/** No gate report: the bench did not run here (pull requests run it unsealed only). */
-const benchVerdict = (g) => (g === null ? "not measured" : g.ok === true ? "passed" : "failed");
+/** No gate report: the bench did not run here (pull requests run it unsealed only). `cases` reads only those. */
+function benchVerdict(g, cases) {
+  if (g === null) return "not measured";
+  if (cases === undefined) return g.ok === true ? "passed" : "failed";
+  // A report with no cases (no shard reported) measured nothing it could pass.
+  if (!g.results) return "failed";
+  const pattern = new RegExp(cases);
+  return verdictOf(
+    Object.entries(g.results)
+      .filter(([id]) => pattern.test(id))
+      .map(([, passed]) => (passed ? "passed" : "failed")),
+  );
+}
 
 /** Vitest marks a test that did not run as skipped, pending or todo; all three count as skipped. */
 function verdictOf(statuses) {
@@ -97,7 +118,8 @@ function verdictOf(statuses) {
 }
 
 export function testKey(test) {
-  if (test.kind === EDIT_ACCURACY) return "edit accuracy bench";
+  if (test.kind === EDIT_ACCURACY)
+    return `edit accuracy bench${test.cases ? ` > ${test.cases}` : ""}`;
   return `${test.package}/${test.file}${test.name ? ` > ${test.name}` : ""}`;
 }
 
@@ -137,6 +159,20 @@ export function sealedDefaults(read) {
   });
 }
 
+/** Whether any default is sealed; one that can no longer be read counts as sealed, so a check fails closed. */
+export function sealedDefault(defaults) {
+  const sealed = defaults.filter((d) => d.sealed !== false);
+  return {
+    sealed: sealed.length > 0,
+    lines: sealed.length
+      ? sealed.map(
+          (d) =>
+            `${d.surface} ${d.sealed ? "is sealed by default" : `default unreadable in ${d.file}`}`,
+        )
+      : ["every default is unsealed"],
+  };
+}
+
 export function gate(parity, defaults) {
   const unreadable = defaults.filter((d) => d.sealed === null);
   if (unreadable.length > 0)
@@ -146,7 +182,7 @@ export function gate(parity, defaults) {
     };
   const sealed = defaults.filter((d) => d.sealed);
   const failing = parity.filter((row) => row.verdict !== "parity");
-  // The merge queue's required edit accuracy gate refuses a sealed regression there.
+  // The merge queue's required edit accuracy gate refuses a sealed drop there while a default is sealed.
   const refusing = failing.filter((row) => row.verdict !== "not measured");
   const lines = [`${parity.length - failing.length} of ${parity.length} behaviours at parity`];
   for (const row of failing) lines.push(`  ${row.verdict}: ${row.id} (${row.behaviour})`);
@@ -221,14 +257,27 @@ function gateDefaults(_rows, [parityFile]) {
   return report(result.lines, console.log, result.ok);
 }
 
-const COMMANDS = { run: runMode, compare: compareModes, gate: gateDefaults };
+// Exits UNSEALED_DEFAULT only when every default was read as unsealed, so any other exit fails a check closed.
+export const UNSEALED_DEFAULT = 3;
+function isSealedDefault() {
+  const result = sealedDefault(sealedDefaults(readRepo));
+  for (const line of result.lines) console.log(line);
+  return result.sealed ? 0 : UNSEALED_DEFAULT;
+}
+
+const COMMANDS = {
+  run: runMode,
+  compare: compareModes,
+  gate: gateDefaults,
+  "sealed-default": isSealedDefault,
+};
 
 function main([command, ...args]) {
   const { rows, problems } = readManifest(readRepo(MANIFEST));
   if (command === "check") return check(rows, problems);
   if (Object.hasOwn(COMMANDS, command)) return COMMANDS[command](rows, args);
   console.error(
-    "usage: sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | compare <unsealed> <sealed> <out> | gate <parity>",
+    "usage: sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | compare <unsealed> <sealed> <out> | gate <parity> | sealed-default",
   );
   return 2;
 }
