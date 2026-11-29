@@ -8,7 +8,7 @@ import {
 import { Duplex, Writable } from "node:stream";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
+import { insertWhereScriptsFirstRun } from "@hyperframes/core/compiler/html-document";
 import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -298,7 +298,7 @@ async function serveProxyRequest(
 }
 
 function markForAnotherSite(html: string): string {
-  return injectTagsAtHeadStart(html, `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
+  return insertWhereScriptsFirstRun(html, `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
 }
 
 /** A load by another site is sandboxed, and the documents it gets are marked so their runtime offers it no editing port. */

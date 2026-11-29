@@ -8,7 +8,10 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { getMimeType, openRangeEnd, refuseServiceWorkerScripts } from "@hyperframes/studio-server";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
+import {
+  injectTagsAtHeadStart,
+  insertWhereScriptsFirstRun,
+} from "@hyperframes/core/compiler/html-document";
 import {
   PREVIEW_FOR_ANOTHER_SITE_META,
   dropServiceWorkers,
@@ -223,7 +226,7 @@ async function markDocumentForAnotherSite(c: Context): Promise<void> {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
+  const marked = insertWhereScriptsFirstRun(
     await c.res.text(),
     `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
   );
