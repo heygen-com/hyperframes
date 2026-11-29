@@ -1151,7 +1151,7 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
       },
       samples: {
         type: "string",
-        description: "Onion samples (equal-time steps) for --shot. Default 9.",
+        description: "Onion samples (equal-time steps) for --shot, 1 to 60. Default 9.",
       },
       layout: {
         type: "string",
