@@ -1162,6 +1162,13 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
+    stageIsEmpty: (frame) =>
+      page
+        .evaluate(
+          (png) => Reflect.apply(Reflect.get(window, "__hyperframesStageIsEmpty"), window, [png]),
+          frame,
+        )
+        .then((empty) => empty === true),
   });
 }
 
@@ -1178,6 +1185,7 @@ async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> 
     parts: Array.isArray(parts) ? parts.flatMap(parseCraftTextPart) : [],
     held: booleanValue(record, "held") ?? false,
     painted: booleanValue(record, "painted") ?? true,
+    presence: numberValue(record, "presence") ?? 0,
     ...(coveredBy ? { coveredBy } : {}),
     signature: stringValue(record, "signature") ?? "",
   };
@@ -1188,7 +1196,11 @@ async function collectCraftFilm(page: Page): Promise<CraftFilm> {
     const film = Reflect.get(window, "__hyperframesCraftFilm");
     return typeof film === "function" ? Reflect.apply(film, window, []) : null;
   });
-  return { soundSources: (isRecord(raw) ? numberValue(raw, "soundSources") : null) ?? 0 };
+  const record = isRecord(raw) ? raw : {};
+  return {
+    soundSources: numberValue(record, "soundSources") ?? 0,
+    blankAllowed: booleanValue(record, "blankAllowed") ?? true,
+  };
 }
 
 const CRAFT_PART_NUMBERS = ["key", "block", "opacity", "fontPx"] as const;
@@ -1237,6 +1249,7 @@ async function injectAuditScripts(page: Page, contrast: boolean): Promise<void> 
   await page.addScriptTag({ content: loadBrowserScript("motion-signature.browser.js") });
   await page.addScriptTag({ content: loadBrowserScript("layout-audit.browser.js") });
   await page.addScriptTag({ content: loadBrowserScript("motion-sample.browser.js") });
+  await page.addScriptTag({ content: loadBrowserScript("blank-span.browser.js") });
   if (contrast) {
     await page.addScriptTag({ content: loadBrowserScript("contrast-audit.browser.js") });
   }

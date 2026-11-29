@@ -266,12 +266,16 @@ export interface CraftFrame {
   /** A data-hold element is on screen: stillness here is deliberate. */
   held: boolean;
   painted: boolean;
+  /** Opacity of the most opaque text or media on screen; 0 when the page did not say. */
+  presence: number;
   coveredBy?: string;
   signature: string;
 }
 
 export interface CraftFilm {
   soundSources: number;
+  /** An element carries data-layout-allow-blank: the film's blank stretches are deliberate. */
+  blankAllowed: boolean;
 }
 
 export type MotionSpecResolution =
@@ -333,6 +337,8 @@ export interface CheckAuditDriver {
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
+  /** blank_span: this frame of the current seek shows only the bare stage, and nothing under the root renders. */
+  stageIsEmpty?(frame: string): Promise<boolean>;
 }
 
 export interface CheckScreenshot {

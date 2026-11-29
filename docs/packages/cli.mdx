@@ -1577,12 +1577,18 @@ edges re-measured to about 0.01 s, and skipped for a `--range` check.
 | `text_below_floor`  | Text under 2.6% of the frame's short side (28 px on 1080) stays on screen 0.5 s or more. One finding per file lists every such element.                                                                    |
 | `first_frame_empty` | Frame 0 paints nothing but the background (no text, image, video, canvas or SVG), or an opaque element covers every other clip and is named. The first frame is the thumbnail on social players.                                                                      |
 | `film_silent`       | A film longer than 15 s has no unmuted `<audio>` and no `<video>` with sound.                                                                                                                             |
+| `blank_span`        | Nothing is visible for 0.5 s or more between two hard cuts: content at full opacity just before and after, and every sample in between renders only the stage colour with nothing under the root rendered, even off the canvas. |
 
 Captions-track text (`data-track-kind="captions"`) and `data-layout-ignore`
 text are exempt from the text rules. `dead_stretch` never counts the film's
 last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
+`blank_span` never counts a blank that opens or ends the film, one beside a fade
+(content below full opacity an 8 fps step outside it), a full-bleed card or cover
+(any rendered background), content moved off the canvas, or a stage with no opaque
+background colour. Mark a deliberate blank between two cuts with
+`data-layout-allow-blank` on any element.
 
 #### Audio findings
 
