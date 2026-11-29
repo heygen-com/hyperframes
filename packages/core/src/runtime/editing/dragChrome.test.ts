@@ -81,6 +81,35 @@ describe("drag chrome", () => {
     expect(drawn.style.getPropertyValue("pointer-events")).toBe("none");
   });
 
+  // fails without the fix: each step cleared and rewrote every node's whole style, so a sealed drag restyled
+  // and repainted all of the chrome each frame and dropped frames the unsealed preview did not.
+  it("writes only the place that moved, and puts back the look a place no longer overrides", () => {
+    const root = watchRoot();
+    drawDrafts([], {
+      ...chromeAt(140, [box]),
+      place: [{ ...place(140)[0], "border-radius": "2px" }, {}, {}],
+    });
+    const drawn = root().firstElementChild!.firstElementChild as HTMLElement;
+    const seen: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => seen.push(...records));
+    observer.observe(root(), { subtree: true, attributes: true });
+    drawDrafts([], chromeAt(148));
+    seen.push(...observer.takeRecords());
+    expect(new Set(seen.map((record) => record.target))).toEqual(new Set([drawn]));
+    expect([drawn.style.left, drawn.style.borderRadius, drawn.style.border]).toEqual([
+      "148px",
+      "6px",
+      "1px solid rgb(60, 230, 172)",
+    ]);
+    seen.length = 0;
+    drawDrafts([], chromeAt(148));
+    seen.push(...observer.takeRecords());
+    observer.disconnect();
+    expect(seen).toEqual([]);
+    drawDrafts([], { ...chromeAt(148), place: [{ left: "148px" }, {}, {}] });
+    expect([drawn.style.left, drawn.style.width]).toEqual(["148px", ""]);
+  });
+
   // fails without the fix: a place list the frame could not apply was dropped silently, so Studio kept its
   // outline clipped while the frame showed none (a frame reloaded mid-drag).
   it("tells Studio when it could not place the chrome, so Studio can send the copy again", () => {

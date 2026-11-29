@@ -105,6 +105,7 @@ let host: HTMLElement | null = null;
 let plane: HTMLElement | null = null;
 let placed: Array<HTMLElement | SVGElement> = [];
 let looks: Array<Record<string, string>> = [];
+let places: Array<Record<string, string>> = [];
 
 export const isDragChromeHost = (element: Element): boolean => element === host;
 
@@ -114,8 +115,11 @@ function build(node: EditingDragChromeNode, into: Node): void {
       ? document.createElementNS(SVG_NS, node.tag)
       : document.createElement(node.tag);
   for (const [name, value] of Object.entries(node.attrs ?? {})) element.setAttribute(name, value);
+  writeStyle(element, node.look);
+  element.style.setProperty("pointer-events", "none", "important");
   placed.push(element);
   looks.push(node.look);
+  places.push({});
   into.appendChild(element);
   for (const child of node.children ?? []) build(child, element);
 }
@@ -139,6 +143,20 @@ function writeStyle(element: HTMLElement | SVGElement, props: Record<string, str
   for (const [name, value] of Object.entries(props)) element.style.setProperty(name, value);
 }
 
+function writeMovedPlace(i: number, next: Record<string, string>): void {
+  const [element, look, last] = [placed[i]!, looks[i]!, places[i]!];
+  for (const name of Object.keys(last)) {
+    if (name in next) continue;
+    if (name in look) element.style.setProperty(name, look[name]!);
+    else element.style.removeProperty(name);
+  }
+  for (const [name, value] of Object.entries(next))
+    if (last[name] !== value) element.style.setProperty(name, value);
+  if ("pointer-events" in last || "pointer-events" in next)
+    element.style.setProperty("pointer-events", "none", "important");
+  places[i] = next;
+}
+
 /** Mounts, places or clears the chrome in the drafts' turn; false when this place fits no mounted copy. */
 export function drawDragChrome(chrome: EditingDragChrome): boolean {
   if (chrome === null) {
@@ -148,13 +166,9 @@ export function drawDragChrome(chrome: EditingDragChrome): boolean {
   if (chrome.nodes) mount(chrome.nodes);
   if (!plane || chrome.place.length !== placed.length) return false;
   const { origin, scale } = chrome;
-  plane.style.transform = `scale(${1 / scale.x}, ${1 / scale.y}) translate(${-origin.x}px, ${-origin.y}px)`;
-  placed.forEach((element, i) => {
-    element.removeAttribute("style");
-    writeStyle(element, looks[i]!);
-    writeStyle(element, chrome.place[i]!);
-    element.style.setProperty("pointer-events", "none", "important");
-  });
+  const transform = `scale(${1 / scale.x}, ${1 / scale.y}) translate(${-origin.x}px, ${-origin.y}px)`;
+  if (plane.style.transform !== transform) plane.style.transform = transform;
+  chrome.place.forEach((next, i) => writeMovedPlace(i, next));
   return true;
 }
 
@@ -163,6 +177,7 @@ export function clearDragChrome(): void {
   host = plane = null;
   placed = [];
   looks = [];
+  places = [];
 }
 
 /** Runs `read` with the chrome host out of the document, so nothing it reads carries it. */
