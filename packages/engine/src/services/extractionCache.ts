@@ -49,6 +49,7 @@ import {
   statSync,
   utimesSync,
   writeFileSync,
+  type Dirent,
 } from "node:fs";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
@@ -433,6 +434,23 @@ function holdState(path: string): "gone" | "live" | "unknown" {
   }
 }
 
+/** Names of the entries a live process holds; holds of exited processes are removed on the way. */
+function liveHolds(
+  rootDir: string,
+  children: Dirent[],
+  remove: (path: string) => void,
+): Set<string> {
+  const held = new Set<string>();
+  for (const child of children) {
+    const at = child.name.lastIndexOf(HOLD_SUFFIX);
+    if (!child.isFile() || at <= 0) continue;
+    const state = holdState(join(rootDir, child.name));
+    if (state === "live") held.add(child.name.slice(0, at));
+    else if (state === "gone") remove(join(rootDir, child.name));
+  }
+  return held;
+}
+
 /** Any generation of this cache's entries ("hfcache-v*"), current or superseded. */
 const CACHE_GENERATION_PREFIX = "hfcache-v";
 
@@ -574,14 +592,7 @@ export function gcExtractionCache(
     const now = Date.now();
     const entries: GcEntry[] = [];
     const children = readdirSync(rootDir, { withFileTypes: true });
-    const held = new Set<string>();
-    for (const child of children) {
-      const at = child.name.lastIndexOf(HOLD_SUFFIX);
-      if (!child.isFile() || at <= 0) continue;
-      const state = holdState(join(rootDir, child.name));
-      if (state === "live") held.add(child.name.slice(0, at));
-      else if (state === "gone") remove(join(rootDir, child.name));
-    }
+    const held = liveHolds(rootDir, children, remove);
     for (const child of children) {
       if (!child.isDirectory() || !isCacheLikeChild(child.name) || held.has(child.name)) continue;
       const entry = collectGcEntry(
