@@ -100,6 +100,7 @@ function conditionEnabled(condition, path, filters) {
     })
     .replace(/always\(\)/g, "true")
     .replace(/github.event_name == 'pull_request'/g, "true")
+    .replace(/github.event_name != 'merge_group'/g, "true")
     .replace(/\$\{\{|\}\}/g, "")
     .trim();
   if (!/^(?:true|false|\s|\|\||&&)+$/.test(resolved)) return false;

@@ -118,6 +118,7 @@ import {
   getDrawElementVerificationDetails,
   augmentProtocolTimeoutError,
   augmentPageNavigationTimeoutError,
+  createCacheLease,
   displaySize,
   type ChromaSubsampling,
   type MotionBlurOptions,
@@ -3728,6 +3729,8 @@ async function executeRenderPipeline(input: {
         reason,
       });
     }
+    const cacheLease = createCacheLease();
+    execution.defer("release extraction cache lease", () => cacheLease.release());
     const extractResult = await observeRenderStage(
       observability,
       "video_extract",
@@ -3746,6 +3749,7 @@ async function executeRenderPipeline(input: {
           assertNotAborted,
           // Local staging can use links; distributed plan() alone requires real copies.
           materializeSymlinks: false,
+          cacheLease,
           deferRangeExtraction: windowVideoFrames ? true : undefined,
           shownBoxes,
           onProgress,
