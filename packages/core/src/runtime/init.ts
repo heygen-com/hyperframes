@@ -191,7 +191,8 @@ import {
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
-import { createColorGradingRuntime, type RuntimeColorGradingApi } from "./colorGrading";
+import { createColorGradingRuntime } from "./colorGrading";
+import type { RuntimeColorGradingApi } from "./colorGradingApi";
 import { COLOR_GRADING_AUTHORED_OPACITY_ATTR } from "../colorGrading";
 import { initVfx, paintVfx, rebuildLostVfx } from "./vfx";
 import { watchSceneWebglContexts } from "./webglContextRecovery";
