@@ -41,7 +41,7 @@ function rowProblems(row) {
 }
 
 function testProblems(id, test) {
-  if (test.kind === EDIT_ACCURACY) return [];
+  if (test.kind === EDIT_ACCURACY) return benchCasesProblems(id, test.cases);
   const problems = [];
   if (test.kind !== "vitest") problems.push(`row ${id}: unknown test kind ${test.kind}`);
   if (!test.package || !test.file) problems.push(`row ${id}: a test needs a package and a file`);
@@ -50,6 +50,16 @@ function testProblems(id, test) {
 
 /** The edit accuracy bench: unsealed against the base branch, sealed against the same head's unsealed runs. */
 export const EDIT_ACCURACY = "edit-accuracy";
+
+function benchCasesProblems(id, cases) {
+  if (cases === undefined) return [];
+  try {
+    new RegExp(cases);
+    return [];
+  } catch {
+    return [`row ${id}: bench cases ${JSON.stringify(cases)} is not a pattern`];
+  }
+}
 const isVitest = (test) => test.kind === "vitest";
 
 export function checkFiles(rows, exists) {
@@ -71,7 +81,7 @@ export function verdicts(rows, report, mode, benchGate = null) {
   for (const row of rows)
     for (const test of row.tests ?? []) {
       if (test.kind === EDIT_ACCURACY) {
-        out[testKey(test)] = benchVerdict(benchGate);
+        out[testKey(test)] = benchVerdict(benchGate, test.cases);
         continue;
       }
       const suffix = `/packages/${test.package}/${test.file}`;
@@ -85,8 +95,19 @@ export function verdicts(rows, report, mode, benchGate = null) {
   return out;
 }
 
-/** No gate report: the bench did not run here (pull requests run it unsealed only). */
-const benchVerdict = (g) => (g === null ? "not measured" : g.ok === true ? "passed" : "failed");
+/** No gate report: the bench did not run here (pull requests run it unsealed only). `cases` reads only those. */
+function benchVerdict(g, cases) {
+  if (g === null) return "not measured";
+  if (cases === undefined) return g.ok === true ? "passed" : "failed";
+  // A report with no cases (no shard reported) measured nothing it could pass.
+  if (!g.results) return "failed";
+  const pattern = new RegExp(cases);
+  return verdictOf(
+    Object.entries(g.results)
+      .filter(([id]) => pattern.test(id))
+      .map(([, passed]) => (passed ? "passed" : "failed")),
+  );
+}
 
 /** Vitest marks a test that did not run as skipped, pending or todo; all three count as skipped. */
 function verdictOf(statuses) {
@@ -97,7 +118,8 @@ function verdictOf(statuses) {
 }
 
 export function testKey(test) {
-  if (test.kind === EDIT_ACCURACY) return "edit accuracy bench";
+  if (test.kind === EDIT_ACCURACY)
+    return `edit accuracy bench${test.cases ? ` > ${test.cases}` : ""}`;
   return `${test.package}/${test.file}${test.name ? ` > ${test.name}` : ""}`;
 }
 

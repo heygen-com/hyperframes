@@ -237,7 +237,7 @@
     {
       "id": "scale-resize",
       "behaviour": "A resize of a scaled layer lands where dropped",
-      "tests": []
+      "tests": [{ "kind": "edit-accuracy", "cases": "^resize-scale-" }]
     },
     {
       "id": "rotate-commit",
