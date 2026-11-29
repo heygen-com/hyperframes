@@ -71,8 +71,9 @@ async function isBlankBetweenCuts(
   if (before.presence < BLANK_SPAN.cutPresence) return false;
   const after = await frameAt(stretch.end + BLANK_SPAN.edgeProbeSec);
   if (after.presence < BLANK_SPAN.cutPresence) return false;
-  for (const time of stretch.times) if (!(await stageIsEmpty(time))) return false;
-  return true;
+  const verdicts: boolean[] = [];
+  for (const time of stretch.times) verdicts.push(await stageIsEmpty(time));
+  return verdicts.every(Boolean);
 }
 
 function blankSpanFinding(stretch: Stretch): CraftFinding {
