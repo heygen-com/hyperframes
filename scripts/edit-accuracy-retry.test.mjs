@@ -194,8 +194,15 @@ test("a sealed drop fails the required gate only for a change a sealed preview r
   );
   assert.equal(env.SEALED_PREVIEW_CHANGED, "${{ needs.changes.outputs.sealed_preview }}");
   // No sealed gate.json under the tree: the step reads a missing report. A stand-in node answers sealed-default.
-  const outcome = (changed, sealedDefault) =>
+  const outcome = (changed, sealedDefault, exits = { SEALED_EXIT: "1" }, cross = null) =>
     withTree((root) => {
+      if (cross) {
+        mkdirSync(join(root, "edit-accuracy-gate-sealed", "cross"), { recursive: true });
+        writeFileSync(
+          join(root, "edit-accuracy-gate-sealed", "cross", "gate.json"),
+          JSON.stringify(cross),
+        );
+      }
       mkdirSync(join(root, "bin"));
       writeFileSync(join(root, "bin", "node"), `#!/bin/sh\nexit ${sealedDefault ? 0 : 1}\n`, {
         mode: 0o755,
@@ -204,6 +211,7 @@ test("a sealed drop fails the required gate only for a change a sealed preview r
       const result = spawnSync("bash", ["-euo", "pipefail", "-c", shell], {
         env: {
           ...process.env,
+          ...exits,
           PATH: `${root}/bin:${process.env.PATH}`,
           SEALED_PREVIEW_CHANGED: changed,
         },
@@ -215,6 +223,25 @@ test("a sealed drop fails the required gate only for a change a sealed preview r
   assert.deepEqual(outcome("false", false), [0, `::warning::${missing}`]);
   assert.deepEqual(outcome("true", false), [1, `::error::${missing}`]);
   assert.deepEqual(outcome("false", true), [1, `::error::${missing}`]);
+  const fell = { verdict: "Edit accuracy fell against the base branch" };
+  const sameHead = `Sealed preview: ${fell.verdict} (against the unsealed runs on this head)`;
+  assert.deepEqual(outcome("true", false, { SEALED_EXIT: "0" }, fell), [1, `::error::${sameHead}`]);
+  assert.deepEqual(outcome("false", false, { SEALED_EXIT: "0" }, fell), [
+    0,
+    `::warning::${sameHead}`,
+  ]);
+  assert.match(
+    step(
+      "studio-edit-accuracy-gate",
+      "Report a sealed drop, and fail on it when the change reaches a sealed preview",
+    ).if,
+    /steps\.cross\.outputs\.exit_code != '0'/,
+  );
+  assert.match(
+    step("studio-edit-accuracy-gate", "Compare every sealed run with this head's unsealed runs")
+      .run,
+    /echo "exit_code=\$\?" >> "\$GITHUB_OUTPUT"/,
+  );
 });
 
 test("the sealed preview's paths are named once, in the change filter the bench gate reads", () => {
