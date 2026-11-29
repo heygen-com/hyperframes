@@ -1,6 +1,7 @@
 import { encodePng } from "@hyperframes/engine/alpha-blit";
 import { describe, expect, it } from "vitest";
-import { createFrameComparer, framePixels, isOneColor, type Rgba } from "./framePixels.js";
+import type { Rgba } from "../commands/contrast-bg.js";
+import { createFrameComparer, framePixels, isOneColor } from "./framePixels.js";
 
 // A 20x20 frame of one colour, its first `marked` pixels another.
 function frame(color: Rgba, marked = 0, mark: Rgba = [255, 255, 255, 255], width = 20): string {

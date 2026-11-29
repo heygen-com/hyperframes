@@ -1,4 +1,5 @@
 import { decodePng } from "@hyperframes/engine/alpha-blit";
+import type { Rgba } from "../commands/contrast-bg.js";
 
 // Screenshots are measured here, in Node: nothing read from one goes back into the composition's page.
 
@@ -7,8 +8,6 @@ export interface FramePixels {
   height: number;
   data: Uint8Array;
 }
-
-export type Rgba = [number, number, number, number];
 
 export function framePixels(pngBase64: string): FramePixels {
   return decodePng(Buffer.from(pngBase64, "base64"));

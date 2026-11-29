@@ -1,5 +1,5 @@
-import type { FramePixels, Rgba } from "../utils/framePixels.js";
-import { contrastRatio, requiredContrastRatio, type Rgb } from "./contrast-bg.js";
+import type { FramePixels } from "../utils/framePixels.js";
+import { contrastRatio, requiredContrastRatio, type Rgb, type Rgba } from "./contrast-bg.js";
 import {
   computeSampleRect,
   sampleGridPoints,
