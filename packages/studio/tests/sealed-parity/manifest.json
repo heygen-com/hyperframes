@@ -232,7 +232,26 @@
     {
       "id": "move-nudge-resize",
       "behaviour": "Move drag and resize handle land where dropped",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a move drag where it was dropped"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a resize from its"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview saves the size and offset a corner resize drew"
+        }
+      ]
     },
     {
       "id": "scale-resize",
@@ -254,7 +273,14 @@
     {
       "id": "rotate",
       "behaviour": "Rotate handle lands where dropped",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a turn of the rotate handle where it was dropped"
+        }
+      ]
     },
     {
       "id": "crop",
