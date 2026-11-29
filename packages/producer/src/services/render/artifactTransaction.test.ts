@@ -45,18 +45,20 @@ describe("ArtifactTransaction", () => {
   });
 
   it("caps the staging directory stem so a long output name stays under 259 characters", async () => {
+    // A 230-character output, whatever the temp folder's length: the stem must be cut to land exactly on 259.
     const root = tempDir();
-    const deepDir = join(root, "a".repeat(60), "b".repeat(60));
-    mkdirSync(deepDir, { recursive: true });
     const stem = "deliverable-".repeat(6).slice(0, 65);
+    const pad = 230 - (root.length + 1 + `${stem}.mov`.length) - 1;
+    const deepDir = join(root, "a".repeat(Math.ceil(pad / 2)), "b".repeat(Math.floor(pad / 2)));
+    mkdirSync(deepDir, { recursive: true });
     const destination = join(deepDir, `${stem}.mov`);
-    expect(destination.length).toBeLessThanOrEqual(259);
+    expect(destination.length).toBe(230);
 
     const transaction = new ArtifactTransaction(destination, "file");
     const txDirName = basename(dirname(transaction.stagingPath));
 
     expect(RENDER_TEMP_DIR.test(txDirName)).toBe(true);
-    expect(transaction.stagingPath.length).toBeLessThanOrEqual(259);
+    expect(transaction.stagingPath.length).toBe(259);
 
     writeFileSync(transaction.stagingPath, "mov-bytes");
     await transaction.commit();
