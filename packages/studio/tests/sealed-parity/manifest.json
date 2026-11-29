@@ -357,8 +357,20 @@
       ]
     },
     {
+      "id": "shortcuts-after-reload",
+      "behaviour": "Studio's shortcuts act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useAppHotkeys.previewForwarding.test.tsx",
+          "name": "Studio's shortcuts in a %s preview"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
-      "behaviour": "Captions editing, colour grading and hotkeys after a reload",
+      "behaviour": "Captions editing, colour grading, playback keys and a selected layer's canvas keys after a reload",
       "tests": []
     }
   ]
