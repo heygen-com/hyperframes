@@ -210,3 +210,37 @@ it("starts a press made after the frame moved the layer on its own from where it
   await vi.waitFor(() => expect(opts.gestureRef.current).not.toBeNull());
   expect(opts.gestureRef.current!.originLeft).toBe(250);
 });
+
+// fails without the fix: the reloaded page's frame did not know the selection's handle from the page before, so the
+// box went away until Studio found the selection again, and a press made meanwhile landed on nothing.
+it("keeps the box while a reloaded page's selection is found again, and a press on it starts on the new page", async () => {
+  const { selection, opts } = await selectBoxOnSealedFrame();
+  const overlay = overlayLoopOn(opts);
+  await vi.waitFor(() => {
+    overlay.frame();
+    expect(overlay.shownLeft()).toBe(230);
+  });
+
+  // The reload's new page becomes the shown one, as the reload's swap does. Its frame answers a handle from the
+  // page before with nothing; this test's frames share one page, so that answer is given here.
+  const reloaded = opaqueFrame();
+  const ask = vi.mocked(previewRequest).getMockImplementation()!;
+  vi.mocked(previewRequest).mockImplementation((iframe, kind, ...rest) =>
+    iframe === reloaded && kind === "geometry"
+      ? Promise.resolve({ elements: [null], children: null })
+      : ask(iframe, kind, ...rest),
+  );
+  onTestFinished(() => void vi.mocked(previewRequest).mockImplementation(ask));
+  opts.iframeRef.current = reloaded;
+  vi.mocked(previewRequest).mockClear();
+  // One geometry read is in flight at a time, so a second means the new page answered the first.
+  await vi.waitFor(() => {
+    overlay.frame();
+    expect(asked("geometry")).toBeGreaterThanOrEqual(2);
+  });
+  expect(overlay.shownLeft()).toBe(230);
+
+  const starts = createPreviewGestureStarts(opts, vi.fn(), vi.fn());
+  expect(starts.startGesture("drag", press(), { selection })).toBe(true);
+  await vi.waitFor(() => expect(opts.gestureRef.current).not.toBeNull());
+});
