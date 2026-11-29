@@ -30,21 +30,21 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function previewPage(mode: ParityMode) {
+function previewPage(mode: ParityMode, film: string) {
   if (mode === "sealed") {
-    document.body.innerHTML = FIXTURE;
+    document.body.innerHTML = film;
     return { iframe: sealedPreviewFrame().iframe, page: document };
   }
   const iframe = document.createElement("iframe");
   document.body.append(iframe);
   const page = iframe.contentDocument!;
-  page.body.innerHTML = FIXTURE;
+  page.body.innerHTML = film;
   return { iframe, page };
 }
 
 /** Studio's agent tools on a preview of FIXTURE, whose #target paints at `box`. */
-function studioIn(mode: ParityMode) {
-  const { iframe, page } = previewPage(mode);
+function studioIn(mode: ParityMode, film = FIXTURE) {
+  const { iframe, page } = previewPage(mode, film);
   const target = page.getElementById("target")!;
   const box = { x: 10, y: 20, width: 300, height: 60 };
   target.getBoundingClientRect = () =>
@@ -85,6 +85,22 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     expect(seen.elements).toEqual(look(collectStudioLookScene(page, "index.html", null)).elements);
   });
 
+  it("finds a layer past the frame's first page of layers", async () => {
+    const before = Array.from({ length: 2_048 }, (_, i) => `<div id="layer-${i}"></div>`).join("");
+    const { preview } = studioIn(
+      mode,
+      FIXTURE.replace('<div id="card"', `${before}<div id="card"`),
+    );
+
+    const look = expectOk<StudioLook>(
+      buildStudioLook(lookSnapshot({ projectId: "project-a", scene: await preview.scene(null) }), {
+        filter: "h1",
+      }),
+    );
+
+    expect(look.elements.map((element) => element.handle)).toEqual([sourceHandle("target")]);
+  });
+
   it("selects an element by its handle", async () => {
     const { deps, handle, applySelection } = studioIn(mode);
 
@@ -118,7 +134,9 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     );
 
     expect(result).toMatchObject({ ok: true, applied: { opacity: "0.5" } });
-    expect(setStyle.mock.calls.map(([selection]) => selection.id)).toEqual(["target"]);
+    expect(setStyle.mock.calls.map(([selection, ...style]) => [selection.id, ...style])).toEqual([
+      ["target", "opacity", "0.5"],
+    ]);
   });
 
   it("reads a move, resize and turn it made off the preview's element", async () => {
@@ -144,6 +162,12 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
 
     expect(moved.applied).toEqual(["resize", "move"]);
     expect(moved.box).toEqual({ x: 40, y: 50, width: 200, height: 80 });
+    expect(moveTo.mock.calls.map(([selection, next]) => [selection.id, next])).toEqual([
+      ["target", { x: 40, y: 50 }],
+    ]);
+    expect(resizeTo.mock.calls.map(([selection, next]) => [selection.id, next])).toEqual([
+      ["target", { width: 200, height: 80 }],
+    ]);
     expect(rotateTo.mock.calls.map(([selection, next]) => [selection.id, next])).toEqual([
       ["target", { angle: 15 }],
     ]);
@@ -159,21 +183,26 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     const result = await studioSetText({ ...deps, setText }, { handle, text: "Shipped" });
 
     expect(result).toMatchObject({ ok: true, text: "Shipped", changed: true });
-    expect(setText.mock.calls.map(([selection]) => selection.id)).toEqual(["target"]);
+    expect(setText.mock.calls.map(([selection, text]) => [selection.id, text])).toEqual([
+      ["target", "Shipped"],
+    ]);
   });
 
   it("adds, changes, keyframes and deletes an animation on the element by its handle", async () => {
     const { deps, handle } = studioIn(mode);
     const written: string[] = [];
-    const wrote = (what: string) => async (selection: DomEditSelection) => {
-      written.push(`${what} ${selection.id}`);
-      return true;
-    };
+    const wrote =
+      (what: string) =>
+      async (selection: DomEditSelection, ...args: unknown[]) => {
+        written.push(`${what} ${selection.id} ${JSON.stringify(args)}`);
+        return true;
+      };
     const animated = {
       ...deps,
       addAnimation: wrote("add"),
       updateAnimation: wrote("update"),
-      addKeyframe: async (selection: DomEditSelection) => void (await wrote("keyframe")(selection)),
+      addKeyframe: async (selection: DomEditSelection, ...args: unknown[]) =>
+        void (await wrote("keyframe")(selection, ...args)),
       deleteAnimation: wrote("delete"),
     };
 
@@ -190,7 +219,12 @@ describe.each(MODES)("agent tools on a %s preview", (mode) => {
     ];
 
     expect(results.map((result) => result.ok)).toEqual([true, true, true, true]);
-    expect(written).toEqual(["add target", "update target", "keyframe target", "delete target"]);
+    expect(written).toEqual([
+      'add target ["to"]',
+      'update target ["fade",{"duration":2}]',
+      'keyframe target ["fade",50,{"opacity":0.5}]',
+      'delete target ["fade"]',
+    ]);
   });
 });
 

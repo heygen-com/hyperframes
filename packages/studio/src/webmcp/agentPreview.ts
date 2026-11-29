@@ -31,7 +31,6 @@ async function sealedScene(
   activeCompositionPath: string | null,
   activeGroupElement: HTMLElement | null,
 ): Promise<StudioLookSceneSnapshot> {
-  // ponytail: one layers page (MAX_QUERY_MATCHES); page on with previewLayers' offset if films outgrow it.
   const reply = await collectPreviewLayerItems(iframe, {
     activeCompositionPath,
     activeGroupElement: null,
