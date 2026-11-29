@@ -83,31 +83,33 @@ describe("drag chrome", () => {
 
   // fails without the fix: each step cleared and rewrote every node's whole style, so a sealed drag restyled
   // and repainted all of the chrome each frame and dropped frames the unsealed preview did not.
-  it("writes only the place that moved, and puts back the look a place no longer overrides", () => {
-    const root = watchRoot();
-    drawDrafts([], {
-      ...chromeAt(140, [box]),
-      place: [{ ...place(140)[0], "border-radius": "2px" }, {}, {}],
-    });
-    const drawn = root().firstElementChild!.firstElementChild as HTMLElement;
-    const seen: MutationRecord[] = [];
-    const observer = new MutationObserver((records) => seen.push(...records));
-    observer.observe(root(), { subtree: true, attributes: true });
+  it("writes only the place that moved, counting every style write", () => {
+    drawDrafts([], chromeAt(140, [box]));
+    const write = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
+    const third = { ...chromeAt(148), scale: { x: 3, y: 3 } };
     drawDrafts([], chromeAt(148));
-    seen.push(...observer.takeRecords());
-    expect(new Set(seen.map((record) => record.target))).toEqual(new Set([drawn]));
-    expect([drawn.style.left, drawn.style.borderRadius, drawn.style.border]).toEqual([
-      "148px",
-      "6px",
-      "1px solid rgb(60, 230, 172)",
-    ]);
-    seen.length = 0;
-    drawDrafts([], chromeAt(148));
-    seen.push(...observer.takeRecords());
-    observer.disconnect();
-    expect(seen).toEqual([]);
-    drawDrafts([], { ...chromeAt(148), place: [{ left: "148px" }, {}, {}] });
-    expect([drawn.style.left, drawn.style.width]).toEqual(["148px", ""]);
+    expect(write.mock.calls).toEqual([["left", "148px"]]);
+    drawDrafts([], third);
+    expect(write.mock.calls.slice(1).map(([name]) => name)).toEqual(["transform"]);
+    drawDrafts([], third);
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  // fails without the fix: dropping a place's `inset` cleared the look's own left and top, and a changed one
+  // covered a left the step kept.
+  it("rewrites a node's look and place when a place shorthand changes or goes", () => {
+    const node = { ...box, look: { ...box.look, left: "7px", top: "9px" } };
+    const step = (place: Record<string, string>, nodes?: EditingDragChromeNode[]) =>
+      drawDrafts([], { ...chromeAt(0, nodes), place: [place, {}, {}] });
+    step({ inset: "5px", left: "3px" }, [node]);
+    const write = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
+    step({ inset: "6px", left: "3px" });
+    expect(write.mock.calls).toContainEqual(["left", "3px"]);
+    write.mockClear();
+    step({});
+    expect(write.mock.calls).toContainEqual(["left", "7px"]);
+    expect(write.mock.calls).toContainEqual(["top", "9px"]);
+    expect(write.mock.calls.at(-1)).toEqual(["pointer-events", "none", "important"]);
   });
 
   // fails without the fix: a place list the frame could not apply was dropped silently, so Studio kept its
