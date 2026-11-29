@@ -148,3 +148,10 @@ test("a cancelled shard and its re-run both fit in the merge queue's 60 minute c
   const gate = jobs["studio-edit-accuracy-gate"]["timeout-minutes"];
   assert.ok(shard + plan + retry + gate <= 60, `${shard}+${plan}+${retry}+${gate} min`);
 });
+
+test("only the merge queue measures a sealed preview; a pull request measures the unsealed one", () => {
+  const previews = jobs.changes.outputs.edit_accuracy_previews;
+  const [, queue, pr] = previews.match(/merge_group' && '(\[[^']*\])' \|\| '(\[[^']*\])'/);
+  assert.deepEqual(JSON.parse(queue), ["unsealed", "sealed"]);
+  assert.deepEqual(JSON.parse(pr), ["unsealed"]);
+});
