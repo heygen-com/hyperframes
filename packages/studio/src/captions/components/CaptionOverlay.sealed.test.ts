@@ -11,7 +11,6 @@ import {
 } from "../../player/lib/sealedPreviewFrame.test-helpers";
 import { previewRequest } from "../../player/lib/previewChannel";
 import { usePreviewIframeStore } from "../../player/store/previewIframeStore";
-import { usePlayerStore } from "../../player/store/playerStore";
 import { useCaptionDetection } from "../../hooks/useCaptionDetection";
 import { studioApiFetch } from "../../utils/studioApiFetch";
 import type { useCaptionSync } from "../hooks/useCaptionSync";
@@ -42,10 +41,10 @@ afterEach(() => {
 /** A frame Studio cannot read, whose runtime is the real editing agent over this document. */
 function opaqueFrame() {
   const { wrapHandedOverPort, hold, held } = answerTap();
-  const { iframe, reload } = sealedPreviewFrame({ wrapHandedOverPort });
+  const { iframe, reload, dispose } = sealedPreviewFrame({ wrapHandedOverPort });
   iframe.style.width = "1920px";
   iframe.getBoundingClientRect = () => new DOMRect(0, 0, 1920, 1080);
-  return { iframe, hold, held, reload };
+  return { iframe, hold, held, reload, dispose };
 }
 
 /** Settles after one frame round trip, once Studio has acted on every answer it was handed before. */
@@ -93,7 +92,7 @@ function openFrame() {
   iframe.style.width = "1920px";
   iframe.getBoundingClientRect = () => new DOMRect(0, 0, 1920, 1080);
   const reload = () => iframe.dispatchEvent(new Event("load"));
-  return { iframe, reload };
+  return { iframe, reload, dispose: () => {} };
 }
 
 function frameIn(mode: ParityMode, markup: string) {
@@ -118,6 +117,7 @@ function mountEditor(words = WORDS, mode: ParityMode = "sealed") {
   if (mode === "sealed") document.body.innerHTML = markup;
   const frame = frameIn(mode, markup);
   const iframeRef = { current: frame.iframe };
+  let shown = frame;
   usePreviewIframeStore.setState({ iframe: frame.iframe });
   const host = document.createElement("div");
   document.body.append(host);
@@ -129,7 +129,9 @@ function mountEditor(words = WORDS, mode: ParityMode = "sealed") {
     [...host.querySelectorAll<HTMLElement>("div.absolute")].filter((el) => el.style.cursor);
   const reloadIntoNewFrame = () => {
     const next = frameIn(mode, markup);
-    iframeRef.current.remove();
+    shown.iframe.remove();
+    shown.dispose();
+    shown = next;
     iframeRef.current = next.iframe;
     act(() => usePreviewIframeStore.setState({ iframe: next.iframe }));
     return next;
@@ -211,7 +213,6 @@ describe.each(MODES)("%s preview after a reload", (mode) => {
       const editor = await openEditor(undefined, mode);
       act(() => editor.boxes()[0]!.click());
       const page = reloads[reload](editor);
-      act(() => usePlayerStore.getState().setCurrentTime(0));
       await vi.waitFor(() => expect(editor.boxes()).toHaveLength(2));
 
       await editsTheCaption(editor.host, editor.boxes, page.querySelector<HTMLElement>(".word")!);
