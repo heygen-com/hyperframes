@@ -48,7 +48,7 @@ function testProblems(id, test) {
   return problems;
 }
 
-/** The edit accuracy bench, judged in each mode by its gate's gate.json; only the merge queue runs it sealed. */
+/** The edit accuracy bench: unsealed against the base branch, sealed against the same head's unsealed runs. */
 export const EDIT_ACCURACY = "edit-accuracy";
 const isVitest = (test) => test.kind === "vitest";
 

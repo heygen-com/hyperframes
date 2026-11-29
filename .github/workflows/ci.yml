@@ -612,6 +612,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
+      - uses: ./.github/actions/setup-test-workspace
+      - run: node --test scripts/ci/sealed-parity.test.mjs
       - uses: ./.github/actions/sealed-parity
 
   # The merge queue measures edit accuracy sealed too, so its parity run reads both of the bench gate's reports.
@@ -636,6 +638,7 @@ jobs:
         with:
           name: edit-accuracy-gate-sealed
           path: ${{ runner.temp }}/edit-accuracy-gates/sealed
+      - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/sealed-parity
         with:
           edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
@@ -1498,14 +1501,14 @@ jobs:
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           cat /tmp/edit-accuracy-gate/comment.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: contains(needs.changes.outputs.edit_accuracy_previews, 'sealed')
+        if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
         with:
           pattern: edit-accuracy-sealed-shard-*
           path: /tmp/edit-accuracy-sealed-shards
       # A sealed preview must keep every case the unsealed baseline passes; nothing measured sealed is banked.
       - name: Compare every sealed run with the base branch
         id: sealed
-        if: contains(needs.changes.outputs.edit_accuracy_previews, 'sealed')
+        if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
         run: |
           set +e
           mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
@@ -1513,6 +1516,17 @@ jobs:
             packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/edit-accuracy-gate-sealed "${RESULTS[@]}"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           { echo "## Sealed preview"; cat /tmp/edit-accuracy-gate-sealed/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true
+      # Parity means the same cases pass in both modes, so the sealed runs are also judged against this head's
+      # unsealed verdicts (the full grid's baseline.json above). Only the parity row reads it; it gates nothing.
+      - name: Compare every sealed run with this head's unsealed runs
+        if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
+        run: |
+          set +e
+          [ -f /tmp/edit-accuracy-gate/baseline.json ] || exit 0
+          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/edit-accuracy-gate/baseline.json \
+            /tmp/edit-accuracy-gate/baseline.json /tmp/edit-accuracy-gate-sealed/cross "${RESULTS[@]}"
+          { echo "## Sealed against this head's unsealed runs"; cat /tmp/edit-accuracy-gate-sealed/cross/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Post sticky comment
         # Fork PRs get a read-only token; the gate below still fires. The merge queue has no PR to comment on.
         if: github.event_name == 'pull_request'

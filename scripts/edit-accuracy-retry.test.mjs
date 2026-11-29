@@ -149,6 +149,35 @@ test("a cancelled shard and its re-run both fit in the merge queue's 60 minute c
   assert.ok(shard + plan + retry + gate <= 60, `${shard}+${plan}+${retry}+${gate} min`);
 });
 
+test("the parity row reads the sealed runs judged against this head's unsealed verdicts", () => {
+  const cross = step(
+    "studio-edit-accuracy-gate",
+    "Compare every sealed run with this head's unsealed runs",
+  ).run;
+  assert.match(
+    cross,
+    /ratchet\.mjs gate .* \/tmp\/edit-accuracy-gate\/baseline\.json \\\n\s+\/tmp\/edit-accuracy-gate\/baseline\.json \/tmp\/edit-accuracy-gate-sealed\/cross /,
+  );
+  const action = readFileSync(
+    join(import.meta.dirname, "..", ".github", "actions", "sealed-parity", "action.yml"),
+    "utf8",
+  );
+  assert.match(action, /run sealed .* --edit-accuracy "\$GATES\/sealed\/cross\/gate\.json"/);
+});
+
+test('a sealed-only step matches the preview list, not the substring in "unsealed"', () => {
+  const ifs = readFileSync(
+    join(import.meta.dirname, "..", ".github", "workflows", "ci.yml"),
+    "utf8",
+  ).match(/if: .*edit_accuracy_previews.*/g);
+  assert.ok(ifs.length >= 3);
+  for (const line of ifs)
+    assert.match(
+      line,
+      /contains\(fromJSON\(needs\.changes\.outputs\.edit_accuracy_previews\), 'sealed'\)/,
+    );
+});
+
 test("only the merge queue measures a sealed preview; a pull request measures the unsealed one", () => {
   const previews = jobs.changes.outputs.edit_accuracy_previews;
   const [, queue, pr] = previews.match(/merge_group' && '(\[[^']*\])' \|\| '(\[[^']*\])'/);

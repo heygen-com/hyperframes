@@ -1,15 +1,12 @@
 name: Sealed parity
-description: Runs each manifest row's tests unsealed and sealed, compares the two, and gates Studio's default.
+description: Runs each manifest row's tests unsealed and sealed, compares the two, and gates Studio's default (after setup-test-workspace).
 inputs:
   edit-accuracy-gates:
-    description: A folder holding the edit accuracy gate's unsealed/gate.json and sealed/gate.json, where both ran.
+    description: A folder holding the edit accuracy gate's unsealed/gate.json and sealed/cross/gate.json, where both ran.
     default: ""
 runs:
   using: composite
   steps:
-    - uses: ./.github/actions/setup-test-workspace
-    - shell: bash
-      run: node --test scripts/ci/sealed-parity.test.mjs
     - shell: bash
       run: node scripts/ci/sealed-parity.mjs check
     - shell: bash
@@ -19,7 +16,7 @@ runs:
     - shell: bash
       env:
         GATES: ${{ inputs.edit-accuracy-gates }}
-      run: node scripts/ci/sealed-parity.mjs run sealed "$RUNNER_TEMP/sealed.json" --edit-accuracy "$GATES/sealed/gate.json"
+      run: node scripts/ci/sealed-parity.mjs run sealed "$RUNNER_TEMP/sealed.json" --edit-accuracy "$GATES/sealed/cross/gate.json"
     - shell: bash
       run: node scripts/ci/sealed-parity.mjs compare "$RUNNER_TEMP/unsealed.json" "$RUNNER_TEMP/sealed.json" "$RUNNER_TEMP/parity.json"
     - shell: bash
