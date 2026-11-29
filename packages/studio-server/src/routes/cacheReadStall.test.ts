@@ -147,7 +147,7 @@ it("finding a video's preview copy keeps the thread running while each read wait
   mkdirSync(dirname(fresh), { recursive: true });
   const earlier = join(dirname(fresh), `${"a".repeat(64)}.mp4`);
   writeFileSync(earlier, "copy");
-  writeCopyIndex(fastIndexPath(fresh), earlier);
+  await writeCopyIndex(fastIndexPath(fresh), earlier);
   let found: unknown;
   const { stalls, held } = await pingedThroughStalls(dir, async () => {
     found = await getProxyCachePath(dir, join(dir, "clip.mp4"));
@@ -166,7 +166,7 @@ async function projectWithIndexedCopy() {
   mkdirSync(dirname(fresh), { recursive: true });
   const earlier = join(dirname(fresh), `${"a".repeat(64)}.mp4`);
   writeFileSync(earlier, "copy");
-  writeCopyIndex(fastIndexPath(fresh), earlier);
+  await writeCopyIndex(fastIndexPath(fresh), earlier);
   return { dir, earlier };
 }
 
