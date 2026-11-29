@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -186,16 +186,46 @@ test("only the merge queue measures a sealed preview; a pull request measures th
 });
 
 // fails without the fix: a sealed case failing 2 of 3 runs failed the required gate and dropped an engine-only PR
-// from the merge queue; the sealed default is refused by the merge queue's parity row instead.
-test("a sealed drop is reported by the required gate and does not fail it", () => {
-  const gate = jobs["studio-edit-accuracy-gate"].steps;
-  const onSealed = gate.filter((s) => /steps\.sealed\./.test(s.if ?? ""));
-  assert.ok(onSealed.length >= 2);
-  for (const s of onSealed) assert.doesNotMatch(s.run ?? "", /exit [1-9]/, s.name);
-  const warn = step("studio-edit-accuracy-gate", "Report a sealed drop");
-  assert.match(warn.run, /::warning::Sealed preview: /);
-  assert.match(
-    jobs["sealed-parity-merge-queue"].steps.map((s) => s.uses ?? "").join(),
-    /sealed-parity/,
+// from the merge queue, and a missing sealed report ended the step at its jq read before any message.
+test("a sealed drop fails the required gate only for a change a sealed preview runs, or a sealed default", () => {
+  const { run, env } = step(
+    "studio-edit-accuracy-gate",
+    "Report a sealed drop, and fail on it when the change reaches a sealed preview",
   );
+  assert.equal(env.SEALED_PREVIEW_CHANGED, "${{ needs.changes.outputs.sealed_preview }}");
+  // No sealed gate.json under the tree: the step reads a missing report. A stand-in node answers sealed-default.
+  const outcome = (changed, sealedDefault) =>
+    withTree((root) => {
+      mkdirSync(join(root, "bin"));
+      writeFileSync(join(root, "bin", "node"), `#!/bin/sh\nexit ${sealedDefault ? 0 : 1}\n`, {
+        mode: 0o755,
+      });
+      const shell = run.replaceAll("/tmp/", `${root}/`);
+      const result = spawnSync("bash", ["-euo", "pipefail", "-c", shell], {
+        env: {
+          ...process.env,
+          PATH: `${root}/bin:${process.env.PATH}`,
+          SEALED_PREVIEW_CHANGED: changed,
+        },
+        encoding: "utf8",
+      });
+      return [result.status, result.stdout.trim()];
+    });
+  const missing = "Sealed preview: the sealed edit accuracy gate could not finish; see its log.";
+  assert.deepEqual(outcome("false", false), [0, `::warning::${missing}`]);
+  assert.deepEqual(outcome("true", false), [1, `::error::${missing}`]);
+  assert.deepEqual(outcome("false", true), [1, `::error::${missing}`]);
+});
+
+test("the sealed preview's paths are named once, in the change filter the bench gate reads", () => {
+  assert.match(
+    jobs.changes.outputs.sealed_preview,
+    /steps\.edit_accuracy_filter\.outputs\.sealed_preview/,
+  );
+  const { filters } = jobs.changes.steps.find((s) => s.id === "edit_accuracy_filter").with;
+  const sealed = parse(filters).sealed_preview;
+  assert.ok(
+    sealed.includes("packages/core/src/runtime/**") && sealed.includes("packages/studio/src/**"),
+  );
+  assert.ok(!sealed.some((glob) => glob.startsWith("packages/engine")));
 });

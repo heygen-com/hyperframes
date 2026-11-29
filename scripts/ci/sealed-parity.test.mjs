@@ -11,6 +11,7 @@ import {
   filesByPackage,
   gate,
   readManifest,
+  sealedDefault,
   sealedDefaults,
   unranTests,
   verdicts,
@@ -117,6 +118,16 @@ test("the gate refuses a sealed Studio default while any behaviour is not at par
   assert.equal(refused.ok, false);
   assert.match(refused.lines.at(-1), /refused: Studio preview sealed by default/);
   assert.equal(gate(compare(rows.slice(0, 1), passed, passed), defaults).ok, true);
+});
+
+test("a sealed or unreadable default counts as sealed for the required bench gate", () => {
+  assert.equal(sealedDefault(sealedDefaults(read)).sealed, false);
+  const sealed = sealedDefaults((path) => (path === STUDIO ? sealedStudio(path) : read(path)));
+  assert.equal(sealedDefault(sealed).sealed, true);
+  const unreadable = sealedDefaults((path) =>
+    path === STUDIO ? "export const X = 1;" : read(path),
+  );
+  assert.equal(sealedDefault(unreadable).sealed, true);
 });
 
 test("a default the gate can no longer read fails it", () => {

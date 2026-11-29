@@ -137,6 +137,20 @@ export function sealedDefaults(read) {
   });
 }
 
+/** Whether any default is sealed; one that can no longer be read counts as sealed, so a check fails closed. */
+export function sealedDefault(defaults) {
+  const sealed = defaults.filter((d) => d.sealed !== false);
+  return {
+    sealed: sealed.length > 0,
+    lines: sealed.length
+      ? sealed.map(
+          (d) =>
+            `${d.surface} ${d.sealed ? "is sealed by default" : `default unreadable in ${d.file}`}`,
+        )
+      : ["every default is unsealed"],
+  };
+}
+
 export function gate(parity, defaults) {
   const unreadable = defaults.filter((d) => d.sealed === null);
   if (unreadable.length > 0)
@@ -146,7 +160,7 @@ export function gate(parity, defaults) {
     };
   const sealed = defaults.filter((d) => d.sealed);
   const failing = parity.filter((row) => row.verdict !== "parity");
-  // The merge queue's required edit accuracy gate refuses a sealed regression there.
+  // The merge queue's required edit accuracy gate refuses a sealed drop there while a default is sealed.
   const refusing = failing.filter((row) => row.verdict !== "not measured");
   const lines = [`${parity.length - failing.length} of ${parity.length} behaviours at parity`];
   for (const row of failing) lines.push(`  ${row.verdict}: ${row.id} (${row.behaviour})`);
@@ -221,14 +235,25 @@ function gateDefaults(_rows, [parityFile]) {
   return report(result.lines, console.log, result.ok);
 }
 
-const COMMANDS = { run: runMode, compare: compareModes, gate: gateDefaults };
+// Exits 0 when a default is sealed, so a shell step can ask `if sealed-parity.mjs sealed-default`.
+function isSealedDefault() {
+  const result = sealedDefault(sealedDefaults(readRepo));
+  return report(result.lines, console.log, result.sealed);
+}
+
+const COMMANDS = {
+  run: runMode,
+  compare: compareModes,
+  gate: gateDefaults,
+  "sealed-default": isSealedDefault,
+};
 
 function main([command, ...args]) {
   const { rows, problems } = readManifest(readRepo(MANIFEST));
   if (command === "check") return check(rows, problems);
   if (Object.hasOwn(COMMANDS, command)) return COMMANDS[command](rows, args);
   console.error(
-    "usage: sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | compare <unsealed> <sealed> <out> | gate <parity>",
+    "usage: sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | compare <unsealed> <sealed> <out> | gate <parity> | sealed-default",
   );
   return 2;
 }

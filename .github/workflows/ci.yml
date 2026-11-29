@@ -85,6 +85,7 @@ jobs:
       gcp_beginframe: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.gcp_beginframe }}
       studio: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.studio }}
       edit_accuracy: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.edit_accuracy }}
+      sealed_preview: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.sealed_preview }}
       # The previews the edit accuracy bench measures: the merge queue's sealed one as well.
       edit_accuracy_previews: ${{ github.event_name == 'merge_group' && '["unsealed","sealed"]' || '["unsealed"]' }}
     steps:
@@ -223,12 +224,21 @@ jobs:
           base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || steps.base.outputs.sha }}
           predicate-quantifier: some-with-excludes
           filters: |
+            # What a sealed preview runs: a sealed drop fails the required bench gate only when one of these changed.
+            sealed_preview:
+              - "packages/core/src/runtime/**"
+              - "packages/studio/src/**"
+              - "packages/studio-server/src/**"
+              - "packages/studio/tests/sealed-parity/**"
+              - "scripts/ci/sealed-parity.mjs"
             edit_accuracy:
               - "packages/studio/src/**"
               - "packages/studio/index.html"
               - "packages/studio/vite.*.ts"
               - "packages/studio/public/**"
               - "packages/studio/tests/e2e/edit-accuracy/**"
+              - "packages/studio/tests/sealed-parity/manifest.json"
+              - "scripts/ci/sealed-parity.mjs"
               - "packages/studio/tests/e2e/webmcp-host.mjs"
               - "packages/studio-server/src/**"
               - "packages/core/src/**"
@@ -1553,12 +1563,21 @@ jobs:
           verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate/gate.json 2>/dev/null)
           echo "::error::${verdict:-The edit accuracy gate could not finish; see its log.}"
           exit 1
-      # The sealed preview is not the default: a sealed drop refuses a sealed default in the parity row, not this PR.
-      - name: Report a sealed drop
+      # A sealed drop fails this required check for a change to what a sealed preview runs, or while a default is
+      # sealed; any other change only gets a warning, so a sealed flake cannot drop it from the queue.
+      - name: Report a sealed drop, and fail on it when the change reaches a sealed preview
         if: steps.sealed.conclusion != 'skipped' && steps.sealed.outputs.exit_code != '0'
+        shell: bash
+        env:
+          SEALED_PREVIEW_CHANGED: ${{ needs.changes.outputs.sealed_preview }}
         run: |
-          verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate-sealed/gate.json 2>/dev/null)
-          echo "::warning::Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
+          verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate-sealed/gate.json 2>/dev/null || true)
+          message="Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
+          if [ "$SEALED_PREVIEW_CHANGED" = true ] || node scripts/ci/sealed-parity.mjs sealed-default; then
+            echo "::error::${message}"
+            exit 1
+          fi
+          echo "::warning::${message}"
 
   smoke-global-install:
     name: "Smoke: global install"
