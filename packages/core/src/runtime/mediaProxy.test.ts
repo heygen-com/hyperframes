@@ -17,12 +17,14 @@ import {
   swapToProxy,
   type MediaCodecMapEntry,
 } from "./mediaProxy";
+import { createMockTimeline } from "./runtimeSeekFixture.test-helpers";
 import { deriveCodecMapKey } from "./mediaSourceLookup";
 import { escapeCssString } from "./editingElement";
 import type { PreviewSourceFacts } from "../previewProxyBox";
 import { recordOpenedAtInPoint, unproxiedSrc } from "./proxySrc";
 
-vi.mock("./bridge", () => ({
+vi.mock("./bridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./bridge")>()),
   postRuntimeMessage: vi.fn(),
 }));
 
@@ -1940,6 +1942,53 @@ describe("preview quality: lighter copies of heavy files", () => {
       showStillWhenDue(el, false);
       expect(el.hasAttribute("poster")).toBe(false);
       showStillWhenDue(el, true);
+      expect(
+        new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
+      ).toBe("5.0");
+    });
+
+    // fails without the fix: a job a new source or quality had made obsolete still put its old still up.
+    it("puts up no still for a copy job a new source or quality made obsolete", async () => {
+      for (const obsolete of [
+        (el: HTMLVideoElement) => el.setAttribute("src", "/other.mp4"),
+        (_: HTMLVideoElement, staged: { setPreviewQuality: (level: number) => void }) =>
+          staged.setPreviewQuality(0.5),
+      ]) {
+        const staged = await waitingForItsCopy(making);
+        const media = await import("./media");
+        const clip = {
+          el: staged.el,
+          start: 0,
+          mediaStart: 4,
+          duration: 10,
+          end: 10,
+          volume: null,
+        };
+        media.syncRuntimeMedia({
+          clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
+          ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
+        });
+        obsolete(staged.el, staged);
+        staged.showStillWhenDue(staged.el, true);
+        expect(staged.el.getAttribute("poster")).toBeNull();
+        cleanUp();
+      }
+    });
+
+    // fails without the fix: the runtime's pass never asked, so a paused seek onto a held clip showed nothing until
+    // the copy's next poll.
+    it("puts its still up on a paused seek into its window, through the runtime's own pass", async () => {
+      const { el } = await waitingForItsCopy(making);
+      const root = document.createElement("div");
+      Object.assign(root.dataset, { compositionId: "main", root: "true", duration: "10" });
+      Object.assign(el.dataset, { start: "0", duration: "10", mediaStart: "4" });
+      document.body.append(root);
+      root.append(el);
+      window.__timelines = { main: createMockTimeline(10) };
+      const { initSandboxRuntimeModular } = await import("./init");
+      initSandboxRuntimeModular();
+      expect(el.hasAttribute("poster")).toBe(false);
+      window.__player!.seek(1);
       expect(
         new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
       ).toBe("5.0");

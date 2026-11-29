@@ -637,7 +637,10 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   );
   const light = lightFacts !== undefined;
   noteCopy(el, "making", null, light);
-  const still = light && !held ? undefined : () => showStill(el, originalSrc, variant, box, light);
+  const still =
+    light && !held
+      ? undefined
+      : () => void (live() && showStill(el, originalSrc, variant, box, light));
   if (still) stillsWhenDue.set(el, still);
   const served = await waitForServedProxy(
     proxiedSrc,
