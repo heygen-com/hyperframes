@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   applyConcreteGpuScreenshotClamp,
   _setDownloadFetchForTests,
@@ -36,6 +36,7 @@ import {
   getFfmpegBinary,
   getFfprobeBinary,
   encodeAac,
+  resolveHeadlessShellPath,
 } from "@hyperframes/engine";
 import { recomputePlanHashFromPlanDir } from "../render/stages/freezePlan.js";
 import { defaultLogger } from "../../logger.js";
@@ -635,6 +636,11 @@ describe("plan() and PRODUCER_FORCE_SCREENSHOT=auto", () => {
   it.skipIf(process.platform !== "linux")(
     "locks screenshot capture for every chunk when the page has a WebGL canvas",
     async () => {
+      // Only chrome-headless-shell has BeginFrame; any other browser plans the same for every page.
+      if (!basename(resolveHeadlessShellPath() ?? "").startsWith("chrome-headless-shell")) {
+        console.warn("[plan.test] skipping the auto capture lock test: no chrome-headless-shell");
+        return;
+      }
       const webgl = FIXTURE_HTML.replace("</body>", `${WEBGL_CANVAS}</body>`);
       expect(webgl).not.toBe(FIXTURE_HTML);
       expect(await planLockedCapture(webgl, "auto-webgl", "auto")).toEqual({
