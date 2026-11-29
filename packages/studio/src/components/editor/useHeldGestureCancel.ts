@@ -1,12 +1,7 @@
 import type { RefObject } from "react";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { matchesKey } from "../../player/components/studioShortcuts";
-
-function focusMovedIntoAFrameOnThePage(): boolean {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return active instanceof HTMLIFrameElement;
-}
+import { focusMovedIntoAFrameOnThePage } from "../../utils/focusMovedIntoAFrame";
 
 /** Cancels a held gesture that loses the window, the tab or the overlay, or meets Escape. */
 export function useHeldGestureCancel(
