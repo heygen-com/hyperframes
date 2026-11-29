@@ -1,5 +1,6 @@
 import { mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
 import { CaptureDirRefusedError } from "./captureErrors.js";
 import { removeTreeBestEffort } from "@hyperframes/core/remove-tree";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
@@ -42,6 +43,7 @@ export function writeCaptureFileSync(
     return publishCaptureFileSync(path, data, normalized);
   }
   writeFileSync(path, data, { ...normalized, mode: 0o600 });
+  rememberSavedFile(path);
 }
 
 function hasCode(error: unknown, ...codes: string[]): boolean {

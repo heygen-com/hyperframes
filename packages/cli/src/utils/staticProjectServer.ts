@@ -29,6 +29,7 @@ import {
 } from "@hyperframes/studio-server/request-identity";
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
+import { savedThisRun } from "./savedThisRun.js";
 import { injectMediaCodecMap } from "./compositionServer.js";
 import {
   resolveProxy,
@@ -415,7 +416,8 @@ export async function serveStaticProjectHtml(
       const filePath = resolve(root, requestPath);
       const rel = relative(root, filePath);
       if (rel.startsWith("..") || isAbsolute(rel)) continue; // traversal guard; try next root
-      if (isPrivateFileUnder(root, filePath, isStudioPrivatePath)) continue;
+      if (isPrivateFileUnder(root, filePath, isStudioPrivatePath) || savedThisRun(filePath))
+        continue;
       if (existsSync(filePath)) {
         if (proxyRequest) {
           void serveProxyRequest(
