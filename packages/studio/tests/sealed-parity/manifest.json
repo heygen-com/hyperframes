@@ -344,8 +344,27 @@
     },
     {
       "id": "undo-structural",
-      "behaviour": "An undo that adds, removes or renames an element",
-      "tests": []
+      "behaviour": "An undo that adds, removes or renames an element reloads the preview",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that adds an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that removes an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that renames an element"
+        }
+      ]
     },
     {
       "id": "layers-after-undo-restack",
@@ -482,7 +501,14 @@
     {
       "id": "thumbnails",
       "behaviour": "Thumbnails",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/clipThumbnails.sealed.test.ts",
+          "name": "timeline thumbnails in a %s preview"
+        }
+      ]
     },
     {
       "id": "copy-paste",
@@ -563,8 +589,15 @@
     },
     {
       "id": "captions-grading-hotkeys",
-      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after a reload",
-      "tests": []
+      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.ts",
+          "name": "a selected layer's canvas keys in a %s preview"
+        }
+      ]
     }
   ]
 }
