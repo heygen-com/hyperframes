@@ -187,7 +187,14 @@ const REFUSAL_CODE =
 function afterOrigin(url: string): string {
   try {
     const parsed = new URL(url);
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`.toLowerCase();
+    const written = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    let decoded = "";
+    try {
+      decoded = decodeURIComponent(written);
+    } catch {
+      // A link that does not decode is compared as written only.
+    }
+    return `${written}\n${decoded}`.toLowerCase();
   } catch {
     return url.toLowerCase();
   }
@@ -254,6 +261,15 @@ async function describeRefusal(
     Object.entries(named).filter(
       ([, value]) => value && !requested.some((url) => url.includes(value.toLowerCase())),
     ),
+  );
+}
+
+function isFinalHttpRefusal(error: unknown): error is UrlDownloadError {
+  return (
+    error instanceof UrlDownloadError &&
+    !error.retryable &&
+    error.status !== undefined &&
+    error.status >= 400
   );
 }
 
@@ -1599,6 +1615,10 @@ async function runDownloadAttempt(
     let classified: UrlDownloadError;
     if (callerAborted) {
       classified = new UrlDownloadError("cancelled", false, "Download cancelled");
+    } else if (isFinalHttpRefusal(error)) {
+      // The server already answered; a time limit that ran out while the
+      // refusal was being read must not turn it into a timeout that is retried.
+      classified = error;
     } else if (pastDeadline) {
       classified = new UrlDownloadError(
         "timeout",

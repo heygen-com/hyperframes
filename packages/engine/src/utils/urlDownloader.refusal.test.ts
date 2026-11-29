@@ -141,6 +141,54 @@ describe("a refused download's line", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("stays a refusal, not retried, when the attempt's time limit ends while the body is read", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(new ReadableStream<Uint8Array>({}), {
+          status: 403,
+          headers: { server: "AmazonS3" },
+        }),
+    );
+    _setDownloadFetchForTests(fetchMock as never);
+    const dir = mkdtempSync(join(tmpdir(), "hf-url-refusal-"));
+    dirs.push(dir);
+    const events: UrlDownloadTelemetry[] = [];
+    await expect(
+      downloadToTemp(URL_ASKED, dir, 100, undefined, undefined, {
+        onTelemetry: (event) => events.push(event),
+      }),
+    ).rejects.toMatchObject({ kind: "http_rejected", retryable: false, status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      expect.objectContaining({ failureKind: "http_rejected", status: 403, refusedBy: "AmazonS3" }),
+    ]);
+  });
+
+  it("leaves out a value the link carries percent-encoded", async () => {
+    _setDownloadFetchForTests(
+      vi.fn(
+        async () =>
+          new Response(xml("SecretPart"), { status: 403, headers: { server: "SecretPart" } }),
+      ) as never,
+    );
+    const dir = mkdtempSync(join(tmpdir(), "hf-url-refusal-"));
+    dirs.push(dir);
+    const events: UrlDownloadTelemetry[] = [];
+    await expect(
+      downloadToTemp(
+        "https://media.example/a.mp4?k=%53ecretPart",
+        dir,
+        5_000,
+        undefined,
+        undefined,
+        {
+          onTelemetry: (event) => events.push(event),
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(JSON.stringify(events)).not.toContain("SecretPart");
+  });
+
   it("does not read the body of a response it asks for again", async () => {
     let pulled = false;
     const body = new ReadableStream<Uint8Array>(
