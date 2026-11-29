@@ -33,12 +33,26 @@
     {
       "id": "player-iphone-audio",
       "behaviour": "The player keeps sound when the frame may not autoplay (iPhone)",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player's film is heard when its frame may not start sound"
+        }
+      ]
     },
     {
       "id": "player-video-pixels",
       "behaviour": "The player keeps a video's pixels readable for effects",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player keeps a video's pixels readable for effects"
+        }
+      ]
     },
     {
       "id": "select-click",
