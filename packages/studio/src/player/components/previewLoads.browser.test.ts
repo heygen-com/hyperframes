@@ -6,12 +6,13 @@ import { closeTestChrome, launchTestChrome } from "../../../tests/chromeTestUtil
 import { buildStudioBundle } from "../../../tests/sealedPreviewHarness";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import type { MountedPlayer } from "../../../tests/playerMount";
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
 const ORIGIN = "http://studio.test";
 const TOKEN = "t".repeat(43);
-// The player's load check gives up after 30 s on Linux; the late film's runtime starts after that.
+// The player's load check gives up after 30 s on Linux; the slow runtime file answers after that.
 const LINUX_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 const RUNTIME_LATE_MS = 32_000;
@@ -27,30 +28,32 @@ beforeAll(async () => {
 
 afterAll(() => closeTestChrome(browser));
 
-/** A two-clip film as Studio's server answers a project preview: the second clip shows from 1 s. */
-function film(runtimeScript: string): string {
-  return `<!doctype html><html><head><meta charset="UTF-8" />
-    <meta name="hyperframes-studio-preview" content="1" /></head>
+type Host = { mounted: MountedPlayer };
+
+const RUNTIME_TAG = `<script ${RUNTIME_BOOTSTRAP_ATTR}="1" src="/runtime.js"></script>`;
+// Links the runtime once the page has loaded, so the player's check starts before the runtime can answer.
+const RUNTIME_AT_LOAD = `<script>addEventListener("load", () => {
+  const s = document.createElement("script");
+  s.setAttribute("${RUNTIME_BOOTSTRAP_ATTR}", "1");
+  s.src = "/runtime.js";
+  document.head.append(s);
+});</script>`;
+
+/** A two-clip film as Studio's server answers a project preview: clip b shows from 1 s. */
+const film = (head: string, body = "") => `<!doctype html><html><head>${head}
+    <meta charset="UTF-8" /><meta name="hyperframes-studio-preview" content="1" /></head>
     <body style="margin:0">
     <div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="1920" data-height="1080">
       <div id="a" class="clip" data-start="0" data-duration="4" data-track-index="1" style="width:200px;height:200px;background:#f00"></div>
       <div id="b" class="clip" data-start="1" data-duration="3" data-track-index="2" style="width:200px;height:200px;background:#00f"></div>
-    </div>
-    ${runtimeScript}</body></html>`;
-}
+    </div>${body}</body></html>`;
 
-const runtimeNow = () => `<script>${runtime}</script>`;
-const runtimeLate = () =>
-  `<script>addEventListener("load", () => setTimeout(() => {
-    const s = document.createElement("script"); s.src = "/runtime.js"; document.head.append(s);
-  }, ${RUNTIME_LATE_MS}));</script>`;
-
-async function openStudio(mode: string, html: string, userAgent?: string) {
+async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
   const page: Page = await browser.newPage();
-  if (userAgent) {
+  if (runtimeDelayMs) {
     const cdp = await page.createCDPSession();
     await cdp.send("Emulation.setUserAgentOverride", {
-      userAgent,
+      userAgent: LINUX_UA,
       platform: "Linux",
       userAgentMetadata: {
         platform: "Linux",
@@ -76,21 +79,24 @@ async function openStudio(mode: string, html: string, userAgent?: string) {
   };
   await page.setRequestInterception(true);
   page.on("request", (request) => {
-    const file = files[new URL(request.url()).pathname];
+    const path = new URL(request.url()).pathname;
+    const file = files[path];
     if (!file) return void request.respond({ status: 404, body: "" });
-    void request.respond({
-      status: 200,
-      contentType: file.type,
-      headers: { "Access-Control-Allow-Origin": "*" },
-      body: file.body,
-    });
+    const answer = () =>
+      request.respond({
+        status: 200,
+        contentType: file.type,
+        headers: { "Access-Control-Allow-Origin": "*" },
+        body: file.body,
+      });
+    if (path === "/runtime.js" && runtimeDelayMs) setTimeout(answer, runtimeDelayMs);
+    else void answer();
   });
   await page.goto(`${ORIGIN}/`);
   await page.evaluate(bundle);
   await page.evaluate((sealed) => {
-    const w = window as unknown as {
+    const w = window as unknown as Host & {
       hfStudio: { mountPlayer(host: HTMLElement, id: string, sealed: boolean): MountedPlayer };
-      mounted: MountedPlayer;
     };
     w.mounted = w.hfStudio.mountPlayer(document.getElementById("app")!, "p", sealed);
   }, mode === "sealed");
@@ -98,35 +104,28 @@ async function openStudio(mode: string, html: string, userAgent?: string) {
 }
 
 async function filmFrame(page: Page): Promise<Frame> {
-  const handle = await page.waitForFunction(() =>
-    (window as unknown as { mounted: MountedPlayer }).mounted.frame(),
-  );
+  const handle = await page.waitForFunction(() => (window as unknown as Host).mounted.frame());
   return (await handle.asElement()!.contentFrame())!;
 }
 
 const shown = (page: Page) =>
-  page.waitForFunction(
-    () => (window as unknown as { mounted: MountedPlayer }).mounted.readyToShow,
-    {
-      timeout: 60_000,
-    },
-  );
+  page.waitForFunction(() => (window as unknown as Host).mounted.readyToShow, { timeout: 60_000 });
 
 const state = (page: Page) =>
   page.evaluate(() => {
-    const m = (window as unknown as { mounted: MountedPlayer }).mounted;
+    const m = (window as unknown as Host).mounted;
     return { sealed: m.sealed(), errors: m.errors, errorShown: m.errorShown() };
   });
 
 it.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) => {
-  const { page } = await openStudio(mode, film(runtimeNow()));
+  const { page } = await openStudio(mode, film(RUNTIME_TAG));
   await shown(page);
   expect(await state(page)).toEqual({ sealed: mode === "sealed", errors: [], errorShown: false });
   const frame = await filmFrame(page);
   const secondClipShown = () =>
     frame.evaluate(() => getComputedStyle(document.getElementById("b")!).visibility !== "hidden");
   expect(await secondClipShown()).toBe(false);
-  await page.evaluate(() => (window as unknown as { mounted: MountedPlayer }).mounted.play());
+  await page.evaluate(() => (window as unknown as Host).mounted.play());
   await frame.waitForFunction(
     () => (window as unknown as { __player: { getTime(): number } }).__player.getTime() > 1.2,
     { timeout: 10_000 },
@@ -138,11 +137,10 @@ it.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) 
 it.each(MODES)(
   "a %s preview whose runtime answers after the player's load check still comes up",
   async (mode) => {
-    const { page } = await openStudio(mode, film(runtimeLate()), LINUX_UA);
-    await page.waitForFunction(
-      () => (window as unknown as { mounted: MountedPlayer }).mounted.errors.length > 0,
-      { timeout: 60_000 },
-    );
+    const { page } = await openStudio(mode, film("", RUNTIME_AT_LOAD), RUNTIME_LATE_MS);
+    await page.waitForFunction(() => (window as unknown as Host).mounted.errors.length > 0, {
+      timeout: 60_000,
+    });
     await shown(page);
     const after = await state(page);
     expect(after.sealed).toBe(mode === "sealed");

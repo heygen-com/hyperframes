@@ -12,7 +12,6 @@ export interface MountedPlayer {
   sealed(): boolean;
   /** Plays through the adapter Studio's transport resolves for the frame. */
   play(): void;
-  time(): number;
   errorShown(): boolean;
 }
 
@@ -26,7 +25,6 @@ export function mountPlayer(host: HTMLElement, projectId: string, sealed: boolea
     frame: () => iframe,
     sealed: () => !!iframe && previewFrameOpaque(iframe),
     play: () => adapter()?.play(),
-    time: () => adapter()?.getTime() ?? 0,
     errorShown: () => !!host.querySelector('[data-testid="composition-preview-error"]'),
   };
   createRoot(host).render(
