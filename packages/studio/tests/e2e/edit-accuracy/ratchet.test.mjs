@@ -76,6 +76,7 @@ describe("quarantine", () => {
     const failing = [run("a", 9), run("a", 9), run("a", 9), run("b")];
     expect(gate(base, base, failing, q)).toMatchObject({ regressed: [], ok: true });
     expect(gate(base, base, failing, {})).toMatchObject({ regressed: ["a"], ok: false });
+    expect(gate(base, base, failing, {}).results).toEqual({ a: false, b: true });
     const fresh = baseline({});
     expect(gate(fresh, fresh, [run("a"), run("b")], q)).toMatchObject({
       unbanked: ["b"],

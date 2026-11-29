@@ -149,6 +149,41 @@ test("a sealed default is refused for a bench that differs, not for one this run
   assert.equal(gate(compare(bench, passed, benchIn({ ok: false })), defaults).ok, false);
 });
 
+const scaled = [
+  {
+    id: "scaled",
+    behaviour: "scale resize",
+    tests: [{ kind: EDIT_ACCURACY, cases: "^resize-scale-" }],
+  },
+];
+const scaledIn = (results) =>
+  verdicts(scaled, { testResults: [] }, "sealed", { ok: false, results });
+
+test("a bench row with cases reads only those cases, and passes when all of them passed", () => {
+  assert.deepEqual(readManifest(JSON.stringify({ rows: scaled })).problems, []);
+  const passed = scaledIn({ "resize-scale-a": true, "resize-scale-b": true, "move-x": false });
+  assert.deepEqual(passed, { "edit accuracy bench > ^resize-scale-": "passed" });
+  const oneFailed = scaledIn({ "resize-scale-a": true, "resize-scale-b": false, "move-x": true });
+  assert.equal(compare(scaled, passed, oneFailed)[0].verdict, "differs");
+  const none = compare(scaled, passed, scaledIn({ "move-x": true }));
+  assert.deepEqual(unranTests(none), [
+    "row scaled: edit accuracy bench > ^resize-scale- was missing",
+  ]);
+  assert.equal(
+    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed", { ok: false }))[0]
+      .verdict,
+    "differs",
+  );
+  assert.equal(
+    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed"))[0].verdict,
+    "not measured",
+  );
+  const bad = [{ id: "bad", behaviour: "b", tests: [{ kind: EDIT_ACCURACY, cases: "(" }] }];
+  assert.deepEqual(readManifest(JSON.stringify({ rows: bad })).problems, [
+    'row bad: bench cases "(" is not a pattern',
+  ]);
+});
+
 test("each package's test files run once, in one call per package", () => {
   const twice = [
     { id: "a", behaviour: "x", tests: [select, { ...select, name: "other" }] },
