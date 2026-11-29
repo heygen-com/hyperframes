@@ -120,7 +120,7 @@ export function createViteAdapter(
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
   } = {},
-): PreviewApiAdapter {
+) {
   const histories = historyCache((projectDir) =>
     openHistory({ projectDir, historyRoot }).catch((error: unknown) => {
       console.warn(`[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`);
@@ -462,5 +462,5 @@ export function createViteAdapter(
       }
       return items;
     },
-  };
+  } satisfies PreviewApiAdapter;
 }
