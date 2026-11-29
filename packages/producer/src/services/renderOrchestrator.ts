@@ -3634,7 +3634,10 @@ async function executeRenderPipeline(input: {
     // screenshot mode when the first BeginFrame stalled (SwiftShader
     // heavy-layer comps) — flip the sequencer's capture routing to match so
     // calibration and capture stages never issue another BeginFrame.
-    if (probeResult.beginFrameStalled && !captureForceScreenshot) {
+    if (
+      (probeResult.beginFrameStalled || probeResult.acceleratedCanvasScreenshot) &&
+      !captureForceScreenshot
+    ) {
       captureForceScreenshot = true;
       updateCaptureObservability({ forceScreenshot: captureForceScreenshot });
     }
@@ -3651,6 +3654,7 @@ async function executeRenderPipeline(input: {
       totalFrames,
       compositionHash,
       beginFrameStalled: probeResult.beginFrameStalled,
+      acceleratedCanvasScreenshot: probeResult.acceleratedCanvasScreenshot,
     });
 
     // Opt-in: one full-canvas video is composited by ffmpeg instead of injected frame by frame.

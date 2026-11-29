@@ -608,6 +608,52 @@ describe("plan() and page motion blur (R19)", () => {
   }, 60_000);
 });
 
+describe("plan() and PRODUCER_FORCE_SCREENSHOT=auto", () => {
+  const WEBGL_CANVAS =
+    '<canvas id="gl" width="32" height="32"></canvas>' +
+    '<script>document.getElementById("gl").getContext("webgl");</script>';
+
+  const planLockedCapture = async (html: string, name: string, requested: string | undefined) => {
+    const dir = join(runRoot, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), html, "utf-8");
+    const planDir = join(runRoot, `${name}-plan`);
+    const previous = process.env.PRODUCER_FORCE_SCREENSHOT;
+    if (requested === undefined) delete process.env.PRODUCER_FORCE_SCREENSHOT;
+    else process.env.PRODUCER_FORCE_SCREENSHOT = requested;
+    try {
+      await plan(dir, { fps: 30, width: 320, height: 240, format: "mp4" }, planDir);
+    } finally {
+      if (previous === undefined) delete process.env.PRODUCER_FORCE_SCREENSHOT;
+      else process.env.PRODUCER_FORCE_SCREENSHOT = previous;
+    }
+    const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
+    return { captureMode: meta.captureMode ?? null, forceScreenshot: meta.forceScreenshot ?? null };
+  };
+
+  // BeginFrame capture exists only on Linux, so only there is there a choice to lock.
+  it.skipIf(process.platform !== "linux")(
+    "locks screenshot capture for every chunk when the page has a WebGL canvas",
+    async () => {
+      const webgl = FIXTURE_HTML.replace("</body>", `${WEBGL_CANVAS}</body>`);
+      expect(webgl).not.toBe(FIXTURE_HTML);
+      expect(await planLockedCapture(webgl, "auto-webgl", "auto")).toEqual({
+        captureMode: "screenshot",
+        forceScreenshot: true,
+      });
+      expect(await planLockedCapture(FIXTURE_HTML, "auto-plain", "auto")).toEqual({
+        captureMode: "beginframe",
+        forceScreenshot: false,
+      });
+      expect(await planLockedCapture(webgl, "false-webgl", "false")).toEqual({
+        captureMode: "beginframe",
+        forceScreenshot: false,
+      });
+    },
+    120_000,
+  );
+});
+
 describe("buildChunkSlices", () => {
   it("produces consecutive non-overlapping ranges covering all frames", () => {
     const slices = buildChunkSlices(700, 3, 240);

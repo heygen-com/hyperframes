@@ -162,6 +162,38 @@ export interface ProbeStageResult {
    * local so downstream capture stages follow.
    */
   beginFrameStalled: boolean;
+  /**
+   * True when `PRODUCER_FORCE_SCREENSHOT=auto` chose screenshot capture: the page holds a
+   * WebGL or WebGPU canvas and GL is software. The probe session has already been relaunched
+   * in screenshot mode; the caller must capture the whole render the same way.
+   */
+  acceleratedCanvasScreenshot: boolean;
+}
+
+/** True when the open page's document holds a canvas that took a WebGL or WebGPU context. */
+async function pageHasAcceleratedCanvas(
+  page: Pick<CaptureSession["page"], "evaluate">,
+): Promise<boolean> {
+  const found: unknown = await page.evaluate(() => {
+    const seen: unknown = Reflect.get(window, "__hfAcceleratedCanvases");
+    return (
+      seen instanceof WeakSet &&
+      Array.from(document.querySelectorAll("canvas")).some((canvas) => seen.has(canvas))
+    );
+  });
+  return found === true;
+}
+
+/** `PRODUCER_FORCE_SCREENSHOT=auto` only decides when capture would otherwise be BeginFrame on software GL. */
+function checksAcceleratedCanvasForCaptureMode(
+  cfg: Pick<EngineConfig, "screenshotForAcceleratedCanvas" | "browserGpuMode">,
+  forceScreenshot: boolean,
+): boolean {
+  return (
+    cfg.screenshotForAcceleratedCanvas === true &&
+    !forceScreenshot &&
+    cfg.browserGpuMode === "software"
+  );
 }
 
 export function hasScriptedAudioVolumeAutomation(html: string, audioCount: number): boolean {
@@ -582,6 +614,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
   let lengthSource: ReportedLengthSource | null =
     input.composition.duration > 0 ? { from: "declared" } : null;
   let beginFrameStalled = false;
+  let acceleratedCanvasScreenshot = false;
+  const checksAcceleratedCanvas = checksAcceleratedCanvasForCaptureMode(cfg, forceScreenshot);
   let lastBrowserConsole: string[] = [];
 
   const probeStart = Date.now();
@@ -599,6 +633,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
   const needsBrowser =
     cfg.videoLayerPassthrough ||
     input.measuresShownBoxes === true ||
+    checksAcceleratedCanvas ||
     probeRequiresBrowser({
       durationSeconds: composition.duration,
       unresolvedCompositionCount: compiled.unresolvedCompositions.length,
@@ -620,6 +655,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       if (hasInsertedMedia) reasons.push("runtime-created or source-mutated media");
       if (hasVariableMedia) reasons.push("variable-bound media source(s)");
       if (input.measuresShownBoxes) reasons.push("video(s) larger than the canvas");
+      if (checksAcceleratedCanvas) reasons.push("capture mode depends on the page's canvases");
 
       log.info("Launching browser for composition probe...", {
         reasons,
@@ -738,6 +774,24 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       }
       lastBrowserConsole = probeSession.browserConsoleBuffer;
 
+      const screenshotServerUrl = fileServer.url;
+      const reopenInScreenshotMode = async (open: CaptureSession): Promise<CaptureSession> => {
+        lastBrowserConsole = open.browserConsoleBuffer;
+        await closeCaptureSession(open).catch(() => {});
+        const reopened = await createCaptureSession(
+          screenshotServerUrl,
+          join(workDir, "probe-screenshot"),
+          captureOpts,
+          null,
+          { ...probeCfg, forceScreenshot: true },
+        );
+        probeSession = reopened;
+        await probeStep("opening the film in the browser", () => initializeSession(reopened));
+        assertNotAborted();
+        lastBrowserConsole = reopened.browserConsoleBuffer;
+        return reopened;
+      };
+
       // One bounded BeginFrame: on SwiftShader some heavy-layer comps stall the first one indefinitely, and
       // `--workers N` renders skip the calibration that catches it. On a stall, relaunch in screenshot mode and set
       // `beginFrameStalled` so the whole render captures by screenshot; healthy comps pay one extra frame.
@@ -773,20 +827,21 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
               "screenshot capture throughout.",
             { probeTimeoutMs },
           );
-          lastBrowserConsole = probeSession.browserConsoleBuffer;
-          await closeCaptureSession(probeSession).catch(() => {});
-          probeSession = await createCaptureSession(
-            fileServer.url,
-            join(workDir, "probe-screenshot"),
-            captureOpts,
-            null,
-            { ...probeCfg, forceScreenshot: true },
-          );
-          const reopening = probeSession;
-          await probeStep("opening the film in the browser", () => initializeSession(reopening));
-          assertNotAborted();
-          lastBrowserConsole = probeSession.browserConsoleBuffer;
+          probeSession = await reopenInScreenshotMode(probeSession);
         }
+      }
+
+      if (
+        checksAcceleratedCanvas &&
+        probeSession.launchCaptureMode === "beginframe" &&
+        (await pageHasAcceleratedCanvas(probeSession.page))
+      ) {
+        acceleratedCanvasScreenshot = true;
+        log.info(
+          "[Render] The page has a WebGL or WebGPU canvas and GL is software; " +
+            "the render will use screenshot capture throughout.",
+        );
+        probeSession = await reopenInScreenshotMode(probeSession);
       }
 
       // Bind the session only after the BeginFrame fallback, which may close the
@@ -1182,6 +1237,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
     totalFrames,
     browserProbeMs,
     beginFrameStalled,
+    acceleratedCanvasScreenshot,
   };
 }
 

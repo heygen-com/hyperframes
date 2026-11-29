@@ -489,6 +489,34 @@ describe("resolveConfig", () => {
       expect(config.forceScreenshot).toBe(false);
     });
 
+    it("PRODUCER_FORCE_SCREENSHOT=auto leaves BeginFrame on and marks the per-page choice", () => {
+      setEnv("PRODUCER_BROWSER_GPU_MODE", "software");
+      setEnv("PRODUCER_FORCE_SCREENSHOT", "auto");
+      const config = resolveConfig();
+      expect(config.forceScreenshot).toBe(false);
+      expect(config.forceScreenshotExplicitlyOptedOut).toBe(true);
+      expect(config.screenshotForAcceleratedCanvas).toBe(true);
+    });
+
+    it("unset, true and false never mark the per-page choice", () => {
+      setEnv("PRODUCER_BROWSER_GPU_MODE", "software");
+      const resolved = [undefined, "true", "false"].map((value) => {
+        if (value === undefined) unsetEnv("PRODUCER_FORCE_SCREENSHOT");
+        else setEnv("PRODUCER_FORCE_SCREENSHOT", value);
+        const config = resolveConfig();
+        return [
+          config.forceScreenshot,
+          config.forceScreenshotExplicitlyOptedOut,
+          config.screenshotForAcceleratedCanvas,
+        ];
+      });
+      expect(resolved).toEqual([
+        [true, undefined, undefined],
+        [true, undefined, undefined],
+        [false, true, undefined],
+      ]);
+    });
+
     it("explicit programmatic opt-out is honored on software", () => {
       setEnv("PRODUCER_BROWSER_GPU_MODE", "software");
       unsetEnv("PRODUCER_FORCE_SCREENSHOT");
@@ -553,6 +581,11 @@ describe("resolveConfig", () => {
         ) as NodeJS.ProcessEnv;
         expect(shouldClampToScreenshotForConcreteGpu("software", false, env)).toBe(true);
       }
+    });
+
+    it("treats PRODUCER_FORCE_SCREENSHOT=auto as an opt-out on software", () => {
+      const env = { PRODUCER_FORCE_SCREENSHOT: "auto" } as NodeJS.ProcessEnv;
+      expect(shouldClampToScreenshotForConcreteGpu("software", false, env)).toBe(false);
     });
 
     it("honors the programmatic opt-out via opts.programmaticOptOut on software", () => {

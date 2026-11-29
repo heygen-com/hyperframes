@@ -1877,6 +1877,95 @@ describe("runProbeStage — transient browser error retry (#1687)", () => {
     expect(result.beginFrameStalled).toBe(true);
   });
 
+  async function runAutoCaptureMode(input: {
+    pageHasAcceleratedCanvas: boolean;
+    cfg?: Record<string, unknown>;
+    stageForceScreenshot?: boolean;
+  }) {
+    resetRetryMocks();
+    capturedCfgs.length = 0;
+    let canvasChecks = 0;
+    pageEvaluateHandler = async (fn) => {
+      if (String(fn).includes("__hfAcceleratedCanvases")) {
+        canvasChecks += 1;
+        return input.pageHasAcceleratedCanvas;
+      }
+      return {
+        timelineKeys: [],
+        hfDuration: 5,
+        gsapLoaded: false,
+        totalDurationMs: 5000,
+        __hf: {},
+      };
+    };
+    const { runProbeStage } = await import("./probeStage.js");
+    const probeInput = makeProbeInput({
+      cfgForceScreenshot: input.stageForceScreenshot ?? false,
+      stageForceScreenshot: input.stageForceScreenshot ?? false,
+    });
+    Object.assign(probeInput.cfg, { screenshotForAcceleratedCanvas: true }, input.cfg);
+    const result = await runProbeStage(probeInput);
+    return { result, canvasChecks };
+  }
+
+  it("auto capture mode switches to screenshot for a WebGL or WebGPU canvas on software GL", async () => {
+    const { result } = await runAutoCaptureMode({ pageHasAcceleratedCanvas: true });
+
+    expect(result.acceleratedCanvasScreenshot).toBe(true);
+    expect(result.beginFrameStalled).toBe(false);
+    expect(createSessionCallCount).toBe(2);
+    expect(closedSessions).toEqual([createdSessions[0]]);
+    expect(capturedCfgs[0]).toMatchObject({ forceScreenshot: false });
+    expect(capturedCfgs[1]).toMatchObject({ forceScreenshot: true });
+    expect(result.probeSession).toBe(createdSessions[1]);
+    expect(durationProbeSessions).toEqual([createdSessions[1]]);
+  });
+
+  it("auto capture mode keeps BeginFrame when the page has no WebGL or WebGPU canvas", async () => {
+    const { result, canvasChecks } = await runAutoCaptureMode({ pageHasAcceleratedCanvas: false });
+
+    expect(canvasChecks).toBe(1);
+    expect(result.acceleratedCanvasScreenshot).toBe(false);
+    expect(createSessionCallCount).toBe(1);
+    expect(capturedCfgs[0]).toMatchObject({ forceScreenshot: false });
+    expect(result.probeSession?.launchCaptureMode).toBe("beginframe");
+  });
+
+  it("auto capture mode keeps BeginFrame on hardware GL even with a WebGL canvas", async () => {
+    const { result, canvasChecks } = await runAutoCaptureMode({
+      pageHasAcceleratedCanvas: true,
+      cfg: { browserGpuMode: "hardware" },
+    });
+
+    expect(canvasChecks).toBe(0);
+    expect(result.acceleratedCanvasScreenshot).toBe(false);
+    expect(createSessionCallCount).toBe(1);
+    expect(result.probeSession?.launchCaptureMode).toBe("beginframe");
+  });
+
+  it("without the auto value a WebGL canvas on software GL is never looked for", async () => {
+    const { result, canvasChecks } = await runAutoCaptureMode({
+      pageHasAcceleratedCanvas: true,
+      cfg: { screenshotForAcceleratedCanvas: undefined },
+    });
+
+    expect(canvasChecks).toBe(0);
+    expect(result.acceleratedCanvasScreenshot).toBe(false);
+    expect(createSessionCallCount).toBe(1);
+    expect(result.probeSession?.launchCaptureMode).toBe("beginframe");
+  });
+
+  it("auto capture mode does not look at the page when screenshot is already chosen", async () => {
+    const { result, canvasChecks } = await runAutoCaptureMode({
+      pageHasAcceleratedCanvas: true,
+      stageForceScreenshot: true,
+    });
+
+    expect(canvasChecks).toBe(0);
+    expect(result.acceleratedCanvasScreenshot).toBe(false);
+    expect(createSessionCallCount).toBe(1);
+  });
+
   it("retries once on a transient 'Navigating frame was detached' error and succeeds", async () => {
     await runWithTransientInitializeError("Navigating frame was detached");
   });

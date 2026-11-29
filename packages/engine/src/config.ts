@@ -115,6 +115,12 @@ export interface EngineConfig {
    * the runtime probe fires). Not intended to be set by callers.
    */
   forceScreenshotExplicitlyOptedOut?: boolean;
+  /**
+   * INTERNAL. Set to `true` by `resolveConfig` for `PRODUCER_FORCE_SCREENSHOT=auto`:
+   * capture as with `false`, except that a page holding a WebGL or WebGPU canvas is
+   * captured by screenshot when the browser's GL is software. Not intended to be set by callers.
+   */
+  screenshotForAcceleratedCanvas?: boolean;
   /** How long a BeginFrame capture may take to draw its first frame before the render retries by screenshot. */
   beginFrameFirstFrameDeadlineMs?: number;
   /**
@@ -351,6 +357,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "expectedChromiumMajor",
   "pageSideCompositingAutoDisabled",
   "forceScreenshotExplicitlyOptedOut",
+  "screenshotForAcceleratedCanvas",
   "beginFrameFirstFrameDeadlineMs",
   "streamingEncodeAutoDisabledOnWin32Compound",
   "runtimeManifestPath",
@@ -542,6 +549,7 @@ function validateOptionalEngineConfigFields(config: Record<string, unknown>): vo
   for (const field of [
     "pageSideCompositingAutoDisabled",
     "forceScreenshotExplicitlyOptedOut",
+    "screenshotForAcceleratedCanvas",
     "streamingEncodeAutoDisabledOnWin32Compound",
   ] as const) {
     if (config[field] !== undefined && typeof config[field] !== "boolean") {
@@ -1073,8 +1081,11 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
   //
   // Explicit opt-out (env or programmatic override) is honored so BeginFrame-
   // on-software debugging remains possible.
+  // `auto` opts out the same way as `false`; the per-page choice is made once the page is open.
+  Object.assign(merged, autoCaptureFields(env("PRODUCER_FORCE_SCREENSHOT")));
   const explicitForceScreenshotOptOut =
-    env("PRODUCER_FORCE_SCREENSHOT") === "false" || overrides?.forceScreenshot === false;
+    optsOutOfSoftwareScreenshot(env("PRODUCER_FORCE_SCREENSHOT")) ||
+    overrides?.forceScreenshot === false;
   // Persist provenance so the concrete-resolved-GPU helper can honor the
   // programmatic opt-out too — at that point `forceScreenshot === false` is
   // otherwise ambiguous between default and explicit opt-out.
@@ -1157,6 +1168,17 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
   };
 }
 
+/** The `PRODUCER_FORCE_SCREENSHOT` values that keep BeginFrame capture on software GL. */
+function optsOutOfSoftwareScreenshot(requested: string | undefined): boolean {
+  return requested === "false" || requested === "auto";
+}
+
+function autoCaptureFields(
+  requested: string | undefined,
+): Pick<EngineConfig, "screenshotForAcceleratedCanvas"> {
+  return requested === "auto" ? { screenshotForAcceleratedCanvas: true } : {};
+}
+
 /**
  * Runtime-resolved companion to the software-GPU screenshot clamp in
  * `resolveConfig`. Returns `true` iff callers should treat this render as
@@ -1186,7 +1208,7 @@ export function shouldClampToScreenshotForConcreteGpu(
   if (currentForceScreenshot) return false;
   if (resolvedGpuMode !== "software") return false;
   if (opts.programmaticOptOut) return false;
-  return env["PRODUCER_FORCE_SCREENSHOT"] !== "false";
+  return !optsOutOfSoftwareScreenshot(env["PRODUCER_FORCE_SCREENSHOT"]);
 }
 
 /**

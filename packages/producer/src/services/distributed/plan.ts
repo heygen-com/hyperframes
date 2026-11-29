@@ -1428,6 +1428,8 @@ async function compilePlanComposition(
     assertNotAborted();
     logPlanStage(log, "reference_background", stageStarted);
   }
+  // Every chunk must capture the way the plan chose, so the choice is locked here.
+  if (probeResult.acceleratedCanvasScreenshot) forceScreenshot = true;
   compiled = probeResult.compiled;
   job.strictVariablesChecked = probeResult.strictVariablesChecked;
   job.duration = probeResult.duration;
