@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { Window } from "happy-dom";
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -72,32 +73,42 @@ function playablePreview(mode: ParityMode) {
     return {
       iframe,
       // Studio cannot listen inside a sealed frame: a key pressed there reaches nothing of Studio's.
-      frameKeys: new EventTarget(),
+      pressInFrame: (_key: KeyboardEventInit) => {},
       played: () => actions.filter((action) => action === "play").length,
       reload,
       reportTimeline,
     };
   }
+  // Its own window, as a real frame's page has: a key there reaches Studio only through what Studio attaches.
   const page = () => {
-    const { adapter, win } = makeAdapterWindow();
-    const { addEventListener: _add, removeEventListener: _remove, ...rest } = win;
-    return { adapter, frameWindow: Object.assign(new EventTarget(), rest) };
+    const { adapter } = makeAdapterWindow();
+    const frameWindow = Object.assign(new Window({ url: "http://localhost/" }), {
+      __player: adapter,
+    });
+    closers.push(() => void frameWindow.happyDOM.close());
+    return { adapter, frameWindow };
   };
   let shown = page();
-  const iframe = makeFakeIframe(shown.frameWindow);
+  const iframe = makeFakeIframe(shown.frameWindow as unknown as Record<string, unknown>);
   iframe.src = "http://localhost/api/projects/demo/preview";
+  const showPage = () => {
+    for (const [name, value] of [
+      ["contentWindow", shown.frameWindow],
+      ["contentDocument", shown.frameWindow.document],
+    ] as const)
+      Object.defineProperty(iframe, name, { value, configurable: true });
+  };
+  showPage();
   const reload = () => {
     shown = page();
-    Object.defineProperty(iframe, "contentWindow", {
-      value: shown.frameWindow,
-      configurable: true,
-    });
+    showPage();
     iframe.dispatchEvent(new Event("load"));
   };
   return {
     iframe,
-    get frameKeys() {
-      return shown.frameWindow as EventTarget;
+    pressInFrame: (key: KeyboardEventInit) => {
+      const { document: page, KeyboardEvent: FrameKeyboardEvent } = shown.frameWindow;
+      page.body.dispatchEvent(new FrameKeyboardEvent("keydown", key));
     },
     played: () => shown.adapter.play.mock.calls.length,
     reload,
@@ -151,11 +162,17 @@ function mountStudio(host: HTMLIFrameElement) {
 
 /** The user clicks into the preview, which blurs Studio's window, then presses Space where focus ended up. */
 async function clickThenSpace(mode: ParityMode, shown: Preview) {
+  // The reclaim each preview sync queues lands before the click, so only the click's own handling can move focus.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   focus.on = shown.iframe;
   act(() => void window.dispatchEvent(new Event("blur")));
   if (mode === "sealed") await vi.waitFor(() => expect(focus.on).toBeNull());
-  const space = new KeyboardEvent("keydown", { key: " ", code: "Space", cancelable: true });
-  act(() => void (focus.on ? shown.frameKeys : window).dispatchEvent(space));
+  const init = { key: " ", code: "Space", cancelable: true, bubbles: true };
+  act(() =>
+    focus.on
+      ? shown.pressInFrame(init)
+      : void window.dispatchEvent(new KeyboardEvent("keydown", init)),
+  );
 }
 
 describe.each(MODES)("playback keys in a %s preview", (mode) => {
