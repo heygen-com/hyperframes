@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
 import { openEdit, type Editing } from "../../tests/inlineTextFixture";
 import { buildStudioBundle } from "../../tests/sealedPreviewHarness";
+import { loaded } from "../../tests/sealedPreviewSequence";
 import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -54,6 +55,8 @@ async function typeAndEnd(
       const text = (window as unknown as Editing).__text;
       return text.controls().session === null && !text.pending();
     });
+    // A failed first save draws the file again with a reload.
+    await loaded(studio, frame);
     await frame.waitForFunction(() => !document.getElementById("t")!.isContentEditable);
     const file = await studio.evaluate(() => {
       const text = (window as unknown as Editing).__text;
@@ -112,7 +115,7 @@ it.each(MODES)(
     expect(await typeAndEnd(mode, ["Big news"], "Enter", { fail: true })).toEqual({
       saved: "Launch day news",
       writes: [],
-      reported: [expect.any(String)],
+      reported: [expect.stringContaining("write refused")],
       canvas: "Launch day news",
     });
   },

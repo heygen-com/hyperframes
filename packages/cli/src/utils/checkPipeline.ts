@@ -60,7 +60,8 @@ import {
   type MotionFrame,
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
-import { auditCraft } from "./craftAudit.js";
+import type { StageProbe } from "./blankSpan.js";
+import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
@@ -1582,6 +1583,20 @@ function wholeCompositionKeepsMoving(assertions: MotionAssertion[]): boolean {
   );
 }
 
+async function craftFilmFacts(
+  driver: CheckAuditDriver,
+): Promise<Pick<CraftAuditInput, "soundSources" | "blankAllowed">> {
+  if (!driver.collectCraftFilm) return { soundSources: null, blankAllowed: true };
+  const { soundSources, blankAllowed } = await driver.collectCraftFilm();
+  return { soundSources, blankAllowed };
+}
+
+function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
+  const { stageIsEmpty } = driver;
+  if (!stageIsEmpty) return undefined;
+  return async (time) => stageIsEmpty(await frameAt(driver, time));
+}
+
 function disabledCraft(): CraftResult {
   return { enabled: false, step: 0, samples: 0, findings: [] };
 }
@@ -1696,9 +1711,7 @@ export async function runAuditGrid(
           frames: collected.craftFrames,
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
-          soundSources: analysing.collectCraftFilm
-            ? (await analysing.collectCraftFilm()).soundSources
-            : null,
+          ...(await craftFilmFacts(analysing)),
           stillnessJudgedElsewhere:
             noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
         },
@@ -1707,6 +1720,7 @@ export async function runAuditGrid(
           if (!analysing.collectCraftFrame) throw new Error("craft sampling unavailable");
           return analysing.collectCraftFrame(time);
         },
+        stageProbe(analysing),
       )
     : disabledCraft();
   if (options.components?.length) {
