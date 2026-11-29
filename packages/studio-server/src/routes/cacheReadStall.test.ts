@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,12 @@ import { Hono } from "hono";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildWaveformCacheKey } from "../helpers/waveform.js";
 import { createPreviewDocumentStore } from "../helpers/previewDocumentStore.js";
-import { fastIndexPath, writeCopyIndex } from "../helpers/proxyCacheKey.js";
+import {
+  contentCopyKey,
+  fastIndexPath,
+  sourceSizeBytes,
+  writeCopyIndex,
+} from "../helpers/proxyCacheKey.js";
 import { getProxyCachePath, resolveProxy } from "../helpers/proxyTranscoder.js";
 import { registerPreviewRoutes } from "./preview";
 import { registerWaveformRoutes } from "./waveform";
@@ -23,8 +29,11 @@ import { stubAdapter } from "./stubAdapter.test-helpers";
 // A project folder whose disk stops answering for `stall.ms` on every call inside it, sync or async. Each stall keeps
 // how many pings landed while it waited: none means the server's thread was held.
 const stall = vi.hoisted(() => ({ ms: 0, under: "", pings: 0, spans: [] as number[] }));
+// A read by file descriptor counts too: the descriptor says nothing about where its file is.
 const stalls = (path: unknown) =>
-  stall.ms > 0 && typeof path === "string" && path.startsWith(`${stall.under}${sep}`);
+  stall.ms > 0 &&
+  (typeof path === "number" ||
+    (typeof path === "string" && path.startsWith(`${stall.under}${sep}`)));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -154,6 +163,47 @@ it("finding a video's preview copy keeps the thread running while each read wait
   });
   expect(found).toBe(earlier);
   expect(stalls).toBeGreaterThanOrEqual(3);
+  expect(held).toBe(0);
+});
+
+// fails without the fix: the source was opened, and up to 16 MB of it read, with sync calls before a copy was made.
+it.each([
+  ["small", 5],
+  ["over 16 MB", 17 * 1024 * 1024],
+])(
+  "a %s source's content key keeps the thread running while its disk waits",
+  async (_size, bytes) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-cache-stall-"));
+    roots.push(dir);
+    const source = join(dir, "clip.mp4");
+    const content = Buffer.alloc(bytes, "v");
+    writeFileSync(source, content);
+    const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+    let key: unknown;
+    const { stalls, held } = await pingedThroughStalls(dir, async () => {
+      key = await contentCopyKey(source, "v1", "h264", undefined, new AbortController().signal);
+    });
+    // The key names copies already on disk: it must not change.
+    expect(key).toBe(sha([sha(content), "v1", "h264", ""].join("\0")));
+    expect(stalls).toBeGreaterThanOrEqual(1);
+    expect(held).toBe(0);
+  },
+);
+
+// fails without the fix: a failed copy's report opened its source with a sync call.
+it("a source's size is read while its disk waits, and a missing one has none", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-cache-stall-"));
+  roots.push(dir);
+  writeFileSync(join(dir, "clip.mp4"), "video");
+  let sizes: unknown;
+  const { stalls, held } = await pingedThroughStalls(dir, async () => {
+    sizes = [
+      await sourceSizeBytes(join(dir, "clip.mp4")),
+      await sourceSizeBytes(join(dir, "gone.mp4")),
+    ];
+  });
+  expect(sizes).toEqual([5, undefined]);
+  expect(stalls).toBeGreaterThanOrEqual(2);
   expect(held).toBe(0);
 });
 

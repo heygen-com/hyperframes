@@ -525,12 +525,12 @@ export function sourceFolderKind(sourcePath: string): SourceFolderKind {
 }
 
 /** What a failure report needs about the source, without its name or folder. */
-function describeSource(
+async function describeSource(
   sourcePath: string,
   metadata: Awaited<ReturnType<typeof probeMediaMetadata>>,
-): string {
+): Promise<string> {
   const { codecName, pixelFormat, colorTransfer } = metadata.color;
-  const megabytes = sourceSizeBytes(sourcePath);
+  const megabytes = await sourceSizeBytes(sourcePath);
   return [
     metadata.kind,
     codecName,
@@ -547,10 +547,10 @@ function describeSource(
 }
 
 /** A copy's failure message ends with the source it was made from; other errors pass through. */
-function withSource(err: unknown, describe: () => string): unknown {
+async function withSource(err: unknown, describe: () => Promise<string>): Promise<unknown> {
   if (err instanceof ProxyTranscodeError && err.name === "ProxyTranscodeError") {
     return new ProxyTranscodeError(
-      `${err.message} (source: ${describe()})`,
+      `${err.message} (source: ${await describe()})`,
       err.exitCode,
       err.stderrTail,
     );
@@ -916,7 +916,7 @@ async function runFfmpeg(
       onDone: (doneSeconds) => onProgress({ doneSeconds, totalSeconds }),
     });
   } catch (err) {
-    throw withSource(err, () => describeSource(sourcePath, metadata));
+    throw await withSource(err, () => describeSource(sourcePath, metadata));
   }
 }
 

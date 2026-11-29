@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, fstatSync, openSync, readFileSync } from "node:fs";
-import { stat as statAsync } from "node:fs/promises";
+import { open, stat as statAsync } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { formatPreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
@@ -44,25 +43,25 @@ export async function contentCopyKey(
   signal: AbortSignal,
 ): Promise<string> {
   const hash = createHash("sha256");
-  const fd = openSync(sourcePath, "r");
+  const file = await open(sourcePath, "r");
   try {
-    if (fstatSync(fd).size <= SMALL_FILE_BYTES) hash.update(readFileSync(fd));
+    if ((await file.stat()).size <= SMALL_FILE_BYTES) hash.update(await file.readFile());
     else
-      for await (const chunk of createReadStream(sourcePath, { fd, autoClose: false, signal }))
+      for await (const chunk of file.createReadStream({ autoClose: false, signal }))
         hash.update(chunk);
   } finally {
-    closeSync(fd);
+    await file.close();
   }
   return digest(hash.digest("hex"), version, variant, boxPart(box));
 }
 
-export function sourceSizeBytes(sourcePath: string): number | undefined {
+export async function sourceSizeBytes(sourcePath: string): Promise<number | undefined> {
   try {
-    const fd = openSync(sourcePath, "r");
+    const file = await open(sourcePath, "r");
     try {
-      return fstatSync(fd).size;
+      return (await file.stat()).size;
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   } catch {
     return undefined;
