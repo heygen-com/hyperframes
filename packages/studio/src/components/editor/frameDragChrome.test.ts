@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
 import { describePreviewElements, queryPreviewElements } from "../../player/lib/previewElements";
-import { previewRequest } from "../../player/lib/previewChannel";
+import { frameAccepts, previewRequest } from "../../player/lib/previewChannel";
 import { standInFor } from "./previewSelection";
 import type { DomEditSelection } from "./domEditing";
 import { applyManualOffsetDragDraft, createManualOffsetDragMember } from "./manualOffsetDrag";
@@ -59,8 +59,8 @@ const studioBox = () => overlay().querySelector<HTMLElement>("[data-dom-edit-sel
 const frameHost = () => document.querySelector("html > [data-hf-ignore]");
 const frameBox = () => root!.firstElementChild!.firstElementChild!.firstElementChild as HTMLElement;
 
-async function sealedDrag() {
-  const { iframe } = sealedPreviewFrame();
+async function sealedDrag(options?: Parameters<typeof sealedPreviewFrame>[0]) {
+  const { iframe } = sealedPreviewFrame(options);
   const handle = (await queryPreviewElements(iframe, "#card"))!.matches[0]!.handle;
   const element = standInFor(iframe, (await describePreviewElements(iframe, [handle]))![0]!);
   const rect = { left: 10, top: 20, width: 100, height: 50, editScaleX: 1, editScaleY: 1 };
@@ -76,18 +76,80 @@ async function sealedDrag() {
   return { iframe, member: made.member };
 }
 
+/** Paints in the frame once its runtime has said it takes chrome, as it has long before a pointer first moves. */
+async function paintInFrame(iframe: HTMLIFrameElement, held: () => boolean) {
+  paintChromeInFrameWhile(iframe, overlay(), held);
+  await frameAccepts(iframe).asked;
+}
+
 const frames = (n: number) =>
   new Promise<void>((done) => {
     const next = (left: number) => requestAnimationFrame(() => (left ? next(left - 1) : done()));
     next(n);
   });
 
+type Request = { id: number; kind: string; params?: Record<string, unknown> };
+
+/** The runtime as 0.9.104 shipped it: `hello` names no extras, and a draft with `chrome` is refused whole. */
+function runtimeBeforeFrameChrome() {
+  const refused: Request[] = [];
+  const drawn: Request[] = [];
+  const wrapHandedOverPort = (port: MessagePort) => {
+    let listener: ((event: MessageEvent) => void) | null = null;
+    const answer = (data: unknown) => listener?.(new MessageEvent("message", { data }));
+    port.onmessage = (event) => {
+      const result = (event.data as { result?: Record<string, unknown> }).result;
+      if (result) delete result.accepts;
+      answer(event.data);
+    };
+    return {
+      postMessage: (data: Request & { v: number }) => {
+        if (data.kind === "draft" && data.params && "chrome" in data.params) {
+          refused.push(data);
+          return answer({ v: data.v, id: data.id, ok: false, code: "invalid-params" });
+        }
+        if (data.kind === "draft") drawn.push(data);
+        port.postMessage(data);
+      },
+      start: () => port.start(),
+      close: () => port.close(),
+      get onmessage() {
+        return listener;
+      },
+      set onmessage(next: ((event: MessageEvent) => void) | null) {
+        listener = next;
+      },
+    } as unknown as MessagePort;
+  };
+  return { wrapHandedOverPort, refused, drawn };
+}
+
+// fails without the fix: frameDragChrome.test.ts "on a runtime from before the frame painted chrome ...": every draft
+// carried chrome, which that runtime refuses whole, so the element never moved.
+describe("a sealed drag on a runtime from before the frame painted chrome", () => {
+  it("sends its drafts without chrome, so they land, and Studio keeps its whole chrome", async () => {
+    const old = runtimeBeforeFrameChrome();
+    const { iframe, member } = await sealedDrag({ wrapHandedOverPort: old.wrapHandedOverPort });
+    await paintInFrame(iframe, () => true);
+    applyManualOffsetDragDraft(member, 10, 0);
+    applyManualOffsetDragDraft(member, 30, 0);
+    await vi.waitFor(() =>
+      expect(document.getElementById("card")!.style.translate).toContain("30"),
+    );
+    await frames(2);
+    expect(old.drawn.length).toBeGreaterThan(0);
+    expect(old.refused).toEqual([]);
+    expect(frameHost()).toBeNull();
+    expect(plane().style.clipPath).toBe("");
+  });
+});
+
 // fails without the fix: a sealed drag's outline stayed in Studio, a compositor frame apart from the layer.
 describe("a sealed drag's chrome", () => {
   it("is painted by the frame with each draft at that step's place, and Studio keeps only what is outside", async () => {
     const { iframe, member } = await sealedDrag();
     let held = true;
-    paintChromeInFrameWhile(iframe, overlay(), () => held);
+    await paintInFrame(iframe, () => held);
     applyManualOffsetDragDraft(member, 10, 0);
     await vi.waitFor(() => expect(frameHost()).not.toBeNull());
     await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
@@ -111,7 +173,7 @@ describe("a sealed drag's chrome", () => {
   it("is left to Studio when the frame would refuse the copy, and the drafts still land", async () => {
     plane().innerHTML = "<div></div>".repeat(70);
     const { iframe, member } = await sealedDrag();
-    paintChromeInFrameWhile(iframe, overlay(), () => true);
+    await paintInFrame(iframe, () => true);
     applyManualOffsetDragDraft(member, 10, 0);
     await vi.waitFor(() => expect(chromeSent(iframe).length).toBeGreaterThan(0));
     await vi.waitFor(() => expect(document.getElementById("card")!.style.translate).not.toBe(""));
@@ -124,7 +186,7 @@ describe("a sealed drag's chrome", () => {
 
   it("goes back to Studio when a later copy would be refused, and the drafts still land", async () => {
     const { iframe, member } = await sealedDrag();
-    paintChromeInFrameWhile(iframe, overlay(), () => true);
+    await paintInFrame(iframe, () => true);
     applyManualOffsetDragDraft(member, 10, 0);
     await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
     plane().insertAdjacentHTML("beforeend", "<div></div>".repeat(70));
@@ -139,7 +201,7 @@ describe("a sealed drag's chrome", () => {
   // fails without the fix: the frame dropped a place it had no copy for, and Studio stayed clipped with no outline.
   it("is sent whole again when the frame lost its copy mid-drag", async () => {
     const { iframe, member } = await sealedDrag();
-    paintChromeInFrameWhile(iframe, overlay(), () => true);
+    await paintInFrame(iframe, () => true);
     applyManualOffsetDragDraft(member, 10, 0);
     await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
     await previewRequest(iframe, "draft", { drafts: [], chrome: null });
@@ -153,15 +215,24 @@ describe("a sealed drag's chrome", () => {
     expect(chromeSent(iframe).filter((chrome) => chrome?.nodes)).toHaveLength(2);
   });
 
+  it("reaches the frame when the drag's first draft went before the runtime said it takes it", async () => {
+    const { iframe, member } = await sealedDrag();
+    paintChromeInFrameWhile(iframe, overlay(), () => true);
+    applyManualOffsetDragDraft(member, 10, 0);
+    await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
+    expect(chromeSent(iframe)[0]).toBeUndefined();
+    expect(chromeSent(iframe).find((chrome) => chrome?.nodes)?.nodes).toHaveLength(1);
+  });
+
   it("of a later drag stays when an earlier drag's release clears the frame", async () => {
     const { iframe, member } = await sealedDrag();
     let firstHeld = true;
-    paintChromeInFrameWhile(iframe, overlay(), () => firstHeld);
+    await paintInFrame(iframe, () => firstHeld);
     applyManualOffsetDragDraft(member, 10, 0);
     await vi.waitFor(() => expect(frameHost()).not.toBeNull());
     firstHeld = false;
     endChromeInFrameIfReleased();
-    paintChromeInFrameWhile(iframe, overlay(), () => true);
+    await paintInFrame(iframe, () => true);
     await frames(2);
     applyManualOffsetDragDraft(member, 20, 0);
     await vi.waitFor(() => expect(chromeSent(iframe).at(-1)?.nodes).toHaveLength(1));

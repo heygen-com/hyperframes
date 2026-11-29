@@ -140,6 +140,28 @@ export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClie
   return client;
 }
 
+type Accepts = { asked: Promise<ReadonlySet<string>>; known?: ReadonlySet<string> };
+const accepting = new WeakMap<EditingPortClient, Accepts>();
+
+export function frameAccepts(iframe: HTMLIFrameElement): Accepts {
+  const client = previewEditingClient(iframe);
+  const open = accepting.get(client);
+  if (open) return open;
+  const entry: Accepts = {
+    asked: previewRequest(iframe, "hello", {}).then((reply) => {
+      const listed: unknown = reply?.accepts;
+      const accepts = new Set(
+        Array.isArray(listed) ? listed.filter((a) => typeof a === "string") : [],
+      );
+      if (reply) entry.known = accepts;
+      else accepting.delete(client);
+      return accepts;
+    }),
+  };
+  accepting.set(client, entry);
+  return entry;
+}
+
 function frameColoursOnly(event: TextEditSelectionEvent): TextEditSelectionEvent {
   const { selection, caret } = event;
   return {

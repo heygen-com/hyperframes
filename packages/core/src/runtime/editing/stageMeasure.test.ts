@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installEditingAgent } from "../editingAgent";
-import { connectFrom } from "../editingAgent.test-helpers";
 import { STUDIO_PREVIEW_MARK_META } from "../../studioPreviewMark";
 import {
   locateStageKey,
@@ -154,24 +153,33 @@ describe("measureStageDocument", () => {
     ]);
   });
 
-  it("is not exposed when the document has no Studio preview mark (render pages)", async () => {
+  it("is not exposed when the document has no Studio preview mark (render pages)", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const parent = iframe.contentWindow!;
+    const handoff = vi.fn();
+    parent.postMessage = handoff as unknown as Window["postMessage"];
     const agent = installEditingAgent(parent);
-    const answers = (port: MessagePort) =>
-      new Promise<boolean>((resolve) => {
-        port.onmessage = () => resolve(true);
-        port.postMessage({ v: 2, id: 1, kind: "hello", params: {} });
-        setTimeout(() => resolve(false), 50);
-      }).finally(() => port.close());
     try {
-      expect(await answers(connectFrom(parent))).toBe(false);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: parent,
+          data: { source: "hf-parent", type: "editing-connect", v: 1 },
+        }),
+      );
+      expect(handoff).not.toHaveBeenCalled();
 
       const mark = document.createElement("meta");
       mark.name = STUDIO_PREVIEW_MARK_META;
       document.head.append(mark);
-      expect(await answers(connectFrom(parent))).toBe(true);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: parent,
+          data: { source: "hf-parent", type: "editing-connect", v: 1 },
+        }),
+      );
+      expect(handoff).toHaveBeenCalledOnce();
+      for (const call of handoff.mock.calls) (call[2] as MessagePort[])[0]?.close();
     } finally {
       agent.dispose();
     }

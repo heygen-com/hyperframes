@@ -29,7 +29,7 @@ function sealedFrame({ knowsWatch }: { knowsWatch: boolean }) {
         if (knowsWatch) return answer(event);
         const { id } = event.data;
         port.postMessage({
-          v: 2,
+          v: 1,
           id,
           ok: false,
           code: "unknown-kind",
@@ -49,7 +49,7 @@ function sealedFrame({ knowsWatch }: { knowsWatch: boolean }) {
   /** `seq` undefined sends an untagged push, as a frame that does not echo it would. */
   const push = (target: unknown, seq?: number) =>
     framePort!.postMessage({
-      v: 2,
+      v: 1,
       event: "pointer-targets",
       at: 1,
       target,
