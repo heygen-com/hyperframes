@@ -320,7 +320,31 @@
     },
     {
       "id": "undo-in-place",
-      "behaviour": "Redo, and undo of anything but a style change, shows in place",
+      "behaviour": "Redo, and undo of a clip's timing or a tween, shows in place",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a style undone and then redone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a clip's timing undone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a tween edit undone in place"
+        }
+      ]
+    },
+    {
+      "id": "undo-structural",
+      "behaviour": "An undo that adds, removes or renames an element",
       "tests": []
     },
     {
