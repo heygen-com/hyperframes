@@ -52,6 +52,8 @@ import { DEFAULT_MODEL, hasFFmpeg } from "../whisper/manager.js";
 import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import { initialModelForLanguage } from "../whisper/transcribe.js";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { browsersCannotDecode } from "@hyperframes/studio-server/media-codec-map";
+import { proxyScaleFilter } from "@hyperframes/studio-server/proxy-transcoder";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { VERSION } from "../version.js";
 import {
@@ -85,9 +87,8 @@ interface VideoMeta {
   fps: number;
   hasAudio: boolean;
   videoCodec: string;
+  pixelFormat?: string;
 }
-
-const WEB_CODECS = new Set(["h264", "vp8", "vp9", "av1"]);
 
 const DEFAULT_META: VideoMeta = {
   durationSeconds: 5,
@@ -150,6 +151,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       streams?: {
         codec_type?: string;
         codec_name?: string;
+        pix_fmt?: string;
         width?: number;
         height?: number;
         r_frame_rate?: string;
@@ -209,6 +211,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       fps,
       hasAudio,
       videoCodec: videoStream.codec_name ?? "unknown",
+      ...(videoStream.pix_fmt && { pixelFormat: videoStream.pix_fmt }),
     };
   } catch {
     return undefined;
@@ -228,8 +231,13 @@ function clipFrame(templateId: string, clip: CanvasSize | undefined): CanvasSize
   return frame.width === 1920 && frame.height === 1080 ? undefined : frame;
 }
 
-function isWebCompatible(codec: string): boolean {
-  return WEB_CODECS.has(codec.toLowerCase());
+const codecWords = (meta: VideoMeta) =>
+  meta.videoCodec === "h264" && meta.pixelFormat
+    ? `${meta.videoCodec} ${meta.pixelFormat}`
+    : meta.videoCodec;
+
+function isWebCompatible(meta: VideoMeta): boolean {
+  return !browsersCannotDecode(meta.videoCodec.toLowerCase(), meta.pixelFormat);
 }
 
 // hasFFmpeg is imported from whisper/manager.ts to avoid duplication
@@ -247,8 +255,12 @@ export function transcodeToMp4(inputPath: string, outputPath: string): Promise<b
         ...mediaInputArgs(ffmpegPath, inputPath),
         "-i",
         inputPath,
+        "-vf",
+        proxyScaleFilter(),
         "-c:v",
         "libx264",
+        "-pix_fmt",
+        "yuv420p",
         "-preset",
         "fast",
         "-crf",
@@ -535,16 +547,16 @@ async function handleVideoFile(
   }
 
   // Check codec compatibility
-  if (probed && !keepOriginal && !isWebCompatible(probed.videoCodec)) {
+  if (probed && !keepOriginal && !isWebCompatible(probed)) {
     if (interactive) {
       clack.log.warn(
         c.warn(
-          `Video codec "${terminalText(probed.videoCodec)}" is not supported by web browsers.`,
+          `Video codec "${terminalText(codecWords(probed))}" is not supported by web browsers.`,
         ),
       );
     } else {
       console.log(
-        c.warn(`Video codec "${terminalText(probed.videoCodec)}" is not supported by browsers.`),
+        c.warn(`Video codec "${terminalText(codecWords(probed))}" is not supported by browsers.`),
       );
     }
 
