@@ -75,6 +75,31 @@ function previewHtml(main = `<script>${timeline("main", "file", 120)}</script>`)
 
 const openPreview = (mode: string) => openSharedPreview(browser, studioBundle, previewHtml(), mode);
 
+/** Studio's undo of #c's left back to `left`, with the timeline script the same on both sides. */
+const undoLeftOfC = (page: Page, left: number) =>
+  page.evaluate(
+    (l, script) => {
+      const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+      const c = (at: number) =>
+        `<div id="c" data-hf-id="c" class="clip box" style="left: ${at}px; top: 500px"></div>`;
+      const file = (at: number) =>
+        `<html><body><div id="root" data-composition-id="main">${c(at)}</div><script>${script}</script></body></html>`;
+      const files = { "index.html": { previous: file(0), restored: file(l) } };
+      const reload = () => ((window as unknown as { __reloads?: number }).__reloads = 1);
+      return studio.applyUndoRestoreToPreview(
+        document.querySelector("iframe"),
+        null,
+        files,
+        2,
+        reload,
+      );
+    },
+    left,
+    timeline("main", "file", 120),
+  );
+const reloads = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __reloads?: number }).__reloads ?? 0);
+
 /** Studio's re-run of `script` at `time`: its answer now, or with `late`, "reload" if Studio falls back later. */
 function rerun(page: Page, script: string, time: number, restore: unknown[] = [], late = false) {
   return page.evaluate(
@@ -463,30 +488,6 @@ describe("late answers held in transit, sealed", () => {
       script,
       x,
     );
-  const undoLeftOfC = (page: Page, left: number) =>
-    page.evaluate(
-      (l, script) => {
-        const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
-        const c = (at: number) =>
-          `<div id="c" data-hf-id="c" class="clip box" style="left: ${at}px; top: 500px"></div>`;
-        const file = (at: number) =>
-          `<html><body><div id="root" data-composition-id="main">${c(at)}</div><script>${script}</script></body></html>`;
-        const files = { "index.html": { previous: file(0), restored: file(l) } };
-        const reload = () => ((window as unknown as { __reloads?: number }).__reloads = 1);
-        return studio.applyUndoRestoreToPreview(
-          document.querySelector("iframe"),
-          null,
-          files,
-          2,
-          reload,
-        );
-      },
-      left,
-      timeline("main", "file", 120),
-    );
-  const reloads = (page: Page) =>
-    page.evaluate(() => (window as unknown as { __reloads?: number }).__reloads ?? 0);
-
   it("drops an older explicit refusal that arrives after a newer run painted", async () => {
     const p = await openPreview("sealed");
     // A page closed under a still-waiting run rejects its evaluate.
@@ -565,6 +566,18 @@ describe("late answers held in transit, sealed", () => {
         }),
     );
     await deliver(p.page);
+    expect(await reloads(p.page)).toBe(0);
+    await p.page.close();
+  });
+});
+
+describe.each(MODES)("an undo, %s", (mode) => {
+  it("shows an undone style in place, without reloading the preview", async () => {
+    const p = await openPreview(mode);
+    expect(await undoLeftOfC(p.page, 5)).toBe("soft");
+    await expect
+      .poll(() => p.frame.evaluate(() => document.getElementById("c")!.style.left))
+      .toBe("5px");
     expect(await reloads(p.page)).toBe(0);
     await p.page.close();
   });
