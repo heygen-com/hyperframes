@@ -17,6 +17,7 @@ export default mergeConfig(
           test: {
             name: "browser",
             include: ["**/*.browser.test.ts"],
+            globalSetup: ["./tests/buildCoreRuntime.ts"],
             fileParallelism: false,
             sequence: { groupOrder: 2 },
           },
