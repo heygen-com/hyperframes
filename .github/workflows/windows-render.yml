@@ -562,7 +562,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-step-log-${{ matrix.lane }}
-          path: ${{ runner.temp }}/deadline-step.log
+          path: |
+            ${{ runner.temp }}/deadline-step.log
+            ${{ runner.temp }}/deadline-memory.log
           if-no-files-found: ignore
           retention-days: 7
 
