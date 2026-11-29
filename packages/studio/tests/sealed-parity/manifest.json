@@ -46,7 +46,7 @@
     },
     {
       "id": "element-picker-edits",
-      "behaviour": "The element picker's style, data and text edits, and the panel's reads of them, show at once",
+      "behaviour": "The element picker's style, data and text edits draw at once, and the panel reads corner radii and the source line",
       "tests": [
         {
           "kind": "vitest",
@@ -121,7 +121,7 @@
     },
     {
       "id": "move-resize-commits",
-      "behaviour": "A typed or agent size and offset, and an arrow-key nudge, land where set",
+      "behaviour": "An agent or typed size, a typed offset and an arrow-key nudge land where set",
       "tests": [
         {
           "kind": "vitest",
@@ -218,8 +218,8 @@
       "tests": []
     },
     {
-      "id": "layers-after-undo",
-      "behaviour": "The layers panel after an undo",
+      "id": "layers-after-undo-restack",
+      "behaviour": "The layers panel lists the new order after an undo restacks layers in place",
       "tests": [
         {
           "kind": "vitest",
@@ -228,6 +228,11 @@
           "name": "%s preview"
         }
       ]
+    },
+    {
+      "id": "layers-after-undo",
+      "behaviour": "The layers panel after an undo that adds, removes or renames a layer",
+      "tests": []
     },
     {
       "id": "reload-waits-for-drag",
