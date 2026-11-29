@@ -489,7 +489,7 @@
     },
     {
       "id": "grading-after-reload",
-      "behaviour": "Colour grading's unsaved grade, shader status and preset cards after the preview reloads, in place or into a new frame",
+      "behaviour": "Colour grading's unsaved grade, shader status, preset cards, hover playback and graded capture after the preview reloads, in place or into a new frame",
       "tests": [
         {
           "kind": "vitest",
@@ -500,8 +500,20 @@
       ]
     },
     {
+      "id": "playback-keys-after-reload",
+      "behaviour": "Playback keys act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/playbackKeysAfterReload.sealed.test.ts",
+          "name": "playback keys in a %s preview"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
-      "behaviour": "Playback keys, a selected layer's canvas keys, and grading's hover playback and capture after a reload",
+      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after a reload",
       "tests": []
     }
   ]
