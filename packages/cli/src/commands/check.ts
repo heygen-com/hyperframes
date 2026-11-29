@@ -271,7 +271,7 @@ const CHECK_COMMAND_ARGS = {
   craft: {
     type: "boolean",
     description:
-      "Run the craft pass (dead stretches, unread lines, silent films; enabled by default). --no-craft skips it, e.g. for a render preflight",
+      "Run the craft pass (dead stretches, blank stretches, unread lines, silent films; enabled by default). --no-craft skips it, e.g. for a render preflight",
     default: true,
   },
   strict: {
