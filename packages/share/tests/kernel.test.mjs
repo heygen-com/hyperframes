@@ -565,6 +565,23 @@ test("a snapshot with progress keys an html file as it was when read began, whil
   assert.deepEqual(read, before);
 });
 
+test("a snapshot with progress keys the html a plain one would, when it grows before the read starts", async (t) => {
+  for (const start of ["<div>Film</div>", ""]) {
+    const dir = await folder(t);
+    const page = join(dir, "index.html");
+    await writeFile(page, start);
+    let ticks = 0;
+    const read = await snapshotProject(dir, {
+      // Tick 4 is the file's stat, just before its content is read.
+      progress: () => {
+        if (++ticks === 4) appendFileSync(page, `<p>${"more ".repeat(100_000)}</p>`);
+      },
+    });
+    assert.deepEqual(read, await snapshotProject(dir));
+    assert.ok(ticks > 10, `${ticks} ticks reading ${JSON.stringify(start)} grown to 500 KB`);
+  }
+});
+
 test("a progress callback that throws fails the snapshot, wherever in the read it throws", async (t) => {
   const dir = await folder(t);
   await mkdir(join(dir, "scenes"));

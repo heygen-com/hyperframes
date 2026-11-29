@@ -55,7 +55,7 @@ async function snapshotKey(full, byContent, progress) {
     const stat = await handle.stat();
     tick();
     if (!stat.isFile()) return undefined;
-    if (full.endsWith(".html")) return contentKey(await readText(handle, stat.size, progress));
+    if (full.endsWith(".html")) return contentKey(await readText(handle, progress));
     if (byContent) return await hashFile(handle, progress);
     return `${stat.mtimeMs}:${stat.size}`;
   } catch (error) {
@@ -66,12 +66,14 @@ async function snapshotKey(full, byContent, progress) {
   }
 }
 
-// Read up to the size stat saw, as readFile does, so a writer appending meanwhile changes nothing.
-/** @param {import("node:fs/promises").FileHandle} handle @param {number} size @param {() => void} [progress] */
-async function readText(handle, size, progress) {
-  if (!progress || size === 0) return handle.readFile("utf8");
+// Measured when the read starts and bounded as readFile bounds it, so both paths key the same bytes.
+/** @param {import("node:fs/promises").FileHandle} handle @param {() => void} [progress] */
+async function readText(handle, progress) {
+  if (!progress) return handle.readFile("utf8");
+  const { size } = await handle.stat();
+  const extent = size > 0 ? { end: size - 1 } : {};
   const chunks = [];
-  const stream = handle.createReadStream({ encoding: "utf8", end: size - 1, autoClose: false });
+  const stream = handle.createReadStream({ encoding: "utf8", autoClose: false, ...extent });
   for await (const chunk of stream) {
     chunks.push(chunk);
     progress();
