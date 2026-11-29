@@ -493,6 +493,44 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     expect(mocks.scanProjectMediaCodecMap).not.toHaveBeenCalled();
   });
 
+  it("copies only the file it checked, when another takes its name during the codec probe", async () => {
+    const projectDir = mk();
+    const clip = join(projectDir, "clip.mp4");
+    writeFileSync(clip, "original-hevc-bytes");
+    const { ino } = fs.statSync(clip, { bigint: true });
+    mocks.probeAssetCodec.mockImplementationOnce(async () => {
+      writeFileSync(join(projectDir, "other.mp4"), "other bytes");
+      fs.renameSync(join(projectDir, "other.mp4"), clip);
+      return {
+        codecName: "hevc",
+        hasAlpha: false,
+        browserHostile: true,
+        representativeMime: null,
+      };
+    });
+    mocks.resolveProxy.mockRejectedValue(new FakeProxyTranscodeError("changed"));
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
+    expect(mocks.resolveProxy.mock.calls[0]?.[4]).toMatchObject({ checkedSource: { ino } });
+  });
+
+  it.each([
+    ["a picture this run saved", (copy: string) => writeCaptureFileSync(copy, "frame")],
+    ["a folder", (copy: string) => fs.mkdirSync(copy)],
+  ])("answers a copy that is %s as a missing file", async (_what, put) => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+    const copy = join(projectDir, "proxy.mp4");
+    mocks.resolveProxy.mockImplementation(async () => {
+      put(copy);
+      return copy;
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    expect((await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE)).status).toBe(404);
+  });
+
   it("leaves out a copy of what this run saved while the copy was made", async () => {
     const projectDir = mk();
     const clip = join(projectDir, "clip.mp4");
@@ -523,7 +561,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mp4"),
       "h264",
       undefined,
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -563,7 +601,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mp4"),
       "h264",
       { width: 2048, height: 1448 },
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -594,6 +632,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       expect(res.status).toBe(200);
       expect(await res.text()).toBe("transcoded-h264-bytes");
       expect(mocks.resolveProxy).toHaveBeenCalledWith(projectDir, sourcePath, "h264", undefined, {
+        checkedSource: expect.any(Object),
         signal: expect.any(AbortSignal),
       });
     },
@@ -623,7 +662,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mov"),
       "vp8",
       undefined,
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 

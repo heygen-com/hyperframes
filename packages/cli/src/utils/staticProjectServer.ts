@@ -7,6 +7,7 @@ import {
 } from "node:http";
 import { Duplex, Writable } from "node:stream";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   createReadStream,
@@ -166,6 +167,7 @@ function withOpenFile(
   let kept = false;
   try {
     file = openSync(filePath, OPEN_FILE);
+    if (savedThisRun(filePath, file) || !fstatSync(file).isFile()) return void notServed(res);
     kept = serve(file);
   } catch {
     if (!res.headersSent) res.writeHead(500);
@@ -175,10 +177,9 @@ function withOpenFile(
   }
 }
 
-function notServed(res: ServerResponse): false {
+function notServed(res: ServerResponse): void {
   res.writeHead(404);
   res.end();
-  return false;
 }
 
 function serveProjectFile(
@@ -188,7 +189,6 @@ function serveProjectFile(
   res: ServerResponse,
 ): void {
   withOpenFile(filePath, res, (file) => {
-    if (savedThisRun(filePath, file) || !fstatSync(file).isFile()) return notServed(res);
     const contentType = getMimeType(filePath);
     if (anotherSite && contentType.startsWith("text/html")) {
       serveMarkedDocument(file, res, contentType);
@@ -308,13 +308,14 @@ function serveCopy(
   res: ServerResponse,
 ): void {
   if (res.writableEnded || res.destroyed) return;
-  if (savedThisRun(source)) return void notServed(res);
+  if (savedThisRun(source)) return notServed(res);
   withOpenFile(copyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, contentType));
 }
 
 async function serveProxyRequest(
   projectDir: string,
   filePath: string,
+  checkedSource: BigIntStats,
   request: ProxyVariantRequest,
   box: PreviewProxyBox | undefined,
   autoProxy: boolean,
@@ -352,6 +353,7 @@ async function serveProxyRequest(
     const proxyPath = await resolveProxy(projectDir, filePath, variant, box, {
       signal,
       limitSeconds,
+      checkedSource,
     });
     serveCopy(filePath, proxyPath, PROXY_VARIANT_CONFIG[variant].contentType, rangeHeader, res);
   } catch (err) {
@@ -481,17 +483,21 @@ export async function serveStaticProjectHtml(
         continue;
       if (existsSync(filePath)) {
         if (proxyRequest) {
-          void serveProxyRequest(
-            projectDir,
-            filePath,
-            proxyRequest,
-            proxyBox,
-            autoProxy,
-            req.headers.range,
-            res,
-            copies.signal,
-            proxyLimits.get(filePath),
-          );
+          withOpenFile(filePath, res, (file) => {
+            void serveProxyRequest(
+              projectDir,
+              filePath,
+              fstatSync(file, { bigint: true }),
+              proxyRequest,
+              proxyBox,
+              autoProxy,
+              req.headers.range,
+              res,
+              copies.signal,
+              proxyLimits.get(filePath),
+            );
+            return false;
+          });
         } else {
           serveProjectFile(filePath, req.headers.range, anotherSite, res);
         }

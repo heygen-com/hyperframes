@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import { open, stat as statAsync } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { formatPreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
@@ -14,6 +15,10 @@ function digest(...parts: string[]): string {
 
 function boxPart(box: PreviewProxyBox | undefined): string {
   return box ? formatPreviewProxyBox(box) : "";
+}
+
+export function sourceVersion(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
 
 /** Where a source sits and when it last changed: a hit needs no reading of the file. */

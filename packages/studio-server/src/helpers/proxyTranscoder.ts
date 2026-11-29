@@ -1,9 +1,19 @@
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { utimes } from "node:fs/promises";
+import { type BigIntStats, existsSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { stat as statAsync, utimes } from "node:fs/promises";
 import os, { availableParallelism, totalmem } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { hdrToSdrToneMapFilter, type PreviewProxyBox } from "@hyperframes/core";
 import { previewToken } from "@hyperframes/core/preview-proof";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
@@ -24,6 +34,7 @@ import {
   contentIndexPath,
   fastCopyKey,
   fastIndexPath,
+  sourceVersion,
   readCopyIndex,
   sourceSizeBytes,
   writeCopyIndex,
@@ -95,9 +106,9 @@ function pieceSecret(): string {
   return UNSIGNED_PIECE_SECRET;
 }
 
-function unguessablePiecePrefix(cacheDir: string, stem: string): string {
+function unguessablePiecePrefix(cacheDir: string, stem: string, version: string): string {
   const tag = createHmac("sha256", pieceSecret())
-    .update(`proxy-picture-piece\n${stem}`)
+    .update(`proxy-picture-piece\n${stem}\n${version}`)
     .digest("hex")
     .slice(0, 32);
   return join(cacheDir, `${CHUNK_PREFIX}${stem}-${tag}-`);
@@ -294,6 +305,7 @@ export async function proxyWindowSeconds(
 
 /** One copy per cache key, shared by every caller asking for it. */
 interface ProxyJob {
+  version: string;
   cachePath: string;
   priority: boolean;
   background: boolean;
@@ -319,10 +331,18 @@ function reportProgress(job: ProxyJob, progress: ProxyProgress): void {
 }
 
 class ProxyDroppedError extends ProxyTranscodeError {
-  constructor() {
-    super("media proxy copy dropped: every caller left", null, "");
+  constructor(message = "media proxy copy dropped: every caller left") {
+    super(message, null, "");
     this.name = "ProxyDroppedError";
   }
+}
+
+const sourceChanged = () => new ProxyDroppedError("media changed while it was copied");
+
+async function sameVersion(sourcePath: string, expected?: string): Promise<string> {
+  const version = sourceVersion(await statAsync(sourcePath, { bigint: true }));
+  if (expected && version !== expected) throw sourceChanged();
+  return version;
 }
 
 let activeTranscodes = 0;
@@ -1136,13 +1156,14 @@ async function transcodeToCache(
     );
     const sameContent = await readCopyIndex(projectDir, contentIndex);
     if (sameContent) {
+      await sameVersion(absoluteSourcePath, job.version);
       await writeCopyIndex(fastIndexPath(cachePath), sameContent);
       return sameContent;
     }
     const copyMade = (path: string) => isProjectCacheFile(projectDir, path);
     const chunks = {
       projectDir,
-      prefix: unguessablePiecePrefix(cacheDir, basename(cachePath, extname(cachePath))),
+      prefix: unguessablePiecePrefix(cacheDir, parse(cachePath).name, job.version),
     };
     const release = await acquireCopyLock(
       cachePath,
@@ -1172,6 +1193,7 @@ async function transcodeToCache(
         (progress) => reportProgress(job, progress),
         () => job.background && !job.priority,
       );
+      await sameVersion(absoluteSourcePath, job.version);
       await renameWithRetryAsync(tempPath, cachePath);
       await writeCopyIndex(contentIndex, cachePath);
       maintainProxyCache(cacheDir);
@@ -1226,11 +1248,17 @@ async function lookUpCopy(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box: PreviewProxyBox | undefined,
-  limitSeconds: number | undefined,
+  options: ResolveProxyOptions,
 ) {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  const cachePath = await getCanonicalProxyCachePath(source, variant, box, limitSeconds);
-  return { source, cachePath, cached: await isProjectCacheFileAsync(source.projectDir, cachePath) };
+  const version = await sameVersion(
+    source.sourcePath,
+    options.checkedSource && sourceVersion(options.checkedSource),
+  );
+  const cachePath = await getCanonicalProxyCachePath(source, variant, box, options.limitSeconds);
+  const cached = await isProjectCacheFileAsync(source.projectDir, cachePath);
+  await sameVersion(source.sourcePath, version);
+  return { source, version, cachePath, cached };
 }
 
 const askOrder = new Map<string, Promise<unknown>>();
@@ -1252,11 +1280,10 @@ function reachQueueInAskOrder<T>(projectDir: string, looked: Promise<T>): Promis
 
 /**
  * Resolves the cached proxy variant for `absoluteSourcePath`, transcoding it at
- * most once per cache key. Concurrent calls for the same key (including a
- * pre-warm call racing an element-triggered one) share one ffmpeg child and
- * one promise; calls for different keys queue through the global concurrency
- * limiter above. Throws `ProxyTranscodeError` on failure (missing ffmpeg or a
- * nonzero exit) — callers (route handlers) decide how to surface that (502).
+ * most once per cache key: concurrent calls for a key share one ffmpeg child,
+ * other keys queue through the concurrency limiter above. Throws
+ * `ProxyTranscodeError` on failure (missing ffmpeg, a nonzero exit, a source
+ * that changed meanwhile); route handlers decide how to surface that (502).
  * A `box` makes a smaller preview-only copy with its own cache entry; without
  * one the copy keeps the source size (CLI play, static servers, publish).
  * `priority` moves the copy ahead of every normal queued copy; a `signal`
@@ -1270,9 +1297,9 @@ export async function resolveProxy(
   options: ResolveProxyOptions = {},
 ): Promise<string> {
   options.signal?.throwIfAborted();
-  const { source, cachePath, cached } = await reachQueueInAskOrder(
+  const { source, version, cachePath, cached } = await reachQueueInAskOrder(
     projectDir,
-    lookUpCopy(projectDir, absoluteSourcePath, variant, box, options.limitSeconds),
+    lookUpCopy(projectDir, absoluteSourcePath, variant, box, options),
   );
   options.signal?.throwIfAborted();
   if (cached) {
@@ -1286,6 +1313,7 @@ export async function resolveProxy(
   }
 
   let entry = inFlight.get(cachePath);
+  if (entry && entry.job.version !== version) throw sourceChanged();
   if (!entry) {
     if (!options.priority && queueIsFull()) {
       proxyActivity += 1;
@@ -1293,6 +1321,7 @@ export async function resolveProxy(
     }
     const job: ProxyJob = {
       cachePath,
+      version,
       priority: options.priority === true,
       background: options.background === true,
       callers: 0,
@@ -1490,6 +1519,7 @@ async function makeStill(
 }
 
 export interface ResolveProxyOptions {
+  checkedSource?: BigIntStats;
   limitSeconds?: number;
   /** How long this caller waits for a copy still being made (never for the lookup); then `ProxyWaitTimeoutError`. */
   waitMs?: number;

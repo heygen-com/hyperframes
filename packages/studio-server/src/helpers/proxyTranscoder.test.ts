@@ -3,6 +3,7 @@ import { MEDIA_INPUT_ARGS } from "./mediaExtensions.js";
 import os from "node:os";
 import { EventEmitter, once } from "node:events";
 import {
+  type BigIntStats,
   cpSync,
   existsSync,
   mkdirSync,
@@ -10,8 +11,11 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +24,7 @@ import { basename, dirname, join } from "node:path";
 import { hdrToSdrToneMapFilter } from "@hyperframes/core";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sourceVersion } from "./proxyCacheKey.js";
 
 const FFMPEG_PATH = "/usr/bin/ffmpeg";
 const realFfmpeg = findFfBinary("ffmpeg");
@@ -197,6 +202,138 @@ async function loadModule(
   }));
   return import("./proxyTranscoder.js");
 }
+
+describe("resolveProxy on a source that changes", () => {
+  const versionOf = (path: string) => sourceVersion(statSync(path, { bigint: true }));
+  /** Another file takes the name, then the original comes back: same bytes, size and modified time. */
+  const moveAwayAndBack = (path: string): void => {
+    const before = versionOf(path);
+    // File times move in ticks of a few milliseconds.
+    const giveUp = Date.now() + 1000;
+    while (versionOf(path) === before) {
+      if (Date.now() > giveUp) throw new Error("moving the file left its version as it was");
+      renameSync(path, `${path}.away`);
+      writeFileSync(path, "another file");
+      unlinkSync(path);
+      renameSync(`${path}.away`, path);
+    }
+  };
+  const setUp = async (durationSeconds?: number) => {
+    const { spawn, calls } = createSpawnSpy();
+    const module = await loadModule(spawn, FFMPEG_PATH, false, null, undefined, durationSeconds);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const ask = (checkedSource?: BigIntStats, path = sourcePath) =>
+      module
+        .resolveProxy(projectDir, path, "h264", undefined, { checkedSource })
+        .catch((error: unknown) => error);
+    const changed = expect.objectContaining({
+      message: "media changed while it was copied",
+    });
+    const copies = () => copiesIn(join(projectDir, ".transcode-cache"));
+    return { calls, projectDir, sourcePath, ask, changed, copies };
+  };
+
+  it("keeps no copy made while the file was moved away and back, and makes the next one", async () => {
+    const { calls, sourcePath, ask, changed, copies } = await setUp();
+    const first = ask();
+    await flush();
+    moveAwayAndBack(sourcePath);
+    succeed(calls[0]!, "a copy of another file");
+    expect(await first).toEqual(changed);
+    expect(copies()).toEqual([]);
+
+    const second = ask();
+    await answerUntilIdle(calls, (call) => succeed(call));
+    expect(readFileSync((await second) as string, "utf8")).toBe("fake-h264-bytes");
+  });
+
+  it("neither copies nor serves a file in any state but the one the caller checked", async () => {
+    const { calls, sourcePath, ask, changed, copies } = await setUp();
+    const checked = statSync(sourcePath, { bigint: true });
+    moveAwayAndBack(sourcePath);
+    expect(await ask(checked)).toEqual(changed);
+    expect(calls).toEqual([]);
+
+    const made = ask(statSync(sourcePath, { bigint: true }));
+    await answerUntilIdle(calls, (call) => succeed(call));
+    expect(copies()).toEqual([basename((await made) as string)]);
+    expect(await ask(checked)).toEqual(changed);
+  });
+
+  it("does not serve a finished copy for a file that changed while it was looked up", async () => {
+    let onKey = (_path: string): void => {};
+    vi.doMock("./proxyCacheKey.js", async (importOriginal) => {
+      const real = await importOriginal<typeof import("./proxyCacheKey.js")>();
+      const fastCopyKey: typeof real.fastCopyKey = (path, ...rest) => {
+        onKey(path);
+        return real.fastCopyKey(path, ...rest);
+      };
+      return { ...real, fastCopyKey };
+    });
+    try {
+      const { calls, ask, changed } = await setUp();
+      const made = ask();
+      await answerUntilIdle(calls, (call) => succeed(call));
+      expect(await ask()).toBe(await made);
+      onKey = moveAwayAndBack;
+      expect(await ask()).toEqual(changed);
+    } finally {
+      vi.doUnmock("./proxyCacheKey.js");
+    }
+  });
+
+  it("does not join a copy being made from another state of the file", async () => {
+    const { calls, sourcePath, ask, changed } = await setUp();
+    const first = ask();
+    await flush();
+    moveAwayAndBack(sourcePath);
+    expect(await ask(statSync(sourcePath, { bigint: true }))).toEqual(changed);
+    succeed(calls[0]!);
+    expect(await first).toEqual(changed);
+  });
+
+  it("does not file a finished copy under a file that changed while its content was read", async () => {
+    process.env.HYPERFRAMES_PROXY_MAX_CONCURRENCY = "1";
+    const { calls, projectDir, ask, changed } = await setUp();
+    const made = ask();
+    await answerUntilIdle(calls, (call) => succeed(call));
+    const other = join(projectDir, "other.mov");
+    writeFileSync(other, "other-bytes");
+    const twin = join(projectDir, "twin.mov");
+    writeFileSync(twin, "source-bytes");
+    const holdsTheSlot = ask(undefined, other);
+    await flush();
+    const waiting = ask(undefined, twin);
+    await flush();
+    moveAwayAndBack(twin);
+    succeed(calls.at(-1)!);
+    expect(await waiting).toEqual(changed);
+    await holdsTheSlot;
+    expect(await ask(undefined, twin)).toBe(await made);
+  });
+
+  it("makes every piece again once the file was moved away and back", async () => {
+    const { calls, sourcePath, ask } = await setUp(3 * PIECE_SECONDS + 5);
+    const first = ask();
+    await flush();
+    moveAwayAndBack(sourcePath);
+    succeed(calls[0]!, "a piece of another file");
+    await flush(50);
+    calls[1]!.proc.emit("close", null, "SIGKILL");
+    expect(await first).toBeInstanceOf(Error);
+    const before = calls.length;
+
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61_000 });
+    const second = ask();
+    await answerUntilIdle(calls, (call) => succeed(call));
+    vi.useRealTimers();
+    await second;
+    const starts = calls.slice(before).map((call) => call.args[call.args.indexOf("-ss") + 1]);
+    expect(starts).toContain("0");
+  });
+});
 
 describe("resolveProxy on a long source", () => {
   // Three pieces: two full ones and a last that takes the remainder.
