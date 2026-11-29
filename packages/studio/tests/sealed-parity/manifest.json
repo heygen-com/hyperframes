@@ -475,7 +475,7 @@
     {
       "id": "edit-accuracy",
       "behaviour": "Edit accuracy bench",
-      "tests": []
+      "tests": [{ "kind": "edit-accuracy" }]
     },
     {
       "id": "caption-editing",

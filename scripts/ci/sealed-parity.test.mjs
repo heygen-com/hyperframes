@@ -4,8 +4,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import {
+  checkFiles,
   compare,
   DEFAULT_READERS,
+  EDIT_ACCURACY,
   filesByPackage,
   gate,
   readManifest,
@@ -122,6 +124,31 @@ test("a default the gate can no longer read fails it", () => {
   assert.equal(gate([], defaults).ok, false);
 });
 
+const bench = [{ id: "bench", behaviour: "edit accuracy", tests: [{ kind: EDIT_ACCURACY }] }];
+const benchIn = (gate) => verdicts(bench, { testResults: [] }, "sealed", gate);
+
+test("the edit accuracy bench reads each mode's gate report, and no report as not measured", () => {
+  assert.deepEqual(readManifest(JSON.stringify({ rows: bench })).problems, []);
+  assert.deepEqual(
+    checkFiles(bench, () => false),
+    [],
+  );
+  assert.deepEqual([...filesByPackage(bench)], []);
+  const passed = benchIn({ ok: true });
+  assert.equal(compare(bench, passed, passed)[0].verdict, "parity");
+  assert.equal(compare(bench, passed, benchIn({ ok: false }))[0].verdict, "differs");
+  const queueOnly = compare(bench, passed, benchIn(null));
+  assert.equal(queueOnly[0].verdict, "not measured");
+  assert.deepEqual(unranTests(queueOnly), []);
+});
+
+test("a sealed default is refused for a bench that differs, not for one this run did not measure", () => {
+  const defaults = sealedDefaults((path) => (path === STUDIO ? sealedStudio(path) : read(path)));
+  const passed = benchIn({ ok: true });
+  assert.equal(gate(compare(bench, passed, benchIn(null)), defaults).ok, true);
+  assert.equal(gate(compare(bench, passed, benchIn({ ok: false })), defaults).ok, false);
+});
+
 test("each package's test files run once, in one call per package", () => {
   const twice = [
     { id: "a", behaviour: "x", tests: [select, { ...select, name: "other" }] },
@@ -139,7 +166,8 @@ test("each package's test files run once, in one call per package", () => {
 // Without pipefail a piped step exits with its last command's code, so `gate | tee` never fails the job.
 test("every CI step that runs the parity script fails the job when the script fails", () => {
   const jobs = Object.values(parse(read(".github/workflows/ci.yml")).jobs);
-  const steps = jobs.flatMap((job) =>
+  const action = parse(read(".github/actions/sealed-parity/action.yml")).runs;
+  const steps = [...jobs, action].flatMap((job) =>
     (job.steps ?? [])
       .filter((step) => step.run?.includes("sealed-parity.mjs"))
       .map((step) => ({ run: step.run, shell: step.shell ?? job.defaults?.run?.shell })),
