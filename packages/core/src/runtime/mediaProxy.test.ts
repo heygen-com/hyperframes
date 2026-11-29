@@ -1967,6 +1967,17 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(tick(a)).toEqual(["/a.mp4", null]);
     });
 
+    it("names only the clip playing its own file until its copy is made, and none once it plays the copy", async () => {
+      const { a, b, tick, made, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      expect([playsItsFileUntilCopy(a), playsItsFileUntilCopy(b)]).toEqual([true, false]);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+      tick(a);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
     it("still swaps the clip that played its own file to its copy once the copy is made", async () => {
       const { a, decideFileTurn, made } = await twoHeldOnScreen();
       decideFileTurn(a, true);
