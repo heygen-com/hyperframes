@@ -24,7 +24,7 @@ import { useSealedCanvasKeys, type CanvasDeleteHandler } from "./useSealedCanvas
 installReactActEnvironment();
 
 const FILM = `<div data-composition-id="main" data-width="1920" data-height="1080"><div id="target">box</div></div>`;
-const ref = <T,>(current: T) => ({ current });
+const ref = <T>(current: T) => ({ current });
 const OVERLAY_RECT = { left: 320, top: 210, width: 100, height: 50, editScaleX: 1, editScaleY: 1 };
 
 function sized<T extends Element>(element: T, [x, y, width, height]: number[]): T {
@@ -202,7 +202,7 @@ function shieldFrame() {
   onTestFinished(installPreviewKeyShield(frameWindow, {} as Window));
 }
 
-/** Presses a key where it lands, the sealed frame it was clicked into or Studio's page over an open one, until `took`. */
+/** Presses a key where it lands (the sealed frame clicked into, or Studio over an open one) until `took`. */
 async function pressUntil(mode: ParityMode, init: KeyboardEventInit, took: () => boolean) {
   await vi.waitFor(() => {
     (mode === "sealed" ? frameWindow : window).dispatchEvent(trustedKey(init));

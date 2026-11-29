@@ -404,7 +404,7 @@
         {
           "kind": "vitest",
           "package": "studio",
-          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.tsx",
+          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.ts",
           "name": "a selected layer's canvas keys in a %s preview"
         }
       ]
