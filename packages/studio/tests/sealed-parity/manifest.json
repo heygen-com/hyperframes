@@ -183,12 +183,26 @@
     {
       "id": "undo-in-place",
       "behaviour": "Undo and redo show in place",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/gsapSoftReloadWait.browser.test.ts",
+          "name": "an undo, %s"
+        }
+      ]
     },
     {
       "id": "layers-after-undo",
       "behaviour": "The layers panel after an undo",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview"
+        }
+      ]
     },
     {
       "id": "reload-waits-for-drag",

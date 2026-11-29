@@ -2,7 +2,8 @@
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PARITY_MODES as MODES, type ParityMode } from "../../../tests/parityModes";
 import { installReactActEnvironment } from "../../hooks/domSelectionTestHarness";
 import { usePreviewIframeStore } from "../../player/store/previewIframeStore";
 import { LayersPanel } from "./LayersPanel";
@@ -226,22 +227,37 @@ it("refuses to restack a sealed layer inside a locked clip, and saves nothing", 
 const restack = (z: number) =>
   `<main data-composition-id="main" data-hf-id="main"><div id="back" data-hf-id="back" style="z-index: ${z}"></div><div id="front" data-hf-id="front" style="z-index: 2"></div></main>`;
 
-// fails without the fix: an in-place undo announced nothing the panel reads, so its rows kept the old order.
-it("lists the layers in their new order after an undo restacks them in place", async () => {
-  document.body.innerHTML = restack(1);
-  (window as { __player?: unknown }).__player = { seek: () => {} };
-  const iframe = sealedPreviewFrame().iframe;
-  const rows = renderPanel(iframe);
-  await vi.waitFor(() => expect(rows()).toEqual(["Front", "Back"]));
-  // Past the panel's settle timer, so only the undo can bring the new order.
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  const page = (z: number) => `<html><body>${restack(z)}</body></html>`;
-  const reload = vi.fn();
-  const files = { "index.html": { previous: page(1), restored: page(3) } };
-  act(() => void applyUndoRestoreToPreview(iframe, "index.html", files, 0, reload));
-  await vi.waitFor(() => expect(document.getElementById("back")!.style.zIndex).toBe("3"));
-  expect(reload).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(rows()).toEqual(["Back", "Front"]));
+/** A preview of `markup` in `mode`, with a player to seek: a frame Studio reads directly, or one it cannot script. */
+function previewOf(mode: ParityMode, markup: string) {
+  if (mode === "sealed") {
+    document.body.innerHTML = markup;
+    (window as { __player?: unknown }).__player = { seek: () => {} };
+    return { iframe: sealedPreviewFrame().iframe, page: document };
+  }
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  const page = iframe.contentDocument!;
+  page.body.innerHTML = markup;
+  (iframe.contentWindow as { __player?: unknown }).__player = { seek: () => {} };
+  return { iframe, page };
+}
+
+describe.each(MODES)("%s preview", (mode) => {
+  // fails without the fix: an in-place undo announced nothing the panel reads, so its rows kept the old order.
+  it("lists the layers in their new order after an undo restacks them in place", async () => {
+    const { iframe, page: shown } = previewOf(mode, restack(1));
+    const rows = renderPanel(iframe);
+    await vi.waitFor(() => expect(rows()).toEqual(["Front", "Back"]));
+    // Past the panel's settle timer, so only the undo can bring the new order.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const page = (z: number) => `<html><body>${restack(z)}</body></html>`;
+    const reload = vi.fn();
+    const files = { "index.html": { previous: page(1), restored: page(3) } };
+    act(() => void applyUndoRestoreToPreview(iframe, "index.html", files, 0, reload));
+    await vi.waitFor(() => expect(shown.getElementById("back")!.style.zIndex).toBe("3"));
+    expect(reload).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(rows()).toEqual(["Back", "Front"]));
+  });
 });
 
 // fails without the fix: a layer picked in the Layers panel was never pressed on the canvas, so its sealed crop drew
