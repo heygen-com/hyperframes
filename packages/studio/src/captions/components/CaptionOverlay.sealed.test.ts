@@ -175,8 +175,17 @@ describe.each(MODES)("%s preview", (mode) => {
 });
 
 it("draws a typed caption position through an open frame's GSAP, keeping the word's other values", async () => {
-  const { host, boxes, page, iframe } = await openEditor(undefined, "unsealed");
-  const values = new Map<Element, Record<string, number>>();
+  const hello = `<span class="word">Hello</span>`;
+  const wrapped = `<span data-caption-wrapper="true" style="display: inline-block">${hello}</span>`;
+  const { host, boxes, page, iframe } = await openEditor(
+    `${wrapped} <span class="word">world</span>`,
+    "unsealed",
+  );
+  const wrapper = page.querySelector<HTMLElement>(".word")!.parentElement!;
+  // Values GSAP already holds for the word, which a typed X must keep.
+  const values = new Map<Element, Record<string, number>>([
+    [wrapper, { x: 0, y: 20, scale: 1.5, rotation: 10 }],
+  ]);
   (iframe.contentWindow as unknown as { gsap: unknown }).gsap = {
     set: (el: Element, props: Record<string, number>) =>
       void values.set(el, { ...values.get(el), ...props }),
@@ -191,9 +200,8 @@ it("draws a typed caption position through an open frame's GSAP, keeping the wor
     xField.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-  const wrapper = page.querySelector<HTMLElement>(".word")!.parentElement!;
   await vi.waitFor(() =>
-    expect(values.get(wrapper)).toEqual({ x: 50, y: 0, scale: 1, rotation: 0 }),
+    expect(values.get(wrapper)).toEqual({ x: 50, y: 20, scale: 1.5, rotation: 10 }),
   );
 });
 

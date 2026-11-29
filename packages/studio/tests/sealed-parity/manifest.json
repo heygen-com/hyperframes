@@ -275,8 +275,8 @@
       "tests": []
     },
     {
-      "id": "captions-grading-hotkeys",
-      "behaviour": "Captions editing, colour grading and hotkeys after a reload",
+      "id": "caption-editing",
+      "behaviour": "Caption words move by drag, typed position, arrow key and model update",
       "tests": [
         {
           "kind": "vitest",
@@ -285,6 +285,11 @@
           "name": "%s preview"
         }
       ]
+    },
+    {
+      "id": "captions-grading-hotkeys",
+      "behaviour": "Captions editing, colour grading and hotkeys after a reload",
+      "tests": []
     }
   ]
 }
