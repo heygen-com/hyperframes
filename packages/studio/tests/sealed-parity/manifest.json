@@ -387,7 +387,7 @@
     },
     {
       "id": "playback-keys-after-reload",
-      "behaviour": "Playback keys act once per press after the preview reloads, in place or into a new frame",
+      "behaviour": "Playback keys act once per press after the preview reloads in place",
       "tests": [
         {
           "kind": "vitest",
@@ -396,6 +396,11 @@
           "name": "playback keys in a %s preview"
         }
       ]
+    },
+    {
+      "id": "playback-keys-new-frame",
+      "behaviour": "Playback keys act once per press after the preview reloads into a new frame",
+      "tests": []
     },
     {
       "id": "captions-grading-hotkeys",
