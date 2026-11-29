@@ -111,6 +111,20 @@ it.each(["scriptable", "sealed"] as const)(
 );
 
 const ONE_CLIP = `<div data-composition-id="main"><p id="a"></p></div>`;
+// Clip "a" as either mode derives it from ONE_CLIP, less the fields that name it on its page.
+const A_BY_POSITION = {
+  id: "a",
+  label: "a",
+  kind: "element",
+  tag: "p",
+  start: 0,
+  duration: 2,
+  track: 0,
+  authoredTrack: 0,
+  stackingContextId: null,
+  compositionScope: "main",
+  zIndex: 0,
+};
 
 describe.each(MODES)("a %s preview", (mode) => {
   // fails without the fix: a clip list read again that changed only a clip's ids counted as unchanged and was dropped.
@@ -122,11 +136,7 @@ describe.each(MODES)("a %s preview", (mode) => {
       getApi().onIframeLoad();
     });
     // As a film read before its page loaded leaves it: the clip, by position only.
-    act(() =>
-      usePlayerStore
-        .getState()
-        .setElements([{ id: "a", tag: "p", start: 0, duration: 2, track: 0 }]),
-    );
+    act(() => usePlayerStore.getState().setElements([A_BY_POSITION]));
     act(() => getApi().refreshPlayer());
     const gen = getApi().previewSlots.find((slot) => slot.role === "shadow")!.gen;
     const shadow = reloadedFilm(ONE_CLIP, { ...RELOADED, clips: [clip("a", "p", 0)] });
@@ -148,7 +158,7 @@ describe.each(MODES)("a %s preview", (mode) => {
 
     await vi.waitFor(() =>
       expect(usePlayerStore.getState().elements).toEqual([
-        expect.objectContaining({ id: "a", domId: "a" }),
+        { ...A_BY_POSITION, key: "index.html#a", domId: "a", selector: "#a" },
       ]),
     );
     act(() => root.unmount());
