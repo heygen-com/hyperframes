@@ -529,6 +529,19 @@ for (const code of ["EPERM", "ENOTSUP", "EXDEV", "EINVAL", "EISDIR", "EACCES"]) 
     await assert.rejects(readFile(join(dir, ".hyperframes/review.lock")), { code: "ENOENT" });
   });
 }
+test("a snapshot reports progress while it reads a large file, and keys it the same", async (t) => {
+  const dir = await folder(t);
+  await writeFile(join(dir, "index.html"), `<div>${"Film ".repeat(400_000)}</div>`);
+  await writeFile(join(dir, "clip.mp4"), Buffer.alloc(2_000_000, 7));
+  for (const byContent of [false, true]) {
+    let ticks = 0;
+    const read = await snapshotProject(dir, { byContent, progress: () => ticks++ });
+    assert.deepEqual(read, await snapshotProject(dir, { byContent }));
+    // Each 64 KiB chunk ticks: about 31 for the html, and 31 more when the video is hashed.
+    assert.ok(ticks > (byContent ? 60 : 30), `${ticks} ticks with byContent ${byContent}`);
+  }
+});
+
 test("Desktop snapshots retain the original symlink-skipping fingerprint", async (t) => {
   const dir = await folder(t);
   const media = await folder(t);

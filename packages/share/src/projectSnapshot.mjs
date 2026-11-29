@@ -30,19 +30,22 @@ export function contentKey(html) {
 }
 
 /** A file renamed away between readdir and stat (atomic writes), or one the app may not read, is simply not there
- * (undefined): one unreadable entry must not blind the whole scan. @param {string} full @param {boolean} byContent */
-async function snapshotKey(full, byContent) {
+ * (undefined): one unreadable entry must not blind the whole scan. @param {string} full @param {boolean} byContent
+ * @param {() => void} [progress] */
+async function snapshotKey(full, byContent, progress) {
   const resolved = await fs.realpath(full).catch(() => null);
   if (!resolved) return undefined;
+  progress?.();
   const handle = await fs
     .open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW)
     .catch(() => null);
   if (!handle) return undefined;
   try {
     const stat = await handle.stat();
+    progress?.();
     if (!stat.isFile()) return undefined;
-    if (full.endsWith(".html")) return contentKey(await handle.readFile("utf8"));
-    if (byContent) return await hashFile(handle);
+    if (full.endsWith(".html")) return contentKey(await readText(handle, progress));
+    if (byContent) return await hashFile(handle, progress);
     return `${stat.mtimeMs}:${stat.size}`;
   } catch {
     return undefined;
@@ -51,10 +54,24 @@ async function snapshotKey(full, byContent) {
   }
 }
 
-/** @param {import("node:fs/promises").FileHandle} handle */
-async function hashFile(handle) {
+/** @param {import("node:fs/promises").FileHandle} handle @param {() => void} [progress] */
+async function readText(handle, progress) {
+  if (!progress) return handle.readFile("utf8");
+  const chunks = [];
+  for await (const chunk of handle.createReadStream({ encoding: "utf8", autoClose: false })) {
+    chunks.push(chunk);
+    progress();
+  }
+  return chunks.join("");
+}
+
+/** @param {import("node:fs/promises").FileHandle} handle @param {() => void} [progress] */
+async function hashFile(handle, progress) {
   const hash = createHash("sha256");
-  for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+  for await (const chunk of handle.createReadStream({ autoClose: false })) {
+    hash.update(chunk);
+    progress?.();
+  }
   return hash.digest("hex");
 }
 
@@ -70,11 +87,13 @@ async function entryKind(entry, full, followSymlinks) {
 // A `.hyperframesignore` this package can't read makes the snapshot throw, so a caller that picks files to send never
 // sends one the file meant to exclude. Change detection passes `lenientIgnore`: it then sees more files, never fewer.
 /** @typedef {{ lenientIgnore?: boolean }} IgnoreOptions */
-/** @param {string} dir @param {{ byContent?: boolean, followSymlinks?: boolean } & IgnoreOptions} [options]
+// `progress` is called as the read moves, so a caller timing it out can tell a slow disk from a stuck one.
+/** @param {string} dir
+ * @param {{ byContent?: boolean, followSymlinks?: boolean, progress?: () => void } & IgnoreOptions} [options]
  * @returns {Promise<Snapshot>} */
 export async function snapshotProject(
   dir,
-  { byContent = false, followSymlinks = false, lenientIgnore = false } = {},
+  { byContent = false, followSymlinks = false, lenientIgnore = false, progress } = {},
 ) {
   /** @type {Snapshot} */
   const result = new Map();
@@ -83,11 +102,13 @@ export async function snapshotProject(
   async function walk(current, ancestors) {
     const real = await fs.realpath(current).catch(() => null);
     if (!real || ancestors.has(real)) return;
+    progress?.();
     const parents = new Set([...ancestors, real]);
     /** @type {import("node:fs").Dirent[]} */
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
+      progress?.();
     } catch {
       return;
     }
@@ -97,7 +118,7 @@ export async function snapshotProject(
       const kind = await entryKind(entry, full, followSymlinks);
       if (kind?.isDirectory()) await walk(full, parents);
       else if (kind?.isFile()) {
-        const key = await snapshotKey(full, byContent);
+        const key = await snapshotKey(full, byContent, progress);
         if (key !== undefined) result.set(path.relative(dir, full), key);
       }
     }
