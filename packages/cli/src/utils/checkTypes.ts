@@ -335,7 +335,7 @@ export interface CheckAuditDriver {
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
-  stageIsEmpty?(frame: string): Promise<boolean>;
+  stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
 }
 
 export interface CheckScreenshot {
