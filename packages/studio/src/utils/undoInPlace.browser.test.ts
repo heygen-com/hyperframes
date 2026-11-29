@@ -60,7 +60,7 @@ const restore = (page: Page, previous: Film, restored: Film, version: number) =>
         files,
         2,
         () => void (w.__reloads = (w.__reloads ?? 0) + 1),
-        null,
+        undefined,
         at,
       );
     },
