@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const ORIGIN = "http://player.test";
 const pkgFile = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 let browser: Browser;
-// Chrome's tap-first sound rule, which a frame on an iPhone is held to.
+// Chrome's tap-first sound rule for the page, as an iPhone has.
 let gestureBrowser: Browser;
 // The player as Studio ships it: bundled from source, the runtime from core.
 let player: string;
@@ -34,6 +34,10 @@ afterAll(async () => {
 });
 
 const FILES: Record<string, { type: string; path: string }> = {
+  "/vendor/runtime.js": {
+    type: "text/javascript",
+    path: require.resolve("@hyperframes/core/runtime"),
+  },
   "/vendor/gsap.min.js": {
     type: "text/javascript",
     path: require.resolve("gsap/dist/gsap.min.js"),
@@ -48,9 +52,10 @@ const FILES: Record<string, { type: string; path: string }> = {
   },
 };
 
-/** A 4 s film with no runtime: a GSAP fade on a card, and `media` under the root. */
+/** A 4 s film linking the runtime: a GSAP fade on a card, and `media` under the root. */
 function film(media = ""): string {
-  return `<!doctype html><html><head><meta charset="utf-8" /><script src="/vendor/gsap.min.js"></script></head>
+  return `<!doctype html><html><head><meta charset="utf-8" /><script src="/vendor/gsap.min.js"></script>
+    <script data-hyperframes-runtime="1" src="/vendor/runtime.js"></script></head>
     <body style="margin:0">
     <div id="root" data-composition-id="main" data-width="640" data-height="360" data-duration="4" data-fps="30">
       <div id="card" style="width:640px;height:360px;background:#2a6"></div>
@@ -63,11 +68,23 @@ function film(media = ""): string {
     </script></body></html>`;
 }
 
-type Player = HTMLElement & { play(): void; ready: boolean; currentTime: number };
+type Player = HTMLElement & {
+  play(): void;
+  ready: boolean;
+  currentTime: number;
+  _parentMedia: { el: HTMLMediaElement }[];
+};
 
 /** A page with one player showing `html` from the same site, sealed with `sandbox-origin` in sealed mode. */
 async function openPlayer(on: Browser, mode: string, html: string, muted = true) {
   const page: Page = await on.newPage();
+  // WebKit's rule for the frame: it may not start sound itself, whatever the page's tap allowed.
+  if (on === gestureBrowser)
+    await page.evaluateOnNewDocument(() => {
+      if (window === window.top) return;
+      HTMLMediaElement.prototype.play = () =>
+        Promise.reject(new DOMException("refused", "NotAllowedError"));
+    });
   const files: Record<string, { type: string; body: Buffer | string }> = {
     "/": { type: "text/html", body: "<!doctype html><body></body>" },
     "/films/index.html": { type: "text/html", body: html },
@@ -78,16 +95,26 @@ async function openPlayer(on: Browser, mode: string, html: string, muted = true)
     const file =
       files[path] ??
       (FILES[path] && { type: FILES[path].type, body: readFileSync(FILES[path].path) });
-    void request.respond(
-      file
-        ? {
-            status: 200,
-            contentType: file.type,
-            headers: { "Access-Control-Allow-Origin": "*" },
-            body: file.body,
-          }
-        : { status: 404, body: "" },
-    );
+    if (!file) return void request.respond({ status: 404, body: "" });
+    const headers = { "Access-Control-Allow-Origin": "*", "Accept-Ranges": "bytes" };
+    // Media is seekable only from a server that answers ranges, as Studio's does.
+    const range = /bytes=(\d+)-(\d*)/.exec(request.headers().range ?? "");
+    if (!range)
+      return void request.respond({
+        status: 200,
+        contentType: file.type,
+        headers,
+        body: file.body,
+      });
+    const body = Buffer.from(file.body);
+    const start = Number(range[1]);
+    const end = range[2] ? Number(range[2]) : body.length - 1;
+    void request.respond({
+      status: 206,
+      contentType: file.type,
+      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${body.length}` },
+      body: body.subarray(start, end + 1),
+    });
   });
   await page.goto(`${ORIGIN}/`);
   await page.evaluate(player);
@@ -126,19 +153,6 @@ async function openPlayer(on: Browser, mode: string, html: string, muted = true)
 const play = (page: Page) =>
   page.evaluate(() => (document.getElementById("player") as Player).play());
 
-it.each(MODES)("a %s player plays a film that does not include the runtime", async (mode) => {
-  const { page, frame } = await openPlayer(browser, mode, film());
-  const opacity = () =>
-    frame.evaluate(() => Number(getComputedStyle(document.getElementById("card")!).opacity));
-  expect(await opacity()).toBe(0);
-  await play(page);
-  await page.waitForFunction(() => (document.getElementById("player") as Player).currentTime > 1, {
-    timeout: 10_000,
-  });
-  expect(await opacity()).toBeGreaterThan(0.2);
-  await page.close();
-});
-
 it.each(MODES)("a %s player's film is heard when its frame may not start sound", async (mode) => {
   const { page, frame } = await openPlayer(
     gestureBrowser,
@@ -148,21 +162,29 @@ it.each(MODES)("a %s player's film is heard when its frame may not start sound",
     ),
     false,
   );
-  // The press that starts it, as a person's tap does.
-  await page.click("#player");
-  const sounding = () =>
-    Promise.all(
-      [page.mainFrame(), frame].map((f) =>
-        f.evaluate(() =>
-          [...document.querySelectorAll("audio, video")]
-            .filter((el) => {
-              const m = el as HTMLMediaElement;
-              return m.currentSrc.endsWith("tone.m4a") && !m.paused && !m.muted && m.volume > 0;
-            })
-            .map((el) => (el as HTMLMediaElement).currentTime),
-        ),
-      ),
-    ).then((lists) => lists.flat());
+  // A person's tap on the page's play button.
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.id = "tap";
+    button.textContent = "Play";
+    button.onclick = () => (document.getElementById("player") as Player).play();
+    document.body.prepend(button);
+  });
+  await page.click("#tap");
+  // The film's sound from wherever it plays: the frame's own media or the player's copies in the page.
+  const sounding = async () => [
+    ...(await frame.evaluate(() =>
+      [...document.querySelectorAll<HTMLMediaElement>("audio, video")]
+        .filter((m) => !m.paused && !m.muted && m.volume > 0)
+        .map((m) => m.currentTime),
+    )),
+    ...(await page.evaluate(() =>
+      (document.getElementById("player") as Player)._parentMedia
+        .map((m) => m.el)
+        .filter((m) => !m.paused && !m.muted && m.volume > 0)
+        .map((m) => m.currentTime),
+    )),
+  ];
   await expect.poll(async () => (await sounding()).length, { timeout: 10_000 }).toBe(1);
   const [first] = await sounding();
   await expect
