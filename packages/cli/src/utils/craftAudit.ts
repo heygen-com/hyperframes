@@ -68,7 +68,6 @@ export interface CraftAuditInput {
   duration: number;
   canvas: Canvas;
   soundSources: number | null;
-  /** The page marked its blank stretches deliberate, or could not say. */
   blankAllowed: boolean;
   /** sweep_static fired, a whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
