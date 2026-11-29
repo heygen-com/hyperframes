@@ -235,10 +235,12 @@ function gateDefaults(_rows, [parityFile]) {
   return report(result.lines, console.log, result.ok);
 }
 
-// Exits 0 when a default is sealed, so a shell step can ask `if sealed-parity.mjs sealed-default`.
+// Exits UNSEALED_DEFAULT only when every default was read as unsealed, so any other exit fails a check closed.
+export const UNSEALED_DEFAULT = 3;
 function isSealedDefault() {
   const result = sealedDefault(sealedDefaults(readRepo));
-  return report(result.lines, console.log, result.sealed);
+  for (const line of result.lines) console.log(line);
+  return result.sealed ? 0 : UNSEALED_DEFAULT;
 }
 
 const COMMANDS = {

@@ -194,7 +194,8 @@ test("a sealed drop fails the required gate only for a change a sealed preview r
   );
   assert.equal(env.SEALED_PREVIEW_CHANGED, "${{ needs.changes.outputs.sealed_preview }}");
   // No sealed gate.json under the tree: the step reads a missing report. A stand-in node answers sealed-default.
-  const outcome = (changed, sealedDefault, exits = { SEALED_EXIT: "1" }, cross = null) =>
+  // The stand-in node is the default probe: 0 sealed, 3 unsealed, anything else a probe that failed.
+  const outcome = (changed, probe, exits = { SEALED_EXIT: "1" }, cross = null) =>
     withTree((root) => {
       if (cross) {
         mkdirSync(join(root, "edit-accuracy-gate-sealed", "cross"), { recursive: true });
@@ -204,7 +205,7 @@ test("a sealed drop fails the required gate only for a change a sealed preview r
         );
       }
       mkdirSync(join(root, "bin"));
-      writeFileSync(join(root, "bin", "node"), `#!/bin/sh\nexit ${sealedDefault ? 0 : 1}\n`, {
+      writeFileSync(join(root, "bin", "node"), `#!/bin/sh\nexit ${probe}\n`, {
         mode: 0o755,
       });
       const shell = run.replaceAll("/tmp/", `${root}/`);
@@ -220,16 +221,14 @@ test("a sealed drop fails the required gate only for a change a sealed preview r
       return [result.status, result.stdout.trim()];
     });
   const missing = "Sealed preview: the sealed edit accuracy gate could not finish; see its log.";
-  assert.deepEqual(outcome("false", false), [0, `::warning::${missing}`]);
-  assert.deepEqual(outcome("true", false), [1, `::error::${missing}`]);
-  assert.deepEqual(outcome("false", true), [1, `::error::${missing}`]);
+  assert.deepEqual(outcome("false", 3), [0, `::warning::${missing}`]);
+  assert.deepEqual(outcome("true", 3), [1, `::error::${missing}`]);
+  assert.deepEqual(outcome("false", 0), [1, `::error::${missing}`]);
+  assert.deepEqual(outcome("false", 1), [1, `::error::${missing}`]);
   const fell = { verdict: "Edit accuracy fell against the base branch" };
   const sameHead = `Sealed preview: ${fell.verdict} (against the unsealed runs on this head)`;
-  assert.deepEqual(outcome("true", false, { SEALED_EXIT: "0" }, fell), [1, `::error::${sameHead}`]);
-  assert.deepEqual(outcome("false", false, { SEALED_EXIT: "0" }, fell), [
-    0,
-    `::warning::${sameHead}`,
-  ]);
+  assert.deepEqual(outcome("true", 3, { SEALED_EXIT: "0" }, fell), [1, `::error::${sameHead}`]);
+  assert.deepEqual(outcome("false", 3, { SEALED_EXIT: "0" }, fell), [0, `::warning::${sameHead}`]);
   assert.match(
     step(
       "studio-edit-accuracy-gate",
