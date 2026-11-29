@@ -45,8 +45,8 @@
       ]
     },
     {
-      "id": "property-panel-edits",
-      "behaviour": "Property panel style and attribute edits show at once",
+      "id": "element-picker-edits",
+      "behaviour": "The element picker's style, data and text edits, and the panel's reads of them, show at once",
       "tests": [
         {
           "kind": "vitest",
@@ -63,6 +63,11 @@
       ]
     },
     {
+      "id": "property-panel-edits",
+      "behaviour": "Property panel typed style and attribute fields show at once",
+      "tests": []
+    },
+    {
       "id": "text-fields",
       "behaviour": "Text fields and text edits show at once",
       "tests": [
@@ -75,8 +80,8 @@
       ]
     },
     {
-      "id": "inline-text",
-      "behaviour": "Inline text editing on the canvas",
+      "id": "inline-text-toolbar",
+      "behaviour": "The inline text toolbar: word selection, Bold, colour swatch and style reads",
       "tests": [
         {
           "kind": "vitest",
@@ -105,13 +110,18 @@
       ]
     },
     {
+      "id": "inline-text",
+      "behaviour": "Typing and committing inline text on the canvas",
+      "tests": []
+    },
+    {
       "id": "inline-text-long",
       "behaviour": "Inline text editing on a text element over 200,000 characters",
       "tests": []
     },
     {
-      "id": "move-nudge-resize",
-      "behaviour": "Move drag, arrow-key nudge and resize land where dropped",
+      "id": "move-resize-commits",
+      "behaviour": "A typed or agent size and offset, and an arrow-key nudge, land where set",
       "tests": [
         {
           "kind": "vitest",
@@ -140,13 +150,18 @@
       ]
     },
     {
+      "id": "move-nudge-resize",
+      "behaviour": "Move drag and resize handle land where dropped",
+      "tests": []
+    },
+    {
       "id": "scale-resize",
       "behaviour": "A resize of a scaled layer lands where dropped",
       "tests": []
     },
     {
-      "id": "rotate",
-      "behaviour": "Rotate lands where dropped",
+      "id": "rotate-commit",
+      "behaviour": "An agent's rotation lands as set",
       "tests": [
         {
           "kind": "vitest",
@@ -155,6 +170,11 @@
           "name": "geometry commits in a %s preview draws a rotation from the agent on the card"
         }
       ]
+    },
+    {
+      "id": "rotate",
+      "behaviour": "Rotate handle lands where dropped",
+      "tests": []
     },
     {
       "id": "crop",
@@ -181,8 +201,8 @@
       ]
     },
     {
-      "id": "undo-in-place",
-      "behaviour": "Undo and redo show in place",
+      "id": "undo-in-place-style",
+      "behaviour": "Undoing a style change shows in place, without a reload",
       "tests": [
         {
           "kind": "vitest",
@@ -191,6 +211,11 @@
           "name": "an undo, %s"
         }
       ]
+    },
+    {
+      "id": "undo-in-place",
+      "behaviour": "Redo, and undo of anything but a style change, shows in place",
+      "tests": []
     },
     {
       "id": "layers-after-undo",
@@ -217,8 +242,8 @@
       ]
     },
     {
-      "id": "timeline-sync",
-      "behaviour": "Timeline live retime, playhead and the first timing edit",
+      "id": "timing-edit",
+      "behaviour": "A timing edit patches the clip and the composition duration",
       "tests": [
         {
           "kind": "vitest",
@@ -227,6 +252,11 @@
           "name": "a timing edit patches the clip and the duration in a %s preview"
         }
       ]
+    },
+    {
+      "id": "timeline-sync",
+      "behaviour": "Timeline live retime and the playhead",
+      "tests": []
     },
     {
       "id": "gsap-route",
