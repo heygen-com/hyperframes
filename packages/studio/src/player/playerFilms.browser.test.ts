@@ -55,10 +55,12 @@ const FILES: Record<string, { type: string; path: string }> = {
   },
 };
 
-/** A 4 s film linking the runtime: a GSAP fade on a card, and `media` under the root. */
-function film(media = ""): string {
+const RUNTIME_TAG = `<script data-hyperframes-runtime="1" src="/vendor/runtime.js"></script>`;
+
+/** A 4 s film, linking the runtime unless told not to: a GSAP fade on a card, and `media` under the root. */
+function film(media = "", runtime = RUNTIME_TAG): string {
   return `<!doctype html><html><head><meta charset="utf-8" /><script src="/vendor/gsap.min.js"></script>
-    <script data-hyperframes-runtime="1" src="/vendor/runtime.js"></script></head>
+    ${runtime}</head>
     <body style="margin:0">
     <div id="root" data-composition-id="main" data-width="640" data-height="360" data-duration="4" data-fps="30">
       <div id="card" style="width:640px;height:360px;background:#2a6"></div>
@@ -95,7 +97,9 @@ async function openPlayer(on: Browser, mode: string, html: string, muted = true)
   };
   await page.setRequestInterception(true);
   page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url()).pathname;
+    // The runtime a player adds from its CDN default is this build's.
+    const path = url.endsWith("/hyperframe.runtime.iife.js") ? "/vendor/runtime.js" : url;
     const file =
       files[path] ??
       (FILES[path] && { type: FILES[path].type, body: readFileSync(FILES[path].path) });
@@ -154,8 +158,53 @@ async function openPlayer(on: Browser, mode: string, html: string, muted = true)
   return { page, frame };
 }
 
+// The film's sound from wherever it plays: the frame's own media or the player's copies in the page.
+const sounding = async (page: Page, frame: Frame) => [
+  ...(await frame.evaluate(() =>
+    [...document.querySelectorAll<HTMLMediaElement>("audio, video")]
+      .filter((m) => !m.paused && !m.muted && m.volume > 0)
+      .map((m) => m.currentTime),
+  )),
+  ...(await page.evaluate(() =>
+    (document.getElementById("player") as Player)._parentMedia
+      .map((m) => m.el)
+      .filter((m) => !m.paused && !m.muted && m.volume > 0)
+      .map((m) => m.currentTime),
+  )),
+];
+
 const play = (page: Page) =>
   page.evaluate(() => (document.getElementById("player") as Player).play());
+
+it.each(MODES)(
+  "a %s player plays a film that does not include the runtime, and its sound",
+  async (mode) => {
+    const { page, frame } = await openPlayer(
+      browser,
+      mode,
+      film(
+        `<audio src="/films/tone.m4a" data-start="0" data-duration="4" preload="auto"></audio>`,
+        "",
+      ),
+      false,
+    );
+    const opacity = () =>
+      frame.evaluate(() => Number(getComputedStyle(document.getElementById("card")!).opacity));
+    expect(await opacity()).toBe(0);
+    await play(page);
+    await expect
+      .poll(async () => (await sounding(page, frame)).length, { timeout: 10_000 })
+      .toBe(1);
+    await page.waitForFunction(
+      () => (document.getElementById("player") as Player).currentTime > 1,
+      {
+        timeout: 10_000,
+      },
+    );
+    expect(await opacity()).toBeGreaterThan(0.2);
+    expect((await sounding(page, frame))[0]).toBeGreaterThan(0.7);
+  },
+);
 
 it.each(MODES)("a %s player's film is heard when its frame may not start sound", async (mode) => {
   const { page, frame } = await openPlayer(
@@ -175,24 +224,10 @@ it.each(MODES)("a %s player's film is heard when its frame may not start sound",
     document.body.prepend(button);
   });
   await page.click("#tap");
-  // The film's sound from wherever it plays: the frame's own media or the player's copies in the page.
-  const sounding = async () => [
-    ...(await frame.evaluate(() =>
-      [...document.querySelectorAll<HTMLMediaElement>("audio, video")]
-        .filter((m) => !m.paused && !m.muted && m.volume > 0)
-        .map((m) => m.currentTime),
-    )),
-    ...(await page.evaluate(() =>
-      (document.getElementById("player") as Player)._parentMedia
-        .map((m) => m.el)
-        .filter((m) => !m.paused && !m.muted && m.volume > 0)
-        .map((m) => m.currentTime),
-    )),
-  ];
-  await expect.poll(async () => (await sounding()).length, { timeout: 10_000 }).toBe(1);
-  const [first] = await sounding();
+  await expect.poll(async () => (await sounding(page, frame)).length, { timeout: 10_000 }).toBe(1);
+  const [first] = await sounding(page, frame);
   await expect
-    .poll(async () => (await sounding())[0] ?? 0, { timeout: 5_000 })
+    .poll(async () => (await sounding(page, frame))[0] ?? 0, { timeout: 5_000 })
     .toBeGreaterThan(first! + 0.3);
 });
 
