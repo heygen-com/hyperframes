@@ -559,7 +559,7 @@ function decodesItsFile(el: HTMLMediaElement, file: string): boolean {
 
 let playingItsFile: HTMLMediaElement | null = null;
 
-// The copy each clip's job is making, by whether that job still wants it; a failed, finished or replaced one is gone.
+// The copy each clip's job is making, by whether the clip still has that source; a failed or finished job is gone.
 const copiesMaking = new WeakMap<HTMLMediaElement, () => boolean>();
 
 const copyStillComing = (el: HTMLMediaElement) =>
@@ -730,17 +730,17 @@ export function swapToProxy(
   proxyRequested.set(el, originalAttr);
   const level = previewQuality;
   // A lighter copy waits for no level but its own; a copy the file cannot play without finishes at any level.
-  const live = () =>
+  const forThisSource = () =>
     el.isConnected &&
     (el.getAttribute("src") === originalAttr ||
-      (heldForCopy.has(el) && el.getAttribute("src") === null)) &&
-    (!lightFacts || previewQuality === level);
+      (heldForCopy.has(el) && el.getAttribute("src") === null));
+  const live = () => forThisSource() && (!lightFacts || previewQuality === level);
   const job: CopyJob = { originalSrc, originalAttr, variant, lightFacts, level, live };
-  copiesMaking.set(el, live);
+  copiesMaking.set(el, forThisSource);
   const swap = shownScale()
     .then((scale) => makeCopy(el, job, scale))
     .finally(() => {
-      if (copiesMaking.get(el) === live) copiesMaking.delete(el);
+      if (copiesMaking.get(el) === forThisSource) copiesMaking.delete(el);
     });
   if (lightFacts) return;
   // A frame capture holds for the copy as it held for a loading video before, up to the same cap.

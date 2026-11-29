@@ -1996,6 +1996,18 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(playsItsFileUntilCopy(a)).toBe(false);
     });
 
+    // fails without the fix: a quality round trip before the copy's next poll took the clip's turn for good, so the
+    // film waited on its own file again.
+    it("keeps the clip's turn through a preview-quality round trip while its copy is made", async () => {
+      const { a, tick, setPreviewQuality, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      setPreviewQuality(0.5);
+      tick(a);
+      setPreviewQuality(1);
+      tick(a);
+      expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
+    });
+
     // fails without the fix: a new source kept the old one's request on record until the old job looked again.
     it("names none once the page gives the clip another source", async () => {
       const { a, tick, playsItsFileUntilCopy } = await twoHeldOnScreen();
