@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import React, { act, useRef } from "react";
+import React, { act, useEffect, useRef } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "../components/editor/domEditing";
@@ -16,6 +16,7 @@ import {
 import { previewRequest } from "../player/lib/previewChannel";
 import { parseCombo } from "@hyperframes/core/key-combo";
 import { PARITY_MODES as MODES, type ParityMode } from "../../tests/parityModes";
+import { usePlaybackKeyboard } from "../player/hooks/usePlaybackKeyboard";
 
 vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
@@ -343,43 +344,98 @@ async function pressWhereKeysGo(
 ) {
   if (mode === "sealed") {
     await vi.waitFor(() => expect(preview.focus.inPreview).toBe(false));
-    return act(() => void window.dispatchEvent(new KeyboardEvent("keydown", init)));
+    return act(
+      () => void window.dispatchEvent(new KeyboardEvent("keydown", { ...init, cancelable: true })),
+    );
   }
   const inner = preview.iframe.contentWindow as Window & typeof globalThis;
   await act(async () => {
     inner.document.body.dispatchEvent(
-      new inner.KeyboardEvent("keydown", { ...init, bubbles: true }),
+      new inner.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
     );
   });
 }
 
-describe.each(MODES)("Studio's shortcuts in a %s preview", (mode) => {
-  const reloads = {
-    "in place": async (preview: Awaited<ReturnType<typeof clickedPreview>>) => {
-      act(() => sync?.(preview.iframe));
-      return preview;
-    },
-    "into a new frame": async (preview: Awaited<ReturnType<typeof clickedPreview>>) => {
+type ClickedPreview = Awaited<ReturnType<typeof clickedPreview>>;
+const shownFrame: { current: HTMLIFrameElement | null } = { current: null };
+let attachPlaybackKeys: () => void = () => {};
+
+function rebind(preview: ClickedPreview) {
+  shownFrame.current = preview.iframe;
+  act(() => {
+    sync?.(preview.iframe);
+    attachPlaybackKeys();
+  });
+  return preview;
+}
+
+function reloadsIn(mode: ParityMode) {
+  return {
+    "in place": async (preview: ClickedPreview) => rebind(preview),
+    "into a new frame": async (preview: ClickedPreview) => {
       const next = await clickedPreview(mode);
       preview.iframe.remove();
-      act(() => sync?.(next.iframe));
-      return next;
+      return rebind(next);
     },
   };
+}
+const RELOADS = ["in place", "into a new frame"] as const;
 
-  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
-    "act once per press after the preview reloads %s",
-    async (reload) => {
-      root = mountReactHarness(<Harness />);
-      const first = await clickedPreview(mode);
-      act(() => sync?.(first.iframe));
+describe.each(MODES)("Studio's shortcuts in a %s preview", (mode) => {
+  it.each(RELOADS)("act once per press after the preview reloads %s", async (reload) => {
+    root = mountReactHarness(<Harness />);
+    const first = rebind(await clickedPreview(mode));
 
-      const shown = await reloads[reload](first);
-      await pressWhereKeysGo(mode, shown, { key: "z", ctrlKey: true });
-      await pressWhereKeysGo(mode, shown, { key: "Delete" });
+    const shown = await reloadsIn(mode)[reload](first);
+    await pressWhereKeysGo(mode, shown, { key: "z", ctrlKey: true });
+    await pressWhereKeysGo(mode, shown, { key: "Delete" });
 
-      await vi.waitFor(() => expect(domDelete).toHaveBeenCalledTimes(1));
-      expect(historyUndo).toHaveBeenCalledTimes(1);
-    },
-  );
+    await vi.waitFor(() => expect(domDelete).toHaveBeenCalledTimes(1));
+    expect(historyUndo).toHaveBeenCalledTimes(1);
+  });
+});
+
+const played = vi.fn();
+
+function PlaybackKeys() {
+  const playback = usePlaybackKeyboard({
+    iframeRef: shownFrame,
+    shuttleDirectionRef: useRef<"forward" | "backward" | null>(null),
+    shuttleSpeedIndexRef: useRef(0),
+    iframeShortcutCleanupRef: useRef<(() => void) | null>(null),
+    getAdapter: () => null,
+    seek: vi.fn(),
+    play: played,
+    playBackward: vi.fn(),
+    pause: vi.fn(),
+  });
+  attachPlaybackKeys = playback.attachIframeShortcutListeners;
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => playback.playbackKeyDownRef.current(event);
+    window.addEventListener("keydown", down);
+    return () => window.removeEventListener("keydown", down);
+  }, [playback.playbackKeyDownRef]);
+  return null;
+}
+
+describe.each(MODES)("playback keys in a %s preview", (mode) => {
+  afterEach(() => {
+    played.mockClear();
+    attachPlaybackKeys = () => {};
+  });
+
+  it.each(RELOADS)("play once per Space after the preview reloads %s", async (reload) => {
+    root = mountReactHarness(
+      <>
+        <Harness />
+        <PlaybackKeys />
+      </>,
+    );
+    const first = rebind(await clickedPreview(mode));
+
+    const shown = await reloadsIn(mode)[reload](first);
+    await pressWhereKeysGo(mode, shown, { key: " ", code: "Space" });
+
+    expect(played).toHaveBeenCalledTimes(1);
+  });
 });
