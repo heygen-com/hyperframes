@@ -15,6 +15,17 @@ describe("timelineElementsChanged", () => {
     ["fade out", { fadeOut: 1 }],
     ["link", { link: "lk-1" }],
     ["source (re-pointed at its preview copy)", { src: "clip1.mp4?hf-proxy=h264" }],
+    // A sealed film can post its clip list before its page loads; read again with the page, the clips get their ids.
+    ["key", { key: "index.html#title" }],
+    ["element id", { domId: "title" }],
+    ["data-hf-id", { hfId: "hf-1" }],
+    ["selector", { selector: ".title" }],
+    ["place among its selector's matches", { selectorIndex: 1 }],
+    ["source file", { sourceFile: "scenes/a.html" }],
+    ["label", { label: "Title" }],
+    ["stacking", { zIndex: 3 }],
+    ["colour grading", { colorGrading: "warm" }],
+    ["crop", { clipPath: "inset(10px)" }],
   ])("sees a clip whose %s changed with no timing change", (_name, change) => {
     expect(timelineElementsChanged([clip], [{ ...clip, ...change }])).toBe(true);
     expect(timelineElementsChanged([{ ...clip, ...change }], [{ ...clip, ...change }])).toBe(false);
@@ -30,6 +41,16 @@ describe("timelineElementsChanged", () => {
     expect(timelineElementsChanged([clip], [grouped])).toBe(true);
     expect(timelineElementsChanged([grouped], [clip])).toBe(true);
     expect(timelineElementsChanged([grouped], [{ ...grouped }])).toBe(false);
+  });
+
+  it("sees a change to the compositions a clip sits in, but not the same ones read again", () => {
+    const nested = { ...clip, compositionAncestors: ["main", "intro"] };
+    expect(
+      timelineElementsChanged([nested], [{ ...nested, compositionAncestors: ["main", "intro"] }]),
+    ).toBe(false);
+    expect(timelineElementsChanged([nested], [{ ...nested, compositionAncestors: ["main"] }])).toBe(
+      true,
+    );
   });
 
   it("sees a change to a text row's words, but not an identical re-read", () => {
