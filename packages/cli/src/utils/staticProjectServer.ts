@@ -299,6 +299,19 @@ function writeProxyError(err: unknown, res: ServerResponse): void {
   res.end();
 }
 
+/** Making the copy can span a whole transcode: the client may be gone, and this run may have saved over its source. */
+function serveCopy(
+  source: string,
+  copyPath: string,
+  contentType: string,
+  rangeHeader: string | undefined,
+  res: ServerResponse,
+): void {
+  if (res.writableEnded || res.destroyed) return;
+  if (savedThisRun(source)) return void notServed(res);
+  withOpenFile(copyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, contentType));
+}
+
 async function serveProxyRequest(
   projectDir: string,
   filePath: string,
@@ -340,12 +353,7 @@ async function serveProxyRequest(
       signal,
       limitSeconds,
     });
-    // The await above can span a whole transcode; the client may be gone.
-    if (res.writableEnded || res.destroyed) return;
-    // This run may have saved over the source while its copy was made.
-    if (savedThisRun(filePath)) return void notServed(res);
-    const { contentType: copyType } = PROXY_VARIANT_CONFIG[variant];
-    withOpenFile(proxyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, copyType));
+    serveCopy(filePath, proxyPath, PROXY_VARIANT_CONFIG[variant].contentType, rangeHeader, res);
   } catch (err) {
     writeProxyError(err, res);
   }
