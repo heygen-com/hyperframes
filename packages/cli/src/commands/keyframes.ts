@@ -873,7 +873,6 @@ function onionShotGuardError(
   return null;
 }
 
-/** A --from/--to time in seconds; unset returns null, anything but a number of 0 or more is a usage error. */
 function shotSeconds(value: string | undefined, flag: string): number | null {
   if (value === undefined) return null;
   const text = String(value).trim();
