@@ -1065,8 +1065,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
   // on top:
   //
   //   1. Linux + software (SwiftShader host): kicks the browser off BeginFrame,
-  //      which stalls the compositor on shader-heavy frames under CPU raster
-  //      (same motivation as the closed PR #822).
+  //      which stalls the compositor on shader-heavy frames under CPU raster.
   //   2. Observability truth: `renderOrchestrator`'s reported `captureMode`
   //      field is derived from `cfg.forceScreenshot ? "screenshot" : "beginframe"`
   //      — without this clamp it misreports `"beginframe"` for the actual
