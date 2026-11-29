@@ -1,0 +1,204 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import puppeteer, { type Browser, type Frame, type Page } from "puppeteer-core";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
+import { buildStudioBundle } from "../../tests/sealedPreviewHarness";
+import { PARITY_MODES as MODES } from "../../tests/parityModes";
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+const require = createRequire(import.meta.url);
+const ORIGIN = "http://player.test";
+const pkgFile = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
+let browser: Browser;
+// Chrome's tap-first sound rule, which a frame on an iPhone is held to.
+let gestureBrowser: Browser;
+// The player as Studio ships it: bundled from source, the runtime from core.
+let player: string;
+
+beforeAll(async () => {
+  player = await buildStudioBundle([`import "@hyperframes/player";`]);
+  browser = await launchTestChrome();
+  gestureBrowser = await launchTestChrome((options) =>
+    puppeteer.launch({
+      ...options,
+      args: [...(options?.args ?? []), "--autoplay-policy=user-gesture-required"],
+    }),
+  );
+});
+
+afterAll(async () => {
+  await closeTestChrome(browser);
+  await closeTestChrome(gestureBrowser);
+});
+
+const FILES: Record<string, { type: string; path: string }> = {
+  "/vendor/gsap.min.js": {
+    type: "text/javascript",
+    path: require.resolve("gsap/dist/gsap.min.js"),
+  },
+  "/films/tone.m4a": {
+    type: "audio/mp4",
+    path: pkgFile("player/tests/perf/fixtures/sealed-audio/tone.m4a"),
+  },
+  "/films/red.mp4": {
+    type: "video/mp4",
+    path: pkgFile("studio/tests/e2e/fixtures/graded-video-transitions/assets/red.mp4"),
+  },
+};
+
+/** A 4 s film with no runtime: a GSAP fade on a card, and `media` under the root. */
+function film(media = ""): string {
+  return `<!doctype html><html><head><meta charset="utf-8" /><script src="/vendor/gsap.min.js"></script></head>
+    <body style="margin:0">
+    <div id="root" data-composition-id="main" data-width="640" data-height="360" data-duration="4" data-fps="30">
+      <div id="card" style="width:640px;height:360px;background:#2a6"></div>
+      ${media}
+    </div>
+    <script>
+      var tl = gsap.timeline({ paused: true });
+      tl.fromTo("#card", { opacity: 0 }, { opacity: 1, duration: 4, ease: "none" }, 0);
+      window.__timelines = { main: tl };
+    </script></body></html>`;
+}
+
+type Player = HTMLElement & { play(): void; ready: boolean; currentTime: number };
+
+/** A page with one player showing `html` from the same site, sealed with `sandbox-origin` in sealed mode. */
+async function openPlayer(on: Browser, mode: string, html: string, muted = true) {
+  const page: Page = await on.newPage();
+  const files: Record<string, { type: string; body: Buffer | string }> = {
+    "/": { type: "text/html", body: "<!doctype html><body></body>" },
+    "/films/index.html": { type: "text/html", body: html },
+  };
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    const file =
+      files[path] ??
+      (FILES[path] && { type: FILES[path].type, body: readFileSync(FILES[path].path) });
+    void request.respond(
+      file
+        ? {
+            status: 200,
+            contentType: file.type,
+            headers: { "Access-Control-Allow-Origin": "*" },
+            body: file.body,
+          }
+        : { status: 404, body: "" },
+    );
+  });
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate(player);
+  await page.evaluate(
+    (sealed, muted) => {
+      const player = document.createElement("hyperframes-player");
+      player.id = "player";
+      if (sealed) player.setAttribute("sandbox-origin", "opaque");
+      if (muted) player.setAttribute("muted", "");
+      player.setAttribute("src", "/films/index.html");
+      player.style.cssText = "display:block;width:640px;height:360px";
+      document.body.append(player);
+    },
+    mode === "sealed",
+    muted,
+  );
+  await page.waitForFunction(() => (document.getElementById("player") as Player).ready, {
+    timeout: 45_000,
+  });
+  const handle = await page.evaluateHandle(
+    () => document.getElementById("player")!.shadowRoot!.querySelector("iframe")!,
+  );
+  const frame: Frame = (await handle.asElement()!.contentFrame())!;
+  const sealed = await page.evaluate(() => {
+    const iframe = document.getElementById("player")!.shadowRoot!.querySelector("iframe")!;
+    try {
+      return iframe.contentWindow!.document === null;
+    } catch {
+      return true;
+    }
+  });
+  expect(sealed).toBe(mode === "sealed");
+  return { page, frame };
+}
+
+const play = (page: Page) =>
+  page.evaluate(() => (document.getElementById("player") as Player).play());
+
+it.each(MODES)("a %s player plays a film that does not include the runtime", async (mode) => {
+  const { page, frame } = await openPlayer(browser, mode, film());
+  const opacity = () =>
+    frame.evaluate(() => Number(getComputedStyle(document.getElementById("card")!).opacity));
+  expect(await opacity()).toBe(0);
+  await play(page);
+  await page.waitForFunction(() => (document.getElementById("player") as Player).currentTime > 1, {
+    timeout: 10_000,
+  });
+  expect(await opacity()).toBeGreaterThan(0.2);
+  await page.close();
+});
+
+it.each(MODES)("a %s player's film is heard when its frame may not start sound", async (mode) => {
+  const { page, frame } = await openPlayer(
+    gestureBrowser,
+    mode,
+    film(
+      `<audio id="tone" src="/films/tone.m4a" data-start="0" data-duration="4" preload="auto"></audio>`,
+    ),
+    false,
+  );
+  // The press that starts it, as a person's tap does.
+  await page.click("#player");
+  const sounding = () =>
+    Promise.all(
+      [page.mainFrame(), frame].map((f) =>
+        f.evaluate(() =>
+          [...document.querySelectorAll("audio, video")]
+            .filter((el) => {
+              const m = el as HTMLMediaElement;
+              return m.currentSrc.endsWith("tone.m4a") && !m.paused && !m.muted && m.volume > 0;
+            })
+            .map((el) => (el as HTMLMediaElement).currentTime),
+        ),
+      ),
+    ).then((lists) => lists.flat());
+  await expect.poll(async () => (await sounding()).length, { timeout: 10_000 }).toBe(1);
+  const [first] = await sounding();
+  await expect
+    .poll(async () => (await sounding())[0] ?? 0, { timeout: 5_000 })
+    .toBeGreaterThan(first! + 0.3);
+  await page.close();
+});
+
+it.each(MODES)("a %s player keeps a video's pixels readable for effects", async (mode) => {
+  const { page, frame } = await openPlayer(
+    browser,
+    mode,
+    film(
+      `<video id="clip" src="/films/red.mp4" data-start="0" data-duration="4" muted playsinline></video>`,
+    ),
+  );
+  await play(page);
+  await frame.waitForFunction(
+    () => (document.getElementById("clip") as HTMLVideoElement).readyState >= 2,
+    {
+      timeout: 20_000,
+    },
+  );
+  const read = await frame.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 8;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(document.getElementById("clip") as HTMLVideoElement, 0, 0, 8, 8);
+    try {
+      return { pixel: [...context.getImageData(4, 4, 1, 1).data] };
+    } catch (error) {
+      return { refused: String(error) };
+    }
+  });
+  expect(read).toEqual({
+    pixel: [expect.closeTo(255, -1.5), expect.closeTo(0, -1.5), expect.closeTo(0, -1.5), 255],
+  });
+  await page.close();
+});
