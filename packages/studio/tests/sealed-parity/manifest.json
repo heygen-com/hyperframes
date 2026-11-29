@@ -444,7 +444,7 @@
         {
           "kind": "vitest",
           "package": "studio",
-          "file": "src/hooks/useAppHotkeys.previewForwarding.test.tsx",
+          "file": "src/player/hooks/playbackKeysAfterReload.sealed.test.ts",
           "name": "playback keys in a %s preview"
         }
       ]

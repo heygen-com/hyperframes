@@ -11,15 +11,11 @@ import { trackStudioEvent } from "../utils/studioTelemetry";
 import { DEFAULT_STUDIO_KEYS } from "../player/components/studioShortcuts";
 import {
   detachedFakeIframe,
-  makeAdapterWindow,
-  makeFakeIframe,
-  renderTimelinePlayerHarness,
   serveEditingRequests,
 } from "../player/hooks/timelinePlayerTestHarness";
 import { previewRequest } from "../player/lib/previewChannel";
 import { parseCombo } from "@hyperframes/core/key-combo";
 import { PARITY_MODES as MODES, type ParityMode } from "../../tests/parityModes";
-import { sealedPreviewFrame } from "../player/lib/sealedPreviewFrame.test-helpers";
 
 vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
@@ -347,107 +343,43 @@ async function pressWhereKeysGo(
 ) {
   if (mode === "sealed") {
     await vi.waitFor(() => expect(preview.focus.inPreview).toBe(false));
-    return act(
-      () => void window.dispatchEvent(new KeyboardEvent("keydown", { ...init, cancelable: true })),
-    );
+    return act(() => void window.dispatchEvent(new KeyboardEvent("keydown", init)));
   }
   const inner = preview.iframe.contentWindow as Window & typeof globalThis;
   await act(async () => {
     inner.document.body.dispatchEvent(
-      new inner.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+      new inner.KeyboardEvent("keydown", { ...init, bubbles: true }),
     );
   });
 }
 
-type ClickedPreview = Awaited<ReturnType<typeof clickedPreview>>;
-const shownFrame: { current: HTMLIFrameElement | null } = { current: null };
-
-function rebind(preview: ClickedPreview) {
-  shownFrame.current = preview.iframe;
-  act(() => sync?.(preview.iframe));
-  return preview;
-}
-
-function reloadsIn(mode: ParityMode) {
-  return {
-    "in place": async (preview: ClickedPreview) => rebind(preview),
-    "into a new frame": async (preview: ClickedPreview) => {
+describe.each(MODES)("Studio's shortcuts in a %s preview", (mode) => {
+  const reloads = {
+    "in place": async (preview: Awaited<ReturnType<typeof clickedPreview>>) => {
+      act(() => sync?.(preview.iframe));
+      return preview;
+    },
+    "into a new frame": async (preview: Awaited<ReturnType<typeof clickedPreview>>) => {
       const next = await clickedPreview(mode);
       preview.iframe.remove();
-      return rebind(next);
+      act(() => sync?.(next.iframe));
+      return next;
     },
   };
-}
-const RELOADS = ["in place", "into a new frame"] as const;
 
-describe.each(MODES)("Studio's shortcuts in a %s preview", (mode) => {
-  it.each(RELOADS)("act once per press after the preview reloads %s", async (reload) => {
-    root = mountReactHarness(<Harness />);
-    const first = rebind(await clickedPreview(mode));
+  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
+    "act once per press after the preview reloads %s",
+    async (reload) => {
+      root = mountReactHarness(<Harness />);
+      const first = await clickedPreview(mode);
+      act(() => sync?.(first.iframe));
 
-    const shown = await reloadsIn(mode)[reload](first);
-    await pressWhereKeysGo(mode, shown, { key: "z", ctrlKey: true });
-    await pressWhereKeysGo(mode, shown, { key: "Delete" });
+      const shown = await reloads[reload](first);
+      await pressWhereKeysGo(mode, shown, { key: "z", ctrlKey: true });
+      await pressWhereKeysGo(mode, shown, { key: "Delete" });
 
-    await vi.waitFor(() => expect(domDelete).toHaveBeenCalledTimes(1));
-    expect(historyUndo).toHaveBeenCalledTimes(1);
-  });
-});
-
-/** A preview the timeline player shows: one Studio reads, or a sealed one it drives over the bridge. */
-function playablePreview(mode: ParityMode) {
-  if (mode === "sealed") {
-    const { iframe, frame, reload } = sealedPreviewFrame();
-    const actions: unknown[] = [];
-    const post = frame.postMessage as (message: unknown, ...rest: unknown[]) => void;
-    frame.postMessage = (message: { action?: unknown }, ...rest: unknown[]) => {
-      actions.push(message?.action);
-      return post.call(frame, message, ...rest);
-    };
-    const played = () => actions.filter((action) => action === "play").length;
-    return { iframe, keys: window as EventTarget, played, reload };
-  }
-  const page = () => {
-    const { adapter, win } = makeAdapterWindow();
-    const { addEventListener: _add, removeEventListener: _remove, ...rest } = win;
-    return { adapter, frameWindow: Object.assign(new EventTarget(), rest) };
-  };
-  let shown = page();
-  const iframe = makeFakeIframe(shown.frameWindow);
-  iframe.src = "http://localhost/api/projects/demo/preview";
-  const reload = () => {
-    shown = page();
-    Object.defineProperty(iframe, "contentWindow", {
-      value: shown.frameWindow,
-      configurable: true,
-    });
-  };
-  return {
-    iframe,
-    get keys() {
-      return shown.frameWindow as EventTarget;
+      await vi.waitFor(() => expect(domDelete).toHaveBeenCalledTimes(1));
+      expect(historyUndo).toHaveBeenCalledTimes(1);
     },
-    played: () => shown.adapter.play.mock.calls.length,
-    reload,
-  };
-}
-
-describe.each(MODES)("playback keys in a %s preview", (mode) => {
-  it("play once per Space after the preview reloads in place", async () => {
-    const preview = playablePreview(mode);
-    const { getApi, root } = renderTimelinePlayerHarness();
-    act(() => {
-      getApi().iframeRef.current = preview.iframe;
-      getApi().onIframeLoad();
-    });
-
-    preview.reload();
-    act(() => getApi().onIframeLoad());
-    act(() => usePlayerStore.setState({ timelineReady: true }));
-    const space = new KeyboardEvent("keydown", { key: " ", code: "Space", cancelable: true });
-    act(() => void preview.keys.dispatchEvent(space));
-
-    expect(preview.played()).toBe(1);
-    act(() => root.unmount());
-  });
+  );
 });
