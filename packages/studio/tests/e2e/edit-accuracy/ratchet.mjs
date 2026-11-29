@@ -211,6 +211,7 @@ function main(argv) {
     QUARANTINED,
     full && !shortfall ? null : new Set(cases.map((c) => c.id)),
   );
+  g.grid = gridOf(runs);
   const code = g.ok ? (shortfall ? 2 : 0) : 1;
   if (shortfall) g.reasons.push(shortfall);
   g.ok = code === 0;

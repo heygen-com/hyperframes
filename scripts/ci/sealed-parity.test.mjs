@@ -176,8 +176,10 @@ const scaled = [
     tests: [{ kind: EDIT_ACCURACY, cases: "^resize-scale-" }],
   },
 ];
-const scaledIn = (results) =>
-  verdicts(scaled, { testResults: [] }, "sealed", { ok: false, results });
+// The case ids the head's baseline.json lists.
+const LISTED = ["resize-scale-a", "resize-scale-b", "move-x"];
+const scaledIn = (results, grid = "full") =>
+  verdicts(scaled, { testResults: [] }, "sealed", { ok: false, grid, results }, LISTED);
 
 test("a bench row with cases reads only those cases, and passes when all of them passed", () => {
   assert.deepEqual(readManifest(JSON.stringify({ rows: scaled })).problems, []);
@@ -185,22 +187,55 @@ test("a bench row with cases reads only those cases, and passes when all of them
   assert.deepEqual(passed, { "edit accuracy bench > ^resize-scale-": "passed" });
   const oneFailed = scaledIn({ "resize-scale-a": true, "resize-scale-b": false, "move-x": true });
   assert.equal(compare(scaled, passed, oneFailed)[0].verdict, "differs");
-  const none = compare(scaled, passed, scaledIn({ "move-x": true }));
-  assert.deepEqual(unranTests(none), [
-    "row scaled: edit accuracy bench > ^resize-scale- was missing",
-  ]);
   assert.equal(
-    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed", { ok: false }))[0]
-      .verdict,
+    compare(
+      scaled,
+      passed,
+      verdicts(scaled, { testResults: [] }, "sealed", { ok: false }, LISTED),
+    )[0].verdict,
     "differs",
   );
   assert.equal(
-    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed"))[0].verdict,
+    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed", null, LISTED))[0]
+      .verdict,
     "not measured",
   );
   const bad = [{ id: "bad", behaviour: "b", tests: [{ kind: EDIT_ACCURACY, cases: "(" }] }];
   assert.deepEqual(readManifest(JSON.stringify({ rows: bad })).problems, [
     'row bad: bench cases "(" is not a pattern',
+  ]);
+});
+
+test("a bench row with cases needs every case the baseline lists, and a partial grid is not measured", () => {
+  const passed = scaledIn({ "resize-scale-a": true, "resize-scale-b": true });
+  // A shard that did not report leaves resize-scale-b out of the report.
+  const unreported = scaledIn({ "resize-scale-a": true, "move-x": true });
+  assert.equal(compare(scaled, passed, unreported)[0].verdict, "differs");
+  const quarantinedB = verdicts(
+    scaled,
+    { testResults: [] },
+    "sealed",
+    {
+      ok: true,
+      grid: "full",
+      results: { "resize-scale-a": true },
+      quarantined: [{ id: "resize-scale-b" }],
+    },
+    LISTED,
+  );
+  assert.deepEqual(quarantinedB, passed);
+  const slice = scaledIn({ "resize-scale-a": true }, "pr");
+  assert.deepEqual(slice, { "edit accuracy bench > ^resize-scale-": "not measured" });
+  const nothing = [{ id: "n", behaviour: "n", tests: [{ kind: EDIT_ACCURACY, cases: "^none-" }] }];
+  const none = verdicts(
+    nothing,
+    { testResults: [] },
+    "sealed",
+    { ok: true, grid: "full", results: {} },
+    LISTED,
+  );
+  assert.deepEqual(unranTests(compare(nothing, none, none)), [
+    "row n: edit accuracy bench > ^none- was missing",
   ]);
 });
 

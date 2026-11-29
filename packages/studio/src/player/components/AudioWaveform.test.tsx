@@ -118,7 +118,10 @@ function recordingCanvas() {
     clientWidth: { value: 6 },
     clientHeight: { value: 20 },
   });
-  vi.spyOn(canvas, "getContext").mockReturnValue(context);
+  vi.spyOn(
+    canvas as { getContext(id: "2d"): CanvasRenderingContext2D | null },
+    "getContext",
+  ).mockReturnValue(context);
   return { canvas, fills };
 }
 
