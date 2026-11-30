@@ -330,7 +330,11 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
   });
 
   /** Four workers of six frames each are stopped halfway; the batches after that capture what they are given. */
-  async function capture(firstStop: Error, secondStop?: Error) {
+  async function capture(
+    firstStop: Error,
+    secondStop?: Error,
+    pool: { workers: number; allowRetry: boolean } = { workers: 4, allowRetry: true },
+  ) {
     const workDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-frames-"));
     const log = makeLog();
@@ -353,8 +357,8 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
         workDir,
         framesDir,
         totalFrames: 24,
-        initialWorkerCount: 4,
-        allowRetry: true,
+        initialWorkerCount: pool.workers,
+        allowRetry: pool.allowRetry,
         frameExt: "jpg",
         captureOptions: {} as CaptureOptions,
         createBeforeCaptureHook: () => null,
@@ -434,6 +438,30 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
 
     expect(outcome).toBe(second);
     expect(retryBatches).toHaveLength(1);
+  });
+
+  // A capture whose worker count was set by hand must fail on the stop, not run again with another count.
+  it("does not retry when retries are not allowed", async () => {
+    const stop = stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
+    const { outcome, retryBatches } = await capture(stop, undefined, {
+      workers: 4,
+      allowRetry: false,
+    });
+
+    expect(outcome).toBe(stop);
+    expect(retryBatches).toHaveLength(0);
+  });
+
+  // One worker has no smaller pool: a stop must fail the capture, not start a retry with no workers.
+  it("does not retry from a single worker", async () => {
+    const stop = stopped("1 browsers at 19000 MB of 24576 MB, largest 19000 MB");
+    const { outcome, retryBatches } = await capture(stop, undefined, {
+      workers: 1,
+      allowRetry: true,
+    });
+
+    expect(outcome).toBe(stop);
+    expect(retryBatches).toHaveLength(0);
   });
 });
 

@@ -83,6 +83,26 @@ describe("createCaptureMemoryWatch", () => {
   });
 });
 
+// The retry is sized from the browsers named in the stop: a finished worker's closed browser must not be among them.
+it("names only the started browsers still running in the stop", () => {
+  const failures: CaptureFailure[] = [];
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const watch = createCaptureMemoryWatch(
+    (failure) => failures.push(failure),
+    () => 3,
+    24 * GIB,
+  );
+  watch.record(0, { samples: 1, rssLastMb: 2_000 });
+  watch.record(1, { samples: 1, rssLastMb: 9_500 });
+  watch.release(0);
+  watch.record(2, { samples: 1, rssLastMb: 9_500 });
+  vi.restoreAllMocks();
+
+  expect(failures[0]?.message).toBe(
+    "[Parallel] capture memory limit reached: 2 browsers at 19000 MB of 24576 MB, largest 9500 MB",
+  );
+});
+
 describe("captureMemoryRetryWorkers", () => {
   const stopped = (sizes: string) =>
     new Error(`[Parallel] Capture failed: [Parallel] capture memory limit reached: ${sizes}; `);
