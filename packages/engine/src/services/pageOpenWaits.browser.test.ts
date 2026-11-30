@@ -77,4 +77,19 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       },
     ]);
   }, 60_000);
+
+  const readyAfter = (question: string) =>
+    `<script>delete window.__hf; setTimeout(() => { ${question}; window.__hf = { duration: 1, seek() {} }; }, 60)</script>`;
+
+  it.each([
+    ["an alert while the page loads", `<script>alert("x")</script>`, ""],
+    ["a confirm before the film is ready", "", readyAfter(`confirm("x")`)],
+    ["a prompt before the film is ready", "", readyAfter(`prompt("x")`)],
+  ])(
+    "opens a page that shows %s",
+    async (_name, atLoad, afterLoad) => {
+      expect(await open(film("", image + atLoad) + afterLoad)).toEqual([]);
+    },
+    60_000,
+  );
 });
