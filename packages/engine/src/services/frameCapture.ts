@@ -74,7 +74,7 @@ import {
   type BrowserLease,
   type CaptureMode,
 } from "./browserManager.js";
-import { answerPageDialogs, openPage } from "./openPage.js";
+import { openPage } from "./openPage.js";
 import {
   boundedPageText,
   keptWithinBudget,
@@ -494,9 +494,6 @@ export function getDrawElementVerificationDetails(
 
 /** Longest the capture waits for one inline background image to decode; it is then left out. */
 export const BACKGROUND_DECODE_TIMEOUT_MS = 15_000;
-/** Longest the page open waits for loaded images to decode; the player-ready limit may shorten it. */
-const IMAGE_DECODE_TIMEOUT_MS = BACKGROUND_DECODE_TIMEOUT_MS;
-const FONTS_READY_TIMEOUT_MS = 15_000;
 
 /** Timed outside the page, whose own timers stop between frames under BeginFrame. */
 async function settlesWithin(work: Promise<unknown>, timeoutMs: number): Promise<boolean> {
@@ -2921,7 +2918,7 @@ async function decodeAllImages(page: Page, timeoutMs: number): Promise<string[]>
       }),
     );
   });
-  if (await settlesWithin(decoded, Math.min(timeoutMs, IMAGE_DECODE_TIMEOUT_MS))) return [];
+  if (await settlesWithin(decoded, timeoutMs)) return [];
   return page.evaluate(() =>
     Array.from(
       (window as Window & { __hfDecodingImages?: Set<HTMLImageElement> }).__hfDecodingImages ?? [],
@@ -2975,10 +2972,9 @@ export async function applyVideoMetadataHints(
 /** A page whose fonts never settle is captured with the fonts it has, and the session says so. */
 async function waitForFonts(
   page: Page,
-  readyTimeoutMs: number,
+  timeoutMs: number,
   session?: CaptureSession,
 ): Promise<void> {
-  const timeoutMs = Math.min(readyTimeoutMs, FONTS_READY_TIMEOUT_MS);
   if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
   if (!session) return;
   recordCaptureWarnings(session, [
@@ -3258,7 +3254,6 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
   // prefix so page-context observability is visible in producer stderr.
-  answerPageDialogs(page);
   page.on("console", (msg: ConsoleMessage) => {
     const type = msg.type();
     const text = msg.text();
@@ -3435,13 +3430,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
                 `Continuing render. Affected images may appear blank/missing in early frames.`,
             ),
           ),
-        (sources) =>
-          recordDecodeTimeouts(
-            session,
-            "image",
-            sources,
-            Math.min(pageReadyTimeout, IMAGE_DECODE_TIMEOUT_MS),
-          ),
+        (sources) => recordDecodeTimeouts(session, "image", sources, pageReadyTimeout),
       ),
       waitForFonts(page, pageReadyTimeout, session),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
@@ -3592,13 +3581,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
                 `Continuing render. Affected images may appear blank/missing in early frames.`,
             ),
           ),
-        (sources) =>
-          recordDecodeTimeouts(
-            session,
-            "image",
-            sources,
-            Math.min(pageReadyTimeout, IMAGE_DECODE_TIMEOUT_MS),
-          ),
+        (sources) => recordDecodeTimeouts(session, "image", sources, pageReadyTimeout),
       ),
       waitForFonts(page, pageReadyTimeout, session),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
@@ -4413,7 +4396,6 @@ interface StaticVerificationDependencies {
  */
 export async function createStaticVerificationPage(session: CaptureSession): Promise<Page> {
   const page = await openPage(session.browser);
-  answerPageDialogs(page);
   const pageNavigationTimeout =
     session.config?.pageNavigationTimeout ?? DEFAULT_CONFIG.pageNavigationTimeout;
   const pageReadyTimeout = session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;

@@ -49,14 +49,6 @@ function waitForExitStatus(browser: Browser): Promise<ExitStatus | undefined> {
   });
 }
 
-export function answerPageDialogs(page: Pick<Page, "on">): void {
-  page.on("dialog", (dialog) => {
-    const asksToStay = dialog.type() === "beforeunload";
-    const answered = asksToStay ? dialog.accept() : dialog.dismiss();
-    answered.catch(() => undefined);
-  });
-}
-
 async function newLivePage(browser: Browser): Promise<Page | undefined> {
   const page = await browser.newPage();
   try {

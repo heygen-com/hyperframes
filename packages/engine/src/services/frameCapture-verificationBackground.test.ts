@@ -8,7 +8,6 @@ describe("createStaticVerificationPage background", () => {
       mainFrame: () => ({}),
       evaluateOnNewDocument: vi.fn().mockResolvedValue(undefined),
       setViewport: vi.fn().mockResolvedValue(undefined),
-      on() {},
       goto: vi.fn().mockResolvedValue(undefined),
       evaluate: vi.fn().mockResolvedValue(true),
       createCDPSession: vi.fn().mockResolvedValue({ send }),

@@ -26,6 +26,10 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
 
   beforeAll(async () => {
     server = createServer((req, res) => {
+      if (req.url === "/late.woff2") {
+        setTimeout(() => res.writeHead(404).end(), READY_MS / 4);
+        return;
+      }
       if (!req.url?.startsWith("/index.html")) {
         res.writeHead(200, { "content-type": "image/gif" });
         return void res.end(Buffer.from(PIXEL.split(",")[1] ?? "", "base64"));
@@ -78,6 +82,13 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     ]);
   }, 60_000);
 
+  it("waits for a font that settles within the ready limit", async () => {
+    const late =
+      `<script>const face = new FontFace("Late", "url(/late.woff2)"); ` +
+      `document.fonts.add(face); face.load().catch(() => {})</script>`;
+    expect(await open(film(late, image))).toEqual([]);
+  }, 60_000);
+
   it("says the fonts never settled and opens", async () => {
     const never =
       `<script>Object.defineProperty(document, "fonts", ` +
@@ -90,19 +101,4 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       },
     ]);
   }, 60_000);
-
-  const readyAfter = (question: string) =>
-    `<script>delete window.__hf; setTimeout(() => { ${question}; window.__hf = { duration: 1, seek() {} }; }, 60)</script>`;
-
-  it.each([
-    ["an alert while the page loads", `<script>alert("x")</script>`, ""],
-    ["a confirm before the film is ready", "", readyAfter(`confirm("x")`)],
-    ["a prompt before the film is ready", "", readyAfter(`prompt("x")`)],
-  ])(
-    "opens a page that shows %s",
-    async (_name, atLoad, afterLoad) => {
-      expect(await open(film("", image + atLoad) + afterLoad)).toEqual([]);
-    },
-    60_000,
-  );
 });

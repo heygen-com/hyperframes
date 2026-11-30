@@ -1,7 +1,6 @@
 import { ChildProcess } from "node:child_process";
 import {
   absorbBrowserPipeErrors,
-  answerPageDialogs,
   inAgentSandbox,
   isOneProcessOverPipe,
   launchWithChromeSandboxFallback,
@@ -214,11 +213,7 @@ async function launchOwnedBrowser(
     gracefulClose.set(browser, browser.close.bind(browser));
     browser.close = () => closeManagedBrowser(browser);
     const newPage = browser.newPage;
-    browser.newPage = async (...args) => {
-      const page = closeOnRendererCrash(await newPage.apply(browser, args));
-      answerPageDialogs(page);
-      return page;
-    };
+    browser.newPage = async (...args) => closeOnRendererCrash(await newPage.apply(browser, args));
     child.once("exit", () => {
       void watchdog?.release(true);
       browsers.delete(browser);
