@@ -144,14 +144,17 @@ function writeStyle(element: HTMLElement | SVGElement, props: Record<string, str
   for (const [name, value] of Object.entries(props)) element.style.setProperty(name, value);
 }
 
-const INDEPENDENT = new Set([
+/** Place properties that overlap none of the others, so each can be rewritten alone after the look. */
+const WRITTEN_ALONE = new Set([
   "left",
   "top",
   "width",
   "height",
   "transform",
+  "transform-origin",
   "opacity",
   "clip-path",
+  "cursor",
 ]);
 
 function writeNode(i: number, place: Record<string, string>): void {
@@ -162,14 +165,23 @@ function writeNode(i: number, place: Record<string, string>): void {
   element.style.setProperty("pointer-events", "none", "important");
 }
 
+/** One property as a fresh draw would leave it: the place's value, else the look's when the browser refuses it. */
+function writeAlone(i: number, name: string, value: string): void {
+  const { style } = placed[i]!;
+  style.removeProperty(name);
+  style.setProperty(name, value);
+  const look = looks[i]![name];
+  if (!style.getPropertyValue(name) && look) style.setProperty(name, look);
+}
+
 function writeMovedPlace(i: number, next: Record<string, string>): void {
   const last = places[i]!;
-  const moved = Object.keys(next).filter((name) => last[name] !== next[name]);
-  const dropped = Object.keys(last).some((name) => !(name in next));
-  const independent = Object.keys({ ...last, ...next }).every((name) => INDEPENDENT.has(name));
-  if (dropped || (moved.length && !independent)) writeNode(i, next);
-  else for (const name of moved) placed[i]!.style.setProperty(name, next[name]!);
   places[i] = next;
+  const names = Object.keys(next);
+  const sameNames =
+    names.length === Object.keys(last).length && names.every((name) => name in last);
+  if (!sameNames || !names.every((name) => WRITTEN_ALONE.has(name))) return writeNode(i, next);
+  for (const name of names) if (last[name] !== next[name]) writeAlone(i, name, next[name]!);
 }
 
 /** Mounts, places or clears the chrome in the drafts' turn; false when this place fits no mounted copy. */

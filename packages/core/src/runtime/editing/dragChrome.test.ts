@@ -112,6 +112,70 @@ describe("drag chrome", () => {
     expect(write.mock.calls.at(-1)).toEqual(["pointer-events", "none", "important"]);
   });
 
+  /** Studio's own place for an outline: a turned wrapper and the box inside it. */
+  const studioPlace = (left: number, originX: number) => [
+    { "transform-origin": `${originX}px 45px`, transform: "rotate(30deg)" },
+    { left: `${left}px`, top: "20px", width: "40px", height: "30px", cursor: "move" },
+    {},
+    {},
+  ];
+  const nodeStyle = (i: number) =>
+    (watchedRoot!().firstElementChild!.querySelectorAll("*")[i] as HTMLElement).style;
+  const styleMap = (style: CSSStyleDeclaration) =>
+    Object.fromEntries(
+      [...Array(style.length).keys()].map((k) => [style[k], style.getPropertyValue(style[k]!)]),
+    );
+  let watchedRoot: (() => ShadowRoot) | null = null;
+  const wrapped: EditingDragChromeNode = { tag: "div", look: {}, children: [box] };
+
+  // fails without the fix: Studio's wrapper and box carry transform-origin and cursor, so each move rewrote both whole.
+  it("writes only what moved in the place Studio sends, its transform-origin and cursor included", () => {
+    drawDrafts([], { ...chromeAt(0, [wrapped]), place: studioPlace(140, 60) });
+    const write = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
+    drawDrafts([], { ...chromeAt(0), place: studioPlace(148, 64) });
+    expect(write.mock.calls).toEqual([
+      ["transform-origin", "64px 45px"],
+      ["left", "148px"],
+    ]);
+  });
+
+  // fails without the fix: overlapping logical and physical declarations swapped order with the same values, and the
+  // fast path kept the old order, so the other one won.
+  it("keeps the order a step gives overlapping declarations, as a fresh draw does", () => {
+    watchedRoot = watchRoot();
+    const step = (place: Record<string, string>, nodes?: EditingDragChromeNode[]) =>
+      drawDrafts([], { ...chromeAt(0, nodes), place: [place, {}, {}] });
+    step({ left: "3px", "inset-inline-start": "5px" }, [box]);
+    step({ "inset-inline-start": "5px", left: "3px" });
+    const moved = nodeStyle(0).cssText;
+    step({ "inset-inline-start": "5px", left: "3px" }, [box]);
+    expect(moved).toBe(nodeStyle(0).cssText);
+  });
+
+  it("clears a place property a step swaps for another, as a fresh draw does", () => {
+    watchedRoot = watchRoot();
+    const step = (place: Record<string, string>, nodes?: EditingDragChromeNode[]) =>
+      drawDrafts([], { ...chromeAt(0, nodes), place: [place, {}, {}] });
+    step({ left: "3px", top: "4px" }, [box]);
+    step({ left: "3px", width: "9px" });
+    expect([nodeStyle(0).top, nodeStyle(0).width]).toEqual(["", "9px"]);
+  });
+
+  // fails without the fix: a value the browser refused left the previous one in force, so a step that had hidden the
+  // outline kept it hidden.
+  it("matches a fresh draw when the browser refuses a value a step sends", () => {
+    watchedRoot = watchRoot();
+    const node = { ...box, look: { ...box.look, opacity: "0.8" } };
+    const step = (opacity: string, nodes?: EditingDragChromeNode[]) =>
+      drawDrafts([], { ...chromeAt(140, nodes), place: [{ ...place(140)[0], opacity }, {}, {}] });
+    step("0", [node]);
+    step("not-a-number");
+    const moved = styleMap(nodeStyle(0));
+    step("not-a-number", [node]);
+    expect(moved).toEqual(styleMap(nodeStyle(0)));
+    expect(moved.opacity).toBe("0.8");
+  });
+
   // fails without the fix: a place list the frame could not apply was dropped silently, so Studio kept its
   // outline clipped while the frame showed none (a frame reloaded mid-drag).
   it("tells Studio when it could not place the chrome, so Studio can send the copy again", () => {
