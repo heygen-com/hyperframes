@@ -614,11 +614,12 @@ type CopyJob = {
   lightFacts?: PreviewSourceFacts;
   level: PreviewQuality;
   live: () => boolean;
+  forThisSource: () => boolean;
 };
 
 // fallow-ignore-next-line complexity
 async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null) {
-  const { originalSrc, originalAttr, variant, lightFacts, level, live } = job;
+  const { originalSrc, originalAttr, variant, lightFacts, level, live, forThisSource } = job;
   // Asked once the shown size is known, so the copy is made at that size and only once.
   const shown = scale === null ? null : shownBox(el, scale);
   const box = shown && level < 1 ? scalePreviewProxyBox(shown, level) : shown;
@@ -652,7 +653,9 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   );
   const wanted = live();
   if (!served || !wanted) sizedBeforeCopy.delete(el);
-  if (held) endCopyHold(el, served && wanted ? null : originalAttr);
+  // The clip's current job ends its hold, taken at the start or later when its turn ended off screen.
+  if (copiesMaking.get(el) === forThisSource)
+    endCopyHold(el, served && wanted ? null : originalAttr);
   if (!wanted) {
     dropStill(el);
     if (proxyRequested.get(el) === originalAttr) proxyRequested.delete(el);
@@ -740,7 +743,15 @@ export function swapToProxy(
     (el.getAttribute("src") === originalAttr ||
       (heldForCopy.has(el) && el.getAttribute("src") === null));
   const live = () => forThisSource() && (!lightFacts || previewQuality === level);
-  const job: CopyJob = { originalSrc, originalAttr, variant, lightFacts, level, live };
+  const job: CopyJob = {
+    originalSrc,
+    originalAttr,
+    variant,
+    lightFacts,
+    level,
+    live,
+    forThisSource,
+  };
   copiesMaking.set(el, forThisSource);
   const swap = shownScale()
     .then((scale) => makeCopy(el, job, scale))

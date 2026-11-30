@@ -2023,6 +2023,41 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(params(a).get("hf-proxy-light")).toBe("1");
     });
 
+    /** `a` plays its own file, a lasting quality change starts its new copy, then `a` leaves the screen and is held. */
+    async function heldAfterItsTurn() {
+      const fixture = await twoHeldOnScreen();
+      const { a, b, tick, setPreviewQuality } = fixture;
+      tick(a);
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      tick(b);
+      expect([a.getAttribute("src"), fixture.proxySrc.heldForCopy.has(a)]).toEqual([null, true]);
+      return fixture;
+    }
+    const proxyAsks = (path: string) =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url]) => new URL(String(url), document.baseURI))
+        .filter((url) => url.pathname === path && url.searchParams.has("hf-proxy-box"))
+        .map((url) => url.searchParams.get("hf-proxy-box"));
+
+    // fails without the fix: a job releases only a hold it took itself, so a failed copy left the clip with no file.
+    it("gives the clip its file back when its new copy fails after it was held off screen", async () => {
+      const { a, fail, proxySrc } = await heldAfterItsTurn();
+      fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([a.getAttribute("src"), proxySrc.heldForCopy.has(a)]).toEqual(["/a.mp4", false]);
+    });
+
+    // fails without the fix: the 50% job ended with the clip still held, so the 25% copy was never asked for.
+    it("asks for the next level's copy when the quality changes again while the clip is held", async () => {
+      const { setPreviewQuality } = await heldAfterItsTurn();
+      const before = new Set(proxyAsks("/a.mp4"));
+      setPreviewQuality(0.25);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(proxyAsks("/a.mp4").filter((box) => !before.has(box))).not.toEqual([]);
+    });
+
     // fails without the fix: a new source kept the old one's request on record until the old job looked again.
     it("names none once the page gives the clip another source", async () => {
       const { a, tick, playsItsFileUntilCopy } = await twoHeldOnScreen();
