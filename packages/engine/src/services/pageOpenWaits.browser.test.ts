@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
@@ -11,6 +12,12 @@ import { closeCaptureSession, createCaptureSession, initializeSession } from "./
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
 const READY_MS = 2_000;
+const FONT = fileURLToPath(
+  new URL(
+    "../../../producer/tests/heygen-promo-preview-assets/src/TT_Norms_Pro_Bold.woff2",
+    import.meta.url,
+  ),
+);
 const PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 const film = (head: string, body: string) =>
@@ -27,7 +34,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
   beforeAll(async () => {
     server = createServer((req, res) => {
       if (req.url === "/late.woff2") {
-        setTimeout(() => res.writeHead(404).end(), READY_MS / 4);
+        setTimeout(() => res.end(readFileSync(FONT)), READY_MS / 4);
         return;
       }
       if (!req.url?.startsWith("/index.html")) {
@@ -45,7 +52,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
   });
 
-  async function open(page: string) {
+  async function open(page: string, read = "undefined") {
     html = page;
     const session = await createCaptureSession(
       origin,
@@ -61,19 +68,19 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     );
     try {
       await initializeSession(session);
-      return session.warnings;
+      return { warnings: session.warnings, read: await session.page.evaluate(read) };
     } finally {
       await closeCaptureSession(session);
     }
   }
 
   it("opens without a warning when every image decodes", async () => {
-    expect(await open(film("", image))).toEqual([]);
+    expect((await open(film("", image))).warnings).toEqual([]);
   }, 60_000);
 
   it("names the image that never decodes and opens", async () => {
     const never = `<script>HTMLImageElement.prototype.decode = () => new Promise(() => {})</script>`;
-    expect(await open(film(never, image))).toEqual([
+    expect((await open(film(never, image))).warnings).toEqual([
       {
         code: "media_readiness_timeout",
         message: `image media did not finish decoding within ${READY_MS}ms`,
@@ -82,18 +89,19 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     ]);
   }, 60_000);
 
-  it("waits for a font that settles within the ready limit", async () => {
+  it("captures with a font that arrives within the ready limit", async () => {
     const late =
       `<script>const face = new FontFace("Late", "url(/late.woff2)"); ` +
       `document.fonts.add(face); face.load().catch(() => {})</script>`;
-    expect(await open(film(late, image))).toEqual([]);
+    const opened = await open(film(late, image), `[...document.fonts].map((f) => f.status).join()`);
+    expect(opened).toEqual({ warnings: [], read: "loaded" });
   }, 60_000);
 
   it("says the fonts never settled and opens", async () => {
     const never =
       `<script>Object.defineProperty(document, "fonts", ` +
       `{ value: { ready: new Promise(() => {}) } })</script>`;
-    expect(await open(film(never, image))).toEqual([
+    expect((await open(film(never, image))).warnings).toEqual([
       {
         code: "media_readiness_timeout",
         message: `page fonts did not finish loading within ${READY_MS}ms`,
