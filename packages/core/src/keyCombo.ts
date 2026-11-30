@@ -103,7 +103,6 @@ export const isMacPlatform = (): boolean =>
 
 type Modifiers = Partial<Pick<Combo, "mod" | "meta" | "ctrl" | "alt" | "shift">>;
 
-/** The held keys as this platform writes them: "⌥⌘" on a Mac, "Ctrl+Alt+" elsewhere. */
 export function formatModifiers(m: Modifiers): string {
   if (isMacPlatform())
     return `${m.ctrl ? "⌃" : ""}${m.alt ? "⌥" : ""}${m.mod || m.meta ? "⌘" : ""}${m.shift ? "⇧" : ""}`;

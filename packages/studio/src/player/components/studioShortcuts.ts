@@ -116,7 +116,6 @@ export const keyHint = (action: StudioKeyAction, keys: StudioKeys = current) =>
 export const matchesKey = (e: ComboEvent, action: StudioKeyAction) =>
   matchCombo(e, parseCombo(current[action])!);
 
-/** A click or drag with keys held: "⌥ Drag" on a Mac (`gap` between the two), "Alt+Drag" elsewhere. */
 export function heldHint(
   modifiers: Parameters<typeof formatModifiers>[0],
   action: string,
