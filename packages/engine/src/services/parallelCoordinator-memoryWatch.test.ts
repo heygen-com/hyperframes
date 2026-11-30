@@ -88,11 +88,11 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     vi.restoreAllMocks();
   });
 
-  /** `nextMb` gives a worker's browser memory after each frame; `frameMs` slows a worker's frames down. */
+  /** `nextMb` gives a worker's browser memory after each frame; `beforeFrame` can hold a worker's frames back. */
   async function capture(
     workers: number,
     nextMb: (worker: number, mb: number) => number,
-    frameMs: (worker: number) => number = () => 0,
+    beforeFrame: (worker: number) => Promise<void> | void = () => {},
     loadedMb = 3_000,
   ) {
     const root = mkdtempSync(join(tmpdir(), "hf-memory-watch-"));
@@ -108,7 +108,7 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
         let rssLastMb = loadedMb;
         return {
           options,
-          frameMs: frameMs(worker),
+          worker,
           browserConsoleBuffer: [],
           chromeMemory: { sampleOnce: async () => {}, stats: () => ({ samples: 1, rssLastMb }) },
           grow: () => {
@@ -120,9 +120,10 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
       initializeSession: vi.fn(async () => {}),
       captureFrame: vi.fn(async (session: CaptureSession, frameIndex: number) => {
         captured.push(frameIndex);
-        const standIn = session as unknown as { grow: () => void; frameMs: number };
+        const standIn = session as unknown as { grow: () => void; worker: number };
+        await beforeFrame(standIn.worker);
         standIn.grow();
-        await new Promise((resolve) => setTimeout(resolve, standIn.frameMs));
+        await new Promise((resolve) => setTimeout(resolve, 0));
         return { path: join(root, `frame_${frameIndex}.png`) };
       }),
       captureFrameToBuffer: vi.fn(),
@@ -168,11 +169,19 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
   });
 
   it("stops counting a worker's browser once that worker has finished and closed it", async () => {
-    // Worker 0 sits at 10 GB and finishes early; worker 1 then climbs to 9 GB alone, under the 18 GiB mark.
+    // Worker 0 sits at 10 GB and captures its 60 frames first; worker 1 then climbs to 9 GB alone, under the
+    // 18 GiB mark. Worker 1 is held back by the frame count, not by a timer, so the order is the same everywhere.
+    let firstWorkerFrames = 0;
+    let firstWorkerDone!: () => void;
+    const afterFirstWorker = new Promise<void>((resolve) => (firstWorkerDone = resolve));
     const { outcome, captured } = await capture(
       2,
-      (worker, mb) => (worker === 0 ? 10_000 : mb + 100),
-      (worker) => (worker === 0 ? 0 : 2),
+      (worker, mb) => {
+        if (worker === 1) return mb + 100;
+        if (++firstWorkerFrames === 60) firstWorkerDone();
+        return 10_000;
+      },
+      (worker) => (worker === 1 ? afterFirstWorker : undefined),
     );
 
     expect(outcome).toBeUndefined();
