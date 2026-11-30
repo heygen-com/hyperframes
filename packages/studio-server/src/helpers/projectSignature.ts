@@ -144,7 +144,6 @@ function walkProjectDir(
   }
 }
 
-/** Studio's manifests, read from inside `.hyperframes/`, which the walk itself skips. */
 function walkManifestFiles(projectDir: string, onFile: OnSignatureFile): void {
   for (const manifestPath of STUDIO_SIGNATURE_MANIFEST_PATHS) {
     const file = resolve(projectDir, manifestPath);
@@ -176,7 +175,6 @@ async function signatureEntryStatAsync(
   }
 }
 
-/** Entries stat'ed at once in one folder: a folder of 100,000 frames held every stat in flight together. */
 const STAT_BATCH = 64;
 
 async function walkProjectDirAsync(
@@ -208,7 +206,6 @@ async function walkProjectDirAsync(
   }
 }
 
-/** Every file of the signature's set, in walk order: each folder's names sorted, then the manifests. */
 function walkProject(normalizedProjectDir: string, onFile: OnSignatureFile): void {
   const outputs = readRenderOutputsOrNone(normalizedProjectDir);
   walkProjectDir(normalizedProjectDir, normalizedProjectDir, onFile, outputs);
@@ -268,11 +265,6 @@ export async function resolveProjectAndSignature(
   return { project, signature: await resolveProjectSignature(adapter, project.dir) };
 }
 
-/**
- * A project's signature folded as the walk goes, so memory follows folder depth, not file count: the fingerprint and
- * every binary file go into their hashes at once, and only the text files, whose content is read after the walk when
- * the fingerprint is not cached, are kept. ponytail: a project of mostly text files still keeps one entry per file.
- */
 class SignatureFold {
   private readonly fingerprintHash = createHash("sha256");
   readonly hash = createHash("sha256");
