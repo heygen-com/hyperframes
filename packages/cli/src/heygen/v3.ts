@@ -193,11 +193,11 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
   );
 }
 
-export interface JobRoute {
+export interface JobRoute<Body = unknown> {
   path: string;
   start: (
     client: HyperframesCloudClient,
-    body: unknown,
+    body: Body,
     key: string,
     signal: AbortSignal,
   ) => Promise<unknown>;
@@ -321,9 +321,9 @@ function withinLimit(
 
 /** Starts a job (or picks up the one this key already started) and polls its status until it ends. */
 // fallow-ignore-next-line complexity
-export async function runJob(
-  jobRoute: JobRoute,
-  body: unknown,
+export async function runJob<Body>(
+  jobRoute: JobRoute<Body>,
+  body: Body,
   key: string,
   opts: RunOptions = {},
 ): Promise<Job> {
