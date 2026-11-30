@@ -41,7 +41,11 @@ async function runViaCli(
   const wrapped = await trackCommandFailures(() => Promise.resolve(command))();
   return runCommand(wrapped, opts);
 }
-import { middleOfLongestRun, withFindingFrameFields } from "../utils/checkFindingFrames.js";
+import {
+  findingFrameRequests,
+  middleOfLongestRun,
+  withFindingFrameFields,
+} from "../utils/checkFindingFrames.js";
 import {
   DEFAULT_CHECK_OPTIONS,
   checkExitCode,
@@ -2086,6 +2090,25 @@ describe("selectFindingFrames", () => {
       ],
       skipped: 0,
     });
+  });
+
+  it("inspects every contrast candidate, the one that passed too", () => {
+    const at = (selector: string) => ({
+      ...checkFindingOf("contrast_aa_failure", "error", BOX, 2),
+      selector,
+    });
+    const [failed, passed] = [at("#low"), at("#readable")];
+    const report = reportWithFindings({
+      contrast: {
+        ...reportWithFindings().contrast,
+        findings: [failed] as CheckReport["contrast"]["findings"],
+      },
+    });
+    const candidates = [failed, passed];
+    const plan = selectFindingFrames(report, candidates);
+    expect(findingFrameRequests(report, plan, true, candidates)).toMatchObject([
+      { time: 2, inspect: [{ selector: "#low" }, { selector: "#readable" }] },
+    ]);
   });
 
   it("ignores invalid sample times instead of capturing a fabricated zero", () => {
