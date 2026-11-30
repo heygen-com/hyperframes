@@ -78,6 +78,19 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     ]);
   }, 60_000);
 
+  it("says the fonts never settled and opens", async () => {
+    const never =
+      `<script>Object.defineProperty(document, "fonts", ` +
+      `{ value: { ready: new Promise(() => {}) } })</script>`;
+    expect(await open(film(never, image))).toEqual([
+      {
+        code: "media_readiness_timeout",
+        message: `page fonts did not finish loading within ${READY_MS}ms`,
+        details: { timeoutMs: READY_MS },
+      },
+    ]);
+  }, 60_000);
+
   const readyAfter = (question: string) =>
     `<script>delete window.__hf; setTimeout(() => { ${question}; window.__hf = { duration: 1, seek() {} }; }, 60)</script>`;
 

@@ -49,10 +49,10 @@ function waitForExitStatus(browser: Browser): Promise<ExitStatus | undefined> {
   });
 }
 
-/** An open dialog blocks every call to its page. Leaving a page is allowed; any other question is declined. */
 export function answerPageDialogs(page: Pick<Page, "on">): void {
   page.on("dialog", (dialog) => {
-    const answered = dialog.type() === "beforeunload" ? dialog.accept() : dialog.dismiss();
+    const asksToStay = dialog.type() === "beforeunload";
+    const answered = asksToStay ? dialog.accept() : dialog.dismiss();
     answered.catch(() => undefined);
   });
 }

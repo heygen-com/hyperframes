@@ -496,6 +496,7 @@ export function getDrawElementVerificationDetails(
 export const BACKGROUND_DECODE_TIMEOUT_MS = 15_000;
 /** Longest the page open waits for loaded images to decode; the player-ready limit may shorten it. */
 const IMAGE_DECODE_TIMEOUT_MS = BACKGROUND_DECODE_TIMEOUT_MS;
+const FONTS_READY_TIMEOUT_MS = 15_000;
 
 /** Timed outside the page, whose own timers stop between frames under BeginFrame. */
 async function settlesWithin(work: Promise<unknown>, timeoutMs: number): Promise<boolean> {
@@ -2971,6 +2972,24 @@ export async function applyVideoMetadataHints(
   );
 }
 
+/** A page whose fonts never settle is captured with the fonts it has, and the session says so. */
+async function waitForFonts(
+  page: Page,
+  readyTimeoutMs: number,
+  session?: CaptureSession,
+): Promise<void> {
+  const timeoutMs = Math.min(readyTimeoutMs, FONTS_READY_TIMEOUT_MS);
+  if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
+  if (!session) return;
+  recordCaptureWarnings(session, [
+    {
+      code: "media_readiness_timeout",
+      message: `page fonts did not finish loading within ${timeoutMs}ms`,
+      details: { timeoutMs },
+    },
+  ]);
+}
+
 async function waitForOptionalTailwindReady(page: Page, timeoutMs: number): Promise<void> {
   const hasTailwindReady = await page.evaluate(
     `(() => { const ready = window.__tailwindReady; return !!ready && typeof ready.then === "function"; })()`,
@@ -3424,7 +3443,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
             Math.min(pageReadyTimeout, IMAGE_DECODE_TIMEOUT_MS),
           ),
       ),
-      page.evaluate(`document.fonts?.ready`),
+      waitForFonts(page, pageReadyTimeout, session),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -3581,7 +3600,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
             Math.min(pageReadyTimeout, IMAGE_DECODE_TIMEOUT_MS),
           ),
       ),
-      page.evaluate(`document.fonts?.ready`),
+      waitForFonts(page, pageReadyTimeout, session),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -4438,7 +4457,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       pollImagesReady(page, pageReadyTimeout).then((ready) =>
         ready ? decodeAllImages(page, pageReadyTimeout) : undefined,
       ),
-      page.evaluate(`document.fonts?.ready`),
+      waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     if (capturesAlpha(session.options)) await initTransparentBackground(page);
