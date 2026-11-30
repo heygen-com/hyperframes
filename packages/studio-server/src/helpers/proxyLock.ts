@@ -16,6 +16,11 @@ function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
 }
 
+/** Whether a live process, this one or another, holds the copy at `cachePath`. */
+export function copyIsHeld(cachePath: string): boolean {
+  return ownerIsAlive(lockPathFor(cachePath));
+}
+
 export class CopyLockStalledError extends Error {
   constructor(copy: string, stallMs: number) {
     super(

@@ -437,8 +437,10 @@ function forget(job: ProxyJob): void {
   if (inFlight.get(job.cachePath)?.job === job) inFlight.delete(job.cachePath);
 }
 
+const stagedInputs = new Set<string>();
+
 function maintainProxyCache(cacheDir: string, staleTempMs?: number, justServed?: string): void {
-  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys()]);
+  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys(), ...stagedInputs]);
   if (justServed) protectedPaths.add(justServed);
   try {
     cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs });
@@ -1156,11 +1158,11 @@ async function transcodeToCache(
 
     const cacheDir = dirname(cachePath);
     mkdirWithinProject(projectDir, cacheDir);
-    // Cache cleanup removes temp files an hour old: a copy that takes longer fails, and the next ask makes it again.
     const checkedPath = join(
       cacheDir,
-      `.tmp-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
+      `.in-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
+    stagedInputs.add(checkedPath);
     try {
       const copied = await copyCheckedSource(
         absoluteSourcePath,
@@ -1230,6 +1232,7 @@ async function transcodeToCache(
         release();
       }
     } finally {
+      stagedInputs.delete(checkedPath);
       rmSync(checkedPath, { force: true });
     }
   } finally {

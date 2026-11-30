@@ -379,7 +379,7 @@ describe("resolveProxy on a source that changes", () => {
     vi.doMock("node:fs/promises", async (importOriginal) => {
       const real = await importOriginal<typeof import("node:fs/promises")>();
       const open = (async (...args: Parameters<typeof real.open>) => {
-        if (args[1] === "r" && String(args[0]).includes(".tmp-")) put(String(args[0]));
+        if (args[1] === "r" && String(args[0]).includes(".in-")) put(String(args[0]));
         return real.open(...args);
       }) as typeof real.open;
       return { ...real, open, default: { ...real, open } };
@@ -416,6 +416,73 @@ describe("resolveProxy on a source that changes", () => {
     expect(calls.some((call) => call.args.includes("aac"))).toBe(true);
     expect(await made).toEqual(changed);
     expect(copies()).toEqual([]);
+  });
+
+  describe("the converter's input when the cache is swept", () => {
+    const HOURS = 2 * 60 * 60 * 1000;
+    afterEach(() => void vi.useRealTimers());
+    const running = async () => {
+      const made = await setUp();
+      const cacheDir = join(made.projectDir, ".transcode-cache");
+      const done = made.ask();
+      await answerUntilIdle(made.calls, (call) => succeed(call));
+      await done;
+      const other = join(made.projectDir, "long.mov");
+      writeFileSync(other, "long-bytes");
+      const before = made.calls.length;
+      const job = made.ask(undefined, other);
+      await flush();
+      const call = made.calls[before]!;
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + HOURS });
+      const lock = join(cacheDir, readdirSync(cacheDir).find((name) => name.startsWith(".lock-"))!);
+      return { ...made, cacheDir, job, call, input: inputOf(call), lock };
+    };
+    /** A sweep by another process: it knows none of this one's jobs. */
+    const sweptElsewhere = async (cacheDir: string) => {
+      vi.resetModules();
+      const { cleanupProxyCache } = await import("./proxyCache.js");
+      return cleanupProxyCache(cacheDir, { minSweepIntervalMs: 0 }).removed;
+    };
+
+    it.each([
+      ["with its lock", false],
+      ["without one", true],
+    ])("survives this process's sweep past the hour, %s", async (_, unlocked) => {
+      const { ask, job, call, input, lock } = await running();
+      if (unlocked) rmSync(lock);
+      await ask();
+      expect(existsSync(input)).toBe(true);
+      succeed(call);
+      expect(readFileSync((await job) as string, "utf8")).toBe("fake-h264-bytes");
+      expect(existsSync(input)).toBe(false);
+    });
+
+    it("survives another process's sweep past the hour while its job runs", async () => {
+      const { cacheDir, job, call, input } = await running();
+      expect(await sweptElsewhere(cacheDir)).toEqual([]);
+      expect(existsSync(input)).toBe(true);
+      succeed(call);
+      expect(readFileSync((await job) as string, "utf8")).toBe("fake-h264-bytes");
+    });
+
+    it.each([
+      ["its process ended", (lock: string) => writeFileSync(lock, "2147483646")],
+      ["it has no lock", (lock: string) => rmSync(lock)],
+    ])("is swept once the hour is up when %s", async (_, abandon) => {
+      const { cacheDir, input, lock } = await running();
+      abandon(lock);
+      expect(await sweptElsewhere(cacheDir)).toEqual([input]);
+      expect(existsSync(input)).toBe(false);
+    });
+
+    it("is swept when abandoned, whatever its source's name ended in", async () => {
+      const { cacheDir, input, lock } = await running();
+      rmSync(lock);
+      const odd = ["", ".mov (copy)"].map((ending) => input.replace(/\.mov$/, ending));
+      for (const path of odd) cpSync(input, path);
+      for (const path of odd) utimesSync(path, new Date(0), new Date(0));
+      expect((await sweptElsewhere(cacheDir)).sort()).toEqual([input, ...odd].sort());
+    });
   });
 
   it("makes its own copy for another state of the file instead of joining one in progress", async () => {
