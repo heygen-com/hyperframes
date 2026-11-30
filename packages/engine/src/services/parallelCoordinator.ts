@@ -36,6 +36,7 @@ import { assertSwiftShader } from "../utils/assertSwiftShader.js";
 import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
 import {
+  cpuBudget,
   getCgroupCpuLimit,
   getSystemTotalMb,
   hostCpuCount,
@@ -140,6 +141,8 @@ export interface WorkerSizingConfig extends Partial<
    * than a plain DOM screenshot. Explicit --workers requests ignore this hint.
    */
   captureCostMultiplier?: number;
+  /** CPU cores one worker kept busy at calibration. Only raises the contention cap. */
+  measuredCoresPerWorker?: number;
   /** macOS, hardware GPU, screenshot frames written to disk (not streamed through this process). */
   appleGpuDiskCapture?: boolean;
 }
@@ -432,8 +435,7 @@ export function computeWorkerSizing(
   // Adaptive scaling: cap workers for large or expensive renders to prevent
   // CPU contention. Each Chrome process (with SwiftShader) is CPU-heavy; too
   // many concurrent captures can starve the compositor and surface as CDP
-  // protocol timeouts. Scale proportionally to CPU count and composition cost:
-  // 8 cores → 2 workers, 16 cores → 5 workers, 32 cores → 10 workers.
+  // protocol timeouts. Scale proportionally to CPU count and composition cost.
   const weightedFrames = totalFrames * captureCostMultiplier;
   const contentionThreshold = Math.max(
     effectiveMinParallelFrames,
@@ -441,7 +443,12 @@ export function computeWorkerSizing(
   );
   if (totalFrames >= effectiveLargeRenderThreshold || weightedFrames >= contentionThreshold) {
     const weightedCoresPerWorker = effectiveCoresPerWorker * captureCostMultiplier;
-    const cpuScaledMax = Math.max(MIN_WORKERS, Math.floor(cpuCount / weightedCoresPerWorker));
+    // Cost can't tell one thread from every core, so a page that measured few cores gets back workers it took away.
+    const cpuScaledMax = Math.max(
+      MIN_WORKERS,
+      Math.floor(cpuCount / weightedCoresPerWorker),
+      Math.ceil(cpuBudget() / Math.max(1, config?.measuredCoresPerWorker ?? Infinity)),
+    );
     if (finalWorkers > cpuScaledMax) {
       finalWorkers = cpuScaledMax;
       boundBy = "contention";
