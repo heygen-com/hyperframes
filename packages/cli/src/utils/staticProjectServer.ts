@@ -331,7 +331,7 @@ async function serveProxyRequest(
     return;
   }
   try {
-    const facts = await probeAssetCodec(filePath);
+    const facts = await probeAssetCodec(filePath, undefined, undefined, checkedSource);
     const eligibility = decideMediaProxyEligibility(facts);
     if (!eligibility.eligible) {
       res.writeHead(422, { "Content-Type": "text/plain" });

@@ -189,6 +189,7 @@ async function loadModule(
   durationSeconds?: number,
   streams?: string[],
   token: string | null = "a".repeat(64),
+  audioStream?: number,
 ): Promise<typeof import("./proxyTranscoder.js")> {
   vi.resetModules();
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
@@ -206,6 +207,7 @@ async function loadModule(
       color: { isHdr, hdrTransfer, codecName },
       durationSeconds,
       streams,
+      audioStream,
     }),
     probeFirstFrameColour: async () => ({}),
   }));
@@ -227,9 +229,19 @@ describe("resolveProxy on a source that changes", () => {
       renameSync(`${path}.away`, path);
     }
   };
-  const setUp = async (durationSeconds?: number) => {
+  const setUp = async (durationSeconds?: number, audioStream?: number) => {
     const { spawn, calls } = createSpawnSpy();
-    const module = await loadModule(spawn, FFMPEG_PATH, false, null, undefined, durationSeconds);
+    const module = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      durationSeconds,
+      undefined,
+      undefined,
+      audioStream,
+    );
     const projectDir = tmpProject();
     const sourcePath = join(projectDir, "clip.mov");
     writeFileSync(sourcePath, "source-bytes");
@@ -329,6 +341,81 @@ describe("resolveProxy on a source that changes", () => {
     } finally {
       vi.doUnmock("node:fs/promises");
     }
+  });
+
+  const inputOf = (call: SpawnCall) => call.args[call.args.indexOf("-i") + 1]!;
+  /** Another file takes the name of the copy the converter reads; `back` then puts the first one back. */
+  const replaceInput = (call: SpawnCall, back = false): void => {
+    const input = inputOf(call);
+    if (back) return moveAwayAndBack(input);
+    writeFileSync(`${input}.other`, "another file");
+    renameSync(`${input}.other`, input);
+  };
+
+  it.each([
+    ["stays there", false],
+    ["leaves again", true],
+  ])(
+    "publishes nothing when another file takes the converter's input's name and %s",
+    async (_, back) => {
+      const { calls, ask, changed, copies } = await setUp();
+      const made = ask();
+      await flush();
+      replaceInput(calls[0]!, back);
+      succeed(calls[0]!, "a copy of another file");
+      expect(await made).toEqual(changed);
+      expect(copies()).toEqual([]);
+
+      const next = ask();
+      await answerUntilIdle(calls, (call) => succeed(call));
+      expect(readFileSync((await next) as string, "utf8")).toBe("fake-h264-bytes");
+    },
+  );
+
+  it.each([
+    ["takes the name of", (path: string) => (rmSync(path), writeFileSync(path, "another file"))],
+    ["is written into", (path: string) => writeFileSync(path, "another file")],
+  ])("converts nothing when another file %s the copy before it is first read", async (_, put) => {
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:fs/promises")>();
+      const open = (async (...args: Parameters<typeof real.open>) => {
+        if (args[1] === "r" && String(args[0]).includes(".tmp-")) put(String(args[0]));
+        return real.open(...args);
+      }) as typeof real.open;
+      return { ...real, open, default: { ...real, open } };
+    });
+    try {
+      const { calls, ask, changed } = await setUp();
+      expect(await ask()).toEqual(changed);
+      expect(calls).toEqual([]);
+    } finally {
+      vi.doUnmock("node:fs/promises");
+    }
+  });
+
+  it("keeps no piece made while another file had the converter's input's name", async () => {
+    const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);
+    const made = ask();
+    await flush();
+    replaceInput(calls[0]!);
+    succeed(calls[0]!, "a piece of another file");
+    await answerUntilIdle(calls, (call) => call.proc.emit("close", null, "SIGKILL"));
+    const ended = await made;
+    const left = readdirSync(join(projectDir, ".transcode-cache"));
+    expect(left.filter((name) => name.startsWith(".part-"))).toEqual([]);
+    expect(ended).toEqual(changed);
+  });
+
+  it("publishes nothing when the sound was read from another file", async () => {
+    const { calls, ask, changed, copies } = await setUp(3 * PIECE_SECONDS + 5, 0);
+    const made = ask();
+    await answerUntilIdle(calls, (call) => {
+      if (!call.args.includes("-ss") && call.args.includes("aac")) replaceInput(call);
+      succeed(call);
+    });
+    expect(calls.some((call) => call.args.includes("aac"))).toBe(true);
+    expect(await made).toEqual(changed);
+    expect(copies()).toEqual([]);
   });
 
   it("makes its own copy for another state of the file instead of joining one in progress", async () => {

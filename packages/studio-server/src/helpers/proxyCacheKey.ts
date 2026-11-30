@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { open } from "node:fs/promises";
+import { type FileHandle, open } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { formatPreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
@@ -40,31 +40,54 @@ export function contentCopyKey(
   return digest(bytesHash, version, variant, boxPart(box));
 }
 
-/** Copies and hashes the checked file in one read; null when the open file is not that version before or after. */
+/** Null unless `copyPath` holds, at the version given back, the bytes of the `checked` file. */
 export async function copyCheckedSource(
   sourcePath: string,
   checked: string,
   copyPath: string,
   signal: AbortSignal,
-): Promise<string | null> {
+): Promise<{ bytesHash: string; version: string } | null> {
   const file = await open(sourcePath, "r");
   try {
-    const isChecked = async () => sourceVersion(await file.stat({ bigint: true })) === checked;
+    const isChecked = async () => (await openVersion(file)) === checked;
     if (!(await isChecked())) return null;
-    const hash = createHash("sha256");
     const copy = await open(copyPath, "wx", 0o600);
+    let bytesHash: string;
     try {
-      for await (const chunk of file.createReadStream({ autoClose: false, start: 0, signal })) {
-        hash.update(chunk);
+      bytesHash = await hashOf(file, signal, async (chunk) => {
         for (let at = 0; at < chunk.length; ) at += (await copy.write(chunk, at)).bytesWritten;
-      }
+      });
     } finally {
       await copy.close();
     }
-    return (await isChecked()) ? hash.digest("hex") : null;
+    const made = await open(copyPath, "r");
+    try {
+      const version = await openVersion(made);
+      const same = (await hashOf(made, signal)) === bytesHash && (await isChecked());
+      return same ? { bytesHash, version } : null;
+    } finally {
+      await made.close();
+    }
   } finally {
     await file.close();
   }
+}
+
+async function openVersion(file: FileHandle): Promise<string> {
+  return sourceVersion(await file.stat({ bigint: true }));
+}
+
+async function hashOf(
+  file: FileHandle,
+  signal: AbortSignal,
+  each?: (chunk: Buffer) => Promise<void>,
+): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of file.createReadStream({ autoClose: false, start: 0, signal })) {
+    hash.update(chunk);
+    await each?.(chunk);
+  }
+  return hash.digest("hex");
 }
 
 export async function sourceSizeBytes(sourcePath: string): Promise<number | undefined> {

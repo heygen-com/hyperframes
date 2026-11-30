@@ -863,8 +863,11 @@ async function buildVideoFilter(
     : [evenScale, `format=${pixelFormat}`].join(",");
 }
 
+/** The bytes a copy is made from: `stillChecked` throws once another file has had the name or the file was written. */
+type CheckedInput = { path: string; from: string; stillChecked: () => Promise<unknown> };
+
 async function runFfmpeg(
-  source: { path: string; from: string },
+  source: CheckedInput,
   outputPath: string,
   chunks: ChunkFiles,
   variant: ProxyVariant,
@@ -894,8 +897,8 @@ async function runFfmpeg(
     "-threads",
     String(Math.min(4, Math.floor(CORES / pieces))),
   ];
-  const encode: EncodeFn = (target, range, pieceSignal, onEncoded) =>
-    spawnFfmpeg(
+  const encode: EncodeFn = async (target, range, pieceSignal, onEncoded) => {
+    await spawnFfmpeg(
       ffmpegPath,
       [
         "-y",
@@ -921,6 +924,8 @@ async function runFfmpeg(
       onEncoded,
       isBackground(),
     );
+    await source.stillChecked();
+  };
   const ranges = chunkRanges(totalSeconds);
   try {
     if (!ranges) {
@@ -930,7 +935,7 @@ async function runFfmpeg(
     }
     await copyInPieces(ranges, outputPath, {
       ffmpegPath,
-      sourcePath,
+      input: source,
       soundMap,
       variant,
       limitSeconds,
@@ -953,7 +958,7 @@ function besideAsTemp(path: string, extension = extname(path)): string {
 
 type PieceCopy = {
   ffmpegPath: string;
-  sourcePath: string;
+  input: CheckedInput;
   soundMap: string[];
   variant: ProxyVariant;
   limitSeconds: number | undefined;
@@ -999,7 +1004,7 @@ async function copyInPieces(ranges: ChunkRange[], outputPath: string, copy: Piec
 }
 
 async function addSoundFromSource(
-  { ffmpegPath, sourcePath, soundMap, variant, limitSeconds, signal }: PieceCopy,
+  { ffmpegPath, input, soundMap, variant, limitSeconds, signal }: PieceCopy,
   picturePath: string,
   outputPath: string,
 ): Promise<void> {
@@ -1011,8 +1016,8 @@ async function addSoundFromSource(
       ffmpegPath,
       [
         ...["-y", "-progress", "pipe:1", "-nostats"],
-        ...mediaInputArgs(sourcePath),
-        ...["-i", sourcePath, ...soundMap],
+        ...mediaInputArgs(input.path),
+        ...["-i", input.path, ...soundMap],
         ...lengthArgs(limitSeconds),
         ...(keepsAlpha ? ["-ac", "2", "-c:a", "libopus"] : ["-c:a", "aac"]),
         soundPath,
@@ -1020,6 +1025,7 @@ async function addSoundFromSource(
       TRANSCODE_STALL_MS,
       signal,
     );
+    await input.stillChecked();
     await spawnFfmpeg(
       ffmpegPath,
       [
@@ -1156,16 +1162,21 @@ async function transcodeToCache(
       `.tmp-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
     try {
-      const bytesHash = await copyCheckedSource(
+      const copied = await copyCheckedSource(
         absoluteSourcePath,
         job.version,
         checkedPath,
         job.abandoned.signal,
       );
-      if (!bytesHash) throw sourceChanged();
+      if (!copied) throw sourceChanged();
       const contentIndex = contentIndexPath(
         cacheDir,
-        contentCopyKey(bytesHash, PROXY_PARAMS_VERSION, keyVariant(variant, limitSeconds), box),
+        contentCopyKey(
+          copied.bytesHash,
+          PROXY_PARAMS_VERSION,
+          keyVariant(variant, limitSeconds),
+          box,
+        ),
       );
       const sameContent = await readCopyIndex(projectDir, contentIndex);
       if (sameContent) {
@@ -1195,7 +1206,11 @@ async function transcodeToCache(
       const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(cachePath)}`);
       try {
         await runFfmpeg(
-          { path: checkedPath, from: absoluteSourcePath },
+          {
+            path: checkedPath,
+            from: absoluteSourcePath,
+            stillChecked: () => sameVersion(checkedPath, copied.version),
+          },
           tempPath,
           chunks,
           variant,

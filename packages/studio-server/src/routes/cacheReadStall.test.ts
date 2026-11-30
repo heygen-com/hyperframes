@@ -186,8 +186,8 @@ it.each([
     const copy = join(dir, "checked.mp4");
     let key: unknown;
     const { stalls, held } = await pingedThroughStalls(dir, async () => {
-      const bytes = await copyCheckedSource(source, checked, copy, new AbortController().signal);
-      key = contentCopyKey(bytes!, "v1", "h264", undefined);
+      const copied = await copyCheckedSource(source, checked, copy, new AbortController().signal);
+      key = contentCopyKey(copied!.bytesHash, "v1", "h264", undefined);
     });
     expect(readFileSync(copy).equals(content)).toBe(true);
     // The key names copies already on disk: it must not change.

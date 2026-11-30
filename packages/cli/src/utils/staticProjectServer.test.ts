@@ -70,7 +70,7 @@ const mocks = vi.hoisted(() => {
         >
       >
     >(async () => ({})),
-    probeAssetCodec: vi.fn(async () => ({
+    probeAssetCodec: vi.fn(async (..._args: unknown[]) => ({
       codecName: "hevc",
       hasAlpha: false,
       browserHostile: true,
@@ -514,6 +514,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
     await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
+    expect(mocks.probeAssetCodec.mock.calls[0]?.[3]).toMatchObject({ ino });
     expect(mocks.resolveProxy.mock.calls[0]?.[4]).toMatchObject({ checkedSource: { ino } });
   });
 
@@ -658,7 +659,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("video/webm");
-    expect(mocks.probeAssetCodec).toHaveBeenCalledWith(join(projectDir, "clip.mov"));
+    expect(mocks.probeAssetCodec.mock.calls[0]?.[0]).toBe(join(projectDir, "clip.mov"));
     expect(mocks.resolveProxy).toHaveBeenCalledWith(
       projectDir,
       join(projectDir, "clip.mov"),
