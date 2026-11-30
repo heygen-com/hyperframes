@@ -53,6 +53,7 @@ export interface UseTimelinePlayerOptions {
   /** A reload was abandoned (cause in the message); the previous preview is still showing. */
   onPreviewReloadFailed?: (message: string) => void;
   holdPreviewStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
+  beforePreviewShown?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 }
 
 const publishSeek = (time: number, options?: { follow?: boolean }) =>
@@ -63,6 +64,7 @@ export function useTimelinePlayer({
   onShadowPromoted,
   onPreviewReloadFailed,
   holdPreviewStill,
+  beforePreviewShown,
 }: UseTimelinePlayerOptions = {}) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rafRef = useRef<number>(0);
@@ -439,6 +441,7 @@ export function useTimelinePlayer({
     onPromoted: onShadowPromoted,
     onReloadFailed: onPreviewReloadFailed,
     holdStill: holdPreviewStill,
+    beforePromote: beforePreviewShown,
     handOverPlayback: (time, playing) => {
       // keepPlaying: move the playhead without the paused-seek audio scrub.
       seek(time, { keepPlaying: true, follow: false });

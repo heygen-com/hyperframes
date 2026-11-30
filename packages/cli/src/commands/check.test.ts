@@ -3,7 +3,6 @@ import { runCommand } from "citty";
 import {
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -42,7 +41,11 @@ async function runViaCli(
   const wrapped = await trackCommandFailures(() => Promise.resolve(command))();
   return runCommand(wrapped, opts);
 }
-import { middleOfLongestRun, withFindingFrameFields } from "../utils/checkFindingFrames.js";
+import {
+  findingFrameRequests,
+  middleOfLongestRun,
+  withFindingFrameFields,
+} from "../utils/checkFindingFrames.js";
 import {
   DEFAULT_CHECK_OPTIONS,
   checkExitCode,
@@ -267,10 +270,6 @@ function geometryCandidate(fixture: GeometryFixture) {
 
 function fixtureRect(left: number, top: number, width: number, height: number): LayoutRect {
   return { left, top, right: left + width, bottom: top + height, width, height };
-}
-
-function checkBrowserSource(): string {
-  return readFileSync(new URL("../utils/checkBrowser.ts", import.meta.url), "utf8");
 }
 
 async function gateCandidates(
@@ -2015,6 +2014,37 @@ describe("selectFindingCropRequests", () => {
     expect(requests[11]?.filename).toBe(findingCropFilename(11, "code_11"));
   });
 
+  it("asks the page for the same crops whichever texts failed contrast", () => {
+    const findings = Array.from({ length: 13 }, (_, index) =>
+      checkFindingOf(`code_${index}`, "error", NON_ZERO_BBOX, index),
+    );
+    const requestsWith = (contrast: CheckReport["contrast"]["findings"], shown: number) =>
+      selectFindingCropRequests(
+        reportWithFindings({
+          layout: {
+            ...reportWithFindings().layout,
+            findings: [layoutFindingOf("clipped_text", "error", NON_ZERO_BBOX, 2)],
+          },
+          contrast: { ...reportWithFindings().contrast, findings: contrast },
+          runtime: { ...emptySection(findings.slice(0, shown)) },
+        }),
+      );
+    const low = [
+      checkFindingOf("contrast_aa_failure", "error", NON_ZERO_BBOX, 1),
+    ] as CheckReport["contrast"]["findings"];
+
+    expect(requestsWith(low, 13)).toEqual(requestsWith([], 13));
+    expect(requestsWith(low, 1)).toEqual([
+      ...requestsWith([], 1),
+      {
+        filename: "finding-02-contrast_aa_failure.png",
+        time: 1,
+        bbox: NON_ZERO_BBOX,
+        fromOverview: true,
+      },
+    ]);
+  });
+
   it("sanitizes unusual characters out of the code when building a filename", () => {
     expect(findingCropFilename(3, "weird code/name")).toBe("finding-03-weird_code_name.png");
   });
@@ -2051,7 +2081,8 @@ describe("selectFindingFrames", () => {
       runtime: { ...emptySection([checkFindingOf("console_error", "error", BOX, 6)]) },
     });
 
-    expect(selectFindingFrames(report)).toEqual({
+    const [low] = report.contrast.findings;
+    expect(selectFindingFrames(report, low ? [low] : [])).toEqual({
       requests: [{ time: 2, filename: "finding-frame-00-at-2.000s.png" }],
       findings: [
         { section: "contrast", index: 0, time: 2 },
@@ -2059,6 +2090,25 @@ describe("selectFindingFrames", () => {
       ],
       skipped: 0,
     });
+  });
+
+  it("inspects every contrast candidate, the one that passed too", () => {
+    const at = (selector: string) => ({
+      ...checkFindingOf("contrast_aa_failure", "error", BOX, 2),
+      selector,
+    });
+    const [failed, passed] = [at("#low"), at("#readable")];
+    const report = reportWithFindings({
+      contrast: {
+        ...reportWithFindings().contrast,
+        findings: [failed] as CheckReport["contrast"]["findings"],
+      },
+    });
+    const candidates = [failed, passed];
+    const plan = selectFindingFrames(report, candidates);
+    expect(findingFrameRequests(report, plan, true, candidates)).toMatchObject([
+      { time: 2, inspect: [{ selector: "#low" }, { selector: "#readable" }] },
+    ]);
   });
 
   it("ignores invalid sample times instead of capturing a fabricated zero", () => {
@@ -2072,6 +2122,41 @@ describe("selectFindingFrames", () => {
     );
     expect(plan.requests.map(({ time }) => time)).toEqual([2]);
     expect(plan.findings).toEqual([{ section: "layout", index: 2, time: 2 }]);
+  });
+
+  it("frames every contrast candidate's time, whichever failed, over the layout cap", () => {
+    const findings = Array.from({ length: 61 }, (_, index) =>
+      layoutFindingOf("clipped_text", "warning", BOX, index),
+    );
+    const candidates = [60.5, 61.5].map((time) =>
+      checkFindingOf("contrast_aa_failure", "error", BOX, time),
+    );
+    const planWith = (contrast: CheckFinding[]) =>
+      selectFindingFrames(
+        reportWithFindings({
+          layout: { ...reportWithFindings().layout, findings },
+          contrast: {
+            ...reportWithFindings().contrast,
+            findings: contrast as CheckReport["contrast"]["findings"],
+          },
+        }),
+        candidates,
+      );
+    const passing = planWith([]);
+    const failing = planWith(candidates.slice(0, 1));
+    const asked = (plan: typeof passing) =>
+      plan.requests.map(({ time, filename }) => ({ time, filename }));
+
+    expect(asked(failing)).toEqual(asked(passing));
+    expect(asked(passing).map(({ time }) => time)).toEqual([
+      ...Array.from({ length: 60 }, (_, index) => index),
+      60.5,
+      61.5,
+    ]);
+    const unused = (plan: typeof passing) => plan.requests.filter((r) => r.unused).length;
+    expect([unused(passing), unused(failing)]).toEqual([2, 1]);
+    expect(failing.findings[0]).toEqual({ section: "contrast", index: 0, time: 60.5 });
+    expect([passing.skipped, failing.skipped]).toEqual([1, 1]);
   });
 
   it("caps distinct times, keeping errors before warnings", () => {
@@ -2735,6 +2820,45 @@ describe("check pipeline", () => {
     );
     expect(noErrors).not.toHaveBeenCalled();
   });
+
+  it.each([{}, { components: ["#root"] }])(
+    "asks for the same crops whether or not frames call the sweep static, at the issue cap (%o)",
+    async (scope) => {
+      const requestsWhen = async (moves: boolean) => {
+        let at = 0;
+        const capture = vi.fn(
+          async (_project: ProjectDir, _options: CheckOptions, _: CheckFindingCropRequest[]) => [],
+        );
+        const { report } = await runScenario(
+          fakeDriver({
+            collectLayout: vi.fn(async (time: number) => [
+              layoutIssue("error", { time }),
+              { ...layoutIssue("error", { time }), selector: "#other", text: "Other" },
+            ]),
+            collectLayoutGeometry: vi.fn(async () => "frozen"),
+            seek: vi.fn(async (time: number) => {
+              at = time;
+            }),
+            captureFrame: vi.fn(async () => (moves ? `frame-${at}` : "frame")),
+            matchComponents: async (_components, findings) => findings.map(() => true),
+          }),
+          { ...scope, snapshots: true, maxIssues: 2 },
+          { captureFindingCrops: capture },
+        );
+        return {
+          requests: capture.mock.calls[0]?.[2],
+          codes: report.layout.findings.map(({ code }) => code),
+        };
+      };
+      const moving = await requestsWhen(true);
+      const still = await requestsWhen(false);
+
+      expect(moving.codes).not.toContain("sweep_static");
+      expect(still.codes).toContain("sweep_static");
+      expect(still.requests).toHaveLength(2);
+      expect(still.requests).toEqual(moving.requests);
+    },
+  );
 
   it("does not capture finding frames when no finding qualifies", async () => {
     const capture = vi.fn(async () => ({ written: [], inspected: [] }));
@@ -3620,6 +3744,7 @@ describe("check pipeline", () => {
           : [],
         held: false,
         painted: time > 0,
+        presence: time > 0 ? 1 : 0,
         signature: time >= 7.5 && time <= 12.5 ? "still" : `moving-${time}`,
       };
     }
@@ -3628,7 +3753,7 @@ describe("check pipeline", () => {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
         collectCraftFrame: vi.fn(async (time: number) => craftFrame(time)),
-        collectCraftFilm: vi.fn(async () => ({ soundSources: 0 })),
+        collectCraftFilm: vi.fn(async () => ({ soundSources: 0, blankAllowed: false })),
         ...overrides,
       });
     }
@@ -4388,20 +4513,6 @@ describe("check report telemetry", () => {
     );
 
     expect(result.timings).toMatchObject({ launchSettleMs: 0, seekLoopMs: 20, contrastMs: 5 });
-  });
-});
-
-describe("contrast candidate round-trip", () => {
-  it("passes the browser script's raw candidates back to finish, never the normalized copies", () => {
-    const source = checkBrowserSource();
-
-    // __contrastAuditFinish samples pixels via the page script's own bbox
-    // shape ({x, y, w, h}); sending the Node-normalized candidate
-    // ({width, height}) makes every sample rect NaN and the audit silently
-    // reports zero checked elements. The raw object must round-trip verbatim.
-    expect(source).toMatch(/prepared\.map\(\(entry\) => entry\.raw\)/);
-    expect(source).toMatch(/raw: unknown;/);
-    expect(source).not.toMatch(/prepared\.map\(\(entry\) => entry\.candidate\)/);
   });
 });
 

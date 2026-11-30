@@ -2,6 +2,10 @@
 import {
   createEditingPortClient,
   EditingPortError,
+  PAGE_LEFT,
+  PAGE_SHOWN,
+  MAX_FONT_FACES,
+  MAX_QUERY_MATCHES,
   type EditingParams,
   type EditingPortClient,
   type EditingRequestKind,
@@ -9,8 +13,11 @@ import {
   type TextEditSelection,
   type TextEditSelectionEvent,
 } from "@hyperframes/core/runtime/editing-port";
+import { isMessageList } from "@hyperframes/core/runtime/protocol";
 import type { ClipManifest, IframeWindow } from "./playbackTypes";
-import { wellFormedClips } from "./manifestClips";
+import { MAX_FRAME_CLIPS, wellFormedClips } from "./manifestClips";
+import { frameRequestSent } from "./frameFacts";
+import { cssValueCanLoad } from "../../utils/cssLoads";
 
 const clients = new WeakMap<HTMLIFrameElement, { client: EditingPortClient; retire: () => void }>();
 const loopStarts = new WeakMap<EditingPortClient, number | null>();
@@ -28,15 +35,101 @@ export function previewFrameOpaque(iframe: HTMLIFrameElement): boolean {
 }
 
 const beforeOtherLoadHandlers = { capture: true } as const;
+type StudioLoads = {
+  writes: number;
+  wrote: boolean;
+  shown: Set<unknown>;
+  shownPageLeft: boolean;
+  open: Promise<boolean>;
+};
+const studioLoads = new WeakMap<HTMLIFrameElement, StudioLoads>();
+
+export function watchStudioNavigations(iframe: HTMLIFrameElement): () => void {
+  if (studioLoads.has(iframe)) return () => {};
+  const state: StudioLoads = {
+    writes: 0,
+    wrote: false,
+    shown: new Set(),
+    shownPageLeft: false,
+    open: Promise.resolve(true),
+  };
+  studioLoads.set(iframe, state);
+  const writes = new MutationObserver(() => {
+    state.writes += 1;
+    state.wrote = true;
+    state.shown.clear();
+    state.shownPageLeft = false;
+  });
+  writes.observe(iframe, { attributeFilter: ["src", "srcdoc"] });
+  const onPageLife = (event: MessageEvent<unknown>) => {
+    const data = event.data as { source?: unknown; type?: unknown; page?: unknown } | null;
+    if (event.source !== iframe.contentWindow || data?.source !== "hf-preview") return;
+    if (data.type === PAGE_SHOWN) state.shown.add(data.page);
+    else if (data.type === PAGE_LEFT && state.shown.has(data.page)) state.shownPageLeft = true;
+  };
+  window.addEventListener("message", onPageLife);
+  const onLoad = () => {
+    const firstWriteLoaded = state.wrote && state.writes === 1;
+    state.wrote = false;
+    state.open = new Promise((resolve) =>
+      setTimeout(() => resolve(firstWriteLoaded && !state.shownPageLeft)),
+    );
+  };
+  iframe.addEventListener("load", onLoad, beforeOtherLoadHandlers);
+  return () => {
+    writes.disconnect();
+    window.removeEventListener("message", onPageLife);
+    iframe.removeEventListener("load", onLoad, beforeOtherLoadHandlers);
+    studioLoads.delete(iframe);
+  };
+}
+
+export type PreviewRequestMiss = {
+  kind: EditingRequestKind;
+  outcome: "timeout" | "rejected" | "frame-gone";
+  elapsedMs: number;
+};
+const missListeners = new Set<(miss: PreviewRequestMiss) => void>();
+
+export function onPreviewRequestMiss(listener: (miss: PreviewRequestMiss) => void): () => void {
+  missListeners.add(listener);
+  return () => void missListeners.delete(listener);
+}
+
+function missOutcome(err: unknown): PreviewRequestMiss["outcome"] {
+  if (!(err instanceof EditingPortError)) return "rejected";
+  if (err.code === "timeout") return "timeout";
+  if (err.code === "disposed") return "frame-gone";
+  return "rejected";
+}
+
+function reportMiss(kind: EditingRequestKind, outcome: PreviewRequestMiss["outcome"], at: number) {
+  const miss = { kind, outcome, elapsedMs: performance.now() - at };
+  for (const listener of [...missListeners]) {
+    try {
+      listener(miss);
+    } catch (error) {
+      console.error("[Studio] preview request miss listener threw", error);
+    }
+  }
+}
 
 /** One client per frame load: its next load disposes it, or `retirePreviewEditingClient` when the frame goes. */
 export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClient {
   const open = clients.get(iframe);
   if (open) return open.client;
-  const client = createEditingPortClient({ iframe });
+  const gate = studioLoads.get(iframe)?.open;
+  const client = createEditingPortClient(gate ? { iframe, gate } : { iframe });
   const onTextEditSelection = client.onTextEditSelection;
   client.onTextEditSelection = (listener) =>
     onTextEditSelection((event) => listener(frameColoursOnly(event)));
+  const request = client.request;
+  client.request = (kind, params, options) => {
+    const startedAt = missListeners.size ? performance.now() : null;
+    const sent = request(kind, params, options);
+    if (startedAt !== null) void sent.catch((err) => reportMiss(kind, missOutcome(err), startedAt));
+    return sent;
+  };
   const retire = () => {
     iframe.removeEventListener("load", retire, beforeOtherLoadHandlers);
     client.dispose();
@@ -45,6 +138,28 @@ export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClie
   clients.set(iframe, { client, retire });
   iframe.addEventListener("load", retire, { ...beforeOtherLoadHandlers, once: true });
   return client;
+}
+
+type Accepts = { asked: Promise<ReadonlySet<string>>; known?: ReadonlySet<string> };
+const accepting = new WeakMap<EditingPortClient, Accepts>();
+
+export function frameAccepts(iframe: HTMLIFrameElement): Accepts {
+  const client = previewEditingClient(iframe);
+  const open = accepting.get(client);
+  if (open) return open;
+  const entry: Accepts = {
+    asked: previewRequest(iframe, "hello", {}).then((reply) => {
+      const listed: unknown = reply?.accepts;
+      const accepts = new Set(
+        Array.isArray(listed) ? listed.filter((a) => typeof a === "string") : [],
+      );
+      if (reply) entry.known = accepts;
+      else accepting.delete(client);
+      return accepts;
+    }),
+  };
+  accepting.set(client, entry);
+  return entry;
 }
 
 function frameColoursOnly(event: TextEditSelectionEvent): TextEditSelectionEvent {
@@ -56,8 +171,17 @@ function frameColoursOnly(event: TextEditSelectionEvent): TextEditSelectionEvent
   };
 }
 
-const colourOnly = (value: string | null | undefined) =>
-  value && CSS.supports("color", value) ? value : null;
+const URL_SHOWN_ONLY_AS_TEXT = "background-image";
+
+export function frameStyleValue(name: string, value: unknown): string | null {
+  if (typeof value !== "string" || !value || name.startsWith("--")) return null;
+  if (cssValueCanLoad(value, { urlShownOnlyAsText: name === URL_SHOWN_ONLY_AS_TEXT })) return null;
+  const probe = document.createElement("i").style;
+  probe.setProperty(name, value);
+  return probe.getPropertyValue(name) ? value : null;
+}
+
+const colourOnly = (value: string | null | undefined) => frameStyleValue("color", value);
 
 function selectionColoursOnly(selection: TextEditSelection): TextEditSelection {
   const { color, ...styles } = selection.styles;
@@ -109,10 +233,20 @@ export function setFrameLoopStart(iframe: HTMLIFrameElement, seconds: number | n
 export const AGENT_PROBE_MS = 1_000;
 
 const agents = new WeakMap<EditingPortClient, boolean>();
+const pendingProbes = new WeakMap<EditingPortClient, Promise<boolean>>();
+const turnsWaiting = new WeakMap<EditingPortClient, Promise<boolean>>();
 
-async function agentConnected(client: EditingPortClient): Promise<boolean> {
+function agentConnectedInCallOrder(client: EditingPortClient): boolean | Promise<boolean> {
+  const pending = pendingProbes.get(client);
+  if (pending) return pending;
   const known = agents.get(client);
   if (known !== undefined) return known;
+  const probe = probeAgent(client).finally(() => pendingProbes.delete(client));
+  pendingProbes.set(client, probe);
+  return probe;
+}
+
+async function probeAgent(client: EditingPortClient): Promise<boolean> {
   client.ready.then(
     () => agents.set(client, true),
     () => agents.set(client, false),
@@ -143,9 +277,96 @@ export async function previewAnswer<K extends EditingRequestKind>(
   params: EditingParams<K>,
   timeoutMs?: number,
   admit?: () => boolean,
+  priority: ReadPriority = "now",
 ): Promise<EditingResult<K> | typeof PREVIEW_REJECTED | typeof PREVIEW_STALE | null> {
+  frameRequestSent(kind);
+  const startedAt = missListeners.size ? performance.now() : null;
   const client = previewEditingClient(iframe);
-  if (!(await agentConnected(client))) return null;
+  const connected = agentConnectedInCallOrder(client);
+  const earlier = turnsWaiting.get(client);
+  if (typeof connected === "boolean" && !earlier)
+    return connected
+      ? sendInTurn(client, kind, params, timeoutMs, admit, priority)
+      : noRuntime(kind, startedAt);
+  const turn = (earlier ?? Promise.resolve()).then(() => connected);
+  turnsWaiting.set(client, turn);
+  const ready = await turn;
+  if (turnsWaiting.get(client) === turn) turnsWaiting.delete(client);
+  return ready
+    ? sendInTurn(client, kind, params, timeoutMs, admit, priority)
+    : noRuntime(kind, startedAt);
+}
+
+function noRuntime(kind: EditingRequestKind, startedAt: number | null): null {
+  if (startedAt !== null) reportMiss(kind, "frame-gone", startedAt);
+  return null;
+}
+
+export type ReadPriority = "now" | "behind-drafts";
+const gestureHolds = new Set<() => boolean>();
+const heldReads = new Map<EditingPortClient, Array<() => void>>();
+
+export function holdRefreshReadsWhile(held: () => boolean): void {
+  gestureHolds.add(held);
+}
+
+function gestureHeld(): boolean {
+  for (const held of gestureHolds) {
+    if (held()) return true;
+    gestureHolds.delete(held);
+  }
+  return false;
+}
+
+export function releaseEndedGestureHolds(): void {
+  if (gestureHeld()) return;
+  for (const client of [...heldReads.keys()]) releaseHeldReads(client);
+}
+
+function releaseHeldReads(client: EditingPortClient): void {
+  const queue = heldReads.get(client);
+  heldReads.delete(client);
+  queue?.forEach((send) => send());
+}
+
+type Answer<K extends EditingRequestKind> =
+  | EditingResult<K>
+  | typeof PREVIEW_REJECTED
+  | typeof PREVIEW_STALE
+  | null;
+
+function sendInTurn<K extends EditingRequestKind>(
+  client: EditingPortClient,
+  kind: K,
+  params: EditingParams<K>,
+  timeoutMs: number | undefined,
+  admit: (() => boolean) | undefined,
+  priority: ReadPriority,
+): Answer<K> | Promise<Answer<K>> {
+  if (priority === "now" || !gestureHeld()) {
+    const sent = sendForAnswer(client, kind, params, timeoutMs, admit);
+    if (kind === "draft") releaseHeldReads(client);
+    return sent;
+  }
+  let queue = heldReads.get(client);
+  if (!queue) {
+    const waiting: Array<() => void> = [];
+    heldReads.set(client, (queue = waiting));
+    requestAnimationFrame(() => heldReads.get(client) === waiting && releaseHeldReads(client));
+  }
+  const held = queue;
+  return new Promise<Answer<K>>((resolve) =>
+    held.push(() => resolve(sendForAnswer(client, kind, params, timeoutMs, admit))),
+  );
+}
+
+function sendForAnswer<K extends EditingRequestKind>(
+  client: EditingPortClient,
+  kind: K,
+  params: EditingParams<K>,
+  timeoutMs?: number,
+  admit?: () => boolean,
+): typeof PREVIEW_STALE | Promise<EditingResult<K> | typeof PREVIEW_REJECTED | null> {
   if (admit && !admit()) return PREVIEW_STALE;
   return client.request(kind, params, { timeoutMs }).catch((err: unknown) => {
     const noReply =
@@ -159,8 +380,9 @@ export async function previewRequest<K extends EditingRequestKind>(
   kind: K,
   params: EditingParams<K>,
   timeoutMs?: number,
+  priority: ReadPriority = "now",
 ): Promise<EditingResult<K> | null> {
-  const answer = await previewAnswer(iframe, kind, params, timeoutMs);
+  const answer = await previewAnswer(iframe, kind, params, timeoutMs, undefined, priority);
   return answer === PREVIEW_REJECTED || answer === PREVIEW_STALE ? null : answer;
 }
 
@@ -173,17 +395,19 @@ export async function previewClipManifest(iframe: HTMLIFrameElement): Promise<Cl
   const snapshot = await previewRequest(iframe, "runtime-snapshot", {});
   const manifest: unknown = snapshot?.clipManifest;
   if (typeof manifest !== "object" || manifest === null) return null;
-  const { clips, durationInFrames } = manifest as Partial<ClipManifest>;
-  if (!Array.isArray(clips) || typeof durationInFrames !== "number") return null;
+  const { clips, durationInFrames, scenes } = manifest as Record<string, unknown>;
+  const wellFormed = wellFormedClips(clips);
+  if (!wellFormed || typeof durationInFrames !== "number") return null;
   if (!Number.isFinite(durationInFrames)) return null;
-  return { ...(manifest as ClipManifest), clips: wellFormedClips(clips) };
+  const listedScenes = (isMessageList(scenes) ? scenes : []) as ClipManifest["scenes"];
+  return { ...(manifest as ClipManifest), clips: wellFormed, scenes: listedScenes };
 }
 
 export async function previewClipParents(iframe: HTMLIFrameElement): Promise<Map<string, string>> {
   const snapshot = await previewRequest(iframe, "runtime-snapshot", {});
   const pairs: unknown = snapshot?.clipParents;
   const parents = new Map<string, string>();
-  if (!Array.isArray(pairs)) return parents;
+  if (!isMessageList(pairs, MAX_FRAME_CLIPS)) return parents;
   for (const pair of pairs) {
     if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string")
       parents.set(pair[0], pair[1]);
@@ -194,11 +418,14 @@ export async function previewClipParents(iframe: HTMLIFrameElement): Promise<Map
 export async function previewConsoleErrors(
   iframe: HTMLIFrameElement,
   from: number,
+  priority: ReadPriority = "now",
 ): Promise<{ errors: string[]; truncated: boolean } | null> {
-  const reply = await previewRequest(iframe, "console-errors", { from });
+  const reply = await previewRequest(iframe, "console-errors", { from }, undefined, priority);
   const errors: unknown = reply?.errors;
-  if (!Array.isArray(errors) || typeof reply?.truncated !== "boolean") return null;
-  return { errors: errors.map(String), truncated: reply.truncated };
+  if (!isMessageList(errors, MAX_QUERY_MATCHES) || typeof reply?.truncated !== "boolean")
+    return null;
+  if (!errors.every((error): error is string => typeof error === "string")) return null;
+  return { errors, truncated: reply.truncated };
 }
 
 /** The runtime's computed `properties` for the element `target` names; null when it has none. */
@@ -225,8 +452,8 @@ function readStyles(styles: unknown, properties: string[]): Record<string, strin
   if (typeof styles !== "object" || styles === null) return null;
   const read: Record<string, string> = {};
   for (const name of properties) {
-    const value: unknown = Object.getOwnPropertyDescriptor(styles, name)?.value;
-    if (typeof value === "string" && value) read[name] = value;
+    const value = frameStyleValue(name, Object.getOwnPropertyDescriptor(styles, name)?.value);
+    if (value) read[name] = value;
   }
   return read;
 }
@@ -242,7 +469,8 @@ export async function previewComputedStylesOfEvery(
     properties,
   });
   const matches: unknown = reply?.matches;
-  if (!Array.isArray(matches) || typeof reply?.truncated !== "boolean") return null;
+  if (!isMessageList(matches, MAX_QUERY_MATCHES) || typeof reply?.truncated !== "boolean")
+    return null;
   return {
     matches: matches.map((entry: unknown) => readStyles(entry, properties)),
     truncated: reply.truncated,
@@ -260,8 +488,8 @@ export async function previewFontFaces(iframe: HTMLIFrameElement): Promise<FontF
     face !== null &&
     isText((face as { family?: unknown }).family) &&
     isText((face as { src?: unknown }).src);
-  if (!Array.isArray(families) || !families.every(isText)) return null;
-  if (!Array.isArray(ownFaces) || !ownFaces.every(isFace)) return null;
+  if (!isMessageList(families, MAX_FONT_FACES) || !families.every(isText)) return null;
+  if (!isMessageList(ownFaces, MAX_FONT_FACES) || !ownFaces.every(isFace)) return null;
   return { families, ownFaces: ownFaces.map(({ family, src }) => ({ family, src })) };
 }
 

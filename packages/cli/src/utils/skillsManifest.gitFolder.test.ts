@@ -13,15 +13,43 @@ import { checkSkills, MANIFEST_FILE } from "./skillsManifest.js";
 
 // A process start can take seconds on a busy Windows runner, so the fixture counts its git starts.
 const fixtureGit = vi.hoisted(() => ({ starts: 0 }));
+// The lookup's 4 s cut-off is for a person's network; on a busy Windows runner just starting git took longer,
+// so the check fell back to main and this test read the wrong URL. Here git runs without that cut-off.
 vi.mock("node:child_process", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  const execFile = Object.assign(
+    (...args: Parameters<typeof real.execFile>) => real.execFile(...args),
+    {
+      [promisify.custom]: (file: string, args: string[], options: object) =>
+        promisify(real.execFile)(file, args, { ...options, timeout: 0 }),
+    },
+  );
   return {
     ...real,
+    execFile: execFile as unknown as typeof real.execFile,
     execFileSync: ((...args: Parameters<typeof real.execFileSync>) => {
       fixtureGit.starts++;
       return real.execFileSync(...args);
     }) as typeof real.execFileSync,
   };
+});
+
+// Windows can keep a folder busy for a moment after the git that ran in it has exited.
+const busyFolders = vi.hoisted(() => {
+  const retriesAsked: number[] = [];
+  return { prefix: "", retriesAsked };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const rm: typeof real.rm = async (path, options) => {
+    if (!busyFolders.prefix || !String(path).includes(busyFolders.prefix))
+      return real.rm(path, options);
+    busyFolders.retriesAsked.push(options?.maxRetries ?? 0);
+    await real.rm(path, options).catch(() => undefined);
+    throw Object.assign(new Error("EBUSY: resource busy or locked, rmdir"), { code: "EBUSY" });
+  };
+  return { ...real, rm };
 });
 
 const REMOTE = "https://github.com/heygen-com/hyperframes.git";
@@ -106,6 +134,7 @@ afterEach(() => {
   process.chdir(startDir);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  busyFolders.prefix = "";
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -129,5 +158,18 @@ describe("the skills check's main lookup", () => {
     const fetched = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
     expect(fetched).toEqual([`${RAW}/${honest}/${MANIFEST_FILE}`]);
     expect(fetched.join(" ")).not.toContain(planted);
+  });
+
+  it("still finds main when its own temp folder cannot be removed", async () => {
+    const github = `${pathToFileURL(join(repos, "github")).href}/`;
+    rewrite(join(root, "person.gitconfig"), github, "https://github.com/");
+    busyFolders.prefix = "hyperframes-git-";
+    busyFolders.retriesAsked.length = 0;
+
+    await checkSkills({ home: join(root, "home"), canonical: true, cliVersion: "0.9.59-alpha.1" });
+
+    expect(busyFolders.retriesAsked).toEqual([3]);
+    const fetched = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(fetched).toEqual([`${RAW}/${honest}/${MANIFEST_FILE}`]);
   });
 });

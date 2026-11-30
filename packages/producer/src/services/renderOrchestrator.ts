@@ -118,10 +118,12 @@ import {
   getDrawElementVerificationDetails,
   augmentProtocolTimeoutError,
   augmentPageNavigationTimeoutError,
+  createCacheLease,
   displaySize,
   type ChromaSubsampling,
   type MotionBlurOptions,
   type PageMotionBlurSummary,
+  type ParallelCaptureHooks,
 } from "@hyperframes/engine";
 import {
   referenceBackgroundResult,
@@ -590,6 +592,7 @@ export interface RenderPerfSummary {
   capturePeakMs?: number;
   captureCalibration?: {
     sampledFrames: number[];
+    sampleMs?: number[];
     p95Ms?: number;
     multiplier: number;
     reasons: string[];
@@ -1393,6 +1396,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   pageErrorLines?: string[];
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  prepareSession?: ParallelCaptureHooks["prepareSession"];
+  onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1471,7 +1476,11 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               : undefined,
             undefined,
             options.cfg,
-            { verifyFirstSession: options.verifyFirstSession },
+            {
+              verifyFirstSession: options.verifyFirstSession,
+              prepareSession: options.prepareSession,
+              onSessionUnprepared: options.onSessionUnprepared,
+            },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
@@ -3339,6 +3348,9 @@ async function executeRenderPipeline(input: {
     memSampler = createMemorySampler();
     const assertNotAborted = () => {
       execution.assertActive(() => new RenderCancelledError("render_cancelled"));
+      if (executionSignal.aborted) {
+        throw tooSlowError ?? audioFailure ?? new RenderCancelledError("render_cancelled");
+      }
     };
 
     job.startedAt = new Date();
@@ -3725,6 +3737,8 @@ async function executeRenderPipeline(input: {
         reason,
       });
     }
+    const cacheLease = createCacheLease();
+    execution.defer("release extraction cache lease", () => cacheLease.release());
     const extractResult = await observeRenderStage(
       observability,
       "video_extract",
@@ -3743,6 +3757,7 @@ async function executeRenderPipeline(input: {
           assertNotAborted,
           // Local staging can use links; distributed plan() alone requires real copies.
           materializeSymlinks: false,
+          cacheLease,
           deferRangeExtraction: windowVideoFrames ? true : undefined,
           shownBoxes,
           onProgress,

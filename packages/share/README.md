@@ -21,7 +21,7 @@ bindShareHost({
   reviewUploadOrigins: ["https://review-bucket.s3.us-east-1.amazonaws.com"],
   signedInRequest,
   projectFingerprint,
-  latestExportFile, // (dir) => { path, fingerprint, id } | null
+  latestExportFile, // (dir) => { path, fingerprint, id } | null, or a promise of it
   ffBinary, // ('ffprobe') => executable path
 });
 const client = reviewClient({ access, signedInEmail });
@@ -109,9 +109,22 @@ Hosts with their own file inventory can instead read `readSourceIgnore(projectPa
 once per capture. Pass the resulting `ignored` function to the inventory walk as
 `ignored(relativePath, entry.isDirectory())` and reuse it for
 `listReferencedHiddenSourceAssets(projectPath, observed, { ignored })`. Private-path rules apply
-even when an ignore rule re-includes a path.
+even when an ignore rule re-includes a path. The gitignore reader accepts 256 active rules of 256 UTF-16 code units each. A rule can have
+up to four wildcard components with one star apiece, including one recursive globstar.
+Two stars within a filename pattern, such as `*draft*` or `*.min.*`, are supported when the
+other components are literal or the filename is prefixed with `**/`. A recursive contents rule such as `**/cache/**` is supported
+with literal components between the globstars. Avoid bracket expressions and backslash escapes
+in rules containing multiple stars. With active rules, capture stops if a path exceeds 64
+components or 1024 UTF-16 code units. For a path-limit failure, `SourceIgnoreError.relativePath`
+provides an abbreviated project-relative path for local display. Simplify the rules or shorten the path to resume.
 
-The adapter uses the portable-source-v12 capture/manifest rules and
+Editable source includes referenced WOFF, WOFF2, TTF and OTF files with dot-prefixed names, such as
+`.brand/.Atlas.woff2`. The same private-path and ignore rules apply to these fonts. Preview and render servers can call
+`referencedFontResponse(projectDir, relativePath, method)` from `@hyperframes/share/projectSnapshot.mjs`
+to serve a selected dot-prefixed font. It returns a streaming response for a verified file and
+`null` if the file cannot be served.
+
+The adapter uses the portable-source-v13 capture/manifest rules and
 multipart transport. The pinned policy, Unicode 15.1 registry (with its license),
 and manifest test vectors are checked into this repository. Source is captured through
 verified file handles; upload bytes are streamed and checked against their hash.
@@ -126,8 +139,16 @@ When the upload ID is known, recovery can check its status directly.
 A stalled storage PUT stops after 60 seconds without progress and can retry with
 the same upload identity.
 
-Default state uses `.hyperframes/share-sync.<backend-hash>.json`, with strict
-account/backend/realpath binding, private atomic writes, and a process lock.
+The default store uses `source-bindings/` in the local HyperFrames configuration
+directory (`HYPERFRAMES_CONFIG_DIR` or `~/.hyperframes`). Records are keyed by backend
+and project realpath, checked against the signed-in account and written atomically
+under the project lock. Copies and projects with only a legacy in-project record
+start a new composition on the next explicit sync. To keep the history of a moved
+or upgraded folder, run `hyperframes share --reconnect` or choose **Reconnect a
+moved or upgraded project** in Studio before syncing. Confirm the cloud project
+and workspace. When the local files differ from the published version, a separate
+confirmation allows the next sync to publish those local files. Canceling leaves
+the folder unbound. Reconnecting itself only updates the local binding.
 Hosts can inject a compatible `store` or read-only `existingBinding` resolver.
 An external Desktop binding is reused only when exact and settled; this adapter
 never writes Desktop's binding or starts a second upload on its behalf.

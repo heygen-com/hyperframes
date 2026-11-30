@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import {
   type Dirent,
   type Stats,
@@ -192,7 +202,7 @@ export interface ProjectHistory {
   /** Takes in every pending write and commits every open window and the outside group. */
   checkpoint(): Promise<void>;
   flush(): Promise<void>;
-  /** True once another project stood at the folder's path when the last operation began. */
+  /** True when another project stands at the folder's path now, asked on this thread. */
   replacedAtPath(): boolean;
   replacedNow(): Promise<boolean>;
   close(): Promise<void>;
@@ -458,15 +468,17 @@ interface OpenedFolder {
   folder: Stats | undefined;
   id: string | null;
   foldsCase: boolean;
+  recorded: boolean;
 }
 
-async function readOpenedFolder(dir: string): Promise<OpenedFolder> {
+async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder> {
   const [folder, id, foldsCase] = await Promise.all([
     statOffThread(dir),
     readIdOffThread(dir),
     ignoresCase(dir),
   ]);
-  return { folder, id, foldsCase };
+  const recorded = folder !== undefined && (await isRecordedFolder(home, folder));
+  return { folder, id, foldsCase, recorded };
 }
 
 const blocks = (removed: string, added: string) =>
@@ -613,13 +625,13 @@ class Engine {
     readonly options: ProjectHistoryOptions,
     readonly projectId: string,
     readonly blobs: BlobStore,
-    { folder, id, foldsCase }: OpenedFolder,
+    { folder, id, foldsCase, recorded }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
-    if (!folder || id !== projectId || !isRecordedFolder(this.home, folder)) throw this.replaced();
+    if (!folder || id !== projectId || !recorded) throw this.replaced();
     this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs };
   }
 
@@ -691,7 +703,7 @@ class Engine {
     return run;
   }
 
-  /** whereFolder off the main thread; folderNow keeps its answer for the sync reads (assertOpen, replacedAtPath). */
+  /** whereFolder off the main thread; folderNow keeps its answer for assertOpen's sync read. */
   async lookAtFolder(): Promise<void> {
     const now = await statOffThread(this.dir);
     if (!now) return void (this.folderNow = "gone");
@@ -700,7 +712,7 @@ class Engine {
       same && (await readIdOffThread(this.dir)) === this.projectId ? "here" : "replaced";
   }
 
-  /** The folder now, asked on this thread: only a write's own check, made right before it writes to that folder. */
+  /** The folder now, asked on this thread: a write's own check right before it writes, and replacedAtPath. */
   whereFolder(): "here" | "gone" | "replaced" {
     const now = statSync(this.dir, { throwIfNoEntry: false });
     if (!now) return "gone";
@@ -738,7 +750,7 @@ class Engine {
   }
 
   async start(): Promise<void> {
-    const log = readLog(this.logFile, (line) =>
+    const log = await readLog(this.logFile, (line) =>
       this.options.onError?.(
         new Error(`History log line ${line} could not be read and was skipped.`),
       ),
@@ -748,15 +760,18 @@ class Engine {
     this.compactGrownLog();
     await this.reclaimUncopied();
     if (!this.log.keepsLedger) await this.takeInUnnamedLedger();
-    const cache = this.readStatCache();
+    const cache = await this.readStatCache();
     const last = this.log.entries.at(-1)?.id ?? START;
     for (const [path, hash] of manifestAt(this.log, last) ?? []) {
       const cached = cache.get(path);
       this.tracked.set(path, { hash, stat: cached?.hash === hash ? cached.stat : "" });
     }
-    const left = this.readAdopting();
+    const left = await this.readAdopting();
     const files = await this.historyFiles();
-    const wentAhead = this.readJson<WentAhead>("went-ahead.json", { pending: [], windows: {} });
+    const wentAhead = await this.readJson<WentAhead>("went-ahead.json", {
+      pending: [],
+      windows: {},
+    });
     // What changed while the project was closed is one outside entry, or the closed window's.
     this.reopenClosedWindow(wentAhead.windows);
     this.markWentAheadBeforeReopen(wentAhead.pending, left, new Set(files.map((f) => f.path)));
@@ -1136,22 +1151,18 @@ class Engine {
     return new Map([...this.tracked].map(([path, file]) => [path, file.hash]));
   }
 
-  readStatCache(): Map<string, Tracked> {
-    try {
-      const files = JSON.parse(readFileSync(join(this.home, "stat.json"), "utf-8"));
-      return new Map(Object.entries(files as Record<string, Tracked>));
-    } catch {
-      return new Map();
-    }
+  async readStatCache(): Promise<Map<string, Tracked>> {
+    const files = await this.readJson<Record<string, Tracked> | null>("stat.json", {});
+    return new Map(Object.entries(files ?? {}));
   }
 
-  readAdopting(): Set<string> {
-    return new Set(this.readJson<string[]>("adopting.json", []));
+  async readAdopting(): Promise<Set<string>> {
+    return new Set(await this.readJson<string[]>("adopting.json", []));
   }
 
-  readJson<T>(name: string, missing: T): T {
+  async readJson<T>(name: string, missing: T): Promise<T> {
     try {
-      return JSON.parse(readFileSync(join(this.home, name), "utf-8")) as T;
+      return JSON.parse(await readFile(join(this.home, name), "utf-8")) as T;
     } catch {
       return missing;
     }
@@ -1585,12 +1596,18 @@ class Engine {
     return entry;
   }
 
+  keptReplacedHashes(): string[] {
+    return [
+      ...[...this.overwritten.values()].flatMap((byAfter) => [...byAfter.values()]),
+      ...[...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]),
+    ];
+  }
+
   /** Stored bytes beyond what the current files need: a project larger than the budget still keeps its history. */
   historyBytes(): number {
     let current = 0;
     const baseline = [...this.tracked.values()].map((file) => file.hash);
-    const owedStarts = [...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]);
-    for (const hash of new Set([...baseline, ...this.blobs.pinned(), ...owedStarts]))
+    for (const hash of new Set([...baseline, ...this.blobs.pinned(), ...this.keptReplacedHashes()]))
       current += this.blobs.size(hash);
     return this.blobs.bytes() - current;
   }
@@ -1603,8 +1620,7 @@ class Engine {
         new Set([
           ...referencedHashes(this.log, this.manifest()),
           ...this.pendingHashes(),
-          ...[...this.overwritten.values()].flatMap((byAfter) => [...byAfter.values()]),
-          ...[...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]),
+          ...this.keptReplacedHashes(),
         ]),
       );
       if (this.historyBytes() <= budget || !foldOldest(this.log)) break;
@@ -2156,7 +2172,7 @@ class Engine {
       },
       checkpoint: () => this.queue(() => this.settle()),
       flush: () => this.queue(() => this.settleAll()),
-      replacedAtPath: () => this.folderNow === "replaced",
+      replacedAtPath: () => this.whereFolder() === "replaced",
       replacedNow: async () => (await this.folderAnswer()) === "replaced",
       close: () =>
         (this.closing ??= (async () => {
@@ -2209,7 +2225,10 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   try {
     const blobs = await openBlobStore(join(options.historyRoot, projectId, "blobs"));
     const closedWindow = options.closedWindowAfterOwnership?.() ?? options.closedWindow;
-    const opened = await readOpenedFolder(resolve(options.projectDir));
+    const opened = await readOpenedFolder(
+      resolve(options.projectDir),
+      join(options.historyRoot, projectId),
+    );
     const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
     await engine.queue(async () => {
       await engine.start();
@@ -2225,7 +2244,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       close: () => api.close().finally(release),
     };
   } catch (error) {
-    release();
+    await release();
     throw error;
   }
 }
@@ -2238,16 +2257,16 @@ export interface ProjectHistoryView {
 }
 
 /** Reads only: takes no lock and files, prunes or writes nothing; an owner's half-appended last line is skipped. */
-export function readProjectHistory(
+export async function readProjectHistory(
   options: Pick<ProjectHistoryOptions, "projectDir" | "historyRoot" | "ignores">,
-): ProjectHistoryView {
+): Promise<ProjectHistoryView> {
   const dir = resolve(options.projectDir);
-  const id = readId(dir);
+  const id = await readIdOffThread(dir);
   const home =
-    id && isRecordedFolder(join(options.historyRoot, id), statSync(dir))
+    id && (await isRecordedFolder(join(options.historyRoot, id), await stat(dir)))
       ? join(options.historyRoot, id)
       : null;
-  const read = home && readLog(logFileIn(home), () => {});
+  const read = home && (await readLog(logFileIn(home), () => {}));
   const log = withoutHiddenPaths(
     read || { baseline: new Map(), entries: [], pins: new Set() },
     options.ignores,

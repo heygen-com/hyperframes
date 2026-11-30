@@ -5,7 +5,7 @@ import { readPcm, readPcmChannels } from "./projectPcm";
 afterEach(() => vi.unstubAllGlobals());
 
 const serving = (samples: number[], channels?: number) =>
-  vi.fn(
+  vi.fn<typeof fetch>(
     async () =>
       new Response(new Float32Array(samples).buffer, {
         headers: channels ? { "x-channels": String(channels) } : {},
