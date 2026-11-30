@@ -131,6 +131,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
   const engine = await importOriginal<typeof import("@hyperframes/engine")>();
   return {
     ...engine,
+    resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
     assertConfiguredFfmpegBinariesExist: () => {},
     resolveBrowserGpuMode: async () => "software",
     createCaptureSession: async () => ({ browserConsoleBuffer: [], options: {} }),
