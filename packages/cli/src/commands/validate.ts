@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveProject, type ProjectDir } from "../utils/project.js";
-import { normalizeErrorMessage } from "../utils/errorMessage.js";
+import { normalizeErrorMessage, splitStepsWrittenByCli } from "../utils/errorMessage.js";
 import type { ProjectLintResult } from "../utils/lintProject.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
 import {
@@ -31,6 +31,8 @@ import {
   waitForRuntimeReady,
 } from "../capture/captureCompositionFrame.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { framePixels } from "../utils/framePixels.js";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -286,17 +288,9 @@ export async function auditClipDurations(
   return warnings;
 }
 
-interface ContrastCandidate {
-  selector: string;
-  text: string;
-  fg: [number, number, number, number];
-  fontSize: number;
-  fontWeight: number;
-  large: boolean;
-  bbox: { x: number; y: number; w: number; h: number };
-}
-
-async function runContrastAudit(page: import("puppeteer-core").Page): Promise<ContrastEntry[]> {
+export async function runContrastAudit(
+  page: import("puppeteer-core").Page,
+): Promise<ContrastEntry[]> {
   const duration = await getCompositionDuration(page);
   if (duration <= 0) return [];
 
@@ -313,54 +307,29 @@ async function runContrastAudit(page: import("puppeteer-core").Page): Promise<Co
     });
 
     try {
-      // __contrastAuditPrepare() hides each candidate text element's own
-      // paint (color/fill → transparent, layout-neutral) so this screenshot
-      // captures the real pixels behind the glyphs — that's what
-      // __contrastAuditFinish samples directly instead of a proximity-based
-      // ring outside the text's bbox. See contrast-audit.browser.js for why:
-      // it's robust to rounded pills, cross-component panel edges,
-      // backdrop-filter blur, and partially-overlapping translucent
-      // decoration in ways a ring isn't.
-      //
-      // This call is the FIRST statement inside the try — not before it —
-      // so if prepare() itself throws partway through hiding elements, the
-      // finally below still runs and restores whatever it managed to hide.
-      const candidates = (await page.evaluate(() =>
-        typeof (window as unknown as Record<string, unknown>).__contrastAuditPrepare === "function"
-          ? (
-              (window as unknown as Record<string, unknown>).__contrastAuditPrepare as () => unknown
-            )()
-          : [],
-      )) as ContrastCandidate[];
-
-      const screenshot = (await page.screenshot({
+      // First inside the try: if it throws partway through hiding text, the finally still restores it.
+      const prepared = await page.evaluate(() => {
+        const prepare = Reflect.get(window, "__contrastAuditPrepare");
+        return typeof prepare === "function" ? Reflect.apply(prepare, window, []) : [];
+      });
+      const candidates = (Array.isArray(prepared) ? prepared : []).flatMap(
+        (value) => parseContrastCandidate(value) ?? [],
+      );
+      const screenshot = await page.screenshot({
         encoding: "base64",
         type: "png",
         omitBackground: true,
-      })) as string;
-      const entries = await page.evaluate(
-        (b64: string, time: number, cands: ContrastCandidate[]) =>
-          typeof (window as unknown as Record<string, unknown>).__contrastAuditFinish === "function"
-            ? ((window as unknown as Record<string, unknown>).__contrastAuditFinish as Function)(
-                b64,
-                time,
-                cands,
-              )
-            : [],
-        screenshot,
-        t,
-        candidates,
-      );
-      results.push(...(entries as ContrastEntry[]));
+      });
+      const pixels = framePixels(screenshot);
+      for (const candidate of candidates) {
+        const measured = measureContrast(candidate, pixels);
+        const { selector, text } = candidate;
+        if (measured) results.push({ time: t, selector, text, ...measured });
+      }
     } finally {
-      // If prepare(), the screenshot, or finish() above throws, this restores
-      // any still-hidden text paint so the NEXT sample in the loop doesn't
-      // audit a page with stale invisible elements. No-op after a normal
-      // finish() call.
       await page.evaluate(() => {
-        const restore = (window as unknown as Record<string, unknown>)
-          .__contrastAuditRestoreIfPending;
-        if (typeof restore === "function") (restore as () => void)();
+        const restore = Reflect.get(window, "__contrastAuditRestoreIfPending");
+        if (typeof restore === "function") Reflect.apply(restore, window, []);
       });
     }
   }
@@ -657,7 +626,9 @@ export function emitFailureReport(message: string, asJson: boolean): void {
     );
     return;
   }
-  console.error(`${c.error("✗")} ${terminalText(message)}`);
+  const { summary, stepsWrittenByCli } = splitStepsWrittenByCli(message);
+  console.error(`${c.error("✗")} ${terminalText(summary)}`);
+  if (stepsWrittenByCli) console.error(`\n${stepsWrittenByCli}\n`);
 }
 
 export default defineCommand({

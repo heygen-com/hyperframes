@@ -5,12 +5,19 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  lstatIfAny,
+  plainTailSync,
+  runSteps,
+  step,
+  type PlainTail,
+  type Steps,
+} from "./fsSteps.js";
 
 // The records the CLI and the desktop app keep in a project's .hyperframes/. A project can be a clone of someone
 // else's repo, so a link in place of the folder or of a record is never followed, on reading or on writing.
@@ -18,14 +25,27 @@ const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 
 /** A record's folder, each level made if asked; null when anything but a real folder holds a level's name. */
+function* recordsDirSteps(projectDir: string, name: string): Steps<string | null> {
+  let dir = projectDir;
+  for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
+    dir = join(dir, part);
+    try {
+      if (!(yield* step("lstat", dir)).isDirectory()) return null;
+    } catch {
+      return null;
+    }
+  }
+  return dir;
+}
+
 function recordsDir(projectDir: string, name: string, create = false): string | null {
+  if (!create) return runSteps(recordsDirSteps(projectDir, name));
   let dir = projectDir;
   for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
     dir = join(dir, part);
     try {
       if (!lstatSync(dir).isDirectory()) return null;
     } catch {
-      if (!create) return null;
       try {
         mkdirSync(dir);
       } catch {
@@ -46,42 +66,23 @@ function plainFileAt(fd: number, path: string) {
     : null;
 }
 
-/** The last `maxBytes` of a plain file, and whether that is all of it; null for a link, a device, or a missing file.
- * The file is opened first and read only when `lstat` then finds the same plain file at the path, so nothing
- * path-based follows the check. */
-function readPlainTail(path: string, maxBytes: number): { text: string; whole: boolean } | null {
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const stats = plainFileAt(fd, path);
-    if (!stats) return null;
-    const length = Math.min(stats.size, maxBytes);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, stats.size - length);
-    return { text: buffer.toString("utf8"), whole: length === stats.size };
-  } catch {
-    return null;
-  } finally {
-    closeSync(fd);
-  }
-}
+const readPlainTail = plainTailSync;
 
 export function readPlainFile(path: string, maxBytes: number): string {
   return readPlainTail(path, maxBytes)?.text ?? "";
 }
 
-export function readRecordTail(
+export function* readRecordTailSteps(
   projectDir: string,
   name: string,
   maxBytes: number,
-): { text: string; whole: boolean } | null {
-  const dir = recordsDir(projectDir, name);
-  return dir ? readPlainTail(join(dir, recordFile(name)), maxBytes) : null;
+): Steps<PlainTail | null> {
+  const dir = yield* recordsDirSteps(projectDir, name);
+  return dir ? yield* step("plainTail", join(dir, recordFile(name)), maxBytes) : null;
 }
+
+export const readRecordTail = (projectDir: string, name: string, maxBytes: number) =>
+  runSteps(readRecordTailSteps(projectDir, name, maxBytes));
 
 export function readRecord(projectDir: string, name: string, maxBytes: number): string {
   return readRecordTail(projectDir, name, maxBytes)?.text ?? "";
@@ -138,13 +139,16 @@ export function appendRecord(projectDir: string, name: string, data: string): bo
   }
 }
 
-export function recordKind(projectDir: string, name: string): "absent" | "file" | "other" {
+export function* recordKindSteps(
+  projectDir: string,
+  name: string,
+): Steps<"absent" | "file" | "other"> {
   const parts = [".hyperframes", ...name.split("/")];
   let path = projectDir;
   for (const [index, part] of parts.entries()) {
     path = join(path, part);
     try {
-      const stats = lstatSync(path, { throwIfNoEntry: false });
+      const stats = yield* lstatIfAny(path);
       if (!stats) return "absent";
       if (!(index === parts.length - 1 ? stats.isFile() : stats.isDirectory())) return "other";
     } catch {
@@ -153,6 +157,9 @@ export function recordKind(projectDir: string, name: string): "absent" | "file" 
   }
   return "file";
 }
+
+export const recordKind = (projectDir: string, name: string) =>
+  runSteps(recordKindSteps(projectDir, name));
 
 export function recordFolder(projectDir: string, folder: string): string | null {
   return recordsDir(projectDir, `${folder.replaceAll("\\", "/")}/`, true);

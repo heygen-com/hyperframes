@@ -29,10 +29,11 @@
 
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
   type CaptureOptions,
   type CaptureSession,
+  type CaptureVideoMetadataHint,
   type CompositionLengthSource,
   type EngineConfig,
   type SubTimelineWaitMemo,
@@ -41,11 +42,14 @@ import {
   compositionRequiresWebGpu,
   createCaptureSession,
   deriveBeginFrameProbeTimeTicks,
+  extractMediaMetadata,
   getCompositionDuration,
   getCompositionLengthSource,
   initializeSession,
+  isMemoryExhaustionError,
   isTransientBrowserError,
   probeBeginFrameLiveness,
+  resolveProjectRelativeSrc,
   videoAudioId,
 } from "@hyperframes/engine";
 import {
@@ -79,7 +83,7 @@ import { servedPath } from "../../servedPath.js";
 import type { ProducerLogger } from "../../../logger.js";
 import {
   BROWSER_MEDIA_EPSILON,
-  noteStaticDedupActivity,
+  noteCaptureActivity,
   projectBrowserEndToCompositionTimeline,
   resolveBrowserMediaEnd,
   writeCompiledArtifacts,
@@ -93,6 +97,7 @@ import {
 } from "../../assetMediaType.js";
 import { resolveCaptureSurface } from "../captureImageFormat.js";
 import { computeCompositionObservabilityHash } from "../observability.js";
+import { materializeBlobAudioSources, materializeDataAudioSources } from "./runtimeAudio.js";
 
 export interface ProbeStageInput {
   projectDir: string;
@@ -266,6 +271,48 @@ export function hasVariableBoundMedia(
   });
 }
 
+/**
+ * Videos the probe page holds at preload none with their FFmpeg size, as capture pages hold extracted ones:
+ * live, 40 clips of one 4K file stop Chrome answering. A runtime-set or sizeless source stays live.
+ */
+export async function probeVideoHold(
+  videos: readonly { id: string; src: string }[],
+  html: string,
+  projectDir: string,
+  compiledDir: string,
+): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
+  const { document } = parseHTML(html);
+  const bound = new Set<string>();
+  for (const video of document.querySelectorAll("video")) {
+    if (!video.matches("[data-var-src]") && !video.querySelector("source[data-var-src]")) continue;
+    const id = video.getAttribute(MEDIA_RENDER_ID_ATTR) || video.getAttribute("id");
+    if (id) bound.add(id);
+  }
+  const hints = await Promise.all(
+    videos.map(async ({ id, src }): Promise<CaptureVideoMetadataHint | null> => {
+      if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
+      try {
+        const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
+        const { width, height } = await extractMediaMetadata(path);
+        return width > 0 && height > 0 ? { id, width, height } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const held = hints.filter((hint): hint is CaptureVideoMetadataHint => hint !== null);
+  return { skipReadinessVideoIds: held.map((hint) => hint.id), videoMetadataHints: held };
+}
+
+/** A probe page can serve capture only when capture holds every video it held: an unextracted one needs Chrome. */
+export function probeHoldFitsCapture(
+  probeHeld: readonly string[] | undefined,
+  captureHeld: readonly string[],
+): boolean {
+  const held = new Set(captureHeld);
+  return (probeHeld ?? []).every((id) => held.has(id));
+}
+
 /** Each clip's own start point as the compiled markup gives it, keyed like the browser probe. */
 function authoredMediaStarts(html: string): Map<string, number> {
   const { document } = parseHTML(html);
@@ -324,24 +371,67 @@ function reconcileBrowserMediaEnd(
   return existingEnd <= 0 ? projectedEnd : Math.min(existingEnd, projectedEnd);
 }
 
-/** Selector characters times media elements matched statically before the browser probe decides. */
+/** Characters a static selector check may examine before the browser probe decides instead. */
 const MAX_MEDIA_SELECTOR_WORK = 1_000_000;
-// Sibling combinators can make one match walk the page; the browser probe answers those.
-const SIBLING_COMBINATOR = /[~+]/;
+const ATTRIBUTE_SELECTOR =
+  /\[\s*[\w-]+\s*(?:[~|^$*]?=\s*(?:"[^"\\]*"|'[^'\\]*'|[\w-]+)\s*(?:[is]\s*)?)?\]/g;
+const COMPOUND_SELECTORS = /^[\w\s#.*>,@-]+$/;
 
-function managedMediaElements(document: Document): Element[] {
-  const managed: Element[] = [];
-  const pending: Array<{ element: Element; inMedia: boolean }> = [];
-  for (const element of Array.from(document.children)) pending.push({ element, inMedia: false });
+/**
+ * The selector list with each attribute test as `@` and whitespace collapsed, when every part costs
+ * at most one check per ancestor: tags, ids, classes and attributes, joined by `>` and at most one
+ * descendant combinator. Null for anything else, such as pseudo-classes, sibling combinators or escapes.
+ */
+function cheapSelectorShape(selector: string): string | null {
+  const shape = selector.replace(ATTRIBUTE_SELECTOR, "@").trim();
+  if (!COMPOUND_SELECTORS.test(shape)) return null;
+  const collapsed = shape.replace(/\s+/g, " ").replace(/ ?([>,]) ?/g, "$1");
+  const parts = collapsed.split(",");
+  return parts.every((part) => part !== "" && part.split(" ").length <= 2) ? collapsed : null;
+}
+
+type ManagedMedia = { element: Element; depth: number; chainAttributeChars: number };
+
+const attributeChars = (element: Element): number =>
+  Array.from(element.attributes).reduce((sum, a) => sum + a.name.length + a.value.length + 1, 0);
+
+/** With `measure`, each entry also sums the attribute text of the element and its ancestors. */
+function managedMediaElements(document: Document, measure: boolean): ManagedMedia[] {
+  const managed: ManagedMedia[] = [];
+  type Pending = { element: Element; inMedia: boolean; depth: number; above: number };
+  const pending: Pending[] = Array.from(document.children, (element) => ({
+    element,
+    inMedia: false,
+    depth: 0,
+    above: 0,
+  }));
   for (let next = pending.pop(); next; next = pending.pop()) {
-    const name = next.element.tagName.toLowerCase();
+    const { element, depth } = next;
+    const chainAttributeChars = measure ? next.above + attributeChars(element) : 0;
+    const name = element.tagName.toLowerCase();
     const isMedia = name === "video" || name === "audio";
-    if (isMedia || (next.inMedia && name === "source")) managed.push(next.element);
-    for (const child of Array.from(next.element.children)) {
-      pending.push({ element: child, inMedia: next.inMedia || isMedia });
+    if (isMedia || (next.inMedia && name === "source")) {
+      managed.push({ element, depth, chainAttributeChars });
+    }
+    for (const child of Array.from(element.children)) {
+      const inMedia = next.inMedia || isMedia;
+      pending.push({ element: child, inMedia, depth: depth + 1, above: chainAttributeChars });
     }
   }
   return managed;
+}
+
+/** A match compiles the selector, tests each ancestor, and reads attributes once per simple test. */
+function selectorCheckCost(selector: string, measured: readonly ManagedMedia[]): number {
+  const shape = cheapSelectorShape(selector);
+  if (shape === null) return Infinity;
+  const tests = (shape.match(/[.#@]/g)?.length ?? 0) + shape.split(/[ >,]/).length;
+  let cost = 0;
+  for (const media of measured) {
+    cost += selector.length * (media.depth + 1) + tests * media.chainAttributeChars;
+    if (cost > MAX_MEDIA_SELECTOR_WORK) return cost;
+  }
+  return cost;
 }
 
 /**
@@ -363,11 +453,13 @@ export function hasRuntimeMediaChanges(html: string): boolean {
   );
   if (insertedMedia) return true;
 
-  const managed = managedMediaElements(document);
+  const managed = managedMediaElements(document, false);
   if (managed.length === 0) return false;
-  const managedIds = new Set(managed.map((element) => element.getAttribute("id")).filter(Boolean));
+  if (scriptBodies.some((script) => /\bcreateObjectURL\s*\(/.test(script))) return true;
+  const managedIds = new Set(managed.map((m) => m.element.getAttribute("id")).filter(Boolean));
   const selectors = new Set<string>();
-  let selectorChars = 0;
+  let work = 0;
+  let measured: ManagedMedia[] | undefined;
   for (const script of scriptBodies) {
     for (const mutation of extractMediaSrcMutations(script)) {
       const id = /^#[A-Za-z_][\w-]*$/.test(mutation.selector) ? mutation.selector.slice(1) : null;
@@ -376,17 +468,17 @@ export function hasRuntimeMediaChanges(html: string): boolean {
         continue;
       }
       if (selectors.has(mutation.selector)) continue;
-      if (SIBLING_COMBINATOR.test(mutation.selector)) return true;
       selectors.add(mutation.selector);
-      selectorChars += mutation.selector.length;
-      if (selectorChars * managed.length > MAX_MEDIA_SELECTOR_WORK) return true;
+      measured ??= managedMediaElements(document, true);
+      work += selectorCheckCost(mutation.selector, measured);
+      if (work > MAX_MEDIA_SELECTOR_WORK) return true;
     }
   }
   for (const selector of selectors) {
     try {
-      if (managed.some((element) => element.matches(selector))) return true;
+      if (managed.some((media) => media.element.matches(selector))) return true;
     } catch {
-      // Invalid selectors are diagnosed by lint and cannot prove a media target here.
+      // A selector the matcher rejects throws in the page too, so it cannot target media.
     }
   }
   return false;
@@ -443,6 +535,23 @@ export function reportedLengthSource(
   const name = basename(source.src.split(/[?#]/, 1)[0] ?? "");
   const srcHash = createHash("sha256").update(name).digest("hex").slice(0, 12);
   return { from: "media", tag: source.tag, trimmed: source.trimmed, srcHash };
+}
+
+const STOPPED = "Preparing the render stopped while ";
+
+/** A failed page call says which probe step it was, so a hung one is named in the render's error. */
+async function probeStep<T>(step: string, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.startsWith(STOPPED) &&
+      !isMemoryExhaustionError(error)
+    )
+      error.message = `${STOPPED}${step}: ${error.message}`;
+    throw error;
+  }
 }
 
 export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageResult> {
@@ -533,6 +642,12 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // is on disk.
       const motionBlur = job.config.motionBlur;
       const captureOpts: CaptureOptions = {
+        ...(await probeVideoHold(
+          composition.videos,
+          compiled.html,
+          projectDir,
+          join(workDir, "compiled"),
+        )),
         recordReferenceBackground: input.recordReferenceBackground,
         width,
         height,
@@ -551,7 +666,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         staticDedupMemo,
         compositionHash: computeCompositionObservabilityHash(compiled.html),
         deferStaticDedup: true,
-        onStaticDedupActivity: () => noteStaticDedupActivity(job),
+        onStaticDedupActivity: () => noteCaptureActivity(job),
       };
 
       const PROBE_MAX_ATTEMPTS = 2;
@@ -572,7 +687,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
             log.info(`Still waiting for browser initialization... (${elapsed}s elapsed)`);
           }, 30_000);
           try {
-            await initializeSession(probeSession);
+            const opening = probeSession;
+            await probeStep("opening the film in the browser", () => initializeSession(opening));
           } finally {
             clearInterval(heartbeat);
           }
@@ -666,7 +782,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
             null,
             { ...probeCfg, forceScreenshot: true },
           );
-          await initializeSession(probeSession);
+          const reopening = probeSession;
+          await probeStep("opening the film in the browser", () => initializeSession(reopening));
           assertNotAborted();
           lastBrowserConsole = probeSession.browserConsoleBuffer;
         }
@@ -681,8 +798,12 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // Discover root composition duration
       if (composition.duration <= 0) {
         log.info("Discovering composition duration...");
-        const discoveredDuration = await getCompositionDuration(session);
-        lengthSource = reportedLengthSource(await getCompositionLengthSource(session));
+        const discoveredDuration = await probeStep("reading the film's length", () =>
+          getCompositionDuration(session),
+        );
+        lengthSource = reportedLengthSource(
+          await probeStep("reading the film's length", () => getCompositionLengthSource(session)),
+        );
         assertNotAborted();
         log.info("Probed composition duration from browser", {
           discoveredDuration,
@@ -698,9 +819,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
 
       // Resolve unresolved composition durations via window.__timelines
       if (compiled.unresolvedCompositions.length > 0) {
-        const resolutions = await resolveCompositionDurations(
-          session.page,
-          compiled.unresolvedCompositions,
+        const resolutions = await probeStep("reading each scene's length", () =>
+          resolveCompositionDurations(session.page, compiled.unresolvedCompositions),
         );
         assertNotAborted();
         if (resolutions.length > 0) {
@@ -723,7 +843,9 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
 
       // Discover media elements from browser DOM (catches dynamically-set src)
       log.info("Discovering media assets from browser DOM...");
-      const browserMedia = await discoverMediaFromBrowser(session.page);
+      const browserMedia = await probeStep("listing the film's videos, audio and images", () =>
+        discoverMediaFromBrowser(session.page),
+      );
       assertNotAborted();
       if (browserMedia.length > 0) {
         const existingVideoIds = new Set(composition.videos.map((v) => v.id));
@@ -873,15 +995,32 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
       }
 
+      if (fileServer && composition.audios.length > 0) {
+        const compiledDir = join(workDir, "compiled");
+        const serverUrl = fileServer.url;
+        await probeStep("reading runtime audio from the browser", () =>
+          materializeBlobAudioSources({
+            page: session.page,
+            fileServerUrl: serverUrl,
+            audios: composition.audios,
+            compiledDir,
+            log,
+            assertNotAborted,
+          }),
+        );
+      }
+
       if (composition.audios.length > 0) {
         log.info("Discovering audio volume automation...", {
           audioCount: composition.audios.length,
         });
-        const automation = await discoverAudioVolumeAutomationFromTimeline(
-          session.page,
-          composition.audios.map((audio) => audio.id),
-          composition.duration,
-          fpsToNumber(job.config.fps),
+        const automation = await probeStep("reading the audio's volume changes", () =>
+          discoverAudioVolumeAutomationFromTimeline(
+            session.page,
+            composition.audios.map((audio) => audio.id),
+            composition.duration,
+            fpsToNumber(job.config.fps),
+          ),
         );
         assertNotAborted();
         if (automation.length > 0) {
@@ -903,9 +1042,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         log.info("Discovering video visibility windows...", {
           videoCount: composition.videos.length,
         });
-        const visibilityWindows = await discoverVideoVisibilityFromTimeline(
-          session.page,
-          composition.duration,
+        const visibilityWindows = await probeStep("finding when each video is on screen", () =>
+          discoverVideoVisibilityFromTimeline(session.page, composition.duration),
         );
         assertNotAborted();
 
@@ -922,6 +1060,12 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
       }
     }
+
+    materializeDataAudioSources({
+      audios: composition.audios,
+      compiledDir: join(workDir, "compiled"),
+      log,
+    });
 
     dropMediaOutsideProject({
       projectDir,

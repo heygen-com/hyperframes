@@ -3,7 +3,6 @@ import { runCommand } from "citty";
 import {
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,6 +23,7 @@ vi.mock("../telemetry/events.js", () => ({
 import { contrastRatio, parseColorRGBA } from "./contrast-bg.js";
 import { createCheckCommand, parseCheckRange, parseSafeZone } from "./check.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
+import { LINUX_ARM_BROWSER_STEPS } from "../utils/errorMessage.js";
 import { readConfig } from "../telemetry/config.js";
 import {
   CheckCopiesUnfinishedError,
@@ -268,10 +268,6 @@ function fixtureRect(left: number, top: number, width: number, height: number): 
   return { left, top, right: left + width, bottom: top + height, width, height };
 }
 
-function checkBrowserSource(): string {
-  return readFileSync(new URL("../utils/checkBrowser.ts", import.meta.url), "utf8");
-}
-
 async function gateCandidates(
   time: number,
   request: { text: boolean; media: boolean; tolerance: number },
@@ -461,6 +457,204 @@ describe("check --prepare-media", () => {
       prepared: [{ file: "a.mov", state: "failed", reason: "ffmpeg exited with code 1" }],
     });
     expect(consumeCommandResult().exitCode).toBe(1);
+  });
+
+  it("prints a failed media file and its reason with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const { log } = await runPrepare(
+      [{ file: `a${esc}[2J.mov`, state: "failed", reason: `ffmpeg: bad${esc}]0;x` }],
+      ["--prepare-media"],
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("a\\x1b[2J.mov: ffmpeg: bad\\x1b]0;x");
+    consumeCommandResult();
+  });
+
+  it("keeps a failed media file's name on its line and the reason's own lines", async () => {
+    const { log } = await runPrepare(
+      [{ file: "a\nb.mov", state: "failed", reason: "ffmpeg: bad\nsecond line" }],
+      ["--prepare-media"],
+    );
+
+    expect(log.mock.calls.map(([line]) => String(line))).toContain(
+      "   a\\x0ab.mov: ffmpeg: bad\nsecond line",
+    );
+    consumeCommandResult();
+  });
+
+  it("prints snapshot paths with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const { report } = await runScenario(fakeDriver());
+    const folder = `/work/video${esc}]0;x${String.fromCharCode(7)}`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          snapshots: {
+            ...report.snapshots,
+            enabled: true,
+            files: [`${folder}/frame.png`],
+            findingFiles: [`${folder}/finding.png`],
+          },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("/work/video\\x1b]0;x\\x07/frame.png");
+    expect(human).toContain("/work/video\\x1b]0;x\\x07/finding.png");
+    consumeCommandResult();
+  });
+
+  // fails without the fix: a scope note was printed as it arrived
+  it("shows control characters in a scope note as text", async () => {
+    const { report } = await runScenario(fakeDriver());
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          scope: { hiddenFindings: 0, notes: ["Scoped to #hero\u0007\nsecond line"] },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human).toContain("Scoped to #hero\\x07\nsecond line");
+    expect(human).not.toContain("\u0007");
+    consumeCommandResult();
+  });
+
+  // fails without the fix: the revision read from the project's history reached stdout raw
+  it("prints the saved report's revision with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const { report } = await runScenario(fakeDriver());
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          saved: {
+            id: "check-1",
+            revision: `r1${esc}]0;owned${String.fromCharCode(7)}`,
+            report: "/work/.hyperframes/artifacts/checks/check-1.json",
+            attribution: "recorded-revision",
+          },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("Revision: r1\\x1b]0;owned\\x07 (recorded-revision)");
+    expect(human).toContain("Report: /work/.hyperframes/artifacts/checks/check-1.json");
+    consumeCommandResult();
+  });
+
+  it("prints a folder name with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const name = `video${esc}]0;x${String.fromCharCode(7)}${esc}[2J`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => ({ ...PROJECT, name }),
+        runPipeline: vi.fn(),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: ["--prepare-media"] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("video\\x1b]0;x\\x07\\x1b[2J");
+    consumeCommandResult();
+  });
+
+  // fails without the fix: the setup commands were joined to the reason with `\x0a`
+  it("prints the setup commands of a failed check on lines of their own", async () => {
+    const reason = `No browser\nhere\n\n${LINUX_ARM_BROWSER_STEPS} (while launching)`;
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const run = (rawArgs: string[]) =>
+      runCommand(
+        createCheckCommand({
+          resolveProject: () => PROJECT,
+          runPipeline: vi.fn(async () => Promise.reject(new Error(reason))),
+          prepareMedia: vi.fn(async () => []),
+          withMeta: (value) => value,
+        }),
+        { rawArgs },
+      ).then(consumeCommandResult);
+    await run([]);
+    await run(["--json"]);
+    const { report } = await runScenario(fakeDriver());
+    const finding = { ...runtimeError(), code: "check_runtime_failure", message: reason };
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          runtime: { ...report.runtime, ok: false, errorCount: 1, findings: [finding] },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    ).then(consumeCommandResult);
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(human).toContain("check_runtime_failure: No browser\\x0ahere (while launching)\n");
+    expect(human).toContain(`\n\n${LINUX_ARM_BROWSER_STEPS}\n`);
+
+    const printed = error.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(printed).toContain(
+      `Check failed: No browser\\x0ahere (while launching)\n\n${LINUX_ARM_BROWSER_STEPS}\n`,
+    );
+    const answer = log.mock.calls.map((call) => String(call[0])).find((text) => text[0] === "{");
+    expect(JSON.parse(answer!).error.message).toBe(reason);
+  });
+
+  it("keeps a finding with another code on one line even when it carries the setup text", async () => {
+    const message = `From the page\n\n${LINUX_ARM_BROWSER_STEPS}`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { report } = await runScenario(fakeDriver());
+    const finding = { ...runtimeError(), message };
+    expect(finding.code).not.toBe("check_runtime_failure");
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          runtime: { ...report.runtime, ok: false, errorCount: 1, findings: [finding] },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    ).then(consumeCommandResult);
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(human).toContain(`${finding.code}: ${message.replaceAll("\n", "\\x0a")}\n`);
+    expect(human).not.toContain(LINUX_ARM_BROWSER_STEPS);
   });
 });
 
@@ -859,6 +1053,38 @@ it("prints composition text in a finding with its control characters as visible 
   expect(out).toContain("voice\\x1b[2K.wav has no audio");
   expect(out).toContain("scene\\x9b2J.html #v\\x1b]0;t\\x07");
   expect(out).toContain("Fix: use \\x1b]52;c;Y2xpcA==\\x07");
+});
+
+it("prints a replayed pass's time and finding code with control characters as visible escapes", async () => {
+  const planted: CheckFinding = {
+    code: "audio_quiet\u0007",
+    severity: "warning",
+    message: "voice.wav is quiet",
+    selector: "#v",
+    dataAttributes: {},
+    sourceFile: "scene.html",
+    bbox: { x: 0, y: 0, width: 0, height: 0 },
+    time: 1,
+  };
+  const { report } = await runScenario(
+    fakeDriver(),
+    {},
+    { inspectAudio: vi.fn(async () => [planted]) },
+  );
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const command = createCheckCommand({
+    resolveProject: () => PROJECT,
+    runPipeline: vi.fn(async () => ({ ...report, cached: { at: "2026-01-02\u001b[2J" } })),
+    prepareMedia: vi.fn(async () => []),
+    withMeta: (value) => value,
+  });
+
+  await runCommand(command, { rawArgs: [] }).catch(() => undefined);
+
+  const out = log.mock.calls.map((call) => String(call[0] ?? "")).join("\n");
+  for (const control of ["\u0007", "\u001b[2J"]) expect(out).not.toContain(control);
+  expect(out).toContain("since the pass at 2026-01-02\\x1b[2J;");
+  expect(out).toContain("audio_quiet\\x07: voice.wav is quiet");
 });
 
 it("prints a contrast finding's selector, colour and source with control characters escaped", async () => {
@@ -1726,6 +1952,7 @@ function reportWithFindings(overrides: Partial<CheckReport> = {}): CheckReport {
       tolerance: 2,
       totalIssueCount: 0,
       truncated: false,
+      faceCheck: { ran: true, candidates: 0, faces: 0 },
     },
     motion: { ...emptySection(), enabled: false, samples: 0 },
     contrast: { ...emptySection(), enabled: true, samples: [], checked: 0, passed: 0 },
@@ -2715,7 +2942,7 @@ describe("check pipeline", () => {
     expect(report.layout.errorCount).toBeGreaterThan(0);
     expect(report.runtime.findings).toContainEqual(
       expect.objectContaining({
-        code: "check_runtime_failure",
+        code: "check_deadline",
         message: "Check did not finish within its deadline.",
       }),
     );
@@ -2826,14 +3053,15 @@ describe("check pipeline", () => {
       const pending = runCheckPipeline(PROJECT, DEFAULT_CHECK_OPTIONS, deps);
       await vi.advanceTimersByTimeAsync(120_000);
       const report = await pending;
-      const failure = report.runtime.findings.find(
-        (finding) => finding.code === "check_runtime_failure",
-      );
+      const failure = report.runtime.findings.find((finding) => finding.code === "check_deadline");
       expect(failure?.message).toMatch(/^Check did not finish within its deadline/);
       expect(failure?.message).toContain(
         "while running the overlap pass (overlap probes from 0s).",
       );
       expect(failure?.message).toContain("checking samples 0.0, running the overlap pass 120.0.");
+      expect(trackCheckReport).toHaveBeenCalledWith(
+        expect.objectContaining({ ok: false, stopCode: "check_deadline" }),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -2852,11 +3080,12 @@ describe("check pipeline", () => {
       const pending = runCheckPipeline(PROJECT, DEFAULT_CHECK_OPTIONS, deps);
       await vi.advanceTimersByTimeAsync(180_000);
       const report = await pending;
-      const failure = report.runtime.findings.find(
-        (finding) => finding.code === "check_runtime_failure",
-      );
+      const failure = report.runtime.findings.find((finding) => finding.code === "check_deadline");
       expect(failure?.message).toMatch(/^Chrome did not start within 180 s while starting Chrome/);
       expect(report.ok).toBe(false);
+      expect(trackCheckReport).toHaveBeenCalledWith(
+        expect.objectContaining({ ok: false, stopCode: "check_deadline" }),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -2889,9 +3118,7 @@ describe("check pipeline", () => {
       expect(aborted.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(110_000);
       const report = await pending;
-      const failure = report.runtime.findings.find(
-        (finding) => finding.code === "check_runtime_failure",
-      );
+      const failure = report.runtime.findings.find((finding) => finding.code === "check_deadline");
       expect(failure?.message).toContain("no progress for 410 s");
     } finally {
       vi.useRealTimers();
@@ -2934,9 +3161,9 @@ describe("check pipeline", () => {
         true,
       );
       expect(report.browserSkipped).toBe(false);
-      expect(
-        report.runtime.findings.some((finding) => finding.code === "check_runtime_failure"),
-      ).toBe(true);
+      expect(report.runtime.findings.some((finding) => finding.code === "check_deadline")).toBe(
+        true,
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -3388,6 +3615,7 @@ describe("check pipeline", () => {
           : [],
         held: false,
         painted: time > 0,
+        presence: time > 0 ? 1 : 0,
         signature: time >= 7.5 && time <= 12.5 ? "still" : `moving-${time}`,
       };
     }
@@ -3396,7 +3624,7 @@ describe("check pipeline", () => {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
         collectCraftFrame: vi.fn(async (time: number) => craftFrame(time)),
-        collectCraftFilm: vi.fn(async () => ({ soundSources: 0 })),
+        collectCraftFilm: vi.fn(async () => ({ soundSources: 0, blankAllowed: false })),
         ...overrides,
       });
     }
@@ -4159,20 +4387,6 @@ describe("check report telemetry", () => {
   });
 });
 
-describe("contrast candidate round-trip", () => {
-  it("passes the browser script's raw candidates back to finish, never the normalized copies", () => {
-    const source = checkBrowserSource();
-
-    // __contrastAuditFinish samples pixels via the page script's own bbox
-    // shape ({x, y, w, h}); sending the Node-normalized candidate
-    // ({width, height}) makes every sample rect NaN and the audit silently
-    // reports zero checked elements. The raw object must round-trip verbatim.
-    expect(source).toMatch(/prepared\.map\(\(entry\) => entry\.raw\)/);
-    expect(source).toMatch(/raw: unknown;/);
-    expect(source).not.toMatch(/prepared\.map\(\(entry\) => entry\.candidate\)/);
-  });
-});
-
 describe("dense motion-overlap re-sampling", () => {
   // Collision lives inside (3.5, 4.5), a gap the sparse base grid seeks past; only the 8fps dense pass observes it.
   const inBetweenGridWindow = (time: number): boolean => time >= 3.6 && time <= 4.4;
@@ -4372,6 +4586,33 @@ it("applies transition sample limits within the requested range", async () => {
   });
   expect(report.layout.transitionSamples).toEqual([7.8, 8]);
   expect(report.layout.transitionSamplesDropped).toBe(3);
+});
+
+describe("layout.faceCheck", () => {
+  it("says the face pass ran when no text was in front of a video", async () => {
+    const { report } = await runScenario(fakeDriver({ collectTextOverVideo: async () => [] }));
+    expect(report.layout.faceCheck).toEqual({ ran: true, candidates: 0, faces: 0 });
+  });
+
+  it("says why when the pass could not look", async () => {
+    const { report } = await runScenario(fakeDriver());
+    expect(report.layout.faceCheck).toEqual({
+      ran: false,
+      reason: "this check driver does not report text over video",
+    });
+  });
+
+  it("is present with a reason when the browser never ran", async () => {
+    const { deps } = dependencies(fakeDriver());
+    deps.runBrowserCheck = async () => {
+      throw new Error("Chrome did not start");
+    };
+    const report = await runCheckPipeline(PROJECT, DEFAULT_CHECK_OPTIONS, deps);
+    expect(report.layout.faceCheck).toEqual({
+      ran: false,
+      reason: "the check stopped before looking for faces under text",
+    });
+  });
 });
 
 describe("check cache", () => {
