@@ -106,11 +106,26 @@ function postersAtLoad(el: HTMLVideoElement) {
   return posters;
 }
 
+/** jsdom's FileReader finishes on the real event loop; this one finishes within a fake clock's step. */
+class StepReader {
+  result: string | null = null;
+  error: DOMException | null = null;
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readAsDataURL(blob: Blob) {
+    void blob.arrayBuffer().then((bytes) => {
+      this.result = `data:${blob.type};base64,${Buffer.from(bytes).toString("base64")}`;
+      this.onload?.();
+    });
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response("x", { status: 206 })),
   );
+  vi.stubGlobal("FileReader", StepReader);
 });
 
 // Each runtime a test loads fresh keeps its own copy reporting: reset every one, or a late report reaches a later test.
