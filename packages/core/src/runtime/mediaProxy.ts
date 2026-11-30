@@ -682,8 +682,6 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
   if (!served || !wanted) sizedBeforeCopy.delete(el);
-  // The clip's current job ends its hold, taken at the start or later when its turn ended off screen, unless the
-  // clip is now held for another source.
   if (copiesMaking.get(el) === forThisSource && !heldForAnother())
     endCopyHold(el, served && wanted ? null : originalAttr);
   if (!wanted) {
