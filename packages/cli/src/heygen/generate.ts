@@ -202,6 +202,51 @@ const RETIRED_IMAGE_MODELS: Record<string, string> = {
 };
 export const isVendorPriced = (r: GenerateRequest): boolean =>
   r.type === "image" && VENDOR_PRICED_IMAGES.has(r.model ?? "");
+const AVATAR_MODELS = ["heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_iv"] as const;
+export type AvatarModel = (typeof AVATAR_MODELS)[number];
+// HeyGen's own default, sent as no engine at all.
+const AVATAR_DEFAULT: AvatarModel = "avatar_iv";
+const isAvatar6 = (model: AvatarModel): boolean => model !== "avatar_iv";
+const isAvatarModel = (model: string): model is AvatarModel =>
+  AVATAR_MODELS.some((m) => m === model);
+
+export function avatarModel(r: Pick<GenerateRequest, "model">): AvatarModel {
+  const model = r.model;
+  if (model !== undefined && !isAvatarModel(model))
+    throw new Fix(
+      `--model ${model} is not an avatar engine`,
+      `--model ${AVATAR_MODELS.join(", --model ")}`,
+    );
+  return model ?? AVATAR_DEFAULT;
+}
+
+const NAMED_MISSING = new Set(["avatar_not_found", "voice_not_found", "asset_not_found"]);
+
+export function avatar6Refusal(r: GenerateRequest, err: unknown): Fix | undefined {
+  if (r.type !== "avatar" || !isAvatar6(avatarModel(r))) return undefined;
+  if (!(err instanceof Fix) || !("status" in err) || err.status !== 404) return undefined;
+  if ("code" in err && NAMED_MISSING.has(String(err.code))) return undefined;
+  return new Fix(
+    "Avatar 6 is not on for this account yet (HeyGen answered 404); nothing was charged",
+    "run the same command with --model avatar_iv",
+  );
+}
+
+const avatarEngine = (model: AvatarModel) => (isAvatar6(model) ? { engine: { type: model } } : {});
+
+// Avatar IV refuses a motion prompt on a look recorded from video.
+function avatarLookBody(
+  avatarId: string,
+  model: AvatarModel,
+  prompt: string | undefined,
+): Record<string, unknown> {
+  return {
+    type: "avatar",
+    avatar_id: avatarId,
+    ...avatarEngine(model),
+    ...(prompt && isAvatar6(model) ? { motion_prompt: prompt } : {}),
+  };
+}
 const VIDEO_RESOLUTION = "768p";
 /** HeyGen follows at most this many seconds of a guide clip; the rest is not sent. */
 export const GUIDE_MAX_S = 15;
@@ -327,10 +372,11 @@ const ROUTES: Record<GenerateType, Route> = {
     status: (c, id, signal) => c.getVideoV3({ video_id: id, signal }),
     body: (r, media) => ({
       ...(r.avatar
-        ? { type: "avatar", avatar_id: r.avatar }
+        ? avatarLookBody(r.avatar, avatarModel(r), r.prompt)
         : {
             type: "image",
             image: media(need(r.photo, "--photo", "--photo assets/presenter.png"), "image"),
+            ...avatarEngine(avatarModel(r)),
             ...(r.prompt ? { motion_prompt: r.prompt } : {}),
           }),
       ...(r.audio
@@ -761,6 +807,8 @@ export async function generate(
       timeoutMs: 30 * 60_000,
       credits,
       vendorPriced: isVendorPriced(r),
+    }).catch((err: unknown) => {
+      throw avatar6Refusal(r, err) ?? err;
     });
     const url = urlOf(job, route.urls);
     if (!url)
@@ -815,7 +863,7 @@ export async function generate(
         provenance: {
           provider: "heygen",
           route: route.path,
-          model: body.model ?? null,
+          model: body.model ?? (r.type === "avatar" ? avatarModel(r) : null),
           job: job.id,
           prompt: r.prompt ?? null,
           ...(r.references?.length ? { references: r.references.map(describe) } : {}),
