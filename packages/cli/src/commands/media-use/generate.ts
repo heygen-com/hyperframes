@@ -137,7 +137,7 @@ export default defineCommand({
     model: {
       type: "string",
       description:
-        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: heygen-avatar-6 (default for a look), heygen-avatar-6-turbo or avatar_iv (default for a photo)",
+        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: heygen-avatar-6 (default), heygen-avatar-6-turbo or avatar_iv",
     },
     bpm: { type: "string", description: "music: tempo, 60–180" },
     vocals: {
