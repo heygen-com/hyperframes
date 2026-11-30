@@ -627,7 +627,12 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     return;
   }
   if (isVideoElement(el)) sizedBeforeCopy.set(el, sizedByItsFile(el));
-  const held = lightFacts && box && isOversizedForPreview(lightFacts, box) && holdForCopy(el);
+  const held =
+    lightFacts &&
+    box &&
+    isOversizedForPreview(lightFacts, box) &&
+    el !== playingItsFile &&
+    holdForCopy(el);
   const proxiedSrc = appendProxyParam(
     originalSrc,
     variant,

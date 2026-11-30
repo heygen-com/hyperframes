@@ -2008,6 +2008,21 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
     });
 
+    // fails without the fix: the new level's copy job held the clip playing its own file, so it kept its turn with no
+    // file at all.
+    it("keeps the clip playing its own file through a lasting quality change while the new copy is made", async () => {
+      const { a, tick, made, setPreviewQuality, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      tick(a);
+      expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(params(a).get("hf-proxy-light")).toBe("1");
+    });
+
     // fails without the fix: a new source kept the old one's request on record until the old job looked again.
     it("names none once the page gives the clip another source", async () => {
       const { a, tick, playsItsFileUntilCopy } = await twoHeldOnScreen();
