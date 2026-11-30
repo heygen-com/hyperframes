@@ -148,6 +148,95 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
     expect(answers).toEqual(["mine", null]);
   }, 60_000);
 
+  const seenBy = (page: Page) => {
+    const seen: string[] = [];
+    page.on("*", (...[type, event]: unknown[]) => {
+      if (type === "dialog") seen.push((event as Dialog).message());
+    });
+    return seen;
+  };
+
+  it("shows an observer of every event a dialog it declines", async () => {
+    const result = await withSession(film("", ""), async (session) => {
+      const { page } = session;
+      const seen = seenBy(page);
+      await initializeSession(session);
+      return [await page.evaluate(`prompt("declined")`), seen];
+    });
+    expect(result).toEqual([null, ["declined"]]);
+  }, 60_000);
+
+  it("shows an observer of every event a dialog its caller has not answered, and leaves it open", async () => {
+    const result = await withSession(film("", ""), async (session) => {
+      const { page } = session;
+      const seen = seenBy(page);
+      await initializeSession(session);
+      const shown = new Promise<Dialog>((resolve) => page.on("dialog", resolve));
+      const answer = page.evaluate(`prompt("unanswered")`);
+      const dialog = await shown;
+      const handled = dialog.handled;
+      await dialog.accept("late");
+      return [handled, seen, await answer];
+    });
+    expect(result).toEqual([false, ["unanswered"], "late"]);
+  }, 60_000);
+
+  it("leaves a dialog an observer of every event has answered", async () => {
+    const answer = await withSession(film("", ""), async (session) => {
+      const { page } = session;
+      page.on("*", (...[type, event]: unknown[]) => {
+        if (type === "dialog") void (event as Dialog).accept("observer");
+      });
+      await initializeSession(session);
+      return page.evaluate(answered);
+    });
+    expect(answer).toBe("observer");
+  }, 60_000);
+
+  it("declines a dialog even when an observer throws", async () => {
+    const answer = await withSession(film("", ""), async ({ page }) => {
+      const dialog = {
+        type: () => "prompt",
+        handled: false,
+        dismiss: async () => void (dialog.handled = true),
+      };
+      page.on("*", () => {
+        throw new Error("observer");
+      });
+      expect(() => page.emit("dialog", dialog as unknown as Dialog)).toThrow("observer");
+      return dialog.handled;
+    });
+    expect(answer).toBe(true);
+  }, 60_000);
+
+  it("returns what the page returned, and only when a listener is named for the event", async () => {
+    const result = await withSession(film("", ""), async ({ page }) => {
+      const dialog = { type: () => "alert", dismiss: async () => undefined } as unknown as Dialog;
+      const before = page.emit("dialog", dialog);
+      page.on("dialog", () => undefined);
+      return [before, page.emit("dialog", dialog)];
+    });
+    expect(result).toEqual([false, true]);
+  }, 60_000);
+
+  it("emits on the page it is called on, whose dialogs are not its own to answer", async () => {
+    const result = await withSession(film("", ""), async ({ browser, page }) => {
+      const other = await browser.newPage();
+      const onFilm = seenBy(page);
+      const onOther = seenBy(other);
+      let declined = 0;
+      const dialog = {
+        type: () => "alert",
+        message: () => "x",
+        dismiss: async () => void declined++,
+      };
+      page.emit.call(other, "dialog", dialog as unknown as Dialog);
+      await other.close();
+      return { onFilm, onOther, declined };
+    });
+    expect(result).toEqual({ onFilm: [], onOther: ["x"], declined: 0 });
+  }, 60_000);
+
   it("takes a page over once however often it is prepared", async () => {
     const prepared = await withSession(film("", ""), async ({ page }) => {
       const { emit } = page;

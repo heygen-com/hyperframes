@@ -56,14 +56,20 @@ export function answerPageDialogs(page: Page): void {
   if (answeredPages.has(page)) return;
   answeredPages.add(page);
   const emit = page.emit;
-  page.emit = function (type, event) {
-    if (type !== "dialog" || page.listenerCount("dialog") > 0) return emit.call(page, type, event);
-    const dialog = event as Dialog;
-    const asksToStay = dialog.type() === "beforeunload";
-    const answered = asksToStay ? dialog.accept() : dialog.dismiss();
-    answered.catch(() => undefined);
-    return true;
+  page.emit = function (this: Page, type, event) {
+    const declines = this === page && type === "dialog" && page.listenerCount("dialog") === 0;
+    try {
+      return emit.call(this, type, event);
+    } finally {
+      if (declines) declineDialog(event as Dialog);
+    }
   } as Page["emit"];
+}
+
+function declineDialog(dialog: Dialog): void {
+  const asksToStay = dialog.type() === "beforeunload";
+  const answered = asksToStay ? dialog.accept() : dialog.dismiss();
+  answered.catch(() => undefined);
 }
 
 async function newLivePage(browser: Browser): Promise<Page | undefined> {

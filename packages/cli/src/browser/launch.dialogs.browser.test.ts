@@ -1,4 +1,4 @@
-import puppeteer, { type Browser } from "puppeteer-core";
+import puppeteer, { type Browser, type Dialog } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchManagedBrowser } from "./launch.js";
 import { ensureBrowser } from "./manager.js";
@@ -32,6 +32,16 @@ describe("a page that shows a dialog in a CLI browser", () => {
     },
     30_000,
   );
+
+  it("shows an observer of every event the dialog it declines", async () => {
+    const page = await browser.newPage();
+    const seen: string[] = [];
+    page.on("*", (...[type, event]: unknown[]) => {
+      if (type === "dialog") seen.push((event as Dialog).message());
+    });
+    expect([await page.evaluate(`prompt("seen")`), seen]).toEqual([null, ["seen"]]);
+    await page.close();
+  }, 30_000);
 
   it("lets the page be left when it asks to stay", async () => {
     const page = await browser.newPage();
