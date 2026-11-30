@@ -3,11 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureFailure, isMemoryExhaustionError } from "./captureFailure.js";
+import { createChromeMemorySampler, type ChromeMemorySampler } from "./chromeMemorySampler.js";
 import type { CaptureSession } from "./frameCapture.js";
 import { createCaptureMemoryWatch } from "./parallelCoordinator.js";
 import type { CaptureOptions } from "../types.js";
 
 const GIB = 1024;
+
+interface StandInSession {
+  worker: number;
+  chromeMemory: ChromeMemorySampler;
+  grow: () => Promise<void>;
+  close: () => Promise<void>;
+}
 
 describe("createCaptureMemoryWatch", () => {
   it("stops once, when the workers' latest samples together pass three quarters of memory", () => {
@@ -88,16 +96,32 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     vi.restoreAllMocks();
   });
 
-  /** `nextMb` gives a worker's browser memory after each frame; `beforeFrame` can hold a worker's frames back. */
+  /**
+   * `nextMb` gives a worker's browser memory after each frame; `beforeFrame` can hold a worker's frames back. With
+   * `end.closingMb` every browser holds that much once all of them are closing; `end.streaming` hands frames back.
+   */
   async function capture(
     workers: number,
     nextMb: (worker: number, mb: number) => number,
     beforeFrame: (worker: number) => Promise<void> | void = () => {},
     loadedMb = 3_000,
+    end: { closingMb?: number; streaming?: boolean } = {},
   ) {
     const root = mkdtempSync(join(tmpdir(), "hf-memory-watch-"));
     const captured: number[] = [];
+    const failures: CaptureFailure[] = [];
+    let closing = 0;
+    let allClosing!: () => void;
+    const everyBrowserClosing = new Promise<void>((resolve) => (allClosing = resolve));
     vi.spyOn(console, "warn").mockImplementation(() => {});
+    const captureOneFrame = async (session: CaptureSession, frameIndex: number) => {
+      captured.push(frameIndex);
+      const standIn = session as unknown as StandInSession;
+      await beforeFrame(standIn.worker);
+      await standIn.grow();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return { path: join(root, `frame_${frameIndex}.png`), buffer: Buffer.alloc(0) };
+    };
     vi.doMock("./systemMemory.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("./systemMemory.js")>()),
       getSystemTotalMb: () => 24 * GIB,
@@ -105,30 +129,41 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     vi.doMock("./frameCapture.js", () => ({
       createCaptureSession: vi.fn(async (_url: string, dir: string, options: CaptureOptions) => {
         const worker = Number(dir.slice(dir.lastIndexOf("-") + 1));
-        let rssLastMb = loadedMb;
-        return {
-          options,
+        let rssMb = loadedMb;
+        // The sampler a real session carries, reading this stand-in browser's memory.
+        const chromeMemory = createChromeMemorySampler({
+          intervalMs: 60_000,
+          onSample: options.onMemorySample,
+          getPids: async () => ({ browser: worker + 1, renderers: [], gpu: [] }),
+          sampleRss: async (pids) => pids.map((pid) => ({ pid, rssMb })),
+        });
+        chromeMemory.start();
+        const standIn: StandInSession = {
           worker,
-          browserConsoleBuffer: [],
-          chromeMemory: { sampleOnce: async () => {}, stats: () => ({ samples: 1, rssLastMb }) },
+          chromeMemory,
           grow: () => {
-            rssLastMb = nextMb(worker, rssLastMb);
-            options.onMemorySample?.({ samples: 1, rssLastMb });
+            rssMb = nextMb(worker, rssMb);
+            return chromeMemory.sampleOnce();
           },
-        } as unknown as CaptureSession;
+          close: async () => {
+            chromeMemory.stop();
+            if (end.closingMb !== undefined) {
+              if (++closing === workers) allClosing();
+              await everyBrowserClosing;
+              rssMb = end.closingMb;
+            }
+            await chromeMemory.sampleOnce();
+          },
+        };
+        return { ...standIn, options, browserConsoleBuffer: [] } as unknown as CaptureSession;
       }),
       initializeSession: vi.fn(async () => {}),
-      captureFrame: vi.fn(async (session: CaptureSession, frameIndex: number) => {
-        captured.push(frameIndex);
-        const standIn = session as unknown as { grow: () => void; worker: number };
-        await beforeFrame(standIn.worker);
-        standIn.grow();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        return { path: join(root, `frame_${frameIndex}.png`) };
-      }),
-      captureFrameToBuffer: vi.fn(),
+      captureFrame: vi.fn(captureOneFrame),
+      captureFrameToBuffer: vi.fn(captureOneFrame),
       captureFrameToBufferPipelined: vi.fn(),
-      closeCaptureSession: vi.fn(async () => {}),
+      closeCaptureSession: vi.fn((session: CaptureSession) =>
+        (session as unknown as StandInSession).close(),
+      ),
       getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
     }));
     try {
@@ -139,11 +174,16 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
         distributeFrames(120, workers, root),
         { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
         () => null,
+        undefined,
+        undefined,
+        end.streaming ? async () => {} : undefined,
+        undefined,
+        { onWorkerFailure: (failure) => failures.push(failure) },
       ).then(
         () => undefined,
         (error: unknown) => error,
       );
-      return { outcome, captured };
+      return { outcome, captured, failures };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -193,6 +233,68 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     const { outcome, captured } = await capture(4, (_worker, mb) => mb + 500, undefined, 13_000);
 
     expect(outcome).toBeUndefined();
+    expect(captured).toHaveLength(120);
+  });
+
+  // Worker 0's load-time sample arrives before the pool is fitted: it must not be judged against the requested count.
+  it("captures every frame when the page loads over the mark and only one browser fits", async () => {
+    const { outcome, captured, failures } = await capture(
+      4,
+      (_worker, mb) => mb,
+      undefined,
+      19_000,
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(failures).toEqual([]);
+    expect(captured).toHaveLength(120);
+  });
+
+  it("captures every frame when the one browser that fits loads under the mark", async () => {
+    const { outcome, captured, failures } = await capture(
+      4,
+      (_worker, mb) => mb,
+      undefined,
+      13_000,
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(failures).toEqual([]);
+    expect(captured).toHaveLength(120);
+  });
+
+  // A browser's closing sample comes after its last frame: it must not fail a capture that already delivered them all.
+  it("reports no failure when the closing samples pass the mark after every frame was delivered", async () => {
+    const { outcome, captured, failures } = await capture(
+      2,
+      (_worker, mb) => mb,
+      undefined,
+      3_000,
+      {
+        closingMb: 9_500,
+        streaming: true,
+      },
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(failures).toEqual([]);
+    expect(captured).toHaveLength(120);
+  });
+
+  it("reports no failure when the closing samples stay under the mark", async () => {
+    const { outcome, captured, failures } = await capture(
+      2,
+      (_worker, mb) => mb,
+      undefined,
+      3_000,
+      {
+        closingMb: 8_000,
+        streaming: true,
+      },
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(failures).toEqual([]);
     expect(captured).toHaveLength(120);
   });
 

@@ -964,6 +964,7 @@ async function executeWorkerTask(
   gate?: FirstSessionGate,
   onLoaded?: (session: CaptureSession) => Promise<void>,
   preparation?: SessionPreparation,
+  onCaptureEnded?: () => void,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -1101,6 +1102,7 @@ async function executeWorkerTask(
       failure,
     };
   } finally {
+    onCaptureEnded?.();
     if (session) await closeCaptureSession(session).catch(() => {});
   }
 }
@@ -1238,9 +1240,9 @@ export function createPoolFailureHandler(args: {
  * Adds up each worker's latest browser memory sample. The worker count is sized from one browser after load, and a
  * page can keep growing while it is captured; past the stop share the pool fails as memory exhaustion, which the
  * caller retries with one worker, instead of the container being killed with everything else in it. A worker that
- * has finished is released, so a closed browser's last sample is not counted against the ones still running.
- * `workerCount` is read at each sample because the pool is fitted to memory after it is asked for: while one worker
- * is left running there is no smaller pool to retry with, and the watch never stops it.
+ * has captured its frames is released, so a closing browser's last sample is not counted against the ones still
+ * running. `workerCount` is the browsers started so far: while one worker is left running there is no smaller pool
+ * to retry with, and the watch never stops it.
  */
 export function createCaptureMemoryWatch(
   onExceeded: (failure: CaptureFailure) => void,
@@ -1255,7 +1257,7 @@ export function createCaptureMemoryWatch(
   const released = new Set<number>();
   let exceeded = false;
   const record = (workerId: number, stats: ChromeMemoryStats) => {
-    // A session takes one last sample as it closes, which can arrive after its worker was released.
+    // A session takes one last sample as it closes, after its worker was released.
     if (exceeded || stats.rssLastMb === undefined || released.has(workerId)) return;
     latestMb.set(workerId, stats.rssLastMb);
     if (workerCount() - released.size <= 1) return;
@@ -1396,10 +1398,12 @@ export async function executeParallelCapture(
     missed: (workerId) => hooks?.onSessionUnprepared?.(workerId),
   };
   const collected: CapturePerfSummary[] = [];
-  // `tasks` is shrunk in place when the pool is fitted to memory, so the watch reads its length at each sample.
-  const watchMemory = createCaptureMemoryWatch(onFailure, () => tasks.length);
-  const results = await launchWithinMemory(tasks, (task, onLoaded) =>
-    executeWorkerTask(
+  // Worker 0 samples its memory before the pool is fitted, so the watch counts the browsers started, not asked for.
+  let started = 0;
+  const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
+  const results = await launchWithinMemory(tasks, (task, onLoaded) => {
+    started++;
+    return executeWorkerTask(
       task,
       serverUrl,
       {
@@ -1421,12 +1425,11 @@ export async function executeParallelCapture(
       gate,
       onLoaded,
       preparation,
-    )
-      .finally(() => watchMemory.release(task.workerId))
-      .then((result) =>
-        result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
-      ),
-  );
+      () => watchMemory.release(task.workerId),
+    ).then((result) =>
+      result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
+    );
+  });
 
   flagSilentWorkerExits(results);
 
