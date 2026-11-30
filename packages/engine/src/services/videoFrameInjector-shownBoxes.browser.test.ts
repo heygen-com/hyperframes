@@ -82,6 +82,24 @@ describe.skipIf(!hasBrowser)("measureVideoShownBoxes in Chrome", () => {
     await Promise.all([whole, first, second].map((page) => page.close()));
   });
 
+  it("a video one share sees at full size keeps full size, whatever box another share measured", async () => {
+    // `#zoom` is laid out normally until t=0.5, then switches to `object-fit: none`.
+    const html = page1.replace(
+      'document.getElementById("late").style.display',
+      'document.getElementById("zoom").style.objectFit = t >= 0.5 ? "none" : "";\n      document.getElementById("late").style.display',
+    );
+    const first = await open(html, 1);
+    const second = await open(html, 1);
+    const parts = await Promise.all([
+      measureVideoShownBoxPart(first, ["zoom", "late"], [0, 0.25]),
+      measureVideoShownBoxPart(second, ["zoom", "late"], [0.5, 1]),
+    ]);
+    expect(Object.fromEntries(mergeVideoShownBoxParts(parts))).toEqual({
+      late: { width: 320, height: 180 },
+    });
+    await Promise.all([first, second].map((page) => page.close()));
+  });
+
   it("a canvas seen in any share keeps every video full size", async () => {
     const plain = await open(page1, 1);
     const withCanvas = await open(

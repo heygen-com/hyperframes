@@ -937,8 +937,6 @@ export async function renderChunk(
                   : "[renderChunk] BeginFrame liveness probe failed; using screenshot capture for the entire chunk",
                 { chunkIndex },
               );
-              // The screenshot attempt extracts at full size, whichever shares have landed.
-              sharedBoxes.fullSize();
               throw new Error(PROBE_SELECTED_SCREENSHOT);
             }
           } catch (error) {
@@ -1163,7 +1161,7 @@ export async function renderChunk(
           // captured BeginFrame files or attempt telemetry to mix with the
           // screenshot result.
           rmSync(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-          // Workers may have died before measuring; the screenshot attempt extracts at full size.
+          // Shares still out will not land; without them the screenshot attempt extracts at full size.
           sharedBoxes.fullSize();
           mkdirSync(framesDir, { recursive: true });
           capturePerfs.length = 0;
