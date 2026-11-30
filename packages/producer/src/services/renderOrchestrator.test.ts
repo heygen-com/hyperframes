@@ -318,6 +318,113 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
   });
 });
 
+describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () => {
+  const stopped = (sizes: string) =>
+    new Error(`[Parallel] Capture failed: [Parallel] capture memory limit reached: ${sizes}; `);
+  const makeLog = () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() });
+
+  afterEach(() => {
+    vi.mocked(executeParallelCapture).mockReset();
+    vi.mocked(mergeWorkerFrames).mockReset();
+  });
+
+  /** Four workers of six frames each are stopped halfway; the batches after that capture what they are given. */
+  async function capture(firstStop: Error, secondStop?: Error) {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-frames-"));
+    const log = makeLog();
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
+      const call = vi.mocked(executeParallelCapture).mock.calls.length;
+      if (call === 2 && secondStop) throw secondStop;
+      for (const task of tasks) {
+        const end = call === 1 ? task.startFrame + 3 : task.endFrame;
+        for (let frame = task.startFrame; frame < end; frame++) {
+          writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+        }
+      }
+      if (call === 1) throw firstStop;
+      return [];
+    });
+    try {
+      const outcome = await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 24,
+        initialWorkerCount: 4,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log,
+        dedupPerfs: [],
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      const batches = vi
+        .mocked(executeParallelCapture)
+        .mock.calls.map((call) => call[2].map((task) => [task.startFrame, task.endFrame]));
+      return { outcome, retryBatches: batches.slice(1), log };
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  }
+
+  it("captures only the missing frames again, with the browsers that fit", async () => {
+    // Half of 24 GiB holds two browsers of 5 GB.
+    const { outcome, retryBatches, log } = await capture(
+      stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB"),
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches).toEqual([
+      [
+        [3, 6],
+        [9, 12],
+      ],
+      [
+        [15, 18],
+        [21, 24],
+      ],
+    ]);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("stopped before memory ran out"),
+      expect.objectContaining({ fromWorkers: 4, toWorkers: 2, missingFrames: 12 }),
+    );
+  });
+
+  it("retries with one browser fewer when as many would fit as were stopped", async () => {
+    const { outcome, retryBatches } = await capture(
+      stopped("4 browsers at 19000 MB of 24576 MB, largest 3000 MB"),
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.map((batch) => batch.length)).toEqual([3, 1]);
+  });
+
+  it("retries with one browser when the sizes cannot be read from the failure", async () => {
+    const { outcome, retryBatches } = await capture(stopped("browsers over the mark"));
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.map((batch) => batch.length)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("fails on a second stop without another retry", async () => {
+    const second = stopped("2 browsers at 19000 MB of 24576 MB, largest 9500 MB");
+    const { outcome, retryBatches } = await capture(
+      stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB"),
+      second,
+    );
+
+    expect(outcome).toBe(second);
+    expect(retryBatches).toHaveLength(1);
+  });
+});
+
 describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single retry (integration)", () => {
   const makeLog = () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() });
 

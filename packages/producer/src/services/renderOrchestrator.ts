@@ -108,6 +108,7 @@ import {
   explainDrawElementDisabled,
   chromeMajorCeiling,
   scaleProtocolTimeoutForComposition,
+  captureMemoryRetryWorkers,
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
@@ -1405,6 +1406,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
+  let memoryRetriesUsed = 0;
   // Set when the *previous* iteration retried after a transient browser death,
   // so the attempt it spawns is tagged `"transient-retry"` (vs the worker-halving
   // `"retry"`) for telemetry. Reset after each attempt is recorded.
@@ -1607,6 +1609,27 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         missingRanges = remaining;
         attempt++;
         pendingTransientRetry = true;
+        continue;
+      }
+
+      // The pool stopped itself before memory ran out: capture the missing frames once more with the browsers
+      // that fit. A second stop fails below.
+      const fitWorkers = memoryRetriesUsed === 0 ? captureMemoryRetryWorkers(error) : undefined;
+      if (options.allowRetry && currentWorkers > 1 && fitWorkers !== undefined) {
+        memoryRetriesUsed++;
+        const nextWorkers = Math.min(fitWorkers, currentWorkers - 1);
+        options.log.warn(
+          "[Render] Capture stopped before memory ran out; retrying missing frames with fewer workers.",
+          {
+            fromWorkers: currentWorkers,
+            toWorkers: nextWorkers,
+            missingFrames: remainingCount,
+            error: failure.message,
+          },
+        );
+        currentWorkers = nextWorkers;
+        missingRanges = remaining;
+        attempt++;
         continue;
       }
 

@@ -1237,7 +1237,7 @@ export function createPoolFailureHandler(args: {
 /**
  * Adds up each worker's latest browser memory sample. The worker count is sized from one browser after load, and a
  * page can keep growing while it is captured; past the stop share the pool fails as memory exhaustion, which the
- * caller retries with one worker, instead of the container being killed with everything else in it. A worker that
+ * caller can retry with fewer workers, instead of the container being killed with everything else in it. A worker that
  * has finished is released, so a closed browser's last sample is not counted against the ones still running.
  * `workerCount` is read at each sample because the pool is fitted to memory after it is asked for: while one worker
  * is left running there is no smaller pool to retry with, and the watch never stops it.
@@ -1267,10 +1267,12 @@ export function createCaptureMemoryWatch(
       totalMemoryMb,
       perWorkerMb: Object.fromEntries(latestMb),
     });
+    const running = workerCount() - released.size;
+    const largestMb = Math.round(Math.max(...latestMb.values()));
     onExceeded(
       new CaptureFailure({
         kind: "memory_exhaustion",
-        message: `[Parallel] capture memory limit reached: browsers at ${browsersMb} MB of ${totalMemoryMb} MB`,
+        message: `[Parallel] capture memory limit reached: ${running} browsers at ${browsersMb} MB of ${totalMemoryMb} MB, largest ${largestMb} MB`,
       }),
     );
   };
@@ -1279,6 +1281,28 @@ export function createCaptureMemoryWatch(
     latestMb.delete(workerId);
   };
   return { record, release };
+}
+
+const CAPTURE_MEMORY_STOP_SIZES = /(\d+) browsers at \d+ MB of (\d+) MB, largest (\d+) MB/;
+
+/**
+ * Workers to retry with after the pool's own memory stop: as many as fit at the largest browser's size when it
+ * stopped, and always fewer than were running. One when the sizes cannot be read from the message. Undefined for
+ * any other failure. The sizes are one sample of browsers that may still have been growing, so a retry can be
+ * stopped too.
+ */
+export function captureMemoryRetryWorkers(error: unknown): number | undefined {
+  const message = error instanceof Error ? error.message : "";
+  if (!/capture memory limit reached/i.test(message)) return undefined;
+  const sizes = CAPTURE_MEMORY_STOP_SIZES.exec(message);
+  if (!sizes) return MIN_WORKERS;
+  const [running, totalMemoryMb, largestMb] = sizes.slice(1).map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const fit = workersWithinMemory(running, largestMb, totalMemoryMb);
+  return Math.max(MIN_WORKERS, Math.min(running - 1, fit));
 }
 
 /**

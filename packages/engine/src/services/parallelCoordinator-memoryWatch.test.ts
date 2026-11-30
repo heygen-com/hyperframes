@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureFailure, isMemoryExhaustionError } from "./captureFailure.js";
 import type { CaptureSession } from "./frameCapture.js";
-import { createCaptureMemoryWatch } from "./parallelCoordinator.js";
+import { captureMemoryRetryWorkers, createCaptureMemoryWatch } from "./parallelCoordinator.js";
 import type { CaptureOptions } from "../types.js";
 
 const GIB = 1024;
@@ -33,7 +33,7 @@ describe("createCaptureMemoryWatch", () => {
     expect(failures).toHaveLength(1);
     expect(failures[0]?.kind).toBe("memory_exhaustion");
     expect(failures[0]?.message).toBe(
-      "[Parallel] capture memory limit reached: browsers at 18500 MB of 24576 MB",
+      "[Parallel] capture memory limit reached: 3 browsers at 18500 MB of 24576 MB, largest 6500 MB",
     );
     expect(isMemoryExhaustionError(new Error(failures[0]?.message))).toBe(true);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -72,6 +72,47 @@ describe("createCaptureMemoryWatch", () => {
     watch.record(1, { samples: 1, rssLastMb: 20_000 });
 
     expect(failures).toHaveLength(0);
+  });
+});
+
+describe("captureMemoryRetryWorkers", () => {
+  const stopped = (sizes: string) =>
+    new Error(`[Parallel] Capture failed: [Parallel] capture memory limit reached: ${sizes}; `);
+
+  it.each([
+    [
+      "as many as fit at the largest browser",
+      "4 browsers at 19000 MB of 24576 MB, largest 5000 MB",
+      2,
+    ],
+    [
+      "one fewer when all would fit again",
+      "4 browsers at 19000 MB of 24576 MB, largest 3000 MB",
+      3,
+    ],
+    ["one when none fits the share", "2 browsers at 19000 MB of 24576 MB, largest 13000 MB", 1],
+    ["one when the sizes cannot be read", "browsers over the mark", 1],
+  ])("gives %s", (_case, sizes, workers) => {
+    expect(captureMemoryRetryWorkers(stopped(sizes))).toBe(workers);
+  });
+
+  it("gives nothing for a failure that is not the pool's own stop", () => {
+    expect(captureMemoryRetryWorkers(new Error("JavaScript heap out of memory"))).toBeUndefined();
+    expect(captureMemoryRetryWorkers("capture memory limit reached")).toBeUndefined();
+  });
+
+  it("reads the stop the watch raises", () => {
+    const failures: CaptureFailure[] = [];
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const watch = createCaptureMemoryWatch(
+      (failure) => failures.push(failure),
+      () => 4,
+      24 * GIB,
+    );
+    for (const worker of [0, 1, 2, 3]) watch.record(worker, { samples: 1, rssLastMb: 5_000 });
+    vi.restoreAllMocks();
+
+    expect(captureMemoryRetryWorkers(failures[0])).toBe(2);
   });
 });
 
@@ -155,7 +196,7 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     // The pool was loaded as a fresh module, so its error is told by kind and wording, not by class.
     expect(outcome).toMatchObject({ kind: "memory_exhaustion" });
     expect((outcome as Error).message).toMatch(
-      /^\[Parallel\] Capture failed: \[Parallel\] capture memory limit reached: browsers at \d+ MB of 24576 MB; /,
+      /^\[Parallel\] Capture failed: \[Parallel\] capture memory limit reached: \d browsers at \d+ MB of 24576 MB, largest \d+ MB; /,
     );
     expect(captured.length).toBeLessThan(120);
   });
