@@ -109,7 +109,6 @@ export interface CheckFinding extends CheckAnchor {
   line?: number;
 }
 
-/** All of a finding the page is handed to match it to a component. */
 export type ComponentFinding = Pick<CheckAnchor, "selector"> & { containerSelector?: string };
 
 export interface AnchoredLayoutIssue extends LayoutIssue, CheckAnchor {}
@@ -134,10 +133,8 @@ export interface CheckContrastFinding extends CheckFinding {
 
 export interface ContrastCapture {
   entries: ContrastAuditEntry[];
-  /** Every text that fails by its styles or is judged from pixels, whatever the pixels showed; unset: every entry. */
   candidates?: CheckAnchor[];
   pngBase64?: string;
-  /** The same frame without the boxes `pngBase64` carries. */
   plainBase64?: string;
 }
 
@@ -162,9 +159,7 @@ export interface CheckFindingCropRequest {
   filename: string;
   time: number;
   bbox: CheckBbox;
-  /** Cropped from the overview frame taken at `time`: no page is opened for it. */
   fromOverview?: true;
-  /** That frame, as a base64 PNG. */
   frame?: string;
 }
 
@@ -172,7 +167,6 @@ export interface CheckFindingFrameRequest {
   time: number;
   filename: string;
   inspect?: CheckInspectTarget[];
-  /** No finding is framed at this time, so its frame is taken but not saved. */
   unused?: true;
 }
 

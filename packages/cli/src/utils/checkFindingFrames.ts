@@ -27,10 +27,7 @@ export interface FindingFramePlan {
   skipped: number;
 }
 
-/**
- * Errors then warnings with a real bbox, one frame per distinct time: at most MAX_FINDING_FRAME_TIMES of layout's,
- * plus every contrast candidate's, so which candidates failed changes no request.
- */
+/** Every contrast candidate is framed whether or not it failed, so measured pixels change no page request. */
 export function selectFindingFrames(
   report: CheckReport,
   contrastCandidates: CheckAnchor[] = [],
