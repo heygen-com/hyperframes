@@ -23,7 +23,10 @@ async function copiesOf(fixture: string) {
   const page = await browser.newPage();
   await page.evaluateOnNewDocument(() => {
     window.__frameMessages = [];
-    addEventListener("message", (e) => window.__frameMessages.push(String(e.data?.type ?? e.data)));
+    addEventListener("message", (e) => {
+      if (e.origin === location.origin || e.origin === "null")
+        window.__frameMessages.push(String(e.data?.type ?? e.data));
+    });
   });
   await page.goto(`${server.origin}/host.html?fixture=${fixture}`, {
     waitUntil: "domcontentloaded",
@@ -50,10 +53,10 @@ async function copiesOf(fixture: string) {
         const player = document.getElementById("player") as Player;
         return {
           playerError: window.__playerError ?? null,
-          owner: player._audioOwner,
+          owner: player._audioOwner ?? null,
           paused: player.paused,
           muted: player.hasAttribute("muted"),
-          parentMedia: player._parentMedia.length,
+          parentMedia: player._parentMedia?.length ?? null,
           frameMessages: [...new Set(window.__frameMessages)],
         };
       });
