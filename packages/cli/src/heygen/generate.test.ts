@@ -1267,7 +1267,6 @@ describe("generate", () => {
       generate({
         ...look,
         prompt,
-        model: "heygen-avatar-6",
         out: join(project, "assets/a6-pro.mp4"),
       }),
     );
@@ -1294,8 +1293,10 @@ describe("generate", () => {
     expect(sent[2]).not.toHaveProperty("motion_prompt");
   });
 
-  it("leaves the engine to HeyGen unless --model names one, and names the engines it takes", () => {
+  it("sends a look to Avatar 6 and leaves a photo's engine to HeyGen unless --model names one", () => {
     expect(avatarModel({})).toBe("avatar_iv");
+    expect(avatarModel({ avatar: "look-6" })).toBe("heygen-avatar-6");
+    expect(avatarModel({ avatar: "look-6", model: "avatar_iv" })).toBe("avatar_iv");
     expect(avatarModel({ model: "heygen-avatar-6" })).toBe("heygen-avatar-6");
     expect(() => avatarModel({ model: "avatar_v" })).toThrow("not an avatar engine");
   });
@@ -1357,8 +1358,10 @@ describe("generate", () => {
     expect(creditsOf(priceOf({ ...look, model: "heygen-avatar-6-turbo" }))).toBe(375);
     const photo = { type: "avatar", photo: "p.png", out: "a.mp4", script } as const;
     expect(priceOf({ ...photo, model: "heygen-avatar-6-turbo" }).list).toBeCloseTo(0.75);
-    expect(creditsOf(priceOf(look))).toBe(604);
-    expect(priceOf(look).list).toBeCloseTo(1.2075);
+    expect(creditsOf(priceOf(look))).toBe(750);
+    const older = priceOf({ ...look, model: "avatar_iv" });
+    expect(creditsOf(older)).toBe(604);
+    expect(older.list).toBeCloseTo(1.2075);
   });
 
   it("prices an avatar on the plan's avatar rows, not its API price", () => {

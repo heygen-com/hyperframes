@@ -204,20 +204,21 @@ export const isVendorPriced = (r: GenerateRequest): boolean =>
   r.type === "image" && VENDOR_PRICED_IMAGES.has(r.model ?? "");
 const AVATAR_MODELS = ["heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_iv"] as const;
 export type AvatarModel = (typeof AVATAR_MODELS)[number];
-// HeyGen's own default, sent as no engine at all.
-const AVATAR_DEFAULT: AvatarModel = "avatar_iv";
+// A look speaks on Avatar 6. A photo keeps HeyGen's own default, sent as no engine at all.
+const LOOK_DEFAULT: AvatarModel = "heygen-avatar-6";
+const PHOTO_DEFAULT: AvatarModel = "avatar_iv";
 const isAvatar6 = (model: AvatarModel): boolean => model !== "avatar_iv";
 const isAvatarModel = (model: string): model is AvatarModel =>
   AVATAR_MODELS.some((m) => m === model);
 
-export function avatarModel(r: Pick<GenerateRequest, "model">): AvatarModel {
+export function avatarModel(r: Pick<GenerateRequest, "model" | "avatar">): AvatarModel {
   const model = r.model;
   if (model !== undefined && !isAvatarModel(model))
     throw new Fix(
       `--model ${model} is not an avatar engine`,
       `--model ${AVATAR_MODELS.join(", --model ")}`,
     );
-  return model ?? AVATAR_DEFAULT;
+  return model ?? (r.avatar ? LOOK_DEFAULT : PHOTO_DEFAULT);
 }
 
 const NAMED_MISSING = new Set(["avatar_not_found", "voice_not_found", "asset_not_found"]);
