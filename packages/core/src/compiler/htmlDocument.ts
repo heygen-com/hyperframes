@@ -1,4 +1,5 @@
 import { acceleratedCanvasTrackerSource } from "../pageMotionBlur.js";
+import { PREVIEW_FOR_ANOTHER_SITE_META } from "../studioPreviewMark.js";
 import { findSceneTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
@@ -419,7 +420,11 @@ export function insertRuntimeTag(html: string, tag: string, atHeadStart = false)
   return (atHeadStart ? insertWhereScriptsFirstRun : injectTagsAtHeadStart)(withRuntime, tracker);
 }
 
-export function insertWhereScriptsFirstRun(html: string, tags: string): string {
+export function markForAnotherSite(html: string): string {
+  return insertWhereScriptsFirstRun(html, `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
+}
+
+function insertWhereScriptsFirstRun(html: string, tags: string): string {
   const at = headContentStart(html);
   const opensWithMarkup = html.charAt(at - 1) === ">";
   return `${html.slice(0, at)}${opensWithMarkup ? "\n" : ""}${tags}${html.slice(at)}`;
