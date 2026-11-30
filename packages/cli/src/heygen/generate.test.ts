@@ -1325,6 +1325,8 @@ describe("generate", () => {
       code: "avatar_not_found",
     });
     expect(avatar6Refusal(look, named)).toBeUndefined();
+    for (const code of ["voice_not_found", "asset_not_found"])
+      expect(avatar6Refusal(look, Object.assign(named, { code }))).toBeUndefined();
     expect(avatar6Refusal(look, Object.assign(notFound, { status: 402 }))).toBeUndefined();
   });
 
@@ -1351,6 +1353,25 @@ describe("generate", () => {
     ).rejects.toThrow("Avatar not found: typo");
   });
 
+  it("offers the Avatar IV rerun only when HeyGen refuses to start the render", async () => {
+    const look = { type: "avatar", avatar: "look-6", script: "hi", voice: "v1" } as const;
+    const gone = () =>
+      new Response(JSON.stringify({ error: { message: "Not found" } }), { status: 404 });
+    vi.stubGlobal("fetch", async () => gone());
+    await expect(
+      generate({ ...look, out: join(project, "assets/refused.mp4") }),
+    ).rejects.toMatchObject({ fix: "run the same command with --model avatar_iv" });
+
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) =>
+      init?.method === "POST" ? json({ data: { id: "a6-lost", status: "processing" } }) : gone(),
+    );
+    const lost = await settled(
+      generate({ ...look, out: join(project, "assets/lost.mp4") }).catch((err: unknown) => err),
+    );
+    expect(lost).toMatchObject({ message: expect.stringContaining("HeyGen 404") });
+    expect(lost).not.toMatchObject({ fix: "run the same command with --model avatar_iv" });
+  });
+
   it("prices an avatar at the engine it sends", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
     const look = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
@@ -1360,6 +1381,7 @@ describe("generate", () => {
     expect(creditsOf(priceOf({ ...look, model: "heygen-avatar-6-turbo" }))).toBe(375);
     const photo = { type: "avatar", photo: "p.png", out: "a.mp4", script } as const;
     expect(priceOf({ ...photo, model: "heygen-avatar-6-turbo" }).list).toBeCloseTo(0.75);
+    expect(priceOf(photo).list).toBeCloseTo(1.5);
     expect(creditsOf(priceOf(look))).toBe(750);
     const older = priceOf({ ...look, model: "avatar_iv" });
     expect(creditsOf(older)).toBe(604);

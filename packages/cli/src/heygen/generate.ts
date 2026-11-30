@@ -798,7 +798,13 @@ export async function generate(
     // An asset id is new on every upload; the files say whether this is the same job.
     const sent = [...ids.values()].reduce((t, id) => t.replaceAll(id, ""), JSON.stringify(body));
     const key = idempotencyKey(route.path, [...sources.map((p) => readFileSync(p)), sent]);
-    const job = await runJob(route, body, key, {
+    let started = false;
+    const start: typeof route.start = async (...args) => {
+      const answer = await route.start(...args);
+      started = true;
+      return answer;
+    };
+    const job = await runJob({ ...route, start }, body, key, {
       log: {
         projectDir: project ?? process.cwd(),
         what: `generate ${r.type} ${relative(project ?? ".", out)}`,
@@ -808,7 +814,7 @@ export async function generate(
       credits,
       vendorPriced: isVendorPriced(r),
     }).catch((err: unknown) => {
-      throw avatar6Refusal(r, err) ?? err;
+      throw (started ? undefined : avatar6Refusal(r, err)) ?? err;
     });
     const url = urlOf(job, route.urls);
     if (!url)
