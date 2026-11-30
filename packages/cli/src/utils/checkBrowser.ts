@@ -37,7 +37,13 @@ import {
   type TextRegion,
 } from "../commands/contrast-measure.js";
 import { screenshotOnBlankPage } from "./blankPageShot.js";
-import { createFrameComparer, framePixels, isOneColor, type FramePixels } from "./framePixels.js";
+import {
+  createFrameComparer,
+  cropFrame,
+  framePixels,
+  isOneColor,
+  type FramePixels,
+} from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
@@ -90,6 +96,7 @@ import type {
   CheckGeometryCandidate,
   CheckOptions,
   CheckSeverity,
+  ComponentFinding,
   ContrastAuditEntry,
   ContrastCapture,
   CraftFilm,
@@ -677,6 +684,7 @@ export function mergeHelperDrafts(primary: SampleWindow, helper: SampleWindow): 
  * (the main grid session already closed by the time findings are shaped) and
  * re-seeks to each finding's sample time — renders are deterministic, so a
  * fresh page at the same time reproduces the same pixels the grid audited.
+ * A request that carries its own frame is cropped from it instead.
  */
 export async function captureFindingCrops(
   project: ProjectDir,
@@ -684,10 +692,19 @@ export async function captureFindingCrops(
   requests: CheckFindingCropRequest[],
   deadline?: CheckDeadline,
 ): Promise<string[]> {
-  if (requests.length === 0) return [];
+  const seeking = requests.filter((request) => request.frame === undefined);
+  const cropped = requests.flatMap(({ frame, bbox, filename }) => {
+    if (frame === undefined) return [];
+    const pixels = framePixels(frame);
+    const region = padCropRegion(bbox, pixels, DEFAULT_ZOOM_PADDING_PX);
+    const path = join(checkSnapshotDirectory(project.dir), filename);
+    writeFileSync(path, cropFrame(pixels, region, DEFAULT_ZOOM_SCALE));
+    return [path];
+  });
+  if (seeking.length === 0) return cropped;
   return withFindingCapturePage(project, options, deadline, "crops", async (page, snapshotDir) => {
     const written: string[] = [];
-    for (const request of requests) {
+    for (const request of seeking) {
       await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
       const canvas = await page.evaluate(() => ({
         width: window.innerWidth,
@@ -698,7 +715,7 @@ export async function captureFindingCrops(
       writeFileSync(join(snapshotDir, request.filename), buffer);
       written.push(join(snapshotDir, request.filename));
     }
-    return written;
+    return [...written, ...cropped];
   });
 }
 
@@ -732,8 +749,10 @@ export async function captureFindingFrames(
         deadline?.enter("frames");
         await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
         const buffer = await page.screenshot({ type: "png", optimizeForSpeed: true });
-        writeFileSync(join(snapshotDir, request.filename), buffer);
-        written.push(join(snapshotDir, request.filename));
+        if (!request.unused) {
+          writeFileSync(join(snapshotDir, request.filename), buffer);
+          written.push(join(snapshotDir, request.filename));
+        }
         if (!inspector) continue;
         for (const target of request.inspect ?? []) {
           deadline?.enter("frames");
@@ -1092,13 +1111,7 @@ export function createPageDriver(
       else sampleLog[phase] = sampleLog.drafts.length;
     },
     matchComponents: (components, findings) =>
-      page.evaluate(matchComponentFindings, {
-        components,
-        findings: findings.map(({ selector, containerSelector }: ComponentFinding) => ({
-          selector,
-          containerSelector,
-        })),
-      }),
+      page.evaluate(matchComponentFindings, { components, findings }),
     getDuration: () => getCompositionDuration(page),
     hasNoTimelineDeclaration: () => hasNoTimelineDeclaration(page),
     getTransitionBoundaries: () => collectTweenBoundaries(page),
@@ -1834,16 +1847,20 @@ async function collectContrast(
 ): Promise<ContrastCapture> {
   let prepared: PreparedContrast[] = [];
   try {
-    const candidates = await prepareContrast(page, time);
+    const raw = await prepareContrast(page, time);
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
-    prepared = parsePreparedContrast(candidates, motion);
-    if (prepared.length === 0 && !snapshotAnnotations) return { entries: [] };
+    prepared = parsePreparedContrast(raw, motion);
+    if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
     // Measured with the glyphs hidden, so the annotated overview below is always a second shot.
     const { shot, region } = await measurementShot(page, prepared);
     await restoreContrastPaint(page);
     const pixels = shot === null ? null : framePixels(shot);
-    const entries = prepared.flatMap((entry) => contrastEntry(entry, pixels, region));
-    if (!snapshotAnnotations) return { entries };
+    const measured = prepared.map((entry) => contrastEntry(entry, pixels, region));
+    const entries = measured.flat();
+    const candidates = prepared.flatMap(({ candidate, anchor }, index) =>
+      !candidate.knownBackdrop || measured[index]?.some((entry) => !entry.wcagAA) ? [anchor] : [],
+    );
+    if (!snapshotAnnotations) return { entries, candidates };
     const overviewShot = await page.screenshot({ encoding: "base64", type: "png" });
     if (typeof overviewShot !== "string") throw new Error("Overview screenshot was not base64");
     // Contrast failures are only known once measurement above completes, so
@@ -1854,7 +1871,7 @@ async function collectContrast(
       ...contrastFailureAnnotations(entries, snapshotAnnotations.length),
     ];
     const pngBase64 = await captureOverviewShot(page, annotations, overviewShot);
-    return { entries, pngBase64 };
+    return { entries, candidates, pngBase64, plainBase64: overviewShot };
   } finally {
     await restoreContrastPaint(page).catch(() => undefined);
   }
@@ -1911,13 +1928,12 @@ function contrastFailureAnnotations(
 }
 
 /** The overview frame with each finding's box drawn on it, on a page of its own: which texts failed
- * contrast is read from pixels, so the boxes never enter the composition's page. */
+ * contrast is read from pixels, so the boxes never enter the composition's page, and that page opens even for none. */
 export async function captureOverviewShot(
   page: Page,
   annotations: CheckAnnotationBox[],
   overviewShot: string,
 ): Promise<string> {
-  if (annotations.length === 0) return overviewShot;
   return screenshotOnBlankPage(page, async (blank) => {
     await blank.setContent(
       `<body style="margin:0"><img style="display:block;width:100vw" src="data:image/png;base64,${overviewShot}">`,
@@ -2331,9 +2347,6 @@ function urlPath(url: string): string {
     return url;
   }
 }
-
-/** All of a finding the page is handed. */
-export type ComponentFinding = Pick<CheckFinding, "selector"> & { containerSelector?: string };
 
 export function matchComponentFindings({
   components,

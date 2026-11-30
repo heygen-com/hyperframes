@@ -109,6 +109,9 @@ export interface CheckFinding extends CheckAnchor {
   line?: number;
 }
 
+/** All of a finding the page is handed to match it to a component. */
+export type ComponentFinding = Pick<CheckAnchor, "selector"> & { containerSelector?: string };
+
 export interface AnchoredLayoutIssue extends LayoutIssue, CheckAnchor {}
 
 export interface ContrastAuditEntry extends CheckAnchor {
@@ -131,7 +134,11 @@ export interface CheckContrastFinding extends CheckFinding {
 
 export interface ContrastCapture {
   entries: ContrastAuditEntry[];
+  /** Every text that fails by its styles or is judged from pixels, whatever the pixels showed; unset: every entry. */
+  candidates?: CheckAnchor[];
   pngBase64?: string;
+  /** The same frame without the boxes `pngBase64` carries. */
+  plainBase64?: string;
 }
 
 export interface GeometryCandidateRequest {
@@ -155,12 +162,18 @@ export interface CheckFindingCropRequest {
   filename: string;
   time: number;
   bbox: CheckBbox;
+  /** Cropped from the overview frame taken at `time`: no page is opened for it. */
+  fromOverview?: true;
+  /** That frame, as a base64 PNG. */
+  frame?: string;
 }
 
 export interface CheckFindingFrameRequest {
   time: number;
   filename: string;
   inspect?: CheckInspectTarget[];
+  /** No finding is framed at this time, so its frame is taken but not saved. */
+  unused?: true;
 }
 
 export interface CheckFindingFrames {
@@ -284,7 +297,7 @@ export type MotionSpecResolution =
 export interface CheckAuditDriver {
   initialize(contrast: boolean): Promise<void>;
   markSamples?(phase: "start" | "end" | "drop"): void;
-  matchComponents?(components: string[], findings: CheckFinding[]): Promise<boolean[]>;
+  matchComponents?(components: string[], findings: ComponentFinding[]): Promise<boolean[]>;
   getDuration(): Promise<number>;
   /** True when the root composition explicitly declares that it is intentionally timeline-free. */
   hasNoTimelineDeclaration(): Promise<boolean>;
@@ -341,6 +354,7 @@ export interface CheckAuditDriver {
 export interface CheckScreenshot {
   time: number;
   pngBase64: string;
+  plainBase64?: string;
 }
 
 export interface CheckTimings {
@@ -371,6 +385,7 @@ export interface CheckBrowserResult {
   motionSampleCount: number;
   contrastSamples: number[];
   contrastFindings: CheckContrastFinding[];
+  contrastCandidates: CheckAnchor[];
   contrastChecked: number;
   contrastPassed: number;
   craft: CraftResult;
