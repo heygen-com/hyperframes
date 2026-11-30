@@ -31,7 +31,8 @@ export function buildElementLabel(el: Element): string {
   const tag = el.tagName.toLowerCase();
   const text = renderedTextOf(el, LABEL_SOURCE_CHARS).trim().replace(/\s+/g, " ");
   const trimLabel = (value: string, maxChars: number) => {
-    const chars = Array.from(value);
+    // A character is at most two code units, so this start holds one more than `maxChars` when there are more.
+    const chars = Array.from(value.slice(0, 2 * (maxChars + 1)));
     if (chars.length <= maxChars) return value;
     const kept = chars.slice(0, maxChars - 1).join("");
     const cutInsideWord = chars[maxChars - 1] !== " ";
