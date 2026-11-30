@@ -5,11 +5,10 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { Duplex } from "node:stream";
+import { Duplex, Writable } from "node:stream";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
-import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
+import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
@@ -25,7 +24,7 @@ import {
 } from "@hyperframes/studio-server";
 import {
   documentFromAnotherSite,
-  requestFromAnotherSite,
+  proxyWorkFromAnotherSite,
 } from "@hyperframes/studio-server/request-identity";
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
@@ -297,14 +296,10 @@ async function serveProxyRequest(
   }
 }
 
-function markForAnotherSite(html: string): string {
-  return injectTagsAtHeadStart(html, `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
-}
-
 /** A load by another site is sandboxed, and the documents it gets are marked so their runtime offers it no editing port. */
 /** A `?hf-proxy=` copy runs ffmpeg on this machine, so another site may not ask for one. */
 function proxyRequestedByAnotherSite(req: IncomingMessage): boolean {
-  return requestFromAnotherSite({
+  return proxyWorkFromAnotherSite({
     fetchSite: req.headers["sec-fetch-site"] as string | undefined,
     host: req.headers.host,
     referer: req.headers.referer,
@@ -369,7 +364,7 @@ export async function serveStaticProjectHtml(
     (inProcessHost !== undefined && host === inProcessHost);
 
   // fallow-ignore-next-line complexity
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     const workerScript = serviceWorkerScriptFetch({
       serviceWorker: req.headers["service-worker"] as string | undefined,
@@ -435,6 +430,16 @@ export async function serveStaticProjectHtml(
           if (!serveUntaggedPng(filePath, res))
             serveFileWithRange(filePath, req.headers.range, res);
         }
+        return;
+      }
+    }
+    if (proxyParam === null) {
+      const { referencedFontResponse } = await import("@hyperframes/share/referencedFont.mjs");
+      const font = await referencedFontResponse(projectDir, requestPath, req.method ?? "GET");
+      if (font) {
+        res.writeHead(font.status, Object.fromEntries(font.headers));
+        if (!font.body) res.end();
+        else await font.body.pipeTo(Writable.toWeb(res)).catch(() => res.destroy());
         return;
       }
     }

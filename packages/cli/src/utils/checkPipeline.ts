@@ -6,6 +6,7 @@ import {
   CheckBudgetError,
   CheckDeadline,
   CheckCopiesUnfinishedError,
+  CheckChromeStartError,
   CheckDeadlineError,
   CheckStoppedError,
   idleWindow,
@@ -29,6 +30,7 @@ import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import { join, relative } from "node:path";
+import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { trackCheckReport, trackCommandFailure } from "../telemetry/events.js";
 import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
@@ -58,7 +60,8 @@ import {
   type MotionFrame,
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
-import { auditCraft } from "./craftAudit.js";
+import type { StageProbe } from "./blankSpan.js";
+import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
@@ -90,12 +93,14 @@ import type {
   CraftFinding,
   CraftFrame,
   CraftResult,
+  FaceCheck,
   GeometryCandidateRequest,
   MotionSpecResolution,
   OffPivotFrame,
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  TextOverVideoCandidate,
 } from "./checkTypes.js";
 
 export type {
@@ -313,6 +318,10 @@ interface GridSamples {
    * material-point geometry + dial hub per layout sample; flattened by selector
    * to detect off_pivot_rotation. */
   indicatorFrames: OffPivotFrame[];
+  /** Text painted in front of a video at each layout sample; faces are looked for after the run. */
+  textOverVideo: TextOverVideoCandidate[];
+  /** No page that sampled could report text over video. */
+  textOverVideoUnavailable: boolean;
   craftFrames: CraftFrame[];
 }
 
@@ -498,6 +507,8 @@ function emptyGridSamples(): GridSamples {
     layoutStateSignatures: [],
     rotationSamples: [],
     indicatorFrames: [],
+    textOverVideo: [],
+    textOverVideoUnavailable: false,
     craftFrames: [],
   };
 }
@@ -512,6 +523,8 @@ function appendGridSamples(into: GridSamples, from: GridSamples): void {
   into.layoutStateSignatures.push(...from.layoutStateSignatures);
   into.rotationSamples.push(...from.rotationSamples);
   into.indicatorFrames.push(...from.indicatorFrames);
+  into.textOverVideo.push(...from.textOverVideo);
+  into.textOverVideoUnavailable ||= from.textOverVideoUnavailable;
   into.craftFrames.push(...from.craftFrames);
 }
 
@@ -549,6 +562,9 @@ async function collectSampleAt(
     });
     collected.rotationSamples.push(...(await driver.collectRotationSample(time)));
     collected.indicatorFrames.push(await driver.collectOffPivotRotationSample(time));
+    if (driver.collectTextOverVideo) {
+      collected.textOverVideo.push(...(await driver.collectTextOverVideo(time)));
+    } else collected.textOverVideoUnavailable = true;
   }
   if (sets.canvas) {
     const geometryIssues = await collectGeometryAt(driver, options, grid, sets, sets.canvas, time);
@@ -907,15 +923,18 @@ function detectSweepStatic(
 }
 
 // The signature reads DOM channels, which miss paint such as SVG mask and clip contents, stroke dashes and
-// canvas or WebGL pixels. Before calling a sweep still, the rendered frames get the last word. A change counts
+// canvas or WebGL pixels, so frames get the last word, every one taken before any is compared. A change counts
 // only if the first time still renders its first frame: wall-clock paint (an unregistered rAF loop) is no seek.
 async function framesMoved(driver: CheckAuditDriver, times: number[]): Promise<boolean> {
   const [firstTime, ...rest] = times;
-  if (firstTime === undefined) return false;
+  if (firstTime === undefined || rest.length === 0) return false;
   const first = await frameAt(driver, firstTime);
-  for (const time of rest) {
-    if (!(await driver.framesDiffer(first, await frameAt(driver, time)))) continue;
-    return !(await driver.framesDiffer(first, await frameAt(driver, firstTime)));
+  const later: string[] = [];
+  for (const time of rest) later.push(await frameAt(driver, time));
+  const firstAgain = await frameAt(driver, firstTime);
+  for (const frame of later) {
+    if (await driver.framesDiffer(first, frame))
+      return !(await driver.framesDiffer(first, firstAgain));
   }
   return false;
 }
@@ -1567,6 +1586,23 @@ function wholeCompositionKeepsMoving(assertions: MotionAssertion[]): boolean {
   );
 }
 
+async function craftFilmFacts(
+  driver: CheckAuditDriver,
+): Promise<Pick<CraftAuditInput, "soundSources" | "blankAllowed">> {
+  if (!driver.collectCraftFilm) return { soundSources: null, blankAllowed: true };
+  const { soundSources, blankAllowed } = await driver.collectCraftFilm();
+  return { soundSources, blankAllowed };
+}
+
+function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
+  const { stageIsEmpty } = driver;
+  if (!stageIsEmpty) return undefined;
+  return async (time) => {
+    await driver.seek(time, true);
+    return stageIsEmpty(() => driver.captureFrame());
+  };
+}
+
 function disabledCraft(): CraftResult {
   return { enabled: false, step: 0, samples: 0, findings: [] };
 }
@@ -1588,6 +1624,24 @@ export function reportingProgress<T extends object>(
   });
 }
 
+async function textOverFace(
+  collected: GridSamples,
+  onFile: () => void,
+  stop?: AbortSignal,
+): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  if (collected.textOverVideoUnavailable) {
+    return {
+      issues: [],
+      faceCheck: { ran: false, reason: "this check driver does not report text over video" },
+    };
+  }
+  if (collected.textOverVideo.length === 0) {
+    return { issues: [], faceCheck: { ran: true, candidates: 0, faces: 0 } };
+  }
+  const { findTextOverFace } = await import("./textOverFace.js");
+  return findTextOverFace(collected.textOverVideo, undefined, onFile, stop);
+}
+
 export async function runAuditGrid(
   driver: CheckAuditDriver,
   options: CheckOptions,
@@ -1596,6 +1650,7 @@ export async function runAuditGrid(
   enter: (phase: CheckPhase, detail?: string) => void = () => {},
   report: CheckProgress = () => {},
   keep: (read: () => Partial<CheckBrowserResult>) => void = () => {},
+  stop?: AbortSignal,
 ): Promise<CheckBrowserResult> {
   enter("samples");
   await driver.initialize(options.contrast);
@@ -1653,6 +1708,7 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
+  const overFace = await textOverFace(collected, () => enter("analysis", "faces under text"), stop);
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
   const craft = craftEnabled(analysing, options)
@@ -1661,9 +1717,7 @@ export async function runAuditGrid(
           frames: collected.craftFrames,
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
-          soundSources: analysing.collectCraftFilm
-            ? (await analysing.collectCraftFilm()).soundSources
-            : null,
+          ...(await craftFilmFacts(analysing)),
           stillnessJudgedElsewhere:
             noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
         },
@@ -1672,6 +1726,7 @@ export async function runAuditGrid(
           if (!analysing.collectCraftFrame) throw new Error("craft sampling unavailable");
           return analysing.collectCraftFrame(time);
         },
+        stageProbe(analysing),
       )
     : disabledCraft();
   if (options.components?.length) {
@@ -1682,6 +1737,7 @@ export async function runAuditGrid(
       ...sweepFindings,
       ...rotationFindings,
       ...offPivotFindings,
+      ...overFace.issues,
       ...motionIssues,
       ...contrast.findings,
       ...craft.findings,
@@ -1702,7 +1758,9 @@ export async function runAuditGrid(
       ...sweepFindings,
       ...rotationFindings,
       ...offPivotFindings,
+      ...overFace.issues,
     ],
+    faceCheck: overFace.faceCheck,
     motionIssues,
     motionSampleCount: collected.motionFrames.length,
     contrastSamples: grid.contrastSamples,
@@ -2224,6 +2282,8 @@ function filterComponentReport(report: CheckReport, options: CheckOptions): Chec
   return report;
 }
 
+const FACE_CHECK_NOT_REACHED = "the check stopped before looking for faces under text";
+
 function shapeLayoutSection(
   issues: AnchoredLayoutIssue[],
   browser: CheckBrowserResult,
@@ -2239,6 +2299,7 @@ function shapeLayoutSection(
     tolerance: options.tolerance,
     totalIssueCount: shaped.totalIssueCount,
     truncated: shaped.truncated,
+    faceCheck: browser.faceCheck ?? { ran: false, reason: FACE_CHECK_NOT_REACHED },
   };
 }
 
@@ -2324,6 +2385,7 @@ function emptyBrowserResult(): CheckBrowserResult {
 const STOP_CODES = [
   "media_copies_unfinished",
   "check_budget_reached",
+  "check_deadline",
   "check_runtime_failure",
 ] as const;
 export type StopCode = (typeof STOP_CODES)[number];
@@ -2335,7 +2397,9 @@ function runtimeFailure(error: unknown, code?: string): CheckFinding {
         ? "media_copies_unfinished"
         : error instanceof CheckBudgetError
           ? "check_budget_reached"
-          : "check_runtime_failure"),
+          : error instanceof CheckDeadlineError || error instanceof CheckChromeStartError
+            ? "check_deadline"
+            : "check_runtime_failure"),
     "error",
     normalizeErrorMessage(error),
     error instanceof CheckDeadlineError ? (error.sourceFile ?? "index.html") : "index.html",
@@ -2444,7 +2508,14 @@ async function captureFindingCrops(
 }
 
 /** HDR promotion before the browser starts; audio findings later, overlapping the browser pass. */
-async function inspectProjectMedia(
+function inspectProjectMedia(
+  project: ProjectDir,
+  dependencies: CheckDependencies,
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+  return fromEmptyFolder(() => inspectProjectMediaIn(project, dependencies));
+}
+
+async function inspectProjectMediaIn(
   project: ProjectDir,
   dependencies: CheckDependencies,
 ): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {

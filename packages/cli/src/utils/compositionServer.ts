@@ -8,16 +8,16 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { getMimeType, openRangeEnd, refuseServiceWorkerScripts } from "@hyperframes/studio-server";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
 import {
-  PREVIEW_FOR_ANOTHER_SITE_META,
-  dropServiceWorkers,
-} from "@hyperframes/core/studio-preview-mark";
+  injectTagsAtHeadStart,
+  markForAnotherSite,
+} from "@hyperframes/core/compiler/html-document";
+import { dropServiceWorkers } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
   documentFromAnotherSite,
-  requestFromAnotherSite,
+  proxyWorkFromAnotherSite,
   wildcardBindHostAllowed,
 } from "@hyperframes/studio-server/request-identity";
 import { SAME_ORIGIN_FRAMING_HEADERS } from "@hyperframes/engine";
@@ -223,10 +223,7 @@ async function markDocumentForAnotherSite(c: Context): Promise<void> {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
-    await c.res.text(),
-    `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
-  );
+  const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
 }
@@ -252,7 +249,7 @@ export function sandboxForAnotherSite(app: Hono, path: string): void {
 /** A `?hf-proxy=` copy runs ffmpeg on this machine, so another site may not ask for one. */
 export function refuseProxyWorkForAnotherSite(app: Hono, path: string): void {
   app.use(path, async function refuseAnotherSiteProxyWork(c, next) {
-    const anotherSite = requestFromAnotherSite({
+    const anotherSite = proxyWorkFromAnotherSite({
       fetchSite: c.req.header("sec-fetch-site"),
       host: c.req.header("host") ?? new URL(c.req.url).host,
       referer: c.req.header("referer"),

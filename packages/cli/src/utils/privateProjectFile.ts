@@ -1,14 +1,5 @@
-import {
-  closeSync,
-  fstatSync,
-  type Dirent,
-  lstatSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { closeSync, type Dirent, openSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -21,15 +12,17 @@ import {
   isCredentialOrToolStatePath,
   isStudioPrivatePath,
   projectPathSegments,
-  realpath,
 } from "@hyperframes/core/safe-path";
 import { registryRoot } from "../registry/publication.js";
 import { recordFolder, writeRecord } from "./projectRecords.js";
+import { lstatIfAny, runSteps, step, type Steps } from "./fsSteps.js";
+import { isHeldError } from "./renderLockOwners.js";
 import { walkBudget } from "./walkBudget.js";
 import {
   contentHash,
   isCodeFile,
   readReceivedContent,
+  readReceivedContentSteps,
   type ReceivedContent,
   receivedContentFile,
   writeReceivedContent,
@@ -52,21 +45,27 @@ interface ReceivedRecord {
   root: string;
   projectDirFromRoot: string;
   listed: unknown;
+  unreadKeptCopy?: string;
+}
+
+interface ReadRecord {
+  listed: unknown;
+  unreadKeptCopy?: string;
 }
 
 type RecordKind = "absent" | "file" | "other" | "unknown";
 
-function recordKind(dir: string): RecordKind {
+function* recordKind(dir: string): Steps<RecordKind> {
   const path = join(dir, RECEIVED_RECORD);
   let found;
   try {
-    found = lstatSync(path, { throwIfNoEntry: false });
+    found = yield* lstatIfAny(path);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOTDIR" ? "absent" : "unknown";
   }
   if (!found) return "absent";
   try {
-    return statSync(path).isFile() ? "file" : "other";
+    return (yield* step("stat", path)).isFile() ? "file" : "other";
   } catch {
     return "other";
   }
@@ -76,15 +75,27 @@ export const RECEIVED_STATE_ENV = "HYPERFRAMES_RECEIVED_STATE_FILE";
 
 type HostState = "expected" | "all";
 
+interface Named {
+  received: HostState;
+  paths: string[];
+}
+
 interface HostStates {
+  file: string;
   unreadable: boolean;
-  byPath: Map<string, HostState>;
-  byIdentity: Map<string, HostState>;
+  byPath: Map<string, Named>;
+  byIdentity: Map<string, Named>;
 }
 
 let hostStatesCache: { key: string; states: HostStates } | undefined;
 
-const strongest = (a: HostState | undefined, b: HostState): HostState => (a === "all" ? a : b);
+function addNamed(map: Map<string, Named>, key: string, received: HostState, path: string): void {
+  const known = map.get(key);
+  map.set(key, {
+    received: known?.received === "all" ? "all" : received,
+    paths: [...(known?.paths ?? []), path],
+  });
+}
 
 interface HostEntry {
   path: string;
@@ -104,78 +115,178 @@ function hostEntry(value: unknown): HostEntry {
   };
 }
 
-function parseHostStates(text: string): HostStates {
+function* parseHostStates(file: string, text: string): Steps<HostStates> {
   const projects: unknown = JSON.parse(text)?.projects;
   if (!Array.isArray(projects)) throw new Error("projects is not a list");
-  const states: HostStates = { unreadable: false, byPath: new Map(), byIdentity: new Map() };
+  const states: HostStates = { file, unreadable: false, byPath: new Map(), byIdentity: new Map() };
   for (const value of projects) {
     const { path, received, dev, ino } = hostEntry(value);
-    const key = walkStart(path);
-    states.byPath.set(key, strongest(states.byPath.get(key), received));
-    if (dev !== undefined && ino !== undefined) {
-      const identity = `${dev}:${ino}`;
-      states.byIdentity.set(identity, strongest(states.byIdentity.get(identity), received));
-    }
+    addNamed(states.byPath, yield* walkStartSteps(path), received, path);
+    if (dev !== undefined && ino !== undefined)
+      addNamed(states.byIdentity, `${dev}:${ino}`, received, path);
   }
   return states;
 }
 
-function hostStates(): HostStates | null {
+function* hostStates(): Steps<HostStates | null> {
   const file = process.env[RECEIVED_STATE_ENV];
   if (!file) return null;
   try {
-    const handle = openSync(file, "r");
-    try {
-      const stat = fstatSync(handle, { bigint: true });
-      const key = `${file}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-      if (hostStatesCache?.key !== key)
-        hostStatesCache = { key, states: parseHostStates(readFileSync(handle, "utf-8")) };
-      return hostStatesCache.states;
-    } finally {
-      closeSync(handle);
-    }
+    const stamped = yield* step("stamped", file);
+    const key = `${file}\0${stamped.stamp}`;
+    if (hostStatesCache?.key !== key)
+      hostStatesCache = { key, states: yield* parseHostStates(file, stamped.read()) };
+    return hostStatesCache.states;
   } catch {
-    return { unreadable: true, byPath: new Map(), byIdentity: new Map() };
+    return { file, unreadable: true, byPath: new Map(), byIdentity: new Map() };
   }
 }
 
-function hostState(dir: string, states = hostStates()): HostState | undefined {
+function* hostState(dir: string, known?: HostStates | null): Steps<HostState | undefined> {
+  const states = known === undefined ? yield* hostStates() : known;
   if (!states) return undefined;
   if (states.unreadable) return "all";
-  const named = states.byPath.get(dir);
+  const named = states.byPath.get(dir)?.received;
   if (named || states.byIdentity.size === 0) return named;
-  const identity = fileIdentity(dir);
-  return identity === null ? undefined : states.byIdentity.get(identity);
+  const identity = yield* fileIdentitySteps(dir);
+  return identity === null ? undefined : states.byIdentity.get(identity)?.received;
 }
 
-function allReceivedAtOrAbove(start: string, states: HostStates): boolean {
+interface Naming {
+  path: string;
+  identity?: string;
+}
+
+function* folderBirth(dir: string): Steps<string> {
+  try {
+    return String((yield* step("lstatBig", dir)).birthtimeNs);
+  } catch {
+    return "";
+  }
+}
+
+function* namings(dir: string, states: HostStates): Steps<Naming[]> {
+  const byPath = new Set(states.byPath.get(dir)?.paths);
+  const found = [...byPath].map((path) => ({ path }));
+  const identity = states.byIdentity.size === 0 ? null : yield* fileIdentitySteps(dir);
+  const named = identity === null ? undefined : states.byIdentity.get(identity);
+  if (!named) return found;
+  const kept = `${identity}:${yield* folderBirth(dir)}`;
+  const moved = [...new Set(named.paths)].filter((path) => !byPath.has(path));
+  return [...found, ...moved.map((path) => ({ path, identity: kept }))];
+}
+
+const KEPT_RECORDS = "received-records";
+const MAX_KEPT_BYTES = 16 * 1024 * 1024;
+
+type KeptFiles = string[] | "all";
+
+function keptFilesIn(kept: Record<string, unknown>, { path, identity }: Naming): KeptFiles {
+  if (kept.project !== path) return "all";
+  if (identity !== undefined && kept.identity !== identity) return "all";
+  const { files } = kept;
+  if (kept.doubted === true || !Array.isArray(files)) return "all";
+  return files.every((entry) => typeof entry === "string") ? files : "all";
+}
+
+function keptFilesFor(naming: Naming, text: string): KeptFiles {
+  try {
+    const kept: unknown = JSON.parse(text);
+    return keptFilesIn((kept ?? {}) as Record<string, unknown>, naming);
+  } catch {
+    return "all";
+  }
+}
+
+function* hostKeptRecord(
+  stateFile: string,
+  naming: Naming,
+): Steps<{ file: string; files: KeptFiles } | null> {
+  const name = `${createHash("sha256").update(naming.path).digest("hex")}.json`;
+  const file = join(dirname(stateFile), KEPT_RECORDS, name);
+  try {
+    if (!(yield* lstatIfAny(file))) return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOTDIR" ? null : { file, files: "all" };
+  }
+  const read =
+    (yield* step("plainTail", file, MAX_KEPT_BYTES)) ??
+    (yield* step("plainTail", file, MAX_KEPT_BYTES));
+  if (!read?.whole) return (yield* onDiskSteps(file)) ? { file, files: "all" } : null;
+  return { file, files: keptFilesFor(naming, read.text) };
+}
+
+function* keptCopies(dir: string, states: HostStates): Steps<{ file: string; files: KeptFiles }[]> {
+  const copies: { file: string; files: KeptFiles }[] = [];
+  for (const naming of yield* namings(dir, states)) {
+    const copy = yield* hostKeptRecord(states.file, naming);
+    if (copy) copies.push(copy);
+  }
+  return copies;
+}
+
+function* keptBackOnDisk(dir: string, listed: unknown[], kept: string[]): Steps<string[]> {
+  const present = new Set(listed.map(String));
+  const back: string[] = [];
+  for (const entry of new Set(kept))
+    if (!present.has(entry) && (yield* onDiskSteps(join(dir, entry)))) back.push(entry);
+  return back;
+}
+
+function* withEntriesHostKept(dir: string, listed: unknown[]): Steps<ReadRecord> {
+  const states = yield* hostStates();
+  if (!states || (yield* hostState(dir, states)) !== "expected") return { listed };
+  const copies = yield* keptCopies(dir, states);
+  const unread = copies.find((copy) => copy.files === "all");
+  if (unread) return { listed, unreadKeptCopy: unread.file };
+  const kept = copies.flatMap((copy) => (copy.files === "all" ? [] : copy.files));
+  const back = yield* keptBackOnDisk(dir, listed, kept);
+  return { listed: back.length === 0 ? listed : [...listed, ...back] };
+}
+
+function* allReceivedAtOrAbove(start: string, states: HostStates): Steps<boolean> {
   for (let dir = start; ; dir = dirname(dir)) {
-    if (hostState(dir, states) === "all") return true;
+    if ((yield* hostState(dir, states)) === "all") return true;
     if (dirname(dir) === dir) return false;
   }
 }
 
-function allReceivedAround(start: string): boolean {
-  const states = hostStates();
+function* allReceivedAround(start: string): Steps<boolean> {
+  const states = yield* hostStates();
   if (!states) return false;
   if (states.unreadable) return true;
   const overlaps = [...states.byPath].some(
-    ([path, state]) => state === "all" && (isAtOrUnder(path, start) || isAtOrUnder(start, path)),
+    ([path, { received }]) =>
+      received === "all" && (isAtOrUnder(path, start) || isAtOrUnder(start, path)),
   );
-  return overlaps || allReceivedAtOrAbove(start, states);
+  return overlaps || (yield* allReceivedAtOrAbove(start, states));
 }
 
-function readRecord(dir: string, ownFolder: boolean): { listed: unknown } | null {
-  const kind = recordKind(dir);
-  if (kind === "absent" && hostState(dir) !== undefined) return { listed: undefined };
+function* readRecordAsWrittenSteps(
+  dir: string,
+  ownFolder: boolean,
+): Steps<{ listed: unknown } | null> {
+  const kind = yield* recordKind(dir);
+  if (kind === "absent" && (yield* hostState(dir)) !== undefined) return { listed: undefined };
   if (kind === "absent" || (kind === "unknown" && !ownFolder)) return null;
   if (kind !== "file") return { listed: undefined };
   try {
-    return { listed: JSON.parse(readFileSync(join(dir, RECEIVED_RECORD), "utf-8")).files };
+    return { listed: JSON.parse(yield* step("readText", join(dir, RECEIVED_RECORD))).files };
   } catch {
     return { listed: undefined };
   }
 }
+
+const readRecordAsWritten = (dir: string, ownFolder: boolean) =>
+  runSteps(readRecordAsWrittenSteps(dir, ownFolder));
+
+function* readRecordSteps(dir: string, ownFolder: boolean): Steps<ReadRecord | null> {
+  const record = yield* readRecordAsWrittenSteps(dir, ownFolder);
+  if (!record || !Array.isArray(record.listed)) return record;
+  return yield* withEntriesHostKept(dir, record.listed);
+}
+
+const readRecord = (dir: string, ownFolder: boolean) => runSteps(readRecordSteps(dir, ownFolder));
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -183,13 +294,20 @@ function sleepSync(ms: number): void {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function tryRecordLock(lock: string, deadline: number): "taken" | "wait" {
+function openRecordLock(lock: string, deadline: number): "taken" | "held" | "exists" {
   try {
     closeSync(openSync(lock, "wx"));
     return "taken";
   } catch (error) {
+    if (isHeldError(error) && Date.now() < deadline) return "held";
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return "exists";
   }
+}
+
+function tryRecordLock(lock: string, deadline: number): "taken" | "wait" {
+  const opened = openRecordLock(lock, deadline);
+  if (opened !== "exists") return opened === "taken" ? "taken" : "wait";
   const heldFor = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
   if (heldFor > LOCK_STALE_MS || heldFor < -LOCK_CLOCK_SLACK_MS) rmSync(lock, { force: true });
   else if (Date.now() >= deadline)
@@ -219,7 +337,7 @@ function recordLock(projectDir: string): { root: string; lock: string } {
 }
 
 function applyRecordChange(root: string, change: RecordChange): void {
-  const record = readRecord(root, true);
+  const record = readRecordAsWritten(root, true);
   if (record && !Array.isArray(record.listed)) return;
   const files = new Set(((record?.listed ?? []) as unknown[]).map(String));
   const content = readReceivedContent(root);
@@ -274,7 +392,7 @@ export function forgetReceivedFiles(root: string, paths: string[]): void {
 }
 
 export const receivedLinesAtOrAbove = (dir: string): { folder: string; lines: string[] }[] =>
-  receivedRecordsAtOrAbove(dir).flatMap((record) =>
+  runSteps(receivedRecordsAtOrAbove(dir)).flatMap((record) =>
     Array.isArray(record.listed) ? [{ folder: record.root, lines: record.listed.map(String) }] : [],
   );
 
@@ -299,10 +417,10 @@ export async function filesListedInFolder(target: string): Promise<string[] | nu
   return records.flatMap(listedPaths);
 }
 
-function receivedRecordsAtOrAbove(start: string): ReceivedRecord[] {
+function* receivedRecordsAtOrAbove(start: string): Steps<ReceivedRecord[]> {
   const records: ReceivedRecord[] = [];
   for (let dir = start; ; ) {
-    const record = readRecord(dir, dir === start);
+    const record = yield* readRecordSteps(dir, dir === start);
     if (record)
       records.push({
         file: join(dir, RECEIVED_RECORD),
@@ -316,12 +434,13 @@ function receivedRecordsAtOrAbove(start: string): ReceivedRecord[] {
   }
 }
 
-function nestedRecord(start: string, dir: string, record: { listed: unknown }): ReceivedRecord {
+function nestedRecord(start: string, dir: string, record: ReadRecord): ReceivedRecord {
   const folder = relative(start, dir).split(sep).join("/");
   const listed = Array.isArray(record.listed)
     ? record.listed.map((entry) => (folder ? `${folder}/${String(entry)}` : String(entry)))
     : undefined;
-  return { file: join(dir, RECEIVED_RECORD), root: start, projectDirFromRoot: "", listed };
+  const nested = { file: join(dir, RECEIVED_RECORD), root: start, projectDirFromRoot: "", listed };
+  return record.unreadKeptCopy ? { ...nested, unreadKeptCopy: record.unreadKeptCopy } : nested;
 }
 
 const GIT_AND_PACKAGE_FOLDERS = new Set([".git", "node_modules"]);
@@ -340,19 +459,19 @@ const subfolders = (start: string, dir: string, entries: Dirent[]): string[] =>
     .map((entry) => join(dir, entry.name))
     .filter((folder) => mayHoldLoadedFiles(start, folder));
 
-function receivedRecordsBelow(start: string): ReceivedRecord[] | null {
+function* receivedRecordsBelow(start: string): Steps<ReceivedRecord[] | null> {
   const withinBudget = walkBudget();
   const records: ReceivedRecord[] = [];
   const pending = [start];
   for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
     let folders: string[];
     try {
-      folders = subfolders(start, dir, readdirSync(dir, { withFileTypes: true }));
+      folders = subfolders(start, dir, yield* step("readdir", dir));
     } catch {
       return null;
     }
     if (!withinBudget(folders.length)) return null;
-    const record = dir === start ? null : readRecord(dir, true);
+    const record = dir === start ? null : yield* readRecordSteps(dir, true);
     if (record) records.push(nestedRecord(start, dir, record));
     pending.push(...folders);
   }
@@ -376,37 +495,45 @@ async function receivedRecordsBelowAsync(start: string): Promise<ReceivedRecord[
   return records;
 }
 
-function walkStart(projectDir: string): string {
+function* walkStartSteps(projectDir: string): Steps<string> {
   try {
-    return realpath(projectDir);
+    return yield* step("realpath", projectDir);
   } catch {
     return resolve(projectDir);
   }
 }
 
-function receivedRecords(projectDir: string): ReceivedRecord[] | null {
-  const start = walkStart(projectDir);
-  const below = receivedRecordsBelow(start);
+const walkStart = (projectDir: string) => runSteps(walkStartSteps(projectDir));
+
+function* receivedRecordsSteps(projectDir: string): Steps<ReceivedRecord[] | null> {
+  const start = yield* walkStartSteps(projectDir);
+  const below = yield* receivedRecordsBelow(start);
   if (!below) return null;
-  const records = [...receivedRecordsAtOrAbove(start), ...below];
-  if (allReceivedAround(start))
-    records.push({
-      file: process.env[RECEIVED_STATE_ENV] ?? "",
-      root: start,
-      projectDirFromRoot: "",
-      listed: undefined,
-    });
+  const records = [...(yield* receivedRecordsAtOrAbove(start)), ...below];
+  const everyFile = (file: string) => ({
+    file,
+    root: start,
+    projectDirFromRoot: "",
+    listed: undefined,
+  });
+  records.push(...records.flatMap(({ unreadKeptCopy }) => unreadKeptCopy ?? []).map(everyFile));
+  if (yield* allReceivedAround(start))
+    records.push(everyFile(process.env[RECEIVED_STATE_ENV] ?? ""));
   return records;
 }
 
-function fileIdentity(path: string): string | null {
+const receivedRecords = (projectDir: string) => runSteps(receivedRecordsSteps(projectDir));
+
+function* fileIdentitySteps(path: string): Steps<string | null> {
   try {
-    const stat = lstatSync(path, { bigint: true });
+    const stat = yield* step("lstatBig", path);
     return stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`;
   } catch {
     return null;
   }
 }
+
+export const fileIdentity = (path: string): string | null => runSteps(fileIdentitySteps(path));
 
 function listedIn(
   record: ReceivedRecord,
@@ -431,24 +558,26 @@ function listedIn(
   return (path) => files.has(keyOf(path)) || sameFileAsListed(path);
 }
 
-function onDisk(path: string): boolean {
+function* onDiskSteps(path: string): Steps<boolean> {
   try {
-    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    return (yield* lstatIfAny(path)) !== undefined;
   } catch {
     return false;
   }
 }
 
+const onDisk = (path: string) => runSteps(onDiskSteps(path));
+
 export type ReceivedFiles = ((path: string) => boolean) & { gone?: string; unchecked?: boolean };
 
 const contentFolder = (record: ReceivedRecord) => dirname(dirname(record.file));
 
-function receivedContentOf(
+function* receivedContentOfSteps(
   records: ReceivedRecord[],
-): { hashes: string[] } | { unreadable: string } {
+): Steps<{ hashes: string[] } | { unreadable: string }> {
   const hashes: string[] = [];
   for (const folder of new Set(records.map(contentFolder))) {
-    const content = readReceivedContent(folder);
+    const content = yield* readReceivedContentSteps(folder);
     if (!content.readable) return { unreadable: receivedContentFile(folder) };
     hashes.push(...content.hashes);
   }
@@ -468,7 +597,7 @@ export function receivedFiles(projectDir: string): ReceivedFiles {
   const records = receivedRecords(projectDir);
   if (records === null) return Object.assign(() => true, { unchecked: true });
   if (records.some((record) => !Array.isArray(record.listed))) return () => true;
-  const content = receivedContentOf(records);
+  const content = runSteps(receivedContentOfSteps(records));
   if ("unreadable" in content) return () => true;
   const start = walkStart(projectDir);
   const listedInProject = records.flatMap(listedPaths).filter((path) => isAtOrUnder(path, start));
@@ -484,39 +613,51 @@ export function receivedFiles(projectDir: string): ReceivedFiles {
   return Object.assign(received, gone === undefined ? {} : { gone });
 }
 
-function listedUnder(record: ReceivedRecord): string[] {
+function* listedUnder(record: ReceivedRecord): Steps<string[]> {
   const entries = (record.listed as unknown[]).map(String);
   const prefix = record.projectDirFromRoot ? `${record.projectDirFromRoot}/`.normalize("NFC") : "";
-  const folder = prefix ? fileIdentity(join(record.root, record.projectDirFromRoot)) : null;
+  const folder = prefix
+    ? yield* fileIdentitySteps(join(record.root, record.projectDirFromRoot))
+    : null;
   const identities = new Map<string, string | null>();
-  const inFolderOnDisk = (path: string) => {
+  function* inFolderOnDisk(path: string): Steps<boolean> {
     for (let dir = dirname(path); folder && dir.length > record.root.length; dir = dirname(dir)) {
-      if (!identities.has(dir)) identities.set(dir, fileIdentity(dir));
+      if (!identities.has(dir)) identities.set(dir, yield* fileIdentitySteps(dir));
       if (identities.get(dir) === folder) return true;
     }
     return false;
-  };
-  return entries
-    .filter(
-      (entry) =>
-        entry.normalize("NFC").startsWith(prefix) || inFolderOnDisk(join(record.root, entry)),
+  }
+  const listed: string[] = [];
+  for (const entry of entries)
+    if (
+      entry.normalize("NFC").startsWith(prefix) ||
+      (yield* inFolderOnDisk(join(record.root, entry)))
     )
-    .map((entry) => join(record.root, entry));
+      listed.push(join(record.root, entry));
+  return listed;
 }
 
-export function receivedRecordStatus(
-  projectDir: string,
-): { path: string; listed: string[] | null; hashes: string[] } | "unchecked" | null {
-  const records = receivedRecords(projectDir);
+export type ReceivedRecordStatus =
+  | { path: string; listed: string[] | null; hashes: string[] }
+  | "unchecked"
+  | null;
+
+export function* receivedRecordStatusSteps(projectDir: string): Steps<ReceivedRecordStatus> {
+  const records = yield* receivedRecordsSteps(projectDir);
   if (records === null) return "unchecked";
   const [nearest] = records;
   if (!nearest) return null;
   const unreadable = records.find((record) => !Array.isArray(record.listed));
   if (unreadable) return { path: unreadable.file, listed: null, hashes: [] };
-  const content = receivedContentOf(records);
+  const content = yield* receivedContentOfSteps(records);
   if ("unreadable" in content) return { path: content.unreadable, listed: null, hashes: [] };
-  return { path: nearest.file, listed: records.flatMap(listedUnder), hashes: content.hashes };
+  const listed: string[] = [];
+  for (const record of records) listed.push(...(yield* listedUnder(record)));
+  return { path: nearest.file, listed, hashes: content.hashes };
 }
+
+export const receivedRecordStatus = (projectDir: string): ReceivedRecordStatus =>
+  runSteps(receivedRecordStatusSteps(projectDir));
 
 const leavesProject = (path: string): boolean =>
   isAbsolute(path) || path.split(/[\\/]/)[0] === "..";

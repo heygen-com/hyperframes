@@ -25,10 +25,11 @@ import {
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync } from "fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "fs";
 import { join, dirname, resolve, basename, relative, sep } from "path";
-import { parseHTML } from "linkedom";
-import { bundledScript } from "./bundledScripts.js";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { compositionRootSize } from "@hyperframes/parsers";
+import { bundledGsapStandIn, bundledScript } from "./bundledScripts.js";
 import {
   inlineScriptBlocks,
   remoteSrcUrls,
@@ -66,6 +67,7 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
   emitVariablesByCompScript,
   inlineSubCompositions as inlineSubCompositionsShared,
@@ -76,6 +78,7 @@ import {
   isJavaScriptType,
   prepareFlattenedInnerRoot,
   emitRootCompositionVariableStyles,
+  dropAuthoredSvgReferenceAliases,
   readDeclaredDefaults,
   parseHostVariableValues,
   boundMediaSrc,
@@ -103,7 +106,13 @@ import {
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { linksOutside } from "@hyperframes/studio-server/outside-file";
 import { extractMediaMetadata, extractAudioMetadata } from "../utils/ffprobe.js";
-import { assertCompositionFileSize, CompositionExpansionBudget } from "./compositionSizeLimit.js";
+import {
+  assertCompositionFileSize,
+  CompositionExpansionBudget,
+  ENTRY_PAGE,
+  REMOTE_SCRIPTS,
+  REMOTE_STYLESHEETS,
+} from "@hyperframes/core/compiler";
 import {
   escapesAssetRoot,
   isPathInside,
@@ -122,6 +131,7 @@ import {
   type MediaProbeProfile,
   analyzeKeyframeIntervals,
   assertMediaPayload,
+  createConcurrencyLimit,
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
@@ -142,7 +152,10 @@ import {
 } from "@hyperframes/core/fonts/embed";
 import { prepareAnimatedGifInputs } from "./animatedGifPrep.js";
 import { prepareHeifImageInputs } from "./heifImagePrep.js";
-import { createStudioPositionSeekReapplyScript } from "@hyperframes/studio-server/manual-edits-render-script";
+import {
+  createStudioPositionSeekReapplyScript,
+  htmlHasStudioPositionEdits,
+} from "@hyperframes/studio-server/manual-edits-render-script";
 import { getPositionEditsRenderScript } from "@hyperframes/core/runtime/position-edits-render";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
 import { assertAssetMediaTypeProfile } from "./assetMediaType.js";
@@ -316,21 +329,26 @@ const isPrivateCompositionFile = (projectDir: string, filePath: string): boolean
 
 type CompositionProblem = { srcPath: string; detail: string };
 
-const mountSrcsUnder = (root: ParentNode): string[] =>
-  [...root.querySelectorAll("[data-composition-src]")]
-    .map((el) => el.getAttribute("data-composition-src"))
-    .filter((srcPath): srcPath is string => !!srcPath && !isUnresolvedAssetPlaceholder(srcPath));
-
-/** `templated` holds the mounts inside `<template>` content, which a document query does not see. */
+/** `templated` holds mounts inside templates. Reading `template.content` per level would clone each subtree again. */
 function compositionSrcsIn(html: string): { mounts: string[]; templated: string[] } {
   const { document } = parseHTML(html);
+  const mounts: string[] = [];
   const templated: string[] = [];
-  const templates = [...document.querySelectorAll("template")];
-  for (let template = templates.pop(); template; template = templates.pop()) {
-    templated.push(...mountSrcsUnder(template.content));
-    templates.push(...template.content.querySelectorAll("template"));
+  const stack: Array<[Element, boolean]> = [...document.children]
+    .reverse()
+    .map((el) => [el, false]);
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const [el, inTemplate] = next;
+    const srcPath = el.getAttribute("data-composition-src");
+    if (srcPath && !isUnresolvedAssetPlaceholder(srcPath)) {
+      (inTemplate ? templated : mounts).push(srcPath);
+    }
+    const childrenInTemplate = inTemplate || el.localName === "template";
+    const children = [...el.children];
+    for (let i = children.length - 1; i >= 0; i -= 1)
+      stack.push([children[i]!, childrenInTemplate]);
   }
-  return { mounts: mountSrcsUnder(document), templated };
+  return { mounts, templated };
 }
 
 function compositionPathProblem(
@@ -548,6 +566,106 @@ export function detectThreeDTransformUsage(html: string): boolean {
   return THREE_D_CONTEXT_PATTERN.test(html);
 }
 
+type AncestorStep = { compound: string; child: boolean };
+const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[^])?/y;
+
+/**
+ * Each selector of a list as plain compounds, pseudo-classes, pseudo-elements and sibling steps dropped:
+ * each drop only widens the match, and a plain compound matches in bounded time. null when unbalanced.
+ */
+function ancestorSelectorSteps(list: string): AncestorStep[][] | null {
+  const selectors: AncestorStep[][] = [];
+  let steps: AncestorStep[] = [];
+  let combinators: (string | null)[] = [];
+  let compound = "";
+  let open = false;
+  let combinator: string | null = null;
+  const skipGroup = (at: number, close: string): number => {
+    let depth = 0;
+    for (let i = at; i < list.length; i++) {
+      const ch = list[i]!;
+      if (ch === "\\") i++;
+      else if (ch === '"' || ch === "'") {
+        const end = list.indexOf(ch, i + 1);
+        if (end < 0) return -1;
+        i = end;
+      } else if (ch === list[at]) depth++;
+      else if (ch === close && --depth === 0) return i;
+    }
+    return -1;
+  };
+  const flush = () => {
+    if (!open) return;
+    if ((combinator === "+" || combinator === "~") && steps.length > 0) {
+      steps.pop();
+      combinator = combinators.pop() ?? null;
+    }
+    steps.push({ compound: compound || "*", child: combinator === ">" });
+    combinators.push(combinator);
+    compound = "";
+    open = false;
+    combinator = null;
+  };
+  for (let i = 0; i <= list.length; i++) {
+    const ch = list[i];
+    if (ch === undefined || ch === ",") {
+      flush();
+      if (steps.length) selectors.push(steps);
+      steps = [];
+      combinators = [];
+      combinator = null;
+    } else if (ch === "\\") {
+      CSS_ESCAPE.lastIndex = i;
+      const escape = CSS_ESCAPE.exec(list)![0];
+      compound += escape;
+      i += escape.length - 1;
+      open = true;
+    } else if (ch === "[") {
+      const end = skipGroup(i, "]");
+      if (end < 0) return null;
+      compound += list.slice(i, end + 1);
+      open = true;
+      i = end;
+    } else if (ch === ":") {
+      while (/[:\w-]/.test(list[i + 1] ?? "")) i++;
+      if (list[i + 1] === "(") i = skipGroup(i + 1, ")");
+      if (i < 0) return null;
+      open = true;
+    } else if (/\s/.test(ch)) {
+      flush();
+      if (steps.length) combinator ??= " ";
+    } else if (ch === ">" || ch === "+" || ch === "~") {
+      flush();
+      combinator = ch;
+    } else if (ch === "(" || ch === ")" || ch === "]") {
+      return null;
+    } else {
+      compound += ch;
+      open = true;
+    }
+  }
+  return selectors;
+}
+
+/** Whether the steps select one of `ancestors` (nearest first), at most steps x ancestors plain matches. */
+function matchesAnAncestor(steps: AncestorStep[], ancestors: Element[]): boolean {
+  let reach = ancestors.map((el) => el.matches(steps[0]!.compound));
+  for (const step of steps.slice(1)) {
+    let above = false;
+    const next = ancestors.map(() => false);
+    for (let j = ancestors.length - 1; j >= 0; j--) {
+      const placed = step.child ? reach[j + 1] === true : above;
+      next[j] = placed && ancestors[j]!.matches(step.compound);
+      above ||= reach[j]!;
+    }
+    reach = next;
+  }
+  return reach.includes(true);
+}
+
+const MAX_ROOT_ANCESTORS = 256;
+const MAX_ANCESTOR_SELECTOR_CHECKS = 100_000;
+
 /**
  * Background-image signals on ancestors of the composition root.
  * drawElementImage only paints the captured subtree; drawElementService's
@@ -571,28 +689,29 @@ export function detectAncestorBackgroundImage(html: string): boolean {
   if (document.documentElement && !ancestors.includes(document.documentElement)) {
     ancestors.push(document.documentElement);
   }
+  // Past these bounds the answer is "yes": the baseline capture route paints any background.
+  if (ancestors.length > MAX_ROOT_ANCESTORS) return true;
+  let selectorChecks = 0;
   // Inline styles on the ancestor chain.
   for (const el of ancestors) {
     const style = el.getAttribute("style");
     if (style && hasBackgroundImageDeclaration(`{${style}}`)) return true;
   }
-  // <style> rules: any rule carrying an image-painting background declaration
-  // whose selector resolves to an ancestor of the root. Selector matching goes
-  // through querySelectorAll so class/id/compound selectors on wrappers are
-  // covered, not just literal `body`/`html`.
+  // <style> rules whose image background selects an ancestor of the root, by
+  // Element.matches, so class/id/compound selectors on wrappers count too.
   for (const styleEl of document.querySelectorAll("style")) {
     const css = styleEl.textContent ?? "";
     for (const { parts: rule } of cssRuleMatches(css)) {
       const [, selectorList, declarations] = rule;
       if (!hasBackgroundImageDeclaration(`{${declarations}}`)) continue;
-      for (const selector of selectorList.split(",")) {
-        const sel = selector.trim();
-        if (!sel || sel.startsWith("@")) continue;
-        if (/^(?:html|:root)$/i.test(sel)) return true;
+      if (selectorList.trim().startsWith("@")) continue;
+      const selectors = ancestorSelectorSteps(selectorList);
+      if (!selectors) return true;
+      for (const steps of selectors) {
+        selectorChecks += steps.length * ancestors.length;
+        if (selectorChecks > MAX_ANCESTOR_SELECTOR_CHECKS) return true;
         try {
-          for (const matched of document.querySelectorAll(sel)) {
-            if (ancestors.includes(matched)) return true;
-          }
+          if (matchesAnAncestor(steps, ancestors)) return true;
         } catch {
           // Selector syntax linkedom can't parse (e.g. vendor pseudo) — skip.
         }
@@ -620,6 +739,72 @@ type SourceProbe = { profile: MediaProbeProfile; fileDuration: number | null } |
 /** One probe per unique source for a whole compile, whatever number of elements point at it. */
 type SourceProbes = Map<string, Promise<SourceProbe>>;
 
+/** At most this many distinct remote media, image and font files download for one compile. */
+export const MAX_REMOTE_ASSETS = 1000;
+const ASSET_DOWNLOADS_AT_ONCE = 8;
+
+/** One compile's media, image and font downloads: its cancel, a cap on distinct files, a few at a time. */
+class AssetDownloads {
+  private readonly reserved = new Set<string>();
+  private running = 0;
+  private readonly queued: (() => void)[] = [];
+  private readonly ended = new AbortController();
+  readonly signal: AbortSignal;
+
+  constructor(cancel?: AbortSignal) {
+    this.signal = cancel ? AbortSignal.any([cancel, this.ended.signal]) : this.ended.signal;
+  }
+
+  /** Stops every download still running or queued: the compile that owns them has returned. */
+  end(): void {
+    this.ended.abort(new Error("The compile that started this download has ended"));
+  }
+
+  /** Throws before any of `urls` downloads when they would take the compile past the cap. */
+  reserve(urls: Iterable<string>): void {
+    this.signal?.throwIfAborted();
+    const fresh = new Set([...urls].filter((url) => !this.reserved.has(url)));
+    if (this.reserved.size + fresh.size > MAX_REMOTE_ASSETS) {
+      throw new Error(
+        `The composition links more than ${MAX_REMOTE_ASSETS} remote media, image and font files; at most ${MAX_REMOTE_ASSETS} are downloaded at compile time`,
+      );
+    }
+    for (const url of fresh) this.reserved.add(url);
+  }
+
+  async download(url: string, destDir: string): Promise<string> {
+    while (this.running >= ASSET_DOWNLOADS_AT_ONCE) {
+      await new Promise<void>((resolve) => this.queued.push(resolve));
+    }
+    if (this.signal?.aborted) {
+      this.queued.shift()?.();
+      this.signal.throwIfAborted();
+    }
+    this.running += 1;
+    try {
+      return await downloadToTemp(url, destDir, undefined, this.signal, undefined, {
+        onTelemetry: logRemoteDownloadTelemetry,
+      });
+    } finally {
+      this.running -= 1;
+      this.queued.shift()?.();
+    }
+  }
+}
+
+const downloadAsset = (url: string, destDir: string, assets?: AssetDownloads) =>
+  assets
+    ? assets.download(url, destDir)
+    : downloadToTemp(url, destDir, undefined, undefined, undefined, {
+        onTelemetry: logRemoteDownloadTelemetry,
+      });
+
+/** What one compile shares across the root and every sub-composition it compiles. */
+interface CompileRun {
+  probes: SourceProbes;
+  assets: AssetDownloads;
+}
+
 async function resolveMediaDuration(
   src: string,
   mediaStart: number,
@@ -631,7 +816,7 @@ async function resolveMediaDuration(
   elementIdentity: string,
   log?: ProducerLogger,
   urlByAbsentLocalPath?: ReadonlyMap<string, string>,
-  probes?: SourceProbes,
+  run?: CompileRun,
   assetRoot?: string,
 ): Promise<{ duration: number | null; resolvedPath: string }> {
   let filePath = src;
@@ -639,11 +824,11 @@ async function resolveMediaDuration(
   if (isHttpUrl(src)) {
     const remoteDir = join(downloadDir, REMOTE_MEDIA_SUBDIR);
     if (!existsSync(remoteDir)) mkdirSync(remoteDir, { recursive: true });
+    run?.assets.reserve([src]);
     try {
-      filePath = await downloadToTemp(src, remoteDir, undefined, undefined, undefined, {
-        onTelemetry: logRemoteDownloadTelemetry,
-      });
-    } catch {
+      filePath = await downloadAsset(src, remoteDir, run?.assets);
+    } catch (err) {
+      if (run?.assets.signal?.aborted) throw err;
       // Download failed (e.g. 404 placeholder URL) — skip gracefully.
       // The element will get duration 0 and be excluded from the render.
       return { duration: null, resolvedPath: src };
@@ -653,7 +838,7 @@ async function resolveMediaDuration(
     if (!filePath.startsWith("/")) filePath = join(baseDir, filePath);
     if (
       escapesAssetRoot(filePath, assetRoot) ||
-      isPrivateUnderAssetRoots(filePath, [projectDir, downloadDir])
+      isPrivateUnderAssetRoots(filePath, [projectDir, downloadDir], assetRoot === undefined)
     ) {
       return { duration: null, resolvedPath: filePath };
     }
@@ -701,13 +886,17 @@ async function resolveMediaDuration(
         // a typed NotMediaPayloadError instead of letting ffprobe emit an opaque
         // `[mov,mp4,...] moov atom not found` that routes as a codec bug.
         await assertMediaPayload(filePath, elementIdentity);
-        const profile = await probeMediaProfile(filePath);
+        const signal = run?.assets.signal;
+        const profile = await probeMediaProfile(filePath, { signal });
         if (tagName === "video") {
-          return { profile, fileDuration: (await extractMediaMetadata(filePath)).durationSeconds };
+          const { durationSeconds } = await extractMediaMetadata(filePath, { signal });
+          return { profile, fileDuration: durationSeconds };
         }
         try {
-          return { profile, fileDuration: (await extractAudioMetadata(filePath)).durationSeconds };
+          const { durationSeconds } = await extractAudioMetadata(filePath, { signal });
+          return { profile, fileDuration: durationSeconds };
         } catch {
+          if (signal?.aborted) throw signal.reason;
           // Source file has no audio stream (e.g. a silent video used as an audio src).
           // Duration 0 excludes the element from the composition, as missing files do.
           return { profile, fileDuration: null };
@@ -717,10 +906,10 @@ async function resolveMediaDuration(
       }
     });
   const key = `${tagName}\0${filePath}`;
-  let probed = probes?.get(key);
+  let probed = run?.probes.get(key);
   if (!probed) {
     probed = probe();
-    probes?.set(key, probed);
+    run?.probes.set(key, probed);
   }
   const outcome = await probed;
   if ("error" in outcome) {
@@ -779,7 +968,7 @@ async function compileHtmlFile(
   downloadDir: string,
   log?: ProducerLogger,
   urlByAbsentLocalPath?: ReadonlyMap<string, string>,
-  probes?: SourceProbes,
+  run?: CompileRun,
   assetRoot?: string,
 ): Promise<{ html: string; unresolvedCompositions: UnresolvedElement[] }> {
   const { html: staticCompiled, unresolved } = compileTimingAttrs(html);
@@ -790,6 +979,8 @@ async function compileHtmlFile(
 
   const unresolvedCompositions = unresolved.filter((el) => el.tagName === "div");
 
+  // Every remote source of this file counts against the cap before any of them downloads.
+  run?.assets.reserve(mediaUnresolved.map((el) => el.src!).filter(isHttpUrl));
   // Phase 1: Resolve missing durations (parallel ffprobe)
   const resolvedResults = await Promise.all(
     mediaUnresolved.map((el) =>
@@ -804,7 +995,7 @@ async function compileHtmlFile(
         el.id,
         log,
         urlByAbsentLocalPath,
-        probes,
+        run,
         assetRoot,
       ).then(({ duration }) => ({ id: el.id, duration })),
     ),
@@ -821,26 +1012,26 @@ async function compileHtmlFile(
   // Explicit video slots may outlive their source and hold the final frame.
   const preResolved = extractResolvedMedia(compiledHtml);
   const hiddenVideoIds = collectHiddenVideoIds(compiledHtml);
+  const clampable = preResolved.filter((el) => !!el.src && !el.loop && !hiddenVideoIds.has(el.id));
+  run?.assets.reserve(clampable.map((el) => el.src!).filter(isHttpUrl));
   const clampResults = await Promise.all(
-    preResolved
-      .filter((el) => !!el.src && !el.loop && !hiddenVideoIds.has(el.id))
-      .map(async (el) => {
-        const { duration: maxDuration } = await resolveMediaDuration(
-          el.src!,
-          el.mediaStart,
-          el.playbackRate,
-          projectDir,
-          baseDir,
-          downloadDir,
-          el.tagName,
-          el.id,
-          log,
-          undefined,
-          probes,
-          assetRoot,
-        );
-        return { id: el.id, tagName: el.tagName, duration: el.duration, maxDuration, src: el.src! };
-      }),
+    clampable.map(async (el) => {
+      const { duration: maxDuration } = await resolveMediaDuration(
+        el.src!,
+        el.mediaStart,
+        el.playbackRate,
+        projectDir,
+        baseDir,
+        downloadDir,
+        el.tagName,
+        el.id,
+        log,
+        undefined,
+        run,
+        assetRoot,
+      );
+      return { id: el.id, tagName: el.tagName, duration: el.duration, maxDuration, src: el.src! };
+    }),
   );
   const clampList: ResolvedDuration[] = [];
   for (const r of clampResults) {
@@ -906,7 +1097,7 @@ async function parseSubCompositions(
   downloadDir: string,
   visited: Set<string> = new Set(),
   urlByAbsentLocalPath?: ReadonlyMap<string, string>,
-  probes?: SourceProbes,
+  run?: CompileRun,
   assetRoot?: string,
   outsideFiles: OutsideFilePolicy = {},
   compiledSrcs: Set<string> = new Set(),
@@ -963,7 +1154,7 @@ async function parseSubCompositions(
         downloadDir,
         undefined,
         urlByAbsentLocalPath,
-        probes,
+        run,
         assetRoot,
       );
 
@@ -973,7 +1164,7 @@ async function parseSubCompositions(
         downloadDir,
         item.nestedVisited,
         urlByAbsentLocalPath,
-        probes,
+        run,
         assetRoot,
         outsideFiles,
         compiledSrcs,
@@ -1052,15 +1243,32 @@ function promoteCssImportsToLinkTags(html: string): string {
 }
 
 class ProducerHostIdentityMap extends Map<Element, BundledHostCompositionIdentity> {
-  readonly #document: Document;
   readonly #lateInstanceByCompositionId = new Map<string, number>();
+  /** How many elements carry each composition id: the page once, then each mount's copy once. */
+  readonly #idCounts = new Map<string, number>();
+  /** Hosts whose copied content has not been counted yet; the inliner fills a host after asking for it. */
+  #uncounted: ParentNode[];
 
   constructor(document: Document, initialHosts: Element[]) {
     super(assignBundledRuntimeCompositionIds(initialHosts));
-    this.#document = document;
+    this.#uncounted = [document];
+  }
+
+  #countUncopied(): void {
+    for (const root of this.#uncounted.splice(0)) {
+      for (const element of Array.from(root.querySelectorAll("[data-composition-id]"))) {
+        this.#adjust(element.getAttribute("data-composition-id"), 1);
+      }
+    }
+  }
+
+  #adjust(id: string | null, by: number): void {
+    if (id) this.#idCounts.set(id, (this.#idCounts.get(id) ?? 0) + by);
   }
 
   override get(host: Element): BundledHostCompositionIdentity | undefined {
+    this.#countUncopied();
+    this.#uncounted.push(host);
     const existing = super.get(host);
     if (existing) return existing;
 
@@ -1079,21 +1287,20 @@ class ProducerHostIdentityMap extends Map<Element, BundledHostCompositionIdentit
       return identity;
     }
 
+    const ownId = host.getAttribute("data-composition-id");
+    const heldByOthers = (id: string) => (this.#idCounts.get(id) ?? 0) - (id === ownId ? 1 : 0) > 0;
     let instanceIndex = this.#lateInstanceByCompositionId.get(authoredCompositionId) || 0;
     let runtimeCompositionId: string;
     do {
       instanceIndex += 1;
       runtimeCompositionId = `${authoredCompositionId}__hf${instanceIndex}`;
-    } while (
-      Array.from(this.#document.querySelectorAll("[data-composition-id]")).some(
-        (element) =>
-          element !== host && element.getAttribute("data-composition-id") === runtimeCompositionId,
-      )
-    );
+    } while (heldByOthers(runtimeCompositionId));
     this.#lateInstanceByCompositionId.set(authoredCompositionId, instanceIndex);
 
     host.setAttribute("data-hf-original-composition-id", authoredCompositionId);
     host.setAttribute("data-composition-id", runtimeCompositionId);
+    this.#adjust(ownId, -1);
+    this.#adjust(runtimeCompositionId, 1);
     const identity = { authoredCompositionId, runtimeCompositionId };
     this.set(host, identity);
     return identity;
@@ -1185,13 +1392,17 @@ function inlineSubCompositions(
   variableOverrides: Record<string, unknown>,
   assetRoot: string | undefined,
   outsideFiles: OutsideFilePolicy,
+  budget: CompositionExpansionBudget,
 ): { html: string; variablesByComp: Record<string, Record<string, unknown>> } {
   const { document } = parseHTML(html);
+  dropAuthoredCompositionFiles(document);
+  budget.chargeElements(ENTRY_PAGE, document.querySelectorAll("*").length);
   const head = document.querySelector("head");
   const body = document.querySelector("body");
   const hosts = Array.from(document.querySelectorAll("[data-composition-src]"));
 
   if (!hosts.length) {
+    const dropped = dropAuthoredSvgReferenceAliases(document as unknown as Document);
     // Even with no sub-compositions, declared composition variables need a
     // compile-time stylesheet so eval-time reads (GSAP .from immediateRender,
     // top-level script getComputedStyle) resolve var(--slug) — the runtime's
@@ -1200,11 +1411,11 @@ function inlineSubCompositions(
       document as unknown as Document,
       {},
       variableOverrides,
+      { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    return { html: emitted ? document.toString() : html, variablesByComp: {} };
+    return { html: emitted || dropped ? document.toString() : html, variablesByComp: {} };
   }
 
-  const budget = new CompositionExpansionBudget();
   const readOnce = new Map<string, string | null>();
   const readMountHtml = (srcPath: string): string | null => {
     const filePath = resolveCompositionFile(projectDir, srcPath, assetRoot);
@@ -1257,11 +1468,17 @@ function inlineSubCompositions(
       hostIdentityMap: hostIdentityByElement,
       readVariableDefaults: readDeclaredDefaults,
       parseHostVariables: parseHostVariableValues,
+      resolveFilePath: (srcPath: string) => {
+        const file = resolveCompositionFile(projectDir, srcPath, assetRoot);
+        return file && relative(projectDir, file).split(sep).join("/");
+      },
       resolveHtml: (srcPath: string) => {
         const compHtml = resolveMountHtml(srcPath);
         if (compHtml) budget.charge(srcPath, Buffer.byteLength(compHtml));
         return compHtml;
       },
+      chargeEmitted: (srcPath: string, bytes: number) => budget.chargeGenerated(srcPath, bytes),
+      chargeElements: (srcPath: string, count: number) => budget.chargeElements(srcPath, count),
       parseHtml: (htmlStr: string) => parseHTML(htmlStr).document as unknown as Document,
       // Mirrors the preview bundler: a sub-composition's SIBLING assets resolve
       // against its own directory, project-root refs stay as authored.
@@ -1372,6 +1589,7 @@ function inlineSubCompositions(
     document as unknown as Document,
     result.variablesByComp,
     variableOverrides,
+    { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
   );
 
   // Inlining is what makes element ids ambiguous: each composition file is
@@ -1465,22 +1683,60 @@ function operatorGsapMirror(): string | undefined {
   }
 }
 
-async function downloadScript(src: string, mirror: string | undefined): Promise<Uint8Array> {
+async function downloadScript(
+  src: string,
+  mirror: string | undefined,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
   if (mirror && new URL(src).href.startsWith(mirror)) {
-    const response = await fetch(src, { redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const response = await fetch(src, {
+      redirect: "error",
+      signal: AbortSignal.any([AbortSignal.timeout(15_000), signal]),
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status} for ${src}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength > MAX_SCRIPT_BYTES) throw new Error(`Script over 16 MiB: ${src}`);
     return bytes;
   }
-  return fetchPublicHttpsBytes(src, { maxBytes: MAX_SCRIPT_BYTES, timeoutMs: 15_000 });
+  return fetchPublicHttpsBytes(src, { maxBytes: MAX_SCRIPT_BYTES, timeoutMs: 15_000, signal });
+}
+
+const MAX_CONCURRENT_SCRIPT_FETCHES = 4;
+/**
+ * Distinct remote addresses one compile downloads, per kind: scripts, and non-Google stylesheets (counted before
+ * their contents are read, so a stylesheet with no font rules counts too).
+ */
+export const MAX_REMOTE_FETCHES = 32;
+/**
+ * The script and stylesheet inliners' downloads share this much time, from the first one; what is still pending then
+ * counts as failed. Fonts and other assets keep their own per-request limits.
+ */
+export const REMOTE_FETCH_DEADLINE_MS = 60_000;
+/** A signal, or a getter that starts one when the first download asks for it. */
+type FetchSignal = AbortSignal | (() => AbortSignal);
+const fetchSignalOf = (signal: FetchSignal | undefined) =>
+  typeof signal === "function" ? signal() : signal;
+
+function assertRemoteFetchCount(kind: string, count: number): void {
+  if (count > MAX_REMOTE_FETCHES) {
+    throw new Error(
+      `The composition links ${count} remote ${kind}; at most ${MAX_REMOTE_FETCHES} are downloaded at compile time`,
+    );
+  }
 }
 
 /**
  * Download external CDN scripts and inline them into the HTML so rendering
- * works without network access (Docker, CI, restricted environments).
+ * works without network access (Docker, CI, restricted environments). Each URL
+ * is fetched once, a few at a time, and every inlined copy is charged to the
+ * render's budget as it arrives, so going over stops the downloads still queued.
+ * Once `signal` aborts, pending downloads fail and their tags are left as they are.
  */
-export async function inlineExternalScripts(html: string): Promise<string> {
+export async function inlineExternalScripts(
+  html: string,
+  budget = new CompositionExpansionBudget(),
+  signal?: FetchSignal,
+): Promise<string> {
   const fullHtml = ensureFullDocument(html);
   const wrappedFragment = fullHtml !== html;
   const { document } = parseHTML(fullHtml);
@@ -1495,23 +1751,82 @@ export async function inlineExternalScripts(html: string): Promise<string> {
   }
 
   if (externalScripts.length === 0) return html;
+  // The host's own copy needs no network; one that fails the tag's integrity metadata is downloaded instead.
+  // It is read once per address: repeated tags share those bytes, and each is still charged as it is placed.
+  const bundled = new Map<string, Uint8Array | null>();
+  const local = externalScripts.map(({ el, src }) => {
+    if (!bundled.has(src)) bundled.set(src, bundledScript(src));
+    const bytes = bundled.get(src);
+    return bytes && matchesScriptIntegrity(bytes, el.getAttribute("integrity") || "")
+      ? bytes
+      : null;
+  });
+  const remote = new Set(externalScripts.filter((_, i) => !local[i]).map(({ src }) => src));
+  assertRemoteFetchCount("scripts", remote.size);
+  const pinned = new Set(
+    externalScripts.filter(({ el }) => el.getAttribute("integrity")).map(({ src }) => src),
+  );
 
   const mirror = operatorGsapMirror();
+  const limit = createConcurrencyLimit(MAX_CONCURRENT_SCRIPT_FETCHES);
+  const stop = new AbortController();
+  const shared = remote.size > 0 ? fetchSignalOf(signal) : undefined;
+  const fetchSignal = shared ? AbortSignal.any([stop.signal, shared]) : stop.signal;
+  const fail = (error: unknown): never => {
+    stop.abort(error);
+    throw error;
+  };
+  const charge = (bytes: number) => {
+    try {
+      budget.chargeGenerated(REMOTE_SCRIPTS, bytes);
+    } catch (error) {
+      fail(error);
+    }
+  };
+  // A download is charged as it arrives, so bodies held for later tags are counted too.
+  const fetches = new Map<string, Promise<Uint8Array>>();
+  const fetchOnce = (src: string) => {
+    let bytes = fetches.get(src);
+    if (!bytes) {
+      bytes = limit(async () => {
+        fetchSignal.throwIfAborted();
+        const downloaded = await downloadScript(src, mirror, fetchSignal).catch(
+          (error: unknown) => {
+            // GSAP keeps its API within a major version, so a blocked CDN's 3.x file runs as the host's 3.x.
+            const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
+            if (!standIn) throw error;
+            defaultLogger.warn(
+              `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+            );
+            return standIn;
+          },
+        );
+        charge(downloaded.byteLength);
+        return downloaded;
+      }, fetchSignal);
+      fetches.set(src, bytes);
+    }
+    return bytes;
+  };
+  const placed = new Set<string>();
   const downloads = await Promise.allSettled(
-    externalScripts.map(async ({ el, src }) => {
+    externalScripts.map(async ({ el, src }, i) => {
       const integrity = el.getAttribute("integrity") || "";
-      // The host's own copy needs no network; one that fails the tag's integrity metadata is not used.
-      const bundled = bundledScript(src);
-      if (bundled && matchesScriptIntegrity(bundled, integrity)) {
-        return { src, text: new TextDecoder().decode(bundled) };
-      }
-      const bytes = await downloadScript(src, mirror);
-      if (!matchesScriptIntegrity(bytes, integrity)) {
-        throw new ScriptIntegrityError(`Subresource integrity mismatch for ${src}`);
+      let bytes = local[i];
+      if (bytes) {
+        charge(bytes.byteLength);
+      } else {
+        bytes = await fetchOnce(src);
+        if (!matchesScriptIntegrity(bytes, integrity)) {
+          fail(new ScriptIntegrityError(`Subresource integrity mismatch for ${src}`));
+        }
+        if (placed.has(src)) charge(bytes.byteLength);
+        placed.add(src);
       }
       return { src, text: new TextDecoder().decode(bytes) };
     }),
   );
+  if (stop.signal.aborted) throw stop.signal.reason;
 
   for (let i = 0; i < downloads.length; i++) {
     const download = downloads[i]!;
@@ -1650,8 +1965,10 @@ async function downloadAndRewriteUrls(
   remoteDir: string,
   warnLabel: string,
   logLabel: string,
+  assets: AssetDownloads | undefined,
   extraRewrite?: (html: string, url: string, relPath: string) => string,
 ): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
+  assets?.reserve(urlSet);
   if (urlSet.size === 0) return { html, remoteMediaAssets: new Map() };
   if (!existsSync(remoteDir)) mkdirSync(remoteDir, { recursive: true });
 
@@ -1659,11 +1976,10 @@ async function downloadAndRewriteUrls(
   await Promise.all(
     [...urlSet].map(async (url) => {
       try {
-        const localPath = await downloadToTemp(url, remoteDir, undefined, undefined, undefined, {
-          onTelemetry: logRemoteDownloadTelemetry,
-        });
+        const localPath = await downloadAsset(url, remoteDir, assets);
         urlToLocal.set(url, localPath);
       } catch (err) {
+        if (assets?.signal?.aborted) throw err;
         const identity = safeDownloadUrlIdentity(url);
         defaultLogger.warn(`[Compiler] ${warnLabel}, using original URL as fallback.`, {
           urlFingerprint: identity.urlFingerprint,
@@ -1686,7 +2002,9 @@ async function downloadAndRewriteUrls(
 
   let result = html;
   for (const [url, relPath] of urlToRelPath) {
-    result = result.replaceAll(`"${url}"`, `"${relPath}"`).replaceAll(`'${url}'`, `'${relPath}'`);
+    result = result
+      .replaceAll(`"${url}"`, () => `"${relPath}"`)
+      .replaceAll(`'${url}'`, () => `'${relPath}'`);
     if (extraRewrite) result = extraRewrite(result, url, relPath);
   }
 
@@ -1714,6 +2032,7 @@ async function downloadAndRewriteUrls(
 export async function localizeRemoteMediaSources(
   html: string,
   downloadDir: string,
+  assets?: AssetDownloads,
 ): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
   const urlSet = new Set([...remoteSrcUrls(html, "media"), ...remoteSrcUrls(html, "source")]);
   const localized = await downloadAndRewriteUrls(
@@ -1722,6 +2041,7 @@ export async function localizeRemoteMediaSources(
     join(downloadDir, REMOTE_MEDIA_SUBDIR),
     "Remote media download failed",
     "Localized remote media source(s)",
+    assets,
   );
   return { ...localized, html: dropBindingOnLocalizedMedia(localized.html) };
 }
@@ -1770,6 +2090,7 @@ function dropBindingOnLocalizedMedia(html: string): string {
 export async function localizeRemoteImageSources(
   html: string,
   downloadDir: string,
+  assets?: AssetDownloads,
 ): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
   // frameCapture's `pollImagesReady`/`decodeAllImages` cover any remote URL this misses.
   const urlSet = new Set(remoteSrcUrls(html, "img"));
@@ -1779,6 +2100,7 @@ export async function localizeRemoteImageSources(
     join(downloadDir, REMOTE_MEDIA_SUBDIR),
     "Remote image download failed",
     "Localized remote image source(s)",
+    assets,
   );
 }
 
@@ -1798,6 +2120,7 @@ export async function localizeRemoteImageSources(
 export async function localizeRemoteBackgroundImages(
   html: string,
   downloadDir: string,
+  assets?: AssetDownloads,
 ): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
   const urlSet = new Set<string>();
   for (const { parts } of remoteBackgroundUrlMatches(html)) {
@@ -1809,9 +2132,10 @@ export async function localizeRemoteBackgroundImages(
     join(downloadDir, REMOTE_MEDIA_SUBDIR),
     "Remote background-image download failed",
     "Localized remote background-image(s)",
+    assets,
     // Quoted url('..')/url("..") are rewritten by downloadAndRewriteUrls' default
     // replaceAll; this handles the unquoted url(https://..) form.
-    (h, url, rel) => h.replaceAll(`url(${url})`, `url(${rel})`),
+    (h, url, rel) => h.replaceAll(`url(${url})`, () => `url(${rel})`),
   );
 }
 
@@ -1838,12 +2162,16 @@ function isGoogleFontsUrl(href: string): boolean {
 
 const MAX_STYLESHEET_BYTES = 2 * 1024 * 1024;
 
-async function fetchExternalStylesheetCss(href: string): Promise<string | null> {
+async function fetchExternalStylesheetCss(
+  href: string,
+  signal: AbortSignal,
+): Promise<string | null> {
   const identity = safeDownloadUrlIdentity(href);
   try {
     return await fetchPublicHttpsText(href, {
       maxBytes: MAX_STYLESHEET_BYTES,
       timeoutMs: 15_000,
+      signal,
     });
   } catch (err) {
     defaultLogger.warn("[Compiler] External stylesheet fetch failed, preserving link tag.", {
@@ -1892,6 +2220,13 @@ function matchingBraces(css: string): Map<number, number> {
   return closes;
 }
 
+/** The address of a stylesheet link this compile inlines the font rules of, if it is one. */
+function remoteFontStylesheetHref(tag: string): string | undefined {
+  const href = /\bhref=["']([^"']+)["']/i.exec(tag)?.[1];
+  if (!href || !/^https?:\/\//i.test(href) || isGoogleFontsUrl(href)) return undefined;
+  return href;
+}
+
 /**
  * Find all external `<link rel="stylesheet">` tags pointing to non-Google
  * CDNs, fetch their CSS, and replace the `<link>` with an inline `<style>`
@@ -1902,51 +2237,58 @@ function matchingBraces(css: string): Map<number, number> {
  * handles those. If a fetch fails or the CSS has no `@font-face` blocks,
  * the original `<link>` tag is preserved (graceful degradation).
  */
-// fallow-ignore-next-line complexity
-async function inlineExternalFontStylesheets(html: string): Promise<string> {
-  const hrefRe = /\bhref=["']([^"']+)["']/i;
-
-  const linkMatches: { fullMatch: string; href: string }[] = [];
+async function inlineExternalFontStylesheets(
+  html: string,
+  budget = new CompositionExpansionBudget(),
+  signal?: FetchSignal,
+): Promise<string> {
+  const hrefs = new Set<string>();
   for (const { parts } of stylesheetLinkMatches(html)) {
-    const tag = parts[0];
-    const hrefMatch = hrefRe.exec(tag);
-    if (!hrefMatch?.[1]) continue;
-    const href = hrefMatch[1];
-    if (!/^https?:\/\//i.test(href)) continue;
-    if (isGoogleFontsUrl(href)) continue;
-    linkMatches.push({ fullMatch: tag, href });
+    const href = remoteFontStylesheetHref(parts[0]);
+    if (href) hrefs.add(href);
   }
+  if (hrefs.size === 0) return html;
+  assertRemoteFetchCount("stylesheets", hrefs.size);
 
-  if (linkMatches.length === 0) return html;
-
-  const MAX_CONCURRENT_STYLESHEET_FETCHES = 4;
-  const fetches: { fullMatch: string; href: string; css: string | null }[] = [];
-  for (let i = 0; i < linkMatches.length; i += MAX_CONCURRENT_STYLESHEET_FETCHES) {
-    const batch = linkMatches.slice(i, i + MAX_CONCURRENT_STYLESHEET_FETCHES);
-    const results = await Promise.all(
-      batch.map(async ({ fullMatch, href }) => {
-        const css = await fetchExternalStylesheetCss(href);
-        return { fullMatch, href, css };
-      }),
-    );
-    fetches.push(...results);
-  }
-
-  let result = html;
-  for (const { fullMatch, href, css } of fetches) {
-    if (css === null) continue;
-    const fontFaceBlocks = extractFontFaceBlocks(css);
-    if (fontFaceBlocks.length === 0) continue;
+  // Each sheet is fetched once, a few at a time, and only its font rules are kept, charged as they arrive.
+  const limit = createConcurrencyLimit(MAX_CONCURRENT_SCRIPT_FETCHES);
+  const stop = new AbortController();
+  const shared = fetchSignalOf(signal);
+  const fetchSignal = shared ? AbortSignal.any([stop.signal, shared]) : stop.signal;
+  const inlineByHref = new Map<string, string>();
+  const inlineSheet = async (href: string) => {
+    const css = await fetchExternalStylesheetCss(href, fetchSignal);
+    const fontFaceBlocks = css ? extractFontFaceBlocks(css) : [];
+    if (fontFaceBlocks.length === 0) return;
+    const fontCssWithLtAsCssEscape = fontFaceBlocks.join("\n").replace(/</g, "\\3c ");
+    const inlineStyle = `<style>/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n</style>`;
+    try {
+      budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
+    } catch (error) {
+      stop.abort(error);
+      throw error;
+    }
+    inlineByHref.set(href, inlineStyle);
     const identity = safeDownloadUrlIdentity(href);
-    const inlineStyle = `<style>/* Inlined external font stylesheet */\n${fontFaceBlocks.join("\n")}\n</style>`;
-    result = result.replace(fullMatch, inlineStyle);
     defaultLogger.debug("[Compiler] Inlined external @font-face rule(s)", {
       count: fontFaceBlocks.length,
       urlFingerprint: identity.urlFingerprint,
       host: identity.host,
     });
-  }
-  return result;
+  };
+  await Promise.allSettled([...hrefs].map((href) => limit(() => inlineSheet(href), fetchSignal)));
+  if (stop.signal.aborted) throw stop.signal.reason;
+
+  const placed = new Set<string>();
+  return replaceMatches(html, stylesheetLinkMatches(html), (tag) => {
+    const href = remoteFontStylesheetHref(tag);
+    const inlineStyle = href ? inlineByHref.get(href) : undefined;
+    if (!href || !inlineStyle) return tag;
+    // The first copy was charged when it arrived; each repeat adds the whole sheet again.
+    if (placed.has(href)) budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
+    placed.add(href);
+    return inlineStyle;
+  });
 }
 
 // Families a linked project stylesheet declares with an @font-face file the project ships.
@@ -2024,6 +2366,7 @@ export async function localizeRemoteFontFaces(
 function localizeFontFaceUrls(
   html: string,
   downloadDir: string,
+  assets?: AssetDownloads,
 ): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
   return downloadAndRewriteUrls(
     collectFontFaceUrls(html),
@@ -2031,19 +2374,19 @@ function localizeFontFaceUrls(
     join(downloadDir, REMOTE_MEDIA_SUBDIR),
     "Remote font download failed",
     "Localized remote font face(s)",
-    (h, url, relPath) => h.replaceAll(`url(${url})`, `url("${relPath}")`),
+    assets,
+    (h, url, relPath) =>
+      replaceMatches(h, styleBlockMatches(h), (style, css) =>
+        replaceInner(
+          style,
+          css,
+          "</style>".length,
+          css.replaceAll(`url(${url})`, () => `url("${relPath}")`),
+        ),
+      ),
   );
 }
 
-/**
- * Match one `url(<path>)` occurrence, with or without quotes, for a literal
- * path. Exported for tests: the suffix-collision it prevents is invisible in
- * ordinary projects and easy to reintroduce.
- */
-export function urlOccurrenceRe(localPath: string): RegExp {
-  const escaped = localPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`url\\((["']?)${escaped}\\1\\)`, "g");
-}
 // Base64 expands bytes by ~33%, then immutable HTML replacements retain more
 // string copies while compiling. Files up to and including 5 MiB remain inline;
 // the first byte above that stays file-backed. This conservative ceiling keeps
@@ -2067,81 +2410,140 @@ async function readLocalFont(absPath: string): Promise<LocalFontRead> {
   return { kind: "inline", buffer: Buffer.concat(chunks, totalBytes) };
 }
 
-// fallow-ignore-next-line complexity
+/** The data URI a project or downloaded font path embeds as, or undefined when it stays a file. */
+async function localFontDataUri(
+  localPath: string,
+  projectDir: string,
+  assetRoot: string | undefined,
+  dataUriByAbsolutePath: Map<string, string | undefined>,
+  log: ProducerLogger,
+  downloadedPath: string | undefined,
+  reserve: (dataUriBytes: number) => boolean,
+): Promise<string | undefined> {
+  const absPath =
+    downloadedPath ?? (localPath.startsWith("/") ? localPath : resolve(projectDir, localPath));
+  if (downloadedPath === undefined) {
+    if (!isPathInside(absPath, projectDir) || escapesAssetRoot(absPath, assetRoot)) {
+      return undefined;
+    }
+    // A project font that is a link leading outside obeys the same policy as the file server.
+    if (refusesOutsideLink(projectDir, absPath, (line) => log.warn(`[Compiler] ${line}`))) {
+      return undefined;
+    }
+    if (isPrivateCompositionFile(projectDir, absPath)) return undefined;
+  }
+  if (dataUriByAbsolutePath.has(absPath)) return dataUriByAbsolutePath.get(absPath);
+  const ext = absPath.match(/\.(woff2?|ttf|otf|ttc)$/i)?.[1]?.toLowerCase() ?? "ttf";
+  try {
+    // Base64 plus a short data: prefix; a font that cannot fit is never read.
+    if (!reserve(Math.ceil(statSync(absPath).size / 3) * 4 + 64)) {
+      dataUriByAbsolutePath.set(absPath, undefined);
+      return undefined;
+    }
+    const font = await readLocalFont(absPath);
+    if (font.kind === "file-backed") {
+      dataUriByAbsolutePath.set(absPath, undefined);
+      defaultLogger.debug(
+        `[Compiler] Kept large local font file-backed: ${localPath} (> ${(MAX_LOCAL_FONT_DATA_URI_BYTES / 1024 / 1024).toFixed(1)} MB)`,
+      );
+      return undefined;
+    }
+    const { fontToDataUri } = await import("@hyperframes/core/fonts/embed");
+    const dataUri = await fontToDataUri(font.buffer, ext, { compressToWoff2: false });
+    dataUriByAbsolutePath.set(absPath, dataUri);
+    defaultLogger.debug(
+      `[Compiler] Embedded local font file: ${localPath} (${(font.buffer.length / 1024).toFixed(0)} KB → data URI)`,
+    );
+    return dataUri;
+  } catch (error) {
+    // Keep the original path: a font that cannot be read must not fail the render, but say why
+    // it renders in a fallback typeface.
+    defaultLogger.warn(
+      `[Compiler] Could not embed local font ${localPath}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return undefined;
+  }
+}
+
+/** `whole` with its `inner` text, which ends `tail` characters before its end, replaced. */
+const replaceInner = (whole: string, inner: string, tail: number, next: string) =>
+  whole.slice(0, whole.length - tail - inner.length) + next + whole.slice(whole.length - tail);
+
+/**
+ * Inline the project fonts that `<style>` `@font-face` sources name as data URIs. Every copy is
+ * charged to the render's budget, so a font named by many rules stops being inlined once the
+ * budget is spent and the rest keep loading it from its file.
+ */
 async function embedLocalFontFaces(
   html: string,
   projectDir: string,
   assetRoot: string | undefined,
+  budget: CompositionExpansionBudget,
   log: ProducerLogger = defaultLogger,
+  downloadedFonts: ReadonlyMap<string, string> = new Map(),
 ): Promise<string> {
-  const { fontToDataUri: toDataUri } = await import("@hyperframes/core/fonts/embed");
-  let result = html;
-  const embeddedPaths = new Set<string>();
-  const dataUriByAbsolutePath = new Map<string, string>();
-  const fileBackedAbsolutePaths = new Set<string>();
-
+  const dataUriByPath = new Map<string, string | undefined>();
+  const dataUriByAbsolutePath = new Map<string, string | undefined>();
+  let warned = false;
+  const keptFileBacked = (localPath: string) => {
+    if (warned) return;
+    warned = true;
+    log.warn(
+      `[Compiler] Kept local font ${localPath} file-backed: the page reached its inline size limit`,
+    );
+  };
+  // The fonts read here are kept until every copy is placed, so together they fit the budget's room.
+  let reserved = 0;
+  const reserveFor = (localPath: string) => (bytes: number) => {
+    if (reserved + bytes > budget.generatedRoom) {
+      keptFileBacked(localPath);
+      return false;
+    }
+    reserved += bytes;
+    return true;
+  };
   for (const { parts: style } of styleBlockMatches(html)) {
     for (const { parts: face } of fontFaceBlockMatches(style[1])) {
-      const block = face[1];
-      for (const { parts } of localFontFaceUrlMatches(block)) {
+      for (const { parts } of localFontFaceUrlMatches(face[1])) {
         const localPath = parts[1];
-        if (!localPath || embeddedPaths.has(localPath)) continue;
-        const absPath = localPath.startsWith("/") ? localPath : resolve(projectDir, localPath);
-        if (!isPathInside(absPath, projectDir) || escapesAssetRoot(absPath, assetRoot)) continue;
-        // A project font that is a link leading outside obeys the same policy as the file server.
-        if (refusesOutsideLink(projectDir, absPath, (line) => log.warn(`[Compiler] ${line}`))) {
-          embeddedPaths.add(localPath);
-          continue;
-        }
-        if (isPrivateCompositionFile(projectDir, absPath)) continue;
-        const ext = absPath.match(/\.(woff2?|ttf|otf|ttc)$/i)?.[1]?.toLowerCase() ?? "ttf";
-        try {
-          if (fileBackedAbsolutePaths.has(absPath)) {
-            embeddedPaths.add(localPath);
-            continue;
-          }
-          let dataUri = dataUriByAbsolutePath.get(absPath);
-          if (!dataUri) {
-            const font = await readLocalFont(absPath);
-            if (font.kind === "file-backed") {
-              fileBackedAbsolutePaths.add(absPath);
-              defaultLogger.debug(
-                `[Compiler] Kept large local font file-backed: ${localPath} (> ${(MAX_LOCAL_FONT_DATA_URI_BYTES / 1024 / 1024).toFixed(1)} MB)`,
-              );
-              embeddedPaths.add(localPath);
-              continue;
-            }
-            dataUri = await toDataUri(font.buffer, ext, { compressToWoff2: false });
-            dataUriByAbsolutePath.set(absPath, dataUri);
-            defaultLogger.debug(
-              `[Compiler] Embedded local font file: ${localPath} (${(font.buffer.length / 1024).toFixed(0)} KB → data URI)`,
-            );
-          }
-          // Anchored on the `url(...)` occurrence, not a bare substring. A
-          // plain replaceAll of `localPath` also rewrites that text anywhere
-          // else it appears -- including inside a LONGER url whose tail
-          // happens to match, e.g. embedding `fonts/x.ttf` would corrupt an
-          // untouched `url("file:///abs/fonts/x.ttf")` into
-          // `url("file:///abs/<data-uri>")`. Any two paths where one is a
-          // suffix of the other collide the same way. Every sibling rewrite
-          // in this file already anchors like this.
-          result = result.replace(urlOccurrenceRe(localPath), `url("${dataUri}")`);
-          embeddedPaths.add(localPath);
-        } catch (error) {
-          // Keep the original path: a font that cannot be read must not fail
-          // the render. Logged rather than silently swallowed -- a silent skip
-          // here means the composition renders in a fallback typeface and
-          // nothing says why.
-          defaultLogger.warn(
-            `[Compiler] Could not embed local font ${localPath}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
+        if (!localPath || dataUriByPath.has(localPath)) continue;
+        dataUriByPath.set(
+          localPath,
+          await localFontDataUri(
+            localPath,
+            projectDir,
+            assetRoot,
+            dataUriByAbsolutePath,
+            log,
+            downloadedFonts.get(localPath),
+            reserveFor(localPath),
+          ),
+        );
       }
     }
   }
-  return result;
+  if (![...dataUriByPath.values()].some(Boolean)) return html;
+
+  const embed = (source: string, localPath: string) => {
+    const dataUri = dataUriByPath.get(localPath);
+    if (!dataUri) return source;
+    const inlined = `url("${dataUri}")`;
+    if (budget.chargeGeneratedIfItFits(inlined.length - source.length)) return inlined;
+    keptFileBacked(localPath);
+    return source;
+  };
+  return replaceMatches(html, styleBlockMatches(html), (style, css) =>
+    replaceInner(
+      style,
+      css,
+      "</style>".length,
+      replaceMatches(css, fontFaceBlockMatches(css), (face, body) =>
+        replaceInner(face, body, 1, replaceMatches(body, localFontFaceUrlMatches(body), embed)),
+      ),
+    ),
+  );
 }
 
 /**
@@ -2172,7 +2574,7 @@ export interface CompileForRenderOptions {
    * prevent host-specific font capture from leaking into the planDir.
    */
   allowSystemFontCapture?: boolean;
-  /** Caller cancellation propagated through compile-time font fetches. */
+  /** Caller cancellation propagated through compile-time font, stylesheet and script fetches. */
   abortSignal?: AbortSignal;
   /** Persistent cache directory for the animated GIF and HEIC prep transcodes; defaults to downloadDir. */
   animatedGifCacheDir?: string;
@@ -2228,19 +2630,26 @@ function rewriteUnresolvableGsapToCdn(
  * it to compiled/index.html. Use the same sibling-first/project-root-fallback
  * rule as mounted sub-compositions so both supported entry modes agree.
  */
-function rebaseDirectEntryAssetPaths(html: string, projectDir: string, htmlPath: string): string {
+function rebaseDirectEntryAssetPaths(
+  html: string,
+  projectDir: string,
+  htmlPath: string,
+  budget: CompositionExpansionBudget,
+): string {
   if (!isPathInside(htmlPath, projectDir)) return html;
   const entryPath = relative(projectDir, htmlPath).replace(/\\/g, "/");
   if (!entryPath.includes("/")) return html;
 
   const { document } = parseHTML(html);
   const assetExists = projectAssetExists(projectDir);
+  const charge = (bytes: number) => budget.chargeGenerated(entryPath, bytes);
   rewriteAssetPaths(
     document.querySelectorAll("[src], [href], [srcset]"),
     entryPath,
     (el: Element, attr: string) => el.getAttribute(attr),
     (el: Element, attr: string, value: string) => el.setAttribute(attr, value),
     assetExists,
+    charge,
   );
   rewriteInlineStyleAssetUrls(
     document.querySelectorAll("[style]"),
@@ -2248,18 +2657,33 @@ function rebaseDirectEntryAssetPaths(html: string, projectDir: string, htmlPath:
     (el: Element) => el.getAttribute("style"),
     (el: Element, value: string) => el.setAttribute("style", value),
     assetExists,
+    charge,
   );
   for (const style of document.querySelectorAll("style")) {
-    style.textContent = rewriteCssAssetUrls(style.textContent || "", entryPath, assetExists);
+    style.textContent = rewriteCssAssetUrls(
+      style.textContent || "",
+      entryPath,
+      assetExists,
+      charge,
+    );
   }
   return document.toString();
 }
+
+export const MAX_VARIABLE_MEDIA_SRC_BYTES = 8 * 1024;
+// oxlint-disable-next-line no-control-regex
+const MEDIA_SRC_NON_URL_CHARS = /[\u0000-\u001f\u007f<>]/;
 
 /**
  * Point each `data-var-src` video/audio at the clip its variable names, so the length and sound read below
  * are the bound clip's. Media under a per-instance `data-variable-values` host keeps the browser's answer.
  */
-function bindVariableMediaSources(html: string, variables: Record<string, unknown>): string {
+function bindVariableMediaSources(
+  html: string,
+  variables: Record<string, unknown>,
+  budget: CompositionExpansionBudget,
+  log?: ProducerLogger,
+): string {
   if (!html.includes("data-var-src")) return html;
   const { document } = parseHTML(html);
   const declared: Record<string, unknown> = {};
@@ -2270,8 +2694,17 @@ function bindVariableMediaSources(html: string, variables: Record<string, unknow
   let changed = false;
   for (const el of document.querySelectorAll("video[data-var-src], audio[data-var-src]")) {
     if (el.closest("[data-variable-values]")) continue;
-    const src = boundMediaSrc(el, values);
-    if (src === null || el.getAttribute("src") === src) continue;
+    const bound = boundMediaSrc(el, values);
+    if (bound === null) continue;
+    const src = bound.trim();
+    if (src.length > MAX_VARIABLE_MEDIA_SRC_BYTES || MEDIA_SRC_NON_URL_CHARS.test(src)) {
+      log?.warn("[Compiler] Refused a variable media source that cannot be a URL", {
+        length: src.length,
+      });
+      continue;
+    }
+    if (el.getAttribute("src") === src) continue;
+    budget.chargeGenerated("variable media sources", src.length);
     el.setAttribute("src", src);
     changed = true;
   }
@@ -2287,12 +2720,27 @@ const entryFileName = (projectDir: string, htmlPath: string) =>
  * Compile an HTML composition project into a single self-contained HTML string
  * with all media metadata resolved.
  */
-// fallow-ignore-next-line complexity
 export async function compileForRender(
   projectDir: string,
   htmlPath: string,
   downloadDir: string,
   options: CompileForRenderOptions = {},
+): Promise<CompiledComposition> {
+  const assets = new AssetDownloads(options.abortSignal);
+  try {
+    return await compileWithAssets(projectDir, htmlPath, downloadDir, options, assets);
+  } finally {
+    assets.end();
+  }
+}
+
+// fallow-ignore-next-line complexity
+async function compileWithAssets(
+  projectDir: string,
+  htmlPath: string,
+  downloadDir: string,
+  options: CompileForRenderOptions,
+  assets: AssetDownloads,
 ): Promise<CompiledComposition> {
   const assetRoot = options.allowOutsideProjectAssets ? undefined : projectDir;
   const outsideFiles: OutsideFilePolicy = { includeScripts: options.includeOutsideScripts };
@@ -2309,10 +2757,18 @@ export async function compileForRender(
     throw new Error(`Entry file ${htmlPath} is not an .html file, so it is refused`);
   }
   assertCompositionFileSize(htmlPath, basename(htmlPath));
-  const entryHtml = rebaseDirectEntryAssetPaths(readTextFile(htmlPath), projectDir, htmlPath);
+  const budget = new CompositionExpansionBudget();
+  const entryHtml = rebaseDirectEntryAssetPaths(
+    readTextFile(htmlPath),
+    projectDir,
+    htmlPath,
+    budget,
+  );
   const rawHtml = bindVariableMediaSources(
     normalizeCompositionSrcs(rewriteUnresolvableGsapToCdn(entryHtml, projectDir), projectDir),
     options.variables ?? {},
+    budget,
+    options.log,
   );
 
   // Pre-flight: every data-composition-src reference must resolve to a
@@ -2323,7 +2779,7 @@ export async function compileForRender(
   // start.
   assertSubCompositionsUsable(rawHtml, projectDir, assetRoot, outsideFiles);
 
-  const probes: SourceProbes = new Map();
+  const run: CompileRun = { probes: new Map(), assets };
   const { html: compiledHtml, unresolvedCompositions } = await compileHtmlFile(
     rawHtml,
     projectDir,
@@ -2331,7 +2787,7 @@ export async function compileForRender(
     downloadDir,
     options.log,
     options.urlByAbsentLocalPath,
-    probes,
+    run,
     assetRoot,
   );
 
@@ -2342,7 +2798,7 @@ export async function compileForRender(
     downloadDir,
     undefined,
     options.urlByAbsentLocalPath,
-    probes,
+    run,
     assetRoot,
     outsideFiles,
   );
@@ -2363,6 +2819,7 @@ export async function compileForRender(
     options.variables ?? {},
     assetRoot,
     outsideFiles,
+    budget,
   );
 
   // Strip preload="none" from media elements — the renderer needs to load all
@@ -2378,10 +2835,19 @@ export async function compileForRender(
   const usesThreeDTransforms = detectThreeDTransformUsage(sanitizedHtml);
   const hasAncestorBackgroundImage = detectAncestorBackgroundImage(sanitizedHtml);
 
+  let deadline: AbortSignal | undefined;
+  const remoteFetches = () =>
+    (deadline ??= AbortSignal.any([
+      AbortSignal.timeout(REMOTE_FETCH_DEADLINE_MS),
+      ...(options.abortSignal ? [options.abortSignal] : []),
+    ]));
   // Remote font stylesheets join the page first, or the font check below cannot see them.
   const fontSheetHtml = await inlineExternalFontStylesheets(
     promoteCssImportsToLinkTags(sanitizedHtml),
+    budget,
+    remoteFetches,
   );
+  options.abortSignal?.throwIfAborted();
   const normalizedFontHtml = normalizeSystemFontPrimaryFamilies(
     injectTextRenderingRule(coalesceHeadStylesAndBodyScripts(fontSheetHtml)),
   );
@@ -2395,20 +2861,14 @@ export async function compileForRender(
   });
 
   // CDN scripts are inlined after coalescing so they stay separate from the merged inline runs.
-  const assembledHtml = await inlineExternalScripts(coalescedHtml);
+  const assembledHtml = await inlineExternalScripts(coalescedHtml, budget, remoteFetches);
+  options.abortSignal?.throwIfAborted();
 
   // Inject studio position seek re-apply script when positions are baked into HTML.
   // GSAP overwrites the `translate` CSS property on every frame seek; this script
   // re-asserts the CSS custom property var() form after each seek so dragged
   // positions survive frame-by-frame rendering without a JSON sidecar.
-  const HF_POSITION_ATTRS = [
-    'data-hf-studio-path-offset="true"',
-    'data-hf-studio-box-size="true"',
-    'data-hf-studio-rotation="true"',
-    'data-hf-studio-motion="',
-  ];
-  const hasPositionEdits = HF_POSITION_ATTRS.some((attr) => assembledHtml.includes(attr));
-  const htmlWithPositionScript = hasPositionEdits
+  const htmlWithPositionScript = htmlHasStudioPositionEdits(assembledHtml)
     ? (insertBeforeCloseTag(
         assembledHtml,
         "body",
@@ -2427,6 +2887,7 @@ export async function compileForRender(
   const { html: htmlWithLocalMedia, remoteMediaAssets } = await localizeRemoteMediaSources(
     htmlWithDeferredScripts,
     downloadDir,
+    run.assets,
   );
 
   // Download remote <img> sources. Same race shape as video/audio: the
@@ -2434,20 +2895,20 @@ export async function compileForRender(
   // evict decoded pixels mid-render and re-fetch, producing intermittent
   // blank-frame flicker. Localising to disk removes both races.
   const { html: htmlWithLocalImages, remoteMediaAssets: remoteImageAssets } =
-    await localizeRemoteImageSources(htmlWithLocalMedia, downloadDir);
+    await localizeRemoteImageSources(htmlWithLocalMedia, downloadDir, run.assets);
 
   // Download remote CSS background-image url() references. drawElementImage omits
   // cross-origin content, so remote backgrounds render black on the fast path;
   // localising them to same-origin closes that gap.
   const { html: htmlWithLocalBg, remoteMediaAssets: remoteBgAssets } =
-    await localizeRemoteBackgroundImages(htmlWithLocalImages, downloadDir);
+    await localizeRemoteBackgroundImages(htmlWithLocalImages, downloadDir, run.assets);
 
   // Download remote @font-face src URLs and rewrite to local paths.
   // Remote font URLs fail with a CORS rejection at render time (S3 does not
   // allow http://localhost:PORT as origin), causing Chrome to silently fall
   // back to the next font in the stack.
   const { html: htmlWithLocalizedFonts, remoteMediaAssets: remoteFontAssets } =
-    await localizeFontFaceUrls(htmlWithLocalBg, downloadDir);
+    await localizeFontFaceUrls(htmlWithLocalBg, downloadDir, run.assets);
 
   // Chrome cannot decode HEIC, and ffprobe reads a tiled one as video streams,
   // so convert to JPEG before the media-type preflight sees it.
@@ -2461,6 +2922,7 @@ export async function compileForRender(
     cacheDir: options.animatedGifCacheDir,
     sourceAssets: remoteImageAssets,
     timeoutMs: options.ffmpegProcessTimeout,
+    signal: options.abortSignal,
     allowOutsideFiles: assetRoot === undefined,
   });
   if (preparedHeifImages.length > 0) {
@@ -2478,17 +2940,21 @@ export async function compileForRender(
     cacheDir: options.animatedGifCacheDir,
     sourceAssets: gifSourceAssets,
     timeoutMs: options.ffmpegProcessTimeout,
+    signal: options.abortSignal,
     allowOutsideFiles: assetRoot === undefined,
   });
   if (preparedGifs.length > 0) {
     defaultLogger.debug(`[Compiler] Prepared ${preparedGifs.length} animated GIF input(s) as WebM`);
   }
 
+  // Remote fonts were downloaded outside the project, so they embed from where they landed.
   const embeddedHtml = await embedLocalFontFaces(
     htmlWithPreparedGifs,
     projectDir,
     assetRoot,
+    budget,
     options.log,
+    remoteFontAssets,
   );
 
   // Collect assets that resolve outside projectDir (e.g. ../shared-assets/hero.png).
@@ -2544,7 +3010,7 @@ export async function compileForRender(
       namesAnotherNetworkRoot(projectDir, videoPath) ||
       !existsSync(videoPath) ||
       escapesAssetRoot(videoPath, assetRoot) ||
-      isPrivateUnderAssetRoots(videoPath, [projectDir, downloadDir])
+      isPrivateUnderAssetRoots(videoPath, [projectDir, downloadDir], assetRoot === undefined)
     )
       continue;
     advised.add(videoPath);
@@ -2576,8 +3042,7 @@ export async function compileForRender(
   const { document } = parseHTML(html);
   const rootEl = document.querySelector("[data-composition-id]");
 
-  const width = rootEl ? parseInt(rootEl.getAttribute("data-width") || "1080", 10) : 1080;
-  const height = rootEl ? parseInt(rootEl.getAttribute("data-height") || "1920", 10) : 1920;
+  const { width, height } = compositionRootSize(rootEl);
 
   // Static duration (may be 0 if set at runtime by GSAP)
   const staticDuration = rootEl
