@@ -1239,9 +1239,12 @@ export function createPoolFailureHandler(args: {
  * page can keep growing while it is captured; past the stop share the pool fails as memory exhaustion, which the
  * caller retries with one worker, instead of the container being killed with everything else in it. A worker that
  * has finished is released, so a closed browser's last sample is not counted against the ones still running.
+ * `workerCount` is read at each sample because the pool is fitted to memory after it is asked for: while one worker
+ * is left running there is no smaller pool to retry with, and the watch never stops it.
  */
 export function createCaptureMemoryWatch(
   onExceeded: (failure: CaptureFailure) => void,
+  workerCount: () => number,
   totalMemoryMb: number = getSystemTotalMb(),
 ): {
   record: (workerId: number, stats: ChromeMemoryStats) => void;
@@ -1249,10 +1252,13 @@ export function createCaptureMemoryWatch(
 } {
   const latestMb = new Map<number, number>();
   const stopAtMb = totalMemoryMb * CAPTURE_MEMORY_STOP_SHARE;
+  const released = new Set<number>();
   let exceeded = false;
   const record = (workerId: number, stats: ChromeMemoryStats) => {
-    if (exceeded || stats.rssLastMb === undefined) return;
+    // A session takes one last sample as it closes, which can arrive after its worker was released.
+    if (exceeded || stats.rssLastMb === undefined || released.has(workerId)) return;
     latestMb.set(workerId, stats.rssLastMb);
+    if (workerCount() - released.size <= 1) return;
     const browsersMb = Math.round([...latestMb.values()].reduce((sum, mb) => sum + mb, 0));
     if (browsersMb <= stopAtMb) return;
     exceeded = true;
@@ -1268,7 +1274,11 @@ export function createCaptureMemoryWatch(
       }),
     );
   };
-  return { record, release: (workerId) => void latestMb.delete(workerId) };
+  const release = (workerId: number) => {
+    released.add(workerId);
+    latestMb.delete(workerId);
+  };
+  return { record, release };
 }
 
 /**
@@ -1386,8 +1396,8 @@ export async function executeParallelCapture(
     missed: (workerId) => hooks?.onSessionUnprepared?.(workerId),
   };
   const collected: CapturePerfSummary[] = [];
-  // One worker has nothing left to shed: the watch runs only where a retry with fewer browsers exists.
-  const watchMemory = tasks.length > 1 ? createCaptureMemoryWatch(onFailure) : undefined;
+  // `tasks` is shrunk in place when the pool is fitted to memory, so the watch reads its length at each sample.
+  const watchMemory = createCaptureMemoryWatch(onFailure, () => tasks.length);
   const results = await launchWithinMemory(tasks, (task, onLoaded) =>
     executeWorkerTask(
       task,
@@ -1395,7 +1405,7 @@ export async function executeParallelCapture(
       {
         ...workerCaptureOptions,
         onMemorySample: (stats) => {
-          watchMemory?.record(task.workerId, stats);
+          watchMemory.record(task.workerId, stats);
           workerCaptureOptions.onMemorySample?.(stats);
         },
       },
@@ -1412,7 +1422,7 @@ export async function executeParallelCapture(
       onLoaded,
       preparation,
     )
-      .finally(() => watchMemory?.release(task.workerId))
+      .finally(() => watchMemory.release(task.workerId))
       .then((result) =>
         result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
       ),

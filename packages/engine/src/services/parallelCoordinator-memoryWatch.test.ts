@@ -13,7 +13,11 @@ describe("createCaptureMemoryWatch", () => {
   it("stops once, when the workers' latest samples together pass three quarters of memory", () => {
     const failures: CaptureFailure[] = [];
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const watch = createCaptureMemoryWatch((failure) => failures.push(failure), 24 * GIB);
+    const watch = createCaptureMemoryWatch(
+      (failure) => failures.push(failure),
+      () => 3,
+      24 * GIB,
+    );
 
     watch.record(0, { samples: 1, rssLastMb: 6_000 });
     watch.record(1, { samples: 1, rssLastMb: 6_000 });
@@ -38,12 +42,34 @@ describe("createCaptureMemoryWatch", () => {
 
   it("does not count a finished worker's closed browser against the ones still capturing", () => {
     const failures: CaptureFailure[] = [];
-    const watch = createCaptureMemoryWatch((failure) => failures.push(failure), 24 * GIB);
+    const watch = createCaptureMemoryWatch(
+      (failure) => failures.push(failure),
+      () => 3,
+      24 * GIB,
+    );
 
     watch.record(0, { samples: 1, rssLastMb: 9_000 });
     watch.record(1, { samples: 1, rssLastMb: 9_000 });
     watch.release(0);
     watch.record(1, { samples: 2, rssLastMb: 9_500 });
+    // The closing session's last sample arrives after the release and is not put back in the sum.
+    watch.record(0, { samples: 2, rssLastMb: 9_000 });
+    watch.record(2, { samples: 1, rssLastMb: 100 });
+
+    expect(failures).toHaveLength(0);
+  });
+
+  it("never stops the last worker left running", () => {
+    const failures: CaptureFailure[] = [];
+    const watch = createCaptureMemoryWatch(
+      (failure) => failures.push(failure),
+      () => 2,
+      24 * GIB,
+    );
+
+    watch.record(0, { samples: 1, rssLastMb: 3_000 });
+    watch.release(0);
+    watch.record(1, { samples: 1, rssLastMb: 20_000 });
 
     expect(failures).toHaveLength(0);
   });
@@ -67,6 +93,7 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     workers: number,
     nextMb: (worker: number, mb: number) => number,
     frameMs: (worker: number) => number = () => 0,
+    loadedMb = 3_000,
   ) {
     const root = mkdtempSync(join(tmpdir(), "hf-memory-watch-"));
     const captured: number[] = [];
@@ -78,7 +105,7 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     vi.doMock("./frameCapture.js", () => ({
       createCaptureSession: vi.fn(async (_url: string, dir: string, options: CaptureOptions) => {
         const worker = Number(dir.slice(dir.lastIndexOf("-") + 1));
-        let rssLastMb = 3_000;
+        let rssLastMb = loadedMb;
         return {
           options,
           frameMs: frameMs(worker),
@@ -147,6 +174,14 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
       (worker, mb) => (worker === 0 ? 10_000 : mb + 100),
       (worker) => (worker === 0 ? 0 : 2),
     );
+
+    expect(outcome).toBeUndefined();
+    expect(captured).toHaveLength(120);
+  });
+
+  it("does not stop a pool that memory fitted down to one worker", async () => {
+    // Worker 0 loads at 13 GB, so only one browser fits in 24 GiB; it then grows past the 18 GiB mark alone.
+    const { outcome, captured } = await capture(4, (_worker, mb) => mb + 500, undefined, 13_000);
 
     expect(outcome).toBeUndefined();
     expect(captured).toHaveLength(120);
