@@ -20,6 +20,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
+import { Readable } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { basename, dirname, join } from "node:path";
 import { hdrToSdrToneMapFilter } from "@hyperframes/core";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -529,6 +531,82 @@ describe("resolveProxy on a source that changes", () => {
       for (const path of odd) utimesSync(path, new Date(0), new Date(0));
       expect((await sweptElsewhere(cacheDir)).sort()).toEqual([input, ...odd].sort());
     });
+  });
+
+  describe("the converter's input while its copy has no lock", () => {
+    const ended = 2147483646;
+    /** The sweep in a process of its own, two hours from now. */
+    const sweptByAnotherProcess = (cacheDir: string): string[] => {
+      const module = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "proxyCache.ts"));
+      const sweep = `const { cleanupProxyCache } = await import(${JSON.stringify(module.href)});
+        const options = { minSweepIntervalMs: 0, now: Date.now() + 2 * 60 * 60 * 1000 };
+        console.log(JSON.stringify(cleanupProxyCache(${JSON.stringify(cacheDir)}, options).removed));`;
+      const ran = spawnSync("bun", ["-e", sweep], { encoding: "utf8" });
+      expect(ran.stderr).toBe("");
+      return JSON.parse(ran.stdout);
+    };
+
+    it.each(["write", "createReadStream", "close"] as const)(
+      "survives another process's sweep past the hour held in its %s, and only abandoned ones go",
+      async (phase) => {
+        const { calls, projectDir } = await setUp();
+        let reached = (): void => {};
+        const held = new Promise<void>((done) => (reached = done));
+        let letGo = (): void => {};
+        const gate = new Promise<void>((done) => (letGo = done));
+        const wait = () => (reached(), gate);
+        const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        vi.doMock("node:fs/promises", () => {
+          const open = (async (...args: Parameters<typeof real.open>) => {
+            const file = await real.open(...args);
+            if (!basename(String(args[0])).startsWith(".in-")) return file;
+            const was = {
+              write: file.write,
+              createReadStream: file.createReadStream,
+              close: file.close,
+            };
+            if (phase === "write")
+              file.write = (async (...rest: []) => (
+                await wait(), was.write.apply(file, rest)
+              )) as never;
+            if (phase === "close") file.close = async () => (await wait(), was.close.call(file));
+            if (phase === "createReadStream")
+              file.createReadStream = ((options: object) =>
+                Readable.from(
+                  (async function* () {
+                    await wait();
+                    yield* was.createReadStream.call(file, options);
+                  })(),
+                )) as never;
+            return file;
+          }) as typeof real.open;
+          return { ...real, open, default: { ...real, open } };
+        });
+        try {
+          vi.resetModules();
+          const { resolveProxy } = await import("./proxyTranscoder.js");
+          const cacheDir = join(projectDir, ".transcode-cache");
+          const made = resolveProxy(projectDir, join(projectDir, "clip.mov"), "h264");
+          const spawned = () => vi.waitFor(() => expect(calls).toHaveLength(1));
+          if (phase === "close") succeed((await spawned(), calls[0]!));
+          await held;
+          const names = readdirSync(cacheDir);
+          expect(names.filter((name) => name.startsWith(".lock-"))).toEqual([]);
+          const input = join(cacheDir, names.find((name) => name.startsWith(".in-"))!);
+          const abandoned = input.replace(`.in-${process.pid}-`, `.in-${ended}-`);
+          if (abandoned !== input) writeFileSync(abandoned, "left behind");
+          expect(sweptByAnotherProcess(cacheDir)).toEqual(abandoned === input ? [] : [abandoned]);
+          expect(existsSync(input)).toBe(true);
+          letGo();
+          if (phase !== "close") succeed((await spawned(), calls[0]!));
+          expect(readFileSync(await made, "utf8")).toBe("fake-h264-bytes");
+          expect(readdirSync(cacheDir).filter((name) => name.startsWith(".in-"))).toEqual([]);
+        } finally {
+          letGo();
+          vi.doUnmock("node:fs/promises");
+        }
+      },
+    );
   });
 
   it("makes its own copy for another state of the file instead of joining one in progress", async () => {

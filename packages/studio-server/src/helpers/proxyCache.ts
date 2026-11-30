@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
-import { aLiveProcessHoldsCopy } from "./proxyLock.js";
+import { aLiveProcessHoldsCopy, processIsAlive } from "./proxyLock.js";
 import { isLinkFreeWithinProject } from "./safePath.js";
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024 * 1024;
@@ -15,7 +15,7 @@ const TRANSCODER_PROXY_NAME = /^[0-9a-f]{64}\.\w+$/;
 const TRANSCODER_TEMP_NAME =
   /^\.tmp-[0-9a-f-]{36}-(?:\.part-[0-9a-f]{64}-(?:[0-9a-f]{32}-)?\d+|[0-9a-f]{64})\.\w+$/;
 const TRANSCODER_PIECE_NAME = /^\.part-([0-9a-f]{64})-([0-9a-f]{32}-)?\d+(\.\w+)$/;
-const STAGED_INPUT_NAME = /^\.in-[0-9a-f-]{36}-([0-9a-f]{64})(?:\..*)?$/;
+const STAGED_INPUT_NAME = /^\.in-([1-9]\d*)-[0-9a-f-]{36}-([0-9a-f]{64})(?:\..*)?$/;
 const STALE_PIECE_MS = 60 * 60 * 1000;
 
 export interface ProxyCacheCleanupOptions {
@@ -86,8 +86,11 @@ function leftoverIsDead(
 ): boolean {
   const staged = STAGED_INPUT_NAME.exec(name);
   if (staged && now - modifiedAt >= staleTempMs) {
-    const copies = [...PROXY_EXTENSIONS].map((ending) => join(cacheDir, `${staged[1]}${ending}`));
-    return !protectedPaths.has(join(cacheDir, name)) && !copies.some(aLiveProcessHoldsCopy);
+    const owner = Number(staged[1]);
+    if (owner === process.pid ? protectedPaths.has(join(cacheDir, name)) : processIsAlive(owner))
+      return false;
+    const copies = [...PROXY_EXTENSIONS].map((ending) => join(cacheDir, `${staged[2]}${ending}`));
+    return !copies.some(aLiveProcessHoldsCopy);
   }
   const piece = TRANSCODER_PIECE_NAME.exec(name);
   if (!piece) return now - modifiedAt >= staleTempMs;

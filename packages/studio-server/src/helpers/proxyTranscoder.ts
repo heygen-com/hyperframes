@@ -1161,7 +1161,7 @@ async function transcodeToCache(
     mkdirWithinProject(projectDir, cacheDir);
     const checkedPath = join(
       cacheDir,
-      `.in-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
+      `.in-${process.pid}-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
     stagedInputs.add(checkedPath);
     let copied: StagedCopy | null = null;
