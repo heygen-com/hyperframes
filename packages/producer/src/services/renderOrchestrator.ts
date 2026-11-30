@@ -592,6 +592,8 @@ export interface RenderPerfSummary {
   capturePeakMs?: number;
   captureCalibration?: {
     sampledFrames: number[];
+    /** Capture time of each sampled frame, in the order of `sampledFrames`. */
+    sampleMs?: number[];
     p95Ms?: number;
     multiplier: number;
     reasons: string[];

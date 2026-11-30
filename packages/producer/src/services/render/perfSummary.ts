@@ -422,6 +422,9 @@ export function buildRenderPerfSummary(input: {
     captureCalibration: input.captureCalibration
       ? {
           sampledFrames: input.captureCalibration.samples.map((sample) => sample.frameIndex),
+          sampleMs: input.captureCalibration.samples.map((sample) =>
+            Math.round(sample.captureTimeMs),
+          ),
           p95Ms: input.captureCalibration.estimate.p95Ms,
           multiplier: input.captureCalibration.estimate.multiplier,
           reasons: input.captureCalibration.estimate.reasons,
