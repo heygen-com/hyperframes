@@ -14,7 +14,7 @@ import {
   initializeSession,
   type CaptureSession,
 } from "./frameCapture.js";
-import { answerPageDialogs } from "./openPage.js";
+import { answerPageDialogs, openFilmPage } from "./openPage.js";
 
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
@@ -128,12 +128,32 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
     expect(own).toBe("mine");
   }, 60_000);
 
-  it("listens once however often a page is prepared", async () => {
-    const listeners = await withSession(film("", ""), async ({ page }) => {
-      answerPageDialogs(page);
-      answerPageDialogs(page);
-      return [page.listenerCount("dialog"), await page.evaluate(answered)];
+  it("leaves the first dialog to a one-shot caller that answers late, and declines the next", async () => {
+    const answers = await withSession(film("", ""), async (session) => {
+      const { browser } = session;
+      browser.once("targetcreated", async (target) => {
+        const created = await target.page();
+        created?.once("dialog", async (dialog) => {
+          await Promise.resolve();
+          await dialog.accept("mine");
+        });
+      });
+      const page = await openFilmPage(browser);
+      try {
+        return [await page.evaluate(answered), await page.evaluate(answered)];
+      } finally {
+        await page.close();
+      }
     });
-    expect(listeners).toEqual([1, null]);
+    expect(answers).toEqual(["mine", null]);
+  }, 60_000);
+
+  it("takes a page over once however often it is prepared", async () => {
+    const prepared = await withSession(film("", ""), async ({ page }) => {
+      const { emit } = page;
+      answerPageDialogs(page);
+      return [page.emit === emit, await page.evaluate(answered)];
+    });
+    expect(prepared).toEqual([true, null]);
   }, 60_000);
 });

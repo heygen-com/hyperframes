@@ -1,16 +1,12 @@
-import { spawnSync } from "node:child_process";
-import { resolveHeadlessShellPath } from "@hyperframes/engine";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchManagedBrowser } from "./launch.js";
+import { ensureBrowser } from "./manager.js";
 
-const executablePath = resolveHeadlessShellPath();
-const hasBrowser =
-  executablePath !== undefined && spawnSync(executablePath, ["--version"]).status === 0;
-
-describe.skipIf(!hasBrowser)("a page that shows a dialog in a CLI browser", () => {
+describe("a page that shows a dialog in a CLI browser", () => {
   let browser: Browser;
   beforeAll(async () => {
+    const { executablePath } = await ensureBrowser();
     browser = await launchManagedBrowser(puppeteer, {
       headless: true,
       executablePath,

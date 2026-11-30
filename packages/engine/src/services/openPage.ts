@@ -1,4 +1,4 @@
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, Dialog, Page } from "puppeteer-core";
 
 const EXIT_STATUS_WAIT_MS = 500;
 
@@ -51,16 +51,19 @@ function waitForExitStatus(browser: Browser): Promise<ExitStatus | undefined> {
 
 const answeredPages = new WeakSet<object>();
 
-export function answerPageDialogs(page: Pick<Page, "on" | "listenerCount">): void {
+// Decided before any listener runs: Puppeteer drops a one-shot listener while it calls it.
+export function answerPageDialogs(page: Page): void {
   if (answeredPages.has(page)) return;
   answeredPages.add(page);
-  page.on("dialog", (dialog) => {
-    const callerAnswers = page.listenerCount("dialog") > 1;
-    if (callerAnswers) return;
+  const emit = page.emit;
+  page.emit = function (type, event) {
+    if (type !== "dialog" || page.listenerCount("dialog") > 0) return emit.call(page, type, event);
+    const dialog = event as Dialog;
     const asksToStay = dialog.type() === "beforeunload";
     const answered = asksToStay ? dialog.accept() : dialog.dismiss();
     answered.catch(() => undefined);
-  });
+    return true;
+  } as Page["emit"];
 }
 
 async function newLivePage(browser: Browser): Promise<Page | undefined> {
