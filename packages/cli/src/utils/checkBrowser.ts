@@ -1146,13 +1146,13 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
-    stageIsEmpty: async (frame) => {
+    stageIsEmpty: async (capture) => {
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
-      return color !== null && isOneColor(framePixels(frame), color);
+      return color !== null && isOneColor(framePixels(await capture()), color);
     },
   });
 }

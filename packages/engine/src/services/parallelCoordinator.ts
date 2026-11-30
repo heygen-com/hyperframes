@@ -960,9 +960,11 @@ async function executeWorkerTask(
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
   gate?: FirstSessionGate,
   onLoaded?: (session: CaptureSession) => Promise<void>,
+  preparation?: SessionPreparation,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
+  let prepared = false;
 
   if (!existsSync(task.outputDir)) mkdirSync(task.outputDir, { recursive: true });
 
@@ -1029,6 +1031,8 @@ async function executeWorkerTask(
       }
       await initializeSession(activeSession);
       await onLoaded?.(activeSession);
+      await preparation?.prepare(activeSession, task.workerId);
+      prepared = true;
       if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
     });
     canvasDrawElement = activeSession.captureMode === "drawelement";
@@ -1065,6 +1069,7 @@ async function executeWorkerTask(
     };
   } catch (error) {
     if (task.workerId === 0) gate?.fail(error);
+    if (!prepared) preparation?.missed(task.workerId);
     const diagnostics = session ? selectWorkerDiagnostics(session.browserConsoleBuffer) : [];
     const workerDiagnostic: CaptureWorkerDiagnostic = {
       workerId: task.workerId,
@@ -1141,6 +1146,21 @@ export interface ParallelCaptureHooks {
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void;
   /** Worker 0 runs this on its initialised session; the other workers wait for it. A rejection fails the pool. */
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  /**
+   * Every worker runs this on its initialised session, before the first-session check. `workerCount` is how many
+   * workers the pool runs once memory has capped it. A rejection fails that worker.
+   */
+  prepareSession?: (
+    session: CaptureSession,
+    worker: { workerId: number; workerCount: number },
+  ) => Promise<void>;
+  /** A worker failed before it finished `prepareSession`, so its share will not arrive. */
+  onSessionUnprepared?: (workerId: number) => void;
+}
+
+interface SessionPreparation {
+  prepare: (session: CaptureSession, workerId: number) => Promise<void>;
+  missed: (workerId: number) => void;
 }
 
 interface FirstSessionGate {
@@ -1319,6 +1339,12 @@ export async function executeParallelCapture(
   });
   const onFailure = failureHandler.onFailure;
   const gate = hooks?.verifyFirstSession && createFirstSessionGate(hooks.verifyFirstSession);
+  const prepareSession = hooks?.prepareSession;
+  const preparation: SessionPreparation | undefined = prepareSession && {
+    prepare: (session, workerId) =>
+      prepareSession(session, { workerId, workerCount: tasks.length }),
+    missed: (workerId) => hooks?.onSessionUnprepared?.(workerId),
+  };
   const collected: CapturePerfSummary[] = [];
   const results = await launchWithinMemory(tasks, (task, onLoaded) =>
     executeWorkerTask(
@@ -1336,6 +1362,7 @@ export async function executeParallelCapture(
       hooks?.onWorkerOperation,
       gate,
       onLoaded,
+      preparation,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     ),

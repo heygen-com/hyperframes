@@ -313,6 +313,60 @@ describe("executeParallelCapture peer abort", () => {
     }
   });
 
+  it("every worker prepares its own session without waiting for worker 0's check, and a worker lost before that is reported", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-prepare-session-"));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        if (outputDir.endsWith("worker-2")) throw new Error("Protocol error: Target closed");
+        return { browserConsoleBuffer: [] };
+      }),
+      initializeSession: vi.fn(async () => {}),
+      captureFrame: vi.fn(async () => ({ path: join(root, "frame.jpg") })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn().mockResolvedValue(undefined),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const prepared: { workerId: number; workerCount: number }[] = [];
+      const unprepared: number[] = [];
+      let pass!: () => void;
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [0, 1, 2].map((workerId) => ({
+          workerId,
+          startFrame: workerId,
+          endFrame: workerId + 1,
+          outputDir: join(root, `worker-${workerId}`),
+        })),
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          verifyFirstSession: () => new Promise<void>((resolve) => (pass = resolve)),
+          prepareSession: async (_session, worker) => {
+            prepared.push(worker);
+          },
+          onSessionUnprepared: (workerId) => unprepared.push(workerId),
+        },
+      ).catch(() => {});
+      await vi.waitFor(() => expect(unprepared).toEqual([2]));
+      expect(prepared.sort((a, b) => a.workerId - b.workerId)).toEqual([
+        { workerId: 0, workerCount: 3 },
+        { workerId: 1, workerCount: 3 },
+      ]);
+      pass();
+      await result;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("a worker 0 that fails before its check does not leave the other workers waiting", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-first-session-dead-"));
     vi.doMock("./frameCapture.js", () => ({

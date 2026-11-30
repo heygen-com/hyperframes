@@ -76,6 +76,7 @@ describe("quarantine", () => {
     const failing = [run("a", 9), run("a", 9), run("a", 9), run("b")];
     expect(gate(base, base, failing, q)).toMatchObject({ regressed: [], ok: true });
     expect(gate(base, base, failing, {})).toMatchObject({ regressed: ["a"], ok: false });
+    expect(gate(base, base, failing, {}).results).toEqual({ a: false, b: true });
     const fresh = baseline({});
     expect(gate(fresh, fresh, [run("a"), run("b")], q)).toMatchObject({
       unbanked: ["b"],
@@ -236,6 +237,7 @@ describe("gate command, as CI runs it", () => {
       code: run.status,
       comment: readFileSync(join(out, "comment.md"), "utf8"),
       verdict: report.verdict,
+      report,
     };
   }
 
@@ -264,6 +266,9 @@ describe("gate command, as CI runs it", () => {
       "Edit accuracy did not run: 1 of 2 shards reported results; see the shard jobs.",
     );
     expect(g.comment).not.toMatch(/fell/);
+    // The parity row reads the grid and the cases that reported: b, on the missing shard, is absent.
+    expect(g.report).toMatchObject({ grid: "full", results: { a: true } });
+    expect(g.report.results).not.toHaveProperty("b");
   });
 
   it("still says accuracy fell when a case that ran regressed, even with a shard missing", () => {

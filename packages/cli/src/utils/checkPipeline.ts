@@ -923,15 +923,18 @@ function detectSweepStatic(
 }
 
 // The signature reads DOM channels, which miss paint such as SVG mask and clip contents, stroke dashes and
-// canvas or WebGL pixels. Before calling a sweep still, the rendered frames get the last word. A change counts
+// canvas or WebGL pixels, so frames get the last word, every one taken before any is compared. A change counts
 // only if the first time still renders its first frame: wall-clock paint (an unregistered rAF loop) is no seek.
 async function framesMoved(driver: CheckAuditDriver, times: number[]): Promise<boolean> {
   const [firstTime, ...rest] = times;
-  if (firstTime === undefined) return false;
+  if (firstTime === undefined || rest.length === 0) return false;
   const first = await frameAt(driver, firstTime);
-  for (const time of rest) {
-    if (!(await driver.framesDiffer(first, await frameAt(driver, time)))) continue;
-    return !(await driver.framesDiffer(first, await frameAt(driver, firstTime)));
+  const later: string[] = [];
+  for (const time of rest) later.push(await frameAt(driver, time));
+  const firstAgain = await frameAt(driver, firstTime);
+  for (const frame of later) {
+    if (await driver.framesDiffer(first, frame))
+      return !(await driver.framesDiffer(first, firstAgain));
   }
   return false;
 }
@@ -1594,7 +1597,10 @@ async function craftFilmFacts(
 function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
   const { stageIsEmpty } = driver;
   if (!stageIsEmpty) return undefined;
-  return async (time) => stageIsEmpty(await frameAt(driver, time));
+  return async (time) => {
+    await driver.seek(time, true);
+    return stageIsEmpty(() => driver.captureFrame());
+  };
 }
 
 function disabledCraft(): CraftResult {

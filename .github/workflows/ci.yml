@@ -85,6 +85,7 @@ jobs:
       gcp_beginframe: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.gcp_beginframe }}
       studio: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.studio }}
       edit_accuracy: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.edit_accuracy }}
+      sealed_preview: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.sealed_preview }}
       # The previews the edit accuracy bench measures: the merge queue's sealed one as well.
       edit_accuracy_previews: ${{ github.event_name == 'merge_group' && '["unsealed","sealed"]' || '["unsealed"]' }}
     steps:
@@ -223,12 +224,22 @@ jobs:
           base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || steps.base.outputs.sha }}
           predicate-quantifier: some-with-excludes
           filters: |
+            # What a sealed preview runs: a sealed drop fails the required bench gate only when one of these changed.
+            sealed_preview:
+              - "packages/core/src/runtime/**"
+              - "packages/core/src/inline-scripts/**"
+              - "packages/player/src/**"
+              - "packages/studio/src/**"
+              - "packages/studio-server/src/**"
+              - "packages/studio/tests/sealed-parity/**"
             edit_accuracy:
               - "packages/studio/src/**"
               - "packages/studio/index.html"
               - "packages/studio/vite.*.ts"
               - "packages/studio/public/**"
               - "packages/studio/tests/e2e/edit-accuracy/**"
+              - "packages/studio/tests/sealed-parity/manifest.json"
+              - "scripts/ci/sealed-parity.mjs"
               - "packages/studio/tests/e2e/webmcp-host.mjs"
               - "packages/studio-server/src/**"
               - "packages/core/src/**"
@@ -659,22 +670,23 @@ jobs:
       - run: bun run --filter '@hyperframes/{core,engine}' test
 
   test-cli:
-    name: Test (cli ${{ matrix.shard }}/2)
+    name: Test (cli ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The two slowest files hash to one shard, which takes 8-10 min: 10 ran out in the merge queue (2026-11-29).
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
-      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/2
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
 
   test-support:
     name: Test (support)
@@ -1519,6 +1531,7 @@ jobs:
       # Parity means the same cases pass in both modes, so the sealed runs are also judged against this head's
       # unsealed verdicts (the full grid's baseline.json above). Only the parity row reads it; it gates nothing.
       - name: Compare every sealed run with this head's unsealed runs
+        id: cross
         if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
         run: |
           set +e
@@ -1526,6 +1539,7 @@ jobs:
           mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
           node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/edit-accuracy-gate/baseline.json \
             /tmp/edit-accuracy-gate/baseline.json /tmp/edit-accuracy-gate-sealed/cross "${RESULTS[@]}"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           { echo "## Sealed against this head's unsealed runs"; cat /tmp/edit-accuracy-gate-sealed/cross/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Post sticky comment
         # Fork PRs get a read-only token; the gate below still fires. The merge queue has no PR to comment on.
@@ -1553,12 +1567,32 @@ jobs:
           verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate/gate.json 2>/dev/null)
           echo "::error::${verdict:-The edit accuracy gate could not finish; see its log.}"
           exit 1
-      - name: Fail if the sealed gate failed
-        if: steps.sealed.conclusion != 'skipped' && steps.sealed.outputs.exit_code != '0'
+      # A sealed drop fails this required check for a change to what a sealed preview runs, or while a default is
+      # sealed; any other change only gets a warning, so a sealed flake cannot drop it from the queue.
+      - name: Report a sealed drop, and fail on it when the change reaches a sealed preview
+        if: >-
+          (steps.sealed.conclusion != 'skipped' && steps.sealed.outputs.exit_code != '0') ||
+          (steps.cross.outputs.exit_code != '' && steps.cross.outputs.exit_code != '0')
+        shell: bash
+        env:
+          SEALED_PREVIEW_CHANGED: ${{ needs.changes.outputs.sealed_preview }}
+          SEALED_EXIT: ${{ steps.sealed.outputs.exit_code }}
         run: |
-          verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate-sealed/gate.json 2>/dev/null)
-          echo "::error::Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
-          exit 1
+          verdict_of() { jq -r '.verdict // empty' "$1" 2>/dev/null || true; }
+          if [ "${SEALED_EXIT:-1}" != 0 ]; then
+            verdict=$(verdict_of /tmp/edit-accuracy-gate-sealed/gate.json)
+          else
+            verdict=$(verdict_of /tmp/edit-accuracy-gate-sealed/cross/gate.json)
+            verdict="${verdict:+${verdict} (against the unsealed runs on this head)}"
+          fi
+          message="Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
+          probe=0
+          node scripts/ci/sealed-parity.mjs sealed-default || probe=$?
+          if [ "$SEALED_PREVIEW_CHANGED" = true ] || [ "$probe" != 3 ]; then
+            echo "::error::${message}"
+            exit 1
+          fi
+          echo "::warning::${message}"
 
   smoke-global-install:
     name: "Smoke: global install"

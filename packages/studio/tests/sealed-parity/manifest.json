@@ -256,7 +256,7 @@
     {
       "id": "scale-resize",
       "behaviour": "A resize of a scaled layer lands where dropped",
-      "tests": []
+      "tests": [{ "kind": "edit-accuracy", "cases": "^(resize|seqscaletwice)-scale-" }]
     },
     {
       "id": "rotate-commit",
@@ -433,6 +433,18 @@
       ]
     },
     {
+      "id": "clip-ids-on-reread",
+      "behaviour": "A clip list read again with the same clips gives them their ids on the timeline",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/useTimelinePlayer.reloadedTimeline.test.ts",
+          "name": "a %s preview gives a clip its ids when its list is read again with the same clips"
+        }
+      ]
+    },
+    {
       "id": "gsap-route",
       "behaviour": "A GSAP-animated layer is edited through its animation",
       "tests": [
@@ -525,7 +537,11 @@
     {
       "id": "edit-accuracy",
       "behaviour": "Edit accuracy bench",
-      "tests": [{ "kind": "edit-accuracy" }]
+      "tests": [
+        {
+          "kind": "edit-accuracy"
+        }
+      ]
     },
     {
       "id": "caption-editing",
