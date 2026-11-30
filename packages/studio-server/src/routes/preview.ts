@@ -139,11 +139,13 @@ import { createJobSlots, JobAbandonedError, JobQueueFullError } from "../helpers
 const PROJECT_SIGNATURE_META = "hyperframes-project-signature";
 const runStillJob = createJobSlots(4, 16);
 
+// Ids first: an id hashes its element's attributes, and a timeline save stamps the file with its marks still on.
 function unbuiltMainHtml(html: string): string {
-  if (!/data-composition-file/i.test(html)) return ensureHfIds(html);
-  const { document } = parseHTML(html);
+  const stamped = ensureHfIds(html);
+  if (!/data-composition-file/i.test(stamped)) return stamped;
+  const { document } = parseHTML(stamped);
   dropAuthoredCompositionFiles(document as unknown as Document);
-  return ensureHfIds(document.toString());
+  return document.toString();
 }
 
 function escapeGsapUrl(url: string): string {
