@@ -141,8 +141,9 @@ export interface WorkerSizingConfig extends Partial<
    * than a plain DOM screenshot. Explicit --workers requests ignore this hint.
    */
   captureCostMultiplier?: number;
-  /** CPU cores one worker kept busy at calibration. Only raises the contention cap. */
+  /** CPU cores and browser memory one worker used at calibration, frames drawn. They only raise the contention cap. */
   measuredCoresPerWorker?: number;
+  measuredBrowserRssMb?: number;
   /** macOS, hardware GPU, screenshot frames written to disk (not streamed through this process). */
   appleGpuDiskCapture?: boolean;
 }
@@ -447,7 +448,10 @@ export function computeWorkerSizing(
     const cpuScaledMax = Math.max(
       MIN_WORKERS,
       Math.floor(cpuCount / weightedCoresPerWorker),
-      Math.ceil(cpuBudget() / Math.max(1, config?.measuredCoresPerWorker ?? Infinity)),
+      workersWithinMemory(
+        Math.ceil(cpuBudget() / Math.max(1, config?.measuredCoresPerWorker ?? Infinity)),
+        config?.measuredBrowserRssMb,
+      ),
     );
     if (finalWorkers > cpuScaledMax) {
       finalWorkers = cpuScaledMax;

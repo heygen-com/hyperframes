@@ -39,6 +39,8 @@ export interface CaptureCostEstimate {
   p95Ms?: number;
   medianMs?: number;
   coresPerWorker?: number;
+  /** The browser's memory after the samples, which a page can allocate on its first drawn frame. */
+  browserRssMb?: number;
 }
 
 export interface CaptureCalibrationSample {
@@ -114,6 +116,7 @@ function combineCaptureCostEstimates(
     medianMs: measuredCost.medianMs,
     // A hint names work the samples can miss, such as a shader transition between two of them.
     coresPerWorker: staticCost.multiplier > 1 ? undefined : measuredCost.coresPerWorker,
+    browserRssMb: measuredCost.browserRssMb,
   };
 }
 
@@ -146,6 +149,7 @@ export function buildHeapAdvisoryWarning(
 
 /** Sized by CPU, workers can ask for twice the limit and run at half speed: never past the protocol timeout (#525). */
 function coresToSizeBy(cost: CaptureCostEstimate, protocolTimeout: number): number | undefined {
+  if (cost.browserRssMb === undefined) return undefined;
   return 2 * (cost.p95Ms ?? Infinity) < protocolTimeout ? cost.coresPerWorker : undefined;
 }
 
@@ -193,6 +197,7 @@ export function resolveRenderWorkerCount(
     ...cfg,
     captureCostMultiplier: captureCost.multiplier,
     measuredCoresPerWorker: coresToSizeBy(captureCost, cfg.protocolTimeout),
+    measuredBrowserRssMb: captureCost.browserRssMb,
   });
   // The heap advisory is deliberately NOT logged here: this function's
   // "no unexpected warns" unit-test contract would become dependent on the
@@ -377,6 +382,7 @@ export function logCaptureCalibrationResult(
       multiplier: calibration.estimate.multiplier,
       p95Ms: calibration.estimate.p95Ms,
       coresPerWorker: calibration.estimate.coresPerWorker,
+      browserRssMb: calibration.estimate.browserRssMb,
       sampledFrames: calibration.samples.map((sample) => sample.frameIndex),
       sampleMs: calibration.samples.map((sample) => Math.round(sample.captureTimeMs)),
     });
@@ -509,6 +515,12 @@ export async function runCaptureCalibration(input: {
     const elapsedMs = performance.now() - startedAt;
     const cpuAfter = cpuBefore && (await readCpu());
     result.estimate.coresPerWorker = chromeCoresUsed(cpuBefore, cpuAfter, elapsedMs);
+    if (result.estimate.coresPerWorker !== undefined) {
+      const before = session.chromeMemory?.stats().samples ?? 0;
+      await session.chromeMemory?.sampleOnce();
+      const memory = session.chromeMemory?.stats();
+      if (memory && memory.samples > before) result.estimate.browserRssMb = memory.rssLastMb;
+    }
     logCaptureCalibrationResult(result, log);
     return result;
   };

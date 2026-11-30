@@ -12,6 +12,9 @@ const { state, sizing } = vi.hoisted(() => ({
   state: {
     cpu: [] as (Map<number, number> | Error)[],
     reads: 0,
+    rssMb: 420 as number | undefined,
+    samples: 3,
+    sampled: true,
     gpuMode: "software" as "software" | "hardware",
   },
   sizing: vi.fn(),
@@ -28,6 +31,12 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
     createCaptureSession: async () => ({
       isInitialized: true,
       browser: { target: () => ({ createCDPSession: async () => ({}) }) },
+      chromeMemory: {
+        sampleOnce: async () => {
+          if (state.sampled) state.samples += 1;
+        },
+        stats: () => ({ rssLastMb: state.rssMb, samples: state.samples }),
+      },
     }),
     closeCaptureSession: async () => {},
     captureFrameToBuffer: async () => {
@@ -90,6 +99,8 @@ describe("calibration's CPU reading", () => {
   beforeEach(() => {
     state.gpuMode = "software";
     state.reads = 0;
+    state.rssMb = 420;
+    state.sampled = true;
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     return () => vi.useRealTimers();
   });
@@ -97,6 +108,18 @@ describe("calibration's CPU reading", () => {
   it("is taken around the sampled frames on a software GPU", async () => {
     state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
     expect((await calibrate()).coresPerWorker).toBeCloseTo(1.01);
+  });
+
+  it("comes with the browser's memory once the samples are drawn", async () => {
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    expect((await calibrate()).browserRssMb).toBe(420);
+  });
+
+  // The sampler swallows its failures: the last number is then from before the page drew.
+  it("has no memory when the sample after the frames did not run", async () => {
+    state.sampled = false;
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    expect((await calibrate()).browserRssMb).toBeUndefined();
   });
 
   it("leaves the estimate without one when Chrome does not answer", async () => {
@@ -117,7 +140,12 @@ describe("calibration's CPU reading", () => {
 });
 
 describe("what the worker count is sized by", () => {
-  const measured = { multiplier: 8, reasons: ["calibration-p95=8234ms"], p95Ms: 8_234 };
+  const measured = {
+    multiplier: 8,
+    reasons: ["calibration-p95=8234ms"],
+    p95Ms: 8_234,
+    browserRssMb: 420,
+  };
   const coresGiven = (
     estimate: CaptureCostEstimate,
     hasShaderTransitions = false,
@@ -144,6 +172,12 @@ describe("what the worker count is sized by", () => {
     for (const multiplier of [2, 8]) {
       expect(coresGiven({ ...measured, multiplier, coresPerWorker: 1.01 }, true)).toBeUndefined();
     }
+  });
+
+  it("is today's rule when the browser's memory is unknown", () => {
+    expect(
+      coresGiven({ ...measured, coresPerWorker: 1.01, browserRssMb: undefined }),
+    ).toBeUndefined();
   });
 
   it("is today's rule when calibration failed", () => {

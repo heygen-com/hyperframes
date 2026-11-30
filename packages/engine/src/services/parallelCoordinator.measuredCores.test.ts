@@ -20,12 +20,18 @@ const heapMb = (mb: number) =>
   vi.mocked(getHeapStatistics).mockReturnValue({
     heap_size_limit: mb * 1024 ** 2,
   } as ReturnType<typeof getHeapStatistics>);
-const size = (captureCostMultiplier: number, measuredCoresPerWorker?: number, frames = 1800) =>
+const size = (
+  captureCostMultiplier: number,
+  measuredCoresPerWorker?: number,
+  frames = 1800,
+  measuredBrowserRssMb = 300,
+) =>
   computeWorkerSizing(frames, undefined, {
     concurrency: "auto",
     coresPerWorker: 2.5,
     captureCostMultiplier,
     measuredCoresPerWorker,
+    measuredBrowserRssMb,
   });
 
 describe("worker cap from the CPU one worker used", () => {
@@ -62,6 +68,16 @@ describe("worker cap from the CPU one worker used", () => {
     box.memoryMb = 8 * 1024;
     expect(size(1)).toMatchObject({ workers: 2, boundBy: "memory" });
     expect(size(8, 1.001)).toMatchObject({ workers: 2, boundBy: "memory" });
+  });
+
+  // 4 GB after its first drawn frames: 6 such browsers peaked at 23.9 GB, where 3 took 12.1.
+  it("only raises to as many browsers as fit the memory one took once it had drawn", () => {
+    box.memoryMb = 24 * 1024;
+    expect(size(8, 1.001, 1800, 300).workers).toBe(6);
+    expect(size(8, 1.001, 1800, 4_000).workers).toBe(3);
+    expect(size(8, 1.001, 1800, 13_000).workers).toBe(1);
+    expect(size(3.72, undefined).workers).toBe(3);
+    expect(size(3.72, 1.001, 1800, 13_000).workers).toBe(3);
   });
 
   it("does not raise a count the heap lowered", () => {
