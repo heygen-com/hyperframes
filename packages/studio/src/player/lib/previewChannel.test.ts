@@ -29,7 +29,7 @@ import {
   setFrameLoopStart,
   watchStudioNavigations,
 } from "./previewChannel";
-import { bridgePlaybackAdapter, watchPreviewFrame } from "./bridgePlayback";
+import { bridgePlaybackAdapter, onFrameStopped, watchPreviewFrame } from "./bridgePlayback";
 import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
 import { resolveFramePlaybackAdapter } from "../hooks/playbackAdapterResolution";
 import { detachedFakeIframe, serveEditingRequests } from "../hooks/timelinePlayerTestHarness";
@@ -679,6 +679,46 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.getTime()).toBe(0);
     fromFrame(frame, { type: "state", currentTime: 3, isPlaying: false }, origin);
     expect(adapter.getTime()).toBe(3);
+  });
+
+  // fails without the fix: the time a paused frame stopped at reached no one, so the playhead stayed behind it.
+  it("says once where a pause stopped a playing frame, and not when it plays or seeks on first", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    const stops: number[] = [];
+    const off = onFrameStopped((at) => stops.push(at === iframe ? adapter.getTime() : -1));
+    const play = (currentTime: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying: true });
+    const still = (currentTime: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying: false });
+    const pauseAt = (time: number) => {
+      adapter.play();
+      play(time);
+      adapter.pause();
+      play(time + 0.02);
+    };
+    pauseAt(1);
+    still(1.05);
+    still(1.05);
+    adapter.pause();
+    still(1.05);
+    expect(stops).toEqual([1.05]);
+    adapter.play();
+    adapter.pause();
+    adapter.pause();
+    still(1.09);
+    expect(stops).toEqual([1.05, 1.09]);
+    pauseAt(2);
+    adapter.play();
+    still(2.05);
+    pauseAt(3);
+    adapter.seek(1);
+    still(1);
+    expect(stops).toEqual([1.05, 1.09]);
+    off();
+    pauseAt(4);
+    still(4.05);
+    expect(stops).toEqual([1.05, 1.09]);
   });
 
   it("takes time, play state and duration from its own frame's state and timeline messages", () => {
