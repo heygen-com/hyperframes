@@ -38,6 +38,7 @@ const RUNS_CHROMIUM =
   (process.platform !== "win32" || process.env.HYPERFRAMES_BROWSER_TESTS === "1");
 const BROWSER_LAUNCH_TIMEOUT_MS = 120_000;
 const CASE_TIMEOUT_MS = 90_000;
+const INSPECTOR = join(import.meta.dirname, "../../../inspector/dist/live.js");
 
 const TITLE =
   "position:absolute;left:80px;top:140px;margin:0;color:#fff;font:600 48px sans-serif;z-index:1";
@@ -264,7 +265,10 @@ describe.skipIf(!RUNS_CHROMIUM)("pixel verdicts and what the page is asked", () 
       const [low] = unreadable.report.contrast.findings;
       expect(low).toMatchObject({ code: "contrast_aa_failure", selector: "#a" });
       expect(basename(low?.frame ?? "")).toMatch(/^finding-frame-\d+-at-/);
-      expect(low?.inspect).toMatchObject({ results: [{ status: "found" }] });
+      // CI's CLI shards do not build the inspector: there the page is opened and seeked, and not inspected.
+      if (existsSync(INSPECTOR)) {
+        expect(low?.inspect).toMatchObject({ results: [{ status: "found" }] });
+      }
       expect(unreadable.pages).toHaveLength(2);
       expect(unreadable.pages).toEqual(readable.pages);
     },
