@@ -1952,12 +1952,13 @@ describe("preview quality: lighter copies of heavy files", () => {
       vi.useFakeTimers();
       vi.stubGlobal("origin", "null");
       const answers: Array<(res: Response) => void> = [];
+      let made = false;
       vi.stubGlobal(
         "fetch",
         vi.fn((url: string) => {
           if (String(url).includes("hf-proxy-still"))
             return new Promise<Response>((answer) => answers.push(answer));
-          if (!String(url).includes("hf-proxy"))
+          if (!String(url).includes("hf-proxy") || made)
             return Promise.resolve(new Response("x", { status: 206 }));
           return Promise.resolve(making());
         }),
@@ -1972,7 +1973,7 @@ describe("preview quality: lighter copies of heavy files", () => {
         clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
         ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
       });
-      return { ...staged, el, answers };
+      return { ...staged, el, answers, finish: () => (made = true) };
     }
 
     // fails without the fix: a job whose clip got a new source still asked for, and put up, its old source's still.
@@ -2005,6 +2006,36 @@ describe("preview quality: lighter copies of heavy files", () => {
       answers.at(-1)!(jpegStill());
       await vi.advanceTimersByTimeAsync(10);
       expect([answers.length, el.getAttribute("poster")]).toEqual([2, JPEG_STILL]);
+    });
+
+    // fails without the fix: a sealed still answered once its own copy was loading, before the copy drew, was dropped.
+    it("puts up a sealed still that answers while its own copy loads, and takes it down once the copy draws", async () => {
+      const { el, showStillWhenDue, answers, finish } = await sealedHeld();
+      showStillWhenDue(el, true);
+      finish();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(el.getAttribute("src")).toContain("hf-proxy");
+      answers[0]!(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.getAttribute("poster")).toBe(JPEG_STILL);
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.getAttribute("poster")).toBeNull();
+    });
+
+    // fails without the fix: a job started on a held clip with no src matched a new source held with no src, and
+    // loaded its old copy over the new one.
+    it("loads no copy from a job started on a held clip once the clip holds a new source", async () => {
+      const { el, swapToProxy, finish } = await sealedHeld();
+      expect(el.getAttribute("src")).toBeNull();
+      swapToProxy(el, null, "light", HEAVY);
+      await vi.advanceTimersByTimeAsync(0);
+      el.setAttribute("src", "/b.mp4");
+      swapToProxy(el, null, "light", HEAVY);
+      await vi.advanceTimersByTimeAsync(0);
+      finish();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(new URL(el.getAttribute("src")!, document.baseURI).pathname).toBe("/b.mp4");
     });
 
     // fails without the fix: the runtime's pass never asked, so a paused seek onto a held clip showed nothing until

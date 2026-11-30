@@ -427,6 +427,7 @@ function showStill(
   box: PreviewProxyBox | null,
   light: boolean,
   forThisSource: () => boolean,
+  copySrc: string,
 ): void {
   const at = sourceTimeAtPlayhead(el);
   const owned = stillOwners.get(el) === forThisSource;
@@ -442,7 +443,7 @@ function showStill(
       if (
         still &&
         stillOwners.get(el) === forThisSource &&
-        forThisSource() &&
+        (forThisSource() || el.getAttribute("src") === copySrc) &&
         !el.hasAttribute("poster")
       )
         putUpStill(el, still);
@@ -656,7 +657,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   const still =
     light && !heldForCopy.has(el)
       ? undefined
-      : () => showStill(el, originalSrc, variant, box, light, forThisSource);
+      : () => showStill(el, originalSrc, variant, box, light, forThisSource, proxiedSrc);
   if (still) stillsWhenDue.set(el, still);
   const served = await waitForServedProxy(
     proxiedSrc,
@@ -753,10 +754,11 @@ export function swapToProxy(
   const level = previewQuality;
   // A lighter copy waits for no level but its own; a copy the file cannot play without finishes at any level.
   const source = unproxiedSrc(el);
-  const forThisSource = () =>
-    el.isConnected &&
-    (el.getAttribute("src") === originalAttr ||
-      (heldForCopy.has(el) && el.getAttribute("src") === null && unproxiedSrc(el) === source));
+  const forThisSource = () => {
+    if (!el.isConnected) return false;
+    if (el.getAttribute("src") !== null) return el.getAttribute("src") === originalAttr;
+    return heldForCopy.has(el) ? unproxiedSrc(el) === source : originalAttr === null;
+  };
   const live = () => forThisSource() && (!lightFacts || previewQuality === level);
   const job: CopyJob = {
     originalSrc,
