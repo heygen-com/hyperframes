@@ -2055,15 +2055,14 @@ function textRegion(
 function parsePreparedContrast(
   raw: unknown[],
   motion: (ContrastMotionSample | null)[],
-  time: number,
+  sampledTime: number,
 ): PreparedContrast[] {
   return raw.flatMap((value, index) => {
     if (!isRecord(value)) return [];
     const candidate = parseContrastCandidate(Reflect.get(value, "candidate"));
     const anchor = parseAnchor(Reflect.get(value, "anchor"));
-    // Never the page's own: each distinct time becomes a seek.
     return candidate && anchor
-      ? [{ candidate, anchor: { ...anchor, time }, motion: motion[index] ?? null }]
+      ? [{ candidate, anchor: { ...anchor, time: sampledTime }, motion: motion[index] ?? null }]
       : [];
   });
 }
