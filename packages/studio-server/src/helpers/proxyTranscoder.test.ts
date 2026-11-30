@@ -1927,13 +1927,14 @@ describe("resolveProxy", () => {
         await oneSlot(0);
       const busyProject = tmpProject();
       const running = resolveProxy(busyProject, clips(busyProject, ["running"]).running!);
+      // Asks keep their order within one project only: the other project's must hold the slot first.
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
       const target = clips(projectDir, ["target"]).target!;
       const before = await proxyActivityMark(projectDir);
 
       await expect(resolveProxy(projectDir, target)).rejects.toBeInstanceOf(ProxyCapacityError);
       expect(await proxyActivityMark(projectDir)).not.toBe(before);
 
-      await vi.waitFor(() => expect(calls).toHaveLength(1));
       succeed(calls[0]!);
       await running;
       const retry = resolveProxy(projectDir, target);
@@ -1948,6 +1949,8 @@ describe("resolveProxy", () => {
       const clip = clips(projectDir, ["running", "thumb", "late", "preview"]);
 
       const running = resolveProxy(projectDir, clip.running!);
+      // A preview's own slot could otherwise start it before this copy.
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
       const thumb = resolveProxy(projectDir, clip.thumb!);
       await expect(resolveProxy(projectDir, clip.late!)).rejects.toBeInstanceOf(ProxyCapacityError);
       const preview = resolveProxy(projectDir, clip.preview!, "h264", undefined, {
