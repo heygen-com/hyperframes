@@ -1,16 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  createReadStream,
-  existsSync,
-  fstatSync,
-  openSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { open, stat as statAsync } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { formatPreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
+import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+import { isProjectCacheFileAsync, readProjectCacheFileAsync } from "./safePath.js";
 
 const SMALL_FILE_BYTES = 16 * 1024 * 1024;
 const COPY_NAME = /^[0-9a-f]{64}\.(?:mp4|webm)$/;
@@ -23,17 +16,18 @@ function boxPart(box: PreviewProxyBox | undefined): string {
   return box ? formatPreviewProxyBox(box) : "";
 }
 
-/** Where a source sits and when it last changed: a hit needs no reading of the file. */
-export function fastCopyKey(
+/** Where a source sits and when it last changed, by change time too, which no copy keeps: a hit reads no bytes. */
+export async function fastCopyKey(
   sourcePath: string,
   version: string,
   variant: string,
   box: PreviewProxyBox | undefined,
-): string {
-  const stat = statSync(sourcePath);
+): Promise<string> {
+  const stat = await statAsync(sourcePath);
   return digest(
     sourcePath,
     String(stat.mtimeMs),
+    String(stat.ctimeMs),
     String(stat.size),
     version,
     variant,
@@ -50,25 +44,25 @@ export async function contentCopyKey(
   signal: AbortSignal,
 ): Promise<string> {
   const hash = createHash("sha256");
-  const fd = openSync(sourcePath, "r");
+  const file = await open(sourcePath, "r");
   try {
-    if (fstatSync(fd).size <= SMALL_FILE_BYTES) hash.update(readFileSync(fd));
+    if ((await file.stat()).size <= SMALL_FILE_BYTES) hash.update(await file.readFile());
     else
-      for await (const chunk of createReadStream(sourcePath, { fd, autoClose: false, signal }))
+      for await (const chunk of file.createReadStream({ autoClose: false, signal }))
         hash.update(chunk);
   } finally {
-    closeSync(fd);
+    await file.close();
   }
   return digest(hash.digest("hex"), version, variant, boxPart(box));
 }
 
-export function sourceSizeBytes(sourcePath: string): number | undefined {
+export async function sourceSizeBytes(sourcePath: string): Promise<number | undefined> {
   try {
-    const fd = openSync(sourcePath, "r");
+    const file = await open(sourcePath, "r");
     try {
-      return fstatSync(fd).size;
+      return (await file.stat()).size;
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   } catch {
     return undefined;
@@ -83,17 +77,16 @@ export function contentIndexPath(cacheDir: string, contentKey: string): string {
   return join(cacheDir, `.content-${contentKey}`);
 }
 
-/** The copy an index file names, when it is a copy in the same folder and still there. */
-export function readCopyIndex(indexPath: string): string | null {
-  try {
-    const name = readFileSync(indexPath, "utf8").trim();
-    const target = join(dirname(indexPath), name);
-    return COPY_NAME.test(name) && existsSync(target) ? target : null;
-  } catch {
-    return null;
-  }
+/** The copy an index file names, when it is a plain file in the same folder; a link at either is a miss. */
+export async function readCopyIndex(projectDir: string, indexPath: string): Promise<string | null> {
+  const bytes = await readProjectCacheFileAsync(projectDir, indexPath, 256);
+  const name = bytes?.toString("utf8").trim() ?? "";
+  const target = join(dirname(indexPath), name);
+  return COPY_NAME.test(name) && (await isProjectCacheFileAsync(projectDir, target))
+    ? target
+    : null;
 }
 
-export function writeCopyIndex(indexPath: string, copyPath: string): void {
-  writeFileSync(indexPath, basename(copyPath));
+export async function writeCopyIndex(indexPath: string, copyPath: string): Promise<void> {
+  await replaceFileAtomicallyAsync(indexPath, basename(copyPath), 0o644);
 }

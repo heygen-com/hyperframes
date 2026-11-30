@@ -1,4 +1,5 @@
 import { launchManagedBrowser, resolveManagedGpuMode } from "../browser/launch.js";
+import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // Onion-skin motion screenshot: seek the LIVE timeline at N equal-time steps and
 // project the REAL element at each step, so an agent can SELF-VERIFY motion (the
 // rendered result — every channel: position, rotation, scale, opacity, colour),
@@ -11,12 +12,14 @@ import { launchManagedBrowser, resolveManagedGpuMode } from "../browser/launch.j
 // exactly what it's editing. All geometry + SVG live in ./motionShotLayout.ts
 // (pure, tested); this file only drives the browser and SAMPLES.
 
-import { statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { dirname, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
+import { screenshotOnBlankPage } from "../utils/blankPageShot.js";
 import { waitForRuntimeReady } from "../capture/captureCompositionFrame.js";
 import {
   assertWebGpuAdapterAvailable,
@@ -420,11 +423,17 @@ async function openCompositionPage(
   const resolvedGpuMode = await resolveManagedGpuMode(requestedGpuMode, executablePath);
   const requiresWebGpu = compositionRequiresWebGpu(html);
   const { gpuConfig, softwareWebGpu } = resolveLocalWebGpu(resolvedGpuMode, requiresWebGpu);
-  const browser = await launchManagedBrowser(puppeteer.default, {
-    headless: true,
-    executablePath,
-    args: buildChromeArgs({ ...size, captureMode: "screenshot", requiresWebGpu }, gpuConfig),
-  });
+  const browser = await launchWithPageNetwork(url, (network) =>
+    launchManagedBrowser(puppeteer.default, {
+      headless: true,
+      executablePath,
+      userDataDir: network.userDataDir,
+      args: [
+        ...buildChromeArgs({ ...size, captureMode: "screenshot", requiresWebGpu }, gpuConfig),
+        ...network.args,
+      ],
+    }),
+  );
   try {
     const page = await browser.newPage();
     await page.setViewport(size);
@@ -669,7 +678,7 @@ async function captureGhostOnionSkin(
   )) as string;
   const b64 = String(dataUrl).replace(/^data:image\/png;base64,/, "");
   if (!b64) throw new Error("ghost composite returned no data");
-  writeFileSync(outPath, Buffer.from(b64, "base64"));
+  replaceFileAtomically(outPath, Buffer.from(b64, "base64"));
   return outPath;
 }
 
@@ -723,11 +732,9 @@ async function captureRenderedSvgStrip(
     height: size.height,
     label: `${cameraLabel(camera)}  ·  filmstrip  ·  ${times.length} frames${windowStr}`,
   });
-  await page.evaluate((svg: string) => document.body.insertAdjacentHTML("beforeend", svg), markup);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 60));
-  const output = await page.screenshot({ type: "png" });
+  const output = await screenshotOnBlankPage(page, (blank) => blank.setContent(markup));
   if (!output) throw new Error("screenshot returned no data");
-  writeFileSync(outPath, output as Uint8Array);
+  replaceFileAtomically(outPath, Buffer.from(output, "base64"));
   return outPath;
 }
 
@@ -770,7 +777,7 @@ async function captureMarkerOnionSkin(
 
   const buf = await page.screenshot({ type: "png" });
   if (!buf) throw new Error("screenshot returned no data");
-  writeFileSync(outPath, buf as Uint8Array);
+  replaceFileAtomically(outPath, buf as Uint8Array);
   return outPath;
 }
 
