@@ -29,8 +29,7 @@ const DOWNLOADS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: `${STUDIO_PAGE}/download`,
   win32: `${STUDIO_PAGE}/download?os=windows`,
 };
-// Debian and Ubuntu get the .deb: its sandbox works where Ubuntu 24.04+ stops the AppImage's before the window opens.
-const linuxDownload = () =>
+const debOnDebianFamilyElseAppImage = () =>
   `${STUDIO_PAGE}/download?os=${detectLinuxDistro().family === "debian" ? "deb" : "linux"}`;
 
 export type DownloadSource = "cli" | "browser-editor";
@@ -43,7 +42,7 @@ export const desktopDownloadUrl = (
   platform = process.platform,
   src: DownloadSource = "cli",
 ): string | null => {
-  const url = platform === "linux" ? linuxDownload() : DOWNLOADS[platform];
+  const url = platform === "linux" ? debOnDebianFamilyElseAppImage() : DOWNLOADS[platform];
   return url ? tagged(url, src) : null;
 };
 
