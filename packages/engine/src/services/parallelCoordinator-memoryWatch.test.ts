@@ -210,19 +210,20 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
   });
 
   it("stops counting a worker's browser once that worker has finished and closed it", async () => {
-    // Worker 0 sits at 10 GB and captures its 60 frames first; worker 1 then climbs to 9 GB alone, under the
-    // 18 GiB mark. Worker 1 is held back by the frame count, not by a timer, so the order is the same everywhere.
+    // Worker 0 sits at 10 GB and captures its 40 frames first; workers 1 and 2 then climb to 7 GB each, under
+    // the 18 GiB mark together but over it with worker 0's closed browser. They are held back by the frame count,
+    // not by a timer, so the order is the same everywhere.
     let firstWorkerFrames = 0;
     let firstWorkerDone!: () => void;
     const afterFirstWorker = new Promise<void>((resolve) => (firstWorkerDone = resolve));
     const { outcome, captured } = await capture(
-      2,
+      3,
       (worker, mb) => {
-        if (worker === 1) return mb + 100;
-        if (++firstWorkerFrames === 60) firstWorkerDone();
+        if (worker !== 0) return mb + 100;
+        if (++firstWorkerFrames === 40) firstWorkerDone();
         return 10_000;
       },
-      (worker) => (worker === 1 ? afterFirstWorker : undefined),
+      (worker) => (worker === 0 ? undefined : afterFirstWorker),
     );
 
     expect(outcome).toBeUndefined();

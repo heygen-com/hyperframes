@@ -9,6 +9,7 @@ import type {
   ExtractedFrames,
 } from "@hyperframes/engine";
 import {
+  CaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
   executeParallelCapture,
@@ -411,6 +412,17 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
 
     expect(outcome).toBeUndefined();
     expect(retryBatches.map((batch) => batch.length)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("does not retry a failure of another kind whose text quotes the stop", async () => {
+    const quoted = new CaptureFailure({
+      kind: "authoring",
+      message: `[Parallel] Capture failed: Worker 0: page said "capture memory limit reached"`,
+    });
+    const { outcome, retryBatches } = await capture(quoted);
+
+    expect(outcome).toBe(quoted);
+    expect(retryBatches).toHaveLength(0);
   });
 
   it("fails on a second stop without another retry", async () => {

@@ -1285,12 +1285,7 @@ export function createCaptureMemoryWatch(
 
 const CAPTURE_MEMORY_STOP_SIZES = /(\d+) browsers at \d+ MB of (\d+) MB, largest (\d+) MB/;
 
-/**
- * Workers to retry with after the pool's own memory stop: as many as fit at the largest browser's size when it
- * stopped, and always fewer than were running. One when the sizes cannot be read from the message. Undefined for
- * any other failure. The sizes are one sample of browsers that may still have been growing, so a retry can be
- * stopped too.
- */
+/** Workers to retry with after the pool's own memory stop; one when its message carries no sizes. */
 export function captureMemoryRetryWorkers(error: unknown): number | undefined {
   const message = error instanceof Error ? error.message : "";
   if (!/capture memory limit reached/i.test(message)) return undefined;

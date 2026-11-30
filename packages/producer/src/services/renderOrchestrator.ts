@@ -1614,7 +1614,10 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
 
       // The pool stopped itself before memory ran out: capture the missing frames once more with the browsers
       // that fit. A second stop fails below.
-      const fitWorkers = memoryRetriesUsed === 0 ? captureMemoryRetryWorkers(error) : undefined;
+      const fitWorkers =
+        memoryRetriesUsed === 0 && failure.kind === "memory_exhaustion"
+          ? captureMemoryRetryWorkers(error)
+          : undefined;
       if (options.allowRetry && currentWorkers > 1 && fitWorkers !== undefined) {
         memoryRetriesUsed++;
         const nextWorkers = Math.min(fitWorkers, currentWorkers - 1);
