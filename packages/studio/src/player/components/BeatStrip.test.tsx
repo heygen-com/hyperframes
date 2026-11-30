@@ -192,6 +192,29 @@ describe("BeatStrip gesture ownership", () => {
     expectCancelledBeatDrag();
   });
 
+  // fails without the fix: a sealed preview taking the keyboard blurred the window mid-drag, which
+  // cancelled the drag though the person never left the page.
+  it("keeps a drag when focus moves into a frame on the page", () => {
+    mountBeatStrip();
+    const host = document.body.appendChild(document.createElement("div"));
+    const frame = host.attachShadow({ mode: "open" }).appendChild(document.createElement("iframe"));
+    startBeatDrag();
+    act(() => {
+      frame.focus();
+      window.dispatchEvent(new Event("blur"));
+    });
+    releaseBeatDrag();
+    expectCommittedBeatAt(1.4);
+  });
+
+  it("cancels without mutation when the window loses focus", () => {
+    mountBeatStrip();
+    startBeatDrag();
+    act(() => window.dispatchEvent(new Event("blur")));
+    releaseBeatDrag();
+    expectCancelledBeatDrag();
+  });
+
   it("cancels without mutation when the captured music source disappears", () => {
     mountBeatStrip();
     startBeatDrag();

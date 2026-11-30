@@ -14,8 +14,8 @@ import {
   calculateObjectFitUv,
   createColorGradingRuntime,
   installAuthoredOpacityCapture,
-  type RuntimeColorGradingApi,
 } from "./colorGrading";
+import type { RuntimeColorGradingApi } from "./colorGradingApi";
 import { registerFrameSource } from "./frameSources";
 
 let lastUniform1f: ReturnType<typeof vi.fn> | null = null;

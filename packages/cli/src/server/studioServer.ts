@@ -56,7 +56,12 @@ import {
 import { mountShareRoutes } from "./shareRoutes.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import {
+  outsideAssetsAllowed,
+  outsideAssetsAllowedOff,
+  outsideAssetsDecisionOff,
+} from "../utils/receivedRender.js";
+import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { lintHtmlOutOfProcess } from "../utils/lintHtmlWorker.js";
@@ -91,7 +96,6 @@ import {
   carriesOAuthReturn,
   inertRefusal,
   refuseOAuthReturn,
-  RANGE_NOT_RENDERED,
 } from "@hyperframes/studio-server";
 import { encoderJobOptions } from "@hyperframes/studio-server/encoder-options";
 import { isLinkFreeWithinProject } from "@hyperframes/studio-server/safe-path";
@@ -529,7 +533,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const project: ResolvedProject = { id: projectId, dir: projectDir, title: projectId };
   let cachedProjectSignature: string | null = null;
+  let cachedOutsideAssets: { allowed: boolean; inputs: Map<string, string> } | null = null;
+  let refreshingOutsideAssets: Promise<boolean> | null = null;
   watcher.addListener((changedPath) => {
+    cachedOutsideAssets = null;
     if (changedPath === "." || affectsProjectSignature(projectDir, join(projectDir, changedPath))) {
       cachedProjectSignature = null;
     }
@@ -584,6 +591,21 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewWarnings.add(line);
     console.warn(`[studio] ${line}`);
   };
+  const previewOutsideAssetsAllowed = async (dir: string): Promise<boolean> => {
+    if (resolve(dir) !== resolve(projectDir)) return outsideAssetsAllowedOff(dir, warnPreviewOnce);
+    const kept = cachedOutsideAssets;
+    if (kept && (await inputsUnchanged(kept.inputs)) && cachedOutsideAssets === kept)
+      return kept.allowed;
+    refreshingOutsideAssets ??= outsideAssetsDecisionOff(projectDir, warnPreviewOnce)
+      .then((decision) => {
+        cachedOutsideAssets = decision;
+        return decision.allowed;
+      })
+      .finally(() => {
+        refreshingOutsideAssets = null;
+      });
+    return refreshingOutsideAssets;
+  };
 
   const adapter: PreviewApiAdapter = {
     history: () => (hostAppOwnsHistory ? null : projectHistory()),
@@ -600,6 +622,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewDocuments: previewDocumentStore(projectDir),
 
     resolveProject: (id: string) => (id === projectId ? project : null),
+
+    outsideAssetsAllowed: previewOutsideAssetsAllowed,
 
     async bundle(dir, options): Promise<string | null> {
       try {
@@ -636,7 +660,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const preparedDirs = [gifOutputDir, gifDownloadDir, heifOutputDir];
       if (!preparedDirs.every((dir) => isLinkFreeWithinProject(project.dir, dir)))
         return injectDeterministicFontFaces(html);
-      const allowOutsideFiles = outsideAssetsAllowed(project.dir, undefined, warnPreviewOnce);
+      const allowOutsideFiles = await previewOutsideAssetsAllowed(project.dir);
       const { html: htmlWithJpegs } = await prepareHeifImageInputs(html, {
         projectDir: project.dir,
         downloadDir: gifDownloadDir,
@@ -698,15 +722,6 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           error: "Studio server is shutting down",
         };
       }
-      if (opts.range) {
-        return {
-          id: opts.jobId,
-          status: "failed",
-          progress: 0,
-          outputPath: opts.outputPath,
-          error: RANGE_NOT_RENDERED,
-        };
-      }
       // The render POST is a request boundary like any other. Without this an
       // already-open Studio tab keeps rendering under the posture cached when
       // the server booted.
@@ -765,6 +780,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             ...(manualEditsRenderScript ? { renderBodyScripts: [manualEditsRenderScript] } : {}),
             ...(opts.composition ? { entryFile: opts.composition } : {}),
             ...(opts.variables ? { variables: opts.variables } : {}),
+            ...(opts.range ? { range: opts.range } : {}),
             ...encoderJobOptions(opts),
             ...(opts.useGpu ? { useGpu: true } : {}),
             ...(opts.pageMotionBlur ? { pageMotionBlur: opts.pageMotionBlur } : {}),

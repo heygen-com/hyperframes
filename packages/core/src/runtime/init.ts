@@ -35,6 +35,8 @@ import {
   heldByMedia,
   notePlaybackFrame,
   noteDisplayScale,
+  readMotionBlurSummary,
+  readPreviewFrameShape,
   watchMediaFetches,
 } from "./playbackHealth";
 import { hasFrozenPicture } from "./frozenPicture";
@@ -134,7 +136,9 @@ import {
   isRenderMode,
   maybeProxyProactively,
   standInCaptureStill,
+  showStillWhenDue,
   decideFileTurn,
+  playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
   retryPreviewCopies,
@@ -195,7 +199,8 @@ import {
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
-import { createColorGradingRuntime, type RuntimeColorGradingApi } from "./colorGrading";
+import { createColorGradingRuntime } from "./colorGrading";
+import type { RuntimeColorGradingApi } from "./colorGradingApi";
 import { COLOR_GRADING_AUTHORED_OPACITY_ATTR } from "../colorGrading";
 import { initVfx, paintVfx, rebuildLostVfx } from "./vfx";
 import { watchSceneWebglContexts } from "./webglContextRecovery";
@@ -980,8 +985,10 @@ export function initSandboxRuntimeModular(): void {
     // this runtime currently validates.
     if (forcedWidth) document.documentElement.style.width = forcedWidth;
     if (forcedHeight) document.documentElement.style.height = forcedHeight;
-    if (forcedWidth) document.body.style.width = forcedWidth;
-    if (forcedHeight) document.body.style.height = forcedHeight;
+    if (document.body) {
+      if (forcedWidth) document.body.style.width = forcedWidth;
+      if (forcedHeight) document.body.style.height = forcedHeight;
+    }
   };
 
   const sanitizeCompositionDurationAttributes = () => {
@@ -3638,7 +3645,10 @@ export function initSandboxRuntimeModular(): void {
           currentTime,
           loadsAhead && dueAtLoopStart(rawNode, visibleAt),
         );
-      if (isMediaElement(rawNode)) standInCaptureStill(rawNode, isVisibleNow);
+      if (isMediaElement(rawNode)) {
+        standInCaptureStill(rawNode, isVisibleNow);
+        showStillWhenDue(rawNode, isVisibleNow);
+      }
       if (!isMediaElement(rawNode) && !isImageElement(rawNode)) decidedTimedClip = true;
       if (isVideoElement(rawNode) || isImageElement(rawNode)) {
         colorGradingRuntime?.setSourceVisibility(rawNode, isVisibleNow);
@@ -4093,6 +4103,9 @@ export function initSandboxRuntimeModular(): void {
     lastVisibilityPassSeconds = state.currentTime;
   };
 
+  let lastHandledPlaySeq = 0;
+  let lastPostedPlaySeq = 0;
+
   const postState = (force: boolean) => {
     // Every transport mutation — play, pause, seek, renderSeek, a control-bridge
     // command, the player's own state posts — ends in a forced post. That makes
@@ -4108,12 +4121,14 @@ export function initSandboxRuntimeModular(): void {
       frame !== state.bridgeLastPostedFrame ||
       (state.isPlaying || bufferingFor.length > 0) !== state.bridgeLastPostedPlaying ||
       state.bridgeMuted !== state.bridgeLastPostedMuted ||
+      lastHandledPlaySeq !== lastPostedPlaySeq ||
       now - state.bridgeLastPostedAt >= state.bridgeMaxPostIntervalMs;
     if (!shouldPost) return;
     state.bridgeLastPostedFrame = frame;
     state.bridgeLastPostedPlaying = state.isPlaying || bufferingFor.length > 0;
     state.bridgeLastPostedMuted = state.bridgeMuted;
     state.bridgeLastPostedAt = now;
+    lastPostedPlaySeq = lastHandledPlaySeq;
     postRuntimeMessage({
       source: "hf-preview",
       type: "state",
@@ -4124,6 +4139,7 @@ export function initSandboxRuntimeModular(): void {
       buffering: bufferingFor.length > 0,
       muted: state.bridgeMuted,
       playbackRate: state.playbackRate,
+      playSeq: lastHandledPlaySeq,
     });
   };
 
@@ -4409,7 +4425,7 @@ export function initSandboxRuntimeModular(): void {
     // Per-instance scoped values: data-var-* / --{id} bindings inside scenes. Idempotent.
     applyVariableBindings(document);
     // An unregistered vfx chain paints nothing and logs nothing, so re-scan the new DOM.
-    initVfx(document.body, state.canonicalFps);
+    initVfx(document.body ?? document.documentElement, state.canonicalFps);
     initMotionBlur();
     return captionsApplied;
   };
@@ -4710,7 +4726,7 @@ export function initSandboxRuntimeModular(): void {
         }
       }
     };
-    initVfx(document.body, state.canonicalFps);
+    initVfx(document.body ?? document.documentElement, state.canonicalFps);
     initMotionBlur();
     applyFetchedCaptionOverrides(captionOverrides, captionHosts, rewindCaptionTimelines);
     releaseDetachedMedia();
@@ -5119,11 +5135,11 @@ export function initSandboxRuntimeModular(): void {
     colorGradingRuntime = null;
   });
   // Per-pixel effect chains: compile once here, repaint on every seek below.
-  initVfx(document.body, state.canonicalFps);
+  initVfx(document.body ?? document.documentElement, state.canonicalFps);
   initMotionBlur();
   registerRuntimeCleanup(
     watchSceneWebglContexts(() => {
-      rebuildLostVfx(document.body);
+      rebuildLostVfx(document.body ?? document.documentElement);
       // Effects paint on seeks only. A playing transport redraws the scene itself on its next tick.
       if (clock.isPlaying()) {
         paintVfx(state.currentTime);
@@ -6420,6 +6436,7 @@ export function initSandboxRuntimeModular(): void {
               !stoppedReceivingData(el) &&
               (hasFrameSource(el) || isPlayableTrack(el)) &&
               !stillStandsIn(el) &&
+              !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
               !webAudio.ownsElement(el),
           )
@@ -6527,6 +6544,9 @@ export function initSandboxRuntimeModular(): void {
           mediaClipsInWindow.find(
             ({ el }) => el.tagName === "VIDEO" && !el.paused && el.readyState < 3,
           )?.el;
+        const audioEl = mediaClipsInWindow.find(
+          ({ el }) => el.tagName === "AUDIO" && !el.paused && !el.muted && el.volume > 0,
+        )?.el;
         notePlaybackFrame({
           nowMs,
           filmTime: t,
@@ -6539,6 +6559,8 @@ export function initSandboxRuntimeModular(): void {
           frozen: hasFrozenPicture(mediaClipsInWindow, t),
           clock: clock.followedClock(),
           layoutKey: `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}`,
+          audio: audioEl ? { el: audioEl, time: audioEl.currentTime } : null,
+          readMotionBlur: readMotionBlurSummary,
         });
       }
       // During a paused Studio manual-edit drag, the draft writer owns the
@@ -6838,8 +6860,10 @@ export function initSandboxRuntimeModular(): void {
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
   state.controlBridgeHandler = installRuntimeControlBridge({
-    onPlay: () => {
+    onPlay: (playSeq) => {
+      if (playSeq !== undefined) lastHandledPlaySeq = playSeq;
       player.play();
+      if (lastPostedPlaySeq !== lastHandledPlaySeq) postState(true);
       emitAnalyticsEvent("composition_played", { time: player.getTime() });
     },
     onPause: () => {
@@ -6977,11 +7001,13 @@ export function initSandboxRuntimeModular(): void {
         type: "preview-facts",
         facts: {
           sceneCount: windowScenes.length,
-          mountedElementCount: document.body.querySelectorAll("*").length,
+          mountedElementCount:
+            (document.body ?? document.documentElement)?.querySelectorAll("*").length ?? 0,
           durationSeconds: clock.getDuration(),
           videos: describeVideoSources(),
           lighterAt: lighterLevels(),
           copiesReady: copiesReady(),
+          frameShape: readPreviewFrameShape(),
         },
       }),
     onSetPreviewQuality: (level) => {

@@ -266,12 +266,14 @@ export interface CraftFrame {
   /** A data-hold element is on screen: stillness here is deliberate. */
   held: boolean;
   painted: boolean;
+  presence: number;
   coveredBy?: string;
   signature: string;
 }
 
 export interface CraftFilm {
   soundSources: number;
+  blankAllowed: boolean;
 }
 
 export type MotionSpecResolution =
@@ -333,6 +335,7 @@ export interface CheckAuditDriver {
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
+  stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
 }
 
 export interface CheckScreenshot {

@@ -43,6 +43,7 @@ function pressOptions(element: HTMLElement) {
     selectionRef: ref(selection as unknown as DomEditSelection),
     overlayRectRef: ref({ left: 0, top: 0, width: 240, height: 160, editScaleX: 1, editScaleY: 1 }),
     boxRef: ref(document.createElement("div")),
+    handlesRef: { current: null },
     overlayRef: ref(null),
     iframeRef: ref(null),
     gestureRef: ref<GestureState | null>(null),
@@ -171,6 +172,7 @@ describe("a rotate on a page that loads GSAP", () => {
       selectionRef: ref(selection as unknown as DomEditSelection),
       overlayRectRef: ref({ left: 0, top: 0, width: 50, height: 40, editScaleX: 1, editScaleY: 1 }),
       boxRef: ref(document.createElement("div")),
+      handlesRef: { current: null },
       overlayRef: ref(null),
       iframeRef: ref(null),
       gestureRef: ref<GestureState | null>(null),
@@ -226,6 +228,7 @@ describe("a rotate press on an element a GSAP tween turns", () => {
       selectionRef: ref(selection as unknown as DomEditSelection),
       overlayRectRef: ref({ left: 0, top: 0, width: 50, height: 40, editScaleX: 1, editScaleY: 1 }),
       boxRef: ref(document.createElement("div")),
+      handlesRef: { current: null },
       overlayRef: ref(null),
       iframeRef: ref(null),
       gestureRef: ref<GestureState | null>(null),
@@ -252,9 +255,10 @@ describe("a rotate press on an element a GSAP tween turns", () => {
 describe("a corner resize on a frame Studio scripts", () => {
   it("pins its centre by the grow the sealed frame would report, so both modes save the same offset", async () => {
     const { measureLiveGrow } = await import("./previewGestureStartRead");
-    const element = document.createElement("div");
     const iframe = document.createElement("iframe");
-    document.body.append(element, iframe);
+    document.body.append(iframe);
+    const element = iframe.contentDocument!.createElement("div");
+    iframe.contentDocument!.body.append(element);
     const overlay = document.createElement("div");
     const opts = {
       ...pressOptions(element),

@@ -60,7 +60,8 @@ import {
   type MotionFrame,
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
-import { auditCraft } from "./craftAudit.js";
+import type { StageProbe } from "./blankSpan.js";
+import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
@@ -922,15 +923,18 @@ function detectSweepStatic(
 }
 
 // The signature reads DOM channels, which miss paint such as SVG mask and clip contents, stroke dashes and
-// canvas or WebGL pixels. Before calling a sweep still, the rendered frames get the last word. A change counts
+// canvas or WebGL pixels, so frames get the last word, every one taken before any is compared. A change counts
 // only if the first time still renders its first frame: wall-clock paint (an unregistered rAF loop) is no seek.
 async function framesMoved(driver: CheckAuditDriver, times: number[]): Promise<boolean> {
   const [firstTime, ...rest] = times;
-  if (firstTime === undefined) return false;
+  if (firstTime === undefined || rest.length === 0) return false;
   const first = await frameAt(driver, firstTime);
-  for (const time of rest) {
-    if (!(await driver.framesDiffer(first, await frameAt(driver, time)))) continue;
-    return !(await driver.framesDiffer(first, await frameAt(driver, firstTime)));
+  const later: string[] = [];
+  for (const time of rest) later.push(await frameAt(driver, time));
+  const firstAgain = await frameAt(driver, firstTime);
+  for (const frame of later) {
+    if (await driver.framesDiffer(first, frame))
+      return !(await driver.framesDiffer(first, firstAgain));
   }
   return false;
 }
@@ -1582,6 +1586,23 @@ function wholeCompositionKeepsMoving(assertions: MotionAssertion[]): boolean {
   );
 }
 
+async function craftFilmFacts(
+  driver: CheckAuditDriver,
+): Promise<Pick<CraftAuditInput, "soundSources" | "blankAllowed">> {
+  if (!driver.collectCraftFilm) return { soundSources: null, blankAllowed: true };
+  const { soundSources, blankAllowed } = await driver.collectCraftFilm();
+  return { soundSources, blankAllowed };
+}
+
+function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
+  const { stageIsEmpty } = driver;
+  if (!stageIsEmpty) return undefined;
+  return async (time) => {
+    await driver.seek(time, true);
+    return stageIsEmpty(() => driver.captureFrame());
+  };
+}
+
 function disabledCraft(): CraftResult {
   return { enabled: false, step: 0, samples: 0, findings: [] };
 }
@@ -1696,9 +1717,7 @@ export async function runAuditGrid(
           frames: collected.craftFrames,
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
-          soundSources: analysing.collectCraftFilm
-            ? (await analysing.collectCraftFilm()).soundSources
-            : null,
+          ...(await craftFilmFacts(analysing)),
           stillnessJudgedElsewhere:
             noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
         },
@@ -1707,6 +1726,7 @@ export async function runAuditGrid(
           if (!analysing.collectCraftFrame) throw new Error("craft sampling unavailable");
           return analysing.collectCraftFrame(time);
         },
+        stageProbe(analysing),
       )
     : disabledCraft();
   if (options.components?.length) {

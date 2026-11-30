@@ -132,6 +132,47 @@ describe("probeAssetCodec", () => {
     });
   });
 
+  // fails without the fix: a 10-bit or 4:2:2/4:4:4 H.264 file read as playable, so Chrome showed a blank card and the
+  // server refused the copy that would have played.
+  it.each(["yuv420p10le", "yuv422p", "yuv444p", "yuv444p10le"])(
+    "takes an H.264 file in %s for one browsers cannot decode, as ProRes",
+    async (pixFmt) => {
+      const project = tmpProject();
+      const videoPath = join(project, "clip.mp4");
+      writeFileSync(videoPath, "fake video bytes");
+
+      const facts = await probeAssetCodec(
+        videoPath,
+        makeRunner({ [videoPath]: { codecName: "h264", pixFmt } }),
+      );
+
+      expect(facts?.browserHostile).toBe(true);
+      expect(facts?.representativeMime).toBeNull();
+      expect(shouldPrewarmProxy(facts!)).toBe(true);
+      expect(decideMediaProxyEligibility(facts)).toEqual({ eligible: true });
+    },
+  );
+
+  it.each(["yuv420p", "yuvj420p"])(
+    "keeps an 8-bit 4:2:0 H.264 file (%s) as it is",
+    async (pixFmt) => {
+      const project = tmpProject();
+      const videoPath = join(project, "clip.mp4");
+      writeFileSync(videoPath, "fake video bytes");
+
+      const facts = await probeAssetCodec(
+        videoPath,
+        makeRunner({ [videoPath]: { codecName: "h264", pixFmt } }),
+      );
+
+      expect(facts?.browserHostile).toBe(false);
+      expect(decideMediaProxyEligibility(facts)).toEqual({
+        eligible: false,
+        reason: "browser_safe_codec",
+      });
+    },
+  );
+
   it("treats VP9 as conditionally hostile so unsupported browsers can request a proxy", async () => {
     const project = tmpProject();
     const videoPath = join(project, "clip.webm");
@@ -179,6 +220,7 @@ describe("probeAssetCodec", () => {
       browserHostile: true,
       representativeMime: null,
       hasAlpha: true,
+      pixelFormat: "yuva444p10le",
     });
   });
 

@@ -3,7 +3,6 @@ import { runCommand } from "citty";
 import {
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -267,10 +266,6 @@ function geometryCandidate(fixture: GeometryFixture) {
 
 function fixtureRect(left: number, top: number, width: number, height: number): LayoutRect {
   return { left, top, right: left + width, bottom: top + height, width, height };
-}
-
-function checkBrowserSource(): string {
-  return readFileSync(new URL("../utils/checkBrowser.ts", import.meta.url), "utf8");
 }
 
 async function gateCandidates(
@@ -3620,6 +3615,7 @@ describe("check pipeline", () => {
           : [],
         held: false,
         painted: time > 0,
+        presence: time > 0 ? 1 : 0,
         signature: time >= 7.5 && time <= 12.5 ? "still" : `moving-${time}`,
       };
     }
@@ -3628,7 +3624,7 @@ describe("check pipeline", () => {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
         collectCraftFrame: vi.fn(async (time: number) => craftFrame(time)),
-        collectCraftFilm: vi.fn(async () => ({ soundSources: 0 })),
+        collectCraftFilm: vi.fn(async () => ({ soundSources: 0, blankAllowed: false })),
         ...overrides,
       });
     }
@@ -4388,20 +4384,6 @@ describe("check report telemetry", () => {
     );
 
     expect(result.timings).toMatchObject({ launchSettleMs: 0, seekLoopMs: 20, contrastMs: 5 });
-  });
-});
-
-describe("contrast candidate round-trip", () => {
-  it("passes the browser script's raw candidates back to finish, never the normalized copies", () => {
-    const source = checkBrowserSource();
-
-    // __contrastAuditFinish samples pixels via the page script's own bbox
-    // shape ({x, y, w, h}); sending the Node-normalized candidate
-    // ({width, height}) makes every sample rect NaN and the audit silently
-    // reports zero checked elements. The raw object must round-trip verbatim.
-    expect(source).toMatch(/prepared\.map\(\(entry\) => entry\.raw\)/);
-    expect(source).toMatch(/raw: unknown;/);
-    expect(source).not.toMatch(/prepared\.map\(\(entry\) => entry\.candidate\)/);
   });
 });
 

@@ -16,6 +16,7 @@ export interface SealedPreviewFrame {
   /** The frame's window as Studio sees it: only `postMessage` answers, and it reaches the runtime. */
   frame: Record<string, unknown>;
   reload: () => void;
+  dispose: () => void;
 }
 
 export function sealedPreviewFrame(
@@ -50,7 +51,7 @@ export function sealedPreviewFrame(
     agent = installMarkedEditingAgent(parent);
     iframe.dispatchEvent(new Event("load"));
   };
-  return { iframe, frame, reload };
+  return { iframe, frame, reload, dispose: () => agent.dispose() };
 }
 
 export type PortRequest = { id?: unknown; kind?: unknown; params?: unknown };
