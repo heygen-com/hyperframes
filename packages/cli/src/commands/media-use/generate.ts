@@ -38,7 +38,7 @@ export const examples: Example[] = [
   ],
   [
     "The person's own HeyGen avatar look saying a script in their chosen voice, on Avatar 6",
-    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
+    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --model heygen-avatar-6 --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
   ],
   [
     "The person in a photo saying a finished voice, which stays as it is",
@@ -83,7 +83,7 @@ export default defineCommand({
     prompt: {
       type: "string",
       description:
-        "What it shows or sounds like (image, video, music); avatar: how the person moves",
+        "What it shows or sounds like (image, video, music); avatar: how the person moves (a photo, or a look on Avatar 6)",
     },
     reference: {
       type: "string",
@@ -118,8 +118,7 @@ export default defineCommand({
     photo: { type: "string", description: "avatar: the person's photo" },
     avatar: {
       type: "string",
-      description:
-        "avatar: the person's own HeyGen avatar look id, instead of --photo; renders on Avatar 6",
+      description: "avatar: the person's own HeyGen avatar look id, instead of --photo",
     },
     script: { type: "string", description: "avatar, voice: the words spoken" },
     voice: {
@@ -138,7 +137,7 @@ export default defineCommand({
     model: {
       type: "string",
       description:
-        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar with --avatar: heygen-avatar-6 (default), heygen-avatar-6-turbo or avatar_iv (a --photo renders on avatar_iv)",
+        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: avatar_iv (default), heygen-avatar-6 or heygen-avatar-6-turbo",
     },
     bpm: { type: "string", description: "music: tempo, 60–180" },
     vocals: {

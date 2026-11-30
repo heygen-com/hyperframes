@@ -56,6 +56,7 @@ export function idempotencyKey(route: string, parts: readonly (string | Buffer)[
 
 class Refused extends Fix {
   status = 0;
+  code = "";
 }
 
 /** Refusals that say nothing about the job: a lost answer may have started it, so a retry keeps its key. */
@@ -112,12 +113,22 @@ function liveKey(key: string, scope: string | null): string {
   return sent;
 }
 
+function errorOf(body: unknown): Record<string, unknown> {
+  if (!isRecord(body)) return {};
+  return isRecord(body.error) ? body.error : body;
+}
+
+function codeOf(body: unknown): string {
+  const err = errorOf(body);
+  return String(err.code ?? err.failure_code ?? "");
+}
+
 /** A refused call says what to do: sign in, subscribe, add credits, or change the request. `estimate` is the
  *  caller's own price for the call (what `--plan` prints), named when HeyGen does not say what the step needs. */
 // fallow-ignore-next-line complexity
 async function refusal(status: number, body: unknown, estimate?: number): Promise<Refused> {
-  const err = isRecord(body) && isRecord(body.error) ? body.error : isRecord(body) ? body : {};
-  const code = String(err.code ?? err.failure_code ?? "");
+  const err = errorOf(body);
+  const code = codeOf(body);
   const message = String(err.message ?? err.failure_message ?? "").slice(0, 300);
   const url = typeof err.url === "string" ? err.url : undefined;
   const purchaseClosed = err.url === null;
@@ -220,6 +231,7 @@ async function call(
       throw new Fix(`HeyGen ${err.status} for ${route} with no readable answer`, resume);
     const refused = await refusal(err.status, err.raw, estimate);
     refused.status = err.status;
+    refused.code = codeOf(err.raw);
     throw refused;
   }
   if (data == null) throw new Fix(`HeyGen answered ${route} with no readable answer`, resume);
