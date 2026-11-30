@@ -494,6 +494,21 @@ export function getDrawElementVerificationDetails(
 
 /** Longest the capture waits for one inline background image to decode; it is then left out. */
 export const BACKGROUND_DECODE_TIMEOUT_MS = 15_000;
+/** Longest the page open waits for loaded images to decode; the player-ready limit may shorten it. */
+const IMAGE_DECODE_TIMEOUT_MS = BACKGROUND_DECODE_TIMEOUT_MS;
+
+/** Timed outside the page, whose own timers stop between frames under BeginFrame. */
+async function settlesWithin(work: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  try {
+    return await Promise.race([work.then(() => true), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Wait for inline CSS background images introduced by the latest seek.
@@ -2519,6 +2534,7 @@ export async function waitForImagesReady(
   page: Page,
   timeoutMs: number,
   onUnloaded: (sources: string) => void,
+  onUndecoded?: (sources: string[]) => void,
 ): Promise<boolean> {
   const ready = await pollImagesReady(page, timeoutMs);
   if (!ready) {
@@ -2535,7 +2551,8 @@ export async function waitForImagesReady(
       ),
     );
   }
-  await decodeAllImages(page);
+  const undecoded = await decodeAllImages(page, timeoutMs);
+  if (undecoded.length > 0) onUndecoded?.(undecoded);
   return ready;
 }
 
@@ -2736,20 +2753,29 @@ export function recordBackgroundDecodeTimeouts(
   session: CaptureSession,
   urls: readonly string[] | undefined,
 ): void {
+  recordDecodeTimeouts(session, "background image", urls, BACKGROUND_DECODE_TIMEOUT_MS);
+}
+
+function recordDecodeTimeouts(
+  session: CaptureSession,
+  what: "image" | "background image",
+  urls: readonly string[] | undefined,
+  timeoutMs: number,
+): void {
   // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
   if (!urls?.length) return;
   const sources = [...new Set(urls.map(sanitizeDiagnosticUrl))].sort();
   for (const source of sources) {
     appendBrowserDiagnostic(
       session,
-      `[FrameCapture] background image still decoding after ${BACKGROUND_DECODE_TIMEOUT_MS}ms, captured without it: ${source}`,
+      `[FrameCapture] ${what} still decoding after ${timeoutMs}ms, captured without it: ${source}`,
     );
   }
   recordCaptureWarnings(session, [
     {
       code: "media_readiness_timeout",
-      message: `image media did not finish decoding within ${BACKGROUND_DECODE_TIMEOUT_MS}ms`,
-      details: { mediaType: "image", sources, timeoutMs: BACKGROUND_DECODE_TIMEOUT_MS },
+      message: `image media did not finish decoding within ${timeoutMs}ms`,
+      details: { mediaType: "image", sources, timeoutMs },
     },
   ]);
 }
@@ -2879,27 +2905,28 @@ async function recordLiveMapWarning(session: CaptureSession, page: Page): Promis
 // is what bounds the eviction risk (a re-fetch hits the local file server's
 // disk-backed paging, not S3 over the network).
 //
-// Critical: `decode()` on an in-flight image waits for the fetch to resolve.
-// If `pollImagesReady` timed out with some images still loading (`!complete`),
-// calling `decode()` on them would block here until the network finally
-// completes — or until puppeteer's evaluate timeout fires and throws an
-// uncaught error that aborts the render. Skip in-flight and broken images;
-// only force GPU upload for images that successfully loaded.
-async function decodeAllImages(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const imgs = Array.from(document.querySelectorAll("img"));
+// `decode()` on an in-flight image waits for its fetch, so in-flight and broken images are
+// skipped. Returns the urls still decoding at the limit: their frames are captured as they stand.
+async function decodeAllImages(page: Page, timeoutMs: number): Promise<string[]> {
+  const decoded = page.evaluate(async () => {
+    const pending = new Set<HTMLImageElement>();
+    (window as Window & { __hfDecodingImages?: typeof pending }).__hfDecodingImages = pending;
     await Promise.all(
-      imgs.map((img) => {
-        const ie = img as HTMLImageElement;
-        if (typeof ie.decode !== "function") return Promise.resolve();
-        // Skip still-loading images (in-flight decode() would hang) and
-        // broken images (decode() rejects, but pre-filtering is clearer
-        // than relying on the .catch).
-        if (!ie.complete || ie.naturalWidth === 0) return Promise.resolve();
-        return ie.decode().catch(() => undefined);
+      Array.from(document.querySelectorAll("img"), async (img) => {
+        if (typeof img.decode !== "function" || !img.complete || img.naturalWidth === 0) return;
+        pending.add(img);
+        await img.decode().catch(() => undefined);
+        pending.delete(img);
       }),
     );
   });
+  if (await settlesWithin(decoded, Math.min(timeoutMs, IMAGE_DECODE_TIMEOUT_MS))) return [];
+  return page.evaluate(() =>
+    Array.from(
+      (window as Window & { __hfDecodingImages?: Set<HTMLImageElement> }).__hfDecodingImages ?? [],
+      (img) => img.currentSrc || img.src,
+    ),
+  );
 }
 
 export async function applyVideoMetadataHints(
@@ -3378,13 +3405,23 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     const skipVideoIds = session.options.skipReadinessVideoIds ?? [];
     const [videosReady] = await Promise.all([
       pollVideosReady(page, skipVideoIds, pageReadyTimeout),
-      waitForImagesReady(page, pageReadyTimeout, (failedImages) =>
-        console.warn(
-          terminalText(
-            `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-              `Continuing render. Affected images may appear blank/missing in early frames.`,
+      waitForImagesReady(
+        page,
+        pageReadyTimeout,
+        (failedImages) =>
+          console.warn(
+            terminalText(
+              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                `Continuing render. Affected images may appear blank/missing in early frames.`,
+            ),
           ),
-        ),
+        (sources) =>
+          recordDecodeTimeouts(
+            session,
+            "image",
+            sources,
+            Math.min(pageReadyTimeout, IMAGE_DECODE_TIMEOUT_MS),
+          ),
       ),
       page.evaluate(`document.fonts?.ready`),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
@@ -3525,13 +3562,23 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     const bfSkipVideoIds = session.options.skipReadinessVideoIds ?? [];
     const [bfVideosReady] = await Promise.all([
       pollVideosReady(page, bfSkipVideoIds, pageReadyTimeout),
-      waitForImagesReady(page, pageReadyTimeout, (failedImages) =>
-        console.warn(
-          terminalText(
-            `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-              `Continuing render. Affected images may appear blank/missing in early frames.`,
+      waitForImagesReady(
+        page,
+        pageReadyTimeout,
+        (failedImages) =>
+          console.warn(
+            terminalText(
+              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                `Continuing render. Affected images may appear blank/missing in early frames.`,
+            ),
           ),
-        ),
+        (sources) =>
+          recordDecodeTimeouts(
+            session,
+            "image",
+            sources,
+            Math.min(pageReadyTimeout, IMAGE_DECODE_TIMEOUT_MS),
+          ),
       ),
       page.evaluate(`document.fonts?.ready`),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
@@ -4387,7 +4434,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
     await Promise.all([
       pollVideosReady(page, skipVideoIds, pageReadyTimeout),
       pollImagesReady(page, pageReadyTimeout).then((ready) =>
-        ready ? decodeAllImages(page) : undefined,
+        ready ? decodeAllImages(page, pageReadyTimeout) : undefined,
       ),
       page.evaluate(`document.fonts?.ready`),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
