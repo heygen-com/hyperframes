@@ -25,6 +25,16 @@ import {
   previewStopCommandFor,
 } from "./desktopApp.js";
 
+// Only the distro probe is faked, so each Linux case says which family it runs on.
+let linuxFamily = "fedora";
+vi.mock("../browser/linuxDeps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browser/linuxDeps.js")>()),
+  detectLinuxDistro: () => ({ family: linuxFamily, isWsl: false }),
+}));
+afterEach(() => {
+  linuxFamily = "fedora";
+});
+
 const LIVE = { ready: true, platform: "darwin" as const, env: {}, installed: () => true };
 const MAC_DOWNLOAD = "https://hyperframes.studio/studio/download?src=cli";
 const MAC_HINT = `Keep editing by chatting with Framey in the HyperFrames desktop app → ${MAC_DOWNLOAD}`;
@@ -577,6 +587,21 @@ describe("desktopHint", () => {
   it("points to the download while gated, and when the app is missing", () => {
     expect(desktopHint(process.cwd(), { ...mac, ready: false, installed: true })).toBe(MAC_HINT);
     expect(desktopHint(process.cwd(), { ...mac, ready: true, installed: false })).toBe(MAC_HINT);
+  });
+
+  it("offers Debian and Ubuntu the .deb, other Linux systems the AppImage", () => {
+    const hint = (family: string) => {
+      linuxFamily = family;
+      return desktopHint(process.cwd(), {
+        env: {},
+        platform: "linux",
+        installed: false,
+        tty: true,
+      });
+    };
+    expect(hint("debian")).toContain("/studio/download?os=deb&src=cli");
+    expect(hint("arch")).toContain("/studio/download?os=linux&src=cli");
+    expect(hint("unknown")).toContain("/studio/download?os=linux&src=cli");
   });
 
   it("offers the Linux and Windows builds there, and nothing where there is no build", () => {
