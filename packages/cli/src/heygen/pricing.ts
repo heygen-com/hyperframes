@@ -68,7 +68,10 @@ const HF_VIDEO_REF_768P_PER_S = 50;
 const HF_VIDEO_EXTRA_IMAGE = 20;
 // A minute at 1080p as [photo, look]: the API's self-serve USD and the price book's HyperFrames credits
 // (experiment-framework price_book rules.json, aiv-api-* and hf-avatar-iv-video-* rows, 2026-11-30).
-const AVATAR_PER_MIN: Record<AvatarModel, { label: string; usd: number[]; hf: number[] }> = {
+const AVATAR_PER_MIN: Record<
+  AvatarModel,
+  { label: string; usd: [number, number]; hf: [number, number] }
+> = {
   avatar_iv: { label: "Avatar IV", usd: [2.31, 4.83], hf: [1155, 2415] },
   "heygen-avatar-6": { label: "Avatar 6", usd: [6, 6], hf: [3000, 3000] },
   "heygen-avatar-6-turbo": { label: "Avatar 6 Turbo", usd: [3, 3], hf: [1500, 1500] },
@@ -139,9 +142,9 @@ export function priceOf(r: GenerateRequest): Price {
       const rate = AVATAR_PER_MIN[avatarModel(r)];
       const look = r.avatar ? 1 : 0;
       return at(
-        (seconds * rate.usd[look]!) / 60,
-        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${rate.usd[look]!.toFixed(2)} a minute`,
-        (seconds * rate.hf[look]!) / 60,
+        (seconds * rate.usd[look]) / 60,
+        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${rate.usd[look].toFixed(2)} a minute`,
+        (seconds * rate.hf[look]) / 60,
       );
     }
     case "cutout":
