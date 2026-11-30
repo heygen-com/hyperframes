@@ -9,6 +9,28 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.3"
+  description="Released - 2026-11-30"
+  tags={["Release", "Producer", "Core"]}
+>
+Render logs now show how long each of the five warm-up frames took, so a render given fewer workers can be explained. Naming an element with very long text is also faster.
+
+## Fixes
+
+- **Core:** Naming an element with a very long text reads only its start ([fbf985217b](https://github.com/heygen-com/hyperframes/commit/fbf985217be09946d88089e26954ae200c223c07), [#9138](https://github.com/heygen-com/hyperframes/pull/9138)).
+
+## Performance
+
+- **Producer:** Report each calibration sample's capture time ([bdb01eb4ee](https://github.com/heygen-com/hyperframes/commit/bdb01eb4eec944f39ad3bac3350a7d6477d9d8da), [#9140](https://github.com/heygen-com/hyperframes/pull/9140)).
+
+## Docs & Examples
+
+- The free-agents videos load from static.heygen.ai ([29b84deed0](https://github.com/heygen-com/hyperframes/commit/29b84deed0e89808beb34b0ddf26e2eb1967d55a), [#9141](https://github.com/heygen-com/hyperframes/pull/9141)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.2...v0.10.3).
+</Update>
+
+<Update
   label="HyperFrames v0.10.2"
   description="Released - 2026-11-30"
   tags={["Release", "Studio", "CLI", "Core"]}
