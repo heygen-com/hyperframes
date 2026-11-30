@@ -1,7 +1,7 @@
 import { encodePng } from "@hyperframes/engine/alpha-blit";
 import { describe, expect, it } from "vitest";
 import type { Rgba } from "../commands/contrast-bg.js";
-import { createFrameComparer, framePixels, isOneColor } from "./framePixels.js";
+import { createFrameComparer, cropFrame, framePixels, isOneColor } from "./framePixels.js";
 
 // A 20x20 frame of one colour, its first `marked` pixels another.
 function frame(color: Rgba, marked = 0, mark: Rgba = [255, 255, 255, 255], width = 20): string {
@@ -44,5 +44,29 @@ describe("isOneColor", () => {
     ["something on the stage", frame([10, 20, 30, 255], 16), false],
   ])("reads %s", (_, png, empty) => {
     expect(isOneColor(framePixels(png), [10, 20, 30, 255])).toBe(empty);
+  });
+});
+
+describe("cropFrame", () => {
+  it("draws each pixel of the box scale times as wide and tall", () => {
+    const crop = cropFrame(
+      framePixels(frame(BLACK, 1, [10, 20, 30, 255])),
+      { x: 0.4, y: 0, width: 1.2, height: 1 },
+      3,
+    );
+    const { width, height, data } = framePixels(crop.toString("base64"));
+    expect([width, height]).toEqual([6, 3]);
+    for (let y = 0; y < 3; y++) {
+      const at = y * 6 * 4;
+      expect([...data.subarray(at + 8, at + 12)]).toEqual([10, 20, 30, 255]);
+      expect([...data.subarray(at + 12, at + 16)]).toEqual(BLACK);
+    }
+  });
+
+  it("keeps a box that spills over the frame inside it", () => {
+    const pixels = framePixels(frame(BLACK));
+    const crop = cropFrame(pixels, { x: 15, y: -5, width: 50, height: 500 }, 1);
+    const { width, height } = framePixels(crop.toString("base64"));
+    expect([width, height]).toEqual([5, 20]);
   });
 });
