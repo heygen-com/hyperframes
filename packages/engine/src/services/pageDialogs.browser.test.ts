@@ -6,7 +6,15 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
-import { closeCaptureSession, createCaptureSession, initializeSession } from "./frameCapture.js";
+import type { Dialog, Page } from "puppeteer-core";
+import {
+  closeCaptureSession,
+  createCaptureSession,
+  createStaticVerificationPage,
+  initializeSession,
+  type CaptureSession,
+} from "./frameCapture.js";
+import { answerPageDialogs } from "./openPage.js";
 
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
@@ -41,7 +49,7 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
   });
 
-  async function open(page: string) {
+  async function withSession<T>(page: string, use: (session: CaptureSession) => Promise<T>) {
     html = page;
     const session = await createCaptureSession(
       origin,
@@ -51,17 +59,22 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
       {
         forceScreenshot: true,
         enableBrowserPool: false,
+        pageNavigationTimeout: 5_000,
         playerReadyTimeout: READY_MS,
         protocolTimeout: 15_000,
       },
     );
     try {
-      await initializeSession(session);
-      return session.warnings;
+      return await use(session);
     } finally {
       await closeCaptureSession(session);
     }
   }
+  const open = (page: string) =>
+    withSession(page, async (session) => {
+      await initializeSession(session);
+      return session.warnings;
+    });
 
   it("opens a page that shows none", async () => {
     expect(await open(film("", image))).toEqual([]);
@@ -81,4 +94,46 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
     },
     60_000,
   );
+
+  it("opens the still-frame check's own page when it shows an alert", async () => {
+    const title = await withSession(film("", `<script>alert("x")</script>`), async (session) => {
+      const page = await createStaticVerificationPage(session);
+      return page.evaluate("document.querySelector('h1').textContent");
+    });
+    expect(title).toBe("film");
+  }, 60_000);
+
+  const answered = `prompt("x")`;
+  const ownAnswer = (page: Page) => page.on("dialog", (dialog) => void dialog.accept("mine"));
+
+  it("leaves a dialog to a caller that answers it, and answers itself once that caller stops", async () => {
+    const answers = await withSession(film("", ""), async (session) => {
+      const { page } = session;
+      await initializeSession(session);
+      const own = (dialog: Dialog) => void dialog.accept("mine");
+      page.on("dialog", own);
+      const during = await page.evaluate(answered);
+      page.off("dialog", own);
+      return [during, await page.evaluate(answered)];
+    });
+    expect(answers).toEqual(["mine", null]);
+  }, 60_000);
+
+  it("leaves a dialog to a caller that asked to answer before the page was opened", async () => {
+    const own = await withSession(film("", ""), async (session) => {
+      ownAnswer(session.page);
+      await initializeSession(session);
+      return session.page.evaluate(answered);
+    });
+    expect(own).toBe("mine");
+  }, 60_000);
+
+  it("listens once however often a page is prepared", async () => {
+    const listeners = await withSession(film("", ""), async ({ page }) => {
+      answerPageDialogs(page);
+      answerPageDialogs(page);
+      return [page.listenerCount("dialog"), await page.evaluate(answered)];
+    });
+    expect(listeners).toEqual([1, null]);
+  }, 60_000);
 });

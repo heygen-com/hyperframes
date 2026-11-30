@@ -49,8 +49,14 @@ function waitForExitStatus(browser: Browser): Promise<ExitStatus | undefined> {
   });
 }
 
-export function answerPageDialogs(page: Pick<Page, "on">): void {
+const answeredPages = new WeakSet<object>();
+
+export function answerPageDialogs(page: Pick<Page, "on" | "listenerCount">): void {
+  if (answeredPages.has(page)) return;
+  answeredPages.add(page);
   page.on("dialog", (dialog) => {
+    const callerAnswers = page.listenerCount("dialog") > 1;
+    if (callerAnswers) return;
     const asksToStay = dialog.type() === "beforeunload";
     const answered = asksToStay ? dialog.accept() : dialog.dismiss();
     answered.catch(() => undefined);
@@ -75,4 +81,10 @@ export async function openPage(browser: Browser): Promise<Page> {
     (await newLivePage(browser)) ?? (browser.connected ? await newLivePage(browser) : undefined);
   if (page) return page;
   throw new PageTabLostError(browser, await waitForExitStatus(browser));
+}
+
+export async function openFilmPage(browser: Browser): Promise<Page> {
+  const page = await openPage(browser);
+  answerPageDialogs(page);
+  return page;
 }

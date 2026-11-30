@@ -74,7 +74,7 @@ import {
   type BrowserLease,
   type CaptureMode,
 } from "./browserManager.js";
-import { answerPageDialogs, openPage } from "./openPage.js";
+import { openFilmPage } from "./openPage.js";
 import {
   boundedPageText,
   keptWithinBudget,
@@ -1719,7 +1719,7 @@ async function constructCaptureSession(
   } = input;
   const { browser, captureMode } = browserLease;
 
-  const page = await openPage(browser);
+  const page = await openFilmPage(browser);
   onPageCreated(page);
   // Cap the existing session's inspection buffer; new sessions have separate buffers.
   const frame = page.mainFrame();
@@ -3212,7 +3212,6 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
   // prefix so page-context observability is visible in producer stderr.
-  answerPageDialogs(page);
   page.on("console", (msg: ConsoleMessage) => {
     const type = msg.type();
     const text = msg.text();
@@ -4346,8 +4345,7 @@ interface StaticVerificationDependencies {
  * are contained to this disposable page and cannot corrupt sequential capture.
  */
 export async function createStaticVerificationPage(session: CaptureSession): Promise<Page> {
-  const page = await openPage(session.browser);
-  answerPageDialogs(page);
+  const page = await openFilmPage(session.browser);
   const pageNavigationTimeout =
     session.config?.pageNavigationTimeout ?? DEFAULT_CONFIG.pageNavigationTimeout;
   const pageReadyTimeout = session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
