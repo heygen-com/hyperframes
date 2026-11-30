@@ -16,8 +16,7 @@ function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
 }
 
-/** Whether a live process, this one or another, holds the copy at `cachePath`. */
-export function copyIsHeld(cachePath: string): boolean {
+export function aLiveProcessHoldsCopy(cachePath: string): boolean {
   return ownerIsAlive(lockPathFor(cachePath));
 }
 

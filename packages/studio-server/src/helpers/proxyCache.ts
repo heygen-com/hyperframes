@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
-import { copyIsHeld } from "./proxyLock.js";
+import { aLiveProcessHoldsCopy } from "./proxyLock.js";
 import { isLinkFreeWithinProject } from "./safePath.js";
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024 * 1024;
@@ -87,7 +87,7 @@ function leftoverIsDead(
   const staged = STAGED_INPUT_NAME.exec(name);
   if (staged && now - modifiedAt >= staleTempMs) {
     const copies = [...PROXY_EXTENSIONS].map((ending) => join(cacheDir, `${staged[1]}${ending}`));
-    return !protectedPaths.has(join(cacheDir, name)) && !copies.some(copyIsHeld);
+    return !protectedPaths.has(join(cacheDir, name)) && !copies.some(aLiveProcessHoldsCopy);
   }
   const piece = TRANSCODER_PIECE_NAME.exec(name);
   if (!piece) return now - modifiedAt >= staleTempMs;
