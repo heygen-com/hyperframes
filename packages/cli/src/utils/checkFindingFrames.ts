@@ -11,6 +11,8 @@ import type {
 } from "./checkTypes.js";
 
 export const MAX_FINDING_FRAME_TIMES = 60;
+export const MAX_CONTRAST_TIMES = 5;
+export const MAX_FINDING_INSPECTIONS = 300;
 
 type FramedSection = "layout" | "contrast";
 const FRAMED_SECTIONS: readonly FramedSection[] = ["layout", "contrast"];
@@ -39,7 +41,8 @@ export function selectFindingFrames(
         : [],
     ),
   ).sort((a, b) => severityRank(a.finding) - severityRank(b.finding));
-  const contrastTimes = new Set(contrastCandidates.map((candidate) => candidate.time));
+  const sampled = new Set(contrastCandidates.map((candidate) => candidate.time));
+  const contrastTimes = new Set([...sampled].slice(0, MAX_CONTRAST_TIMES));
   const layoutTimes = new Set<number>();
   const findings: FramedFinding[] = [];
   let skipped = 0;
@@ -104,15 +107,20 @@ export function findingFrameRequests(
     }),
     ...contrastCandidates,
   ];
-  return plan.requests.map((request) => {
-    const targets = new Map<string, CheckInspectTarget>();
-    for (const anchor of anchors) {
-      if (anchor.time !== request.time) continue;
-      const target = inspectTargetOf(anchor);
-      targets.set(inspectionKey(request.time, target), target);
-    }
-    return { ...request, inspect: [...targets.values()] };
-  });
+  const requested = new Set(plan.requests.map((request) => request.time));
+  const targets = new Map<string, { time: number; target: CheckInspectTarget }>();
+  for (const anchor of anchors) {
+    if (targets.size >= MAX_FINDING_INSPECTIONS) break;
+    if (!requested.has(anchor.time)) continue;
+    const target = inspectTargetOf(anchor);
+    targets.set(inspectionKey(anchor.time, target), { time: anchor.time, target });
+  }
+  return plan.requests.map((request) => ({
+    ...request,
+    inspect: [...targets.values()].flatMap(({ time, target }) =>
+      time === request.time ? [target] : [],
+    ),
+  }));
 }
 
 /** Copies each framed finding with its frame path, time and any inspection; every other field is untouched. */
