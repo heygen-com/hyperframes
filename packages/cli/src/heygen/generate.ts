@@ -220,10 +220,12 @@ export function avatarModel(r: Pick<GenerateRequest, "model">): AvatarModel {
   return model ?? AVATAR_DEFAULT;
 }
 
+const NAMED_MISSING = new Set(["avatar_not_found", "voice_not_found", "asset_not_found"]);
+
 export function avatar6Refusal(r: GenerateRequest, err: unknown): Fix | undefined {
   if (r.type !== "avatar" || !isAvatar6(avatarModel(r))) return undefined;
-  const status = err instanceof Fix && "status" in err ? err.status : undefined;
-  if (status !== 404) return undefined;
+  if (!(err instanceof Fix) || !("status" in err) || err.status !== 404) return undefined;
+  if ("code" in err && NAMED_MISSING.has(String(err.code))) return undefined;
   return new Fix(
     "Avatar 6 is not on for this account yet (HeyGen answered 404); nothing was charged",
     "run the same command with --model avatar_iv",

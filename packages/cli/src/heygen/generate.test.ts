@@ -1317,7 +1317,35 @@ describe("generate", () => {
     } as const;
     expect(avatar6Refusal(photo, notFound)).toBeInstanceOf(Fix);
     expect(avatar6Refusal({ ...look, model: "avatar_iv" }, notFound)).toBeUndefined();
+    const named = Object.assign(new Fix("HeyGen 404 avatar_not_found", "fix the request"), {
+      status: 404,
+      code: "avatar_not_found",
+    });
+    expect(avatar6Refusal(look, named)).toBeUndefined();
     expect(avatar6Refusal(look, Object.assign(notFound, { status: 402 }))).toBeUndefined();
+  });
+
+  it("keeps HeyGen's own words for a look id it does not know, on Avatar 6 too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "avatar_not_found", message: "Avatar not found: typo" },
+          }),
+          { status: 404 },
+        ),
+    );
+    await expect(
+      generate({
+        type: "avatar",
+        avatar: "typo",
+        model: "heygen-avatar-6",
+        script: "hi",
+        voice: "v1",
+        out: join(project, "assets/typo.mp4"),
+      }),
+    ).rejects.toThrow("Avatar not found: typo");
   });
 
   it("prices an avatar at the engine it sends", () => {
