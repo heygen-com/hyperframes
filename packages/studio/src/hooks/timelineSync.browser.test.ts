@@ -127,6 +127,7 @@ it.each(MODES)(
     });
     type Host = { timeline: MountedTimeline };
     const playhead = () => page.evaluate(() => (window as unknown as Host).timeline.playhead());
+    const edits = () => page.evaluate(() => (window as unknown as Host).timeline.editTime());
     const frameTime = () =>
       frame.evaluate(() =>
         (window as unknown as { __player: { getTime(): number } }).__player.getTime(),
@@ -137,9 +138,14 @@ it.each(MODES)(
     await page.evaluate(() => (window as unknown as Host).timeline.play());
     await expect.poll(playhead, { timeout: 10_000 }).toBeGreaterThan(1);
     await page.evaluate(() => (window as unknown as Host).timeline.pause());
+    // fails without the fix: a sealed playhead stopped at the last time the frame had said before the pause.
+    const gaps = async () => {
+      const shown = await frameTime();
+      return [await playhead(), await edits()].map((at) => Math.abs(at - shown));
+    };
     await expect
-      .poll(async () => Math.abs((await playhead()) - (await frameTime())), { timeout: 5_000 })
-      .toBeLessThan(0.05);
+      .poll(async () => Math.max(...(await gaps())), { timeout: 5_000 })
+      .toBeLessThan(0.001);
     await page.evaluate(() => (window as unknown as Host).timeline.seek(2.5));
     await expect.poll(frameTime, { timeout: 5_000 }).toBeCloseTo(2.5, 2);
     expect(await playhead()).toBeCloseTo(2.5, 2);
