@@ -379,8 +379,15 @@ describe("resolveProxy on a source that changes", () => {
     vi.doMock("node:fs/promises", async (importOriginal) => {
       const real = await importOriginal<typeof import("node:fs/promises")>();
       const open = (async (...args: Parameters<typeof real.open>) => {
-        if (args[1] === "r" && String(args[0]).includes(".in-")) put(String(args[0]));
-        return real.open(...args);
+        const file = await real.open(...args);
+        const found = file.stat;
+        if (String(args[0]).includes(".in-"))
+          file.stat = ((options) => {
+            file.stat = found;
+            put(String(args[0]));
+            return file.stat(options);
+          }) as typeof found;
+        return file;
       }) as typeof real.open;
       return { ...real, open, default: { ...real, open } };
     });
@@ -392,6 +399,45 @@ describe("resolveProxy on a source that changes", () => {
       vi.doUnmock("node:fs/promises");
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "converts nothing through a link put in the copy's place, wherever it points later",
+    async () => {
+      const { calls, projectDir, changed, copies } = await setUp();
+      const [twin, other] = ["twin.mov", "other.mov"].map((name) => join(projectDir, name));
+      writeFileSync(twin!, "source-bytes");
+      writeFileSync(other!, "another file");
+      let staged = "";
+      const pointAt = (target: string) => (rmSync(staged), symlinkSync(target, staged));
+      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      vi.doMock("node:fs/promises", () => {
+        const open = (async (...args: Parameters<typeof real.open>) => {
+          const isStaged = basename(String(args[0])).startsWith(".in-");
+          if (isStaged && staged) pointAt(twin!);
+          const file = await real.open(...args);
+          if (isStaged) staged = String(args[0]);
+          return file;
+        }) as typeof real.open;
+        return { ...real, open, default: { ...real, open } };
+      });
+      try {
+        vi.resetModules();
+        const { resolveProxy } = await import("./proxyTranscoder.js");
+        const made = resolveProxy(projectDir, join(projectDir, "clip.mov"), "h264").catch(
+          (error: unknown) => error,
+        );
+        await flush();
+        pointAt(other!);
+        const read = readFileSync(staged, "utf8");
+        pointAt(twin!);
+        if (calls[0]) succeed(calls[0], read);
+        expect(await made).toEqual(changed);
+        expect(copies()).toEqual([]);
+      } finally {
+        vi.doUnmock("node:fs/promises");
+      }
+    },
+  );
 
   it("keeps no piece made while another file had the converter's input's name", async () => {
     const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);

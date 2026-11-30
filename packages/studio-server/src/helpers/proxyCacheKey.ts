@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { type FileHandle, open } from "node:fs/promises";
+import { type FileHandle, lstat, open } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { formatPreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
-import { isProjectCacheFileAsync, readProjectCacheFileAsync } from "./safePath.js";
+import {
+  isProjectCacheFileAsync,
+  missingAsUndefined,
+  readProjectCacheFileAsync,
+} from "./safePath.js";
 
 const COPY_NAME = /^[0-9a-f]{64}\.(?:mp4|webm)$/;
 
@@ -40,36 +44,42 @@ export function contentCopyKey(
   return digest(bytesHash, version, variant, boxPart(box));
 }
 
-/** Null unless `copyPath` holds, at the version given back, the bytes of the `checked` file. */
+/** The copy of a checked file, held open from its first byte: `isStill` is false once its name or bytes moved on. */
+export interface StagedCopy {
+  bytesHash: string;
+  isStill: () => Promise<boolean>;
+  close: () => Promise<void>;
+}
+
+/** Null unless `copyPath` is a new file holding the bytes of the `checked` one; the caller closes what it gets. */
 export async function copyCheckedSource(
   sourcePath: string,
   checked: string,
   copyPath: string,
   signal: AbortSignal,
-): Promise<{ bytesHash: string; version: string } | null> {
+): Promise<StagedCopy | null> {
   const file = await open(sourcePath, "r");
+  let copy: FileHandle | undefined;
+  let staged: StagedCopy | null = null;
   try {
     const isChecked = async () => (await openVersion(file)) === checked;
     if (!(await isChecked())) return null;
-    const copy = await open(copyPath, "wx", 0o600);
-    let bytesHash: string;
-    try {
-      bytesHash = await hashOf(file, signal, async (chunk) => {
-        for (let at = 0; at < chunk.length; ) at += (await copy.write(chunk, at)).bytesWritten;
-      });
-    } finally {
-      await copy.close();
-    }
-    const made = await open(copyPath, "r");
-    try {
-      const version = await openVersion(made);
-      const same = (await hashOf(made, signal)) === bytesHash && (await isChecked());
-      return same ? { bytesHash, version } : null;
-    } finally {
-      await made.close();
-    }
+    const made = (copy = await open(copyPath, "wx+", 0o600));
+    const bytesHash = await hashOf(file, signal, async (chunk) => {
+      for (let at = 0; at < chunk.length; ) at += (await made.write(chunk, at)).bytesWritten;
+    });
+    const version = await openVersion(made);
+    const { dev, ino } = await made.stat({ bigint: true });
+    const isStill = async () => {
+      const named = await lstat(copyPath, { bigint: true }).catch(missingAsUndefined);
+      return named?.dev === dev && named.ino === ino && (await openVersion(made)) === version;
+    };
+    if ((await hashOf(made, signal)) !== bytesHash || !(await isStill())) return null;
+    if (!(await isChecked())) return null;
+    return (staged = { bytesHash, isStill, close: () => made.close() });
   } finally {
     await file.close();
+    if (!staged) await copy?.close();
   }
 }
 

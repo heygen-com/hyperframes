@@ -32,6 +32,7 @@ import { cleanupProxyCache } from "./proxyCache.js";
 import {
   contentCopyKey,
   copyCheckedSource,
+  type StagedCopy,
   contentIndexPath,
   fastCopyKey,
   fastIndexPath,
@@ -1163,22 +1164,19 @@ async function transcodeToCache(
       `.in-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
     stagedInputs.add(checkedPath);
+    let copied: StagedCopy | null = null;
     try {
-      const copied = await copyCheckedSource(
+      copied = await copyCheckedSource(
         absoluteSourcePath,
         job.version,
         checkedPath,
         job.abandoned.signal,
       );
       if (!copied) throw sourceChanged();
+      const { bytesHash, isStill } = copied;
       const contentIndex = contentIndexPath(
         cacheDir,
-        contentCopyKey(
-          copied.bytesHash,
-          PROXY_PARAMS_VERSION,
-          keyVariant(variant, limitSeconds),
-          box,
-        ),
+        contentCopyKey(bytesHash, PROXY_PARAMS_VERSION, keyVariant(variant, limitSeconds), box),
       );
       const sameContent = await readCopyIndex(projectDir, contentIndex);
       if (sameContent) {
@@ -1211,7 +1209,9 @@ async function transcodeToCache(
           {
             path: checkedPath,
             from: absoluteSourcePath,
-            stillChecked: () => sameVersion(checkedPath, copied.version),
+            stillChecked: async () => {
+              if (!(await isStill())) throw sourceChanged();
+            },
           },
           tempPath,
           chunks,
@@ -1233,6 +1233,7 @@ async function transcodeToCache(
       }
     } finally {
       stagedInputs.delete(checkedPath);
+      await copied?.close();
       rmSync(checkedPath, { force: true });
     }
   } finally {
