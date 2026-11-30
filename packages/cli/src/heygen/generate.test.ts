@@ -1348,6 +1348,50 @@ describe("generate", () => {
     ).rejects.toThrow("Avatar not found: typo");
   });
 
+  describe("a 404 on an Avatar 6 render", () => {
+    const refused = () =>
+      new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), {
+        status: 404,
+      });
+    const render = (model: string, start: () => Response, keys: (string | null)[] = []) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return refused();
+        keys.push(new Headers(init.headers).get("idempotency-key"));
+        return start();
+      });
+      const look = { type: "avatar", avatar: "look-6", script: "hi", voice: "v1" } as const;
+      const out = join(project, "assets/a6-404.mp4");
+      return settled(generate({ ...look, model, out }).catch((err: unknown) => err));
+    };
+    beforeEach(() => {
+      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", mkdtempSync(join(tmpdir(), "hf-a6-404-test-")));
+    });
+
+    it.each(["heygen-avatar-6", "heygen-avatar-6-turbo"])(
+      "never says a started %s job was not charged, and a re-run resumes it",
+      async (model) => {
+        const keys: (string | null)[] = [];
+        const started = () => json({ data: { video_id: "v1", status: "pending" } });
+        const err = await render(model, started, keys);
+        expect(err).toBeInstanceOf(Fix);
+        expect(`${err}`).toContain("v1");
+        expect(`${err}`).not.toContain("nothing was charged");
+        expect((err as Fix).fix).toContain("run the same command again");
+        await render(model, started, keys);
+        expect(keys).toEqual([expect.any(String), keys[0]]);
+      },
+    );
+
+    it.each(["heygen-avatar-6", "heygen-avatar-6-turbo"])(
+      "says a %s job refused at its start was not charged, and to use Avatar IV",
+      async (model) => {
+        const err = await render(model, refused);
+        expect(`${err}`).toContain("nothing was charged");
+        expect((err as Fix).fix).toBe("run the same command with --model avatar_iv");
+      },
+    );
+  });
+
   it("prices an avatar at the engine it sends", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
     const look = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
