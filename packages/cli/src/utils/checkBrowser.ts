@@ -1849,7 +1849,7 @@ async function collectContrast(
   try {
     const raw = await prepareContrast(page, time);
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
-    prepared = parsePreparedContrast(raw, motion);
+    prepared = parsePreparedContrast(raw, motion, time);
     if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
     // Measured with the glyphs hidden, so the annotated overview below is always a second shot.
     const { shot, region } = await measurementShot(page, prepared);
@@ -2055,12 +2055,16 @@ function textRegion(
 function parsePreparedContrast(
   raw: unknown[],
   motion: (ContrastMotionSample | null)[],
+  time: number,
 ): PreparedContrast[] {
   return raw.flatMap((value, index) => {
     if (!isRecord(value)) return [];
     const candidate = parseContrastCandidate(Reflect.get(value, "candidate"));
     const anchor = parseAnchor(Reflect.get(value, "anchor"));
-    return candidate && anchor ? [{ candidate, anchor, motion: motion[index] ?? null }] : [];
+    // Never the page's own: each distinct time becomes a seek.
+    return candidate && anchor
+      ? [{ candidate, anchor: { ...anchor, time }, motion: motion[index] ?? null }]
+      : [];
   });
 }
 

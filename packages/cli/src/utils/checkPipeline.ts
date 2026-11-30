@@ -20,6 +20,7 @@ import {
 import { findingAtRoot, findingElementKey, groupSampledFindings } from "./checkFindings.js";
 import { safeZoneEdgesCrossed, safeZoneLabel, safeZonesFor, type SafeZone } from "./safeZones.js";
 import {
+  MAX_CONTRAST_TIMES,
   MAX_FINDING_FRAME_TIMES,
   selectFindingFrames,
   withFindingFrameFields,
@@ -144,9 +145,9 @@ export const DEFAULT_CHECK_OPTIONS: CheckOptions = {
 
 /** Pick at most five evenly-strided points from the already-merged layout grid. */
 export function selectContrastTimes(grid: number[]): number[] {
-  if (grid.length <= 5) return [...grid];
-  return Array.from({ length: 5 }, (_, index) => {
-    const selected = Math.floor((index * (grid.length - 1)) / 4);
+  if (grid.length <= MAX_CONTRAST_TIMES) return [...grid];
+  return Array.from({ length: MAX_CONTRAST_TIMES }, (_, index) => {
+    const selected = Math.floor((index * (grid.length - 1)) / (MAX_CONTRAST_TIMES - 1));
     return grid[selected] ?? grid[0] ?? 0;
   });
 }
