@@ -18,6 +18,7 @@ const closers: Array<() => void> = [];
 afterEach(() => {
   closers.splice(0).forEach((close) => close());
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
 });
 
 function opaqueFrame(
@@ -50,7 +51,18 @@ describe("holdPreviewStage", () => {
       op: "hold",
       acts: [act("a"), act("b")],
       ...opts,
+      expiresAt: expect.any(Number),
     });
+  });
+
+  it("tells the frame when it stops waiting, so a hold read later is not done", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const { iframe, handed } = opaqueFrame(() => ({ op: "late" }));
+    expect(await holdPreviewStage(iframe, [act("a")], { ...opts, timeoutMs: 240 })).toBeNull();
+    expect(handed).toHaveBeenCalledWith(
+      "stage-act",
+      expect.objectContaining({ op: "hold", expiresAt: 1_000_240 }),
+    );
   });
 
   it.each([
