@@ -162,6 +162,7 @@ afterEach(() => {
   vi.resetModules();
   vi.doUnmock("node:child_process");
   vi.doUnmock("@hyperframes/parsers/ff-binaries");
+  vi.doUnmock("./safePath.js");
   delete process.env.HYPERFRAMES_PROXY_MAX_CONCURRENCY;
   delete process.env.HYPERFRAMES_PROXY_MAX_QUEUE;
 });
@@ -855,6 +856,52 @@ describe("resolveProxy", () => {
     expect(calls).toHaveLength(2);
     succeed(calls[1]!);
     expect(await larger).not.toBe(made);
+  });
+
+  it("makes a borrowed copy at its own size when the larger job it borrowed is dropped before the smaller ask joins it", async () => {
+    let dropOnCheck: { path: string; drop: () => void } | null = null;
+    vi.doMock("./safePath.js", async (importOriginal) => {
+      const real = await importOriginal<typeof import("./safePath.js")>();
+      return {
+        ...real,
+        isProjectCacheFileAsync: async (root: string, file: string) => {
+          if (dropOnCheck?.path === file) {
+            const armed = dropOnCheck;
+            dropOnCheck = null;
+            armed.drop();
+          }
+          return real.isProjectCacheFileAsync(root, file);
+        },
+      };
+    });
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const large = { width: 724, height: 430 };
+    const leaving = new AbortController();
+
+    const left = resolveProxy(projectDir, sourcePath, "h264", large, { signal: leaving.signal });
+    void left.catch(() => undefined);
+    await flush();
+    expect(calls).toHaveLength(1);
+    dropOnCheck = {
+      path: await getProxyCachePath(projectDir, sourcePath, "h264", large),
+      drop: () => {
+        leaving.abort();
+        calls[0]!.proc.emit("close", null, "SIGTERM");
+      },
+    };
+    const small = resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 });
+    await flush();
+
+    expect(dropOnCheck).toBeNull();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]!.args.join(" ")).toContain("724/iw");
+    expect(calls[1]!.args.join(" ")).not.toContain("608/iw");
+    succeed(calls[1]!);
+    await small;
   });
 
   it("uses Chromium-compatible VP8 alpha args and a distinct WebM cache path", async () => {

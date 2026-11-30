@@ -224,13 +224,22 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
-/** The copy for this source: the one at its fast name, the one its fast index names, or where a new one goes. */
 async function getCanonicalProxyCachePath(
   source: CanonicalProxySource,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
   limitSeconds?: number,
 ): Promise<string> {
+  return (await findCopy(source, variant, box, limitSeconds)).path;
+}
+
+/** The copy for this source and its box: at its fast name, its fast index, a larger copy, or where a new one goes. */
+async function findCopy(
+  source: CanonicalProxySource,
+  variant: ProxyVariant,
+  box: PreviewProxyBox | undefined,
+  limitSeconds: number | undefined,
+): Promise<{ path: string; box?: PreviewProxyBox }> {
   const key = await fastCopyKey(
     source.sourcePath,
     PROXY_PARAMS_VERSION,
@@ -245,7 +254,7 @@ async function getCanonicalProxyCachePath(
   const exact = (await isProjectCacheFileAsync(source.projectDir, made))
     ? made
     : ((await readCopyIndex(source.projectDir, fastIndexPath(made))) ?? made);
-  if (!box) return exact;
+  if (!box) return { path: exact };
   const family = await fastCopyKey(
     source.sourcePath,
     PROXY_PARAMS_VERSION,
@@ -259,8 +268,10 @@ async function getCanonicalProxyCachePath(
     inFlight.has(exact) ||
     (await isProjectCacheFileAsync(source.projectDir, made))
   )
-    return exact;
-  return (await largerCopyMadeOrMaking(source.projectDir, sized, box, exact)) ?? exact;
+    return { path: exact, box };
+  return (
+    (await largerCopyMadeOrMaking(source.projectDir, sized, box, exact)) ?? { path: exact, box }
+  );
 }
 
 /** Boxed copies this process was asked for, per source version: a smaller ask is served by one made or being made. */
@@ -271,14 +282,15 @@ async function largerCopyMadeOrMaking(
   sized: Map<string, PreviewProxyBox>,
   box: PreviewProxyBox,
   exact: string,
-): Promise<string | undefined> {
+): Promise<{ path: string; box: PreviewProxyBox } | undefined> {
   const larger = [...sized]
     .filter(
       ([path, other]) => path !== exact && other.width >= box.width && other.height >= box.height,
     )
     .sort(([, a], [, b]) => a.width * a.height - b.width * b.height);
-  for (const [path] of larger)
-    if (inFlight.has(path) || (await isProjectCacheFileAsync(projectDir, path))) return path;
+  for (const [path, other] of larger)
+    if (inFlight.has(path) || (await isProjectCacheFileAsync(projectDir, path)))
+      return { path, box: other };
   return undefined;
 }
 
@@ -1264,8 +1276,13 @@ async function lookUpCopy(
   limitSeconds: number | undefined,
 ) {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  const cachePath = await getCanonicalProxyCachePath(source, variant, box, limitSeconds);
-  return { source, cachePath, cached: await isProjectCacheFileAsync(source.projectDir, cachePath) };
+  const { path: cachePath, box: copyBox } = await findCopy(source, variant, box, limitSeconds);
+  return {
+    source,
+    cachePath,
+    copyBox,
+    cached: await isProjectCacheFileAsync(source.projectDir, cachePath),
+  };
 }
 
 const askOrder = new Map<string, Promise<unknown>>();
@@ -1305,7 +1322,7 @@ export async function resolveProxy(
   options: ResolveProxyOptions = {},
 ): Promise<string> {
   options.signal?.throwIfAborted();
-  const { source, cachePath, cached } = await reachQueueInAskOrder(
+  const { source, cachePath, copyBox, cached } = await reachQueueInAskOrder(
     projectDir,
     lookUpCopy(projectDir, absoluteSourcePath, variant, box, options.limitSeconds),
   );
@@ -1340,7 +1357,7 @@ export async function resolveProxy(
       source.sourcePath,
       cachePath,
       variant,
-      box,
+      copyBox,
       options.limitSeconds,
     )
       .catch((err: unknown) => {
