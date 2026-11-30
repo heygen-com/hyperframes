@@ -179,14 +179,11 @@ interface Route<Body> extends JobRoute<Body> {
 
 type Asset = AssetId | AssetBase64;
 type Media = (path: string, kind: "image" | "audio" | "video") => Asset;
-/** Stands for a file where a body is built only to be checked or read, never sent. */
 const NO_FILE: Asset = { type: "base64", media_type: "", data: "" };
-/** lipsync, cutout and an avatar's own voice are uploaded first (`assetsOf`), so a body that is sent holds their id. */
 const uploadedId = (asset: Asset): AssetId =>
   asset.type === "asset_id" ? asset : { type: "asset_id", asset_id: "" };
 
-/** What each type's route takes. */
-interface Bodies {
+interface RequestBodies {
   image: ImageCreateRequest;
   video: CreateModelVideoRequest;
   lipsync: CreateLipsyncRequest;
@@ -296,8 +293,7 @@ function imageModel(r: GenerateRequest): string {
   return model;
 }
 
-// --model and --aspect are sent as typed: HeyGen, not this table, says which ones a route takes.
-const ROUTES: { [T in GenerateType]: Route<Bodies[T]> } = {
+const ROUTES: { [T in GenerateType]: Route<RequestBodies[T]> } = {
   image: {
     path: "/v3/images",
     start: (c, body, key, signal) => c.createImage({ body, idempotencyKey: key, signal }),
@@ -462,7 +458,7 @@ function needFile(path: string): void {
 
 const FIT_2048 = "scale='min(2048,iw)':'min(2048,ih)':force_original_aspect_ratio=decrease";
 
-const routeOf = <T extends GenerateType>(type: T): Route<Bodies[T]> => ROUTES[type];
+const routeOf = <T extends GenerateType>(type: T): Route<RequestBodies[T]> => ROUTES[type];
 
 function picturesOf(route: Pick<Route<unknown>, "body">, r: GenerateRequest): string[] {
   const paths: string[] = [];
