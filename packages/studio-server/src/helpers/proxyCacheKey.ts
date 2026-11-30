@@ -16,7 +16,6 @@ function boxPart(box: PreviewProxyBox | undefined): string {
   return box ? formatPreviewProxyBox(box) : "";
 }
 
-/** The file's identity and times to the nanosecond: a replacement differs even with its size and times kept. */
 export function sourceVersion(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
@@ -32,7 +31,6 @@ export function fastCopyKey(
   return digest(sourcePath, checked, version, variant, boxPart(box));
 }
 
-/** What a source holds, by its bytes' hash: a copied project or a re-saved file with the same bytes finds its copy. */
 export function contentCopyKey(
   bytesHash: string,
   version: string,
@@ -42,8 +40,7 @@ export function contentCopyKey(
   return digest(bytesHash, version, variant, boxPart(box));
 }
 
-/** Copies the file the caller checked to `copyPath` and hashes it in that one read, so every later step reads
- * those bytes. Null when the file is not the checked one before or after the read. */
+/** Copies and hashes the checked file in one read; null when the open file is not that version before or after. */
 export async function copyCheckedSource(
   sourcePath: string,
   checked: string,
