@@ -1,0 +1,161 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CaptureFailure, isMemoryExhaustionError } from "./captureFailure.js";
+import type { CaptureSession } from "./frameCapture.js";
+import { createCaptureMemoryWatch } from "./parallelCoordinator.js";
+import type { CaptureOptions } from "../types.js";
+
+const GIB = 1024;
+
+describe("createCaptureMemoryWatch", () => {
+  it("stops once, when the workers' latest samples together pass three quarters of memory", () => {
+    const failures: CaptureFailure[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const watch = createCaptureMemoryWatch((failure) => failures.push(failure), 24 * GIB);
+
+    watch.record(0, { samples: 1, rssLastMb: 6_000 });
+    watch.record(1, { samples: 1, rssLastMb: 6_000 });
+    watch.record(2, { samples: 1, rssLastMb: 6_000 });
+    // A newer sample replaces that worker's last one: 18,000 MB is under the 18,432 MB mark.
+    watch.record(0, { samples: 2, rssLastMb: 6_000 });
+    watch.record(1, { samples: 2 });
+    expect(failures).toHaveLength(0);
+
+    watch.record(2, { samples: 2, rssLastMb: 6_500 });
+    watch.record(2, { samples: 3, rssLastMb: 9_000 });
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.kind).toBe("memory_exhaustion");
+    expect(failures[0]?.message).toBe(
+      "[Parallel] capture memory limit reached: browsers at 18500 MB of 24576 MB",
+    );
+    expect(isMemoryExhaustionError(new Error(failures[0]?.message))).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("does not count a finished worker's closed browser against the ones still capturing", () => {
+    const failures: CaptureFailure[] = [];
+    const watch = createCaptureMemoryWatch((failure) => failures.push(failure), 24 * GIB);
+
+    watch.record(0, { samples: 1, rssLastMb: 9_000 });
+    watch.record(1, { samples: 1, rssLastMb: 9_000 });
+    watch.release(0);
+    watch.record(1, { samples: 2, rssLastMb: 9_500 });
+
+    expect(failures).toHaveLength(0);
+  });
+});
+
+describe("a parallel capture whose browsers keep growing while they capture", () => {
+  // The pool is loaded fresh, so it picks up the stand-in capture session below.
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.resetModules();
+    vi.doUnmock("./frameCapture.js");
+    vi.doUnmock("./systemMemory.js");
+    vi.restoreAllMocks();
+  });
+
+  /** `nextMb` gives a worker's browser memory after each frame; `frameMs` slows a worker's frames down. */
+  async function capture(
+    workers: number,
+    nextMb: (worker: number, mb: number) => number,
+    frameMs: (worker: number) => number = () => 0,
+  ) {
+    const root = mkdtempSync(join(tmpdir(), "hf-memory-watch-"));
+    const captured: number[] = [];
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, dir: string, options: CaptureOptions) => {
+        const worker = Number(dir.slice(dir.lastIndexOf("-") + 1));
+        let rssLastMb = 3_000;
+        return {
+          options,
+          frameMs: frameMs(worker),
+          browserConsoleBuffer: [],
+          chromeMemory: { sampleOnce: async () => {}, stats: () => ({ samples: 1, rssLastMb }) },
+          grow: () => {
+            rssLastMb = nextMb(worker, rssLastMb);
+            options.onMemorySample?.({ samples: 1, rssLastMb });
+          },
+        } as unknown as CaptureSession;
+      }),
+      initializeSession: vi.fn(async () => {}),
+      captureFrame: vi.fn(async (session: CaptureSession, frameIndex: number) => {
+        captured.push(frameIndex);
+        const standIn = session as unknown as { grow: () => void; frameMs: number };
+        standIn.grow();
+        await new Promise((resolve) => setTimeout(resolve, standIn.frameMs));
+        return { path: join(root, `frame_${frameIndex}.png`) };
+      }),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const outcome = await executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        distributeFrames(120, workers, root),
+        { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
+        () => null,
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      return { outcome, captured };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("fails the pool as memory exhaustion before every frame is captured", async () => {
+    // 4 browsers fit at 3 GiB each; at 500 MB a frame they pass 18 GiB together after a few frames each.
+    const { outcome, captured } = await capture(4, (_worker, mb) => mb + 500);
+
+    // The pool was loaded as a fresh module, so its error is told by kind and wording, not by class.
+    expect(outcome).toMatchObject({ kind: "memory_exhaustion" });
+    expect((outcome as Error).message).toMatch(
+      /^\[Parallel\] Capture failed: \[Parallel\] capture memory limit reached: browsers at \d+ MB of 24576 MB; /,
+    );
+    expect(captured.length).toBeLessThan(120);
+  });
+
+  it("captures every frame when the browsers stay under the mark", async () => {
+    const { outcome, captured } = await capture(4, (_worker, mb) => mb + 10);
+
+    expect(outcome).toBeUndefined();
+    expect(captured).toHaveLength(120);
+  });
+
+  it("stops counting a worker's browser once that worker has finished and closed it", async () => {
+    // Worker 0 sits at 10 GB and finishes early; worker 1 then climbs to 9 GB alone, under the 18 GiB mark.
+    const { outcome, captured } = await capture(
+      2,
+      (worker, mb) => (worker === 0 ? 10_000 : mb + 100),
+      (worker) => (worker === 0 ? 0 : 2),
+    );
+
+    expect(outcome).toBeUndefined();
+    expect(captured).toHaveLength(120);
+  });
+
+  it("lets a single worker run on: there is no smaller pool to retry with", async () => {
+    const { outcome, captured } = await capture(1, (_worker, mb) => mb + 500);
+
+    expect(outcome).toBeUndefined();
+    expect(captured).toHaveLength(120);
+  });
+});
