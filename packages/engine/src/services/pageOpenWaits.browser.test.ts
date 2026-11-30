@@ -24,6 +24,10 @@ const film = (head: string, body: string) =>
   `<!doctype html><html><head>${head}</head><body><h1>film</h1>${body}` +
   `<script>window.__hf = { duration: 1, seek() {} }</script></body></html>`;
 const image = `<img src="/picture.gif">`;
+const slowFont = (family: string, url: string) =>
+  `<script>const face = new FontFace("${family}", "url(${url})"); ` +
+  `document.fonts.add(face); face.load().catch(() => {})</script>`;
+const fontStates = `[...document.fonts].map((face) => face.status).join()`;
 
 describe.skipIf(!hasBrowser)("a page that never answers one of the waits before capture", () => {
   let server: Server;
@@ -33,6 +37,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
 
   beforeAll(async () => {
     server = createServer((req, res) => {
+      if (req.url === "/never.woff2") return;
       if (req.url === "/late.woff2") {
         setTimeout(() => res.end(readFileSync(FONT)), READY_MS / 4);
         return;
@@ -48,6 +53,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     outputDir = mkdtempSync(join(tmpdir(), "hf-page-open-"));
   });
   afterAll(() => {
+    server?.closeAllConnections();
     server?.close();
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
   });
@@ -78,35 +84,34 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     expect((await open(film("", image))).warnings).toEqual([]);
   }, 60_000);
 
-  it("names the image that never decodes and opens", async () => {
-    const never = `<script>HTMLImageElement.prototype.decode = () => new Promise(() => {})</script>`;
-    expect((await open(film(never, image))).warnings).toEqual([
-      {
-        code: "media_readiness_timeout",
-        message: `image media did not finish decoding within ${READY_MS}ms`,
-        details: { mediaType: "image", sources: [`${origin}/picture.gif`], timeoutMs: READY_MS },
-      },
-    ]);
-  }, 60_000);
-
   it("captures with a font that arrives within the ready limit", async () => {
-    const late =
-      `<script>const face = new FontFace("Late", "url(/late.woff2)"); ` +
-      `document.fonts.add(face); face.load().catch(() => {})</script>`;
-    const opened = await open(film(late, image), `[...document.fonts].map((f) => f.status).join()`);
+    const opened = await open(film(slowFont("Late", "/late.woff2"), image), fontStates);
     expect(opened).toEqual({ warnings: [], read: "loaded" });
   }, 60_000);
 
-  it("says the fonts never settled and opens", async () => {
-    const never =
-      `<script>Object.defineProperty(document, "fonts", ` +
-      `{ value: { ready: new Promise(() => {}) } })</script>`;
-    expect((await open(film(never, image))).warnings).toEqual([
-      {
-        code: "media_readiness_timeout",
-        message: `page fonts did not finish loading within ${READY_MS}ms`,
-        details: { timeoutMs: READY_MS },
-      },
-    ]);
-  }, 60_000);
+  const neverDecodes = `<script>HTMLImageElement.prototype.decode = () => new Promise(() => {})</script>`;
+  const noFonts = `<script>Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) } })</script>`;
+  it.each([
+    [
+      "the font that never arrives",
+      film(slowFont("Never Font", "/never.woff2"), image),
+      "The font Never Font",
+    ],
+    ["no font when the page cannot list them", film(noFonts, image), "A font"],
+    ["the picture that never decodes", film(neverDecodes, image), "The picture picture.gif"],
+    [
+      "no picture when it has no file name",
+      film(neverDecodes, `<img src="${PIXEL}">`),
+      "A picture",
+    ],
+  ])(
+    "stops and names %s",
+    async (_name, page, what) => {
+      await expect(open(page)).rejects.toMatchObject({
+        name: "PageNotReadyError",
+        message: `${what} didn't load, so the export stopped.`,
+      });
+    },
+    60_000,
+  );
 });

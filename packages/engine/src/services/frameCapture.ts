@@ -508,6 +508,17 @@ async function settlesWithin(work: Promise<unknown>, timeoutMs: number): Promise
   }
 }
 
+const PAGE_ANSWER_TIMEOUT_MS = 5_000;
+
+async function askPage<T>(page: Page, read: () => T): Promise<T | undefined> {
+  let answer: T | undefined;
+  const asked = page.evaluate(read).then((value) => {
+    answer = value as T;
+  });
+  await settlesWithin(asked, PAGE_ANSWER_TIMEOUT_MS).catch(() => undefined);
+  return answer;
+}
+
 /**
  * Wait for inline CSS background images introduced by the latest seek.
  * Resolves with the urls that did not settle in time: they are captured as they stand and not waited on again.
@@ -2648,6 +2659,17 @@ function recordReadiness(session: CaptureSession, warnings: readonly CaptureWarn
   }
 }
 
+/** Thrown when a font or picture has not settled by the ready limit: the video could silently lack it. */
+export class PageNotReadyError extends Error {
+  constructor(what: "font" | "picture", name?: string) {
+    const named = terminalText(name ?? "")
+      .trim()
+      .slice(0, 80);
+    super(`${named ? `The ${what} ${named}` : `A ${what}`} didn't load, so the export stopped.`);
+    this.name = "PageNotReadyError";
+  }
+}
+
 /** Thrown when a frame would show an image that never arrived: the video would silently lack it. */
 export class ImageMissingFromFrameError extends Error {
   constructor(
@@ -2751,29 +2773,20 @@ export function recordBackgroundDecodeTimeouts(
   session: CaptureSession,
   urls: readonly string[] | undefined,
 ): void {
-  recordDecodeTimeouts(session, "background image", urls, BACKGROUND_DECODE_TIMEOUT_MS);
-}
-
-function recordDecodeTimeouts(
-  session: CaptureSession,
-  what: "image" | "background image",
-  urls: readonly string[] | undefined,
-  timeoutMs: number,
-): void {
   // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
   if (!urls?.length) return;
   const sources = [...new Set(urls.map(sanitizeDiagnosticUrl))].sort();
   for (const source of sources) {
     appendBrowserDiagnostic(
       session,
-      `[FrameCapture] ${what} still decoding after ${timeoutMs}ms, captured without it: ${source}`,
+      `[FrameCapture] background image still decoding after ${BACKGROUND_DECODE_TIMEOUT_MS}ms, captured without it: ${source}`,
     );
   }
   recordCaptureWarnings(session, [
     {
       code: "media_readiness_timeout",
-      message: `image media did not finish decoding within ${timeoutMs}ms`,
-      details: { mediaType: "image", sources, timeoutMs },
+      message: `image media did not finish decoding within ${BACKGROUND_DECODE_TIMEOUT_MS}ms`,
+      details: { mediaType: "image", sources, timeoutMs: BACKGROUND_DECODE_TIMEOUT_MS },
     },
   ]);
 }
@@ -2904,7 +2917,7 @@ async function recordLiveMapWarning(session: CaptureSession, page: Page): Promis
 // disk-backed paging, not S3 over the network).
 //
 // `decode()` on an in-flight image waits for its fetch, so in-flight and broken images are
-// skipped. Returns the urls still decoding at the limit: their frames are captured as they stand.
+// skipped. Returns the urls still decoding at the limit, or one empty url if the page no longer answers.
 async function decodeAllImages(page: Page, timeoutMs: number): Promise<string[]> {
   const decoded = page.evaluate(async () => {
     const pending = new Set<HTMLImageElement>();
@@ -2919,12 +2932,13 @@ async function decodeAllImages(page: Page, timeoutMs: number): Promise<string[]>
     );
   });
   if (await settlesWithin(decoded, timeoutMs)) return [];
-  return page.evaluate(() =>
+  const pending = await askPage(page, () =>
     Array.from(
       (window as Window & { __hfDecodingImages?: Set<HTMLImageElement> }).__hfDecodingImages ?? [],
       (img) => img.currentSrc || img.src,
     ),
   );
+  return pending ?? [""];
 }
 
 export async function applyVideoMetadataHints(
@@ -2969,21 +2983,24 @@ export async function applyVideoMetadataHints(
   );
 }
 
-/** A page whose fonts never settle is captured with the fonts it has, and the session says so. */
-async function waitForFonts(
-  page: Page,
-  timeoutMs: number,
-  session?: CaptureSession,
-): Promise<void> {
+async function waitForFonts(page: Page, timeoutMs: number): Promise<void> {
   if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
-  if (!session) return;
-  recordCaptureWarnings(session, [
-    {
-      code: "media_readiness_timeout",
-      message: `page fonts did not finish loading within ${timeoutMs}ms`,
-      details: { timeoutMs },
-    },
-  ]);
+  const family = await askPage(page, () =>
+    Array.from(document.fonts)
+      .find((face) => face.status === "loading")
+      ?.family.replace(/["']/g, ""),
+  );
+  throw new PageNotReadyError("font", family);
+}
+
+function stopOnUndecoded(sources: readonly string[]): void {
+  const [first] = sources;
+  if (first !== undefined) throw new PageNotReadyError("picture", fileNameOf(first));
+}
+
+function fileNameOf(source: string): string | undefined {
+  if (!source || /^(data|blob):/.test(source)) return undefined;
+  return sanitizeDiagnosticUrl(source).split("/").at(-1);
 }
 
 async function waitForOptionalTailwindReady(page: Page, timeoutMs: number): Promise<void> {
@@ -3430,9 +3447,9 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
                 `Continuing render. Affected images may appear blank/missing in early frames.`,
             ),
           ),
-        (sources) => recordDecodeTimeouts(session, "image", sources, pageReadyTimeout),
+        stopOnUndecoded,
       ),
-      waitForFonts(page, pageReadyTimeout, session),
+      waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -3581,9 +3598,9 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
                 `Continuing render. Affected images may appear blank/missing in early frames.`,
             ),
           ),
-        (sources) => recordDecodeTimeouts(session, "image", sources, pageReadyTimeout),
+        stopOnUndecoded,
       ),
-      waitForFonts(page, pageReadyTimeout, session),
+      waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -4437,7 +4454,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
     await Promise.all([
       pollVideosReady(page, skipVideoIds, pageReadyTimeout),
       pollImagesReady(page, pageReadyTimeout).then((ready) =>
-        ready ? decodeAllImages(page, pageReadyTimeout) : undefined,
+        ready ? decodeAllImages(page, pageReadyTimeout).then(stopOnUndecoded) : undefined,
       ),
       waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
