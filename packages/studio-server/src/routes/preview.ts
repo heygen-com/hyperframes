@@ -1088,21 +1088,28 @@ export function registerPreviewRoutes(
     let servedPath = file;
     let servedContentType = contentType;
     if (proxyVariant !== undefined) {
+      const asked = c.req.header(PREVIEW_PROXY_PRIORITY_HEADER);
+      const background = asked === "0";
       try {
         // A cached copy settles before any timer; a transcode never holds one of
         // the browser's few connections to this host. 202 until the copy lands.
+        const urgency = background ? { background } : { priority: asked === "1" };
         if (c.req.query(PREVIEW_PROXY_RETRY_PARAM) !== undefined) {
-          await retryProxyCopy(project.dir, file, proxyVariant, proxyBox);
+          await retryProxyCopy(project.dir, file, proxyVariant, proxyBox, background);
         }
-        const asked = c.req.header(PREVIEW_PROXY_PRIORITY_HEADER);
-        const urgency = asked === "0" ? { background: true } : { priority: asked === "1" };
         servedPath = await resolveProxy(project.dir, file, proxyVariant, proxyBox, {
           ...urgency,
           waitMs: 0,
         });
       } catch (err) {
         if (err instanceof ProxyWaitTimeoutError) {
-          const progress = await proxyCopyProgress(project.dir, file, proxyVariant, proxyBox);
+          const progress = await proxyCopyProgress(
+            project.dir,
+            file,
+            proxyVariant,
+            proxyBox,
+            background,
+          );
           return c.text("media proxy is being made", 202, {
             "Retry-After": progress === undefined ? String(PROXY_PENDING_RETRY_AFTER_SECONDS) : "1",
             "Cache-Control": "no-store",

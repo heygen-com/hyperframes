@@ -858,6 +858,38 @@ describe("resolveProxy", () => {
     expect(await larger).not.toBe(made);
   });
 
+  it("makes the person's smaller copy of its own rather than wait on a background job for a larger one", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const small = { width: 608, height: 362 };
+
+    const capture = resolveProxy(
+      projectDir,
+      sourcePath,
+      "h264",
+      { width: 2048, height: 1218 },
+      {
+        background: true,
+      },
+    );
+    await flush();
+    const alsoCapture = resolveProxy(projectDir, sourcePath, "h264", small, { background: true });
+    await flush();
+    expect(calls).toHaveLength(1);
+    const person = resolveProxy(projectDir, sourcePath, "h264", small);
+    await flush();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.args.join(" ")).toContain("608/iw");
+    succeed(calls[1]!);
+    succeed(calls[0]!);
+    expect(await person).not.toBe(await capture);
+    expect(await alsoCapture).toBe(await capture);
+  });
+
   it("makes a borrowed copy at its own size when the larger job it borrowed is dropped before the smaller ask joins it", async () => {
     let dropOnCheck: { path: string; drop: () => void } | null = null;
     vi.doMock("./safePath.js", async (importOriginal) => {

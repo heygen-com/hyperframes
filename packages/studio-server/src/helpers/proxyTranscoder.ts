@@ -229,8 +229,9 @@ async function getCanonicalProxyCachePath(
   variant: ProxyVariant,
   box?: PreviewProxyBox,
   limitSeconds?: number,
+  background = false,
 ): Promise<string> {
-  return (await findCopy(source, variant, box, limitSeconds)).path;
+  return (await findCopy(source, variant, box, limitSeconds, background)).path;
 }
 
 /** The copy for this source and its box: at its fast name, its fast index, a larger copy, or where a new one goes. */
@@ -239,6 +240,7 @@ async function findCopy(
   variant: ProxyVariant,
   box: PreviewProxyBox | undefined,
   limitSeconds: number | undefined,
+  background: boolean,
 ): Promise<{ path: string; box?: PreviewProxyBox }> {
   const key = await fastCopyKey(
     source.sourcePath,
@@ -270,7 +272,10 @@ async function findCopy(
   )
     return { path: exact, box };
   return (
-    (await largerCopyMadeOrMaking(source.projectDir, sized, box, exact)) ?? { path: exact, box }
+    (await largerCopyMadeOrMaking(source.projectDir, sized, box, exact, background)) ?? {
+      path: exact,
+      box,
+    }
   );
 }
 
@@ -282,15 +287,19 @@ async function largerCopyMadeOrMaking(
   sized: Map<string, PreviewProxyBox>,
   box: PreviewProxyBox,
   exact: string,
+  background: boolean,
 ): Promise<{ path: string; box: PreviewProxyBox } | undefined> {
   const larger = [...sized]
     .filter(
       ([path, other]) => path !== exact && other.width >= box.width && other.height >= box.height,
     )
     .sort(([, a], [, b]) => a.width * a.height - b.width * b.height);
-  for (const [path, other] of larger)
-    if (inFlight.has(path) || (await isProjectCacheFileAsync(projectDir, path)))
+  for (const [path, other] of larger) {
+    const job = inFlight.get(path)?.job;
+    const joinable = job && (background || !job.background || job.priority);
+    if (joinable || (!job && (await isProjectCacheFileAsync(projectDir, path))))
       return { path, box: other };
+  }
   return undefined;
 }
 
@@ -1238,10 +1247,11 @@ export async function proxyCopyProgress(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
+  background = false,
 ): Promise<number | undefined> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  const progress = inFlight.get(await getCanonicalProxyCachePath(source, variant, box))?.job
-    .lastProgress;
+  const cachePath = await getCanonicalProxyCachePath(source, variant, box, undefined, background);
+  const progress = inFlight.get(cachePath)?.job.lastProgress;
   return progress?.totalSeconds
     ? Math.min(1, progress.doneSeconds / progress.totalSeconds)
     : undefined;
@@ -1252,9 +1262,12 @@ export async function retryProxyCopy(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
+  background = false,
 ): Promise<void> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  failedTranscodes.delete(await getCanonicalProxyCachePath(source, variant, box));
+  failedTranscodes.delete(
+    await getCanonicalProxyCachePath(source, variant, box, undefined, background),
+  );
 }
 
 let proxyActivity = 0;
@@ -1274,9 +1287,16 @@ async function lookUpCopy(
   variant: ProxyVariant,
   box: PreviewProxyBox | undefined,
   limitSeconds: number | undefined,
+  background: boolean,
 ) {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  const { path: cachePath, box: copyBox } = await findCopy(source, variant, box, limitSeconds);
+  const { path: cachePath, box: copyBox } = await findCopy(
+    source,
+    variant,
+    box,
+    limitSeconds,
+    background,
+  );
   return {
     source,
     cachePath,
@@ -1324,7 +1344,14 @@ export async function resolveProxy(
   options.signal?.throwIfAborted();
   const { source, cachePath, copyBox, cached } = await reachQueueInAskOrder(
     projectDir,
-    lookUpCopy(projectDir, absoluteSourcePath, variant, box, options.limitSeconds),
+    lookUpCopy(
+      projectDir,
+      absoluteSourcePath,
+      variant,
+      box,
+      options.limitSeconds,
+      options.background === true,
+    ),
   );
   options.signal?.throwIfAborted();
   if (cached) {
