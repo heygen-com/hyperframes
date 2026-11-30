@@ -31,6 +31,7 @@ import { type MediaMetadata, probeFirstFrameColour, probeMediaMetadata } from ".
 import { cleanupProxyCache } from "./proxyCache.js";
 import {
   contentCopyKey,
+  copyCheckedSource,
   contentIndexPath,
   fastCopyKey,
   fastIndexPath,
@@ -238,12 +239,14 @@ async function canonicalizeProxySource(
 /** The copy for this source: the one at its fast name, the one its fast index names, or where a new one goes. */
 async function getCanonicalProxyCachePath(
   source: CanonicalProxySource,
+  checked: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
   limitSeconds?: number,
 ): Promise<string> {
-  const key = await fastCopyKey(
+  const key = fastCopyKey(
     source.sourcePath,
+    checked,
     PROXY_PARAMS_VERSION,
     keyVariant(variant, limitSeconds),
     box,
@@ -270,8 +273,10 @@ export async function getProxyCachePath(
   box?: PreviewProxyBox,
   limitSeconds?: number,
 ): Promise<string> {
+  const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   return getCanonicalProxyCachePath(
-    await canonicalizeProxySource(projectDir, absoluteSourcePath),
+    source,
+    await sameVersion(source.sourcePath),
     variant,
     box,
     limitSeconds,
@@ -859,7 +864,7 @@ async function buildVideoFilter(
 }
 
 async function runFfmpeg(
-  sourcePath: string,
+  source: { path: string; from: string },
   outputPath: string,
   chunks: ChunkFiles,
   variant: ProxyVariant,
@@ -869,6 +874,7 @@ async function runFfmpeg(
   onProgress: (progress: ProxyProgress) => void,
   isBackground: () => boolean = () => false,
 ): Promise<void> {
+  const sourcePath = source.path;
   const metadata = await probeMediaMetadata(sourcePath);
   if (metadata.probeError === NOT_MEDIA) throw new ProxyTranscodeError(NOT_MEDIA, null, "");
   const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
@@ -936,7 +942,7 @@ async function runFfmpeg(
       onDone: (doneSeconds) => onProgress({ doneSeconds, totalSeconds }),
     });
   } catch (err) {
-    throw await withSource(err, () => describeSource(sourcePath, metadata));
+    throw await withSource(err, () => describeSource(source.from, metadata));
   }
 }
 
@@ -1144,64 +1150,72 @@ async function transcodeToCache(
 
     const cacheDir = dirname(cachePath);
     mkdirWithinProject(projectDir, cacheDir);
-    const contentIndex = contentIndexPath(
+    // Cache cleanup removes temp files an hour old: a copy that takes longer fails, and the next ask makes it again.
+    const checkedPath = join(
       cacheDir,
-      await contentCopyKey(
-        absoluteSourcePath,
-        PROXY_PARAMS_VERSION,
-        keyVariant(variant, limitSeconds),
-        box,
-        job.abandoned.signal,
-      ),
+      `.tmp-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
-    const sameContent = await readCopyIndex(projectDir, contentIndex);
-    if (sameContent) {
-      await sameVersion(absoluteSourcePath, job.version);
-      await writeCopyIndex(fastIndexPath(cachePath), sameContent);
-      return sameContent;
-    }
-    const copyMade = (path: string) => isProjectCacheFile(projectDir, path);
-    const chunks = {
-      projectDir,
-      prefix: unguessablePiecePrefix(cacheDir, parse(cachePath).name, job.version),
-    };
-    const release = await acquireCopyLock(
-      cachePath,
-      copyMade,
-      job.abandoned.signal,
-      TRANSCODE_STALL_MS,
-      basename(chunks.prefix),
-    ).catch((error: unknown) => {
-      throw error instanceof CopyLockStalledError
-        ? new ProxyTranscodeError(error.message, null, "")
-        : error;
-    });
-    if (!release) {
-      if (copyMade(cachePath)) return cachePath;
-      throw new ProxyTranscodeError("the copy is not a plain file in the cache", null, "");
-    }
-    const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(cachePath)}`);
     try {
-      await runFfmpeg(
+      const bytesHash = await copyCheckedSource(
         absoluteSourcePath,
-        tempPath,
-        chunks,
-        variant,
-        box,
-        limitSeconds,
+        job.version,
+        checkedPath,
         job.abandoned.signal,
-        (progress) => reportProgress(job, progress),
-        () => job.background && !job.priority,
       );
-      await sameVersion(absoluteSourcePath, job.version);
-      await renameWithRetryAsync(tempPath, cachePath);
-      await writeCopyIndex(contentIndex, cachePath);
-      maintainProxyCache(cacheDir);
-      return cachePath;
+      if (!bytesHash) throw sourceChanged();
+      const contentIndex = contentIndexPath(
+        cacheDir,
+        contentCopyKey(bytesHash, PROXY_PARAMS_VERSION, keyVariant(variant, limitSeconds), box),
+      );
+      const sameContent = await readCopyIndex(projectDir, contentIndex);
+      if (sameContent) {
+        await writeCopyIndex(fastIndexPath(cachePath), sameContent);
+        return sameContent;
+      }
+      const copyMade = (path: string) => isProjectCacheFile(projectDir, path);
+      const chunks = {
+        projectDir,
+        prefix: unguessablePiecePrefix(cacheDir, parse(cachePath).name, job.version),
+      };
+      const release = await acquireCopyLock(
+        cachePath,
+        copyMade,
+        job.abandoned.signal,
+        TRANSCODE_STALL_MS,
+        basename(chunks.prefix),
+      ).catch((error: unknown) => {
+        throw error instanceof CopyLockStalledError
+          ? new ProxyTranscodeError(error.message, null, "")
+          : error;
+      });
+      if (!release) {
+        if (copyMade(cachePath)) return cachePath;
+        throw new ProxyTranscodeError("the copy is not a plain file in the cache", null, "");
+      }
+      const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(cachePath)}`);
+      try {
+        await runFfmpeg(
+          { path: checkedPath, from: absoluteSourcePath },
+          tempPath,
+          chunks,
+          variant,
+          box,
+          limitSeconds,
+          job.abandoned.signal,
+          (progress) => reportProgress(job, progress),
+          () => job.background && !job.priority,
+        );
+        await renameWithRetryAsync(tempPath, cachePath);
+        await writeCopyIndex(contentIndex, cachePath);
+        maintainProxyCache(cacheDir);
+        return cachePath;
+      } finally {
+        // No partial files: if anything above threw, remove what ffmpeg wrote under the temp name.
+        if (existsSync(tempPath)) unlinkSync(tempPath);
+        release();
+      }
     } finally {
-      // No partial files: if anything above threw, remove what ffmpeg wrote under the temp name.
-      if (existsSync(tempPath)) unlinkSync(tempPath);
-      release();
+      rmSync(checkedPath, { force: true });
     }
   } finally {
     releaseSlot(job);
@@ -1215,8 +1229,9 @@ export async function proxyCopyProgress(
   box?: PreviewProxyBox,
 ): Promise<number | undefined> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  const progress = inFlight.get(await getCanonicalProxyCachePath(source, variant, box))?.job
-    .lastProgress;
+  const checked = await sameVersion(source.sourcePath);
+  const progress = inFlight.get(await getCanonicalProxyCachePath(source, checked, variant, box))
+    ?.job.lastProgress;
   return progress?.totalSeconds
     ? Math.min(1, progress.doneSeconds / progress.totalSeconds)
     : undefined;
@@ -1229,7 +1244,8 @@ export async function retryProxyCopy(
   box?: PreviewProxyBox,
 ): Promise<void> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
-  failedTranscodes.delete(await getCanonicalProxyCachePath(source, variant, box));
+  const checked = await sameVersion(source.sourcePath);
+  failedTranscodes.delete(await getCanonicalProxyCachePath(source, checked, variant, box));
 }
 
 let proxyActivity = 0;
@@ -1255,7 +1271,13 @@ async function lookUpCopy(
     source.sourcePath,
     options.checkedSource && sourceVersion(options.checkedSource),
   );
-  const cachePath = await getCanonicalProxyCachePath(source, variant, box, options.limitSeconds);
+  const cachePath = await getCanonicalProxyCachePath(
+    source,
+    version,
+    variant,
+    box,
+    options.limitSeconds,
+  );
   const cached = await isProjectCacheFileAsync(source.projectDir, cachePath);
   await sameVersion(source.sourcePath, version);
   return { source, version, cachePath, cached };
@@ -1313,7 +1335,6 @@ export async function resolveProxy(
   }
 
   let entry = inFlight.get(cachePath);
-  if (entry && entry.job.version !== version) throw sourceChanged();
   if (!entry) {
     if (!options.priority && queueIsFull()) {
       proxyActivity += 1;
@@ -1430,8 +1451,9 @@ export async function resolveStill(
   signal?.throwIfAborted();
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const at = Math.max(0, Math.floor(atSeconds * 10 + 1e-6) / 10);
-  const key = await fastCopyKey(
+  const key = fastCopyKey(
     source.sourcePath,
+    await sameVersion(source.sourcePath),
     PROXY_PARAMS_VERSION,
     `still-${STILL_ENCODING}@${at}`,
     box,

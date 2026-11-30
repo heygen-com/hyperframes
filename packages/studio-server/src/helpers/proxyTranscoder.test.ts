@@ -87,14 +87,23 @@ function createFakeProc(): FakeProc {
 }
 
 type SpawnOptions = { windowsHide?: boolean; signal?: AbortSignal; cwd?: string };
-type SpawnCall = { command: string; args: string[]; options?: SpawnOptions; proc: FakeProc };
+type SpawnCall = {
+  command: string;
+  args: string[];
+  options?: SpawnOptions;
+  proc: FakeProc;
+  /** What the call's input file held when it started. */
+  input?: string;
+};
 type SpawnImpl = (command: string, args: string[], options?: SpawnOptions) => FakeProc;
 
 function createSpawnSpy(): { spawn: SpawnImpl; calls: SpawnCall[] } {
   const calls: SpawnCall[] = [];
   const spawn: SpawnImpl = (command, args, options) => {
     const proc = createFakeProc();
-    calls.push({ command, args, options, proc });
+    const inputPath = args[args.indexOf("-i") + 1];
+    const input = inputPath && existsSync(inputPath) ? readFileSync(inputPath, "utf8") : undefined;
+    calls.push({ command, args, options, proc, input });
     return proc;
   };
   return { spawn, calls };
@@ -235,18 +244,18 @@ describe("resolveProxy on a source that changes", () => {
     return { calls, projectDir, sourcePath, ask, changed, copies };
   };
 
-  it("keeps no copy made while the file was moved away and back, and makes the next one", async () => {
-    const { calls, sourcePath, ask, changed, copies } = await setUp();
-    const first = ask();
+  it("converts the bytes it checked when another file takes the name during the copy", async () => {
+    const { calls, projectDir, sourcePath, ask } = await setUp();
+    const made = ask();
     await flush();
-    moveAwayAndBack(sourcePath);
-    succeed(calls[0]!, "a copy of another file");
-    expect(await first).toEqual(changed);
-    expect(copies()).toEqual([]);
-
-    const second = ask();
-    await answerUntilIdle(calls, (call) => succeed(call));
-    expect(readFileSync((await second) as string, "utf8")).toBe("fake-h264-bytes");
+    const other = join(projectDir, "other.mov");
+    writeFileSync(other, "another file");
+    renameSync(other, sourcePath);
+    const input = calls[0]!.args[calls[0]!.args.indexOf("-i") + 1]!;
+    expect(readFileSync(input, "utf8")).toBe("source-bytes");
+    succeed(calls[0]!);
+    expect(readFileSync((await made) as string, "utf8")).toBe("fake-h264-bytes");
+    expect(existsSync(input)).toBe(false);
   });
 
   it("neither copies nor serves a file in any state but the one the caller checked", async () => {
@@ -284,14 +293,54 @@ describe("resolveProxy on a source that changes", () => {
     }
   });
 
-  it("does not join a copy being made from another state of the file", async () => {
-    const { calls, sourcePath, ask, changed } = await setUp();
+  it("gives another file of the same size its own copy on a drive that keeps times to the second", async () => {
+    const second = { mtimeMs: 1_700_000_000_000, mtimeNs: 1_700_000_000_000_000_000n };
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:fs/promises")>();
+      const coarse = <T extends object>(found: T, bigint?: boolean) =>
+        Object.assign(
+          found,
+          bigint
+            ? { mtimeNs: second.mtimeNs, ctimeNs: second.mtimeNs }
+            : { mtimeMs: second.mtimeMs, ctimeMs: second.mtimeMs },
+        );
+      const stat = (async (path: string, options?: { bigint?: boolean }) =>
+        coarse(await real.stat(path, options), options?.bigint)) as typeof real.stat;
+      const open = (async (...args: Parameters<typeof real.open>) => {
+        const file = await real.open(...args);
+        const own = file.stat.bind(file);
+        file.stat = (async (options?: { bigint?: boolean }) =>
+          coarse(await own(options), options?.bigint)) as typeof file.stat;
+        return file;
+      }) as typeof real.open;
+      return { ...real, stat, open, default: { ...real, stat, open } };
+    });
+    try {
+      const { calls, projectDir, sourcePath, ask } = await setUp();
+      const made = ask();
+      await answerUntilIdle(calls, (call) => succeed(call));
+      const other = join(projectDir, "other.mov");
+      writeFileSync(other, "other-bytes!");
+      renameSync(other, sourcePath);
+      const next = ask();
+      await answerUntilIdle(calls, (call) => succeed(call, "other-copy"));
+      expect(await next).not.toBe(await made);
+      expect(readFileSync((await next) as string, "utf8")).toBe("other-copy");
+    } finally {
+      vi.doUnmock("node:fs/promises");
+    }
+  });
+
+  it("makes its own copy for another state of the file instead of joining one in progress", async () => {
+    const { calls, sourcePath, ask } = await setUp();
     const first = ask();
     await flush();
     moveAwayAndBack(sourcePath);
-    expect(await ask(statSync(sourcePath, { bigint: true }))).toEqual(changed);
-    succeed(calls[0]!);
-    expect(await first).toEqual(changed);
+    const second = ask(statSync(sourcePath, { bigint: true }));
+    await flush();
+    expect(calls).toHaveLength(2);
+    await answerUntilIdle(calls, (call) => succeed(call));
+    expect(await first).not.toBe(await second);
   });
 
   it("does not file a finished copy under a file that changed while its content was read", async () => {
@@ -1631,7 +1680,7 @@ describe("resolveProxy", () => {
     const { resolveProxies } = await loadModule(spawn, FFMPEG_PATH);
     const projectDir = tmpProject();
     const sources = batchSources(projectDir);
-    const failing = (call: SpawnCall) => call.args.some((arg) => arg.endsWith("batch-3.mov"));
+    const failing = (call: SpawnCall) => call.input === "source-3";
 
     const batch = resolveProxies(projectDir, sources);
     await answerUntilIdle(calls, (call) => (failing(call) ? fail(call) : succeed(call)));
@@ -1642,9 +1691,8 @@ describe("resolveProxy", () => {
   });
 
   describe("queue order and callers that leave", () => {
-    function clipOf(call: SpawnCall): string {
-      return basename(call.args[call.args.indexOf("-i") + 1]!, ".mov");
-    }
+    // Each clip holds its own name.
+    const clipOf = (call: SpawnCall) => call.input;
     const startedClips = (calls: SpawnCall[]) => calls.map(clipOf);
     const callFor = (calls: SpawnCall[], clip: string) =>
       calls.find((call) => clipOf(call) === clip)!;
@@ -2476,7 +2524,7 @@ describe("resolveProxy", () => {
     await flush();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.args).toContain(realpathSync(outsidePath));
+    expect(calls[0]?.input).toBe("source-bytes");
     succeed(calls[0]!);
     await expect(result).resolves.toBe(cachePath);
     expect(cachePath.startsWith(join(realpathSync(projectDir), ".transcode-cache"))).toBe(true);
