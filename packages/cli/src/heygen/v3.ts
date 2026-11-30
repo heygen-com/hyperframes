@@ -319,6 +319,12 @@ function withinLimit(
   return true;
 }
 
+const startedButUnreadable = (id: string, { status, code }: Refused) =>
+  new Fix(
+    `HeyGen job ${id} has started, but reading it was refused (${status}${code ? ` ${code}` : ""})`,
+    status === 401 || status === 403 ? `npx hyperframes auth login, then ${resume}` : resume,
+  );
+
 /** Starts a job (or picks up the one this key already started) and polls its status until it ends. */
 // fallow-ignore-next-line complexity
 export async function runJob(
@@ -368,7 +374,9 @@ export async function runJob(
       `${route}/${encodeURIComponent(id)}`,
       (client, signal) => status(client, id, signal),
       30_000,
-    );
+    ).catch((err: unknown) => {
+      throw err instanceof Refused ? startedButUnreadable(id, err) : err;
+    });
   }
   if (opts.log)
     log(
