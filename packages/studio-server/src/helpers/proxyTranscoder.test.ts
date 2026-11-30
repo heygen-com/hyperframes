@@ -830,6 +830,33 @@ describe("resolveProxy", () => {
     expect(boxedPath).not.toBe(await getProxyCachePath(projectDir, sourcePath, "h264"));
   });
 
+  it("serves a smaller preview ask from the copy a larger ask is making or made, and copies again only for a larger one", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+
+    const large = resolveProxy(projectDir, sourcePath, "h264", { width: 724, height: 430 });
+    await flush();
+    const small = resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 });
+    await flush();
+    expect(calls).toHaveLength(1);
+    succeed(calls[0]!);
+    const made = await large;
+    expect(await small).toBe(made);
+    expect(await resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 })).toBe(
+      made,
+    );
+    expect(calls).toHaveLength(1);
+
+    const larger = resolveProxy(projectDir, sourcePath, "h264", { width: 862, height: 512 });
+    await flush();
+    expect(calls).toHaveLength(2);
+    succeed(calls[1]!);
+    expect(await larger).not.toBe(made);
+  });
+
   it("uses Chromium-compatible VP8 alpha args and a distinct WebM cache path", async () => {
     const { spawn, calls } = createSpawnSpy();
     const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);

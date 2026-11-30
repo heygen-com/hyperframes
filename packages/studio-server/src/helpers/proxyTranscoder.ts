@@ -242,9 +242,44 @@ async function getCanonicalProxyCachePath(
     CACHE_DIR_NAME,
     `${key}${PROXY_VARIANT_CONFIG[variant].extension}`,
   );
-  return (await isProjectCacheFileAsync(source.projectDir, made))
+  const exact = (await isProjectCacheFileAsync(source.projectDir, made))
     ? made
     : ((await readCopyIndex(source.projectDir, fastIndexPath(made))) ?? made);
+  if (!box) return exact;
+  const family = await fastCopyKey(
+    source.sourcePath,
+    PROXY_PARAMS_VERSION,
+    keyVariant(variant, limitSeconds),
+    undefined,
+  );
+  const sized = boxedCopiesAsked.get(family) ?? new Map<string, PreviewProxyBox>();
+  boxedCopiesAsked.set(family, sized.set(exact, box));
+  if (
+    exact !== made ||
+    inFlight.has(exact) ||
+    (await isProjectCacheFileAsync(source.projectDir, made))
+  )
+    return exact;
+  return (await largerCopyMadeOrMaking(source.projectDir, sized, box, exact)) ?? exact;
+}
+
+/** Boxed copies this process was asked for, per source version: a smaller ask is served by one made or being made. */
+const boxedCopiesAsked = new Map<string, Map<string, PreviewProxyBox>>();
+
+async function largerCopyMadeOrMaking(
+  projectDir: string,
+  sized: Map<string, PreviewProxyBox>,
+  box: PreviewProxyBox,
+  exact: string,
+): Promise<string | undefined> {
+  const larger = [...sized]
+    .filter(
+      ([path, other]) => path !== exact && other.width >= box.width && other.height >= box.height,
+    )
+    .sort(([, a], [, b]) => a.width * a.height - b.width * b.height);
+  for (const [path] of larger)
+    if (inFlight.has(path) || (await isProjectCacheFileAsync(projectDir, path))) return path;
+  return undefined;
 }
 
 /**
