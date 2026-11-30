@@ -38,7 +38,7 @@ export const examples: Example[] = [
   ],
   [
     "The person's own HeyGen avatar look saying a script in their chosen voice, on Avatar 6",
-    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
+    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --model heygen-avatar-6 --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
   ],
   [
     "The person in a photo saying a finished voice, which stays as it is",
@@ -118,8 +118,7 @@ export default defineCommand({
     photo: { type: "string", description: "avatar: the person's photo" },
     avatar: {
       type: "string",
-      description:
-        "avatar: the person's own HeyGen avatar look id, instead of --photo; renders on Avatar 6",
+      description: "avatar: the person's own HeyGen avatar look id, instead of --photo",
     },
     script: { type: "string", description: "avatar, voice: the words spoken" },
     voice: {

@@ -1238,6 +1238,9 @@ describe("generate", () => {
     const out = join(project, "avatar-out.mp4");
     await generate({ type: "avatar", photo, audio, prompt: "talks with both hands", out });
     await generate({ type: "avatar", avatar: "look1", audio, out });
+    await generate({ type: "avatar", photo, audio, model: "heygen-avatar-6-turbo", out });
+    expect(sent[0]).not.toHaveProperty("engine");
+    expect(sent[2]).toMatchObject({ type: "image", engine: { type: "heygen-avatar-6-turbo" } });
     expect(sent[0]).toMatchObject({
       type: "image",
       audio_asset_id: "asset-avatar-voice.wav",
@@ -1260,7 +1263,14 @@ describe("generate", () => {
     });
     const look = { type: "avatar", avatar: "look-6", script: "hi there", voice: "v1" } as const;
     const prompt = "warm, small open-hand gestures";
-    await settled(generate({ ...look, prompt, out: join(project, "assets/a6-pro.mp4") }));
+    await settled(
+      generate({
+        ...look,
+        prompt,
+        model: "heygen-avatar-6",
+        out: join(project, "assets/a6-pro.mp4"),
+      }),
+    );
     await settled(
       generate({
         ...look,
@@ -1284,38 +1294,50 @@ describe("generate", () => {
     expect(sent[2]).not.toHaveProperty("motion_prompt");
   });
 
-  it("keeps a photo on Avatar IV and names the engines it takes", () => {
-    const photo: GenerateRequest = { type: "avatar", photo: "p.png", script: "hi", out: "a.mp4" };
-    expect(avatarModel(photo)).toBe("avatar_iv");
-    expect(avatarModel({ avatar: "look-6" })).toBe("heygen-avatar-6");
-    expect(() => avatarModel({ ...photo, model: "heygen-avatar-6" })).toThrow("avatar look");
-    expect(() => avatarModel({ avatar: "look-6", model: "avatar_v" })).toThrow(
-      "not an avatar engine",
-    );
+  it("leaves the engine to HeyGen unless --model names one, and names the engines it takes", () => {
+    expect(avatarModel({})).toBe("avatar_iv");
+    expect(avatarModel({ model: "heygen-avatar-6" })).toBe("heygen-avatar-6");
+    expect(() => avatarModel({ model: "avatar_v" })).toThrow("not an avatar engine");
   });
 
   it("turns HeyGen's 404 on an Avatar 6 render into the Avatar IV rerun", () => {
-    const look: GenerateRequest = { type: "avatar", avatar: "look-6", out: "a.mp4" };
+    const look: GenerateRequest = {
+      type: "avatar",
+      avatar: "look-6",
+      model: "heygen-avatar-6",
+      out: "a.mp4",
+    };
     const notFound = Object.assign(new Fix("HeyGen 404", "fix the request"), { status: 404 });
     expect(avatar6Refusal(look, notFound)?.fix).toBe("run the same command with --model avatar_iv");
+    const photo = {
+      type: "avatar",
+      photo: "p.png",
+      model: "heygen-avatar-6",
+      out: "a.mp4",
+    } as const;
+    expect(avatar6Refusal(photo, notFound)).toBeInstanceOf(Fix);
     expect(avatar6Refusal({ ...look, model: "avatar_iv" }, notFound)).toBeUndefined();
     expect(avatar6Refusal(look, Object.assign(notFound, { status: 402 }))).toBeUndefined();
   });
 
-  it("prices a look on Avatar 6's own rows", () => {
+  it("prices an avatar at the engine it sends", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
-    const pro = priceOf({ type: "avatar", avatar: "look-6", out: "a.mp4", script });
+    const look = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
+    const pro = priceOf({ ...look, model: "heygen-avatar-6" });
     expect(creditsOf(pro)).toBe(750);
     expect(pro.list).toBeCloseTo(1.5);
-    const turbo = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
-    expect(creditsOf(priceOf({ ...turbo, model: "heygen-avatar-6-turbo" }))).toBe(375);
+    expect(creditsOf(priceOf({ ...look, model: "heygen-avatar-6-turbo" }))).toBe(375);
+    const photo = { type: "avatar", photo: "p.png", out: "a.mp4", script } as const;
+    expect(priceOf({ ...photo, model: "heygen-avatar-6-turbo" }).list).toBeCloseTo(0.75);
+    expect(creditsOf(priceOf(look))).toBe(604);
+    expect(priceOf(look).list).toBeCloseTo(1.2075);
   });
 
   it("prices an avatar on the plan's avatar rows, not its API price", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
     const avatar = priceOf({ type: "avatar", out: "a.mp4", script });
     expect(creditsOf(avatar)).toBe(289);
-    expect(avatar.list).toBeCloseTo(1.2167);
+    expect(avatar.list).toBeCloseTo(0.5775);
     expect(() => checkLimit(creditsOf(avatar), 300)).not.toThrow();
   });
 

@@ -5,6 +5,7 @@ import {
   avatarModel,
   GUIDE_MAX_S,
   VENDOR_PRICED_IMAGES,
+  type AvatarModel,
   type GenerateRequest,
 } from "./generate.js";
 import { limitCheck } from "./v3.js";
@@ -65,16 +66,16 @@ const VIDEO_EXTRA_IMAGE = 0.02;
 const HF_VIDEO_768P_PER_S = 18;
 const HF_VIDEO_REF_768P_PER_S = 50;
 const HF_VIDEO_EXTRA_IMAGE = 20;
-const HF_AVATAR_IV_PHOTO_PER_S = 1155 / 60;
-const HF_AVATAR_IV_TWIN_PER_S = 2415 / 60;
-const AVATAR_6: Record<string, { usdPerMin: number; hfPerMin: number; label: string }> = {
-  "heygen-avatar-6": { usdPerMin: 6, hfPerMin: 3000, label: "Avatar 6" },
-  "heygen-avatar-6-turbo": { usdPerMin: 3, hfPerMin: 1500, label: "Avatar 6 Turbo" },
+// A minute at 1080p as [photo, look]: the API's self-serve USD and the price book's HyperFrames credits
+// (experiment-framework price_book rules.json, aiv-api-* and hf-avatar-iv-video-* rows, 2026-11-30).
+const AVATAR_PER_MIN: Record<AvatarModel, { label: string; usd: number[]; hf: number[] }> = {
+  avatar_iv: { label: "Avatar IV", usd: [2.31, 4.83], hf: [1155, 2415] },
+  "heygen-avatar-6": { label: "Avatar 6", usd: [6, 6], hf: [3000, 3000] },
+  "heygen-avatar-6-turbo": { label: "Avatar 6 Turbo", usd: [3, 3], hf: [1500, 1500] },
 };
 // Billed on the whole video, not the voice: measured 2026-11-01, a 13.75 s shot took 97 credits.
 const HF_LIPSYNC_SPEED_PER_S = 7;
 const MUSIC_PER_TRACK = 0.08;
-const AVATAR_IV_PER_MIN = 4.83;
 const SCRIPT_WORDS_PER_S = 2;
 const HF_TTS_PER_S = 1;
 const SPEECH_CHARS_PER_S = { zh: 5, en: 15 };
@@ -135,17 +136,12 @@ export function priceOf(r: GenerateRequest): Price {
       const seconds = r.audio
         ? probeSeconds(r.audio)
         : Math.max(1, Math.floor(words / SCRIPT_WORDS_PER_S));
-      const six = AVATAR_6[avatarModel(r)];
-      if (six)
-        return at(
-          (seconds * six.usdPerMin) / 60,
-          `${six.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${six.usdPerMin.toFixed(2)} a minute`,
-          (seconds * six.hfPerMin) / 60,
-        );
+      const rate = AVATAR_PER_MIN[avatarModel(r)];
+      const look = r.avatar ? 1 : 0;
       return at(
-        Math.ceil(seconds * AVATAR_IV_PER_MIN) / 60,
-        `avatar video, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $4.83 a minute`,
-        seconds * (r.avatar ? HF_AVATAR_IV_TWIN_PER_S : HF_AVATAR_IV_PHOTO_PER_S),
+        (seconds * rate.usd[look]!) / 60,
+        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${rate.usd[look]!.toFixed(2)} a minute`,
+        (seconds * rate.hf[look]!) / 60,
       );
     }
     case "cutout":

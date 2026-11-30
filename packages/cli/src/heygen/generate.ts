@@ -203,30 +203,25 @@ const RETIRED_IMAGE_MODELS: Record<string, string> = {
 export const isVendorPriced = (r: GenerateRequest): boolean =>
   r.type === "image" && VENDOR_PRICED_IMAGES.has(r.model ?? "");
 const AVATAR_MODELS = ["heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_iv"] as const;
-type AvatarModel = (typeof AVATAR_MODELS)[number];
-const AVATAR_6_DEFAULT: AvatarModel = "heygen-avatar-6";
+export type AvatarModel = (typeof AVATAR_MODELS)[number];
+// HeyGen's own default, sent as no engine at all.
+const AVATAR_DEFAULT: AvatarModel = "avatar_iv";
 const isAvatar6 = (model: AvatarModel): boolean => model !== "avatar_iv";
 const isAvatarModel = (model: string): model is AvatarModel =>
   AVATAR_MODELS.some((m) => m === model);
 
-export function avatarModel(r: Pick<GenerateRequest, "avatar" | "model">): AvatarModel {
+export function avatarModel(r: Pick<GenerateRequest, "model">): AvatarModel {
   const model = r.model;
   if (model !== undefined && !isAvatarModel(model))
     throw new Fix(
       `--model ${model} is not an avatar engine`,
       `--model ${AVATAR_MODELS.join(", --model ")}`,
     );
-  if (r.avatar) return model ?? AVATAR_6_DEFAULT;
-  if (model && isAvatar6(model))
-    throw new Fix(
-      `${model} needs the person's HeyGen avatar look, not a photo`,
-      "--avatar <look id> (their digital twin), or drop --model to render the photo on Avatar IV",
-    );
-  return "avatar_iv";
+  return model ?? AVATAR_DEFAULT;
 }
 
 export function avatar6Refusal(r: GenerateRequest, err: unknown): Fix | undefined {
-  if (r.type !== "avatar" || !r.avatar || !isAvatar6(avatarModel(r))) return undefined;
+  if (r.type !== "avatar" || !isAvatar6(avatarModel(r))) return undefined;
   const status = err instanceof Fix && "status" in err ? err.status : undefined;
   if (status !== 404) return undefined;
   return new Fix(
@@ -235,17 +230,19 @@ export function avatar6Refusal(r: GenerateRequest, err: unknown): Fix | undefine
   );
 }
 
+const avatarEngine = (model: AvatarModel) => (isAvatar6(model) ? { engine: { type: model } } : {});
+
+// Avatar IV refuses a motion prompt on a look recorded from video.
 function avatarLookBody(
   avatarId: string,
   model: AvatarModel,
   prompt: string | undefined,
 ): Record<string, unknown> {
-  if (!isAvatar6(model)) return { type: "avatar", avatar_id: avatarId };
   return {
     type: "avatar",
     avatar_id: avatarId,
-    engine: { type: model },
-    ...(prompt ? { motion_prompt: prompt } : {}),
+    ...avatarEngine(model),
+    ...(prompt && isAvatar6(model) ? { motion_prompt: prompt } : {}),
   };
 }
 const VIDEO_RESOLUTION = "768p";
@@ -377,6 +374,7 @@ const ROUTES: Record<GenerateType, Route> = {
         : {
             type: "image",
             image: media(need(r.photo, "--photo", "--photo assets/presenter.png"), "image"),
+            ...avatarEngine(avatarModel(r)),
             ...(r.prompt ? { motion_prompt: r.prompt } : {}),
           }),
       ...(r.audio
