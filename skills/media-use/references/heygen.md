@@ -41,7 +41,7 @@ npx hyperframes media-use generate --type cutout --video assets/host.mp4 --out a
 npx hyperframes media-use generate --type avatar --avatar <look id> --script "…" --voice <voice id> --model heygen-avatar-6 --prompt "warm, small open-hand gestures" --out assets/host.mp4
 # a person in a photo speaking a script in a HeyGen voice
 npx hyperframes media-use generate --type avatar --photo assets/person.png --script "…" --voice English --out assets/person.mp4
-# a finished voice stays exactly as it is: --audio replaces --script and --voice, --avatar <look id> replaces --photo, --prompt moves a photo or a look
+# a finished voice stays exactly as it is: --audio replaces --script and --voice, --avatar <look id> replaces --photo, --prompt moves a photo, or a look on Avatar 6
 npx hyperframes media-use generate --type avatar --photo assets/person.png --audio assets/vo.mp3 --prompt "seated, talks with both hands" --aspect 16:9 --out assets/host.mp4
 # a voice reading text; --voice takes a language (HeyGen's first voice in it, named in the output) or a voice id
 npx hyperframes media-use generate --type voice --script "…" --voice Chinese --out assets/vo.mp3

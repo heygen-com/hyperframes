@@ -83,7 +83,7 @@ export default defineCommand({
     prompt: {
       type: "string",
       description:
-        "What it shows or sounds like (image, video, music); avatar: how the person moves",
+        "What it shows or sounds like (image, video, music); avatar: how the person moves (a photo, or a look on Avatar 6)",
     },
     reference: {
       type: "string",
