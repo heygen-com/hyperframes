@@ -74,7 +74,7 @@ import {
   type BrowserLease,
   type CaptureMode,
 } from "./browserManager.js";
-import { openPage } from "./openPage.js";
+import { answerPageDialogs, openPage } from "./openPage.js";
 import {
   boundedPageText,
   keptWithinBudget,
@@ -3212,6 +3212,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
   // prefix so page-context observability is visible in producer stderr.
+  answerPageDialogs(page);
   page.on("console", (msg: ConsoleMessage) => {
     const type = msg.type();
     const text = msg.text();
@@ -4346,6 +4347,7 @@ interface StaticVerificationDependencies {
  */
 export async function createStaticVerificationPage(session: CaptureSession): Promise<Page> {
   const page = await openPage(session.browser);
+  answerPageDialogs(page);
   const pageNavigationTimeout =
     session.config?.pageNavigationTimeout ?? DEFAULT_CONFIG.pageNavigationTimeout;
   const pageReadyTimeout = session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;

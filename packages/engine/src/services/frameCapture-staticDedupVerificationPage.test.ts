@@ -7,6 +7,7 @@ describe("createStaticVerificationPage", () => {
       mainFrame: () => ({}),
       evaluateOnNewDocument: vi.fn().mockResolvedValue(undefined),
       setViewport: vi.fn().mockResolvedValue(undefined),
+      on() {},
       goto: vi.fn().mockResolvedValue(undefined),
       evaluate: vi.fn().mockResolvedValue(true),
       close: vi.fn().mockResolvedValue(undefined),
@@ -40,6 +41,7 @@ describe("createStaticVerificationPage", () => {
     const verificationPage = {
       mainFrame: () => ({}),
       evaluateOnNewDocument: vi.fn().mockResolvedValue(undefined),
+      on() {},
       setViewport: vi.fn().mockRejectedValue(new Error("viewport failed")),
       close: vi.fn().mockResolvedValue(undefined),
     };
@@ -67,6 +69,7 @@ describe("createStaticVerificationPage", () => {
         mainFrame: () => ({}),
         evaluateOnNewDocument: vi.fn().mockResolvedValue(undefined),
         setViewport: vi.fn().mockResolvedValue(undefined),
+        on() {},
         goto: vi.fn().mockResolvedValue(undefined),
         evaluate: vi.fn(async (expr: unknown) =>
           typeof expr === "string" && expr.includes("data-composition-id")

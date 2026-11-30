@@ -15,6 +15,7 @@ function recordingSession(skipReadinessVideoIds: string[]) {
       registered.push({ fn, args });
     },
     setViewport: async () => undefined,
+    on() {},
     goto: async () => {
       throw new Error("stopped at navigation");
     },
