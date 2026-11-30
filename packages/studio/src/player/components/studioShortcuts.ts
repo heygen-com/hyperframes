@@ -4,6 +4,7 @@ import {
   comboClashKey,
   comboText,
   formatCombo,
+  formatModifiers,
   matchCombo,
   parseCombo,
 } from "@hyperframes/core/key-combo";
@@ -115,6 +116,16 @@ export const keyHint = (action: StudioKeyAction, keys: StudioKeys = current) =>
 export const matchesKey = (e: ComboEvent, action: StudioKeyAction) =>
   matchCombo(e, parseCombo(current[action])!);
 
+/** A click or drag with keys held: "⌥ Drag" on a Mac (`gap` between the two), "Alt+Drag" elsewhere. */
+export function heldHint(
+  modifiers: Parameters<typeof formatModifiers>[0],
+  action: string,
+  gap = " ",
+): string {
+  const keys = formatModifiers(modifiers);
+  return keys.endsWith("+") ? keys + action : keys + gap + action;
+}
+
 export function buildShortcutSections(keys: StudioKeys): readonly ShortcutSection[] {
   const k = (action: StudioKeyAction) => keyHint(action, keys);
   return [
@@ -151,7 +162,7 @@ export function buildShortcutSections(keys: StudioKeys): readonly ShortcutSectio
         { key: k("split"), label: "Split clip at playhead" },
         { key: k("zoomSelection"), label: "Zoom timeline to selected clips" },
         { key: k("audioGain"), label: "Audio Gain for clips with sound" },
-        { key: "⇧Click", label: "Razor tool: split all tracks" },
+        { key: heldHint({ shift: true }, "Click", ""), label: "Razor tool: split all tracks" },
         { key: k("selectLeftward"), label: "Select clips starting before the playhead" },
         { key: k("selectRightward"), label: "Select clips running at or after the playhead" },
         { key: k("group"), label: "Group elements" },
@@ -164,18 +175,18 @@ export function buildShortcutSections(keys: StudioKeys): readonly ShortcutSectio
       hints: [
         { key: "Drag", label: "Record x / y position" },
         { key: "Scroll", label: "Record z depth" },
-        { key: "⇧ Drag", label: "Record rotationX / rotationY" },
-        { key: "⌥ Drag", label: "Record rotation" },
-        { key: "⌘ Drag↕", label: "Record opacity" },
-        { key: "⌘ Scroll", label: "Record scale" },
+        { key: heldHint({ shift: true }, "Drag"), label: "Record rotationX / rotationY" },
+        { key: heldHint({ alt: true }, "Drag"), label: "Record rotation" },
+        { key: heldHint({ mod: true }, "Drag↕"), label: "Record opacity" },
+        { key: heldHint({ mod: true }, "Scroll"), label: "Record scale" },
       ],
     },
     {
       title: "Canvas",
       hints: [
         { key: "Drag", label: "Move element / add keyframe" },
-        { key: "⌥ Drag", label: "Move entire animation path" },
-        { key: "⇧ Drag", label: "Uniform resize" },
+        { key: heldHint({ alt: true }, "Drag"), label: "Move entire animation path" },
+        { key: heldHint({ shift: true }, "Drag"), label: "Uniform resize" },
       ],
     },
     {
