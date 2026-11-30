@@ -572,8 +572,15 @@ function decodesItsFile(el: HTMLMediaElement, file: string): boolean {
 
 let playingItsFile: HTMLMediaElement | null = null;
 
+// The copy each clip's job is making, by whether the clip still has that source; a failed or finished job is gone.
+const copiesMaking = new WeakMap<HTMLMediaElement, () => boolean>();
+
 const copyStillComing = (el: HTMLMediaElement) =>
-  el.isConnected && !swappedElements.has(el) && proxyRequested.has(el);
+  el.isConnected && !swappedElements.has(el) && copiesMaking.get(el)?.() === true;
+
+export function playsItsFileUntilCopy(el: HTMLMediaElement): boolean {
+  return el === playingItsFile && copyStillComing(el);
+}
 
 /** Each media tick re-decides a clip whose copy is still being made: the one on screen plays its own file, and every
  * other, one that played its file and left the screen included, is held, so at most one oversized file decodes. */
@@ -644,7 +651,12 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     return;
   }
   if (isVideoElement(el)) sizedBeforeCopy.set(el, sizedByItsFile(el));
-  const held = lightFacts && box && isOversizedForPreview(lightFacts, box) && holdForCopy(el);
+  const held =
+    lightFacts &&
+    box &&
+    isOversizedForPreview(lightFacts, box) &&
+    el !== playingItsFile &&
+    holdForCopy(el);
   const proxiedSrc = appendProxyParam(
     originalSrc,
     variant,
@@ -670,7 +682,8 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
   if (!served || !wanted) sizedBeforeCopy.delete(el);
-  if (held && !heldForAnother()) endCopyHold(el, served && wanted ? null : originalAttr);
+  if (copiesMaking.get(el) === forThisSource && !heldForAnother())
+    endCopyHold(el, served && wanted ? null : originalAttr);
   if (!wanted) {
     dropStill(el, forThisSource);
     if (proxyRequested.get(el) === originalAttr) proxyRequested.delete(el);
@@ -771,7 +784,12 @@ export function swapToProxy(
     heldForAnother: () =>
       heldForCopy.has(el) && el.getAttribute("src") === null && unproxiedSrc(el) !== source,
   };
-  const swap = shownScale().then((scale) => makeCopy(el, job, scale));
+  copiesMaking.set(el, forThisSource);
+  const swap = shownScale()
+    .then((scale) => makeCopy(el, job, scale))
+    .finally(() => {
+      if (copiesMaking.get(el) === forThisSource) copiesMaking.delete(el);
+    });
   if (lightFacts) return;
   // A frame capture holds for the copy as it held for a loading video before, up to the same cap.
   holdFrameCaptures(swap);

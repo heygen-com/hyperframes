@@ -2075,10 +2075,15 @@ describe("preview quality: lighter copies of heavy files", () => {
     async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
       vi.useFakeTimers();
       let made = false;
+      let failed = false;
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string) =>
-          !String(url).includes("hf-proxy") || made ? new Response("x", { status: 206 }) : making(),
+          !String(url).includes("hf-proxy") || made
+            ? new Response("x", { status: 206 })
+            : failed
+              ? new Response("no", { status: 500 })
+              : making(),
         ),
       );
       const staged = await stage({ "/a.mp4": facts, "/b.mp4": facts });
@@ -2092,7 +2097,12 @@ describe("preview quality: lighter copies of heavy files", () => {
         for (const el of [a, b]) staged.decideFileTurn(el, el === onScreen);
         return [a.getAttribute("src"), b.getAttribute("src")];
       };
-      return { ...staged, a, b, tick, preload, proxySrc, made: () => (made = true) };
+      return {
+        ...staged,
+        ...{ a, b, tick, preload, proxySrc },
+        made: () => (made = true),
+        fail: () => (failed = true),
+      };
     }
 
     // fails without the fix: every clip near the playhead stayed held with no picture until its copy was made, so a
@@ -2120,6 +2130,95 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(a.hasAttribute("src")).toBe(false);
       expect(tick(a)).toEqual([null, null]);
       expect(tick(a)).toEqual(["/a.mp4", null]);
+    });
+
+    it("names only the clip playing its own file until its copy is made, and none once it plays the copy", async () => {
+      const { a, b, tick, made, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      expect([playsItsFileUntilCopy(a), playsItsFileUntilCopy(b)]).toEqual([true, false]);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    // fails without the fix: a failed copy left its request on record, so the film never waited on that clip again.
+    it("names none once the clip's copy fails, so the film waits on its own file again", async () => {
+      const { a, tick, fail, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    // fails without the fix: a quality round trip before the copy's next poll took the clip's turn for good, so the
+    // film waited on its own file again.
+    it("keeps the clip's turn through a preview-quality round trip while its copy is made", async () => {
+      const { a, tick, setPreviewQuality, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      setPreviewQuality(0.5);
+      tick(a);
+      setPreviewQuality(1);
+      tick(a);
+      expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
+    });
+
+    // fails without the fix: the new level's copy job held the clip playing its own file, so it kept its turn with no
+    // file at all.
+    it("keeps the clip playing its own file through a lasting quality change while the new copy is made", async () => {
+      const { a, tick, made, setPreviewQuality, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      tick(a);
+      expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(params(a).get("hf-proxy-light")).toBe("1");
+    });
+
+    /** `a` plays its own file, a lasting quality change starts its new copy, then `a` leaves the screen and is held. */
+    async function heldAfterItsTurn() {
+      const fixture = await twoHeldOnScreen();
+      const { a, b, tick, setPreviewQuality } = fixture;
+      tick(a);
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      tick(b);
+      expect([a.getAttribute("src"), fixture.proxySrc.heldForCopy.has(a)]).toEqual([null, true]);
+      return fixture;
+    }
+    const proxyAsks = (path: string) =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url]) => new URL(String(url), document.baseURI))
+        .filter((url) => url.pathname === path && url.searchParams.has("hf-proxy-box"))
+        .map((url) => url.searchParams.get("hf-proxy-box"));
+
+    // fails without the fix: a job releases only a hold it took itself, so a failed copy left the clip with no file.
+    it("gives the clip its file back when its new copy fails after it was held off screen", async () => {
+      const { a, fail, proxySrc } = await heldAfterItsTurn();
+      fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([a.getAttribute("src"), proxySrc.heldForCopy.has(a)]).toEqual(["/a.mp4", false]);
+    });
+
+    // fails without the fix: the 50% job ended with the clip still held, so the 25% copy was never asked for.
+    it("asks for the next level's copy when the quality changes again while the clip is held", async () => {
+      const { setPreviewQuality } = await heldAfterItsTurn();
+      const before = new Set(proxyAsks("/a.mp4"));
+      setPreviewQuality(0.25);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(proxyAsks("/a.mp4").filter((box) => !before.has(box))).not.toEqual([]);
+    });
+
+    // fails without the fix: a new source kept the old one's request on record until the old job looked again.
+    it("names none once the page gives the clip another source", async () => {
+      const { a, tick, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      a.setAttribute("src", "/c.mp4");
+      expect(playsItsFileUntilCopy(a)).toBe(false);
     });
 
     it("still swaps the clip that played its own file to its copy once the copy is made", async () => {

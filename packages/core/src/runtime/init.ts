@@ -132,6 +132,7 @@ import {
   standInCaptureStill,
   showStillWhenDue,
   decideFileTurn,
+  playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
   retryPreviewCopies,
@@ -6427,6 +6428,7 @@ export function initSandboxRuntimeModular(): void {
               !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
+              !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
               !webAudio.ownsElement(el),
           )
