@@ -46,7 +46,7 @@ import {
   PREVIEW_FOR_ANOTHER_SITE_META,
   serviceWorkerScriptFetch,
 } from "../../core/src/studioPreviewMark";
-import { injectTagsAtHeadStart } from "../../core/src/compiler/htmlDocument";
+import { insertWhereScriptsFirstRun } from "../../core/src/compiler/htmlDocument";
 import { Sources, fingerprint } from "./sources";
 import type { InspectRequest, Snippet } from "./types";
 import { foreignWritablePath, trustedCacheRoot } from "../../core/src/cacheDir";
@@ -241,7 +241,7 @@ export class Inspector {
     });
     if (fingerprint(this.project) !== digest)
       throw new Error("source_changed_during_load: retry against a stable project");
-    const servedHtml = injectTagsAtHeadStart(
+    const servedHtml = insertWhereScriptsFirstRun(
       html.replace(
         'data-hyperframes-preview-runtime="1" src=""',
         'data-hyperframes-preview-runtime="1" src="/__hf-runtime.js"',

@@ -33,7 +33,7 @@ import { promisify } from "node:util";
 import { Readable } from "node:stream";
 import { join, extname, resolve, sep } from "node:path";
 import { injectScriptsAtHeadStart, injectScriptsIntoHtml } from "@hyperframes/core/compiler";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
+import { insertWhereScriptsFirstRun } from "@hyperframes/core/compiler/html-document";
 import {
   PREVIEW_FOR_ANOTHER_SITE_META,
   serviceWorkerScriptFetch,
@@ -895,7 +895,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
         html = isIndex
           ? injectScriptsIntoHtml(html, headScripts, bodyScripts, stripEmbeddedRuntime)
           : html;
-        html = injectTagsAtHeadStart(html, OFFER_NO_FRAMING_SITE_AN_EDITING_PORT);
+        html = insertWhereScriptsFirstRun(html, OFFER_NO_FRAMING_SITE_AN_EDITING_PORT);
         return c.text(html, 200, { "Content-Type": contentType });
       }
 

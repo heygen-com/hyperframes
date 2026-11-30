@@ -21,7 +21,7 @@ export function sourceVersion(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
 
-/** Where a source sits and when it last changed: a hit needs no reading of the file. */
+/** Where a source sits and when it last changed, by change time too, which no copy keeps: a hit reads no bytes. */
 export async function fastCopyKey(
   sourcePath: string,
   version: string,
@@ -32,6 +32,7 @@ export async function fastCopyKey(
   return digest(
     sourcePath,
     String(stat.mtimeMs),
+    String(stat.ctimeMs),
     String(stat.size),
     version,
     variant,

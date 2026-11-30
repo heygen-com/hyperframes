@@ -92,6 +92,27 @@ describe("a preview document answered to another site", () => {
     const res = await get("/projects/demo/preview/icon.svg", "cross-site");
     expect(await res.text()).not.toContain(MARK);
   });
+
+  it("carries the mark ahead of the runtime and the Studio mark when the main file has a body and no head", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-preview-headless-"));
+    writeFileSync(
+      join(dir, "index.html"),
+      '<link rel="stylesheet" href="a.css"><body><div data-composition-id="main" data-width="320" data-height="180"></div></body>',
+    );
+    try {
+      const headless = createStudioApi({ ...adapter, resolveProject: async (id) => ({ id, dir }) });
+      const res = await headless.request("http://localhost/projects/demo/preview", {
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      const body = await res.text();
+      const at = (text: string) => body.indexOf(text);
+      expect(at(MARK)).toBeGreaterThanOrEqual(0);
+      expect(at("/api/runtime.js")).toBeGreaterThan(at(MARK));
+      expect(at('name="hyperframes-studio-preview"')).toBeGreaterThan(at(MARK));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.each(routes)("%s opened by direct navigation", (_name, path, type) => {

@@ -89,6 +89,7 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null) {
     headPassing: passing.length,
     headSmooth: passing.filter((c) => mostlySmooth(c.entries)).length,
     regressed: cases.filter((c) => c.basePassed && !c.passed).map((c) => c.id),
+    results: Object.fromEntries(cases.map((c) => [c.id, c.passed])),
     unstable: cases
       .filter((c) => new Set(c.entries.map(accurate)).size > 1)
       .map((c) => ({ id: c.id, runs: c.entries.map(summary) })),
@@ -210,6 +211,7 @@ function main(argv) {
     QUARANTINED,
     full && !shortfall ? null : new Set(cases.map((c) => c.id)),
   );
+  g.grid = gridOf(runs);
   const code = g.ok ? (shortfall ? 2 : 0) : 1;
   if (shortfall) g.reasons.push(shortfall);
   g.ok = code === 0;

@@ -14,7 +14,7 @@ import type { ViteDevServer } from "vite";
 import {
   type ResolvedProject,
   type RenderJobState,
-  type StudioApiAdapter,
+  type PreviewApiAdapter,
   type BackgroundRemovalRender,
   createBackgroundRemovalJob,
   createProjectSignature,
@@ -120,7 +120,7 @@ export function createViteAdapter(
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
   } = {},
-): StudioApiAdapter {
+) {
   const histories = historyCache((projectDir) =>
     openHistory({ projectDir, historyRoot }).catch((error: unknown) => {
       console.warn(`[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`);
@@ -133,24 +133,7 @@ export function createViteAdapter(
   // Commits any open edit when the dev server stops, so it keeps its label.
   server.httpServer?.on("close", () => void histories.closeAll());
   let _bundler: ((dir: string, options?: BundleOptions) => Promise<string>) | null = null;
-  let _producerModuleLoader:
-    | (() => Promise<{
-        createRenderJob: (config: {
-          fps: 24 | 30 | 60;
-          quality: "draft" | "standard" | "high";
-          format: string;
-          renderBodyScripts?: string[];
-          outputResolution?: "landscape" | "portrait" | "landscape-4k" | "portrait-4k";
-          variables?: Record<string, unknown>;
-        }) => unknown;
-        executeRenderJob: (
-          job: unknown,
-          projectDir: string,
-          outputPath: string,
-          onProgress?: (job: { progress: number; currentStage?: string }) => void,
-        ) => Promise<void>;
-      }>)
-    | null = null;
+  let _producerModuleLoader: (() => Promise<typeof import("@hyperframes/producer")>) | null = null;
 
   const getBundler = async () => {
     if (!_bundler) {
@@ -479,5 +462,5 @@ export function createViteAdapter(
       }
       return items;
     },
-  };
+  } satisfies PreviewApiAdapter;
 }
