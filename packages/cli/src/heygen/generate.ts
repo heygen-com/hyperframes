@@ -204,8 +204,8 @@ export const isVendorPriced = (r: GenerateRequest): boolean =>
   r.type === "image" && VENDOR_PRICED_IMAGES.has(r.model ?? "");
 const AVATAR_MODELS = ["heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_iv"] as const;
 export type AvatarModel = (typeof AVATAR_MODELS)[number];
-// HeyGen's own default, sent as no engine at all.
-const AVATAR_DEFAULT: AvatarModel = "avatar_iv";
+// avatar_iv is HeyGen's own default, sent as no engine at all.
+const AVATAR_DEFAULT: AvatarModel = "heygen-avatar-6";
 const isAvatar6 = (model: AvatarModel): boolean => model !== "avatar_iv";
 const isAvatarModel = (model: string): model is AvatarModel =>
   AVATAR_MODELS.some((m) => m === model);
