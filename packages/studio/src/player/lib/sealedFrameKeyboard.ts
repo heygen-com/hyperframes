@@ -52,6 +52,29 @@ export function holdSealedFrameKeyboard(iframe: HTMLIFrameElement): () => void {
   return release;
 }
 
+export type SealedCanvasCancelListener = (frame: HTMLIFrameElement) => boolean | void;
+
+const captureCancelListeners = new Set<SealedCanvasCancelListener>();
+const bubbleCancelListeners = new Set<SealedCanvasCancelListener>();
+
+export function onSealedCanvasCancel(
+  listener: SealedCanvasCancelListener,
+  options?: { capture?: boolean },
+): () => void {
+  const bucket = options?.capture ? captureCancelListeners : bubbleCancelListeners;
+  bucket.add(listener);
+  return () => void bucket.delete(listener);
+}
+
+export function cancelFromSealedCanvas(frame: HTMLIFrameElement): void {
+  for (const cancel of captureCancelListeners) {
+    if (cancel(frame) === true) return;
+  }
+  for (const cancel of bubbleCancelListeners) {
+    if (cancel(frame) === true) return;
+  }
+}
+
 /** Holds keyboard focus in the sealed iframe for an active canvas selection; releases on blur/clear/load. */
 export function holdSealedCanvasKeyboard(iframe: HTMLIFrameElement): () => void {
   const session = Symbol("sealed canvas keys");
