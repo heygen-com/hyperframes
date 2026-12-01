@@ -5435,10 +5435,23 @@ export async function readChromePids(
   browserPid: number | undefined,
   createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
 ): Promise<ChromePids> {
+  return classifyChromeProcesses(browserPid, await readProcessInfo(createBrowserCdpSession));
+}
+
+/** CPU seconds each of the browser's processes has used since it started, by pid. */
+export async function readChromeCpuSeconds(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<Map<number, number>> {
+  const rows = await readProcessInfo(createBrowserCdpSession);
+  return new Map(rows.map((row) => [row.id, row.cpuTime]));
+}
+
+async function readProcessInfo(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<readonly CdpProcessInfoRow[]> {
   const cdp = await createBrowserCdpSession();
   try {
-    const info = await cdp.send("SystemInfo.getProcessInfo");
-    return classifyChromeProcesses(browserPid, info.processInfo);
+    return (await cdp.send("SystemInfo.getProcessInfo")).processInfo;
   } finally {
     await cdp.detach().catch(() => {});
   }

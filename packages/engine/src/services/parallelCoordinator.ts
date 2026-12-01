@@ -38,6 +38,7 @@ import { assertSwiftShader } from "../utils/assertSwiftShader.js";
 import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
 import {
+  cpuBudget,
   getCgroupCpuLimit,
   getSystemTotalMb,
   hostCpuCount,
@@ -142,6 +143,9 @@ export interface WorkerSizingConfig extends Partial<
    * than a plain DOM screenshot. Explicit --workers requests ignore this hint.
    */
   captureCostMultiplier?: number;
+  /** CPU cores and browser memory one worker used at calibration, frames drawn. They only raise the contention cap. */
+  measuredCoresPerWorker?: number;
+  measuredBrowserRssMb?: number;
   /** macOS, hardware GPU, screenshot frames written to disk (not streamed through this process). */
   appleGpuDiskCapture?: boolean;
 }
@@ -436,8 +440,7 @@ export function computeWorkerSizing(
   // Adaptive scaling: cap workers for large or expensive renders to prevent
   // CPU contention. Each Chrome process (with SwiftShader) is CPU-heavy; too
   // many concurrent captures can starve the compositor and surface as CDP
-  // protocol timeouts. Scale proportionally to CPU count and composition cost:
-  // 8 cores → 2 workers, 16 cores → 5 workers, 32 cores → 10 workers.
+  // protocol timeouts. Scale proportionally to CPU count and composition cost.
   const weightedFrames = totalFrames * captureCostMultiplier;
   const contentionThreshold = Math.max(
     effectiveMinParallelFrames,
@@ -445,7 +448,15 @@ export function computeWorkerSizing(
   );
   if (totalFrames >= effectiveLargeRenderThreshold || weightedFrames >= contentionThreshold) {
     const weightedCoresPerWorker = effectiveCoresPerWorker * captureCostMultiplier;
-    const cpuScaledMax = Math.max(MIN_WORKERS, Math.floor(cpuCount / weightedCoresPerWorker));
+    // Cost can't tell one thread from every core, so a page that measured few cores gets back workers it took away.
+    const cpuScaledMax = Math.max(
+      MIN_WORKERS,
+      Math.floor(cpuCount / weightedCoresPerWorker),
+      workersWithinMemory(
+        Math.ceil(cpuBudget() / Math.max(1, config?.measuredCoresPerWorker ?? Infinity)),
+        config?.measuredBrowserRssMb,
+      ),
+    );
     if (finalWorkers > cpuScaledMax) {
       finalWorkers = cpuScaledMax;
       boundBy = "contention";
@@ -1286,7 +1297,9 @@ export function createCaptureMemoryWatch(
   return { record, release };
 }
 
-const CAPTURE_MEMORY_STOP_SIZES = /(\d+) browsers at \d+ MB of (\d+) MB, largest (\d+) MB/;
+// Each number is bounded so that reading a message costs time in step with its length.
+const CAPTURE_MEMORY_STOP_SIZES =
+  /\b(\d{1,9}) browsers at \d{1,9} MB of (\d{1,9}) MB, largest (\d{1,9}) MB/;
 
 /** Workers to retry with after the pool's own memory stop; one when its message carries no sizes. */
 export function captureMemoryRetryWorkers(error: unknown): number | undefined {
