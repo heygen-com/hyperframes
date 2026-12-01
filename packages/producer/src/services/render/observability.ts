@@ -191,6 +191,8 @@ export interface RenderCaptureObservability {
    * out-of-memory exhaustion (`Set maximum size exceeded` and friends).
    */
   transientRetries?: number;
+  /** Bounded in-place retries after transient Page.captureScreenshot refusals. */
+  screenshotRetries?: number;
   memoryExhaustionDetected?: boolean;
   /**
    * Chrome process memory from the engine's per-session sampler (Phase −1 of
