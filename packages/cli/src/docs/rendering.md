@@ -5,7 +5,7 @@ Render compositions to MP4 (or another `--format`) with `npx hyperframes render`
 ## Local Mode (default)
 
 Uses Puppeteer (bundled Chromium) + system FFmpeg. Fast for iteration.
-Requires: FFmpeg installed (`brew install ffmpeg` or `apt install ffmpeg`).
+Requires: FFmpeg installed (`brew install ffmpeg`, `apt install ffmpeg` or `zypper install ffmpeg`).
 
 ## Docker Mode (--docker)
 

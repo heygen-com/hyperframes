@@ -10,6 +10,7 @@ Local rendering requires FFmpeg. Install it:
 
 - macOS: `brew install ffmpeg`
 - Ubuntu: `sudo apt install ffmpeg`
+- openSUSE: `sudo zypper install ffmpeg`
 - Windows: Download from https://ffmpeg.org/download.html
 
 ## Lint errors

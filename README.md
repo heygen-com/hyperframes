@@ -349,6 +349,9 @@ brew install git-lfs
 # Ubuntu / Debian
 sudo apt install git-lfs
 
+# openSUSE
+sudo zypper install git-lfs
+
 # Windows
 winget install GitHub.GitLFS
 
