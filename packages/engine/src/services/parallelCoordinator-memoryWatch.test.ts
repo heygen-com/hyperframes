@@ -124,6 +124,13 @@ describe("captureMemoryRetryWorkers", () => {
     expect(captureMemoryRetryWorkers(stopped(sizes))).toBe(workers);
   });
 
+  // Guards: reading the sizes taking time that grows with the square of a long run of digits in the message.
+  it("gives one, promptly, when the message carries a very long run of digits", () => {
+    const started = performance.now();
+    expect(captureMemoryRetryWorkers(stopped(`${"0".repeat(200_000)} MB`))).toBe(1);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("gives nothing for a failure that is not the pool's own stop", () => {
     expect(captureMemoryRetryWorkers(new Error("JavaScript heap out of memory"))).toBeUndefined();
     expect(captureMemoryRetryWorkers("capture memory limit reached")).toBeUndefined();

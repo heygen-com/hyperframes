@@ -1297,7 +1297,9 @@ export function createCaptureMemoryWatch(
   return { record, release };
 }
 
-const CAPTURE_MEMORY_STOP_SIZES = /(\d+) browsers at \d+ MB of (\d+) MB, largest (\d+) MB/;
+// Each number is bounded so that reading a message costs time in step with its length.
+const CAPTURE_MEMORY_STOP_SIZES =
+  /\b(\d{1,9}) browsers at \d{1,9} MB of (\d{1,9}) MB, largest (\d{1,9}) MB/;
 
 /** Workers to retry with after the pool's own memory stop; one when its message carries no sizes. */
 export function captureMemoryRetryWorkers(error: unknown): number | undefined {
