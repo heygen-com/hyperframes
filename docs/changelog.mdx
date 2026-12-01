@@ -9,6 +9,41 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.5"
+  description="Released - 2026-12-01"
+  tags={["Release", "CLI", "Core", "Changelog"]}
+>
+Avatars now speak on Avatar 6 by default, which costs more per minute. Studio's sealed preview drags and stops more cleanly.
+
+## Features
+
+- **Media Use:** An avatar speaks on Avatar 6 unless `--model` names another engine. A default render now costs $6.00 a minute at 1080p, up from $2.31 for a photo and $4.83 for a look. Pass `--model avatar_iv` to keep the old engine and price ([1fe6def0b](https://github.com/heygen-com/hyperframes/commit/1fe6def0b8cda259841a87d3d9263724ccdbe054), [#9154](https://github.com/heygen-com/hyperframes/pull/9154)).
+
+## Fixes
+
+- **Studio Server:** Signing a project with a large folder keeps no record per file ([2a76b02a0](https://github.com/heygen-com/hyperframes/commit/2a76b02a01f1780922c925687a1886867f6b1851), [#9129](https://github.com/heygen-com/hyperframes/pull/9129)).
+- **Engine:** Count a heavy page's browsers by their memory once drawn ([2a546ed8c](https://github.com/heygen-com/hyperframes/commit/2a546ed8cde0e7046e89c712365ad6a00a4145a2), [#9167](https://github.com/heygen-com/hyperframes/pull/9167)).
+- **Studio:** A sealed drag's first move draws without waiting for its outline ([740b389c6](https://github.com/heygen-com/hyperframes/commit/740b389c62de414cd5fdf184979910a6f63bd9dd), [#9155](https://github.com/heygen-com/hyperframes/pull/9155)).
+- **Studio:** Shortcut labels name the keys Linux and Windows keyboards have ([57f99e882](https://github.com/heygen-com/hyperframes/commit/57f99e882959cc09d3e42d0cea094f4c794d0a62), [#9164](https://github.com/heygen-com/hyperframes/pull/9164)).
+- **Studio:** The empty Design panel no longer offers actions that do nothing there ([323a157c2](https://github.com/heygen-com/hyperframes/commit/323a157c2b9e17ed45e18573cff6e720bf9df01b), [#9163](https://github.com/heygen-com/hyperframes/pull/9163)).
+- **Studio:** A sealed preview's playhead stops where the preview stops ([568dac6ae](https://github.com/heygen-com/hyperframes/commit/568dac6ae51caba4aef521e8f5aae598a3bb410f), [#9161](https://github.com/heygen-com/hyperframes/pull/9161)).
+
+## Performance
+
+- **Core:** A sealed drag restyles only the selection outline pieces that moved ([19ff42795](https://github.com/heygen-com/hyperframes/commit/19ff42795a922ed803172ef5858f91866808f731), [#9092](https://github.com/heygen-com/hyperframes/pull/9092)).
+
+## Docs & Examples
+
+- **Changelog:** Weekly digest 2026-11-23-2026-11-30 ([c99686171](https://github.com/heygen-com/hyperframes/commit/c99686171cfa903ba3c8912c0ed7802da8c6be10), [#9149](https://github.com/heygen-com/hyperframes/pull/9149)).
+
+## Internal
+
+- **CLI:** Type the media-use request bodies with the generated client types ([edfc18086](https://github.com/heygen-com/hyperframes/commit/edfc180867aa0e4d411fc047fd450651d258005e), [#9150](https://github.com/heygen-com/hyperframes/pull/9150)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.4...v0.10.5).
+</Update>
+
+<Update
   label="HyperFrames v0.10.4"
   description="Released - 2026-11-30"
   tags={["Release", "CLI", "Media Use", "Producer"]}
