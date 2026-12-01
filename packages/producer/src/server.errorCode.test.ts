@@ -155,19 +155,28 @@ describe("VARIABLES_INVALID", () => {
 });
 
 describe("COMPOSITION_SCRIPT_FAILED", () => {
-  it("is what both error responses send for a failed composition script, and nothing from its message", () => {
-    const error = new RenderQualityError([
+  const scriptFailure = (scriptThrew?: boolean) =>
+    new RenderQualityError([
       {
         code: "sub_timeline_script_failure",
         message: "TypeError at /tmp/job/index.html?token=secret",
         stage: "capture-readiness",
+        details: scriptThrew === undefined ? {} : { scriptThrew },
       },
     ]);
 
-    expect(extractSafeRenderErrorMetadata(error)).toEqual({
+  it("is what both error responses send when the composition's own script threw, and nothing from its message", () => {
+    expect(extractSafeRenderErrorMetadata(scriptFailure(true))).toEqual({
       errorCode: "COMPOSITION_SCRIPT_FAILED",
       errorOwner: undefined,
       retryable: undefined,
     });
   });
+
+  it.each([false, undefined])(
+    "is not sent when a script failed to load or the cause is not known (scriptThrew %s): another render can pass",
+    (scriptThrew) => {
+      expect(extractSafeRenderErrorMetadata(scriptFailure(scriptThrew))).toBeUndefined();
+    },
+  );
 });

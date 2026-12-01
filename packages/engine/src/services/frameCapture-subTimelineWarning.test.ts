@@ -47,6 +47,32 @@ describe("recordSubTimelineWarning", () => {
     expect(warning.details).toMatchObject({ timeoutMs: 45_000, pendingCompositionIds: [] });
   });
 
+  it("marks a script failure as thrown only when a page error was seen and every script loaded", () => {
+    const threw = makeSession({ subTimelineWaitOutcome: "timeout", pageErrors: ["TypeError: x"] });
+    recordSubTimelineWarning(threw, 45_000);
+    expect(threw.warnings[0]).toMatchObject({
+      code: "sub_timeline_script_failure",
+      details: { scriptThrew: true },
+    });
+
+    for (const pageErrors of [[], ["ReferenceError: gsap is not defined"]]) {
+      const notLoaded = makeSession({
+        subTimelineWaitOutcome: "script_failure",
+        scriptLoadFailures: ["https://cdn.example.com/lib.js"],
+        pageErrors,
+      });
+      recordSubTimelineWarning(notLoaded, 45_000);
+      expect(notLoaded.warnings[0]).toMatchObject({
+        code: "sub_timeline_script_failure",
+        details: { scriptThrew: false },
+      });
+    }
+
+    const timedOut = makeSession({ subTimelineWaitOutcome: "timeout" });
+    recordSubTimelineWarning(timedOut, 45_000);
+    expect(timedOut.warnings[0].details).not.toHaveProperty("scriptThrew");
+  });
+
   it("names the still-unregistered composition ids when the poll reported them", () => {
     const session = makeSession({
       subTimelineWaitOutcome: "timeout",

@@ -164,13 +164,34 @@ describe("RenderQualityError", () => {
       { code: "audio_processing_failed", message: "bgm failed", stage: "capture-readiness" },
       {
         code: "sub_timeline_script_failure",
-        message: "ReferenceError: gsap is not defined",
+        message: "TypeError: words.forEach is not a function",
         stage: "capture-readiness",
+        details: { scriptThrew: true },
       },
     ]);
 
     expect(error.code).toBe("COMPOSITION_SCRIPT_FAILED");
     expect(extractSafeRenderErrorCode(error)).toBe("COMPOSITION_SCRIPT_FAILED");
+  });
+
+  it("carries no code when any failed script did not load, even beside one that threw", () => {
+    const error = new RenderQualityError([
+      {
+        code: "sub_timeline_script_failure",
+        message: "TypeError: words.forEach is not a function",
+        stage: "capture-readiness",
+        details: { scriptThrew: true },
+      },
+      {
+        code: "sub_timeline_script_failure",
+        message: "A sub-composition timeline script failed to load [script_load: remote/http_5xx]",
+        stage: "capture-readiness",
+        details: { scriptThrew: false },
+      },
+    ]);
+
+    expect(error.code).toBeUndefined();
+    expect(extractSafeRenderErrorCode(error)).toBeUndefined();
   });
 
   it.each(["audio_processing_failed", "vfx_failure", "sub_timeline_readiness_timeout"] as const)(

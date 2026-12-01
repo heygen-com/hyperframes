@@ -2810,6 +2810,7 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
         timeoutMs,
         sources,
         pendingCompositionIds: [...pending],
+        ...(scriptFailure ? { scriptThrew: threwThenTimedOut } : {}),
       },
     },
   ]);
