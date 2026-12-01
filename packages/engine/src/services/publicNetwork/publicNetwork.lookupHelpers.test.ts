@@ -23,6 +23,9 @@ const answer = (helper: { ends: HelperEnds }, addresses: string[]) =>
 const fail = (helper: { ends: HelperEnds }) =>
   helper.ends(new Error("Command failed"), "", "ENOTFOUND");
 
+const endByTimeout = (helper: { ends: HelperEnds }) =>
+  helper.ends(Object.assign(new Error("Command failed"), { killed: true }), "", "");
+
 const outcome = (host: string) => resolvePublicAddress(host).catch((error: Error) => error.message);
 
 describe("system lookup helpers", () => {
@@ -67,6 +70,78 @@ describe("system lookup helpers", () => {
       await vi.advanceTimersByTimeAsync(0);
     }
     expect(mocks.execFile).toHaveBeenCalledTimes(startedBefore);
+  });
+
+  it("ask again at once for a name that ran out of time while waiting", async () => {
+    const asked = Array.from({ length: 9 }, (_, i) => outcome(`waited-${i}.example.org`));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await asked[8]).toBe("DNS timed out");
+    while (running.length > 0) {
+      fail(running.shift()!);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    mocks.execFile.mockClear();
+
+    const again = outcome("waited-8.example.org");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(running.map((helper) => helper.host)).toEqual(["waited-8.example.org"]);
+    answer(running.shift()!, ["8.8.8.8"]);
+    expect(await again).toBe("8.8.8.8");
+  });
+
+  it("ask again at once for a name whose helper started late and was stopped at the deadline", async () => {
+    const asked = Array.from({ length: 9 }, (_, i) => outcome(`starved-${i}.example.org`));
+    await vi.advanceTimersByTimeAsync(9_950);
+    fail(running.shift()!);
+    await vi.advanceTimersByTimeAsync(0);
+    const late = running.find((helper) => helper.host === "starved-8.example.org")!;
+    running.splice(running.indexOf(late), 1);
+    endByTimeout(late);
+    expect(await asked[8]).toBe("DNS timed out");
+    while (running.length > 0) {
+      fail(running.shift()!);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    mocks.execFile.mockClear();
+
+    const again = outcome("starved-8.example.org");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.execFile).toHaveBeenCalledOnce();
+    answer(running.shift()!, ["8.8.8.8"]);
+    expect(await again).toBe("8.8.8.8");
+  });
+
+  it("give a caller that arrives after a waiting lookup ran out of time a lookup of its own", async () => {
+    const first = Array.from({ length: 9 }, (_, i) => outcome(`queued-${i}.example.org`));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await first[8]).toBe("DNS timed out");
+    await vi.advanceTimersByTimeAsync(500);
+
+    const fresh = outcome("queued-8.example.org");
+    await vi.advanceTimersByTimeAsync(500);
+    fail(running.shift()!);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([fresh, "still waiting"])).toBe("still waiting");
+    const own = running.find((helper) => helper.host === "queued-8.example.org")!;
+    running.splice(running.indexOf(own), 1);
+    answer(own, ["8.8.8.8"]);
+    expect(await fresh).toBe("8.8.8.8");
+  });
+
+  it("keep a waiting lookup alive for a caller that joined it with time left", async () => {
+    const first = Array.from({ length: 9 }, (_, i) => outcome(`joined-${i}.example.org`));
+    await vi.advanceTimersByTimeAsync(9_900);
+    const joiner = outcome("joined-8.example.org");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await first[8]).toBe("DNS timed out");
+
+    fail(running.shift()!);
+    await vi.advanceTimersByTimeAsync(0);
+    const started = running.find((helper) => helper.host === "joined-8.example.org");
+    expect(started).toBeDefined();
+    running.splice(running.indexOf(started!), 1);
+    answer(started!, ["8.8.8.8"]);
+    expect(await joiner).toBe("8.8.8.8");
   });
 
   it("share one helper among callers asking for the same name together", async () => {

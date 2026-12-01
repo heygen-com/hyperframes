@@ -88,11 +88,11 @@ async function resolveIPv4(host: string): Promise<string[]> {
   const fromHostsFile = (await hostsFileAnswers()).get(host);
   if (fromHostsFile) return fromHostsFile;
   const deadline = Date.now() + DNS_TIMEOUT_MS;
-  const fromSystem = keptLookup(sharedSystemLookups, host);
+  const fromSystem = joinedSystemLookup(host, deadline);
   if (fromSystem) return beforeDeadline(fromSystem, deadline);
   return resolveWithCares(host).catch(() =>
     beforeDeadline(
-      keptLookup(sharedSystemLookups, host) ??
+      joinedSystemLookup(host, deadline) ??
         keptLookup(recentSystemFailures, host) ??
         systemLookupInTurn(host, deadline),
       deadline,
@@ -124,13 +124,16 @@ function parseHostsFile(text: string): Map<string, string[]> {
   return answers;
 }
 
+class DnsTimedOutError extends Error {
+  constructor() {
+    super("DNS timed out");
+  }
+}
+
 function beforeDeadline<T>(work: Promise<T>, deadline: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("DNS timed out")),
-      Math.max(0, deadline - Date.now()),
-    );
+    timer = setTimeout(() => reject(new DnsTimedOutError()), Math.max(0, deadline - Date.now()));
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
@@ -150,7 +153,11 @@ const SYSTEM_ANSWER_KEPT_MS = 5 * 60_000;
 const SYSTEM_FAILURE_KEPT_MS = 30_000;
 const KEPT_SYSTEM_LOOKUPS = 1_000;
 
-type KeptLookup = { answers: Promise<string[]>; until: number };
+type KeptLookup = {
+  answers: Promise<string[]>;
+  until: number;
+  waitingUntil?: { deadline: number };
+};
 const sharedSystemLookups = new Map<string, KeptLookup>();
 const recentSystemFailures = new Map<string, KeptLookup>();
 
@@ -174,21 +181,34 @@ function keepLookup(
   }
 }
 
+function joinedSystemLookup(host: string, deadline: number): Promise<string[]> | undefined {
+  const answers = keptLookup(sharedSystemLookups, host);
+  const kept = sharedSystemLookups.get(host);
+  if (kept?.waitingUntil && kept.waitingUntil.deadline < deadline) {
+    kept.waitingUntil.deadline = deadline;
+    kept.until = deadline;
+  }
+  return answers;
+}
+
 let systemLookupsRunning = 0;
 const systemLookupsWaiting: (() => void)[] = [];
 
 function systemLookupInTurn(host: string, deadline: number): Promise<string[]> {
-  let helperRan = false;
+  const waitingUntil = { deadline };
+  let waitsItsTurn = false;
   const lookup = async () => {
     if (systemLookupsRunning >= SYSTEM_LOOKUPS_AT_ONCE) {
+      waitsItsTurn = true;
       await new Promise<void>((turn) => systemLookupsWaiting.push(turn));
     } else {
       systemLookupsRunning += 1;
     }
     try {
-      const timeLeft = deadline - Date.now();
-      if (timeLeft <= 0) throw new Error("DNS timed out");
-      helperRan = true;
+      const timeLeft = waitingUntil.deadline - Date.now();
+      const kept = sharedSystemLookups.get(host);
+      if (kept?.waitingUntil === waitingUntil) kept.waitingUntil = undefined;
+      if (timeLeft <= 0) throw new DnsTimedOutError();
       return await systemLookupInKillableChild(host, timeLeft);
     } finally {
       const next = systemLookupsWaiting.shift();
@@ -197,12 +217,16 @@ function systemLookupInTurn(host: string, deadline: number): Promise<string[]> {
     }
   };
   const answers = lookup();
-  keepLookup(sharedSystemLookups, host, answers, Number.POSITIVE_INFINITY);
+  const joinableUntilItsDeadline = Math.max(0, deadline - Date.now());
+  keepLookup(sharedSystemLookups, host, answers, joinableUntilItsDeadline);
+  const kept = sharedSystemLookups.get(host);
+  if (kept?.answers === answers && waitsItsTurn) kept.waitingUntil = waitingUntil;
   answers.then(
     () => keepLookup(sharedSystemLookups, host, answers, SYSTEM_ANSWER_KEPT_MS),
-    () => {
+    (failure: unknown) => {
       if (sharedSystemLookups.get(host)?.answers === answers) sharedSystemLookups.delete(host);
-      if (helperRan) keepLookup(recentSystemFailures, host, answers, SYSTEM_FAILURE_KEPT_MS);
+      const ranOutOfTime = failure instanceof DnsTimedOutError;
+      if (!ranOutOfTime) keepLookup(recentSystemFailures, host, answers, SYSTEM_FAILURE_KEPT_MS);
     },
   );
   return answers;
@@ -233,7 +257,7 @@ export function systemLookupInKillableChild(host: string, timeoutMs: number): Pr
         env: { ...process.env, NODE_OPTIONS: "" },
       },
       (error, stdout, stderr) => {
-        if (error?.killed) reject(new Error("DNS timed out"));
+        if (error?.killed) reject(new DnsTimedOutError());
         else if (!stdout) reject(new Error(`DNS failed: ${stderr || helperEnded(error)}`));
         else {
           try {
