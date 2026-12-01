@@ -17,7 +17,6 @@ interface PlaybackMirror {
   stageSize: { width: number; height: number } | null;
   /** The paused time the runtime last said it shows. */
   shown: number | null;
-  /** The last play sent; a state about an earlier one is out of date. */
   playSeq: number;
   stopping: boolean;
   timelinePosted: boolean;
@@ -134,9 +133,10 @@ function tellStopped(mirror: PlaybackMirror) {
   for (const listener of stoppedListeners) listener(mirror.iframe);
 }
 
-function aboutAnEarlierPlay(mirror: PlaybackMirror, playSeq: unknown): boolean {
-  // A reloaded runtime starts again at 0, so 0 is never out of date.
-  return typeof playSeq === "number" && playSeq > 0 && playSeq < mirror.playSeq;
+const NO_PLAY_SINCE_LOAD = 0;
+
+function fromAnEarlierPlay(mirror: PlaybackMirror, playSeq: unknown): boolean {
+  return typeof playSeq === "number" && playSeq !== NO_PLAY_SINCE_LOAD && playSeq < mirror.playSeq;
 }
 
 function mirrorState(
@@ -146,8 +146,7 @@ function mirrorState(
   fps: number | null,
   playSeq?: unknown,
 ) {
-  // Pause, play, pause in one round trip: the first stop would end the second play.
-  if (aboutAnEarlierPlay(mirror, playSeq)) return;
+  if (fromAnEarlierPlay(mirror, playSeq)) return;
   // A state posted before the runtime handled our seek would put the playhead back.
   const { seekTo } = mirror;
   const waiting = seekTo !== null && performance.now() < mirror.seekUntil;
