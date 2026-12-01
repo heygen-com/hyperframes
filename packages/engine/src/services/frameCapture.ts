@@ -5807,13 +5807,20 @@ export async function captureFrameToBufferPipelined(
   // Task B: static-frame dedup (worker path). Reuse the prior frame's encode result
   // and skip the seek + drawElement + encode entirely. Same predicate as the serial
   // path; clip-cut frames are excluded from staticFrames so they always capture.
-  if (session.staticFrames?.has(frameIndex) && session.lastEncodeResult) {
+  if (
+    session.staticFrames?.has(frameIndex) &&
+    session.lastEncodeResult &&
+    session.lastEncodeResultFrame !== undefined
+  ) {
     // Reuse is valid only when EVERY frame in (lastEncodeResultFrame, i] is
     // predicted-static — then all of them (and the reused buffer) share the
     // same pixels. Sequential capture reduces to has(i) (gap = {i}); the
     // interleaved parallel stride makes the gap N frames wide.
-    const lastIdx = session.lastEncodeResultFrame ?? frameIndex - 1;
-    const gapStatic = framesAreStatic(session.staticFrames, lastIdx + 1, frameIndex);
+    const gapStatic = framesAreStatic(
+      session.staticFrames,
+      session.lastEncodeResultFrame + 1,
+      frameIndex,
+    );
     if (gapStatic) {
       session.staticDedupCount = (session.staticDedupCount ?? 0) + 1;
       session.capturePerf.frames += 1;
@@ -6054,7 +6061,10 @@ export async function captureFramesBatchPipelined(
 
   // Task B: retain the last encode result so a following static frame can reuse it.
   const last = results[results.length - 1];
-  if (session.staticFrames && last) session.lastEncodeResult = last.encodeResult;
+  if (session.staticFrames && last) {
+    session.lastEncodeResult = last.encodeResult;
+    session.lastEncodeResultFrame = last.frameIndex;
+  }
 
   return results;
 }
@@ -6227,6 +6237,8 @@ export async function prepareCaptureSessionForReuse(
   // lastFrameBuffer must be re-seeded by this render's first fresh capture.
   session.lastFrameBuffer = undefined;
   session.lastFrameAbsoluteIndex = undefined;
+  session.lastEncodeResult = undefined;
+  session.lastEncodeResultFrame = undefined;
   session.staticDedupCount = 0;
   await armDeferredStaticDedup(session);
 }
