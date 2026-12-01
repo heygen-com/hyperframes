@@ -22,26 +22,6 @@ function FlatEmptyState() {
       <div className="max-w-[250px] text-[11px] leading-normal text-panel-text-3">
         Click any element on the canvas to edit it, or drag to select several.
       </div>
-      <div className="mt-2 flex w-full flex-col gap-1.5">
-        <span className="flex items-center justify-between rounded-lg border border-panel-border bg-panel-bg px-3 py-2">
-          <span className="flex items-center gap-2 text-[11px] text-panel-text-2">
-            <span className="text-danger-ink">●</span>
-            Record a gesture
-          </span>
-          <span className="rounded-sm border border-panel-border-input px-[5px] py-px font-mono text-[9px] text-panel-text-5">
-            R
-          </span>
-        </span>
-        <span className="flex items-center justify-between rounded-lg border border-panel-border bg-panel-bg px-3 py-2">
-          <span className="flex items-center gap-2 text-[11px] text-panel-text-2">
-            <span className="text-accent-ink">✦</span>
-            Describe a change to the agent
-          </span>
-          <span className="rounded-sm border border-panel-border-input px-[5px] py-px font-mono text-[9px] text-panel-text-5">
-            ⌘K
-          </span>
-        </span>
-      </div>
     </div>
   );
 }

@@ -1,7 +1,6 @@
 import { Hono, type Context, type Next } from "hono";
 import { routePath } from "hono/route";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
-import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
+import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -37,7 +36,7 @@ import {
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
-import { previewErrorPage } from "./helpers/previewErrorPage.js";
+import { previewErrorPage, retryAfterSeconds } from "./helpers/previewErrorPage.js";
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
@@ -46,17 +45,18 @@ import {
 } from "./helpers/opaqueFrameLoads.js";
 import { isFetchedAgain } from "./helpers/fetchAgain.js";
 
-async function answerRefusedFrameWithPage(c: Context, next: Next) {
+const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
   await next();
   if (c.req.header("sec-fetch-dest") !== "iframe" || c.res.status < 400) return;
   const headers = new Headers(c.res.headers);
   headers.set("content-type", "text/html; charset=utf-8");
   headers.delete("content-length");
-  c.res = new Response(previewErrorPage(c.res.status), {
+  const retryAfterS = retryAfterSeconds(c.res.headers.get("retry-after"));
+  c.res = new Response(previewErrorPage(c.res.status, runtimeUrl, retryAfterS), {
     status: c.res.status,
     headers,
   });
-}
+};
 
 const siteHeaders = (c: Context) => ({
   fetchSite: c.req.header("sec-fetch-site"),
@@ -73,10 +73,7 @@ async function markPreviewForAnotherSite(c: Context) {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
-    await c.res.text(),
-    `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
-  );
+  const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
 }
@@ -257,8 +254,8 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     }
     return next();
   });
-  api.use("/projects/:id/preview/*", answerRefusedFrameWithPage);
-  api.use("/projects/:id/preview", answerRefusedFrameWithPage);
+  api.use("/projects/:id/preview/*", answerRefusedFrameWithPage(adapter.runtimeUrl));
+  api.use("/projects/:id/preview", answerRefusedFrameWithPage(adapter.runtimeUrl));
   api.use(async function answerProjectDirMissingAfterErrorHandlers(c, next) {
     const hostHeaders = new Headers(c.res.headers);
     await next();

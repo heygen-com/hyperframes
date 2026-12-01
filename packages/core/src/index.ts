@@ -1,5 +1,13 @@
 // Types
-export type { PlaybackHeldBy, RuntimeTimelineClipIdentity } from "./runtime/types.js";
+export type {
+  PlaybackHealthReport,
+  PlaybackHeldBy,
+  PlaybackMotionBlurReport,
+  PreviewFrameShape,
+  RuntimeSeekOptions,
+  RuntimeTimelineClipIdentity,
+} from "./runtime/types.js";
+export type { HfMediaElement, HfProtocol, HfTransitionMeta } from "./runtime/hfProtocol.js";
 export type {
   ExecutionMode,
   Orientation,
