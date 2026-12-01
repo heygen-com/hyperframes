@@ -13,6 +13,7 @@ const signIn = vi.hoisted(() => ({
   hints: [] as unknown[],
   stored: [] as unknown[],
   whileWaiting: undefined as (() => void) | undefined,
+  options: [] as string[],
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
@@ -26,6 +27,7 @@ vi.mock("../auth/client.js", () => ({
 vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
     signIn.hints.push(opts.workspaceHint);
+    signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
     if (opts.persist !== false) signIn.stored.push("by the flow");
     return { tokens: { access_token: "own" } };
@@ -280,6 +282,13 @@ describe("a team member's checkout", () => {
     await expect(signInToOwnSpace(60_000, stopping.signal, switching)).rejects.toThrow();
     expect(signIn.stored).toEqual([]);
     expect(switching).not.toHaveBeenCalled();
+  });
+
+  // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
+  it("gives its sign-in no way to accept a different account", async () => {
+    signedInAs("me0123");
+    await signInToOwnSpace(60_000, stop, vi.fn());
+    expect(signIn.options).not.toContain("confirmAccountSwitch");
   });
 
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
