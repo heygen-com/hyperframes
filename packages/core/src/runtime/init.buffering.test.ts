@@ -364,6 +364,23 @@ it("a clip that gets no new data stays given up, even when it can play a moment 
   expect(window.__player!.getTime()).toBeGreaterThan(gaveUpAt + 2.9);
 });
 
+it("a given-up clip that reloads and then receives data is waited for again", () => {
+  const { voiceReady, states, step, playFor } = playPodcast(0, "video", "", 10);
+  voiceReady.bufferedTo = 3;
+  playFor(9);
+
+  voiceReady.bufferedTo = 0.5;
+  voiceReady.value = 4;
+  playFor(1);
+  voiceReady.value = 1;
+  for (let ms = 0; ms < 3000; ms += 1000 / 60) {
+    voiceReady.bufferedTo += 0.05 / 60;
+    step(1000 / 60);
+  }
+
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+});
+
 it("a hold for data does not reload a later clip", () => {
   const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   const mark = document.createElement("meta");
