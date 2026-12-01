@@ -276,7 +276,6 @@ export function pruneGoneProjectHistoriesDaily(
     })
     .catch((error) => onError?.(error))
     .finally(forget);
-  // An end before the start waits for nothing: the start sees `stopped` and never runs.
   const end = () => {
     stopped = true;
     if (started) return done;
