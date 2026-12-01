@@ -1239,7 +1239,9 @@ describe("generate", () => {
     await generate({ type: "avatar", photo, audio, prompt: "talks with both hands", out });
     await generate({ type: "avatar", avatar: "look1", audio, out });
     await generate({ type: "avatar", photo, audio, model: "heygen-avatar-6-turbo", out });
-    expect(sent[0]).not.toHaveProperty("engine");
+    await generate({ type: "avatar", photo, audio, model: "avatar_iv", out });
+    expect(sent[0]).toMatchObject({ engine: { type: "heygen-avatar-6" } });
+    expect(sent[3]).not.toHaveProperty("engine");
     expect(sent[2]).toMatchObject({ type: "image", engine: { type: "heygen-avatar-6-turbo" } });
     expect(sent[0]).toMatchObject({
       type: "image",
@@ -1248,7 +1250,8 @@ describe("generate", () => {
     });
     expect(sent[0]).not.toHaveProperty("script");
     expect(sent[1]).toMatchObject({ type: "avatar", avatar_id: "look1" });
-    expect(creditsOf(priceOf({ type: "avatar", photo, audio, out }))).toBe(116);
+    expect(creditsOf(priceOf({ type: "avatar", photo, audio, out }))).toBe(300);
+    expect(creditsOf(priceOf({ type: "avatar", photo, audio, model: "avatar_iv", out }))).toBe(116);
     expect(() => checkRequest({ type: "avatar", photo, out })).toThrow("--script");
   });
 
@@ -1267,7 +1270,6 @@ describe("generate", () => {
       generate({
         ...look,
         prompt,
-        model: "heygen-avatar-6",
         out: join(project, "assets/a6-pro.mp4"),
       }),
     );
@@ -1294,8 +1296,9 @@ describe("generate", () => {
     expect(sent[2]).not.toHaveProperty("motion_prompt");
   });
 
-  it("leaves the engine to HeyGen unless --model names one, and names the engines it takes", () => {
-    expect(avatarModel({})).toBe("avatar_iv");
+  it("sends an avatar to Avatar 6 unless --model names another engine, and names the engines it takes", () => {
+    expect(avatarModel({})).toBe("heygen-avatar-6");
+    expect(avatarModel({ model: "avatar_iv" })).toBe("avatar_iv");
     expect(avatarModel({ model: "heygen-avatar-6" })).toBe("heygen-avatar-6");
     expect(() => avatarModel({ model: "avatar_v" })).toThrow("not an avatar engine");
   });
@@ -1322,6 +1325,8 @@ describe("generate", () => {
       code: "avatar_not_found",
     });
     expect(avatar6Refusal(look, named)).toBeUndefined();
+    for (const code of ["voice_not_found", "asset_not_found"])
+      expect(avatar6Refusal(look, Object.assign(named, { code }))).toBeUndefined();
     expect(avatar6Refusal(look, Object.assign(notFound, { status: 402 }))).toBeUndefined();
   });
 
@@ -1401,13 +1406,16 @@ describe("generate", () => {
     expect(creditsOf(priceOf({ ...look, model: "heygen-avatar-6-turbo" }))).toBe(375);
     const photo = { type: "avatar", photo: "p.png", out: "a.mp4", script } as const;
     expect(priceOf({ ...photo, model: "heygen-avatar-6-turbo" }).list).toBeCloseTo(0.75);
-    expect(creditsOf(priceOf(look))).toBe(604);
-    expect(priceOf(look).list).toBeCloseTo(1.2075);
+    expect(priceOf(photo).list).toBeCloseTo(1.5);
+    expect(creditsOf(priceOf(look))).toBe(750);
+    const older = priceOf({ ...look, model: "avatar_iv" });
+    expect(creditsOf(older)).toBe(604);
+    expect(older.list).toBeCloseTo(1.2075);
   });
 
   it("prices an avatar on the plan's avatar rows, not its API price", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
-    const avatar = priceOf({ type: "avatar", out: "a.mp4", script });
+    const avatar = priceOf({ type: "avatar", out: "a.mp4", script, model: "avatar_iv" });
     expect(creditsOf(avatar)).toBe(289);
     expect(avatar.list).toBeCloseTo(0.5775);
     expect(() => checkLimit(creditsOf(avatar), 300)).not.toThrow();
