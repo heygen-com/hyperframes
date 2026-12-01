@@ -989,13 +989,14 @@ function decodedPath(url: URL | undefined): string | undefined {
 }
 
 const IMAGE_DECODE_CAP_MS = 5000;
+export const MAX_NETWORK_RECHECKS = 100;
 
 export async function networkChangesStillFailing(drafts: RuntimeDraft[]): Promise<Set<string>> {
   const urls = [
     ...new Set(drafts.filter((draft) => draft.networkChanged).map((draft) => draft.url ?? "")),
   ];
   const failing = await Promise.all(
-    urls.map(async (url) => {
+    urls.slice(0, MAX_NETWORK_RECHECKS).map(async (url) => {
       try {
         const response = await fetch(url, {
           headers: { Range: "bytes=0-0", Referer: `${new URL(url).origin}/` },
@@ -1008,7 +1009,7 @@ export async function networkChangesStillFailing(drafts: RuntimeDraft[]): Promis
       }
     }),
   );
-  return new Set(urls.filter((_, i) => failing[i]));
+  return new Set(urls.filter((_, i) => failing[i] ?? true));
 }
 
 async function abortedImagesStillBroken(page: Page, drafts: RuntimeDraft[]): Promise<Set<string>> {

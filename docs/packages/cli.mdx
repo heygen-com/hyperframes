@@ -1448,7 +1448,7 @@ cover every finding from the full check.
 | `--samples`                                  | Midpoint samples across the duration (default 9)                                                                            |
 | `--at`                                       | Explicit timestamps in seconds, comma-separated                                                                             |
 | `--at-transitions`                           | Also sample every tween start and end, to catch transient overlaps at transition seams                                       |
-| `--max-transition-samples`                   | Cap the transition-derived samples. When it truncates, the omitted count is reported. Default: unlimited.                    |
+| `--max-transition-samples`                   | Cap the transition-derived samples. When it truncates, the omitted count is reported. Default: 1000.                         |
 | `--range <start,end>`                        | Sample only this interval, in global seconds. Lint stays project-wide; whole-timeline motion, `sweep_static` and craft warnings are skipped. |
 | `--components <selectors>`                   | Report only findings that involve these elements or their descendants. Counts, `ok` and the exit code still cover all.      |
 | `--max-issues`                               | Findings to print or return after static collapse (default 80)                                                              |
@@ -1524,7 +1524,8 @@ intended overlap with `data-layout-allow-on-face` on the text or an ancestor.
 `layout.faceCheck` in the JSON says whether the pass looked, so no finding reads
 apart from no look: `{ "ran": true, "candidates": 3, "faces": 2 }` counts the
 text-over-video samples examined and the distinct video frames a face was found
-in (`unreadVideos` is added when some files could not be read), and
+in (`unreadVideos` is added when some files could not be read, `unreadTimes` when the
+samples asked for more than 300 video times, which are then read evenly spread), and
 `{ "ran": false, "reason": "..." }` says why it could not.
 
 `canvas_covered` is an error when an opaque element spanning the canvas sits above
