@@ -98,10 +98,9 @@ async function underToken(res: Response, headers: Headers, projectId: string, to
 }
 
 export function relativeTokenPath(url: URL, token: string): string {
-  const [, afterPreview] = /\/preview(\/.*)?$/.exec(url.pathname) ?? [];
-  if (afterPreview === undefined) return `preview/~${token}${url.search}`;
-  const rest = afterPreview.slice(1);
-  return `${"../".repeat(rest.split("/").length - 1)}~${token}/${rest}${url.search}`;
+  const rest = url.pathname.split("/").slice(4);
+  if (rest.length === 0) return `preview/~${token}${url.search}`;
+  return `${"../".repeat(rest.length - 1)}~${token}/${rest.join("/")}${url.search}`;
 }
 
 function relativePlainPath(segments: readonly string[], search: string): string {
@@ -132,6 +131,8 @@ export function serveTokenPreviewPaths(
     const projectId = await resolveProjectId(c.req.param("id") ?? "");
     if (!projectId || !tokens.matches(projectId, token)) {
       if (!tabOutlivedItsToken(c)) return c.text("not found", 404);
+      c.header("Vary", "Sec-Fetch-Site");
+      c.header("Cache-Control", "no-store");
       return c.redirect(relativePlainPath(segments, url.search), 302);
     }
     segments.splice(4, 1);

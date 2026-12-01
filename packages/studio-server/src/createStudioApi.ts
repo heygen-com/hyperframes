@@ -217,11 +217,11 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     const projectId = await resolveProjectId(id);
     return projectId === undefined ? undefined : frameTokens.tokenFor(projectId);
   };
+  api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use(
     "/projects/:id/preview/*",
     sendSandboxedPagesWhereTheirLoadsAreGranted(sandboxing, tokenForProject),
   );
-  api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use("/projects/:id/preview/*", sandboxPreviewForAnotherSiteOrCapture(sandboxing));
   api.get("/projects/:id/frame-token", async (c) => {
     if (fromAnotherSite(c))
