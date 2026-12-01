@@ -151,4 +151,19 @@ describe("remove-elements", () => {
     expect(document.getElementById("after-host")).toBeNull();
     expect(document.getElementById("root")).not.toBeNull();
   });
+
+  // fails without the fix: data-composition-file on the page root hid it from findPageCompositionRoot.
+  it("protects a page root stamped with data-composition-file while still removing its mounted hosts", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-composition-file="index.html" data-start="0" data-duration="10">
+        <div id="host" data-composition-id="scene-1" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+          <div id="inner" data-hf-inner-root="true" data-start="0" data-duration="5"></div>
+        </div>
+      </div>`;
+    const handle = (id: string) => handleFor(document.getElementById(id)!);
+    expect(removeElements({ handles: [handle("root")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("inner")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("host")] })).toEqual({ removed: 1 });
+    expect(document.getElementById("root")).not.toBeNull();
+  });
 });

@@ -38,9 +38,9 @@ export function markFlattenedInnerRoot(prepared: Element): void {
 const ROOT_BOUNDARY_SELECTOR =
   "[data-hf-inner-root], [data-composition-file], [data-composition-src], [data-composition-id]";
 
-function isInlineTemplateHost(host: Element): boolean {
+function isInlineTemplateHost(host: Element, pageRoot: Element | null): boolean {
   const doc = host.ownerDocument;
-  if (!doc || host === findPageCompositionRoot(doc)) return false;
+  if (!doc || host === pageRoot) return false;
   const id =
     host.getAttribute("data-hf-original-composition-id") ??
     host.getAttribute("data-composition-id");
@@ -50,10 +50,13 @@ function isInlineTemplateHost(host: Element): boolean {
 }
 
 export function isMountHost(el: Element): boolean {
+  const doc = el.ownerDocument;
+  const pageRoot = doc ? findPageCompositionRoot(doc) : null;
+  if (el === pageRoot) return false;
   return (
     el.hasAttribute("data-composition-file") ||
     el.hasAttribute("data-composition-src") ||
-    isInlineTemplateHost(el)
+    isInlineTemplateHost(el, pageRoot)
   );
 }
 

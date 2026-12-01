@@ -113,6 +113,10 @@ function findHtmlTemplates(document: Document): Element[] {
   return out;
 }
 
+function isDeclaredExternalMount(el: Element): boolean {
+  return el.hasAttribute("data-composition-src");
+}
+
 function isExternalMountHost(el: Element): boolean {
   return el.hasAttribute("data-composition-src") || el.hasAttribute("data-composition-file");
 }
@@ -161,22 +165,32 @@ function hasLiveMountAncestor(document: Document, el: Element): boolean {
   return false;
 }
 
+function isPageRootCandidate(document: Document, el: Element): boolean {
+  return !isHtmlTemplate(el) && !isDeclaredExternalMount(el) && !hasLiveMountAncestor(document, el);
+}
+
+function scanPageCompositionRoot(document: Document): Element | null {
+  const candidates = Array.from(document.querySelectorAll("[data-composition-id]")).filter((el) =>
+    isPageRootCandidate(document, el),
+  );
+  return (
+    candidates.find(
+      (el) => !el.hasAttribute("data-composition-file") && !isLiveMountHost(document, el),
+    ) ??
+    candidates.find((el) => el.hasAttribute("data-composition-file")) ??
+    candidates[0] ??
+    null
+  );
+}
+
 /** The live document's own page composition root, skipping `<template>` shells and mount hosts. */
 export function findPageCompositionRoot(document: Document): Element | null {
   const explicit = document.querySelector('[data-composition-id][data-root="true"]');
-  if (explicit && !isHtmlTemplate(explicit) && !isExternalMountHost(explicit)) return explicit;
+  if (explicit && !isHtmlTemplate(explicit) && !isDeclaredExternalMount(explicit)) return explicit;
   const first = document.querySelector("[data-composition-id]");
   if (!first) return null;
   if (!isHtmlTemplate(first) && !isLiveMountHost(document, first)) return first;
-  let fallback: Element | null = null;
-  for (const el of Array.from(document.querySelectorAll("[data-composition-id]"))) {
-    if (isHtmlTemplate(el) || isExternalMountHost(el) || hasLiveMountAncestor(document, el)) {
-      continue;
-    }
-    if (!isLiveMountHost(document, el)) return el;
-    fallback ??= el;
-  }
-  return fallback;
+  return scanPageCompositionRoot(document);
 }
 
 function firstCompositionRootIn(root: ParentNode, document: Document): Element | null {
