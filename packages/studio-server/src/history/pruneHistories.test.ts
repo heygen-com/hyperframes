@@ -28,6 +28,13 @@ vi.mock("./ownerLock.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ownerLock.js")>();
   return { ...actual, takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership) };
 });
+vi.mock("./pruneHistories.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pruneHistories.js")>();
+  return {
+    ...actual,
+    pruneGoneProjectHistoriesDaily: vi.fn(actual.pruneGoneProjectHistoriesDaily),
+  };
+});
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -369,5 +376,54 @@ describe.skipIf(process.platform === "win32")("pruneGoneProjectHistoriesDaily wi
     }
     expect(elapsed).toBeLessThan(2_000);
     await vi.waitFor(() => expect(lstatSync(stamp).isFile()).toBe(true));
+  });
+});
+
+describe("a history's close and its daily prune", () => {
+  async function goneHistory(historyRoot: string) {
+    const gone = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    rmSync(gone.projectDir, { recursive: true, force: true });
+    return join(historyRoot, gone.id);
+  }
+
+  it("close waits for the end of the prune its open started", async () => {
+    let letGo = () => {};
+    const end = vi.fn(() => new Promise<void>((resolve) => (letGo = resolve)));
+    vi.mocked(pruneGoneProjectHistoriesDaily).mockReturnValueOnce(end);
+    const { history } = await projectWithHistory(tempDir("hf-prune-root-"));
+    let closed = false;
+    const closing = history.close().then(() => (closed = true));
+    // fails without the fix: close never ended the prune, which went on writing in the history root.
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    expect(closed).toBe(false);
+    letGo();
+    await closing;
+  });
+
+  it("an ended prune finishes the history in hand, starts no other and stamps no day", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const homes = [await goneHistory(historyRoot), await goneHistory(historyRoot)];
+    const { takeHistoryOwnership: take } =
+      await vi.importActual<typeof import("./ownerLock.js")>("./ownerLock.js");
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const asked: string[] = [];
+    vi.mocked(takeHistoryOwnership).mockImplementation((home, ...rest) => {
+      asked.push(home);
+      return asked.length === 1 ? held.then(() => take(home, ...rest)) : take(home, ...rest);
+    });
+    onTestFinished(() => void vi.mocked(takeHistoryOwnership).mockImplementation(take));
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow(), {
+      budgetMs: Infinity,
+    });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    const ended = end();
+    letGo();
+    await ended;
+    const [inHand, other] = homes[0] === asked[0] ? homes : [homes[1]!, homes[0]!];
+    expect([existsSync(inHand!), existsSync(other!)]).toEqual([false, true]);
+    expect(existsSync(join(historyRoot, ".last-prune"))).toBe(false);
+    expect(pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow())).not.toBe(end);
   });
 });
