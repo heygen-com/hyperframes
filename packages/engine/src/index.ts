@@ -167,6 +167,7 @@ export {
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
   applyVideoMetadataHints,
+  readChromeCpuSeconds,
 } from "./services/frameCapture.js";
 export {
   CaptureFailure,
