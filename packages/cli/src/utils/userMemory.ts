@@ -3,10 +3,8 @@ import { dirname } from "node:path";
 import { hyperframesConfigDir } from "./configDir.js";
 
 /**
- * What the person asked agents to keep doing (or stop doing) across every project on this
- * machine, in their own words: "don't open my browser", "always 9:16", "captions in Chinese".
- * Agents read it before they start and add to it when the person states a lasting preference,
- * so the person says it once instead of once per project or per chat.
+ * Lasting preferences in the person's own words ("always 9:16"), kept for every project on this
+ * machine: agents read them before starting, so the person says it once, not once per chat.
  */
 export interface MemoryItem {
   id: number;
@@ -27,7 +25,6 @@ const isItem = (value: unknown): value is MemoryItem => {
   );
 };
 
-/** A missing or malformed file reads as no items, and a malformed entry is skipped. */
 export function readMemory(): MemoryItem[] {
   let parsed: unknown;
   try {

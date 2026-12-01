@@ -14,7 +14,6 @@ export interface PreviewLifecycleSession {
   studioUrl: string;
   ready: boolean;
   logPath?: string;
-  /** On a background start: whether this run opened Studio in the browser. */
   browserOpened?: boolean;
 }
 
