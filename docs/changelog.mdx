@@ -11,12 +11,14 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 <Update
   label="HyperFrames v0.10.7"
   description="Released - 2026-12-01"
-  tags={["Release", "Core", "Codegen", "CLI"]}
+  tags={["Skills", "Release", "Core", "Codegen", "CLI"]}
 >
 Bundling inline scripts now runs in-process without spawning esbuild, removing startup stalls on Windows. Browser check rechecks honor page-network rules, and global skills discovery now covers Antigravity's config directory.
 
 ## Fixes
 
+- **Skills:** Measure seam-gate speed-match on the frame grid ([afdc85d3a](https://github.com/heygen-com/hyperframes/commit/afdc85d3a71e3b830ed5c36e92a751ca7d552920), [#7396](https://github.com/heygen-com/hyperframes/pull/7396)).
+- **CLI:** Avoid quadratic tween tail scan on long compositions ([b76818c5f](https://github.com/heygen-com/hyperframes/commit/b76818c5f1250ce5e7e32cd70a953f443a9727bb), [#9201](https://github.com/heygen-com/hyperframes/pull/9201)).
 - **Release:** Draft the next notes after a merged release that is not tagged yet ([f298d2363](https://github.com/heygen-com/hyperframes/commit/f298d2363e1b58ad09bed8b329c1256382dc6daf), [#9196](https://github.com/heygen-com/hyperframes/pull/9196)).
 - **Core:** Strip inline script comments in-process instead of spawning esbuild, avoiding bundling stalls on Windows ([49d76ab73](https://github.com/heygen-com/hyperframes/commit/49d76ab739b937c0f7c9e22b25fddfa84a66d29e), [#9197](https://github.com/heygen-com/hyperframes/pull/9197)).
 - **CLI:** Support Antigravity global config skills discovery and mirroring ([fa6dff03f](https://github.com/heygen-com/hyperframes/commit/fa6dff03f8be4d90a9bd667832ed581de6778ff3), [#7023](https://github.com/heygen-com/hyperframes/pull/7023)).
