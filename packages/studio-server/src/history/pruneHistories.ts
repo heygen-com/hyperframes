@@ -88,13 +88,14 @@ async function pruneWithin(
     onError = (error) => console.warn("[history] could not prune a history:", error),
     budgetMs = Infinity,
     measure = true,
-  }: PruneOptions & { measure?: boolean },
+    stopped = () => false,
+  }: PruneOptions & { measure?: boolean; stopped?: () => boolean },
 ): Promise<{ pruned: PrunedHistory[]; finished: boolean }> {
   const started = performance.now();
   const names = namesIn(historyRoot);
   const pruned: PrunedHistory[] = [];
   for (const name of names) {
-    if (performance.now() - started >= budgetMs) return { pruned, finished: false };
+    if (stopped() || performance.now() - started >= budgetMs) return { pruned, finished: false };
     try {
       const gone = await pruneEntry(historyRoot, name, { now, dryRun, tempDir, measure });
       if (gone) pruned.push(gone);
@@ -245,30 +246,42 @@ async function prunedWithinADay(stamp: string, now: number): Promise<boolean> {
   }
 }
 
-const pruning = new Set<string>();
+const endRunningPrune = new Map<string, () => Promise<void>>();
 
 /** Prunes `historyRoot` in the background until one run finishes a day, whichever process opens a history first. */
 export function pruneGoneProjectHistoriesDaily(
   historyRoot: string,
   now: number,
   { onError, budgetMs }: Pick<PruneOptions, "onError" | "budgetMs"> = {},
-): void {
+): () => Promise<void> {
+  const running = endRunningPrune.get(historyRoot);
+  if (running) return running;
   const stamp = join(historyRoot, LAST_PRUNE_FILE);
-  if (pruning.has(historyRoot)) return;
-  pruning.add(historyRoot);
-  setImmediate(() => {
-    prunedWithinADay(stamp, now)
-      .then(async (recent) => {
-        if (recent) return;
-        const { finished } = await pruneWithin(historyRoot, {
-          now,
-          onError,
-          budgetMs,
-          measure: false,
-        });
-        if (finished) await replaceOwnFile(stamp, String(now));
-      })
-      .catch((error) => onError?.(error))
-      .finally(() => pruning.delete(historyRoot));
-  });
+  let stopped = false;
+  let started = false;
+  const forget = () => {
+    if (endRunningPrune.get(historyRoot) === end) endRunningPrune.delete(historyRoot);
+  };
+  const done = new Promise<void>((resolve) => setImmediate(resolve))
+    .then(() => {
+      if (stopped) return true;
+      started = true;
+      return prunedWithinADay(stamp, now);
+    })
+    .then(async (recent) => {
+      if (recent) return;
+      const run = { now, onError, budgetMs, measure: false, stopped: () => stopped };
+      const { finished } = await pruneWithin(historyRoot, run);
+      if (finished) await replaceOwnFile(stamp, String(now));
+    })
+    .catch((error) => onError?.(error))
+    .finally(forget);
+  const end = () => {
+    stopped = true;
+    if (started) return done;
+    forget();
+    return Promise.resolve();
+  };
+  endRunningPrune.set(historyRoot, end);
+  return end;
 }

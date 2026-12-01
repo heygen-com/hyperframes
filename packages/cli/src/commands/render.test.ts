@@ -2586,6 +2586,7 @@ describe("render command explicit composition", () => {
       });
     } finally {
       vi.clearAllTimers();
+      vi.useRealTimers();
       rmSync(projectDir, { recursive: true, force: true });
     }
   }, 60_000);
