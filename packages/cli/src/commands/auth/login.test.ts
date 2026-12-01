@@ -59,12 +59,20 @@ const deviceAuth = vi.hoisted(() => ({
 const usersByToken = vi.hoisted((): Record<string, Record<string, unknown>> => ({}));
 
 const browserAuth = vi.hoisted(() => ({
-  start: vi.fn(async () => {
+  start: vi.fn(async (_options?: { confirmAccountSwitch?: unknown }) => {
     const tokens = { access_token: "browser-at", token_type: "Bearer" };
+    const user = usersByToken[tokens.access_token] ?? verifyState.user;
     const { writeStore: write } = await import("../../auth/store.js");
-    await write({ oauth: { access_token: tokens.access_token } });
-    return { tokens };
+    await write({ oauth: { access_token: tokens.access_token }, user });
+    return { tokens, user };
   }),
+}));
+
+// Whether a person can be asked a question; each test that cares sets it.
+const terminal = vi.hoisted(() => ({ unattended: false }));
+vi.mock("../../utils/attendedTerminal.js", async (orig) => ({
+  ...(await orig<typeof import("../../utils/attendedTerminal.js")>()),
+  isUnattended: () => terminal.unattended,
 }));
 
 vi.mock("../../auth/index.js", async (orig) => {
@@ -128,6 +136,7 @@ describe("auth login", () => {
     });
     envFixture = await setupTempAuthEnv("hf-login-");
     dir = envFixture.dir;
+    terminal.unattended = false;
     verifyState.reject = false;
     verifyState.detail = "invalid token";
     verifyState.user = { email: "alice@example.com" };
@@ -330,6 +339,19 @@ describe("auth login", () => {
     expect(browserAuth.start).toHaveBeenCalledOnce();
   });
 
+  // fails without the fix: the command gave the sign-in no way to ask before changing accounts.
+  it("lets the browser sign-in ask a person at the terminal before it changes accounts", async () => {
+    terminal.unattended = false;
+    await runCommand({});
+    expect(browserAuth.start.mock.calls[0]?.[0]?.confirmAccountSwitch).toBeTypeOf("function");
+  });
+
+  it("gives the browser sign-in nobody to ask when no person is at the terminal", async () => {
+    terminal.unattended = true;
+    await runCommand({});
+    expect(browserAuth.start.mock.calls[0]?.[0]).toEqual({ confirmAccountSwitch: undefined });
+  });
+
   it("keeps a coding agent in CI off the browser sign-in", async () => {
     process.env["CLAUDE_CODE_CHILD_SESSION"] = "1";
     process.env["CI"] = "true";
@@ -527,14 +549,6 @@ describe("auth login", () => {
         expectShown(console.log, `${lead}${SHOWN}@example.com.`);
       },
     );
-
-    // fails without the fix: the raw reason is printed.
-    it("shows control characters in a failed identity check after browser sign-in as text", async () => {
-      verifyState.reject = true;
-      verifyState.detail = ODD;
-      await runCommand({});
-      expectShown(console.error, "Identity check failed (transient):");
-    });
 
     // fails without the fix: the raw reason is printed.
     it("shows control characters in a rejected API key's reason as text", async () => {

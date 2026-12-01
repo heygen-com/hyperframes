@@ -536,9 +536,12 @@ describe("auth/oauth", () => {
         }),
         { mode: 0o600 },
       );
+      // The same stub answers the account read, so it names the stored account.
       const credentials = await loginWithTokens({
         access_token: "new_at",
         expires_in: 3600,
+        email: "jane@example.com",
+        username: "jdoe",
       });
       expect(credentials.oauth?.access_token).toBe("new_at");
       expect(credentials.user).toEqual({
@@ -549,6 +552,131 @@ describe("auth/oauth", () => {
       // The unknown key is on a hidden slot — assert via the raw file.
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
       expect(onDisk.future_field).toEqual({ keep: true });
+    });
+  });
+
+  describe("startAuthorizationCodeFlow account check", () => {
+    const BOB = { username: "bob", email: "bob@example.com" };
+    const revoked: string[] = [];
+
+    /** Answers the token exchange, the account read (null: unreachable) and revokes. */
+    function signInAs(account: Record<string, unknown> | null): typeof fetch {
+      return (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url);
+        if (target.endsWith("/v3/users/me")) {
+          return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
+        }
+        if (target.endsWith("/oauth/revoke")) {
+          revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+          return new Response(null, { status: 200 });
+        }
+        return Response.json({ access_token: "new_at", refresh_token: "new_rt" });
+      }) as typeof fetch;
+    }
+
+    async function signedInAsAlice(): Promise<void> {
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { username: "alice", email: "alice@example.com" },
+      });
+    }
+
+    beforeEach(() => {
+      revoked.length = 0;
+      vi.spyOn(console, "log").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    // fails without the fix: the login was stored before the account was read.
+    it("stores nothing and revokes the new login when the account cannot be read", async () => {
+      await signedInAsAlice();
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(null) })).rejects.toThrow(
+        /nothing was saved/,
+      );
+
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("alice_at");
+      expect(credentials.user?.username).toBe("alice");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: a sign-in for another account replaced the stored one unasked.
+    it("keeps the stored login when another account signs in and nobody can be asked", async () => {
+      await signedInAsAlice();
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        /bob@example\.com.*alice@example\.com.*auth logout/s,
+      );
+
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: `persist: false` handed the other account's login to the caller to store.
+    it("returns no login for another account to a caller that stores it itself", async () => {
+      await signedInAsAlice();
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), persist: false }),
+      ).rejects.toThrow(/auth logout/);
+
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("keeps the stored login when the person declines the other account", async () => {
+      await signedInAsAlice();
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+      ).rejects.toThrow(/auth logout/);
+
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("stores the other account and its name once the person agrees", async () => {
+      await signedInAsAlice();
+
+      const { user } = await startAuthorizationCodeFlow({
+        fetchImpl: signInAs(BOB),
+        confirmAccountSwitch: async () => true,
+      });
+
+      const { credentials } = await readStore();
+      expect(user.username).toBe("bob");
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user).toEqual(BOB);
+      expect(revoked).toEqual([]);
+    });
+
+    it("asks nothing when the same account signs in again", async () => {
+      await signedInAsAlice();
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs({ username: "alice", email: "Alice@Example.com" }),
+        confirmAccountSwitch,
+      });
+
+      expect(confirmAccountSwitch).not.toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+    });
+
+    it("stores a first sign-in with its account, without asking", async () => {
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch });
+
+      const { credentials } = await readStore();
+      expect(confirmAccountSwitch).not.toHaveBeenCalled();
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user).toEqual(BOB);
     });
   });
 
