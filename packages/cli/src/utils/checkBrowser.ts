@@ -995,6 +995,11 @@ export async function networkChangesStillFailing(drafts: RuntimeDraft[]): Promis
   const urls = [
     ...new Set(drafts.filter((draft) => draft.networkChanged).map((draft) => draft.url ?? "")),
   ];
+  if (urls.length > MAX_NETWORK_RECHECKS) {
+    console.error(
+      `[hyperframes] check: ${urls.length - MAX_NETWORK_RECHECKS} of ${urls.length} requests cut by a network change were not tried again`,
+    );
+  }
   const failing = await Promise.all(
     urls.slice(0, MAX_NETWORK_RECHECKS).map(async (url) => {
       try {

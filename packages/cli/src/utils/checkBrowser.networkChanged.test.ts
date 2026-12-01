@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MAX_NETWORK_RECHECKS, networkChangesStillFailing } from "./checkBrowser.js";
 
 describe("networkChangesStillFailing", () => {
@@ -35,6 +35,7 @@ describe("networkChangesStillFailing", () => {
   });
 
   it("rechecks at most 100 URLs and keeps the rest as failed", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const asked: (string | undefined)[] = [];
     const server = createServer((req, res) => {
       asked.push(req.url);
@@ -58,7 +59,11 @@ describe("networkChangesStillFailing", () => {
       expect(MAX_NETWORK_RECHECKS).toBe(100);
       expect(asked).toHaveLength(100);
       expect([...failing]).toEqual(urls.slice(100));
+      expect(stderr.mock.calls).toEqual([
+        ["[hyperframes] check: 900 of 1000 requests cut by a network change were not tried again"],
+      ]);
     } finally {
+      stderr.mockRestore();
       server.close();
     }
   });

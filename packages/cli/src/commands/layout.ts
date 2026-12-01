@@ -537,7 +537,7 @@ export function createInspectCommand(commandName: "inspect" | "layout") {
         });
         if (!args.json && result.transitionSamplesDropped > 0) {
           console.log(
-            `${c.warn("⚠")}  ${result.transitionSamplesDropped} transition sample(s) omitted by --max-transition-samples; raise it to sample every boundary`,
+            `${c.warn("⚠")}  ${result.transitionSamplesDropped} transition sample(s) omitted; raise --max-transition-samples to sample every boundary`,
           );
         }
         const allIssues = collapseStatic
