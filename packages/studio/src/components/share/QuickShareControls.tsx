@@ -52,7 +52,7 @@ export function ShareActions({ model, snapshot, url }: Props & { url: string | n
           className="h-9 rounded-lg"
           variant={snapshot.share.changed !== false ? "primary" : "secondary"}
           disabled={model.busy}
-          onClick={() => void model.run({ action: "update", includeSource: model.includeSource })}
+          onClick={() => void model.run({ action: "update" })}
         >
           {(snapshot.job?.state === "failed" || snapshot.share.state === "failed") &&
           snapshot.share.hasReadyVersion === false
@@ -85,7 +85,6 @@ function CreateShare({ model, snapshot }: Props) {
               action: "share",
               audience: model.audience,
               space: model.spaceId,
-              includeSource: model.includeSource,
             });
         }}
       >
@@ -145,64 +144,12 @@ function ManageShare({ model, snapshot, url }: Props & { url: string | null }) {
           variant="ghost"
           className="h-8 rounded-full text-step-13"
           disabled={model.busy}
-          onClick={() => {
-            if (
-              window.confirm(
-                "Turn off this link? Everyone using the link loses access. Comments are kept.",
-              )
-            )
-              void model.run({ action: "off" });
-          }}
+          onClick={() => void model.run({ action: "off" })}
         >
           Turn link off
         </Button>
       ) : null}
     </div>
-  );
-}
-
-export function ShareSourceStatus({ model, snapshot }: Props) {
-  const last = snapshot.job?.result;
-  const recover = snapshot.job?.error?.code === "source_unavailable";
-  let message = "Video only unless you choose to include project files.";
-  if (last?.source === "video_only")
-    message = "Last Studio upload: video only. Project files weren’t included.";
-  if (last?.source === "ready")
-    message =
-      last.state === "ready"
-        ? "Last Studio upload: project files included."
-        : "Project files are ready; sharing is still processing.";
-  return (
-    <>
-      <label className="flex items-start gap-2 text-step-12 text-text-3">
-        <input
-          type="checkbox"
-          checked={model.includeSource}
-          disabled={model.busy}
-          onChange={(event) => model.setIncludeSource(event.target.checked)}
-        />
-        <span>
-          Include editable project files
-          <span className="block text-step-11">
-            Uploads portable project files, including unused and Git-ignored files. Review your
-            folder and .hyperframesignore before sharing.
-          </span>
-        </span>
-      </label>
-      <p className="text-step-11 text-text-3">{message}</p>
-      {recover ? (
-        <Button
-          variant="ghost"
-          className="h-8 rounded-full text-step-13"
-          disabled={model.busy}
-          onClick={() =>
-            void model.run({ action: "update", videoOnly: true, includeSource: false })
-          }
-        >
-          Retry with video only
-        </Button>
-      ) : null}
-    </>
   );
 }
 
@@ -236,12 +183,18 @@ export function ShareLogin({ model }: { model: QuickShareModel }) {
   );
 }
 
+const PRICING_ORIGINS = ["https://hyperframes.dev", "https://dev.hyperframes.dev"];
+
+function isPricingPage(link: string): boolean {
+  if (!URL.canParse(link)) return false;
+  const url = new URL(link);
+  return PRICING_ORIGINS.includes(url.origin) && url.pathname === "/pricing";
+}
+
 export function SharePlan({ model, snapshot }: Props) {
   const space = snapshot.spaces.find((item) => item.id === model.spaceId);
   const upgrade = space?.upgradeUrl;
-  const allowed =
-    upgrade &&
-    ["https://hyperframes.dev/pricing", "https://dev.hyperframes.dev/pricing"].includes(upgrade);
+  const allowed = upgrade !== undefined && upgrade !== null && isPricingPage(upgrade);
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 text-step-12">
       {space && space.limit !== null && space.used !== null ? (
@@ -252,6 +205,15 @@ export function SharePlan({ model, snapshot }: Props) {
       {space?.plan === "free" && allowed ? (
         <a
           href={upgrade}
+          onClick={() =>
+            model.track({
+              event: "share_upgrade_clicked",
+              reason:
+                space.limit !== null && space.used !== null && space.used >= space.limit
+                  ? "project_limit"
+                  : "sharing_permissions",
+            })
+          }
           target="_blank"
           rel="noreferrer"
           className="inline-flex h-8 items-center gap-1 rounded-full px-2 font-semibold text-accent hover:bg-hover"

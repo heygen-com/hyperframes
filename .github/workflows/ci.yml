@@ -9,6 +9,8 @@ permissions:
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
   HYPERFRAMES_NO_TELEMETRY: "1"
+  # The edit accuracy shard count; studio-edit-accuracy's matrix lists the same shards (its strategy cannot read env).
+  EDIT_ACCURACY_SHARDS: ${{ github.event_name == 'merge_group' && 30 || 15 }}
 
 on:
   merge_group:
@@ -59,7 +61,6 @@ jobs:
           git worktree remove "$RUNNER_TEMP/reachability-base"
       - name: Report head reachability
         run: node scripts/check-test-reachability.mjs --report
-      - run: node --test packages/share/tests/*.test.mjs
       - run: node --test scripts/check-test-reachability.test.mjs
       - run: node scripts/check-test-reachability.mjs
 
@@ -73,6 +74,7 @@ jobs:
       pull-requests: read
     outputs:
       release_only: ${{ steps.release.outputs.release_only }}
+      release_diff: ${{ steps.release.outputs.release_diff }}
       code: ${{ (github.event_name == 'workflow_dispatch' && inputs.catalog_publish) && 'true' || steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.code }}
       docs_catalog: ${{ steps.filter.outputs.docs_catalog }}
       cli: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.cli }}
@@ -83,6 +85,9 @@ jobs:
       gcp_beginframe: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.gcp_beginframe }}
       studio: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.studio }}
       edit_accuracy: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.edit_accuracy }}
+      sealed_preview: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.edit_accuracy_filter.outputs.sealed_preview }}
+      # The previews the edit accuracy bench measures: the merge queue's sealed one as well.
+      edit_accuracy_previews: ${{ github.event_name == 'merge_group' && '["unsealed","sealed"]' || '["unsealed"]' }}
     steps:
       # Force git-based change detection instead of the pull_request REST API.
       # The API path can fail the whole workflow on transient listFiles
@@ -112,6 +117,10 @@ jobs:
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: sh scripts/check-large-files.sh --range "$BASE_SHA" HEAD
+      - name: Reject symbolic links outside the allowlist
+        run: node scripts/check-symlinks.mjs
+      - name: Reject values shaped like a live HeyGen API key
+        run: node scripts/check-committed-keys.mjs
       - name: Find a release-only diff
         id: release
         uses: ./.github/actions/release-only-diff
@@ -163,6 +172,7 @@ jobs:
               - "packages/cli/src/media-use/**"
               - "scripts/check-media-use-copy-parity.test.mjs"
               - "scripts/check-skill-import-boundaries.test.mjs"
+              - "scripts/check-skill-python-encoding.test.mjs"
               - "scripts/generate-skill-module-copies.mjs"
               - "skills/**"
               - ".claude/skills/**"
@@ -214,12 +224,22 @@ jobs:
           base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || steps.base.outputs.sha }}
           predicate-quantifier: some-with-excludes
           filters: |
+            # What a sealed preview runs: a sealed drop fails the required bench gate only when one of these changed.
+            sealed_preview:
+              - "packages/core/src/runtime/**"
+              - "packages/core/src/inline-scripts/**"
+              - "packages/player/src/**"
+              - "packages/studio/src/**"
+              - "packages/studio-server/src/**"
+              - "packages/studio/tests/sealed-parity/**"
             edit_accuracy:
               - "packages/studio/src/**"
               - "packages/studio/index.html"
               - "packages/studio/vite.*.ts"
               - "packages/studio/public/**"
               - "packages/studio/tests/e2e/edit-accuracy/**"
+              - "packages/studio/tests/sealed-parity/manifest.json"
+              - "scripts/ci/sealed-parity.mjs"
               - "packages/studio/tests/e2e/webmcp-host.mjs"
               - "packages/studio-server/src/**"
               - "packages/core/src/**"
@@ -239,10 +259,11 @@ jobs:
               - "packages/cli/src/server/**"
               - "packages/cli/src/browser/**"
               - "packages/cli/src/utils/**"
+              - "packages/cli/src/whisper/modelFile.ts"
               - "packages/cli/src/ui/**"
               - "packages/cli/src/{background-removal,registry,telemetry}/**"
               - "packages/cli/src/capture/{captureCompositionFrame,captureTimeout,navigateForCapture,readBoundedResponse}.ts"
-              - "packages/cli/src/media-use/lib/config-lock.mjs"
+              - "packages/cli/src/media-use/lib/{config-lock,telemetry-opt-out}.mjs"
               - "packages/cli/src/auth/**"
               - "packages/cli/scripts/**"
               - "packages/core/stubs/**"
@@ -272,7 +293,8 @@ jobs:
   release-checks:
     name: Release checks
     needs: changes
-    if: ${{ needs.changes.outputs.release_only == 'true' }}
+    # The queue also runs this on a release, so a commit merged after the notes were drafted fails here.
+    if: ${{ (github.event_name == 'merge_group' && needs.changes.outputs.release_diff == 'true') || needs.changes.outputs.release_only == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -314,7 +336,8 @@ jobs:
 
   build:
     name: Build
-    needs: changes
+    # Release checks is not a required check; a release whose checks fail must fail this one so it cannot merge.
+    needs: [changes, release-checks]
     # A skipped required check passes, so a broken change detection must fail it instead.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.cli_bundle == 'true' || needs.changes.outputs.release_only == 'true') }}
     runs-on: ubuntu-latest
@@ -324,6 +347,11 @@ jobs:
         if: needs.changes.result != 'success'
         run: |
           echo "::error::Detect changes did not succeed (it also rejects large binaries outside LFS); see its log. This required check cannot pass."
+          exit 1
+      - name: Require the release checks
+        if: needs.changes.outputs.release_diff == 'true' && needs.release-checks.result != 'success'
+        run: |
+          echo "::error::Release checks did not succeed (${{ needs.release-checks.result }}); see that job. A release with stale notes or mixed versions cannot merge."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -349,14 +377,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - run: bun run check:cli-lazy-deps
+      - run: bun run check:studio-server-sync-fs
 
   # The shards need only the built CLI; building it apart keeps them from waiting on Build's packing checks.
   edit-accuracy-cli:
-    name: "Studio: edit accuracy CLI build"
+    name: "Studio: edit accuracy CLI build${{ matrix.preview == 'sealed' && ' (sealed)' || '' }}"
     needs: changes
     if: needs.changes.outputs.edit_accuracy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      matrix:
+        preview: ${{ fromJSON(needs.changes.outputs.edit_accuracy_previews) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -368,9 +400,11 @@ jobs:
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
+        env:
+          VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: ${{ matrix.preview == 'sealed' && '1' || '0' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: edit-accuracy-cli
+          name: edit-accuracy-cli${{ matrix.preview == 'sealed' && '-sealed' || '' }}
           path: packages/cli/dist
           if-no-files-found: error
           retention-days: 1
@@ -561,48 +595,98 @@ jobs:
       - run: bun run typecheck:scripts
 
   test-studio:
-    name: Test (studio)
+    name: Test (studio ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Unsharded, the suite took 8-14 min and ran out its 15 min limit as it finished (2026-11-23).
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
           fetch-depth: 0
       - uses: ./.github/actions/setup-test-workspace
-      - run: bun run --cwd packages/studio test
+      - run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3
+
+  sealed-parity:
+    name: Sealed parity
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-test-workspace
+      - run: node --test scripts/ci/sealed-parity.test.mjs
+      - uses: ./.github/actions/sealed-parity
+
+  # The merge queue measures edit accuracy sealed too, so its parity run reads both of the bench gate's reports.
+  sealed-parity-merge-queue:
+    name: Sealed parity (merge queue)
+    needs: [changes, studio-edit-accuracy-gate]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      # Absent when the bench did not run; the row then reads as not measured.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: edit-accuracy-gate
+          path: ${{ runner.temp }}/edit-accuracy-gates/unsealed
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: edit-accuracy-gate-sealed
+          path: ${{ runner.temp }}/edit-accuracy-gates/sealed
+      - uses: ./.github/actions/setup-test-workspace
+      - uses: ./.github/actions/sealed-parity
+        with:
+          edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
 
   test-runtime:
     name: Test (runtime)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # core + engine take 8-10 min (2026-11-12); a 10 min limit cancelled runs as they finished.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
+      - run: bash scripts/ci/install-pinned-headless-shell.sh
       - run: bun run --filter '@hyperframes/{core,engine}' test
 
   test-cli:
-    name: Test (cli ${{ matrix.shard }}/2)
+    name: Test (cli ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The two slowest files hash to one shard, which takes 8-10 min: 10 ran out in the merge queue (2026-11-29).
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
-      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/2
+      - uses: ./.github/actions/opencv-test-cache
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
 
   test-support:
     name: Test (support)
@@ -621,6 +705,7 @@ jobs:
           chrome: "true"
       - run: bun run generate:catalog
         if: needs.changes.outputs.docs_catalog == 'true'
+      - run: node --test packages/share/tests/*.test.mjs
       - run: bun run test:scripts
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
@@ -723,6 +808,7 @@ jobs:
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
       - run: bun run --filter @hyperframes/engine build
+      - run: bash scripts/ci/install-pinned-headless-shell.sh
       - run: bun run producer:test:${{ matrix.lane }}
 
   # Tests under skills/**/*.test.mjs are bare `node --test` files with only
@@ -761,7 +847,7 @@ jobs:
             echo "::error::No skills/**/*.test.mjs files found. Did the layout change?"
             exit 1
           fi
-          SKILLS_TESTS+=(scripts/check-media-use-copy-parity.test.mjs scripts/creator-editing-capabilities.test.mjs)
+          SKILLS_TESTS+=(scripts/check-media-use-copy-parity.test.mjs scripts/check-skill-python-encoding.test.mjs scripts/creator-editing-capabilities.test.mjs)
           printf 'Running %d skills test file(s):\n' "${#SKILLS_TESTS[@]}"
           printf '  * %s\n' "${SKILLS_TESTS[@]}"
           node --import ./packages/cli/scripts/test-home.mjs --test "${SKILLS_TESTS[@]}"
@@ -876,7 +962,7 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/cli test src/utils/npxCommand.test.ts src/commands/skills.test.ts
+      - run: bun run --cwd packages/cli test src/utils/npxCommand.test.ts src/commands/skills.test.ts src/utils/shellArg.test.ts
         env:
           HF_NPX_SHIM_E2E: "1"
 
@@ -1139,7 +1225,7 @@ jobs:
           node packages/studio/tests/e2e/perf-ratchet.mjs check \
             packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
             /tmp/base-perf-ceilings.json
-      - name: Check fade handles, render selects, thumbnail connection release, trim snapping and a script-hidden backdrop
+      - name: Check fade handles, render selects, thumbnail connection release, trim snapping, a script-hidden backdrop and a failed preview's retry
         if: success() || failure()
         run: |
           set -euo pipefail
@@ -1154,23 +1240,34 @@ jobs:
             echo "FAIL: studio dev server did not start on port 5316"
             exit 1
           fi
-          # All checks run even when an earlier one fails.
+          # All checks run even when an earlier one fails; each failure names its walk on the check.
           rc=0
+          failed() { echo "::error title=Studio walk failed::$1"; rc=1; }
           STUDIO_URL="http://localhost:5316/#project/fade-handles" \
-            node packages/studio/tests/e2e/fade-handles.mjs || rc=1
+            node packages/studio/tests/e2e/fade-handles.mjs || failed "fade handles"
           STUDIO_URL="http://localhost:5316/#project/fade-handles?tab=renders" \
-            node packages/studio/tests/e2e/render-selects.mjs || rc=1
+            node packages/studio/tests/e2e/render-selects.mjs || failed "render selects"
           STUDIO_URL="http://localhost:5316/" \
-            node packages/studio/tests/e2e/thumbnail-save.mjs || rc=1
+            node packages/studio/tests/e2e/thumbnail-save.mjs || failed "thumbnail connection release"
           STUDIO_URL="http://localhost:5316/#project/timeline-trim-snap" \
-            node packages/studio/tests/e2e/timeline-trim-snap.mjs || rc=1
+            node packages/studio/tests/e2e/timeline-trim-snap.mjs || failed "trim snapping"
           rm -rf packages/studio/data/projects/timeline-trim-snap
           cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
             packages/studio/data/projects/timeline-trim-snap
           STUDIO_URL="http://localhost:5316/#project/timeline-trim-snap" \
-            node packages/studio/tests/e2e/timeline-snap-release.mjs || rc=1
+            node packages/studio/tests/e2e/timeline-snap-release.mjs || failed "snap release"
           STUDIO_URL="http://localhost:5316/#project/aroll-backdrop" \
-            node packages/studio/tests/e2e/aroll-backdrop.mjs || rc=1
+            node packages/studio/tests/e2e/aroll-backdrop.mjs || failed "script-hidden backdrop"
+          STUDIO_URL="http://localhost:5316/" \
+            node packages/studio/tests/e2e/preview-failure-retry.mjs || failed "preview failure retry"
+          rm -rf packages/studio/data/projects/inline-text-caret
+          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
+            packages/studio/data/projects/inline-text-caret
+          rm -rf packages/studio/data/projects/graded-video-transitions
+          cp -R packages/studio/tests/e2e/fixtures/graded-video-transitions \
+            packages/studio/data/projects/graded-video-transitions
+          STUDIO_URL="http://localhost:5316/#project/graded-video-transitions" \
+            node packages/studio/tests/e2e/graded-video-transitions.mjs || failed "graded video transitions"
           exit "$rc"
       - name: Measure the caret of a text edited in place
         if: success() || failure()
@@ -1218,6 +1315,29 @@ jobs:
             STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/preview-video-regression" \
             OUT_DIR=/tmp/preview-video-regression \
             node packages/studio/tests/e2e/preview-video-regression.mjs
+      - name: Verify a sealed preview's proxy wait gets past its preflight, and that it never keeps the keyboard
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          project=packages/studio/data/projects/sealed-proxy
+          mkdir -p "$project"
+          cp packages/cli/src/templates/blank/index.html "$project/index.html"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc=size=320x180:rate=30 -t 1 \
+            -c:v libx264 -pix_fmt yuv420p "$project/clip.mov"
+          cp -R packages/studio/tests/e2e/fixtures/sealed-keyboard packages/studio/data/projects/sealed-keyboard
+          VITE_STUDIO_OPAQUE_PREVIEW_ENABLED=1 NODE_ENV=production \
+            bun run --cwd packages/studio dev -- --port 5319 --strictPort &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "http://localhost:5319/" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          STUDIO_URL="http://localhost:5319/#project/sealed-proxy" \
+            node packages/studio/tests/e2e/sealed-preview-proxy.mjs
+          STUDIO_URL="http://localhost:5319/#project/sealed-keyboard" \
+            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/sealed-keyboard" \
+            node packages/studio/tests/e2e/sealed-preview-keyboard.mjs
       - name: Upload gate evidence
         # The gate's whole output is machine-readable evidence, and a red run is
         # exactly when someone needs to read it. Keep it on failure too.
@@ -1237,7 +1357,7 @@ jobs:
   # runs the `pr` slice in 15 shards; the merge queue runs the full grid in 30, so nothing reaches main unmeasured.
   # The gate job below repeats both shard counts.
   studio-edit-accuracy:
-    name: "Studio: edit accuracy (${{ matrix.shard }}/${{ strategy.job-total }})"
+    name: "Studio: edit accuracy (${{ matrix.shard }}/${{ github.event_name == 'merge_group' && 30 || 15 }})${{ matrix.preview == 'sealed' && ' sealed' || '' }}"
     needs: [changes, edit-accuracy-cli]
     if: needs.changes.outputs.edit_accuracy == 'true'
     runs-on: ubuntu-latest
@@ -1246,6 +1366,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        preview: ${{ fromJSON(needs.changes.outputs.edit_accuracy_previews) }}
         shard: ${{ fromJSON(github.event_name == 'merge_group' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]') }}
     env:
       EDIT_ACCURACY_GRID: ${{ github.event_name == 'merge_group' && 'full' || 'pr' }}
@@ -1261,7 +1382,7 @@ jobs:
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: edit-accuracy-cli
+          name: edit-accuracy-cli${{ matrix.preview == 'sealed' && '-sealed' || '' }}
           path: packages/cli/dist
       # Studio and the producer both run in the engine's pinned headless shell.
       - run: node packages/cli/dist/cli.js browser ensure
@@ -1270,7 +1391,7 @@ jobs:
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
           [ -f /tmp/base-edit-accuracy.json ] || echo '{"cases":{}}' > /tmp/base-edit-accuracy.json
       - name: Run this shard, then re-run twice each case whose verdict differs from the base branch
-        run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${{ strategy.job-total }}"
+        run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${EDIT_ACCURACY_SHARDS}"
       # A slow runner stops the bench (slow-runner.json) or runs into the timeout; either gets one fresh re-run.
       - name: Mark a slow or cancelled shard for a re-run
         if: always()
@@ -1283,7 +1404,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: edit-accuracy-shard-${{ matrix.shard }}
+          name: edit-accuracy-${{ matrix.preview == 'sealed' && 'sealed-' || '' }}shard-${{ matrix.shard }}
           path: /tmp/edit-accuracy
           if-no-files-found: error
 
@@ -1298,18 +1419,28 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: edit-accuracy-shard-*
+          pattern: edit-accuracy-*shard-*
           path: /tmp/edit-accuracy-shards
+      # A shard whose evidence never uploaded (its upload failed, or the job died first) has nothing to mark, so it
+      # is re-run too.
       - name: List the shards marked for a re-run
         id: plan
+        env:
+          PREVIEWS: ${{ needs.changes.outputs.edit_accuracy_previews }}
         run: |
-          shards=$(find /tmp/edit-accuracy-shards -path '*/edit-accuracy-shard-*/retry' |
-            sed -E 's#.*/edit-accuracy-shard-([0-9]+)/retry$#\1#' | sort -n | paste -sd, -)
-          echo "shards=[${shards}]" >> "$GITHUB_OUTPUT"
+          shards=$(for preview in $(jq -r '.[]' <<<"$PREVIEWS"); do
+            prefix=edit-accuracy-shard-
+            [ "$preview" = sealed ] && prefix=edit-accuracy-sealed-shard-
+            {
+              find /tmp/edit-accuracy-shards -path "*/${prefix}*/retry" | sed -E "s#.*/${prefix}([0-9]+)/retry\$#\1#"
+              for n in $(seq 1 "$EDIT_ACCURACY_SHARDS"); do [ -d "/tmp/edit-accuracy-shards/${prefix}$n" ] || echo "$n"; done
+            } | sort -n | jq -c --arg preview "$preview" '{preview: $preview, shard: .}'
+          done | jq -sc .)
+          echo "shards=${shards}" >> "$GITHUB_OUTPUT"
 
   # Each marked shard runs once more on a fresh runner and replaces its evidence before the gate reads it.
   studio-edit-accuracy-retry:
-    name: "Studio: edit accuracy retry (${{ matrix.shard }})"
+    name: "Studio: edit accuracy retry (${{ matrix.shard }})${{ matrix.preview == 'sealed' && ' sealed' || '' }}"
     needs: [changes, edit-accuracy-cli, studio-edit-accuracy-retry-plan]
     if: ${{ !cancelled() && needs.studio-edit-accuracy-retry-plan.outputs.shards != '[]' && needs.studio-edit-accuracy-retry-plan.outputs.shards != '' }}
     runs-on: ubuntu-latest
@@ -1317,10 +1448,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.studio-edit-accuracy-retry-plan.outputs.shards) }}
+        include: ${{ fromJSON(needs.studio-edit-accuracy-retry-plan.outputs.shards) }}
     env:
       EDIT_ACCURACY_GRID: ${{ github.event_name == 'merge_group' && 'full' || 'pr' }}
-      SHARDS: ${{ github.event_name == 'merge_group' && 30 || 15 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1332,7 +1462,7 @@ jobs:
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: edit-accuracy-cli
+          name: edit-accuracy-cli${{ matrix.preview == 'sealed' && '-sealed' || '' }}
           path: packages/cli/dist
       - run: node packages/cli/dist/cli.js browser ensure
       - name: Read the base branch's edit accuracy baseline
@@ -1340,12 +1470,12 @@ jobs:
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
           [ -f /tmp/base-edit-accuracy.json ] || echo '{"cases":{}}' > /tmp/base-edit-accuracy.json
       - name: Run the shard again
-        run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${SHARDS}"
+        run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${EDIT_ACCURACY_SHARDS}"
       - name: Replace the shard's evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: edit-accuracy-shard-${{ matrix.shard }}
+          name: edit-accuracy-${{ matrix.preview == 'sealed' && 'sealed-' || '' }}shard-${{ matrix.shard }}
           path: /tmp/edit-accuracy
           if-no-files-found: error
           overwrite: true
@@ -1375,15 +1505,42 @@ jobs:
       - name: Compare every run with the base branch
         id: gate
         # Smoothness and newly passing cases are reported, not gated; a case fails only if it fails 2 of its 3 runs.
-        env:
-          SHARDS: ${{ github.event_name == 'merge_group' && 30 || 15 }}
         run: |
           set +e
           mapfile -t RESULTS < <(find /tmp/edit-accuracy-shards -name results.json | sort)
-          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$SHARDS" /tmp/base-edit-accuracy.json \
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/base-edit-accuracy.json \
             packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/edit-accuracy-gate "${RESULTS[@]}"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           cat /tmp/edit-accuracy-gate/comment.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
+        with:
+          pattern: edit-accuracy-sealed-shard-*
+          path: /tmp/edit-accuracy-sealed-shards
+      # A sealed preview must keep every case the unsealed baseline passes; nothing measured sealed is banked.
+      - name: Compare every sealed run with the base branch
+        id: sealed
+        if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
+        run: |
+          set +e
+          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/base-edit-accuracy.json \
+            packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/edit-accuracy-gate-sealed "${RESULTS[@]}"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          { echo "## Sealed preview"; cat /tmp/edit-accuracy-gate-sealed/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true
+      # Parity means the same cases pass in both modes, so the sealed runs are also judged against this head's
+      # unsealed verdicts (the full grid's baseline.json above). Only the parity row reads it; it gates nothing.
+      - name: Compare every sealed run with this head's unsealed runs
+        id: cross
+        if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
+        run: |
+          set +e
+          [ -f /tmp/edit-accuracy-gate/baseline.json ] || exit 0
+          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/edit-accuracy-gate/baseline.json \
+            /tmp/edit-accuracy-gate/baseline.json /tmp/edit-accuracy-gate-sealed/cross "${RESULTS[@]}"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          { echo "## Sealed against this head's unsealed runs"; cat /tmp/edit-accuracy-gate-sealed/cross/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Post sticky comment
         # Fork PRs get a read-only token; the gate below still fires. The merge queue has no PR to comment on.
         if: github.event_name == 'pull_request'
@@ -1398,12 +1555,44 @@ jobs:
         with:
           name: edit-accuracy-gate
           path: /tmp/edit-accuracy-gate
+      - name: Upload the sealed gate report
+        if: always() && steps.sealed.conclusion != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: edit-accuracy-gate-sealed
+          path: /tmp/edit-accuracy-gate-sealed
       - name: Fail if the gate failed
         if: steps.gate.outputs.exit_code != '0'
         run: |
           verdict=$(jq -r '.verdict // empty' /tmp/edit-accuracy-gate/gate.json 2>/dev/null)
           echo "::error::${verdict:-The edit accuracy gate could not finish; see its log.}"
           exit 1
+      # A sealed drop fails this required check for a change to what a sealed preview runs, or while a default is
+      # sealed; any other change only gets a warning, so a sealed flake cannot drop it from the queue.
+      - name: Report a sealed drop, and fail on it when the change reaches a sealed preview
+        if: >-
+          (steps.sealed.conclusion != 'skipped' && steps.sealed.outputs.exit_code != '0') ||
+          (steps.cross.outputs.exit_code != '' && steps.cross.outputs.exit_code != '0')
+        shell: bash
+        env:
+          SEALED_PREVIEW_CHANGED: ${{ needs.changes.outputs.sealed_preview }}
+          SEALED_EXIT: ${{ steps.sealed.outputs.exit_code }}
+        run: |
+          verdict_of() { jq -r '.verdict // empty' "$1" 2>/dev/null || true; }
+          if [ "${SEALED_EXIT:-1}" != 0 ]; then
+            verdict=$(verdict_of /tmp/edit-accuracy-gate-sealed/gate.json)
+          else
+            verdict=$(verdict_of /tmp/edit-accuracy-gate-sealed/cross/gate.json)
+            verdict="${verdict:+${verdict} (against the unsealed runs on this head)}"
+          fi
+          message="Sealed preview: ${verdict:-the sealed edit accuracy gate could not finish; see its log.}"
+          probe=0
+          node scripts/ci/sealed-parity.mjs sealed-default || probe=$?
+          if [ "$SEALED_PREVIEW_CHANGED" = true ] || [ "$probe" != 3 ]; then
+            echo "::error::${message}"
+            exit 1
+          fi
+          echo "::warning::${message}"
 
   smoke-global-install:
     name: "Smoke: global install"

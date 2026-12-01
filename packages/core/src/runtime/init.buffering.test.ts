@@ -1,8 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
+import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
+
+vi.mock("./mediaProxy", async (original) => {
+  const real = await original<typeof import("./mediaProxy")>();
+  return { ...real, playsItsFileUntilCopy: vi.fn(real.playsItsFileUntilCopy) };
+});
 
 function audio(id: string, duration: number, readyState: { value: number; bufferedTo?: number }) {
   const el = document.getElementById(id) as HTMLAudioElement;
@@ -46,17 +52,18 @@ function audio(id: string, duration: number, readyState: { value: number; buffer
   return el;
 }
 
-function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "") {
+function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDuration = 4) {
   resetRuntimeFixtureDom();
   document.body.innerHTML =
     '<div data-composition-id="main" data-root="true" data-duration="10">' +
     '<audio id="music" data-start="0" data-duration="10" src="/music.m4a"></audio>' +
-    `<${voiceTag} id="voice" data-track-index="0" data-start="${voiceStart}" data-duration="4" src="/voice.m4a"></${voiceTag}>` +
+    `<${voiceTag} id="voice" data-track-index="0" data-start="${voiceStart}" data-duration="${voiceDuration}" src="/voice.m4a"></${voiceTag}>` +
     extraHtml +
     "</div>";
   const voiceReady: { value: number; bufferedTo?: number } = { value: 1 };
-  const music = audio("music", 10, { value: 4 });
-  const voice = audio("voice", 4, voiceReady);
+  const musicReady = { value: 4 };
+  const music = audio("music", 10, musicReady);
+  const voice = audio("voice", voiceDuration, voiceReady);
   window.__timelines = { main: createMockTimeline(10) };
 
   let now = 0;
@@ -82,7 +89,7 @@ function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "") {
   const playFor = (seconds: number) => {
     for (let ms = 0; ms < seconds * 1000; ms += 1000 / 60) step(1000 / 60);
   };
-  return { music, voice, voiceReady, states, playFor, step };
+  return { music, musicReady, voice, voiceReady, states, playFor, step };
 }
 
 it("a track not ready pauses everything with Buffering, and resumes when it can play", () => {
@@ -101,6 +108,57 @@ it("a track not ready pauses everything with Buffering, and resumes when it can 
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+it("a clip that gets no data for 8 s stops holding the film, which plays on without it", () => {
+  const { music, states, playFor } = playPodcast(0, "video");
+
+  playFor(7);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+
+  playFor(2);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.5);
+  expect(music.paused).toBe(false);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+
+  // Seeking the stuck clip to keep up with the film brings no data, so it must not hold the film again.
+  const resumedStates = states.length;
+  playFor(10);
+  expect(window.__player!.getTime()).toBeGreaterThan(9);
+  expect(states.slice(resumedStates).some((s) => s.buffering)).toBe(false);
+});
+
+it("a stuck clip stops holding the film when ticks come a second apart, as in a hidden tab", () => {
+  const { states, step } = playPodcast(0, "video");
+
+  for (let s = 0; s < 10; s++) step(1100);
+  step(1000 / 60);
+
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a clip that starves again after playing is waited for again", () => {
+  const { voiceReady, states, playFor } = playPodcast(0, "video", "", 30);
+  playFor(9);
+  voiceReady.value = 4;
+  playFor(2);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+
+  voiceReady.value = 1;
+  playFor(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+});
+
+it("a clip still downloading keeps holding the film past 8 s", () => {
+  const { voiceReady, states, playFor } = playPodcast(0, "video");
+
+  for (let s = 0; s < 10; s++) {
+    voiceReady.bufferedTo = (s + 1) * 0.05;
+    playFor(1);
+  }
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+});
+
 it("the music plays on while a video shows a still across a copy swap", () => {
   const { music, voice, states, playFor } = playPodcast(0, "video");
   heldPosters.set(voice, { poster: null, since: performance.now() });
@@ -109,6 +167,28 @@ it("the music plays on while a video shows a still across a copy swap", () => {
   expect(window.__player!.getTime()).toBeGreaterThan(0.9);
   expect(music.paused).toBe(false);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+// fails without the fix: on a first open of many 4K clips, the one clip given its file back while its copy was made
+// loaded from cold and stopped the film, and the next clip to get the turn stopped it again (playhead 17 s in 30 s).
+it("the film plays on while a clip given its own file until its copy is made is still loading", () => {
+  const { music, voice, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+
+  playFor(2);
+  expect(window.__player!.getTime()).toBeGreaterThan(1.9);
+  expect(music.paused).toBe(false);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("the film still waits for such a clip that has its own sound, so its first words are not lost", () => {
+  const { voice, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+
+  playFor(2);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
 it("a copy that never lands stops standing in, and the film waits for it", () => {
@@ -201,6 +281,68 @@ it("the film waits for a playing video stuck waiting, even with the bytes buffer
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
+it("a hold reloads each clip on screen that has played at preload metadata, and waits for it too", () => {
+  const { music, voice, voiceReady, playFor } = playPodcast();
+  for (const el of [music, voice])
+    Object.defineProperty(el, "played", { get: () => ({ length: 1 }), configurable: true });
+  voiceReady.value = 4;
+  playFor(1);
+  const srcWrites = new MutationObserver(() => {});
+  srcWrites.observe(music, { attributeFilter: ["src"] });
+
+  voiceReady.value = 1;
+  playFor(0.5);
+  expect(srcWrites.takeRecords().length).toBeGreaterThan(0);
+  expect([music.preload, music.getAttribute("src")]).toEqual(["metadata", "/music.m4a"]);
+  const heldAt = window.__player!.getTime();
+  music.dispatchEvent(new Event("loadedmetadata"));
+  expect(music.currentTime).toBeCloseTo(heldAt, 1);
+
+  voiceReady.value = 4;
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(heldAt + 0.9);
+});
+
+it("a hold leaves the clip it waits for alone, so a video that stalls mid-clip keeps its buffer and picture", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video", "", 30);
+  Object.defineProperty(voice, "played", { get: () => ({ length: 1 }), configurable: true });
+  voiceReady.value = 4;
+  playFor(2);
+  const srcWrites = new MutationObserver(() => {});
+  srcWrites.observe(voice, { attributeFilter: ["src"] });
+  const loads = vi.mocked(voice.load).mock.calls.length;
+
+  voiceReady.value = 1;
+  playFor(0.5);
+
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  expect(srcWrites.takeRecords()).toHaveLength(0);
+  expect(vi.mocked(voice.load).mock.calls.length).toBe(loads);
+});
+
+it("a seek during a hold is not undone when a clip the hold reloaded loads later", () => {
+  const { music, musicReady, voice, voiceReady, playFor } = playPodcast(0, "audio", "", 10);
+  for (const el of [music, voice])
+    Object.defineProperty(el, "played", { get: () => ({ length: 1 }), configurable: true });
+  const setAttribute = music.setAttribute.bind(music);
+  music.setAttribute = (name: string, value: string) => {
+    if (name === "src") musicReady.value = 0;
+    setAttribute(name, value);
+  };
+  voiceReady.value = 4;
+  playFor(1);
+  voiceReady.value = 1;
+  playFor(0.5);
+  expect(musicReady.value).toBe(0);
+
+  window.__player!.seek(6);
+  const landed = music.currentTime;
+  musicReady.value = 1;
+  music.dispatchEvent(new Event("loadedmetadata"));
+
+  expect(music.currentTime).toBe(landed);
+});
+
 it("a hold for data does not reload a later clip", () => {
   const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   const mark = document.createElement("meta");
@@ -222,7 +364,7 @@ it("a hold for data does not reload a later clip", () => {
   playFor(0.5);
 
   mark.remove();
-  expect(armed).toBe("auto");
+  expect(armed).toBe("metadata");
   expect(later.preload).toBe(armed);
   expect(load.mock.contexts.filter((el) => el === later).length).toBe(before);
 });
@@ -283,8 +425,28 @@ it("a pause while buffering stays paused once the track is ready", () => {
   expect(states.at(-1)).toEqual({ isPlaying: false, buffering: false });
 });
 
+// A Studio preview reloading a far scene re-seeks with keepPlaying. When that lands while the film is held
+// for data, the hold must survive it and the film plays on.
+it("a seek that keeps playing during a hold for data plays on once the track is ready", () => {
+  const mark = document.createElement("meta");
+  mark.name = STUDIO_PREVIEW_MARK_META;
+  document.head.append(mark);
+  const { voiceReady, states, playFor } = playPodcast(0, "video");
+
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  window.__player!.seek(0, { keepPlaying: true });
+  voiceReady.value = 4;
+  playFor(1);
+
+  mark.remove();
+  expect(window.__player!.getTime()).toBeGreaterThan(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
 afterEach(() => {
   window.__hfRuntimeTeardown?.();
   vi.restoreAllMocks();
+  vi.mocked(playsItsFileUntilCopy).mockReset();
   resetRuntimeFixtureDom();
 });

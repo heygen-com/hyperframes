@@ -4,7 +4,7 @@ import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePlaybackKeyboard } from "./usePlaybackKeyboard";
 import { useTimelineSyncCallbacks } from "./useTimelineSyncCallbacks";
 import { useShadowPreviewReload } from "./useShadowPreviewReload";
-import { resolvePlaybackAdapter } from "./playbackAdapterResolution";
+import { resolveFramePlaybackAdapter } from "./playbackAdapterResolution";
 import { subscribePreviewFrame, transportAdapter } from "../store/previewFrameStore";
 import { clampToDuration } from "../lib/time";
 import { useTimelinePlayerLoop } from "./useTimelinePlayerLoop";
@@ -28,7 +28,6 @@ export {
 } from "../lib/playbackShortcuts";
 
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
-import { attachPausedVideoProvider } from "../lib/pausedVideoProvider";
 import { releaseStaticSeekCache, type StaticSeekCacheEntry } from "../lib/playbackAdapter";
 import { mergeTimelineElementsPreservingDowngrades } from "../lib/timelineDOM";
 import { findTimelineElementInIframe } from "../../hooks/timelineEditingHelpers";
@@ -39,11 +38,12 @@ import { hasTimelinePerformanceFixtureLease } from "../lib/timelinePerformanceFi
 import { applyCachedSourceDurations, probeMissingSourceDurations } from "../lib/mediaProbe";
 import { shouldResumeForwardPlaybackAfterSeek, shouldStopAfterSeek } from "../lib/playbackSeek";
 import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
-import { isStudioManualEditGestureLiveIn } from "../../components/editor/manualEditsDom";
+import { isStudioManualEditGestureLiveIn } from "../../components/editor/manualEditGesture";
 import { createPreviewMessageHandler } from "./previewMessageRouter";
 import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
 import { timelineElementsChanged } from "./timelinePlayerSync";
 import { safeContentDocument } from "./timelineSyncHydration";
+import { gestureDocumentOf } from "../../components/editor/previewSelection";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
 
 export interface UseTimelinePlayerOptions {
@@ -51,6 +51,8 @@ export interface UseTimelinePlayerOptions {
   onShadowPromoted?: () => void;
   /** A reload was abandoned (cause in the message); the previous preview is still showing. */
   onPreviewReloadFailed?: (message: string) => void;
+  holdPreviewStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
+  beforePreviewShown?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 }
 
 const publishSeek = (time: number, options?: { follow?: boolean }) =>
@@ -60,6 +62,8 @@ const publishSeek = (time: number, options?: { follow?: boolean }) =>
 export function useTimelinePlayer({
   onShadowPromoted,
   onPreviewReloadFailed,
+  holdPreviewStill,
+  beforePreviewShown,
 }: UseTimelinePlayerOptions = {}) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rafRef = useRef<number>(0);
@@ -149,10 +153,8 @@ export function useTimelinePlayer({
       try {
         // undefined means "no override"; an explicit null override means "no adapter".
         const iframe = overrideIframe !== undefined ? overrideIframe : iframeRef.current;
-        const win = iframe?.contentWindow as IframeWindow | null;
-        if (!iframe || !win) return null;
-        attachPausedVideoProvider(iframe, win);
-        const adapter = resolvePlaybackAdapter(iframe, win, {
+        if (!iframe) return null;
+        const adapter = resolveFramePlaybackAdapter(iframe, {
           cache: staticSeekAdapterRef,
           warned: staticSeekWarnedRef,
         });
@@ -164,18 +166,13 @@ export function useTimelinePlayer({
     [],
   );
 
-  const setLoopStart = useCallback((seconds: number | null) => {
-    try {
-      (iframeRef.current?.contentWindow as IframeWindow | null)?.__hf?.setLoopStart?.(seconds);
-    } catch {}
-  }, []);
-  const { startRAFLoop, stopRAFLoop, stopReverseLoop } = useTimelinePlayerLoop({
+  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopPlayhead } = useTimelinePlayerLoop({
     rafRef,
     reverseRafRef,
     getAdapter,
     setCurrentTime,
     setIsPlaying,
-    setLoopStart,
+    iframeRef,
   });
 
   const applyPlaybackRate = useCallback((rate: number) => {
@@ -290,12 +287,12 @@ export function useTimelinePlayer({
     stopReverseLoop();
     const adapter = getAdapter();
     adapter?.pause();
-    if (adapter) setCurrentTime(adapter.getTime()); // sync store so Split/Delete have accurate time
+    if (adapter) stopPlayhead(adapter);
     setIsPlaying(false);
     shuttleDirectionRef.current = null;
     shuttleSpeedIndexRef.current = 0;
     stopRAFLoop();
-  }, [getAdapter, setCurrentTime, setIsPlaying, stopRAFLoop, stopReverseLoop]);
+  }, [getAdapter, stopPlayhead, setIsPlaying, stopRAFLoop, stopReverseLoop]);
   const seek = useCallback(
     (time: number, options?: { keepPlaying?: boolean; follow?: boolean; settled?: boolean }) => {
       const wasReverseShuttle = shuttleDirectionRef.current === "backward";
@@ -424,6 +421,7 @@ export function useTimelinePlayer({
     beginShadowReload,
     resetPreviewSlots,
     previewGeneration,
+    onLiveLoaded,
   } = useShadowPreviewReload({
     iframeRef,
     getAdapter,
@@ -438,6 +436,8 @@ export function useTimelinePlayer({
     applyPreviewAudioState,
     onPromoted: onShadowPromoted,
     onReloadFailed: onPreviewReloadFailed,
+    holdStill: holdPreviewStill,
+    beforePromote: beforePreviewShown,
     handOverPlayback: (time, playing) => {
       // keepPlaying: move the playhead without the paused-seek audio scrub.
       seek(time, { keepPlaying: true, follow: false });
@@ -502,8 +502,8 @@ export function useTimelinePlayer({
     // A newer edit, or anything replacing the live preview (a reload, a composition switch), wins.
     const isCurrent = () => gen === refreshGenRef.current && slot === previewGeneration();
     const swap = sceneSwapFor(iframe);
-    const swapWouldReplaceGestureNode =
-      !!iframe.contentDocument && isStudioManualEditGestureLiveIn(iframe.contentDocument);
+    const gestureDoc = gestureDocumentOf(iframe);
+    const swapWouldReplaceGestureNode = !!gestureDoc && isStudioManualEditGestureLiveIn(gestureDoc);
     if (!swap || isRefreshingRef.current || swapWouldReplaceGestureNode)
       return reloadWholeFilm(url.toString());
     swapFreshly(swap, url, isCurrent, cancel.signal, reloadWholeFilm);
@@ -522,8 +522,6 @@ export function useTimelinePlayer({
       processTimelineMessageRef,
       enrichMissingCompositionsRef,
       lastTimelineMessageRef,
-      getAdapter,
-      syncTimelineElements,
     });
 
     const handleVisibilityChange = () => {
@@ -570,13 +568,21 @@ export function useTimelinePlayer({
     });
   }, [applyPlaybackRate, applyPreviewAudioState]);
 
+  const onLiveIframeLoad = useCallback(
+    (context?: number) => {
+      onIframeLoad(context);
+      onLiveLoaded();
+    },
+    [onIframeLoad, onLiveLoaded],
+  );
+
   return {
     iframeRef,
     play,
     pause,
     togglePlay,
     seek,
-    onIframeLoad,
+    onIframeLoad: onLiveIframeLoad,
     refreshPlayer,
     saveSeekPosition,
     resetPlayer,

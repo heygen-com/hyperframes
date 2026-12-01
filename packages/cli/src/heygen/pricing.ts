@@ -1,7 +1,13 @@
 // Prices before a paid call, from the HyperFrames app's creation pricing. HeyGen charges in units of $1/60, rounded
 // up; the label rounds up to the cent. Routes HeyGen does not price ahead say so instead of guessing.
 import { Fix, probeSeconds, probeVideo, round } from "../measure/media.js";
-import { GUIDE_MAX_S, VENDOR_PRICED_IMAGES, type GenerateRequest } from "./generate.js";
+import {
+  avatarModel,
+  GUIDE_MAX_S,
+  VENDOR_PRICED_IMAGES,
+  type AvatarModel,
+  type GenerateRequest,
+} from "./generate.js";
 import { limitCheck } from "./v3.js";
 
 export interface Price {
@@ -32,9 +38,23 @@ const GPT_IMAGE: Record<string, number> = {
   "3:4": 0.03612,
 };
 const GPT_REFERENCE = 0.0125;
-const NANO_IMAGE = 0.067;
 const NANO_2_1_IMAGE = 0.0336;
 const NANO_2_1_REFERENCE = 0.00168;
+const MINIMAX_IMAGE: Record<string, number> = {
+  "minimax-h3-image": 0.025,
+  "minimax-h3-image-4k": 0.07,
+};
+const MINIMAX_REFERENCE = 0.015;
+// An API key pays 1.5x the vendor price; the price book's hf_image rows charge it x1.103 serving overhead x1.5.
+const API_IMAGE_MARKUP = 1.5;
+const HF_IMAGE_MARKUP = 1.103 * 1.5;
+const MARKUPS = "x1.5 on an API key, x1.6545 in HyperFrames credits";
+const image = (vendorUsd: number, basis: string): Price =>
+  at(
+    vendorUsd * API_IMAGE_MARKUP,
+    `${basis}; vendor price ${MARKUPS}`,
+    vendorUsd * HF_IMAGE_MARKUP * HF_CREDITS_PER_USD,
+  );
 const VIDEO_768P_PER_S = 0.018;
 // A reference shot (pictures, voice or guide clip) bills more, and its guide clip's seconds bill too: measured
 // 2026-10-23 from the wallet, 5 s with a picture $0.25, 10 s $0.50, 5 s with a 1 s guide $0.30, with a 3 s guide $0.40.
@@ -46,12 +66,30 @@ const VIDEO_EXTRA_IMAGE = 0.02;
 const HF_VIDEO_768P_PER_S = 18;
 const HF_VIDEO_REF_768P_PER_S = 50;
 const HF_VIDEO_EXTRA_IMAGE = 20;
-const HF_AVATAR_IV_PHOTO_PER_S = 1155 / 60;
-const HF_AVATAR_IV_TWIN_PER_S = 2415 / 60;
+type AvatarRate = { photo: number; look: number };
+const AVATAR_1080P_PER_MIN: Record<
+  AvatarModel,
+  { label: string; usd: AvatarRate; credits: AvatarRate }
+> = {
+  avatar_iv: {
+    label: "Avatar IV",
+    usd: { photo: 2.31, look: 4.83 },
+    credits: { photo: 1155, look: 2415 },
+  },
+  "heygen-avatar-6": {
+    label: "Avatar 6",
+    usd: { photo: 6, look: 6 },
+    credits: { photo: 3000, look: 3000 },
+  },
+  "heygen-avatar-6-turbo": {
+    label: "Avatar 6 Turbo",
+    usd: { photo: 3, look: 3 },
+    credits: { photo: 1500, look: 1500 },
+  },
+};
 // Billed on the whole video, not the voice: measured 2026-11-01, a 13.75 s shot took 97 credits.
 const HF_LIPSYNC_SPEED_PER_S = 7;
 const MUSIC_PER_TRACK = 0.08;
-const AVATAR_IV_PER_MIN = 4.83;
 const SCRIPT_WORDS_PER_S = 2;
 const HF_TTS_PER_S = 1;
 const SPEECH_CHARS_PER_S = { zh: 5, en: 15 };
@@ -61,21 +99,23 @@ export function priceOf(r: GenerateRequest): Price {
   switch (r.type) {
     case "image": {
       const refs = r.references?.length ?? 0;
-      const model = r.model ?? "nano-banana-2";
-      if (model === "nano-banana-2") return at(NANO_IMAGE, "nano-banana-2, $0.067 an image");
+      const model = r.model ?? "nano-banana-2.1";
       if (model === "nano-banana-2.1")
-        return at(
+        return image(
           NANO_2_1_IMAGE + refs * NANO_2_1_REFERENCE,
           "nano-banana-2.1, $0.0336 an image and $0.00168 a reference",
         );
       if (!VENDOR_PRICED_IMAGES.has(model))
         return { usd: null, list: null, credits: null, basis: `${model}, not priced ahead` };
-      const each = GPT_IMAGE[r.aspect ?? "16:9"] ?? GPT_IMAGE["16:9"]!;
-      const list = each + refs * GPT_REFERENCE;
-      const about = Math.ceil(list * HF_CREDITS_PER_USD - 1e-9);
-      return at(
+      const aspect = r.aspect ?? "16:9";
+      const minimax = MINIMAX_IMAGE[model];
+      const each = minimax ?? GPT_IMAGE[aspect] ?? GPT_IMAGE["16:9"]!;
+      const reference = minimax === undefined ? GPT_REFERENCE : MINIMAX_REFERENCE;
+      const list = each + refs * reference;
+      const about = Math.ceil(list * HF_IMAGE_MARKUP * HF_CREDITS_PER_USD - 1e-9);
+      return image(
         list,
-        `${model} at ${r.aspect ?? "16:9"}, about ${about} credits (charged at vendor cost), with about $0.0125 a reference`,
+        `${model} at ${aspect}, about ${about} credits (charged on the vendor's bill), with about $${reference} a reference`,
       );
     }
     case "video": {
@@ -110,10 +150,12 @@ export function priceOf(r: GenerateRequest): Price {
       const seconds = r.audio
         ? probeSeconds(r.audio)
         : Math.max(1, Math.floor(words / SCRIPT_WORDS_PER_S));
+      const rate = AVATAR_1080P_PER_MIN[avatarModel(r)];
+      const source = r.avatar ? "look" : "photo";
       return at(
-        Math.ceil(seconds * AVATAR_IV_PER_MIN) / 60,
-        `avatar video, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $4.83 a minute`,
-        seconds * (r.avatar ? HF_AVATAR_IV_TWIN_PER_S : HF_AVATAR_IV_PHOTO_PER_S),
+        (seconds * rate.usd[source]) / 60,
+        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${rate.usd[source].toFixed(2)} a minute`,
+        (seconds * rate.credits[source]) / 60,
       );
     }
     case "cutout":
@@ -139,7 +181,7 @@ export function priceOf(r: GenerateRequest): Price {
   }
 }
 
-// No HeyGen unit rounding here: a $0.067 image is charged 67 credits, measured on dev 2026-10-29. Still an estimate.
+// No HeyGen unit rounding here, only up to a whole credit: the price book rounds a call's lines once. Still an estimate.
 export const creditsOf = (p: Price): number | null =>
   p.credits === null ? null : Math.ceil(p.credits - 1e-9);
 
