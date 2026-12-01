@@ -15,6 +15,8 @@ import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
 import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
+import { CliUsageError } from "../utils/commandResult.js";
+import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { withMeta } from "../utils/updateCheck.js";
 
 export const examples: Example[] = [
@@ -871,13 +873,22 @@ function onionShotGuardError(
   return null;
 }
 
-function onionShotOptions(args: ShotArgs & { selector?: string }) {
+function shotSeconds(value: string | undefined, flag: string): number | null {
+  if (value === undefined) return null;
+  const text = String(value).trim();
+  const parsed = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(parsed) || parsed < 0)
+    throw new CliUsageError(`${flag} must be a number of seconds, 0 or more`);
+  return parsed;
+}
+
+export function onionShotOptions(args: ShotArgs & { selector?: string }) {
   return {
-    samples: num(args.samples) ?? 9,
+    samples: parsePositiveIntegerArg(args.samples, "--samples", { max: 60 }) ?? 9,
     layout: (args.layout === "strip" ? "strip" : "path") as "strip" | "path",
     fit: args.fit ?? true,
-    from: num(args.from),
-    to: num(args.to),
+    from: shotSeconds(args.from, "--from"),
+    to: shotSeconds(args.to, "--to"),
     angle: args.angle,
     scopeSelector: args.selector ?? null,
     ghost: args.ghost ?? false,
@@ -905,13 +916,14 @@ async function runOnionShot(
   // With --selector, sample from the FULL animated set and let the browser scope
   // to the selector (or its animated descendants when the selector is a static
   // wrapper like `.clip`). Without it, only the (already-filtered) comps qualify.
+  const options = onionShotOptions(args);
   const requests = collectShotSelectors(args.selector ? allComps : comps);
   const guardError = onionShotGuardError(scope.projectDir, requests, args.ghost ?? false);
   if (guardError) {
     console.log(c.dim(guardError));
     return true;
   }
-  const saved = await captureOnionShot(scope, requests, args);
+  const saved = await captureOnionShot(scope, requests, args.shot!, options);
   printOnionShotSaved(saved, requests.length);
   return false;
 }
@@ -919,11 +931,11 @@ async function runOnionShot(
 async function captureOnionShot(
   scope: ShotScope,
   requests: Array<{ selector: string }>,
-  args: ShotArgs & { selector?: string },
+  shot: string,
+  options: ReturnType<typeof onionShotOptions>,
 ): Promise<string> {
   const { captureMotionPathShot, ensureShotOutputDir } = await import("./motionShot.js");
-  const outPath = resolve(args.shot!);
-  const options = onionShotOptions(args);
+  const outPath = resolve(shot);
   if (!scope.singleFile) {
     return captureMotionPathShot(scope.projectDir!, requests, outPath, {
       ...options,
@@ -1138,7 +1150,7 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
       },
       samples: {
         type: "string",
-        description: "Onion samples (equal-time steps) for --shot. Default 9.",
+        description: "Onion samples (equal-time steps) for --shot, 1 to 60. Default 9.",
       },
       layout: {
         type: "string",

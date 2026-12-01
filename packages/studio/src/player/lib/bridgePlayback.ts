@@ -17,6 +17,7 @@ interface PlaybackMirror {
   stageSize: { width: number; height: number } | null;
   /** The paused time the runtime last said it shows. */
   shown: number | null;
+  stopping: boolean;
   timelinePosted: boolean;
 }
 
@@ -41,6 +42,7 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       seekUntil: 0,
       stageSize: null,
       shown: null,
+      stopping: false,
       timelinePosted: false,
     };
     mirrors.set(frame, mirror);
@@ -123,6 +125,12 @@ function runtimePost(
   return { message, fps: inspection.status === "supported" ? inspection.fps : null };
 }
 
+function tellStopped(mirror: PlaybackMirror) {
+  if (!mirror.stopping) return;
+  mirror.stopping = false;
+  for (const listener of stoppedListeners) listener(mirror.iframe);
+}
+
 function mirrorState(
   mirror: PlaybackMirror,
   currentTime: number,
@@ -136,12 +144,20 @@ function mirrorState(
   mirror.seekTo = null;
   mirror.time = currentTime;
   mirror.playing = playing;
-  if (playing || mirror.shown === currentTime) return;
+  if (playing) return;
+  tellStopped(mirror);
+  if (mirror.shown === currentTime) return;
   mirror.shown = currentTime;
   for (const listener of shownListeners) listener(mirror.iframe);
 }
 
 const shownListeners = new Set<(iframe: HTMLIFrameElement) => void>();
+const stoppedListeners = new Set<(iframe: HTMLIFrameElement) => void>();
+
+export function onFrameStopped(listener: (iframe: HTMLIFrameElement) => void): () => void {
+  stoppedListeners.add(listener);
+  return () => void stoppedListeners.delete(listener);
+}
 
 /** Calls `listener` with a registered frame each time its runtime says it shows a new paused time: a seek applied. */
 export function onFrameShowsTime(listener: (iframe: HTMLIFrameElement) => void): () => void {
@@ -189,16 +205,17 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
   return {
     play: () => {
       send("play");
-      mirror.playing = true;
+      Object.assign(mirror, { playing: true, stopping: false });
     },
     pause: () => {
       send("pause");
-      mirror.playing = false;
+      Object.assign(mirror, { playing: false, stopping: mirror.stopping || mirror.playing });
     },
     // The bridge's seek takes no keepPlaying or settled option yet.
     seek: (time) => {
       send("seek", { timeSeconds: time });
-      Object.assign(mirror, { time, seekTo: time, seekUntil: performance.now() + SEEK_CONFIRM_MS });
+      const seekUntil = performance.now() + SEEK_CONFIRM_MS;
+      Object.assign(mirror, { time, seekTo: time, seekUntil, stopping: false });
     },
     getTime: () => mirror.time,
     getDuration: () => mirror.duration,

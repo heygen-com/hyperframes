@@ -163,7 +163,7 @@ describe("generateThumbnail", () => {
     let rejectScreenshot: ((reason: Error) => void) | undefined;
     browserMocks.page.screenshot.mockImplementationOnce(
       () =>
-        new Promise<Buffer>((_resolve, reject) => {
+        new Promise<Buffer<ArrayBuffer>>((_resolve, reject) => {
           rejectScreenshot = reject;
         }),
     );

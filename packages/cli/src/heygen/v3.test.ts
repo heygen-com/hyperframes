@@ -15,6 +15,7 @@ import type {
   CreateBackgroundRemovalRequest,
   CreateModelVideoRequest,
 } from "../cloud/_gen/types.js";
+import { Fix } from "../measure/media.js";
 import type { JobRoute } from "./v3.js";
 
 vi.mock("../cloud/auth.js", () => ({
@@ -65,6 +66,27 @@ describe("runJob", () => {
       "https://api.test/v3/models/videos/j1",
     ]);
     expect(new Headers(calls[0]!.init.headers).get("Idempotency-Key")).toBe("hf-key");
+  });
+
+  it.each([
+    [404, "not_found"],
+    [402, "hf_usage_exhausted"],
+    [402, "hf_subscription_required"],
+    [403, "api_key_required"],
+    [401, ""],
+  ])("never calls a started job uncharged when reading it answers %i %s", async (status, code) => {
+    const answers = [
+      reply(200, { data: { id: "j1", status: "pending" } }),
+      reply(status, { error: { code, message: "no" } }),
+    ];
+    vi.stubGlobal("fetch", async () => answers.shift()!);
+    const err = await runJob(X, {}, "k", { intervalMs: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Fix);
+    expect(err).not.toHaveProperty("status");
+    expect(`${err}`).toContain("j1 has started");
+    expect(`${err}`).not.toContain("nothing was charged");
+    expect((err as Fix).fix).toContain("it resumes the same job");
+    expect((err as Fix).fix.includes("auth login")).toBe(status === 401 || status === 403);
   });
 
   it("logs a job that is done at once one time, and a waited-for job at each end", async () => {

@@ -91,6 +91,13 @@ jobs:
           heads=""
           while IFS=$'\t' read -r -u 3 commit subject; do
             gh api "repos/$REPO/commits/$commit/pulls" > "$RUNNER_TEMP/pulls.json"
+            # GitHub links a merge commit to its PR seconds after the merge; the subject's own number answers at once.
+            if [[ "$subject" =~ ^chore:\ release\ v[0-9].*\(#([0-9]+)\)$ ]]; then
+              gh api "repos/$REPO/pulls/${BASH_REMATCH[1]}" > "$RUNNER_TEMP/numbered.json"
+              jq -s '.[0] + [.[1]] | unique_by(.number)' "$RUNNER_TEMP/pulls.json" "$RUNNER_TEMP/numbered.json" \
+                > "$RUNNER_TEMP/both.json"
+              mv "$RUNNER_TEMP/both.json" "$RUNNER_TEMP/pulls.json"
+            fi
             found="$(jq -r --arg sha "$commit" --arg repo "$REPO" '.[]
               | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)
               | select(.head.repo.full_name == $repo)

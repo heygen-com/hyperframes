@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIMIT_PX, entry, writeReport } from "./report.mjs";
+import { CROP_LIMIT_PX, LIMIT_PX, entry, writeReport } from "./report.mjs";
 
 const GATED_PX = ["tracking", "pressJump", "drop", "reload", "render", "renderKey"];
 const LISTED = 30;
@@ -26,6 +26,7 @@ export const accurate = (e) =>
   e.keys !== false &&
   e.css !== false &&
   e.renderKey !== null &&
+  !(e.crop > CROP_LIMIT_PX) &&
   GATED_PX.every((m) => !(e[m] > LIMIT_PX));
 
 /** Cases whose verdict here differs from the base branch, either way: each is re-run twice before the gate. */
@@ -88,6 +89,7 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null) {
     headPassing: passing.length,
     headSmooth: passing.filter((c) => mostlySmooth(c.entries)).length,
     regressed: cases.filter((c) => c.basePassed && !c.passed).map((c) => c.id),
+    results: Object.fromEntries(cases.map((c) => [c.id, c.passed])),
     unstable: cases
       .filter((c) => new Set(c.entries.map(accurate)).size > 1)
       .map((c) => ({ id: c.id, runs: c.entries.map(summary) })),
@@ -209,6 +211,7 @@ function main(argv) {
     QUARANTINED,
     full && !shortfall ? null : new Set(cases.map((c) => c.id)),
   );
+  g.grid = gridOf(runs);
   const code = g.ok ? (shortfall ? 2 : 0) : 1;
   if (shortfall) g.reasons.push(shortfall);
   g.ok = code === 0;

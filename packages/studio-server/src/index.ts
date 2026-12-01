@@ -33,13 +33,17 @@ export type {
   StudioSelectionTextField,
 } from "./types.js";
 export { isSafePath, walkDir } from "./helpers/safePath.js";
+export type { RenderRange } from "./helpers/renderRange.js";
 export { stampProjectHfIds, stampProjectHfIdsAsync } from "./helpers/hfIdPersist.js";
 export {
   patchElementInHtml,
   splitElementInHtml,
+  splitElementInDocument,
   removeElementFromHtml,
+  removeElementsFromDocument,
   findTargetElement,
   parseSourceDocument,
+  serializeSourceDocument,
   dedupeClonedCompositionId,
   type PatchOperation,
   type SourceMutationTarget,

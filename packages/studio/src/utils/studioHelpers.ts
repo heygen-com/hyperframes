@@ -1,4 +1,5 @@
 import { buildProjectApiPath } from "./projectRouting";
+import { isMacPlatform } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import type { TimelineElement } from "../player/store/playerStore";
 import type { DomEditSelection } from "../components/editor/domEditing";
@@ -114,9 +115,7 @@ export function shouldIgnoreHistoryShortcut(target: EventTarget | null): boolean
 }
 
 function getHistoryShortcutLabel(action: "undo" | "redo"): string {
-  const isMac =
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-  const modifier = isMac ? "Cmd" : "Ctrl";
+  const modifier = isMacPlatform() ? "Cmd" : "Ctrl";
   return action === "undo" ? `${modifier}+Z` : `${modifier}+Shift+Z`;
 }
 
