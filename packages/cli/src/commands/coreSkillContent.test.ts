@@ -85,7 +85,9 @@ describe("hyperframes contract docs", () => {
 });
 
 describe("agent preview instructions", () => {
-  it("starts every preview without opening the person's browser", () => {
+  // A preview that opens the browser on every start pulls the person away from what they are doing;
+  // `--background` opens Studio once per folder and then only the link is handed over.
+  it("starts every preview in the background without forcing the browser open", () => {
     const files = [
       ...readdirSync(join(REPO_ROOT, "skills"), { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile() && /\.(md|mjs|js|ts|py|sh)$/.test(entry.name))
@@ -93,20 +95,34 @@ describe("agent preview instructions", () => {
       "packages/cli/src/templates/_shared/AGENTS.md",
       "packages/cli/src/templates/_shared/CLAUDE.md",
     ];
-    const opensBrowser: string[] = [];
+    const problems: string[] = [];
     for (const file of files) {
       read(file)
         .split("\n")
         .forEach((line, index) => {
           for (const [command] of line.matchAll(/hyperframes preview\b[^`\n#]*/g)) {
             // These read or stop a running preview, or name the browser the person asked for.
-            if (/--(stop|status|context|selection|browser-path)\b/.test(command)) continue;
-            if (!command.includes("--no-open"))
-              opensBrowser.push(`${file}:${index + 1}: ${command}`);
+            if (/--(stop|status|list|kill-all|context|selection|browser-path)\b/.test(command))
+              continue;
+            const at = `${file}:${index + 1}: ${command.trim()}`;
+            if (!command.includes("--background")) problems.push(`no --background: ${at}`);
+            if (/(^|\s)--open\b/.test(command) && !/asks? to see/.test(line))
+              problems.push(`forces the browser open: ${at}`);
           }
         });
     }
-    expect(opensBrowser).toEqual([]);
+    expect(problems).toEqual([]);
+  });
+
+  it("has agents read and add to the person's memory", () => {
+    const skill = read("skills", "hyperframes", "SKILL.md");
+    expect(skill).toContain("npx hyperframes memory --json");
+    expect(skill).toContain('npx hyperframes memory add "<their words>"');
+    for (const file of ["AGENTS.md", "CLAUDE.md"]) {
+      expect(read("packages", "cli", "src", "templates", "_shared", file)).toContain(
+        "npx hyperframes memory --json",
+      );
+    }
   });
 });
 
@@ -202,7 +218,7 @@ describe("media treatment routing documentation", () => {
   it("gives agents a process-owned preview lifecycle in new project instructions", () => {
     for (const file of ["AGENTS.md", "CLAUDE.md"]) {
       const template = read("packages", "cli", "src", "templates", "_shared", file);
-      expect(template).toContain("npx hyperframes preview --background --no-open");
+      expect(template).toContain("npx hyperframes preview --background");
       expect(template).toContain("npx hyperframes preview --status");
       expect(template).toContain("npx hyperframes preview --stop");
       expect(template).toContain("leaving refreshes at `ERR_CONNECTION_TIMED_OUT`");

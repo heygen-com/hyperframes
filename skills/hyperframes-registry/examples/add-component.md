@@ -62,7 +62,7 @@ tl.fromTo(
 
 ```bash
 hyperframes lint
-hyperframes preview --background --no-open
+hyperframes preview --background
 ```
 
 ### 5. Customize
