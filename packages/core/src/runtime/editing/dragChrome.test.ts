@@ -176,6 +176,46 @@ describe("drag chrome", () => {
     expect(moved.opacity).toBe("0.8");
   });
 
+  /** Studio's resize handle: a cursor that turns with the layer, and corner sides the box's size does not move. */
+  const handlePlace = (cursor: string) => [
+    {
+      cursor,
+      "touch-action": "none",
+      right: "calc(-6px - max(0px, 6px - (100% - 0px) / 4))",
+      bottom: "calc(-6px - max(0px, 6px - (100% - 0px) / 4))",
+    },
+    {},
+    {},
+  ];
+
+  // fails without the fix: a resize handle's sides sent it through the full rewrite on every step,
+  // even one that changed nothing.
+  it("writes nothing for a step that changes nothing, and only the cursor when a resize handle turns", () => {
+    drawDrafts([], { ...chromeAt(0, [box]), place: handlePlace("nwse-resize") });
+    const write = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
+    drawDrafts([], { ...chromeAt(0), place: handlePlace("nwse-resize") });
+    expect(write).not.toHaveBeenCalled();
+    drawDrafts([], { ...chromeAt(0), place: handlePlace("ns-resize") });
+    expect(write.mock.calls).toEqual([["cursor", "ns-resize"]]);
+    drawDrafts([], { ...chromeAt(0), place: [{ inset: "4px" }, {}, {}] });
+    write.mockClear();
+    drawDrafts([], { ...chromeAt(0), place: [{ inset: "4px" }, {}, {}] });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: an empty value clears a declaration in a fresh draw, but the fast path put the look's back.
+  it("clears a property a step empties, as a fresh draw does", () => {
+    watchedRoot = watchRoot();
+    const node = { ...box, look: { ...box.look, opacity: "0.8" } };
+    const step = (opacity: string, nodes?: EditingDragChromeNode[]) =>
+      drawDrafts([], { ...chromeAt(140, nodes), place: [{ ...place(140)[0], opacity }, {}, {}] });
+    step("0.5", [node]);
+    step("");
+    const moved = styleMap(nodeStyle(0));
+    step("", [node]);
+    expect(moved).toEqual(styleMap(nodeStyle(0)));
+  });
+
   // fails without the fix: a place list the frame could not apply was dropped silently, so Studio kept its
   // outline clipped while the frame showed none (a frame reloaded mid-drag).
   it("tells Studio when it could not place the chrome, so Studio can send the copy again", () => {

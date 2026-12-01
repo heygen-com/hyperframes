@@ -148,6 +148,8 @@ function writeStyle(element: HTMLElement | SVGElement, props: Record<string, str
 const WRITTEN_ALONE = new Set([
   "left",
   "top",
+  "right",
+  "bottom",
   "width",
   "height",
   "transform",
@@ -155,6 +157,7 @@ const WRITTEN_ALONE = new Set([
   "opacity",
   "clip-path",
   "cursor",
+  "touch-action",
 ]);
 
 function writeNode(i: number, place: Record<string, string>): void {
@@ -165,13 +168,12 @@ function writeNode(i: number, place: Record<string, string>): void {
   element.style.setProperty("pointer-events", "none", "important");
 }
 
-/** One property as a fresh draw would leave it: the place's value, else the look's when the browser refuses it. */
-function writeAlone(i: number, name: string, value: string): void {
+/** Writes one property on its own; false when the browser took no value, which only a fresh draw resolves. */
+function writeAlone(i: number, name: string, value: string): boolean {
   const { style } = placed[i]!;
   style.removeProperty(name);
   style.setProperty(name, value);
-  const look = looks[i]![name];
-  if (!style.getPropertyValue(name) && look) style.setProperty(name, look);
+  return style.getPropertyValue(name) !== "";
 }
 
 function writeMovedPlace(i: number, next: Record<string, string>): void {
@@ -180,8 +182,10 @@ function writeMovedPlace(i: number, next: Record<string, string>): void {
   const names = Object.keys(next);
   const sameNames =
     names.length === Object.keys(last).length && names.every((name) => name in last);
+  const moved = names.filter((name) => last[name] !== next[name]);
+  if (sameNames && !moved.length && names.join() === Object.keys(last).join()) return;
   if (!sameNames || !names.every((name) => WRITTEN_ALONE.has(name))) return writeNode(i, next);
-  for (const name of names) if (last[name] !== next[name]) writeAlone(i, name, next[name]!);
+  if (!moved.every((name) => writeAlone(i, name, next[name]!))) writeNode(i, next);
 }
 
 /** Mounts, places or clears the chrome in the drafts' turn; false when this place fits no mounted copy. */
