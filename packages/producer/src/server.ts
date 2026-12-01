@@ -1452,7 +1452,7 @@ export function startServer(options: ServerOptions = {}) {
   const healthWorkerPromise: Promise<HealthWorkerHandle | null> =
     process.env.PRODUCER_DISABLE_HEALTH_WORKER === "1"
       ? Promise.resolve(null)
-      : startHealthWorker({ logger: log }).catch((err: Error) => {
+      : startHealthWorker({ logger: log, hostname }).catch((err: Error) => {
           // Don't crash the producer if the worker fails to start — the main
           // /health is still up. Log loudly so the operator notices.
           log.error(`[server] health worker failed to start: ${err.message}`);
