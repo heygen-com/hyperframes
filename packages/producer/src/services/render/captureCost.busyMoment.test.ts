@@ -13,6 +13,19 @@ const { state } = vi.hoisted(() => ({
     memorySamples: 0,
   },
 }));
+// Sized as on a 32-core, 64 GB host, whatever machine runs the test.
+vi.mock("../../../../engine/src/services/systemMemory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../engine/src/services/systemMemory.js")>()),
+  usableCpuCount: () => 32,
+  cpuBudget: () => 32,
+  getCgroupCpuLimit: () => null,
+  getSystemTotalMb: () => 65_536,
+}));
+vi.mock("v8", async (importOriginal) => {
+  const v8 = await importOriginal<typeof import("v8")>();
+  const getHeapStatistics = () => ({ ...v8.getHeapStatistics(), heap_size_limit: 8 * 1024 ** 3 });
+  return { ...v8, default: { ...v8, getHeapStatistics }, getHeapStatistics };
+});
 vi.mock("@hyperframes/engine", async (importOriginal) => {
   const engine = await importOriginal<typeof import("@hyperframes/engine")>();
   return {
