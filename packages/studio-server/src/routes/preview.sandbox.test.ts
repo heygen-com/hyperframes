@@ -225,6 +225,26 @@ describe("a preview page another site frames", () => {
     expect(await res.text()).toContain('<meta name="hyperframes-preview-for-another-site">');
   });
 
+  // fails without the fix: the frame was sent on to the token path, where the conversion ran for it.
+  it.each(["cross-site", "same-site"])(
+    "gets no video conversion started for it when %s",
+    async (site) => {
+      const res = await frame("/projects/demo/preview/clip.mp4?hf-proxy=h264", site);
+      expect(res.status).toBe(403);
+      expect(res.headers.get("location")).toBeNull();
+    },
+  );
+
+  // fails without the fix: the address was cut at the project's name, so the page was not found.
+  it("plays for a project that is itself named preview", async () => {
+    const res = await followed(api, "http://localhost/projects/preview/preview/page.html", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "iframe",
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('data-composition-id="page"');
+  });
+
   it("leaves the Studio's own frame and a file load where they are", async () => {
     expect((await frame("/projects/demo/preview/page.html", "same-origin")).status).toBe(200);
     const image = await api.request("http://localhost/projects/demo/preview/icon.svg", {
@@ -312,6 +332,8 @@ describe("a token path whose token this server did not issue", () => {
         "sec-fetch-dest": "document",
       });
       expect(res.status).toBe(302);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("vary")).toBe("Sec-Fetch-Site");
       const to = new URL(res.headers.get("location")!, `http://localhost${stale}${rest}`);
       expect(`${to.pathname}${to.search}`).toBe(`/projects/demo/preview${rest}`);
     },

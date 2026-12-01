@@ -230,11 +230,11 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     const projectId = await resolveProjectId(id);
     return projectId === undefined ? undefined : frameTokens.tokenFor(projectId);
   };
+  api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use(
     "/projects/:id/preview/*",
     sendSandboxedPagesWhereTheirLoadsAreGranted(sandboxing, tokenForProject),
   );
-  api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use("/projects/:id/preview/*", sandboxPreviewForAnotherSiteOrCapture(sandboxing));
   if (options.refuseOtherSitesPlainFileLoads)
     api.use("/projects/:id/preview/*", refusePlainFileLoadsForAnotherSite);
