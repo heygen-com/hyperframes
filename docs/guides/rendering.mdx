@@ -422,6 +422,8 @@ Studio preview and the CLI commands that assemble a project, such as `validate` 
 
 The render server compiles each composition on its own thread and stops a compile that runs past 10 minutes, with the error code `COMPILE_TIMEOUT`. Retrying the same composition fails the same way. Real compositions compile in seconds, so this usually means a very large page or one with very many style rules or media tags. Operators can change the limit with `HYPERFRAMES_COMPILE_TIMEOUT_MS`.
 
+When a composition's own script throws while the page starts, and every script and data request it made was answered, the render server's error carries the code `COMPOSITION_SCRIPT_FAILED`. Rendering the same composition again fails the same way, so fix the script. When a script could not be loaded, or a `fetch` or XHR request failed in that render, the error gets no code, because another render can succeed once the file is reachable. A missing image or font does not change this.
+
 <Tip>
   Always watch the exported file itself. Preview proves that the project can play; the output file
   proves that the delivery is correct.

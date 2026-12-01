@@ -64,6 +64,7 @@ export interface CaptureWarning {
     mediaType?: "image" | "video" | "audio";
     sources?: string[];
     pendingCompositionIds?: string[];
+    scriptThrew?: boolean;
     isolatedElements?: Array<{ compositionId: string; elementId: string | null }>;
     timeoutMs?: number;
     audioFailures?: AudioFailureDiagnostic[];
