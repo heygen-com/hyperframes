@@ -266,15 +266,114 @@ function hasMountHostFor(
   );
 }
 
+export interface HoldsCompositionRootOptions {
+  /** Whether another file in the project references this file via `data-composition-src`. */
+  externallyReferenced?: boolean;
+  /** Composition ids mounted inline without `data-composition-src` in sibling project files. */
+  externalMountIds?: ReadonlySet<string>;
+}
+
+function normalizeProjectPath(raw: string): string {
+  const parts = raw.replace(/\\/g, "/").split("/");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (out.length > 0 && out[out.length - 1] !== "..") out.pop();
+      else out.push("..");
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join("/");
+}
+
+function resolveProjectRef(fromFile: string, ref: string): string | null {
+  const cleaned = ref.trim().split(/[?#]/)[0] ?? "";
+  if (!cleaned || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(cleaned)) return null;
+  const normalized = cleaned.replace(/\\/g, "/");
+  if (normalized.startsWith("/")) return normalizeProjectPath(normalized.slice(1));
+  const fromNorm = normalizeProjectPath(fromFile);
+  const slash = fromNorm.lastIndexOf("/");
+  const baseDir = slash >= 0 ? fromNorm.slice(0, slash) : "";
+  return normalizeProjectPath(baseDir ? `${baseDir}/${normalized}` : normalized);
+}
+
+function scanSiblingElement(
+  el: Element,
+  siblingPath: string,
+  targetNorm: string,
+  externalMountIds: Set<string>,
+): boolean {
+  if (isHtmlTemplate(el)) return false;
+  const src = el.getAttribute("data-composition-src");
+  if (src) return resolveProjectRef(siblingPath, src) === targetNorm;
+  const id = el.getAttribute("data-composition-id");
+  if (id && el.children.length === 0) externalMountIds.add(id);
+  return false;
+}
+
+function scanSiblingRefs(
+  root: ParentNode,
+  siblingPath: string,
+  targetNorm: string,
+  externalMountIds: Set<string>,
+): boolean {
+  let referenced = false;
+  for (const el of Array.from(
+    root.querySelectorAll("[data-composition-src], [data-composition-id]"),
+  )) {
+    if (scanSiblingElement(el, siblingPath, targetNorm, externalMountIds)) referenced = true;
+  }
+  for (const tpl of Array.from(root.querySelectorAll("template"))) {
+    const sub = isHtmlTemplate(tpl) ? (tpl.children.length > 0 ? tpl : templateContent(tpl)) : null;
+    if (sub && scanSiblingRefs(sub, siblingPath, targetNorm, externalMountIds)) referenced = true;
+  }
+  return referenced;
+}
+
+/** Collects cross-file references to `targetPath` from sibling HTML files in a project. */
+export function collectExternalCompositionReferences(
+  targetPath: string,
+  siblingHtmlByPath: ReadonlyMap<string, string>,
+  parseHtml: (html: string) => Document,
+): HoldsCompositionRootOptions {
+  const targetNorm = normalizeProjectPath(targetPath);
+  let externallyReferenced = false;
+  const externalMountIds = new Set<string>();
+  for (const [siblingPath, html] of siblingHtmlByPath) {
+    if (normalizeProjectPath(siblingPath) === targetNorm) continue;
+    if (!html.includes("data-composition-")) continue;
+    const doc = parseHtml(html);
+    if (scanSiblingRefs(doc, siblingPath, targetNorm, externalMountIds)) {
+      externallyReferenced = true;
+    }
+  }
+  return { externallyReferenced, externalMountIds };
+}
+
+function isExternallyUsedTemplate(
+  document: Document,
+  template: Element,
+  targetId: string,
+  options?: HoldsCompositionRootOptions,
+): boolean {
+  if (options?.externalMountIds?.has(targetId)) return true;
+  return Boolean(
+    options?.externallyReferenced && findSceneTemplate(findHtmlTemplates(document)) === template,
+  );
+}
+
 function isOwnedInlineTemplate(
   document: Document,
   template: Element,
   deleted: Element,
   liveRoot: Element | null,
+  options?: HoldsCompositionRootOptions,
 ): boolean {
   if (!liveRoot || deleted === template || containsElement(deleted, liveRoot)) return false;
   const targetId = mountedTargetId(template);
-  if (!targetId) return false;
+  if (!targetId || isExternallyUsedTemplate(document, template, targetId, options)) return false;
   if (hasMountHostFor(document, targetId, (host) => !containsElement(deleted, host))) return false;
   return hasMountHostFor(document, targetId, (host) => containsElement(deleted, host));
 }
@@ -283,17 +382,22 @@ function holdsProtectedTemplate(
   document: Document,
   el: Element,
   liveRoot: Element | null,
+  options?: HoldsCompositionRootOptions,
 ): boolean {
   return findHtmlTemplates(document).some((tpl) => {
     if (!containsElement(el, tpl)) return false;
     const sub = tpl.children.length > 0 ? tpl : templateContent(tpl);
     if (!sub || !firstCompositionRootIn(sub, document)) return false;
-    return !isOwnedInlineTemplate(document, tpl, el, liveRoot);
+    return !isOwnedInlineTemplate(document, tpl, el, liveRoot, options);
   });
 }
 
 /** Whether `el` is or wraps a protected composition root in `document`. */
-export function holdsCompositionRoot(document: Document, el: Element): boolean {
+export function holdsCompositionRoot(
+  document: Document,
+  el: Element,
+  options?: HoldsCompositionRootOptions,
+): boolean {
   const liveRoot = findPageCompositionRoot(document);
   if (liveRoot && containsElement(el, liveRoot)) return true;
 
@@ -301,7 +405,7 @@ export function holdsCompositionRoot(document: Document, el: Element): boolean {
   const tplRoot = owner ? firstCompositionRootIn(owner.subtree, document) : null;
   if (tplRoot && containsElement(el, tplRoot)) return true;
 
-  return holdsProtectedTemplate(document, el, liveRoot);
+  return holdsProtectedTemplate(document, el, liveRoot, options);
 }
 
 /** Resolve authored content without invoking linkedom's synthetic body getter. */

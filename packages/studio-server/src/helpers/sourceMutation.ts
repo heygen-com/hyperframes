@@ -26,6 +26,7 @@ import { parseStyleDecls, patchStyleAttrString } from "./sourceStyleMutation.js"
 import {
   holdsCompositionRoot,
   mountsComposition,
+  type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
 
 export interface SourceMutationTarget {
@@ -216,9 +217,10 @@ export function findTargetElement(
 export function removeElementsFromHtml(
   source: string,
   targets: readonly SourceMutationTarget[],
+  options?: HoldsCompositionRootOptions,
 ): string {
   const page = parseSourceDocument(source);
-  return removeElementsFromDocument(page.document, targets)
+  return removeElementsFromDocument(page.document, targets, options)
     ? serializeSourceDocument(page)
     : source;
 }
@@ -227,11 +229,12 @@ export function removeElementsFromHtml(
 export function removeElementsFromDocument(
   document: Document,
   targets: readonly SourceMutationTarget[],
+  options?: HoldsCompositionRootOptions,
 ): boolean {
   let removed = false;
   for (const target of targets) {
     const element = findTargetElement(document, target);
-    if (!element || isNotALayerToRestructure(document, element)) continue;
+    if (!element || isNotALayerToRestructure(document, element, options)) continue;
     const id = element.getAttribute("id");
     removeElementWithGsapCascade(document, element);
     if (id && !document.getElementById(id)) dropCssRulesForId(document, id);
@@ -241,8 +244,12 @@ export function removeElementsFromDocument(
   return removed;
 }
 
-export function removeElementFromHtml(source: string, target: SourceMutationTarget): string {
-  return removeElementsFromHtml(source, [target]);
+export function removeElementFromHtml(
+  source: string,
+  target: SourceMutationTarget,
+  options?: HoldsCompositionRootOptions,
+): string {
+  return removeElementsFromHtml(source, [target], options);
 }
 
 export function isHTMLElement(el: Node): el is HTMLElement {
@@ -327,11 +334,15 @@ function stampNewChildIds(parent: Element): void {
 
 const PAGE_SHELL_TAGS = new Set(["html", "head", "body", "title"]);
 
-function isNotALayerToRestructure(document: Document, el: Element): boolean {
+function isNotALayerToRestructure(
+  document: Document,
+  el: Element,
+  options?: HoldsCompositionRootOptions,
+): boolean {
   return (
     isNonContentElement(el) ||
     PAGE_SHELL_TAGS.has(el.tagName.toLowerCase()) ||
-    holdsCompositionRoot(document, el)
+    holdsCompositionRoot(document, el, options)
   );
 }
 

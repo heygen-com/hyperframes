@@ -29,7 +29,7 @@
   },
   "@hyperframes/parsers": {
     "packed": 229500,
-    "unpacked": 956000
+    "unpacked": 970000
   },
   "@hyperframes/player": {
     "packed": 540044,
@@ -56,7 +56,7 @@
     "unpacked": 26703858
   },
   "@hyperframes/studio-server": {
-    "packed": 203563,
-    "unpacked": 779727
+    "packed": 206000,
+    "unpacked": 796000
   }
 }

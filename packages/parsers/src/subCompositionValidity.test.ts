@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
 import {
   checkSubCompositionUsability,
+  collectExternalCompositionReferences,
   findPageCompositionRoot,
   holdsCompositionRoot,
   type ParsableDocumentLike,
@@ -360,5 +361,47 @@ describe("holdsCompositionRoot post-delete reachability invariant", () => {
         assertDeletionKeepsRoot(label, html, id, beforeRootId, hasScene2);
       }
     }
+  });
+
+  // fails without the fix: a local wrapper was deletable while another file referenced its template.
+  it("protects a locally mounted scene template when a sibling file in the project references it", () => {
+    const sceneHtml = `<!doctype html><html><body><div id="root" data-composition-id="a"><div id="nested" data-composition-id="nested"><div id="host" data-composition-id="child"></div><template id="child-template"><div id="child-root" data-composition-id="child"><div id="clip">Hi</div></div></template></div></div></body></html>`;
+    const referrerSrc = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="child" data-composition-src="./compositions/a.html"></div></div></body></html>`;
+    const referrerInline = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="child"></div></div></body></html>`;
+    const parseDoc = (html: string) => parseHTML(html).document;
+
+    const srcRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([
+        ["index.html", referrerSrc],
+        ["compositions/a.html", sceneHtml],
+      ]),
+      parseDoc,
+    );
+    expect(srcRefs.externallyReferenced).toBe(true);
+
+    const { document } = parseHTML(sceneHtml);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), srcRefs)).toBe(true);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "clip"), srcRefs)).toBe(false);
+
+    const inlineRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([
+        ["other.html", referrerInline],
+        ["compositions/a.html", sceneHtml],
+      ]),
+      parseDoc,
+    );
+    expect(inlineRefs.externalMountIds?.has("child")).toBe(true);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), inlineRefs)).toBe(true);
+
+    const standaloneRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([["compositions/a.html", sceneHtml]]),
+      parseDoc,
+    );
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), standaloneRefs)).toBe(
+      false,
+    );
   });
 });
