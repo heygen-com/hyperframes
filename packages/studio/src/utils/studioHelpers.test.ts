@@ -54,13 +54,21 @@ describe("findMatchingTimelineElementId", () => {
 
   it("matches a top-level element by domId + sourceFile", () => {
     const els = [el({ id: "s1", domId: "s1", sourceFile: "index.html" })];
-    expect(findMatchingTimelineElementId({ id: "s1", sourceFile: "index.html" }, els)).toBe("s1");
+    expect(
+      findMatchingTimelineElementId(
+        { id: "s1", sourceFile: "index.html", isCompositionHost: false },
+        els,
+      ),
+    ).toBe("s1");
   });
 
   it("matches by hfId when the selection has no domId, so an element with no authored id can still be found", () => {
     const els = [el({ id: "hf-1", domId: undefined, hfId: "hf-1", sourceFile: "index.html" })];
     expect(
-      findMatchingTimelineElementId({ id: undefined, hfId: "hf-1", sourceFile: "index.html" }, els),
+      findMatchingTimelineElementId(
+        { id: undefined, hfId: "hf-1", sourceFile: "index.html", isCompositionHost: false },
+        els,
+      ),
     ).toBe("hf-1");
   });
 
@@ -68,14 +76,19 @@ describe("findMatchingTimelineElementId", () => {
     const els = [el({ id: "s3", domId: "s3", sourceFile: "index.html" })];
     expect(
       findMatchingTimelineElementId(
-        { id: "stat-3", sourceFile: "compositions/stats-panel.html" },
+        { id: "stat-3", sourceFile: "compositions/stats-panel.html", isCompositionHost: false },
         els,
       ),
     ).toBe("compositions/stats-panel.html#stat-3");
   });
 
   it("returns null for an unmatched element in index.html", () => {
-    expect(findMatchingTimelineElementId({ id: "ghost", sourceFile: "index.html" }, [])).toBe(null);
+    expect(
+      findMatchingTimelineElementId(
+        { id: "ghost", sourceFile: "index.html", isCompositionHost: false },
+        [],
+      ),
+    ).toBe(null);
   });
 
   it("resolves the correct repeated composition host by domId, not the first host sharing the same compositionSrc", () => {

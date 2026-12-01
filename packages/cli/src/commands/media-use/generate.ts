@@ -37,6 +37,10 @@ export const examples: Example[] = [
     "hyperframes media-use generate --type cutout --video assets/presenter.mp4 --out assets/presenter-cutout.webm",
   ],
   [
+    "The person's own HeyGen avatar look saying a script in their chosen voice, on Avatar 6",
+    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
+  ],
+  [
     "The person in a photo saying a finished voice, which stays as it is",
     'hyperframes media-use generate --type avatar --photo assets/presenter.png --audio assets/vo.mp3 --prompt "seated, talks with both hands" --aspect 16:9 --out assets/host.mp4',
   ],
@@ -78,7 +82,8 @@ export default defineCommand({
     },
     prompt: {
       type: "string",
-      description: "What it shows or sounds like (image, video, music); avatar: how a photo moves",
+      description:
+        "What it shows or sounds like (image, video, music); avatar: how the person moves (a photo, or a look on Avatar 6)",
     },
     reference: {
       type: "string",
@@ -132,7 +137,7 @@ export default defineCommand({
     model: {
       type: "string",
       description:
-        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k",
+        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: heygen-avatar-6 (default), heygen-avatar-6-turbo or avatar_iv",
     },
     bpm: { type: "string", description: "music: tempo, 60–180" },
     vocals: {

@@ -354,11 +354,13 @@ export function logCaptureCalibrationResult(
       multiplier: calibration.estimate.multiplier,
       p95Ms: calibration.estimate.p95Ms,
       sampledFrames: calibration.samples.map((sample) => sample.frameIndex),
+      sampleMs: calibration.samples.map((sample) => Math.round(sample.captureTimeMs)),
     });
   } else {
     log.debug("[Render] Auto-worker calibration kept baseline capture cost.", {
       p95Ms: calibration.estimate.p95Ms,
       sampledFrames: calibration.samples.map((sample) => sample.frameIndex),
+      sampleMs: calibration.samples.map((sample) => Math.round(sample.captureTimeMs)),
     });
   }
 }
