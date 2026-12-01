@@ -125,10 +125,19 @@ export function mountsComposition(
   );
 }
 
+function hasCompositionAncestor(node: Element): boolean {
+  for (let cur = node.parentElement; cur; cur = cur.parentElement) {
+    if (isHtmlTemplate(cur)) return false;
+    if (cur.hasAttribute("data-composition-id")) return true;
+  }
+  return false;
+}
+
 function isFileCompositionRoot(document: Document, node: Element): boolean {
+  if (isHtmlTemplate(node)) return false;
   const compositionId = node.getAttribute("data-composition-id");
   if (!compositionId || mountsComposition(document, node, compositionId)) return false;
-  return node.parentElement?.closest("[data-composition-id]") == null;
+  return !hasCompositionAncestor(node);
 }
 
 /** Whether `el` is or wraps a file's top-level `[data-composition-id]` root. */

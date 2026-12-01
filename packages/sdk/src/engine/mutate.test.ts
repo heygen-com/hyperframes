@@ -631,6 +631,24 @@ describe("removeElement", () => {
       expect(sub.document.querySelector('[data-composition-id="scene-1"]')).not.toBeNull();
     }
   });
+
+  it("refuses to remove the root inside a template carrying data-composition-id", () => {
+    const sub = parseMutable(`<!doctype html><html><body>
+      <template data-composition-id="scene-1">
+        <div data-hf-id="hf-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+          <div data-hf-id="hf-only" data-start="0" data-duration="4">Only</div>
+        </div>
+      </template>
+    </body></html>`);
+    applyOp(sub, { type: "removeElement", target: "hf-only" });
+    const check = validateOp(sub, { type: "removeElement", target: "hf-root" });
+    expect(check.ok).toBe(false);
+    if (!check.ok) expect(check.code).toBe("E_INVALID_ARGS");
+    const res = applyOp(sub, { type: "removeElement", target: "hf-root" });
+    expect(res.forward).toEqual([]);
+    expect(serializeDocument(sub)).toContain('data-hf-id="hf-root"');
+    expect(serializeDocument(sub)).toContain('data-composition-id="scene-1"');
+  });
 });
 
 // ─── addElement ───────────────────────────────────────────────────────────────

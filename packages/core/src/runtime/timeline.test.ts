@@ -1266,6 +1266,30 @@ describe("collectRuntimeTimelinePayload", () => {
       "title-2",
     ]);
   });
+
+  // Regression: mismatched host/source composition IDs left the preserved root in timeline clips.
+  it("skips a preserved sub-composition root under a differently named host", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="slot-host" data-composition-id="slot" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div id="scene-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="inline-host" data-composition-id="card" data-start="5" data-duration="5">
+        <div id="card-root" data-composition-id="card-inner" data-width="1920" data-height="1080">
+          <div id="title-2" data-start="0" data-duration="4">Card</div>
+        </div>
+      </div>
+    </div>
+    <template id="card-template"><div data-composition-id="card-inner"></div></template>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "slot-host",
+      "title-1",
+      "inline-host",
+      "title-2",
+    ]);
+  });
 });
 
 describe("runtimeElementWindow", () => {

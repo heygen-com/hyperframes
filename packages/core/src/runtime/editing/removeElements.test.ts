@@ -97,4 +97,35 @@ describe("remove-elements", () => {
     });
     expect(present()).toEqual(["root", "a", "host", "s"]);
   });
+
+  it("refuses to remove flattened or preserved sub-composition roots, while allowing host and child deletes", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-start="0" data-duration="10">
+        <div id="flat-host" data-composition-id="scene-1" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+          <div id="flat-root" data-hf-inner-root="true" data-start="0" data-duration="5">
+            <div id="flat-child" data-start="0" data-duration="4">A</div>
+          </div>
+        </div>
+        <div id="slot-host" data-composition-id="slot" data-composition-file="compositions/scene-2.html" data-start="5" data-duration="5">
+          <div id="stage" data-start="0" data-duration="5">
+            <div id="preserved-root" data-composition-id="scene-2" data-width="1920" data-height="1080">
+              <div id="slot-child" data-start="0" data-duration="4">B</div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    const handle = (id: string) => handleFor(document.getElementById(id)!);
+    expect(removeElements({ handles: [handle("flat-root")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("preserved-root")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("stage")] })).toEqual({ removed: 0 });
+    expect(document.getElementById("preserved-root")).not.toBeNull();
+
+    expect(removeElements({ handles: [handle("slot-child"), handle("flat-child")] })).toEqual({
+      removed: 2,
+    });
+    expect(document.getElementById("preserved-root")).not.toBeNull();
+
+    expect(removeElements({ handles: [handle("slot-host")] })).toEqual({ removed: 1 });
+    expect(document.getElementById("slot-host")).toBeNull();
+  });
 });

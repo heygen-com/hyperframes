@@ -109,6 +109,17 @@ describe("a sub-composition file keeps its composition root through every delete
     expect(checkSubCompositionUsability(kept, parse)).toEqual({ ok: true });
   });
 
+  it("keeps the root inside a template that also carries data-composition-id", () => {
+    const scene = `<!doctype html><html><body><template data-composition-id="scene-1"><div id="root" data-composition-id="scene-1" data-width="1920" data-height="1080"><div id="only" data-start="0" data-duration="4">Last clip</div></div></template></body></html>`;
+    const afterLast = removeElementsFromHtml(scene, [{ id: "only" }]);
+    expect(afterLast).not.toContain("Last clip");
+    expect(checkSubCompositionUsability(afterLast, parse)).toEqual({ ok: true });
+
+    const kept = removeElementsFromHtml(afterLast, [{ id: "root" }]);
+    expect(kept).toBe(afterLast);
+    expect(checkSubCompositionUsability(kept, parse)).toEqual({ ok: true });
+  });
+
   it("still removes a mounted sub-composition host from index.html", () => {
     const index = `<!doctype html><html><body><div id="root" data-composition-id="main" data-width="1920" data-height="1080"><div id="scene-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="4"></div><div id="inline-host" data-composition-id="card" data-start="4" data-duration="2"></div></div><template id="card-template"><div data-composition-id="card" data-width="1920" data-height="1080"><p>Card</p></div></template></body></html>`;
     const out = removeElementsFromHtml(index, [{ id: "scene-host" }, { id: "inline-host" }]);
