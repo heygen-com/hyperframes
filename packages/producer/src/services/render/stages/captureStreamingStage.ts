@@ -55,6 +55,8 @@ import {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  captureMemoryRetryWorkers,
+  classifyCaptureFailure,
   closeCaptureSession,
   createCaptureSession,
   createFrameReorderBuffer,
@@ -74,7 +76,7 @@ import {
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
 import {
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
@@ -896,6 +898,7 @@ export async function runCaptureStreamingStage(
       let writtenFrames = 0;
       let resumeFrom = 0;
       let resumes = 0;
+      let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
         const parallelReorder = createFrameReorderBuffer(resumeFrom, totalFrames);
@@ -1054,6 +1057,31 @@ export async function runCaptureStreamingStage(
             resumeFrom = writtenFrames;
             resumes++;
             continue;
+          }
+          // The pool stopped itself before memory ran out: a screenshot capture resumes once with the browsers
+          // that fit. A second stop fails, marked so that the caller does not render again.
+          const stop = parallelDrainError ?? err;
+          const memoryStop =
+            abortSignal?.aborted !== true &&
+            captureLabel === "screenshot" &&
+            classifyCaptureFailure(stop).kind === "memory_exhaustion";
+          const fitWorkers =
+            memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
+          if (workerCount > 1 && fitWorkers !== undefined) {
+            memoryRetryUsed = true;
+            const nextWorkers = Math.min(fitWorkers, workerCount - 1);
+            log.warn(
+              "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
+              { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
+            );
+            workerCount = nextWorkers;
+            resumeFrom = writtenFrames;
+            continue;
+          }
+          if (memoryStop && memoryRetryUsed) {
+            const failure = poolFailure(stop, probeSession);
+            if (failure instanceof CaptureStageError) failure.memoryRetryUsed = true;
+            throw failure;
           }
           // Surface the TYPED drain error (DrawElementVerificationError) so the
           // orchestrator's verify-retry handler recognizes it — the worker pool
