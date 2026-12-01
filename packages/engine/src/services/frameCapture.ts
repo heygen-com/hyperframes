@@ -250,6 +250,8 @@ export interface CaptureSession {
   scriptLoadFailures: string[];
   /** Closed origin and error of each of `scriptLoadFailures`, same order. */
   scriptLoadCauses?: ScriptLoadCause[];
+  /** A fetch or XHR failed or answered HTTP >= 400: a throw after it may not repeat. */
+  dataRequestFailed?: boolean;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
@@ -2758,7 +2760,9 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
   const outcome = session.subTimelineWaitOutcome;
   if (outcome === "ready" || !outcome) return;
   const threwThenTimedOut =
-    session.pageErrors.length > 0 && session.scriptLoadFailures.length === 0;
+    session.pageErrors.length > 0 &&
+    session.scriptLoadFailures.length === 0 &&
+    !session.dataRequestFailed;
   const scriptFailure = isScriptFailure(session);
   const sources = [...session.scriptLoadFailures, ...session.pageErrors];
   const loadCauses = session.scriptLoadCauses ?? [];
@@ -2810,6 +2814,7 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
         timeoutMs,
         sources,
         pendingCompositionIds: [...pending],
+        ...(scriptFailure ? { scriptThrew: threwThenTimedOut } : {}),
       },
     },
   ]);
@@ -3096,6 +3101,10 @@ function scriptLoadCauseSuffix(causes: readonly ScriptLoadCause[]): string {
 
 const CANCELLED_BY_THE_PAGE_NOT_REFUSED = "net::ERR_ABORTED";
 
+function isDataRequest(resourceType: string): boolean {
+  return resourceType === "fetch" || resourceType === "xhr";
+}
+
 export function recordFailedRequest(
   session: CaptureSession,
   request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure">,
@@ -3103,12 +3112,15 @@ export function recordFailedRequest(
   const resourceType = request.resourceType();
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
-  if (resourceType === "script" && failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
-    recordScriptLoadFailure(
-      session,
-      url,
-      classifyScriptLoadCause(url, session.serverUrl, failureText),
-    );
+  if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
+    if (isDataRequest(resourceType)) session.dataRequestFailed = true;
+    if (resourceType === "script") {
+      recordScriptLoadFailure(
+        session,
+        url,
+        classifyScriptLoadCause(url, session.serverUrl, failureText),
+      );
+    }
   }
   if (shouldIgnoreRequestFailureDiagnostic({ resourceType, url, failureText })) return;
   appendBrowserDiagnostic(
@@ -3264,6 +3276,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
       return;
     }
 
+    if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
         session,
@@ -5435,10 +5448,23 @@ export async function readChromePids(
   browserPid: number | undefined,
   createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
 ): Promise<ChromePids> {
+  return classifyChromeProcesses(browserPid, await readProcessInfo(createBrowserCdpSession));
+}
+
+/** CPU seconds each of the browser's processes has used since it started, by pid. */
+export async function readChromeCpuSeconds(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<Map<number, number>> {
+  const rows = await readProcessInfo(createBrowserCdpSession);
+  return new Map(rows.map((row) => [row.id, row.cpuTime]));
+}
+
+async function readProcessInfo(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<readonly CdpProcessInfoRow[]> {
   const cdp = await createBrowserCdpSession();
   try {
-    const info = await cdp.send("SystemInfo.getProcessInfo");
-    return classifyChromeProcesses(browserPid, info.processInfo);
+    return (await cdp.send("SystemInfo.getProcessInfo")).processInfo;
   } finally {
     await cdp.detach().catch(() => {});
   }

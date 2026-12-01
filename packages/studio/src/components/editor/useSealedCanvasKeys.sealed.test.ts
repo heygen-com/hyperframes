@@ -13,6 +13,7 @@ import {
   keepKeyboardOutOfSealedFrame,
 } from "../../player/lib/sealedFrameKeyboard";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
+import { getStudioKeys, setStudioKeys } from "../../player/components/studioShortcuts";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
 import type { DomEditSelection } from "./domEditing";
@@ -23,7 +24,11 @@ import { keepGestureStartReadAhead } from "./gestureStartReadAhead";
 import type { UseDomEditOverlayGesturesOptions } from "./domEditOverlayGestures";
 import { standInFor } from "./previewSelection";
 import { useDomEditNudge, type UseDomEditNudgeParams } from "./useDomEditNudge";
-import { useSealedCanvasKeys, type CanvasDeleteHandler } from "./useSealedCanvasKeys";
+import {
+  onSealedCanvasCancel,
+  useSealedCanvasKeys,
+  type CanvasDeleteHandler,
+} from "./useSealedCanvasKeys";
 
 installReactActEnvironment();
 
@@ -122,6 +127,7 @@ async function setupSealedCanvas(options?: {
   const match = { handle: selection.handle! };
   const shown = { selection, group: [] as DomEditSelection[] };
   let select: (primary: string, group?: string[]) => void = () => {};
+  let refreshSelection: () => void = () => {};
 
   const overlay = sized(document.createElement("div"), [20, 10, 1920, 1080]);
   document.body.append(overlay);
@@ -167,6 +173,15 @@ async function setupSealedCanvas(options?: {
       nudgeOpts.selectionRef.current = next.selection;
       setPicked(next);
     };
+    refreshSelection = () => {
+      const next = {
+        selection: { ...shown.selection, inlineStyles: { ...shown.selection.inlineStyles } },
+        group: shown.group,
+      };
+      Object.assign(shown, next);
+      nudgeOpts.selectionRef.current = next.selection;
+      setPicked(next);
+    };
     const { applyRuntimeNudge } = useDomEditNudge({
       ...nudgeOpts,
       selection: picked.selection,
@@ -205,12 +220,16 @@ async function setupSealedCanvas(options?: {
     handle: match.handle,
     shown,
     select: (primary: string, group?: string[]) => act(() => select(primary, group)),
+    refreshSelection: () => act(() => refreshSelection()),
   };
 }
 
+const activation = { isActive: true };
+Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
 const overlayHold = { held: false };
 
 beforeEach(() => {
+  activation.isActive = true;
   overlayHold.held = false;
   readAhead.cold = false;
   __resetForTests();
@@ -516,6 +535,59 @@ it("saves a delayed group Delete on the members the frame removed, not the group
   expect(document.getElementById("d")).not.toBeNull();
 });
 
+it("acts on a frame's Delete or forwarded key only while the person has just clicked or pressed a key", async () => {
+  const onDelete = vi.fn();
+  const { overlay, iframe } = await setupSealedCanvas({ onDeleteSelection: onDelete });
+  const forwarded: string[] = [];
+  const onStudioKey = (e: KeyboardEvent) => {
+    if (!e.isTrusted) forwarded.push(`${e.shiftKey ? "Shift+" : ""}${e.key}/${e.code}`);
+  };
+  window.addEventListener("keydown", onStudioKey, true);
+  onTestFinished(() => window.removeEventListener("keydown", onStudioKey, true));
+  // Bound, so the frame forwards them and only Studio's own check can stop them.
+  setStudioKeys({ fullscreen: "shift+Escape", split: "alt+Escape", record: "ctrl+Escape" });
+  onTestFinished(() => setStudioKeys(null));
+  const { fullscreen, split, record } = getStudioKeys();
+  const modifiedEscapes = [fullscreen, split, record];
+  expect(modifiedEscapes).toEqual(["shift+Escape", "alt+Escape", "ctrl+Escape"]);
+  clickCanvas(overlay);
+  await waitForArm(
+    (p) =>
+      (p.deleteHandles as string[]).length > 0 &&
+      modifiedEscapes.every((combo) => (p.forwardCombos as string[]).includes(combo)),
+  );
+
+  activation.isActive = false;
+  window.dispatchEvent(trustedKey("keydown", { key: " ", code: "Space" }));
+  window.dispatchEvent(trustedKey("keydown", { key: "Delete", code: "Delete" }));
+  expect(document.getElementById("target")).toBeNull();
+  await vi.waitFor(() => expect(document.getElementById("target")).not.toBeNull());
+  expect(onDelete).not.toHaveBeenCalled();
+  // Escape never activates a page: a bare one runs only the canvas cancel, and no key reaches Studio's
+  // shortcuts or composition navigation, whatever code the frame reports.
+  const cancels = vi.fn();
+  onTestFinished(onSealedCanvasCancel(cancels));
+  window.dispatchEvent(trustedKey("keydown", { key: "Escape", code: "Delete" }));
+  window.dispatchEvent(trustedKey("keyup", { key: "Escape", code: "Delete" }));
+  await vi.waitFor(() => expect(cancels).toHaveBeenCalledTimes(1));
+  expect(cancels).toHaveBeenCalledWith(iframe);
+  for (const modifier of ["shiftKey", "altKey", "ctrlKey"] as const)
+    window.dispatchEvent(
+      trustedKey("keydown", { key: "Escape", code: "Escape", [modifier]: true }),
+    );
+  await previewRequest(iframe, "hello", {});
+  expect(cancels).toHaveBeenCalledTimes(1);
+  // A host that binds Escape to another action gets nothing without a real press.
+  setStudioKeys({ cancel: "Shift+Escape", deleteSelected: "Escape" });
+  expect(getStudioKeys().deleteSelected).toBe("Escape");
+  window.dispatchEvent(trustedKey("keydown", { key: "Escape", code: "Escape" }));
+  await previewRequest(iframe, "hello", {});
+  expect(cancels).toHaveBeenCalledTimes(1);
+  expect(forwarded).toEqual([]);
+  expect(document.getElementById("target")).not.toBeNull();
+  expect(onDelete).not.toHaveBeenCalled();
+});
+
 it("lets a drag released on the canvas finish before the keyboard moves into the frame", async () => {
   const { overlay, iframe } = await setupSealedCanvas();
   // As in a browser: focus entering the frame blurs Studio's window, which cancels a held drag.
@@ -543,4 +615,89 @@ it("keeps the keyboard out of the frame while a released drop is still held", as
   // Past the task the release queued: the drop is still held, as one waiting on a slow frame read is.
   await new Promise<void>((resolve) => setTimeout(resolve));
   expect(focus).not.toHaveBeenCalled();
+});
+
+it("re-arms in place without disarming or dropping Escape when selection refreshes or permissions change", async () => {
+  const { iframe, overlay, refreshSelection } = await setupSealedCanvas();
+  const forwarded: string[] = [];
+  const onStudioKey = (e: KeyboardEvent) => {
+    if (!e.isTrusted) forwarded.push(e.key);
+  };
+  window.addEventListener("keydown", onStudioKey, true);
+  onTestFinished(() => window.removeEventListener("keydown", onStudioKey, true));
+
+  clickCanvas(overlay);
+  await waitForArm((p) => (p.deleteHandles as string[]).length > 0);
+  vi.mocked(previewRequest).mockClear();
+  const blurSpy = vi.spyOn(iframe, "blur");
+
+  // Simulates commitDomStyles resync replacing selection with a fresh object after a crop save,
+  // and keyframeCache populating (flipping resetMayClaim) while the user presses Escape.
+  refreshSelection();
+  act(() => {
+    usePlayerStore.setState({
+      selectedElementId: "target",
+      keyframeCache: new Map([["target", {}]]) as never,
+    });
+  });
+  expect(hasSealedCanvasKeyboardHold(iframe)).toBe(true);
+  expect(blurSpy).not.toHaveBeenCalled();
+
+  const armCalls = vi
+    .mocked(previewRequest)
+    .mock.calls.filter(([, kind]) => kind === "arm-canvas-keys")
+    .map(([, , params]) => params as { forwardCombos: string[] });
+  expect(armCalls.length).toBeGreaterThanOrEqual(2);
+  expect(armCalls.every((params) => params.forwardCombos.includes("Escape"))).toBe(true);
+
+  // Escape dispatched immediately after the re-arm triggers must still forward to Studio.
+  window.dispatchEvent(trustedKey("keydown", { key: "Escape", code: "Escape" }));
+  await vi.waitFor(() => expect(forwarded).toContain("Escape"));
+});
+
+it("keeps the prior arm's Delete handler alive when a re-arm fails before reaching the frame", async () => {
+  const onDelete = vi.fn(async (_sel, opts) => opts?.onSettled?.(true));
+  const { overlay, refreshSelection } = await setupSealedCanvas({ onDeleteSelection: onDelete });
+  clickCanvas(overlay);
+  await waitForArm((p) => (p.deleteHandles as string[]).length > 0);
+
+  // Next re-arm fails before reaching the frame (resolves null), so the frame stays on rev 1.
+  const mocked = vi.mocked(previewRequest);
+  const original = mocked.getMockImplementation()!;
+  mocked.mockImplementationOnce(async () => null);
+  refreshSelection();
+  await Promise.resolve();
+  mocked.mockImplementation(original);
+
+  window.dispatchEvent(trustedKey("keydown", { key: "Delete", code: "Delete" }));
+  await vi.waitFor(() => expect(onDelete).toHaveBeenCalledTimes(1));
+  expect(document.getElementById("target")).toBeNull();
+});
+
+it("still commits an in-flight Arrow nudge for the same layer while an in-place re-arm is pending", async () => {
+  const commit = vi.fn();
+  const { overlay, targetEl, refreshSelection } = await setupSealedCanvas({ onCommit: commit });
+  clickCanvas(overlay);
+  await waitForArm((p) => p.nudge !== null);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Delay the re-arm request so the frame processes ArrowRight under the previous revision.
+  let releaseRearm!: () => void;
+  const mocked = vi.mocked(previewRequest);
+  const original = mocked.getMockImplementation()!;
+  mocked.mockImplementationOnce(
+    (...args) =>
+      new Promise((resolve) => {
+        releaseRearm = () => void Promise.resolve(original(...args)).then(resolve);
+      }),
+  );
+  refreshSelection();
+  window.dispatchEvent(trustedKey("keydown", { key: "ArrowRight", code: "ArrowRight" }));
+  expect(targetEl.style.getPropertyValue("translate")).toContain("1px");
+  releaseRearm();
+
+  await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(1), {
+    timeout: CANVAS_NUDGE_COMMIT_DEBOUNCE_MS + 1000,
+  });
+  expect(commit.mock.calls[0]?.[1]).toEqual({ x: 1, y: 0 });
 });

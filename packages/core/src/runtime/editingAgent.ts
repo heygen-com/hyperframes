@@ -10,7 +10,10 @@ import { swallow } from "./diagnostics";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   EDITING_CONNECT,
+  PAGE_LEFT,
+  PAGE_SHOWN,
   EDITING_PORT,
+  DRAFT_CHROME,
   EDITING_PROTOCOL_VERSION,
   EDITING_REQUEST_KINDS,
   EDITING_REQUEST_TIMEOUT_MS,
@@ -36,7 +39,9 @@ import { elementGeometry } from "./editingGeometry";
 import { pointerTargetsAt } from "./editingTargets";
 import { layersOf } from "./editingLayers";
 import { drawDrafts } from "./editingDraft";
+import { clearDragChrome } from "./editing/dragChrome";
 import { stopWatchingGeometry, watchGeometry } from "./editing/watchGeometry";
+import { stopWatchingPointer, watchPointer } from "./editing/watchPointer";
 import { maxZIndex } from "./editing/maxZIndex";
 import { gestureBase, gestureStart } from "./editingGestureStart";
 import { gsapSnapshot } from "./editing/gsapSnapshot";
@@ -248,7 +253,11 @@ function waitForFramePresented({
 }
 
 const HANDLERS: Handlers = {
-  hello: () => ({ version: EDITING_PROTOCOL_VERSION, kinds: [...EDITING_REQUEST_KINDS] }),
+  hello: () => ({
+    version: EDITING_PROTOCOL_VERSION,
+    kinds: [...EDITING_REQUEST_KINDS],
+    accepts: [DRAFT_CHROME],
+  }),
   "runtime-snapshot": () => ({
     playerReady: Boolean(window.__player),
     startupError: typeof window.__hfStartupError === "string" ? window.__hfStartupError : null,
@@ -286,7 +295,10 @@ const HANDLERS: Handlers = {
   query: ({ selector }) => queryElements(selector),
   geometry: ({ handles, children }) => elementGeometry(handles, children),
   layers: ({ group, offset }) => layersOf(group, offset),
-  draft: ({ drafts }) => ({ ...drawDrafts(drafts), gsapSetTakesDrafts: true as const }),
+  draft: ({ drafts, chrome }) => ({
+    ...drawDrafts(drafts, chrome),
+    gsapSetTakesDrafts: true as const,
+  }),
   "gesture-start": ({ handles }) => gestureStart(handles),
   "gesture-base": ({ handles }) => ({ elements: handles.map(gestureBase) }),
   "console-errors": ({ from }) => {
@@ -302,6 +314,7 @@ const HANDLERS: Handlers = {
   "color-grading-previews": colorGradingPreviews,
   "color-grading-playback": colorGradingPlayback,
   "watch-geometry": (params, port) => watchGeometry(port, params, EDITING_PROTOCOL_VERSION),
+  "watch-pointer": (params, port) => watchPointer(port, params, EDITING_PROTOCOL_VERSION),
   "audio-meter": (params) => audioMeter(params, window.__hf?.audioMeter),
   "document-markup": documentMarkup,
   "set-audio-group-attribute": setAudioGroupAttribute,
@@ -391,6 +404,34 @@ function isConnectRequest(event: MessageEvent<unknown>, parent: Window): boolean
   return data.v === EDITING_PROTOCOL_VERSION && markedForStudio(document);
 }
 
+export function announcePageLife(parent = parentAtLoad): () => void {
+  if (!parent || parent === window) return () => {};
+  const page = crypto.randomUUID?.() ?? String(performance.timeOrigin + Math.random());
+  const post = (type: string) => {
+    try {
+      parent.postMessage({ source: "hf-preview", type, page }, "*");
+    } catch {}
+  };
+  post(PAGE_SHOWN);
+  let gone = false;
+  const left = () => {
+    if (gone) return;
+    gone = true;
+    post(PAGE_LEFT);
+  };
+  const going = ["beforeunload", "pagehide"] as const;
+  for (const type of going) window.addEventListener(type, left, { capture: true });
+  const root = document.documentElement;
+  const replaced = new MutationObserver(() => {
+    if (document.documentElement !== root) left();
+  });
+  replaced.observe(document, { childList: true });
+  return () => {
+    for (const type of going) window.removeEventListener(type, left, { capture: true });
+    replaced.disconnect();
+  };
+}
+
 export function installEditingAgent(parent: Window = parentAtLoad ?? window.parent): {
   dispose: () => void;
 } {
@@ -427,10 +468,12 @@ export function installEditingAgent(parent: Window = parentAtLoad ?? window.pare
       keyWatches.clear();
       listenForKeys(false);
       stopWatchingGeometry();
+      stopWatchingPointer();
       endTextEdit();
       for (const expire of [...pendingPresentedWaits]) expire();
       resetCanvasKeys(true);
       endStageAct();
+      clearDragChrome();
     },
   };
 }

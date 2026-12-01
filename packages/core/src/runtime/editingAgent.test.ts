@@ -214,6 +214,7 @@ describe("installEditingAgent", () => {
           "color-grading-previews",
           "color-grading-playback",
           "watch-geometry",
+          "watch-pointer",
           "audio-meter",
           "document-markup",
           "set-audio-group-attribute",
@@ -242,6 +243,7 @@ describe("installEditingAgent", () => {
           "stage-measure",
           "stage-act",
         ],
+        accepts: ["draft-chrome"],
       },
     });
     expect((await ask(port, { v: 1, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(

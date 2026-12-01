@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const script = readFileSync(join(__dirname, "layout-audit.browser.js"), "utf-8");
@@ -2623,12 +2624,10 @@ describe("contrast-audit.browser clip-path visibility", () => {
     delete (
       window as unknown as {
         __contrastAuditPrepare?: unknown;
-        __contrastAuditFinish?: unknown;
         __contrastAuditRestoreIfPending?: unknown;
         __contrastAuditRestores?: unknown;
       }
     ).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
@@ -2813,23 +2812,12 @@ describe("contrast-audit.browser background sampling", () => {
     document.body.innerHTML = "";
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
     delete (window as unknown as { __contrastAuditPrepare?: unknown }).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
   });
 
-  // Locks in the "already correct" finding from investigating the
-  // solid-fill-pill/button false-positive report: a rounded pill/button
-  // with its own solid background, sitting on a busy/bright page
-  // background, must NOT be flagged even though the two-phase
-  // prepare()/finish() path (hide text, sample the real pixels directly
-  // inside the element's own bbox) replaced the ring+own-background-walk
-  // heuristic this used to rely on. The pixel buffer here is real per-pixel
-  // data (not the flat-white default), with a dark region standing in for
-  // the pill sitting inside a bright page background, so this exercises the
-  // actual bbox-sampling logic in __contrastAuditFinish rather than a fixed
-  // stub value.
+  // A dark pill with its own solid fill on a bright, busy page: only the pixels inside the text's box count.
   it("does not flag a solid-fill pill/button with adequate contrast", async () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="640" data-height="360">
@@ -4032,27 +4020,7 @@ function installAuditScript(): void {
 // position (e.g. a solid-fill pill sitting on a busy page background) so the
 // two-phase prepare/finish sampling has something real to distinguish.
 function installContrastScript(pixels?: Uint8ClampedArray): void {
-  class MockImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    naturalWidth = 640;
-    naturalHeight = 360;
-
-    set src(_value: string) {
-      this.onload?.();
-    }
-  }
-
-  vi.stubGlobal("Image", MockImage);
-  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
-    mockReturnValue(value: CanvasRenderingContext2D): void;
-  };
-  getContextSpy.mockReturnValue({
-    drawImage() {},
-    getImageData() {
-      return { data: pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255) };
-    },
-  } as unknown as CanvasRenderingContext2D);
+  contrastPixels = pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255);
   window.eval(contrastScript);
 }
 
@@ -4087,17 +4055,16 @@ function pixelsWithRegion(
   return data;
 }
 
+let contrastPixels: Uint8ClampedArray = new Uint8ClampedArray();
+
 async function runContrastAudit(): Promise<Array<Record<string, unknown>>> {
-  const w = window as unknown as {
-    __contrastAuditPrepare: () => Array<Record<string, unknown>>;
-    __contrastAuditFinish: (
-      imgBase64: string,
-      time: number,
-      candidates: Array<Record<string, unknown>>,
-    ) => Promise<Array<Record<string, unknown>>>;
-  };
-  const candidates = w.__contrastAuditPrepare();
-  return w.__contrastAuditFinish("stub", 0, candidates);
+  const candidates: unknown[] = Reflect.get(window, "__contrastAuditPrepare")();
+  const pixels = { width: 640, height: 360, data: new Uint8Array(contrastPixels) };
+  return candidates.flatMap((value) => {
+    const candidate = parseContrastCandidate(value);
+    const measured = candidate && measureContrast(candidate, pixels);
+    return measured ? [{ selector: candidate.selector, text: candidate.text, ...measured }] : [];
+  });
 }
 
 interface AuditIssue {

@@ -105,6 +105,24 @@ describe("buildRenderPerfSummary capture phases", () => {
   });
 });
 
+describe("buildRenderPerfSummary capture calibration", () => {
+  it("reports each sampled frame's capture time next to its frame index", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      captureCalibration: {
+        estimate: { multiplier: 4.06, reasons: ["calibration-p95=2435ms"], p95Ms: 2435 },
+        samples: [
+          { frameIndex: 0, captureTimeMs: 2434.6 },
+          { frameIndex: 220, captureTimeMs: 310.2 },
+          { frameIndex: 881, captureTimeMs: 295 },
+        ],
+      },
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.captureCalibration?.sampledFrames).toEqual([0, 220, 881]);
+    expect(summary.captureCalibration?.sampleMs).toEqual([2435, 310, 295]);
+  });
+});
+
 describe("capturedBeyondViewport", () => {
   const perf = (captureBeyondViewport?: boolean) =>
     ({ captureBeyondViewport }) as CapturePerfSummary;

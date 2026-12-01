@@ -8,6 +8,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
+import { createSecureServer } from "node:http2";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { connect, isIP, type AddressInfo, type LookupFunction } from "node:net";
 import { tmpdir } from "node:os";
@@ -294,9 +295,12 @@ describe("downloads with the render-service setting off", () => {
 describe("downloads on a render service through the egress proxy in HYPERFRAMES_CAPTURE_PROXY", () => {
   const HOST = "cdn.egress-assets.com";
   const HOST_WHOSE_TUNNEL_THE_PROXY_DROPS = "gone.egress-assets.com";
+  const HOST_THAT_SPEAKS_H2 = "h2.egress-assets.com";
   const tunnels: string[] = [];
+  const h2Versions: string[] = [];
   const defaultCAs = getCACertificates("default");
   let origin: Server;
+  let h2Origin: ReturnType<typeof createSecureServer>;
   let egress: Server;
 
   beforeAll(async () => {
@@ -307,18 +311,28 @@ describe("downloads on a render service through the egress proxy in HYPERFRAMES_
       notAfterDate: new Date(Date.now() + 86_400_000),
       extensions: [
         { name: "basicConstraints", cA: true },
-        { name: "subjectAltName", altNames: [{ type: 2, value: HOST }] },
+        {
+          name: "subjectAltName",
+          altNames: [HOST, HOST_THAT_SPEAKS_H2].map((value) => ({ type: 2, value })),
+        },
       ],
     });
     setDefaultCACertificates([...defaultCAs, cert]);
     origin = createHttpsServer({ key, cert }, serveRoute);
     await new Promise<void>((resolve) => origin.listen(0, "127.0.0.1", resolve));
     const originPort = (origin.address() as AddressInfo).port;
+    h2Origin = createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => {
+      h2Versions.push(req.httpVersion);
+      res.writeHead(200).end(BODY);
+    });
+    await new Promise<void>((resolve) => h2Origin.listen(0, "127.0.0.1", resolve));
+    const h2Port = (h2Origin.address() as AddressInfo).port;
     egress = createServer();
     egress.on("connect", (request, client) => {
       tunnels.push(request.url ?? "");
       if (request.url === `${HOST_WHOSE_TUNNEL_THE_PROXY_DROPS}:443`) return void client.destroy();
-      const upstream = connect(originPort, "127.0.0.1", () => {
+      const port = request.url === `${HOST_THAT_SPEAKS_H2}:443` ? h2Port : originPort;
+      const upstream = connect(port, "127.0.0.1", () => {
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         upstream.pipe(client).pipe(upstream);
       });
@@ -331,7 +345,9 @@ describe("downloads on a render service through the egress proxy in HYPERFRAMES_
     setDefaultCACertificates(defaultCAs);
     egress.closeAllConnections();
     origin.closeAllConnections();
-    await Promise.all([egress, origin].map((s) => new Promise((resolve) => s.close(resolve))));
+    await Promise.all(
+      [egress, origin, h2Origin].map((s) => new Promise((resolve) => s.close(resolve))),
+    );
   });
   beforeEach(() => {
     tunnels.length = 0;
@@ -347,6 +363,12 @@ describe("downloads on a render service through the egress proxy in HYPERFRAMES_
     await expect(downloadToTemp(url, tempDir())).rejects.toMatchObject({ kind: "network" });
     expect(tunnels).toEqual([0, 1].map(() => `${HOST_WHOSE_TUNNEL_THE_PROXY_DROPS}:443`));
   }, 10_000);
+
+  it("stays on HTTP/1.1 through the proxy when the origin also speaks HTTP/2", async () => {
+    const path = await downloadToTemp(`https://${HOST_THAT_SPEAKS_H2}/a.png`, tempDir());
+    expect(readFileSync(path, "utf8")).toBe(BODY);
+    expect(h2Versions).toEqual(["1.1"]);
+  });
 
   it("downloads by hostname through the proxy, with the usual headers, resolving no names", async () => {
     routes[`https://${HOST}/a.png`] = { status: 200, body: BODY };

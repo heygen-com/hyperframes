@@ -853,6 +853,18 @@ function createSseProgressReporter(stream: SseWriter, requestId: string): Progre
   };
 }
 
+function renderFailureLogFields(
+  job: RenderJob,
+  safeError: ReturnType<typeof extractSafeRenderErrorMetadata>,
+): { failedPhase?: string; errorCode?: string } {
+  const failedPhase = job.errorDetails?.observability?.failedPhase;
+  const errorCode = safeError?.errorCode;
+  return {
+    ...(failedPhase ? { failedPhase } : {}),
+    ...(errorCode ? { errorCode } : {}),
+  };
+}
+
 async function writeRenderStreamFailure(input: {
   error: unknown;
   job: RenderJob;
@@ -882,6 +894,7 @@ async function writeRenderStreamFailure(input: {
     elapsedMs,
     error: errorMsg,
     stage: job.currentStage,
+    ...renderFailureLogFields(job, safeError),
   });
   await stream.writeSSE({
     data: JSON.stringify({
@@ -1068,6 +1081,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         durationMs,
         error: errorMsg,
         stage: job.currentStage,
+        ...renderFailureLogFields(job, safeError),
       });
       return c.json(
         {

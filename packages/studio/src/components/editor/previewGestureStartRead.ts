@@ -35,10 +35,6 @@ export interface PreviewGestureStarts {
   snap: SnapContext;
 }
 
-const startLayouts = new Map<string, PreviewGestureStart["layout"]>();
-
-export const gestureStartLayout = (handle: string) => startLayouts.get(handle) ?? null;
-
 type Grow = NonNullable<EditingGestureStart["grow"]>;
 
 function growOnOverlay(grow: Grow, sx: number, sy: number): Grow {
@@ -62,25 +58,14 @@ export async function measurePreviewGestureStart(
   overlayEl: HTMLDivElement,
   handles: string[],
 ): Promise<PreviewGestureStarts | null> {
-  return gestureStartsOnOverlay(
-    await previewGestureStart(iframe, handles),
-    iframe,
-    overlayEl,
-    handles,
-  );
+  return gestureStartsOnOverlay(await previewGestureStart(iframe, handles), iframe, overlayEl);
 }
 
 function gestureStartsOnOverlay(
   reply: PreviewGestureStartReply | null,
   iframe: HTMLIFrameElement,
   overlayEl: HTMLDivElement,
-  handles: string[],
 ): PreviewGestureStarts | null {
-  startLayouts.clear();
-  reply?.elements.forEach((start, i) => {
-    const { width = 0, height = 0 } = start?.layout ?? {};
-    if (width >= 1 && height >= 1) startLayouts.set(handles[i]!, { width, height });
-  });
   const scale = reply && computeOverlayRootScale(overlayEl, iframe, null);
   if (!reply || !scale) return null;
   const { iframeRect, overlayRect, rootScaleX: sx, rootScaleY: sy } = scale;
@@ -177,12 +162,12 @@ export async function readShownGestureStarts(
 }
 
 export function shownFromRead(
-  { found, handles, reply }: ShownStartsRead,
+  { found, reply }: ShownStartsRead,
   iframe: HTMLIFrameElement,
   overlay: HTMLDivElement,
   selections: DomEditSelection[],
 ): OverChannel | null | typeof UNANSWERED {
-  const read = gestureStartsOnOverlay(reply, iframe, overlay, handles);
+  const read = gestureStartsOnOverlay(reply, iframe, overlay);
   if (!read) return UNANSWERED;
   const shown = selections.flatMap((selection, i) => {
     const start = read.elements[i];
