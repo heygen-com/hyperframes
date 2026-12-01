@@ -88,10 +88,15 @@ async function resolveIPv4(host: string): Promise<string[]> {
   const fromHostsFile = (await hostsFileAnswers()).get(host);
   if (fromHostsFile) return fromHostsFile;
   const deadline = Date.now() + DNS_TIMEOUT_MS;
-  const fromSystem = systemAnswers.get(host);
+  const fromSystem = keptLookup(sharedSystemLookups, host);
   if (fromSystem) return beforeDeadline(fromSystem, deadline);
   return resolveWithCares(host).catch(() =>
-    beforeDeadline(systemLookupInKillableChild(host, deadline - Date.now()), deadline),
+    beforeDeadline(
+      keptLookup(sharedSystemLookups, host) ??
+        keptLookup(recentSystemFailures, host) ??
+        systemLookupInTurn(host, deadline),
+      deadline,
+    ),
   );
 }
 
@@ -140,7 +145,69 @@ async function resolveWithCares(host: string): Promise<string[]> {
   }
 }
 
-const systemAnswers = new Map<string, Promise<string[]>>();
+const SYSTEM_LOOKUPS_AT_ONCE = 8;
+const SYSTEM_ANSWER_KEPT_MS = 5 * 60_000;
+const SYSTEM_FAILURE_KEPT_MS = 30_000;
+const KEPT_SYSTEM_LOOKUPS = 1_000;
+
+type KeptLookup = { answers: Promise<string[]>; until: number };
+const sharedSystemLookups = new Map<string, KeptLookup>();
+const recentSystemFailures = new Map<string, KeptLookup>();
+
+function keptLookup(lookups: Map<string, KeptLookup>, host: string): Promise<string[]> | undefined {
+  const kept = lookups.get(host);
+  if (kept && kept.until <= Date.now()) lookups.delete(host);
+  return lookups.get(host)?.answers;
+}
+
+function keepLookup(
+  lookups: Map<string, KeptLookup>,
+  host: string,
+  answers: Promise<string[]>,
+  forMs: number,
+): void {
+  lookups.delete(host);
+  lookups.set(host, { answers, until: Date.now() + forMs });
+  for (const oldest of lookups.keys()) {
+    if (lookups.size <= KEPT_SYSTEM_LOOKUPS) break;
+    lookups.delete(oldest);
+  }
+}
+
+let systemLookupsRunning = 0;
+const systemLookupsWaiting: (() => void)[] = [];
+
+function systemLookupInTurn(host: string, deadline: number): Promise<string[]> {
+  let helperRan = false;
+  const lookup = async () => {
+    if (systemLookupsRunning >= SYSTEM_LOOKUPS_AT_ONCE) {
+      await new Promise<void>((turn) => systemLookupsWaiting.push(turn));
+    } else {
+      systemLookupsRunning += 1;
+    }
+    try {
+      const timeLeft = deadline - Date.now();
+      if (timeLeft <= 0) throw new Error("DNS timed out");
+      helperRan = true;
+      return await systemLookupInKillableChild(host, timeLeft);
+    } finally {
+      const next = systemLookupsWaiting.shift();
+      if (next) next();
+      else systemLookupsRunning -= 1;
+    }
+  };
+  const answers = lookup();
+  keepLookup(sharedSystemLookups, host, answers, Number.POSITIVE_INFINITY);
+  answers.then(
+    () => keepLookup(sharedSystemLookups, host, answers, SYSTEM_ANSWER_KEPT_MS),
+    () => {
+      if (sharedSystemLookups.get(host)?.answers === answers) sharedSystemLookups.delete(host);
+      if (helperRan) keepLookup(recentSystemFailures, host, answers, SYSTEM_FAILURE_KEPT_MS);
+    },
+  );
+  return answers;
+}
+
 const SYSTEM_LOOKUP = `require("node:dns").lookup(process.argv[1], { all: true, family: 4 }, (error, answers) =>
   error ? process.stderr.write(String(error.code)) : process.stdout.write(JSON.stringify(answers.map((a) => a.address))))`;
 
@@ -155,7 +222,7 @@ function helperEnded(error: ExecFileException | null): string {
 
 export function systemLookupInKillableChild(host: string, timeoutMs: number): Promise<string[]> {
   if (!process.listeners("exit").includes(killLiveLookups)) process.on("exit", killLiveLookups);
-  const answers = new Promise<string[]>((resolve, reject) => {
+  return new Promise<string[]>((resolve, reject) => {
     const child = execFile(
       process.execPath,
       ["-e", SYSTEM_LOOKUP, host],
@@ -180,9 +247,6 @@ export function systemLookupInKillableChild(host: string, timeoutMs: number): Pr
     liveLookups.add(child);
     child.once("exit", () => liveLookups.delete(child));
   });
-  systemAnswers.set(host, answers);
-  answers.catch(() => systemAnswers.delete(host));
-  return answers;
 }
 
 function killLiveLookups(): void {
