@@ -1,16 +1,18 @@
 // @vitest-environment happy-dom
 
-import React, { act } from "react";
+import React, { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveDesktopCardAgent } from "./agentBrands";
 import { CatalogDesktopUpsell } from "./CatalogDesktopUpsell";
+import { DesktopAppCard } from "./DesktopAppCard";
 import {
   canAutoOpenDesktopCard,
   DESKTOP_CARD_LAST_AUTO_KEY,
   getDesktopCardSnapshot,
   maybeAutoOpenDesktopCard,
   ONE_WEEK_MS,
+  openDesktopCard,
   resetDesktopCardStore,
   setDesktopCardRoute,
 } from "./desktopCardStore";
@@ -205,5 +207,86 @@ describe("PropertyPanelEmptyState Desktop-only options", () => {
     setDesktopCardRoute(installedRoute);
     const host = renderInto(<PropertyPanelEmptyState flat multiSelectCount={0} />);
     expect(host.querySelector('[data-testid="empty-inspector-desktop-options"]')).toBeNull();
+  });
+});
+
+describe("DesktopAppCard focusability, lazy stage, and install-close", () => {
+  it("keeps closed card inert out of keyboard tab order and skips mounting stage media until first open", () => {
+    const anchorRef = createRef<HTMLElement>();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    mounted = { root, host };
+
+    act(() => {
+      root.render(
+        <DesktopAppCard
+          open={false}
+          initialScene={0}
+          openSeq={0}
+          anchorRef={anchorRef}
+          osKey="mac"
+          osLabel="Download free for Mac"
+          downloaded={false}
+          onDownload={() => {}}
+          onClose={() => {}}
+        />,
+      );
+    });
+
+    const card = document.body.querySelector<HTMLElement>('[data-testid="desktop-app-card"]');
+    expect(card).not.toBeNull();
+    expect(card!.hasAttribute("inert")).toBe(true);
+    expect(card!.getAttribute("aria-hidden")).toBe("true");
+    // Stage media must not load on startup before the card is opened at least once.
+    expect(card!.querySelectorAll("img, video")).toHaveLength(0);
+
+    // Opening clears inert, enables focusable controls, and mounts stage media.
+    act(() => {
+      root.render(
+        <DesktopAppCard
+          open={true}
+          initialScene={0}
+          openSeq={1}
+          anchorRef={anchorRef}
+          osKey="mac"
+          osLabel="Download free for Mac"
+          downloaded={false}
+          onDownload={() => {}}
+          onClose={() => {}}
+        />,
+      );
+    });
+    expect(card!.hasAttribute("inert")).toBe(false);
+    expect(card!.getAttribute("aria-hidden")).toBe("false");
+    expect(card!.querySelectorAll("img, video").length).toBeGreaterThan(0);
+
+    // Closing re-applies inert so Close, 5 scene segments, and Download CTA are skipped by Tab.
+    act(() => {
+      root.render(
+        <DesktopAppCard
+          open={false}
+          initialScene={0}
+          openSeq={1}
+          anchorRef={anchorRef}
+          osKey="mac"
+          osLabel="Download free for Mac"
+          downloaded={false}
+          onDownload={() => {}}
+          onClose={() => {}}
+        />,
+      );
+    });
+    expect(card!.hasAttribute("inert")).toBe(true);
+    expect(card!.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("closes an open showcase card when the route transitions to Desktop installed", () => {
+    setDesktopCardRoute(notInstalledRoute("darwin"));
+    openDesktopCard(0, "header");
+    expect(getDesktopCardSnapshot().open).toBe(true);
+
+    setDesktopCardRoute(installedRoute);
+    expect(getDesktopCardSnapshot().open).toBe(false);
   });
 });

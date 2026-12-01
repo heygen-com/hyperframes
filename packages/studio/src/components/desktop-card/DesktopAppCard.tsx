@@ -57,6 +57,13 @@ function useCardDismiss(
   onClose: () => void,
 ) {
   useEffect(() => {
+    const cardEl = cardRef.current;
+    if (!cardEl) return;
+    if (open) cardEl.removeAttribute("inert");
+    else cardEl.setAttribute("inert", "");
+  }, [cardRef, open]);
+
+  useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -93,7 +100,7 @@ function useCardChoreography(params: {
 
   useEffect(() => {
     const cardEl = cardRef.current;
-    if (!cardEl) return;
+    if (!cardEl || openSeq === 0) return;
     const ctrl = createCardChoreography({
       cardEl,
       stage: stageRef.current,
@@ -112,6 +119,50 @@ function useCardChoreography(params: {
   }, [open, initialScene, openSeq, agentHeadline, cardRef, stageRef, lineBoxRef, segFillRefs]);
 
   return controllerRef;
+}
+
+function DesktopAppCardStageSlot({
+  openSeq,
+  agentLogo,
+  stageRef,
+  onDownload,
+}: {
+  openSeq: number;
+  agentLogo: ReturnType<typeof resolveDesktopCardAgent>["logo"];
+  stageRef: React.RefObject<ReturnType<typeof createEmptyStageElements>>;
+  onDownload: () => void;
+}) {
+  if (openSeq === 0) return <div className="hf-dc-vis" aria-hidden="true" />;
+  return <DesktopAppCardStage agentLogo={agentLogo} stageRef={stageRef} onDownload={onDownload} />;
+}
+
+function DesktopAppCardSegments({
+  segFillRefs,
+  onJump,
+}: {
+  segFillRefs: React.RefObject<(HTMLElement | null)[]>;
+  onJump: (scene: DesktopCardSceneIndex) => void;
+}) {
+  return (
+    <div className="hf-dc-segs" data-testid="desktop-app-card-segs">
+      {SECTIONS.map((name, idx) => (
+        <button
+          key={name}
+          type="button"
+          className="hf-dc-seg"
+          data-scene={idx}
+          aria-label={name}
+          onClick={() => onJump(idx as DesktopCardSceneIndex)}
+        >
+          <i
+            ref={(el) => {
+              segFillRefs.current[idx] = el;
+            }}
+          />
+        </button>
+      ))}
+    </div>
+  );
 }
 
 /** Floating 5-scene Desktop showcase card, matching the prototype's liquid glass and motion 1:1. */
@@ -145,7 +196,9 @@ export function DesktopAppCard({
     segFillRefs,
   });
 
-  const content = (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
       ref={cardRef}
       role="dialog"
@@ -160,7 +213,12 @@ export function DesktopAppCard({
         transformOrigin: `${pos.originX.toFixed(1)}px -10px`,
       }}
     >
-      <DesktopAppCardStage agentLogo={agent.logo} stageRef={stageRef} onDownload={onDownload} />
+      <DesktopAppCardStageSlot
+        openSeq={openSeq}
+        agentLogo={agent.logo}
+        stageRef={stageRef}
+        onDownload={onDownload}
+      />
 
       <button
         type="button"
@@ -182,24 +240,10 @@ export function DesktopAppCard({
         </svg>
       </button>
 
-      <div className="hf-dc-segs" data-testid="desktop-app-card-segs">
-        {SECTIONS.map((name, idx) => (
-          <button
-            key={name}
-            type="button"
-            className="hf-dc-seg"
-            data-scene={idx}
-            aria-label={name}
-            onClick={() => controllerRef.current?.jump(idx as DesktopCardSceneIndex)}
-          >
-            <i
-              ref={(el) => {
-                segFillRefs.current[idx] = el;
-              }}
-            />
-          </button>
-        ))}
-      </div>
+      <DesktopAppCardSegments
+        segFillRefs={segFillRefs}
+        onJump={(scene) => controllerRef.current?.jump(scene)}
+      />
 
       <div ref={lineBoxRef} className="hf-dc-line" data-testid="desktop-app-card-headline">
         <span>{agent.headline}</span>
@@ -214,8 +258,7 @@ export function DesktopAppCard({
         <PlatformMark os={osKey} />
         <span>{downloaded ? "Download started" : osLabel}</span>
       </button>
-    </div>
+    </div>,
+    document.body,
   );
-
-  return typeof document !== "undefined" ? createPortal(content, document.body) : null;
 }

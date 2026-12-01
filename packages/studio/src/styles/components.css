@@ -1316,7 +1316,8 @@
   box-shadow: var(--hf-dc-card-shadow-dark);
   transition:
     opacity 0.18s var(--hf-dc-ease),
-    transform 0.18s var(--hf-dc-ease);
+    transform 0.18s var(--hf-dc-ease),
+    visibility 0s linear 0.18s;
 }
 :root[data-theme="paper"] .hf-dc-card {
   box-shadow: var(--hf-dc-card-shadow-light);
@@ -1324,12 +1325,17 @@
 .hf-dc-card[data-open="false"] {
   opacity: 0;
   transform: scale(0.85);
+  visibility: hidden;
   pointer-events: none;
 }
 .hf-dc-card[data-open="true"] {
   opacity: 1;
   transform: none;
-  transition-duration: 0.25s;
+  visibility: visible;
+  transition:
+    opacity 0.25s var(--hf-dc-ease),
+    transform 0.25s var(--hf-dc-ease),
+    visibility 0s linear 0s;
 }
 .hf-dc-vis {
   cursor: pointer;

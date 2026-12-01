@@ -16,7 +16,6 @@ import {
   resolveDownloadOs,
   setDesktopCardRoute,
   useDesktopCardStore,
-  withDesktopCta,
 } from "./desktop-card/desktopCardStore";
 import {
   GuideCard,
@@ -243,6 +242,9 @@ function useShowcaseOpenTelemetry(
   const prevOpen = useRef(false);
   useEffect(() => {
     if (!active || !route) {
+      if (prevOpen.current && route) {
+        trackStudioEvent("desktop_cta_guide", { step: "closed", ...route.context, source });
+      }
       prevOpen.current = false;
       return;
     }
@@ -314,18 +316,7 @@ function useGuide(
   };
 
   const download = () => {
-    if (!route.downloadUrl) return;
-    trackStudioEvent("toolbar_action", { action: "get_desktop_app", ...context });
-    const tab = window.open(withDesktopCta(route.downloadUrl), "_blank");
-    if (!tab) {
-      showToast(`Get the HyperFrames desktop app at ${route.downloadUrl}`, "info");
-      outcome("failed", "download_tab_blocked");
-      return;
-    }
-    tab.opener = null;
-    setDownloaded(true);
-    outcome("sent_to_download");
-    guideStep("download_opened");
+    if (launchDesktopDownload(route, undefined, showToast)) setDownloaded(true);
   };
 
   const landed = async (result: OpenResult) => {

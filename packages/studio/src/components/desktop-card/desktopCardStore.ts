@@ -55,7 +55,8 @@ export function useDesktopCardStore(): DesktopCardSnapshot {
 /** Update the shared `/api/open-in-desktop` route discovered by OpenInDesktopButton. */
 export function setDesktopCardRoute(route: DesktopRoute | null): void {
   if (state.route === route) return;
-  state = { ...state, route };
+  const open = canShowDesktopUpsell(route) ? state.open : false;
+  state = { ...state, route, open };
   emit();
 }
 
@@ -114,7 +115,7 @@ export function resolveDownloadOs(os: string): {
 }
 
 /** Tag the download URL with this page's telemetry tab id so installs are attributable. */
-export function withDesktopCta(url: string): string {
+function withDesktopCta(url: string): string {
   const tagged = new URL(url);
   tagged.searchParams.set("hf_cta", resolveTabId());
   return tagged.toString();
@@ -122,11 +123,11 @@ export function withDesktopCta(url: string): string {
 
 export function launchDesktopDownload(
   route: DesktopRoute,
-  source: DesktopCardSource,
+  source?: DesktopCardSource,
   showToast?: (message: string, tone?: "error" | "info") => void,
 ): boolean {
   if (!route.downloadUrl) return false;
-  const ctx = { ...route.context, source };
+  const ctx = source ? { ...route.context, source } : route.context;
   trackStudioEvent("toolbar_action", { action: "get_desktop_app", ...ctx });
   const tab = window.open(withDesktopCta(route.downloadUrl), "_blank");
   if (!tab) {
