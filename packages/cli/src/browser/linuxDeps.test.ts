@@ -51,6 +51,12 @@ describe("distroFamilyFromOsRelease", () => {
     expect(distroFamilyFromOsRelease("alpine")).toBe("alpine");
   });
 
+  it("maps openSUSE and SUSE to suse", () => {
+    expect(distroFamilyFromOsRelease("opensuse-tumbleweed", "opensuse suse")).toBe("suse");
+    expect(distroFamilyFromOsRelease("opensuse-leap", "suse opensuse")).toBe("suse");
+    expect(distroFamilyFromOsRelease("sles")).toBe("suse");
+  });
+
   it("returns unknown for unrecognized ids", () => {
     expect(distroFamilyFromOsRelease("void")).toBe("unknown");
     expect(distroFamilyFromOsRelease(undefined, undefined)).toBe("unknown");
@@ -79,6 +85,13 @@ describe("chromeDepsInstallCommand", () => {
     expect(chromeDepsInstallCommand("alpine")).toContain("apk add");
   });
 
+  it("emits a zypper line with mozilla-nss for suse", () => {
+    const cmd = chromeDepsInstallCommand("suse");
+    expect(cmd).toContain("zypper install -y");
+    expect(cmd).toContain("mozilla-nss");
+    expect(cmd).toContain("libcups2");
+  });
+
   it("gives generic guidance for unknown distros", () => {
     expect(chromeDepsInstallCommand("unknown").toLowerCase()).toContain("nss");
   });
@@ -92,6 +105,7 @@ describe("ffmpegInstallCommand", () => {
     expect(ffmpegInstallCommand("fedora")).toBe("sudo dnf install -y ffmpeg");
     expect(ffmpegInstallCommand("arch")).toBe("sudo pacman -S --needed ffmpeg");
     expect(ffmpegInstallCommand("alpine")).toBe("sudo apk add ffmpeg");
+    expect(ffmpegInstallCommand("suse")).toBe("sudo zypper install -y ffmpeg");
   });
 
   it("gives generic guidance for unknown distros", () => {

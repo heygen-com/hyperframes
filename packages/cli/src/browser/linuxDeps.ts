@@ -19,7 +19,7 @@ import { detectWSL } from "../telemetry/platform.js";
  * remediation is a copy-paste line the user (or their provisioning script) runs.
  */
 
-export type LinuxDistroFamily = "debian" | "fedora" | "arch" | "alpine" | "unknown";
+export type LinuxDistroFamily = "debian" | "fedora" | "suse" | "arch" | "alpine" | "unknown";
 
 export interface LinuxDistroInfo {
   /** Package-manager family used to pick the install command. */
@@ -82,6 +82,24 @@ const DISTRO_PACKAGES: Record<Exclude<LinuxDistroFamily, "unknown">, string[]> =
     "cairo",
     "alsa-lib",
   ],
+  suse: [
+    "mozilla-nss",
+    "mozilla-nspr",
+    "libatk-1_0-0",
+    "libatk-bridge-2_0-0",
+    "libcups2",
+    "libdrm2",
+    "libxkbcommon0",
+    "libatspi0",
+    "libXcomposite1",
+    "libXdamage1",
+    "libXfixes3",
+    "libXrandr2",
+    "libgbm1",
+    "libpango-1_0-0",
+    "libcairo2",
+    "libasound2",
+  ],
   arch: [
     "nss",
     "nspr",
@@ -123,6 +141,7 @@ const DISTRO_PACKAGES: Record<Exclude<LinuxDistroFamily, "unknown">, string[]> =
 const INSTALL_PREFIX: Record<Exclude<LinuxDistroFamily, "unknown">, string> = {
   debian: "sudo apt-get update && sudo apt-get install -y",
   fedora: "sudo dnf install -y",
+  suse: "sudo zypper install -y",
   arch: "sudo pacman -S --needed",
   alpine: "sudo apk add",
 };
@@ -135,6 +154,7 @@ export function distroFamilyFromOsRelease(id?: string, idLike?: string): LinuxDi
   const haystack = `${id ?? ""} ${idLike ?? ""}`.toLowerCase();
   if (/\b(debian|ubuntu|linuxmint|pop|elementary|raspbian|kali)\b/.test(haystack)) return "debian";
   if (/\b(fedora|rhel|centos|rocky|almalinux|amzn|ol)\b/.test(haystack)) return "fedora";
+  if (/\b(opensuse|suse|sles|sled)\b/.test(haystack)) return "suse";
   if (/\b(arch|manjaro|endeavouros|garuda)\b/.test(haystack)) return "arch";
   if (/\b(alpine)\b/.test(haystack)) return "alpine";
   return "unknown";
