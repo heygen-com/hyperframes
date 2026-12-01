@@ -43,8 +43,8 @@ const distributeCalls: Array<{ frames: number; rangeStart: number }> = [];
 const reorderStarts: number[] = [];
 const distributeWorkers: number[] = [];
 // Parallel capture that writes `after` frames of the range it was given, then fails the pool with
-// `failure`: one entry per attempt, an attempt past the list completes.
-let parallelStops: Array<{ after: number; failure: Error }> | null = null;
+// `failure`, or wedges when the entry has none: one entry per attempt, an attempt past the list completes.
+let parallelStops: Array<{ after: number; failure?: Error }> | null = null;
 const parallelIsScripted = () => stallParallelAfterFrames !== null || parallelStops !== null;
 // Which phase the wedged worker reports. frame_capture = past init, wedged in
 // a capture call (the watchdog's job); session_init = still booting (not).
@@ -166,12 +166,17 @@ async function replayStoppedCapture(
   if (!parallelStops) return replayStalledCapture(signal, onProgress, onFrameBuffer);
   const { frames, rangeStart } = distributeCalls[distributeCalls.length - 1]!;
   const stop = parallelStops[parallelAttempts++];
+  if (stop && !stop.failure) {
+    stallParallelAfterFrames = stop.after;
+    parallelAttempts = 0;
+    return replayStalledCapture(signal, onProgress, onFrameBuffer);
+  }
   const end = rangeStart + (stop ? Math.min(stop.after, frames) : frames);
   for (let frame = rangeStart; frame < end; frame++) {
     await onFrameBuffer?.(frame, Buffer.from(`f${frame}`), { captureMode: "screenshot" });
   }
   if (!stop) return [];
-  hooks?.onWorkerFailure?.(stop.failure);
+  hooks?.onWorkerFailure?.(stop.failure!);
   throw new Error("[Parallel] Capture failed: aborted");
 }
 
@@ -778,10 +783,12 @@ describe("runCaptureStreamingStage", () => {
     // Half of 24 GiB holds two browsers of 5 GB.
     const twoFit = () => stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
     const run = async (
-      stops: Error[],
+      stops: Array<Error | "stall">,
       pool: { workers?: number; label?: string; abortSignal?: AbortSignal } = {},
     ) => {
-      parallelStops = stops.map((failure) => ({ after: 4, failure }));
+      parallelStops = stops.map((failure) =>
+        failure === "stall" ? { after: 0 } : { after: 4, failure },
+      );
       parallelAttempts = 0;
       distributeCalls.length = 0;
       distributeWorkers.length = 0;
@@ -806,6 +813,7 @@ describe("runCaptureStreamingStage", () => {
         return { caught, warn };
       } finally {
         parallelStops = null;
+        stallParallelAfterFrames = null;
       }
     };
     const written = () => writeFrame.mock.calls.map(([buffer]) => buffer.toString());
@@ -877,6 +885,21 @@ describe("runCaptureStreamingStage", () => {
       expect(caught?.cause).toBe(second);
       expect(caught?.memoryRetryUsed).toBe(true);
       expect(distributeWorkers).toEqual([4, 2]);
+    });
+
+    // Guards: a stall after the resume marked as a spent memory retry, which would skip the caller's stall retry.
+    it("leaves a stall after the resume to the stall handling, unmarked", async () => {
+      const prev = process.env.HF_DE_STALL_MS;
+      process.env.HF_DE_STALL_MS = "50";
+      try {
+        const { caught } = await run([twoFit(), "stall"]);
+        expect((caught as Error).name).toBe("ParallelCaptureStallError");
+        expect((caught as { memoryRetryUsed?: boolean }).memoryRetryUsed).not.toBe(true);
+        expect(distributeWorkers).toEqual([4, 2]);
+      } finally {
+        if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+        else process.env.HF_DE_STALL_MS = prev;
+      }
     });
   });
 
