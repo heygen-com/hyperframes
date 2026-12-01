@@ -1253,7 +1253,8 @@ async function launchWithinMemory(
     await session.chromeMemory?.sampleOnce();
     const browserRssMb = session.chromeMemory?.stats().rssLastMb;
     let keep = workersWithinMemory(requested, browserRssMb);
-    const drawn = keep < requested ? await drawnRssMb() : undefined;
+    // One worker is the floor: a probe could not lower it, and its browser would sit beside worker 0's.
+    const drawn = keep > MIN_WORKERS && keep < requested ? await drawnRssMb() : undefined;
     keep = workersWithinMemory(keep, drawn);
     if (shrinkTasks(tasks, keep)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
@@ -1282,6 +1283,7 @@ async function measureDrawnRssMb(
   options: CaptureOptions,
   config: Partial<EngineConfig> | undefined,
   signal: AbortSignal,
+  limitMs: number,
 ): Promise<number | undefined> {
   const launch = createCaptureSession(
     serverUrl,
@@ -1303,7 +1305,7 @@ async function measureDrawnRssMb(
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stopped = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), MEMORY_PROBE_MS);
+    timer = setTimeout(() => resolve(undefined), limitMs);
     if (signal.aborted) resolve(undefined);
     signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
@@ -1420,8 +1422,22 @@ export async function executeParallelCapture(
   const endFrame = Math.max(...tasks.map((task) => task.endFrame));
   const middle =
     (Math.floor((firstFrame + endFrame) / 2) * captureOptions.fps.den) / captureOptions.fps.num;
+  // The probe runs inside worker 0's page setup, so it leaves half of that step's limit, where there is one.
+  const setupLimitMs = resolveParallelWorkerTimeoutMs(
+    Boolean(parallel && onFrameBuffer && config?.useDrawElement),
+  );
+  const probeLimitMs =
+    setupLimitMs > 0 ? Math.min(MEMORY_PROBE_MS, setupLimitMs / 2) : MEMORY_PROBE_MS;
   const results = await launchWithinMemory(tasks, runTask, () =>
-    measureDrawnRssMb(serverUrl, workDir, middle, captureOptions, config, workerSignal),
+    measureDrawnRssMb(
+      serverUrl,
+      workDir,
+      middle,
+      captureOptions,
+      config,
+      workerSignal,
+      probeLimitMs,
+    ),
   );
 
   flagSilentWorkerExits(results);

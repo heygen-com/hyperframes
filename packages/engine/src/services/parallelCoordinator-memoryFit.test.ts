@@ -84,6 +84,8 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     frames?: number;
     signal?: AbortSignal;
     browsers?: Browser[];
+    /** Frames go to a buffer callback with drawElement on, the route whose page setup has a time limit. */
+    streaming?: boolean;
   }) {
     const root = mkdtempSync(join(tmpdir(), "hf-memory-probe-"));
     const browsers = input.browsers ?? [];
@@ -132,8 +134,14 @@ describe("a parallel capture whose page is heavier than the memory budget assume
         captured.push(frameIndex);
         return { path: join(root, `frame_${frameIndex}.png`) };
       }),
-      captureFrameToBuffer: vi.fn(),
-      captureFrameToBufferPipelined: vi.fn(),
+      captureFrameToBuffer: vi.fn(async (_session: CaptureSession, frameIndex: number) => {
+        captured.push(frameIndex);
+        return { buffer: Buffer.from([1]), captureTimeMs: 1 };
+      }),
+      captureFrameToBufferPipelined: vi.fn(async (_session: CaptureSession, frameIndex: number) => {
+        captured.push(frameIndex);
+        return { buffer: Buffer.from([1]), captureTimeMs: 1 };
+      }),
       closeCaptureSession: vi.fn(async (session: CaptureSession) => {
         await new Promise((settle) => setImmediate(settle));
         (session.page as unknown as Browser).closed = true;
@@ -150,6 +158,9 @@ describe("a parallel capture whose page is heavier than the memory budget assume
         { width: 1920, height: 1080, fps: { num: 30, den: 1 }, onMemorySample: () => {} },
         () => null,
         input.signal,
+        undefined,
+        input.streaming ? async () => {} : undefined,
+        input.streaming ? { useDrawElement: true } : undefined,
       );
       expect([...captured].sort((a, b) => a - b)).toEqual(
         Array.from({ length: frames }, (_, i) => i),
@@ -187,6 +198,13 @@ describe("a parallel capture whose page is heavier than the memory budget assume
   it("opens no probe for a page whose loaded browsers fit", async () => {
     const { workers, probes } = await capture({ loaded: 500, drawn: 5_154 });
     expect(workers).toHaveLength(6);
+    expect(probes).toEqual([]);
+  });
+
+  // 7 GB loaded fits one browser in half of 24 GiB: a probe could not lower that, only add a browser beside it.
+  it("opens no probe for a page whose loaded browser already fits only one", async () => {
+    const { workers, probes } = await capture({ loaded: 7_000, drawn: 14_000 });
+    expect(workers).toHaveLength(1);
     expect(probes).toEqual([]);
   });
 
@@ -245,6 +263,28 @@ describe("a parallel capture whose page is heavier than the memory budget assume
       expect(probes.map((b) => b.closed)).toEqual([true]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // Worker 0's page setup has a 4 s limit on this route; the probe gives up at 2 s and leaves worker 0 inside it.
+  it("gives up on the probe within worker 0's page setup limit", async () => {
+    vi.stubEnv("HF_DE_PARALLEL_PHASE_TIMEOUT_MS", "4000");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const done = capture({
+        loaded: 2_771,
+        drawn: 5_154,
+        streaming: true,
+        seek: () => new Promise(() => {}),
+      });
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(1));
+      await vi.advanceTimersByTimeAsync(2_000);
+      const { workers, probes } = await done;
+      expect(workers).toHaveLength(4);
+      expect(probes.map((b) => b.closed)).toEqual([true]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
     }
   });
 });
