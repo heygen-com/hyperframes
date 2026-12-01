@@ -6251,9 +6251,9 @@ export function initSandboxRuntimeModular(): void {
   };
 
   // A held film plays nothing, yet a clip that has played keeps its response open once it has buffered
-  // enough, and the bytes it has not read count against the connection every file shares: the clip the
-  // hold waits for then gets none. Each such clip reloads at preload metadata, which the browser ends
-  // once the clip can play, and the hold waits for it too. WebKit keeps its own hold-back.
+  // enough, and its unread bytes count against the connection every file shares: the waited clip gets none.
+  // Each such clip but a video (a reload drops its picture) reloads at preload metadata, which the browser
+  // ends once the clip can play, and the hold waits for it too. WebKit keeps its own hold-back.
   const reloadPlayedClipsForHold = (
     time: number,
     waitingFor: HTMLMediaElement[],
@@ -6266,6 +6266,7 @@ export function initSandboxRuntimeModular(): void {
           isInClipWindow(time, start, end) &&
           isPlayableTrack(el) &&
           el.played.length > 0 &&
+          !isVideoElement(el) &&
           !webAudio.ownsElement(el),
       )
       .map((clip) => {
