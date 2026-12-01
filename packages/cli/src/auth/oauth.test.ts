@@ -26,6 +26,7 @@ vi.mock("./loopback.js", () => ({
       redirectUri: "http://127.0.0.1:12345/oauth/callback",
     }),
     redirectUri: "http://127.0.0.1:12345/oauth/callback",
+    startUrl: (signInPage: string) => signInPage,
     timeoutLabel: "60 minutes",
     close: vi.fn(async () => {}),
   })),
@@ -441,8 +442,25 @@ describe("auth/oauth", () => {
     const loopbackStub = (timeoutLabel: string) => ({
       result: new Promise<never>(() => {}),
       redirectUri: "http://127.0.0.1:12345/oauth/callback",
+      startUrl: (signInPage: string) => signInPage,
       timeoutLabel,
       close: vi.fn(async () => {}),
+    });
+
+    // fails without the fix: the browser was sent straight to the sign-in page.
+    it("opens the browser at the listener's start page", async () => {
+      vi.mocked(openBrowser).mockClear();
+      const startUrl = vi.fn((_signInPage: string) => "http://127.0.0.1:12345/oauth/start");
+      vi.mocked(startLoopback).mockResolvedValueOnce({
+        ...loopbackStub("60 minutes"),
+        startUrl,
+        result: Promise.reject(new Error("stop here")),
+      });
+
+      await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
+
+      expect(vi.mocked(openBrowser).mock.calls).toEqual([["http://127.0.0.1:12345/oauth/start"]]);
+      expect(new URL(startUrl.mock.calls[0]?.[0] ?? "").searchParams.get("state")).toBeTruthy();
     });
 
     it("closes the listener when the browser step throws", async () => {

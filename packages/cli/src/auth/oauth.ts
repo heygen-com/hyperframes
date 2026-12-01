@@ -166,7 +166,7 @@ export async function startAuthorizationCodeFlow(
     // Print the host+path only (no state / code_challenge) so live
     // values can't leak into scrollback / CI logs during the wait.
     console.log(`Opening browser to ${c.dim(authorizeHost(authorizeUrl))} ...`);
-    const { opened } = await openBrowser(authorizeUrl);
+    const { opened } = await openBrowser(loopback.startUrl(authorizeUrl));
     if (!opened) {
       // openBrowser already printed the manual URL; surface it as the
       // last on-screen instruction so it isn't buried above "Waiting…".
