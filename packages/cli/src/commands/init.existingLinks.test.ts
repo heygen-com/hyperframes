@@ -3,6 +3,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  chmodSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -40,8 +41,10 @@ vi.mock("../telemetry/events.js", () => ({ trackInitTemplate: vi.fn() }));
 vi.mock("./preview.js", () => ({ default: { run: () => undefined } }));
 
 const KEPT = "kept exactly as it was\n";
+// Windows needs a privilege to create symlinks.
+const noSymlinks = process.platform === "win32";
 const linkKinds = [
-  ["symlink", symlinkSync],
+  ...(noSymlinks ? [] : ([["symlink", symlinkSync]] as const)),
   ["hard link", linkSync],
 ] as const;
 const scaffoldFiles = ["index.html", "meta.json", "AGENTS.md", "CLAUDE.md"];
@@ -96,14 +99,17 @@ describe("init into a folder that already holds links", () => {
     },
   );
 
-  it("replaces a link whose target does not exist, and creates nothing where it pointed", async () => {
-    for (const name of scaffoldFiles) symlinkSync(join(outside, name), join(project, name));
-    await runInit();
-    expect(readdirSync(outside)).toEqual([]);
-    for (const name of scaffoldFiles) {
-      expect(lstatSync(join(project, name)).isFile()).toBe(true);
-    }
-  });
+  it.skipIf(noSymlinks)(
+    "replaces a link whose target does not exist, and creates nothing where it pointed",
+    async () => {
+      for (const name of scaffoldFiles) symlinkSync(join(outside, name), join(project, name));
+      await runInit();
+      expect(readdirSync(outside)).toEqual([]);
+      for (const name of scaffoldFiles) {
+        expect(lstatSync(join(project, name)).isFile()).toBe(true);
+      }
+    },
+  );
 
   it.each(linkKinds)(
     "replaces a %s at the audio file's name and leaves the file it pointed to as it was",
@@ -119,18 +125,59 @@ describe("init into a folder that already holds links", () => {
     },
   );
 
-  it("refuses a template folder whose name here is a link to another folder", async () => {
-    const template = join(dir, "template");
-    mkdirSync(join(template, "assets"), { recursive: true });
-    writeFileSync(join(template, "index.html"), "<html></html>");
-    writeFileSync(join(template, "assets", "logo.svg"), "<svg/>");
-    symlinkSync(outside, join(project, "assets"));
-    const { copyTemplateInto } = await import("./init.js");
-    expect(() => copyTemplateInto(template, project)).toThrow(
-      "assets in this folder is a link to another folder; remove it or pick another folder.",
-    );
-    expect(readdirSync(outside)).toEqual([]);
+  it.skipIf(noSymlinks)(
+    "refuses a template folder whose name here is a link to another folder",
+    async () => {
+      const template = join(dir, "template");
+      mkdirSync(join(template, "assets"), { recursive: true });
+      writeFileSync(join(template, "index.html"), "<html></html>");
+      writeFileSync(join(template, "assets", "logo.svg"), "<svg/>");
+      symlinkSync(outside, join(project, "assets"), "dir");
+      const { copyTemplateInto } = await import("./init.js");
+      expect(() => copyTemplateInto(template, project)).toThrow(
+        "assets in this folder is a link to another folder; remove it or pick another folder.",
+      );
+      expect(readdirSync(outside)).toEqual([]);
+    },
+  );
+
+  const PAGE =
+    '<html><head></head><body data-width="640" data-height="360">__VIDEO_DURATION__</body></html>\n';
+  it.each([
+    ["a media placeholder is filled in", []],
+    ["--tailwind adds its script", ["--tailwind"]],
+    ["--resolution resizes the canvas", ["--resolution", "portrait"]],
+  ])(
+    "leaves a file another page of this folder is a hard link to as it was when %s",
+    async (_, flags) => {
+      const kept = join(outside, "kept.html");
+      writeFileSync(kept, PAGE);
+      linkSync(kept, join(project, "other.html"));
+      await runInit(flags);
+      expect(readFileSync(kept, "utf-8")).toBe(PAGE);
+      expect(readFileSync(join(project, "other.html"), "utf-8")).not.toBe(PAGE);
+    },
+  );
+
+  it("leaves a page it has nothing to change as the same file", async () => {
+    const kept = join(outside, "kept.html");
+    writeFileSync(kept, "<p>plain</p>\n");
+    linkSync(kept, join(project, "other.html"));
+    await runInit();
+    expect(lstatSync(join(project, "other.html")).ino).toBe(lstatSync(kept).ino);
   });
+
+  it.skipIf(noSymlinks)(
+    "replaces a meta.json that is a link to a file that cannot be written",
+    async () => {
+      const kept = keep("meta.json");
+      chmodSync(kept, 0o444);
+      symlinkSync(kept, join(project, "meta.json"));
+      await runInit();
+      expect(readFileSync(kept, "utf-8")).toBe(KEPT);
+      expect(JSON.parse(readFileSync(join(project, "meta.json"), "utf-8")).name).toBe(project);
+    },
+  );
 
   it("copies a template folder into a folder of the same name", async () => {
     const template = join(dir, "template");
@@ -143,7 +190,7 @@ describe("init into a folder that already holds links", () => {
   });
 
   it("leaves no temporary file in the project", async () => {
-    symlinkSync(keep("index.html"), join(project, "index.html"));
+    linkSync(keep("index.html"), join(project, "index.html"));
     await runInit();
     expect(readdirSync(project).sort()).toEqual(
       [...scaffoldFiles, "hyperframes.json", "package.json"].sort(),
