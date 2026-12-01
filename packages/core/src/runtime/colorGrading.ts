@@ -316,6 +316,9 @@ export function installAuthoredOpacityCapture(): void {
 // Map insertion order gives us simple FIFO eviction for authoring sessions that cycle LUTs.
 const MAX_LUT_CACHE_ENTRIES = 16;
 const MAX_IDLE_COLOR_GRADING_RENDERERS = 4;
+// WebKit allows 16 live WebGL contexts per process and evicts the least recently drawn one past that,
+// whoever owns it. `loseContext()` does not free a slot there, so own contexts are pooled, never dropped.
+const MAX_OWN_WEBKIT_CONTEXTS = 8;
 const DEFAULT_COMPARE: RuntimeColorGradingCompareState = {
   enabled: false,
   position: 0.5,
@@ -3882,8 +3885,16 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   let destroyed = false;
   let shared: { canvas: HTMLCanvasElement; gl: WebGLRenderingContext } | null = null;
   let rebuildTimer: ReturnType<typeof setTimeout> | undefined;
+  let ownContexts = 0;
+  let ownContextEvicted = false;
   const trackedEntries = () =>
     [...trackedElements].flatMap((element) => entries.get(element) ?? []);
+  const onCanvas = (canvas: HTMLCanvasElement) =>
+    trackedEntries().filter((entry) => entry.glCanvas === canvas);
+  const dropIdleOn = (canvas: HTMLCanvasElement) => {
+    const kept = idleRenderers.filter((renderer) => renderer.glCanvas !== canvas);
+    idleRenderers.splice(0, idleRenderers.length, ...kept);
+  };
 
   const sharedContext = () => {
     if (shared) return shared;
@@ -3892,8 +3903,8 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     if (!gl) return null;
     canvas.addEventListener("webglcontextlost", (event) => {
       event.preventDefault();
-      idleRenderers.length = 0;
-      for (const entry of trackedEntries()) {
+      dropIdleOn(canvas);
+      for (const entry of onCanvas(canvas)) {
         entry.contextLost = true;
         entry.drawError = "WebGL context lost";
         entry.canvas.style.display = "none";
@@ -3904,7 +3915,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     canvas.addEventListener("webglcontextrestored", () => {
       if (shared?.canvas !== canvas) return;
       wallClearTimeout(rebuildTimer);
-      for (const entry of trackedEntries()) {
+      for (const entry of onCanvas(canvas)) {
         entry.contextLost = !replaceProgramResources(entry);
         entry.drawError = entry.contextLost ? "WebGL context restore failed" : null;
         if (entry.contextLost) restoreSourceElement(entry);
@@ -3931,7 +3942,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       watchForRestore(canvas, gl);
       return;
     }
-    for (const entry of trackedEntries()) adoptContext(entry, next);
+    for (const entry of onCanvas(canvas)) adoptContext(entry, next);
     refresh();
   };
 
@@ -3943,9 +3954,11 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       return null;
     }
+    ownContexts++;
     canvas.addEventListener("webglcontextlost", () => {
-      const idle = idleRenderers.findIndex((renderer) => renderer.canvas === canvas);
-      if (idle >= 0) idleRenderers.splice(idle, 1);
+      ownContexts--;
+      ownContextEvicted = true;
+      dropIdleOn(canvas);
       const entry = trackedEntries().find((tracked) => tracked.canvas === canvas);
       if (!entry) return;
       entry.contextLost = true;
@@ -3963,7 +3976,11 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   };
 
   const newRenderer = (element: ColorGradingMediaElement): ColorGradingRenderer | null => {
-    if (isWebKit()) return ownContextRenderer(element);
+    const own =
+      isWebKit() && !ownContextEvicted && ownContexts < MAX_OWN_WEBKIT_CONTEXTS
+        ? ownContextRenderer(element)
+        : null;
+    if (own) return own;
     const context = sharedContext();
     const program = context && createProgramResources(context.gl);
     if (!context || !program) return null;
@@ -4067,8 +4084,10 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     if (!entry) return;
     const renderer = detachEntry(entry);
     if (renderer) {
-      if (entry.contextLost || idleRenderers.length >= MAX_IDLE_COLOR_GRADING_RENDERERS) {
-        destroyProgramResources(renderer, renderer.glCanvas === renderer.canvas);
+      const ownContext = renderer.glCanvas === renderer.canvas;
+      const idleShared = idleRenderers.filter((idle) => idle.glCanvas !== idle.canvas).length;
+      if (entry.contextLost || (!ownContext && idleShared >= MAX_IDLE_COLOR_GRADING_RENDERERS)) {
+        destroyProgramResources(renderer, ownContext);
       } else {
         idleRenderers.push(renderer);
       }

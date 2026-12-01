@@ -526,6 +526,49 @@ describe("createColorGradingRuntime", () => {
     expect(loseContextCalls).toBe(2);
   });
 
+  it("in WebKit, keeps its own contexts within budget across a seek run, then shares one after an eviction", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+    );
+    const clips = Array.from({ length: 12 }, (_, i) => {
+      const video = makeDrawableVideo();
+      video.id = `clip-${i}`;
+      video.style.display = "none";
+      document.body.appendChild(video);
+      return video;
+    });
+    runtime = createColorGradingRuntime();
+    const seek = (at: number) =>
+      clips.forEach((video, i) => {
+        const shown = i === at || i === (at + 1) % clips.length;
+        video.style.display = shown ? "block" : "none";
+        runtime?.setSourceVisibility(video, shown);
+      });
+
+    const showAll = () =>
+      clips.forEach((video) => {
+        video.style.display = "block";
+        runtime?.setSourceVisibility(video, true);
+      });
+    showAll();
+    expect(webglContexts()).toBe(9);
+    for (const at of [0, 2, 4, 6, 8, 10, 1, 5, 9, 3]) seek(at);
+    showAll();
+    expect(webglContexts()).toBe(9);
+
+    const own = getContextSpy.mock.instances.find(
+      (_, i) => getContextSpy.mock.calls[i]?.[0] === "webgl",
+    ) as HTMLCanvasElement;
+    own.dispatchEvent(new Event("webglcontextlost"));
+    for (const at of [0, 2, 4, 6, 8, 10, 1, 5, 9, 3, 7, 11]) seek(at);
+    showAll();
+
+    expect(webglContexts()).toBe(9);
+    expect(clips.map((video) => runtime?.getStatus(video).state)).toEqual(
+      clips.map(() => "active"),
+    );
+  });
+
   it("draws every graded clip through one WebGL context, however often a seek run shows and hides them", () => {
     const clips = Array.from({ length: 6 }, (_, i) => {
       const video = makeDrawableVideo();
