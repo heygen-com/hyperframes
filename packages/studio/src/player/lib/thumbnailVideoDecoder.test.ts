@@ -97,6 +97,7 @@ beforeEach(() => {
   cancelledReads.length = 0;
   getKeyPacket.mockImplementation(async () => null);
   vi.spyOn(URL, "createObjectURL")
+    .mockReset()
     .mockReturnValueOnce("blob:one")
     .mockReturnValueOnce("blob:two")
     .mockReturnValueOnce("blob:end");
@@ -517,20 +518,17 @@ describe("decodeVideoThumbnail", () => {
     shown.dispose?.();
   });
 
-  it("reports a failed range fetch as one typed line and rethrows it", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("reports a failed range fetch as one typed error and rethrows it", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     sourceRetryRules.length = 0;
-    input.getPrimaryVideoTrack.mockRejectedValue(
-      new MediaFetchError("thumbnail", null, "TypeError"),
-    );
+    const failure = new MediaFetchError("thumbnail", null, "TypeError");
+    input.getPrimaryVideoTrack.mockRejectedValue(failure);
     await expect(
       decodeVideoThumbnail({ source: "/locked.mp4", frameCount: 1 }, new AbortController().signal),
     ).rejects.toBeInstanceOf(MediaFetchError);
     expect(sourceRetryRules).toEqual(["function"]);
-    expect(warn.mock.calls).toEqual([
-      ["[Studio] thumbnail range fetch failed: network TypeError after 0 retries"],
-    ]);
-    warn.mockRestore();
+    expect(errorLog.mock.calls).toEqual([[failure]]);
+    errorLog.mockRestore();
   });
 
   it("releases input and degrades when the source has no video track", async () => {
@@ -771,7 +769,7 @@ describe("decodeVideoThumbnail's shared source", () => {
   });
 
   const timedOut = () => new DOMException("Thumbnail load timed out", "TimeoutError");
-  const TIMEOUT_LINE = "[Studio] thumbnail range fetch failed: network timeout after 0 retries";
+  const TIMEOUT_MESSAGE = "thumbnail range fetch failed: network timeout after 0 retries";
   // A read that never returns until its reader is disposed, like one on a source that never answers.
   const untilDisposed = () =>
     new Promise<never>((_, reject) =>
@@ -779,7 +777,7 @@ describe("decodeVideoThumbnail's shared source", () => {
     );
 
   it("fails a job that times out without progress as its source's failure, once, and drops the reader", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     recordDecodes([]);
     await decodeVideoThumbnail(clip(0), signal);
     const stalled = untilDisposed();
@@ -792,13 +790,17 @@ describe("decodeVideoThumbnail's shared source", () => {
     controller.abort(timedOut());
 
     await expect(stuck).rejects.toThrow("Input disposed");
-    expect(warn.mock.calls).toEqual([[TIMEOUT_LINE]]);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
+      name: "MediaFetchError",
+      message: TIMEOUT_MESSAGE,
+    });
     await decodeVideoThumbnail(clip(12), signal);
     expect(input.getPrimaryVideoTrack).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the reader when a job times out after decoding a frame", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     recordDecodes([]);
     await decodeVideoThumbnail(clip(0), signal);
     canvasesAtTimestamps.mockImplementationOnce(async function* (
@@ -814,13 +816,13 @@ describe("decodeVideoThumbnail's shared source", () => {
     controller.abort(timedOut());
 
     await decodeVideoThumbnail(clip(12), signal);
-    expect(warn).not.toHaveBeenCalled();
+    expect(errorLog).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();
     expect(input.getPrimaryVideoTrack).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the reader when a clip times out while another clip decodes frames from it", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     recordDecodes([]);
     await decodeVideoThumbnail(clip(0), signal);
     canvasesAtTimestamps.mockImplementationOnce(async function* () {
@@ -840,13 +842,13 @@ describe("decodeVideoThumbnail's shared source", () => {
     await vi.waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(4));
     controller.abort(timedOut());
 
-    expect(warn).not.toHaveBeenCalled();
+    expect(errorLog).not.toHaveBeenCalled();
     await decodeVideoThumbnail(clip(18), signal);
     expect(input.getPrimaryVideoTrack).toHaveBeenCalledTimes(1);
   });
 
   it("fails a job that times out waiting for its source to open, and the next clip opens afresh", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const stalled = untilDisposed();
     input.getPrimaryVideoTrack.mockImplementationOnce(() => stalled);
     const controller = new AbortController();
@@ -855,7 +857,11 @@ describe("decodeVideoThumbnail's shared source", () => {
     controller.abort(timedOut());
 
     await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
-    expect(warn.mock.calls).toEqual([[TIMEOUT_LINE]]);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
+      name: "MediaFetchError",
+      message: TIMEOUT_MESSAGE,
+    });
     expect(dispose).toHaveBeenCalledTimes(1);
     recordDecodes([]);
     await expect(decodeVideoThumbnail(clip(6), signal)).resolves.toBeDefined();
@@ -863,7 +869,7 @@ describe("decodeVideoThumbnail's shared source", () => {
   });
 
   it("keeps the reader of a slow open that finished, when the clip that waited for it times out", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     let open!: () => void;
     const opening = new Promise<void>((resolve) => (open = resolve));
     const track = await input.getPrimaryVideoTrack();
@@ -881,7 +887,7 @@ describe("decodeVideoThumbnail's shared source", () => {
 
     recordDecodes([]);
     await decodeVideoThumbnail(clip(6), signal);
-    expect(warn).not.toHaveBeenCalled();
+    expect(errorLog).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();
     expect(input.getPrimaryVideoTrack).toHaveBeenCalledTimes(1);
   });

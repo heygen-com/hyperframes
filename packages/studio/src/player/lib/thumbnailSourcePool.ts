@@ -1,5 +1,9 @@
 import type { Input, InputVideoTrack } from "mediabunny";
-import { mediaUrlSourceOptions, selfContainedFormats } from "./mediaFetch";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  selfContainedFormats,
+} from "./mediaFetch";
 
 export interface SourceInfo {
   aspect: number;
@@ -69,6 +73,7 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
     if (entry.disposed) throw abortError();
   };
   live();
+  configureMediabunnyLogging(mediabunny);
   const options = mediaUrlSourceOptions("thumbnail");
   const input = new mediabunny.Input({
     source: new mediabunny.UrlSource(source, options),

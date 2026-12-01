@@ -1,6 +1,11 @@
 import { authoredSrcPath, resolveMediaPreviewUrl } from "../components/thumbnailUtils";
 import { TIMELINE_VIEWPORT_BUDGETS } from "./timelineViewportBudgets";
-import { mediaUrlSourceOptions, reportMediaFetchFailure, selfContainedFormats } from "./mediaFetch";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+} from "./mediaFetch";
 
 export interface MediaProbeResult {
   duration: number;
@@ -29,18 +34,10 @@ const probeQueue: Array<{
   resolve: (result: MediaProbeResult | null) => void;
 }> = [];
 
-let mediabunnyModule: typeof import("mediabunny") | null | false = null;
+let mediabunnyModule: Promise<typeof import("mediabunny") | null> | null = null;
 
-async function loadMediabunny() {
-  if (mediabunnyModule === false) return null;
-  if (mediabunnyModule) return mediabunnyModule;
-  try {
-    mediabunnyModule = await import("mediabunny");
-    return mediabunnyModule;
-  } catch {
-    mediabunnyModule = false;
-    return null;
-  }
+function loadMediabunny(): Promise<typeof import("mediabunny") | null> {
+  return (mediabunnyModule ??= import("mediabunny").catch(() => null));
 }
 
 function normalizeUrl(url: string): string {
@@ -55,6 +52,7 @@ async function probeOne(url: string): Promise<MediaProbeResult | null> {
   const mb = await loadMediabunny();
   if (!mb) return null;
 
+  configureMediabunnyLogging(mb);
   const input = new mb.Input({
     source: new mb.UrlSource(url, mediaUrlSourceOptions("probe")),
     formats: selfContainedFormats(mb),

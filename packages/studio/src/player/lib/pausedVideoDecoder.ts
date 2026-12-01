@@ -2,6 +2,8 @@ import {
   ALL_FORMATS,
   HLS,
   Input,
+  Logging,
+  LogLevel,
   UrlSource,
   VideoSample,
   VideoSampleSink,
@@ -10,7 +12,12 @@ import {
 import type { PausedVideoFrame } from "@hyperframes/core";
 import { PAUSED_FRAME_SOURCES } from "@hyperframes/core/runtime/editing-port";
 import { untaggedVideoMatrix } from "@hyperframes/parsers/media-streams";
-import { mediaUrlSourceOptions, selfContainedFormats } from "./mediaFetch";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+} from "./mediaFetch";
 import {
   previewDecodeTime,
   previewPresentationTime,
@@ -162,6 +169,7 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
     }, 10000);
   };
   const open = async (source: string): Promise<Reader> => {
+    configureMediabunnyLogging({ Logging, LogLevel });
     const options = mediaUrlSourceOptions("thumbnail");
     const input = new Input({
       source: new UrlSource(source, options),
@@ -440,7 +448,10 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
       );
       if (failure || disposed || signal.aborted) {
         for (const frame of frames) frame.release();
-        if (failure) throw failure.reason;
+        if (failure) {
+          reportMediaFetchFailure(failure.reason);
+          throw failure.reason;
+        }
         throw new DOMException("Preview cancelled", "AbortError");
       }
       return frames;

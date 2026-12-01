@@ -362,7 +362,9 @@ async function decodeMissingFrames(
       budgets.thumbnailSourceIdleMs,
     );
   } catch (error) {
-    if (timedOut(signal)) reportMediaFetchFailure(timeoutWithoutProgress());
+    if (timedOut(signal) && !(error instanceof MediaFetchError)) {
+      reportMediaFetchFailure(timeoutWithoutProgress());
+    }
     throw error;
   }
   const framesBefore = source.progress.framesFromAnyJob;

@@ -48,17 +48,15 @@ afterEach(() => {
 });
 
 describe("media probe registry", () => {
-  it("reports a failed range fetch as one typed line and records the probe as failed", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("reports a failed range fetch as one typed error and records the probe as failed", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const failure = new MediaFetchError("probe", 403, null);
     getDurationFromMetadata.mockRejectedValue(failure);
 
     await expect(probeMediaUrl("/locked.mp4")).resolves.toBeNull();
     expect(sourceRetryRules).toEqual(["function"]);
-    expect(warn.mock.calls).toEqual([
-      ["[Studio] probe range fetch failed: HTTP 403 after 0 retries"],
-    ]);
-    warn.mockRestore();
+    expect(errorLog.mock.calls).toEqual([[failure]]);
+    errorLog.mockRestore();
   });
 
   it("deduplicates and caches successful probes", async () => {

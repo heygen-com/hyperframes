@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MediaFetchError } from "./mediaFetch";
 import { createPausedVideoDecoder, type PausedVideoDecodeAsk } from "./pausedVideoDecoder";
 
 const inputs: { source: string; dispose: ReturnType<typeof vi.fn> }[] = [];
@@ -21,6 +22,8 @@ let displayScale = 1;
 vi.mock("mediabunny", () => ({
   ALL_FORMATS: [],
   HLS: {},
+  Logging: undefined,
+  LogLevel: undefined,
   UrlSource: class {
     constructor(readonly url: string) {}
   },
@@ -56,7 +59,8 @@ vi.mock("mediabunny", () => ({
     }
   },
 }));
-vi.mock("./mediaFetch", () => ({
+vi.mock("./mediaFetch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mediaFetch")>()),
   mediaUrlSourceOptions: () => ({ cancelReads }),
   selfContainedFormats: () => [],
 }));
@@ -773,4 +777,15 @@ it("draws an untagged video the way the export reads it, not as the BT.709 media
   expect(rebuilt).toEqual([]);
   expect(hd.drawWithFit).toHaveBeenCalledOnce();
   expect(tagged.drawWithFit).toHaveBeenCalledOnce();
+});
+
+it("reports an exhausted MediaFetchError once via console.error", async () => {
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failure = new MediaFetchError("thumbnail", null, "TypeError");
+  failure.setRetries(2);
+  getTrack.mockRejectedValueOnce(failure);
+  const owner = createPausedVideoDecoder();
+  await expect(owner.decode([request("broken.mp4")], signal())).rejects.toBe(failure);
+  expect(errorLog.mock.calls).toEqual([[failure]]);
+  errorLog.mockRestore();
 });

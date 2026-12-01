@@ -148,7 +148,7 @@ async function typedFetch(
   let response: Response;
   try {
     // oxlint-disable-next-line no-restricted-globals -- a media read, on the media's sockets like mediabunny's own
-    response = await fetch(input, { ...sent, signal: request.signal });
+    response = await fetch(input, { ...sent, cache: "no-store", signal: request.signal });
   } catch (error) {
     request.done();
     throw request.failure(error, asked);
@@ -236,7 +236,37 @@ export function mediaUrlSourceOptions(reader: MediaReader) {
   return { fetchFn, getRetryDelay, cancelReads, etagOf, maxCacheSize: POOLED_READER_CACHE_BYTES };
 }
 
+const RETRY_LOG_MESSAGES = new Set([
+  "Retrying failed fetch. Error:",
+  "Error while reading response stream. Attempting to resume.",
+  "Retrying range request that ended without delivering any data.",
+]);
+const configuredLoggers = new WeakSet<object>();
+
+export function configureMediabunnyLogging(mediabunny: {
+  Logging?: {
+    level: number;
+    on: (event: "error" | "warn" | "info", listener: (args: unknown[]) => void) => unknown;
+  };
+  LogLevel?: { Silent: number };
+}): void {
+  if (!("Logging" in mediabunny) || !("LogLevel" in mediabunny)) return;
+  const { Logging, LogLevel } = mediabunny;
+  if (!Logging || !LogLevel || configuredLoggers.has(Logging)) return;
+  configuredLoggers.add(Logging);
+  Logging.level = LogLevel.Silent;
+  Logging.on("error", (args) => {
+    if (typeof args[0] === "string" && RETRY_LOG_MESSAGES.has(args[0])) {
+      console.warn(...args);
+    } else {
+      console.error(...args);
+    }
+  });
+  Logging.on("warn", (args) => console.warn(...args));
+  Logging.on("info", (args) => console.info(...args));
+}
+
 export function reportMediaFetchFailure(error: unknown): void {
   if (!(error instanceof MediaFetchError)) return;
-  console.warn(`[Studio] ${error.message}`);
+  console.error(error);
 }
