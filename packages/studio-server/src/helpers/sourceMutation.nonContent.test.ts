@@ -136,7 +136,7 @@ describe("a sub-composition file keeps its composition root through every delete
     expect(out).toContain('data-composition-id="main"');
   });
 
-  // fails without the fix: a referenced template root under a composition-marked shell was deleted.
+  // A referenced template root under a composition-marked shell must survive source deletes.
   it("keeps a referenced template root under a composition-marked shell and removes mounts beside root", () => {
     const shelled = `<!doctype html><html><body><div id="shell" data-composition-id="shell"><template id="scene-template"><div id="scene-root" data-composition-id="scene-1"><div id="only" data-start="0" data-duration="4">Clip</div></div></template></div></body></html>`;
     const afterClip = removeElementsFromHtml(shelled, [{ id: "only" }]);
