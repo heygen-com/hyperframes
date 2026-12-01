@@ -227,7 +227,7 @@ import {
   roundDb,
   worstSubTimelineWaitOutcome,
 } from "./render/perfSummary.js";
-import { getCaptureStageBrowserConsole } from "./render/captureStageError.js";
+import { CaptureStageError, getCaptureStageBrowserConsole } from "./render/captureStageError.js";
 import { resolveVideoCaptureBeyondViewport } from "./render/captureBeyondViewport.js";
 import {
   type CaptureCalibrationSample,
@@ -5601,6 +5601,7 @@ async function executeRenderPipeline(input: {
           const isEncoderDeath = isRetryableEncoderDeath(err);
           const isCancellation =
             err instanceof RenderCancelledError || executionSignal.aborted === true;
+          if (err instanceof CaptureStageError && err.memoryRetryUsed) throw err;
           if (
             !shouldRetryViaPinnedFallback({
               isVerifyError,
