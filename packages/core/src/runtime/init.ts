@@ -6405,8 +6405,8 @@ export function initSandboxRuntimeModular(): void {
     for (let i = 0; i < el.buffered.length; i++)
       buffered += el.buffered.end(i) - el.buffered.start(i);
     const hold = holdsWithoutData.get(el);
-    // A same-src reload or eviction empties the buffer; growth counts from the new low.
-    if (hold !== undefined && buffered < hold.buffered) hold.buffered = buffered;
+    // A same-src reload or eviction empties a given-up clip's buffer; growth counts from the new low.
+    if (hold?.gaveUp === true && buffered < hold.buffered) hold.buffered = buffered;
     const heldLastTick =
       hold !== undefined &&
       hold.src === el.currentSrc &&
