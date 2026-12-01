@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ID_PATH, readId } from "./historyId.js";
-import { takeHistoryOwnership } from "./ownerLock.js";
+import { readPlainFile, takeHistoryOwnership } from "./ownerLock.js";
 import { openProjectHistory } from "./projectHistory.js";
 import {
   KEEP_GONE_PROJECT_HISTORY_MS,
@@ -26,7 +26,11 @@ import {
 
 vi.mock("./ownerLock.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ownerLock.js")>();
-  return { ...actual, takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership) };
+  return {
+    ...actual,
+    readPlainFile: vi.fn(actual.readPlainFile),
+    takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership),
+  };
 });
 vi.mock("./pruneHistories.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./pruneHistories.js")>();
@@ -425,5 +429,25 @@ describe("a history's close and its daily prune", () => {
     expect([existsSync(inHand!), existsSync(other!)]).toEqual([false, true]);
     expect(existsSync(join(historyRoot, ".last-prune"))).toBe(false);
     expect(pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow())).not.toBe(end);
+  });
+
+  it("a prune ended before it starts ends at once and never runs", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = await goneHistory(historyRoot);
+    vi.mocked(readPlainFile).mockClear();
+    vi.useFakeTimers({ toFake: ["setImmediate"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow());
+    // fails without the fix: the end waited for a start that frozen timers never let happen.
+    await end();
+    const next = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow());
+    expect(next).not.toBe(end);
+    await next();
+    vi.runAllTimers();
+    vi.useRealTimers();
+    await new Promise((resolve) => setImmediate(resolve));
+    // fails without the fix: a start after its end still read the day stamp and pruned.
+    expect(readPlainFile).not.toHaveBeenCalled();
+    expect(existsSync(home)).toBe(true);
   });
 });

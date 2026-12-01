@@ -258,8 +258,16 @@ export function pruneGoneProjectHistoriesDaily(
   if (running) return running;
   const stamp = join(historyRoot, LAST_PRUNE_FILE);
   let stopped = false;
+  let started = false;
+  const forget = () => {
+    if (endRunningPrune.get(historyRoot) === end) endRunningPrune.delete(historyRoot);
+  };
   const done = new Promise<void>((resolve) => setImmediate(resolve))
-    .then(() => prunedWithinADay(stamp, now))
+    .then(() => {
+      if (stopped) return true;
+      started = true;
+      return prunedWithinADay(stamp, now);
+    })
     .then(async (recent) => {
       if (recent) return;
       const run = { now, onError, budgetMs, measure: false, stopped: () => stopped };
@@ -267,10 +275,13 @@ export function pruneGoneProjectHistoriesDaily(
       if (finished) await replaceOwnFile(stamp, String(now));
     })
     .catch((error) => onError?.(error))
-    .finally(() => endRunningPrune.delete(historyRoot));
+    .finally(forget);
+  // An end before the start waits for nothing: the start sees `stopped` and never runs.
   const end = () => {
     stopped = true;
-    return done;
+    if (started) return done;
+    forget();
+    return Promise.resolve();
   };
   endRunningPrune.set(historyRoot, end);
   return end;
