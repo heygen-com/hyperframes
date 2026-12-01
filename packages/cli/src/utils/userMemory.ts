@@ -25,24 +25,34 @@ const isItem = (value: unknown): value is MemoryItem => {
   );
 };
 
-export function readMemory(): MemoryItem[] {
+const field = (parsed: unknown, key: string): unknown =>
+  typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, key) : undefined;
+
+// `nextId` outlives removals, so a number the person was shown never names a different item.
+function readMemoryFile(): { items: MemoryItem[]; nextId: number } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(memoryPath(), "utf-8"));
   } catch {
-    return [];
+    parsed = undefined;
   }
-  const items =
-    typeof parsed === "object" && parsed !== null && "items" in parsed ? parsed.items : undefined;
-  return Array.isArray(items) ? items.filter(isItem) : [];
+  const raw = field(parsed, "items");
+  const items = Array.isArray(raw) ? raw.filter(isItem) : [];
+  const stored = field(parsed, "nextId");
+  const highest = items.reduce((max, item) => Math.max(max, item.id), 0);
+  return { items, nextId: Math.max(highest + 1, Number.isInteger(stored) ? Number(stored) : 1) };
 }
 
-function writeMemory(items: MemoryItem[]): void {
+export const readMemory = (): MemoryItem[] => readMemoryFile().items;
+
+function writeMemory(items: MemoryItem[], nextId: number): void {
   const file = memoryPath();
   const tmp = `${file}.${process.pid}.tmp`;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try {
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, items }, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, nextId, items }, null, 2)}\n`, {
+      mode: 0o600,
+    });
     renameSync(tmp, file);
   } catch (error) {
     rmSync(tmp, { force: true });
@@ -73,22 +83,19 @@ export function addMemory(text: string, at = new Date()): AddMemoryResult {
   const problem = memoryTextProblem(text);
   if (problem) throw new Error(problem);
   const clean = tidyText(text);
-  const items = readMemory();
+  const { items, nextId } = readMemoryFile();
   const existing = items.find((item) => sameText(item.text, clean));
   if (existing) return { added: false, item: existing };
-  const item: MemoryItem = {
-    id: items.reduce((max, entry) => Math.max(max, entry.id), 0) + 1,
-    text: clean,
-    addedAt: at.toISOString(),
-  };
-  writeMemory([...items, item]);
+  const item: MemoryItem = { id: nextId, text: clean, addedAt: at.toISOString() };
+  writeMemory([...items, item], nextId + 1);
   return { added: true, item };
 }
 
 /** Removes the item with that id; undefined when there is none. */
 export function removeMemory(id: number): MemoryItem | undefined {
-  const items = readMemory();
+  const { items, nextId } = readMemoryFile();
   const removed = items.find((item) => item.id === id);
-  if (removed) writeMemory(items.filter((item) => item.id !== id));
+  const kept = items.filter((item) => item.id !== id);
+  if (removed) writeMemory(kept, nextId);
   return removed;
 }

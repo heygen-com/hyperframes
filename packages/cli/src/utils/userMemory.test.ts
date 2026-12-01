@@ -54,6 +54,12 @@ describe("user memory", () => {
     expect(addMemory("c").item.id).toBe(3);
   });
 
+  it("does not reuse the number of the last item removed", () => {
+    addMemory("a");
+    expect(removeMemory(1)?.text).toBe("a");
+    expect(addMemory("b").item.id).toBe(2);
+  });
+
   it("refuses empty and overlong text", () => {
     expect(memoryTextProblem("   ")).toMatch(/empty/);
     expect(memoryTextProblem("x".repeat(MEMORY_TEXT_MAX + 1))).toMatch(/under 500/);
