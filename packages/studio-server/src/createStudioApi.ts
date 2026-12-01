@@ -28,8 +28,10 @@ import { replaceWithProjectDirMissing } from "./helpers/projectDirMissing.js";
 import { isProjectRootMissing } from "./helpers/safePath.js";
 import { folderGoneOff } from "./helpers/projectDisk.js";
 import {
+  PAGE_DESTS,
   PREVIEW_ALLOWED_HOSTS_ENV,
   documentFromAnotherSite,
+  fileLoadFromAnotherSite,
   requestFromAnotherSite,
   proxyWorkFromAnotherSite,
   requestHost,
@@ -79,8 +81,6 @@ async function markPreviewForAnotherSite(c: Context) {
   c.res = new Response(marked, { status: 200, headers });
 }
 
-const FRAMED_DESTS = new Set(["document", "iframe", "frame", "embed", "object", "fencedframe"]);
-
 function withoutValidators(request: Request): Request {
   const headers = new Headers(request.headers);
   headers.delete("if-none-match");
@@ -101,7 +101,7 @@ function previewAsker(c: Context, { captures, directOpens }: PreviewSandboxing) 
 
 const loadsAsPage = (c: Context) => {
   const dest = c.req.header("sec-fetch-dest");
-  return dest === undefined || FRAMED_DESTS.has(dest);
+  return dest === undefined || PAGE_DESTS.has(dest);
 };
 
 const sandboxPreviewForAnotherSiteOrCapture =
@@ -119,7 +119,7 @@ const sandboxPreviewForAnotherSiteOrCapture =
 const sendSandboxedPagesWhereTheirLoadsAreGranted =
   (sandboxing: PreviewSandboxing, tokenFor: (id: string) => Promise<string | undefined>) =>
   async (c: Context, next: Next) => {
-    const navigates = FRAMED_DESTS.has(c.req.header("sec-fetch-dest") ?? "");
+    const navigates = PAGE_DESTS.has(c.req.header("sec-fetch-dest") ?? "");
     if (c.req.method !== "GET" || loadedThroughFrameToken(c.req.raw) || !navigates) return next();
     if (!previewAsker(c, sandboxing).anotherSite) return next();
     const token = await tokenFor(c.req.param("id") ?? "");
@@ -128,6 +128,18 @@ const sendSandboxedPagesWhereTheirLoadsAreGranted =
     c.header("Cache-Control", "no-store");
     return c.redirect(relativeTokenPath(new URL(c.req.url), token), 302);
   };
+
+async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
+  const fromAnotherSite = fileLoadFromAnotherSite({
+    ...siteHeaders(c),
+    fetchDest: c.req.header("sec-fetch-dest"),
+  });
+  if (!fromAnotherSite || loadedThroughFrameToken(c.req.raw)) return next();
+  return c.json(
+    { error: "forbidden: preview file requested by another site", why: "another_site" },
+    403,
+  );
+}
 
 async function refuseProxyWorkForAnotherSite(c: Context, next: Next) {
   const proxyWork = c.req.query(PREVIEW_PROXY_PARAM) !== undefined;
@@ -195,6 +207,7 @@ export interface StudioApiOptions extends CaptureSandboxOption {
   allowedHosts?: readonly string[];
   subCompositionDeadlineMs?: number;
   sandboxDirectOpens?: boolean;
+  refuseOtherSitesPlainFileLoads?: boolean;
 }
 
 export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOptions = {}): Hono {
@@ -223,6 +236,8 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
   );
   api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use("/projects/:id/preview/*", sandboxPreviewForAnotherSiteOrCapture(sandboxing));
+  if (options.refuseOtherSitesPlainFileLoads)
+    api.use("/projects/:id/preview/*", refusePlainFileLoadsForAnotherSite);
   api.get("/projects/:id/frame-token", async (c) => {
     if (fromAnotherSite(c))
       return c.json({ error: "forbidden: requested by another site", why: "another_site" }, 403);

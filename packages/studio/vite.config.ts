@@ -220,6 +220,7 @@ export function devProjectApi(): Plugin {
             allowedHosts: mod.previewAllowedHostsFromEnv(),
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,
+            refuseOtherSitesPlainFileLoads: true,
           });
         }
         return _api;
