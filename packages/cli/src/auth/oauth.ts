@@ -192,27 +192,30 @@ export async function startAuthorizationCodeFlow(
     fetchImpl: opts.fetchImpl,
   });
 
-  opts.signal?.throwIfAborted();
-  const user = await accountToStore(tokens, opts);
-  opts.signal?.throwIfAborted();
-  // Fresh login → clean OAuth block (no inherited refresh_token).
-  if (opts.persist !== false) await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
-  return { tokens, user };
-}
-
-/**
- * Reads whose login the browser returned, before it is stored. A login for a
- * different account than the stored one needs the person's yes. Without it,
- * or when the account cannot be read, the new login is revoked and this throws.
- */
-async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): Promise<UserInfo> {
-  const giveBack = async (): Promise<void> => {
+  try {
+    opts.signal?.throwIfAborted();
+    const user = await accountToStore(tokens, opts);
+    opts.signal?.throwIfAborted();
+    // Fresh login → clean OAuth block (no inherited refresh_token).
+    if (opts.persist !== false) await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
+    return { tokens, user };
+  } catch (err) {
+    // A login that was issued but not stored or returned is handed back.
     const { fetchImpl } = opts;
     await revokeTokens(tokens.access_token, { fetchImpl, token_type_hint: "access_token" });
     if (tokens.refresh_token) {
       await revokeTokens(tokens.refresh_token, { fetchImpl, token_type_hint: "refresh_token" });
     }
-  };
+    throw err;
+  }
+}
+
+/**
+ * Reads whose login the browser returned, before it is stored. A login for a
+ * different account than the stored one needs the person's yes. Without it,
+ * or when the account cannot be read, this throws and the caller revokes the new login.
+ */
+async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): Promise<UserInfo> {
   let user: UserInfo;
   try {
     user = await new AuthClient({ fetchImpl: opts.fetchImpl }).getCurrentUser({
@@ -222,7 +225,6 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       refreshable: false,
     });
   } catch (err) {
-    await giveBack();
     throw new Error(
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
@@ -232,7 +234,6 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
   const from = userDisplayName(stored) ?? "(unknown user)";
   const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
   if (await opts.confirmAccountSwitch?.(from, to)) return user;
-  await giveBack();
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
   );

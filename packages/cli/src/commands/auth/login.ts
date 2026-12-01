@@ -240,13 +240,27 @@ async function runOAuthLogin(): Promise<void> {
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
 }
 
-async function confirmAccountSwitch(from: string, to: string): Promise<boolean> {
+async function confirmAccountSwitch(
+  from: string,
+  to: string,
+  io: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream } = {
+    input: process.stdin,
+    output: process.stdout,
+  },
+): Promise<boolean> {
   const { createInterface } = await import("node:readline");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const rl = createInterface(io);
   const question = `You are signed in as ${terminalText(from)}. Switch to ${terminalText(to)}? [y/N] `;
-  const answer = await new Promise<string>((resolve) => rl.question(question, resolve));
-  rl.close();
-  return /^y(es)?$/i.test(answer.trim());
+  try {
+    // Input that ends never answers the question, so its end counts as "no".
+    const answer = await new Promise<string>((resolve) => {
+      rl.once("close", () => resolve(""));
+      rl.question(question, resolve);
+    });
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    rl.close();
+  }
 }
 
 /**

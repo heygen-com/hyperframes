@@ -668,6 +668,69 @@ describe("auth/oauth", () => {
       expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
     });
 
+    it("asks nothing when only the email names the same account, in another case", async () => {
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { email: "alice@example.com" },
+      });
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs({ email: "Alice@Example.com" }),
+        confirmAccountSwitch,
+      });
+
+      expect(confirmAccountSwitch).not.toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+    });
+
+    // fails without the fix: a sign-in stopped after its login was issued left that login live.
+    it("revokes the new login when the sign-in is stopped after it was issued", async () => {
+      await signedInAsAlice();
+      const stop = new AbortController();
+      const answer = signInAs({ username: "alice" });
+      const stopOnAccountRead = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/v3/users/me")) stop.abort();
+        return answer(url, init);
+      }) as typeof fetch;
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: stopOnAccountRead, signal: stop.signal }),
+      ).rejects.toThrow();
+
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: a question that failed left the new login live.
+    it("revokes the new login when the question to the person fails", async () => {
+      await signedInAsAlice();
+
+      await expect(
+        startAuthorizationCodeFlow({
+          fetchImpl: signInAs(BOB),
+          confirmAccountSwitch: async () => {
+            throw new Error("no terminal");
+          },
+        }),
+      ).rejects.toThrow("no terminal");
+
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: a login that could not be written to disk stayed live.
+    it("revokes the new login when it cannot be stored", async () => {
+      vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk full"));
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        "disk full",
+      );
+
+      expect((await readStore()).credentials.oauth).toBeUndefined();
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
     it("stores a first sign-in with its account, without asking", async () => {
       const confirmAccountSwitch = vi.fn(async () => false);
 

@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
@@ -344,6 +345,44 @@ describe("auth login", () => {
     terminal.unattended = false;
     await runCommand({});
     expect(browserAuth.start.mock.calls[0]?.[0]?.confirmAccountSwitch).toBeTypeOf("function");
+  });
+
+  describe("the question before a sign-in changes accounts", () => {
+    type Ask = (
+      from: string,
+      to: string,
+      io: { input: PassThrough; output: PassThrough },
+    ) => Promise<boolean>;
+
+    /** Asks the command's own question and gives it `typed` (null: the input just ends). */
+    async function answerTo(typed: string | null): Promise<boolean | "never answered"> {
+      terminal.unattended = false;
+      await runCommand({});
+      const ask = browserAuth.start.mock.calls[0]?.[0]?.confirmAccountSwitch as Ask;
+      const input = new PassThrough();
+      const output = new PassThrough();
+      output.resume();
+      const answered = ask("alice@example.com", "bob@example.com", { input, output });
+      if (typed === null) input.end();
+      else input.write(typed);
+      const unanswered = new Promise<"never answered">((resolve) =>
+        setTimeout(() => resolve("never answered"), 500),
+      );
+      return Promise.race([answered, unanswered]);
+    }
+
+    it.each(["y\n", "Y\n", "yes\n", " YES \n"])("takes %j as a yes", async (typed) => {
+      expect(await answerTo(typed)).toBe(true);
+    });
+
+    it.each(["n\n", "\n", "yep\n", "no\n"])("takes %j as a no", async (typed) => {
+      expect(await answerTo(typed)).toBe(false);
+    });
+
+    // fails without the fix: input that ended left the question unanswered for good.
+    it("takes input that ends as a no", async () => {
+      expect(await answerTo(null)).toBe(false);
+    });
   });
 
   it("gives the browser sign-in nobody to ask when no person is at the terminal", async () => {
