@@ -140,6 +140,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
@@ -167,6 +168,7 @@ export {
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
   applyVideoMetadataHints,
+  readChromeCpuSeconds,
 } from "./services/frameCapture.js";
 export {
   CaptureFailure,
@@ -348,6 +350,7 @@ export type {
 
 // ── Parallel rendering ─────────────────────────────────────────────────────────
 export {
+  captureMemoryRetryWorkers,
   calculateOptimalWorkers,
   computeWorkerSizing,
   selectVerifySampleIndicesForTask,
@@ -364,6 +367,7 @@ export {
   type WorkerSizingBound,
   type WorkerSizingConfig,
   type LandedFrame,
+  type ParallelCaptureHooks,
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
 } from "./services/parallelCoordinator.js";
@@ -553,6 +557,9 @@ export {
   queryElementStacking,
   measureVideoShownBoxes,
   measureVideoShownBoxRanges,
+  measureVideoShownBoxPart,
+  mergeVideoShownBoxParts,
+  type ShownBoxPart,
   type ShownBox,
   type ShownBoxRange,
   type VideoElementBounds,

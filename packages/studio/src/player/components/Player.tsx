@@ -203,20 +203,23 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         const remount = (src: string, retrying = false) => {
           if (canceled) return;
           replacement?.();
+          replacement = null;
           const retired = { iframe: shownIframe, unmount: cleanup };
-          const unmount = mount(src, retrying, (live) => {
+          let promoted = false;
+          const unmount = mount(src, retrying, (live, nextUnmount) => {
+            promoted = true;
             retired.unmount?.();
-            cleanup = unmount;
+            cleanup = nextUnmount;
             replacement = null;
             shownIframe = live;
             if (retired.iframe) announcePreviewPromoted({ retired: retired.iframe, live });
           });
-          replacement = unmount;
+          if (!promoted) replacement = unmount;
         };
         const mount = (
           src: string,
           retrying: boolean,
-          takeOver?: (live: HTMLIFrameElement) => void,
+          takeOver?: (live: HTMLIFrameElement, unmount: () => void) => void,
         ): (() => void) => {
           // Create the web component imperatively to avoid JSX custom-element typing.
           const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
@@ -257,16 +260,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             setPreviewError(message);
             setCompositionLoading(false);
           };
-          let takeOverOnLoad =
-            takeOver &&
-            (() => {
-              hideWhileLoading(player, false);
-              handFrameToRef(ref, iframe);
-              takeOver(iframe);
-            });
+          let connecting = false;
+          const isPreNavigationBlankLoad = () =>
+            connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
+          let takeOverOnLoad: (() => void) | undefined;
           const handleLoad = () => {
-            takeOverOnLoad?.();
+            if (isPreNavigationBlankLoad()) return;
+            const promote = takeOverOnLoad;
             takeOverOnLoad = undefined;
+            promote?.();
             const doc = iframe.contentDocument;
             if (doc && doc === loadedDocument) return;
             loadedDocument = doc;
@@ -314,43 +316,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             });
           };
 
-          // Attach lifecycle listeners before assigning src or connecting the
-          // custom element. A warm local iframe can otherwise finish before
-          // Studio observes its load and never initialize the timeline.
-          iframe.addEventListener("load", handleLoad);
-          player.addEventListener("click", preventToggle, { capture: true });
-          player.addEventListener("shadertransitionstate", handleShaderTransitionState);
-          player.addEventListener("ready", handleReady);
-          player.addEventListener("painted", handlePainted);
-          player.addEventListener("error", handleError);
-
-          // Sealed before the ref (useTimelinePlayer's bridge) sees the frame, never unsealed: a host may seal it too.
-          if (opaque) player.toggleAttribute("sandbox-origin", true);
-          if (opaque && carriesRuntime) player.toggleAttribute("src-carries-runtime", true);
-          if (!takeOver) {
-            shownIframe = iframe;
-            handFrameToRef(ref, iframe);
-          }
-
-          player.setAttribute("shader-capture-scale", "1");
-          player.setAttribute("shader-loading", "player");
-          player.setAttribute("low-power-idle", "");
-          player.toggleAttribute("no-load-timeout", noLoadTimeout === true && !retrying);
-          player.setAttribute("width", String(portrait ? 1080 : 1920));
-          player.setAttribute("height", String(portrait ? 1920 : 1080));
-          player.style.width = "100%";
-          player.style.height = "100%";
-          player.style.display = "block";
-          player.style.background = "transparent";
-          loadStartedAtRef.current = performance.now();
-          loadIdRef.current += 1;
-          player.setAttribute("src", src);
-          hideWhileLoading(player, !!takeOver);
-          container.appendChild(player);
-          watchPreviewFrame(iframe);
-
-          enableInteractiveIframe(player);
-
           const unmount = () => {
             iframe.removeEventListener("load", handleLoad);
             player.removeEventListener("click", preventToggle, { capture: true });
@@ -386,6 +351,55 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
               }
             }
           };
+          takeOverOnLoad =
+            takeOver &&
+            (() => {
+              hideWhileLoading(player, false);
+              handFrameToRef(ref, iframe);
+              takeOver(iframe, unmount);
+            });
+
+          // Attach lifecycle listeners before assigning src or connecting the
+          // custom element. A warm local iframe can otherwise finish before
+          // Studio observes its load and never initialize the timeline.
+          iframe.addEventListener("load", handleLoad);
+          player.addEventListener("click", preventToggle, { capture: true });
+          player.addEventListener("shadertransitionstate", handleShaderTransitionState);
+          player.addEventListener("ready", handleReady);
+          player.addEventListener("painted", handlePainted);
+          player.addEventListener("error", handleError);
+
+          // Sealed before the ref (useTimelinePlayer's bridge) sees the frame, never unsealed: a host may seal it too.
+          if (opaque) player.toggleAttribute("sandbox-origin", true);
+          if (opaque && carriesRuntime) player.toggleAttribute("src-carries-runtime", true);
+          if (!takeOver) {
+            shownIframe = iframe;
+            handFrameToRef(ref, iframe);
+          }
+
+          player.setAttribute("shader-capture-scale", "1");
+          player.setAttribute("shader-loading", "player");
+          player.setAttribute("low-power-idle", "");
+          player.toggleAttribute("no-load-timeout", noLoadTimeout === true && !retrying);
+          player.setAttribute("width", String(portrait ? 1080 : 1920));
+          player.setAttribute("height", String(portrait ? 1920 : 1080));
+          player.style.width = "100%";
+          player.style.height = "100%";
+          player.style.display = "block";
+          player.style.background = "transparent";
+          loadStartedAtRef.current = performance.now();
+          loadIdRef.current += 1;
+          player.setAttribute("src", src);
+          hideWhileLoading(player, !!takeOver);
+          connecting = true;
+          try {
+            container.appendChild(player);
+          } finally {
+            connecting = false;
+          }
+          watchPreviewFrame(iframe);
+
+          enableInteractiveIframe(player);
           return unmount;
         };
         cleanup = mount(swap.src(primed), false);
@@ -395,7 +409,9 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       return () => {
         canceled = true;
         replacement?.();
+        replacement = null;
         cleanup?.();
+        cleanup = undefined;
       };
     });
 

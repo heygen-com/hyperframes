@@ -17,12 +17,14 @@ import {
   swapToProxy,
   type MediaCodecMapEntry,
 } from "./mediaProxy";
+import { createMockTimeline } from "./runtimeSeekFixture.test-helpers";
 import { deriveCodecMapKey } from "./mediaSourceLookup";
 import { escapeCssString } from "./editingElement";
 import type { PreviewSourceFacts } from "../previewProxyBox";
 import { recordOpenedAtInPoint, unproxiedSrc } from "./proxySrc";
 
-vi.mock("./bridge", () => ({
+vi.mock("./bridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./bridge")>()),
   postRuntimeMessage: vi.fn(),
 }));
 
@@ -104,11 +106,26 @@ function postersAtLoad(el: HTMLVideoElement) {
   return posters;
 }
 
+/** jsdom's FileReader finishes on the real event loop; this one finishes within a fake clock's step. */
+class StepReader {
+  result: string | null = null;
+  error: DOMException | null = null;
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readAsDataURL(blob: Blob) {
+    void blob.arrayBuffer().then((bytes) => {
+      this.result = `data:${blob.type};base64,${Buffer.from(bytes).toString("base64")}`;
+      this.onload?.();
+    });
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response("x", { status: 206 })),
   );
+  vi.stubGlobal("FileReader", StepReader);
 });
 
 // Each runtime a test loads fresh keeps its own copy reporting: reset every one, or a late report reaches a later test.
@@ -1917,13 +1934,156 @@ describe("preview quality: lighter copies of heavy files", () => {
       ]);
     });
 
-    async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
+    // fails without the fix: the still went up only at the copy's next poll, 2 s (5 s with the queue full) after the
+    // clip came on screen, so a held clip showed nothing until then.
+    it("puts its still up on the tick it comes on screen, not at the copy's next poll", async () => {
+      const { el, showStillWhenDue } = await waitingForItsCopy(making);
+      const media = await import("./media");
+      showStillWhenDue(el, true);
+      expect(el.hasAttribute("poster")).toBe(false);
+      const clip = {
+        el,
+        start: 0,
+        mediaStart: 4,
+        duration: 10,
+        end: 10,
+        volume: null,
+        playbackRate: 1,
+      };
+      media.syncRuntimeMedia({
+        clips: [{ ...clip, loop: false, sourceDuration: null }],
+        ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
+      });
+      showStillWhenDue(el, false);
+      expect(el.hasAttribute("poster")).toBe(false);
+      showStillWhenDue(el, true);
+      expect(
+        new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
+      ).toBe("5.0");
+    });
+
+    /** A held clip inside its window in a sealed frame, each still's answer left to the test. */
+    async function sealedHeld() {
       vi.useFakeTimers();
+      vi.stubGlobal("origin", "null");
+      const answers: Array<(res: Response) => void> = [];
       let made = false;
       vi.stubGlobal(
         "fetch",
+        vi.fn((url: string) => {
+          if (String(url).includes("hf-proxy-still"))
+            return new Promise<Response>((answer) => answers.push(answer));
+          if (!String(url).includes("hf-proxy") || made)
+            return Promise.resolve(new Response("x", { status: 206 }));
+          return Promise.resolve(making());
+        }),
+      );
+      const staged = await stage({ "/video.mp4": HEAVY, "/b.mp4": HEAVY });
+      const el = staged.video();
+      staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+      const media = await import("./media");
+      const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
+      media.syncRuntimeMedia({
+        clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
+        ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
+      });
+      return { ...staged, el, answers, finish: () => (made = true) };
+    }
+
+    // fails without the fix: a job whose clip got a new source still asked for, and put up, its old source's still.
+    it("asks no still for a copy job whose clip has a new source", async () => {
+      const { el, showStillWhenDue, answers } = await sealedHeld();
+      el.setAttribute("src", "/other.mp4");
+      showStillWhenDue(el, true);
+      expect([answers.length, el.getAttribute("poster")]).toEqual([0, null]);
+    });
+
+    // fails without the fix: a sealed still answered after the clip got a new source went up as its poster.
+    it("puts up no sealed still that answers after the clip got a new source", async () => {
+      const { el, showStillWhenDue, answers } = await sealedHeld();
+      showStillWhenDue(el, true);
+      el.setAttribute("src", "/other.mp4");
+      answers[0]!(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.getAttribute("poster")).toBeNull();
+    });
+
+    // fails without the fix: the old job's cleanup cleared the new job's pending still, so the clip stayed blank.
+    it("keeps a replacement copy's pending still through the old copy's cleanup", async () => {
+      const { el, showStillWhenDue, swapToProxy, answers } = await sealedHeld();
+      showStillWhenDue(el, true);
+      el.setAttribute("src", "/b.mp4");
+      swapToProxy(el, null, "light", HEAVY);
+      await vi.advanceTimersByTimeAsync(0);
+      showStillWhenDue(el, true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      answers.at(-1)!(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect([answers.length, el.getAttribute("poster")]).toEqual([2, JPEG_STILL]);
+    });
+
+    // fails without the fix: a sealed still answered once its own copy was loading, before the copy drew, was dropped.
+    it("puts up a sealed still that answers while its own copy loads, and takes it down once the copy draws", async () => {
+      const { el, showStillWhenDue, answers, finish } = await sealedHeld();
+      showStillWhenDue(el, true);
+      finish();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(el.getAttribute("src")).toContain("hf-proxy");
+      answers[0]!(jpegStill());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(el.getAttribute("poster")).toBe(JPEG_STILL);
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.getAttribute("poster")).toBeNull();
+    });
+
+    // fails without the fix: a job started on a held clip with no src matched a new source held with no src, and
+    // loaded its old copy over the new one.
+    it("loads no copy from a job started on a held clip once the clip holds a new source", async () => {
+      const { el, swapToProxy, finish } = await sealedHeld();
+      expect(el.getAttribute("src")).toBeNull();
+      swapToProxy(el, null, "light", HEAVY);
+      await vi.advanceTimersByTimeAsync(0);
+      el.setAttribute("src", "/b.mp4");
+      swapToProxy(el, null, "light", HEAVY);
+      await vi.advanceTimersByTimeAsync(0);
+      finish();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(new URL(el.getAttribute("src")!, document.baseURI).pathname).toBe("/b.mp4");
+    });
+
+    // fails without the fix: the runtime's pass never asked, so a paused seek onto a held clip showed nothing until
+    // the copy's next poll.
+    it("puts its still up on a paused seek into its window, through the runtime's own pass", async () => {
+      const { el } = await waitingForItsCopy(making);
+      const root = document.createElement("div");
+      Object.assign(root.dataset, { compositionId: "main", root: "true", duration: "10" });
+      Object.assign(el.dataset, { start: "0", duration: "10", mediaStart: "4" });
+      document.body.append(root);
+      root.append(el);
+      window.__timelines = { main: createMockTimeline(10) };
+      const { initSandboxRuntimeModular } = await import("./init");
+      initSandboxRuntimeModular();
+      expect(el.hasAttribute("poster")).toBe(false);
+      window.__player!.seek(1);
+      expect(
+        new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
+      ).toBe("5.0");
+    });
+
+    async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
+      vi.useFakeTimers();
+      let made = false;
+      let failed = false;
+      vi.stubGlobal(
+        "fetch",
         vi.fn(async (url: string) =>
-          !String(url).includes("hf-proxy") || made ? new Response("x", { status: 206 }) : making(),
+          !String(url).includes("hf-proxy") || made
+            ? new Response("x", { status: 206 })
+            : failed
+              ? new Response("no", { status: 500 })
+              : making(),
         ),
       );
       const staged = await stage({ "/a.mp4": facts, "/b.mp4": facts });
@@ -1937,7 +2097,12 @@ describe("preview quality: lighter copies of heavy files", () => {
         for (const el of [a, b]) staged.decideFileTurn(el, el === onScreen);
         return [a.getAttribute("src"), b.getAttribute("src")];
       };
-      return { ...staged, a, b, tick, preload, proxySrc, made: () => (made = true) };
+      return {
+        ...staged,
+        ...{ a, b, tick, preload, proxySrc },
+        made: () => (made = true),
+        fail: () => (failed = true),
+      };
     }
 
     // fails without the fix: every clip near the playhead stayed held with no picture until its copy was made, so a
@@ -1965,6 +2130,95 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(a.hasAttribute("src")).toBe(false);
       expect(tick(a)).toEqual([null, null]);
       expect(tick(a)).toEqual(["/a.mp4", null]);
+    });
+
+    it("names only the clip playing its own file until its copy is made, and none once it plays the copy", async () => {
+      const { a, b, tick, made, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      expect([playsItsFileUntilCopy(a), playsItsFileUntilCopy(b)]).toEqual([true, false]);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    // fails without the fix: a failed copy left its request on record, so the film never waited on that clip again.
+    it("names none once the clip's copy fails, so the film waits on its own file again", async () => {
+      const { a, tick, fail, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    // fails without the fix: a quality round trip before the copy's next poll took the clip's turn for good, so the
+    // film waited on its own file again.
+    it("keeps the clip's turn through a preview-quality round trip while its copy is made", async () => {
+      const { a, tick, setPreviewQuality, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      setPreviewQuality(0.5);
+      tick(a);
+      setPreviewQuality(1);
+      tick(a);
+      expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
+    });
+
+    // fails without the fix: the new level's copy job held the clip playing its own file, so it kept its turn with no
+    // file at all.
+    it("keeps the clip playing its own file through a lasting quality change while the new copy is made", async () => {
+      const { a, tick, made, setPreviewQuality, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      tick(a);
+      expect([a.getAttribute("src"), playsItsFileUntilCopy(a)]).toEqual(["/a.mp4", true]);
+
+      made();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(params(a).get("hf-proxy-light")).toBe("1");
+    });
+
+    /** `a` plays its own file, a lasting quality change starts its new copy, then `a` leaves the screen and is held. */
+    async function heldAfterItsTurn() {
+      const fixture = await twoHeldOnScreen();
+      const { a, b, tick, setPreviewQuality } = fixture;
+      tick(a);
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      tick(b);
+      expect([a.getAttribute("src"), fixture.proxySrc.heldForCopy.has(a)]).toEqual([null, true]);
+      return fixture;
+    }
+    const proxyAsks = (path: string) =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url]) => new URL(String(url), document.baseURI))
+        .filter((url) => url.pathname === path && url.searchParams.has("hf-proxy-box"))
+        .map((url) => url.searchParams.get("hf-proxy-box"));
+
+    // fails without the fix: a job releases only a hold it took itself, so a failed copy left the clip with no file.
+    it("gives the clip its file back when its new copy fails after it was held off screen", async () => {
+      const { a, fail, proxySrc } = await heldAfterItsTurn();
+      fail();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([a.getAttribute("src"), proxySrc.heldForCopy.has(a)]).toEqual(["/a.mp4", false]);
+    });
+
+    // fails without the fix: the 50% job ended with the clip still held, so the 25% copy was never asked for.
+    it("asks for the next level's copy when the quality changes again while the clip is held", async () => {
+      const { setPreviewQuality } = await heldAfterItsTurn();
+      const before = new Set(proxyAsks("/a.mp4"));
+      setPreviewQuality(0.25);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(proxyAsks("/a.mp4").filter((box) => !before.has(box))).not.toEqual([]);
+    });
+
+    // fails without the fix: a new source kept the old one's request on record until the old job looked again.
+    it("names none once the page gives the clip another source", async () => {
+      const { a, tick, playsItsFileUntilCopy } = await twoHeldOnScreen();
+      tick(a);
+      a.setAttribute("src", "/c.mp4");
+      expect(playsItsFileUntilCopy(a)).toBe(false);
     });
 
     it("still swaps the clip that played its own file to its copy once the copy is made", async () => {

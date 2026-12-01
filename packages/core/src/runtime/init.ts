@@ -130,7 +130,9 @@ import {
   isRenderMode,
   maybeProxyProactively,
   standInCaptureStill,
+  showStillWhenDue,
   decideFileTurn,
+  playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
   retryPreviewCopies,
@@ -191,7 +193,8 @@ import {
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
-import { createColorGradingRuntime, type RuntimeColorGradingApi } from "./colorGrading";
+import { createColorGradingRuntime } from "./colorGrading";
+import type { RuntimeColorGradingApi } from "./colorGradingApi";
 import { COLOR_GRADING_AUTHORED_OPACITY_ATTR } from "../colorGrading";
 import { initVfx, paintVfx, rebuildLostVfx } from "./vfx";
 import { watchSceneWebglContexts } from "./webglContextRecovery";
@@ -3636,7 +3639,10 @@ export function initSandboxRuntimeModular(): void {
           currentTime,
           loadsAhead && dueAtLoopStart(rawNode, visibleAt),
         );
-      if (isMediaElement(rawNode)) standInCaptureStill(rawNode, isVisibleNow);
+      if (isMediaElement(rawNode)) {
+        standInCaptureStill(rawNode, isVisibleNow);
+        showStillWhenDue(rawNode, isVisibleNow);
+      }
       if (!isMediaElement(rawNode) && !isImageElement(rawNode)) decidedTimedClip = true;
       if (isVideoElement(rawNode) || isImageElement(rawNode)) {
         colorGradingRuntime?.setSourceVisibility(rawNode, isVisibleNow);
@@ -6245,9 +6251,9 @@ export function initSandboxRuntimeModular(): void {
   };
 
   // A held film plays nothing, yet a clip that has played keeps its response open once it has buffered
-  // enough, and the bytes it has not read count against the connection every file shares: the clip the
-  // hold waits for then gets none. Each such clip reloads at preload metadata, which the browser ends
-  // once the clip can play, and the hold waits for it too. WebKit keeps its own hold-back.
+  // enough, and its unread bytes count against the connection every file shares: the waited clip gets none.
+  // Each such clip but a video (a reload drops its picture) reloads at preload metadata, which the browser
+  // ends once the clip can play, and the hold waits for it too. WebKit keeps its own hold-back.
   const reloadPlayedClipsForHold = (
     time: number,
     waitingFor: HTMLMediaElement[],
@@ -6260,6 +6266,7 @@ export function initSandboxRuntimeModular(): void {
           isInClipWindow(time, start, end) &&
           isPlayableTrack(el) &&
           el.played.length > 0 &&
+          !isVideoElement(el) &&
           !webAudio.ownsElement(el),
       )
       .map((clip) => {
@@ -6422,6 +6429,7 @@ export function initSandboxRuntimeModular(): void {
               !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
+              !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
               !webAudio.ownsElement(el),
           )

@@ -1,4 +1,5 @@
-import { DEFAULT_CONFIG } from "@hyperframes/engine";
+import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { publicRequest } from "@hyperframes/engine/public-network";
 import { CheckCopiesUnfinishedError, COPY_BUDGET_MS, type CheckDeadline } from "./checkDeadline.js";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
 import { logCheckProgress } from "./checkProgress.js";
@@ -37,7 +38,13 @@ import {
   type TextRegion,
 } from "../commands/contrast-measure.js";
 import { screenshotOnBlankPage } from "./blankPageShot.js";
-import { createFrameComparer, framePixels, isOneColor, type FramePixels } from "./framePixels.js";
+import {
+  createFrameComparer,
+  cropFrame,
+  framePixels,
+  isOneColor,
+  type FramePixels,
+} from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
@@ -90,6 +97,7 @@ import type {
   CheckGeometryCandidate,
   CheckOptions,
   CheckSeverity,
+  ComponentFinding,
   ContrastAuditEntry,
   ContrastCapture,
   CraftFilm,
@@ -531,7 +539,7 @@ export async function runBrowserCheck(
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
     const broken = await abortedImagesStillBroken(page, merged);
-    const unreachable = await networkChangesStillFailing(merged);
+    const unreachable = await networkChangesStillFailing(merged, server.url);
     return {
       ...result,
       ...(mediaCopies && { mediaCopies }),
@@ -677,6 +685,7 @@ export function mergeHelperDrafts(primary: SampleWindow, helper: SampleWindow): 
  * (the main grid session already closed by the time findings are shaped) and
  * re-seeks to each finding's sample time — renders are deterministic, so a
  * fresh page at the same time reproduces the same pixels the grid audited.
+ * A request that carries its own frame is cropped from it instead.
  */
 export async function captureFindingCrops(
   project: ProjectDir,
@@ -684,10 +693,19 @@ export async function captureFindingCrops(
   requests: CheckFindingCropRequest[],
   deadline?: CheckDeadline,
 ): Promise<string[]> {
-  if (requests.length === 0) return [];
+  const seeking = requests.filter((request) => request.frame === undefined);
+  const cropped = requests.flatMap(({ frame, bbox, filename }) => {
+    if (frame === undefined) return [];
+    const pixels = framePixels(frame);
+    const region = padCropRegion(bbox, pixels, DEFAULT_ZOOM_PADDING_PX);
+    const path = join(checkSnapshotDirectory(project.dir), filename);
+    writeFileSync(path, cropFrame(pixels, region, DEFAULT_ZOOM_SCALE));
+    return [path];
+  });
+  if (seeking.length === 0) return cropped;
   return withFindingCapturePage(project, options, deadline, "crops", async (page, snapshotDir) => {
     const written: string[] = [];
-    for (const request of requests) {
+    for (const request of seeking) {
       await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
       const canvas = await page.evaluate(() => ({
         width: window.innerWidth,
@@ -698,7 +716,7 @@ export async function captureFindingCrops(
       writeFileSync(join(snapshotDir, request.filename), buffer);
       written.push(join(snapshotDir, request.filename));
     }
-    return written;
+    return [...written, ...cropped];
   });
 }
 
@@ -732,8 +750,10 @@ export async function captureFindingFrames(
         deadline?.enter("frames");
         await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
         const buffer = await page.screenshot({ type: "png", optimizeForSpeed: true });
-        writeFileSync(join(snapshotDir, request.filename), buffer);
-        written.push(join(snapshotDir, request.filename));
+        if (!request.unused) {
+          writeFileSync(join(snapshotDir, request.filename), buffer);
+          written.push(join(snapshotDir, request.filename));
+        }
         if (!inspector) continue;
         for (const target of request.inspect ?? []) {
           deadline?.enter("frames");
@@ -970,26 +990,95 @@ function decodedPath(url: URL | undefined): string | undefined {
 }
 
 const IMAGE_DECODE_CAP_MS = 5000;
+const NETWORK_RECHECK_TIMEOUT_MS = 5000;
+const MAX_NETWORK_RECHECK_REDIRECTS = 5;
+const NETWORK_RECHECK_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+export const MAX_NETWORK_RECHECKS = 100;
 
-export async function networkChangesStillFailing(drafts: RuntimeDraft[]): Promise<Set<string>> {
+function parseRecheckHttpUrl(raw: string | undefined, base?: URL): URL | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw, base);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function sendRecheckHop(
+  target: URL,
+  pageOrigin: string | undefined,
+  allowPageServer: boolean,
+  restricted: boolean,
+  signal: AbortSignal,
+): Promise<Response> {
+  const ownPageOrigin = allowPageServer && target.origin === pageOrigin ? pageOrigin : undefined;
+  const headers: Record<string, string> = { Range: "bytes=0-0" };
+  if (ownPageOrigin) headers.Referer = `${ownPageOrigin}/`;
+  return restricted && !ownPageOrigin
+    ? publicRequest(target, { headers, signal }, null)
+    : fetch(target.href, { headers, redirect: "manual", signal });
+}
+
+async function networkChangeUrlStillFailing(
+  rawUrl: string,
+  pageOrigin: string | undefined,
+  restricted: boolean,
+): Promise<boolean> {
+  let target = parseRecheckHttpUrl(rawUrl);
+  if (!target) return true;
+  const allowPageServer = pageOrigin !== undefined && target.origin === pageOrigin;
+  const signal = AbortSignal.timeout(NETWORK_RECHECK_TIMEOUT_MS);
+  try {
+    for (let redirects = 0; redirects <= MAX_NETWORK_RECHECK_REDIRECTS; redirects++) {
+      const response = await sendRecheckHop(
+        target,
+        pageOrigin,
+        allowPageServer,
+        restricted,
+        signal,
+      );
+      const isRedirect = NETWORK_RECHECK_REDIRECT_STATUSES.has(response.status);
+      const location = isRedirect ? (response.headers.get("location") ?? undefined) : undefined;
+      await response.body?.cancel().catch(() => {});
+      if (!isRedirect) return response.status >= 400;
+      target = parseRecheckHttpUrl(location, target);
+      if (!target) return true;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function networkChangesStillFailing(
+  drafts: RuntimeDraft[],
+  pageServerUrl?: string,
+): Promise<Set<string>> {
   const urls = [
     ...new Set(drafts.filter((draft) => draft.networkChanged).map((draft) => draft.url ?? "")),
   ];
+  if (urls.length === 0) return new Set();
+  if (urls.length > MAX_NETWORK_RECHECKS) {
+    console.error(
+      `[hyperframes] check: ${urls.length - MAX_NETWORK_RECHECKS} of ${urls.length} requests cut by a network change were not tried again`,
+    );
+  }
+  const pageOrigin = parseRecheckHttpUrl(pageServerUrl)?.origin;
+  const restricted = resolveRestrictPageNetwork();
   const failing = await Promise.all(
-    urls.map(async (url) => {
-      try {
-        const response = await fetch(url, {
-          headers: { Range: "bytes=0-0", Referer: `${new URL(url).origin}/` },
-          signal: AbortSignal.timeout(5000),
-        });
-        await response.body?.cancel();
-        return response.status >= 400;
-      } catch {
-        return true;
-      }
-    }),
+    urls
+      .slice(0, MAX_NETWORK_RECHECKS)
+      .map((url) => networkChangeUrlStillFailing(url, pageOrigin, restricted)),
   );
-  return new Set(urls.filter((_, i) => failing[i]));
+  return new Set(urls.filter((_, i) => failing[i] ?? true));
 }
 
 async function abortedImagesStillBroken(page: Page, drafts: RuntimeDraft[]): Promise<Set<string>> {
@@ -1092,13 +1181,7 @@ export function createPageDriver(
       else sampleLog[phase] = sampleLog.drafts.length;
     },
     matchComponents: (components, findings) =>
-      page.evaluate(matchComponentFindings, {
-        components,
-        findings: findings.map(({ selector, containerSelector }: ComponentFinding) => ({
-          selector,
-          containerSelector,
-        })),
-      }),
+      page.evaluate(matchComponentFindings, { components, findings }),
     getDuration: () => getCompositionDuration(page),
     hasNoTimelineDeclaration: () => hasNoTimelineDeclaration(page),
     getTransitionBoundaries: () => collectTweenBoundaries(page),
@@ -1834,16 +1917,20 @@ async function collectContrast(
 ): Promise<ContrastCapture> {
   let prepared: PreparedContrast[] = [];
   try {
-    const candidates = await prepareContrast(page, time);
+    const raw = await prepareContrast(page, time);
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
-    prepared = parsePreparedContrast(candidates, motion);
-    if (prepared.length === 0 && !snapshotAnnotations) return { entries: [] };
+    prepared = parsePreparedContrast(raw, motion, time);
+    if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
     // Measured with the glyphs hidden, so the annotated overview below is always a second shot.
     const { shot, region } = await measurementShot(page, prepared);
     await restoreContrastPaint(page);
     const pixels = shot === null ? null : framePixels(shot);
-    const entries = prepared.flatMap((entry) => contrastEntry(entry, pixels, region));
-    if (!snapshotAnnotations) return { entries };
+    const measured = prepared.map((entry) => contrastEntry(entry, pixels, region));
+    const entries = measured.flat();
+    const candidates = prepared.flatMap(({ candidate, anchor }, index) =>
+      !candidate.knownBackdrop || measured[index]?.some((entry) => !entry.wcagAA) ? [anchor] : [],
+    );
+    if (!snapshotAnnotations) return { entries, candidates };
     const overviewShot = await page.screenshot({ encoding: "base64", type: "png" });
     if (typeof overviewShot !== "string") throw new Error("Overview screenshot was not base64");
     // Contrast failures are only known once measurement above completes, so
@@ -1854,7 +1941,7 @@ async function collectContrast(
       ...contrastFailureAnnotations(entries, snapshotAnnotations.length),
     ];
     const pngBase64 = await captureOverviewShot(page, annotations, overviewShot);
-    return { entries, pngBase64 };
+    return { entries, candidates, pngBase64, plainBase64: overviewShot };
   } finally {
     await restoreContrastPaint(page).catch(() => undefined);
   }
@@ -1911,13 +1998,12 @@ function contrastFailureAnnotations(
 }
 
 /** The overview frame with each finding's box drawn on it, on a page of its own: which texts failed
- * contrast is read from pixels, so the boxes never enter the composition's page. */
+ * contrast is read from pixels, so the boxes never enter the composition's page, and that page opens even for none. */
 export async function captureOverviewShot(
   page: Page,
   annotations: CheckAnnotationBox[],
   overviewShot: string,
 ): Promise<string> {
-  if (annotations.length === 0) return overviewShot;
   return screenshotOnBlankPage(page, async (blank) => {
     await blank.setContent(
       `<body style="margin:0"><img style="display:block;width:100vw" src="data:image/png;base64,${overviewShot}">`,
@@ -2039,12 +2125,15 @@ function textRegion(
 function parsePreparedContrast(
   raw: unknown[],
   motion: (ContrastMotionSample | null)[],
+  sampledTime: number,
 ): PreparedContrast[] {
   return raw.flatMap((value, index) => {
     if (!isRecord(value)) return [];
     const candidate = parseContrastCandidate(Reflect.get(value, "candidate"));
     const anchor = parseAnchor(Reflect.get(value, "anchor"));
-    return candidate && anchor ? [{ candidate, anchor, motion: motion[index] ?? null }] : [];
+    return candidate && anchor
+      ? [{ candidate, anchor: { ...anchor, time: sampledTime }, motion: motion[index] ?? null }]
+      : [];
   });
 }
 
@@ -2331,9 +2420,6 @@ function urlPath(url: string): string {
     return url;
   }
 }
-
-/** All of a finding the page is handed. */
-export type ComponentFinding = Pick<CheckFinding, "selector"> & { containerSelector?: string };
 
 export function matchComponentFindings({
   components,

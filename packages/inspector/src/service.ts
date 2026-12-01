@@ -42,11 +42,8 @@ import {
   NO_FRAMING_HEADERS,
   servableProjectFile,
 } from "./pageServer";
-import {
-  PREVIEW_FOR_ANOTHER_SITE_META,
-  serviceWorkerScriptFetch,
-} from "../../core/src/studioPreviewMark";
-import { insertWhereScriptsFirstRun } from "../../core/src/compiler/htmlDocument";
+import { serviceWorkerScriptFetch } from "../../core/src/studioPreviewMark";
+import { markForAnotherSite } from "../../core/src/compiler/htmlDocument";
 import { Sources, fingerprint } from "./sources";
 import type { InspectRequest, Snippet } from "./types";
 import { foreignWritablePath, trustedCacheRoot } from "../../core/src/cacheDir";
@@ -241,12 +238,11 @@ export class Inspector {
     });
     if (fingerprint(this.project) !== digest)
       throw new Error("source_changed_during_load: retry against a stable project");
-    const servedHtml = insertWhereScriptsFirstRun(
+    const servedHtml = markForAnotherSite(
       html.replace(
         'data-hyperframes-preview-runtime="1" src=""',
         'data-hyperframes-preview-runtime="1" src="/__hf-runtime.js"',
       ),
-      `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
     );
     const serve: PageHandler = (req, res) => {
       if (!this.host || !isOwnPageHost(req.headers.host, this.host.port))

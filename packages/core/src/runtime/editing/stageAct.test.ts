@@ -515,3 +515,55 @@ describe("removed ghosts", () => {
     ).toEqual([]);
   });
 });
+
+describe("a hold read after it expired", () => {
+  const act = { key: "#a", hfId: "a", borrow: ["opacity"], draw: { styles: { opacity: "0" } } };
+  const until = (expiresAt: number, acts: unknown[] = [act]) =>
+    parseStageActParams({ op: "hold", acts, deferred: true, caretColor: "#fff", expiresAt });
+  const page = () => {
+    document.body.innerHTML = `<p data-hf-id="a">A</p>`;
+    const el = document.querySelector<HTMLElement>("p")!;
+    sized(el);
+    return el;
+  };
+
+  it("changes nothing on the page and answers late", () => {
+    const el = page();
+    expect(run(until(Date.now() - 1), fakePort())).toEqual({ op: "late" });
+    expect(el.getAttribute("style")).toBeNull();
+    el.style.visibility = "hidden";
+    el.style.visibility = "";
+    expect(run(parseStageActParams({ op: "ready", keys: ["#a"] }), fakePort())).toEqual({
+      op: "ready",
+      held: [],
+    });
+  });
+
+  it("leaves what the frame already holds alone", () => {
+    const el = page();
+    const port = fakePort();
+    run(until(Date.now() + 1000), port);
+    expect(el.style.opacity).toBe("0");
+    expect(run(until(Date.now() - 1, []), port)).toEqual({ op: "late" });
+    expect(el.style.opacity).toBe("0");
+  });
+
+  it("is read at the moment the frame gets to it, not when it was sent", () => {
+    vi.useFakeTimers();
+    const el = page();
+    const sent = until(Date.now() + 240);
+    vi.setSystemTime(Date.now() + 240);
+    expect(run(sent, fakePort())).toEqual({ op: "late" });
+    expect(el.style.opacity).toBe("");
+  });
+
+  it("holds as ever with no expiry", () => {
+    const el = page();
+    run(hold([act], true), fakePort());
+    expect(el.style.opacity).toBe("0");
+  });
+
+  it.each([NaN, Infinity, "1", null])("refuses %s as its expiry", (expiresAt) => {
+    expect(until(expiresAt as number)).toBeNull();
+  });
+});

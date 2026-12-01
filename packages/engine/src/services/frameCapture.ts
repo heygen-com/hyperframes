@@ -250,6 +250,8 @@ export interface CaptureSession {
   scriptLoadFailures: string[];
   /** Closed origin and error of each of `scriptLoadFailures`, same order. */
   scriptLoadCauses?: ScriptLoadCause[];
+  /** A fetch or XHR failed or answered HTTP >= 400: a throw after it may not repeat. */
+  dataRequestFailed?: boolean;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
@@ -2758,7 +2760,9 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
   const outcome = session.subTimelineWaitOutcome;
   if (outcome === "ready" || !outcome) return;
   const threwThenTimedOut =
-    session.pageErrors.length > 0 && session.scriptLoadFailures.length === 0;
+    session.pageErrors.length > 0 &&
+    session.scriptLoadFailures.length === 0 &&
+    !session.dataRequestFailed;
   const scriptFailure = isScriptFailure(session);
   const sources = [...session.scriptLoadFailures, ...session.pageErrors];
   const loadCauses = session.scriptLoadCauses ?? [];
@@ -2810,6 +2814,7 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
         timeoutMs,
         sources,
         pendingCompositionIds: [...pending],
+        ...(scriptFailure ? { scriptThrew: threwThenTimedOut } : {}),
       },
     },
   ]);
@@ -3096,6 +3101,10 @@ function scriptLoadCauseSuffix(causes: readonly ScriptLoadCause[]): string {
 
 const CANCELLED_BY_THE_PAGE_NOT_REFUSED = "net::ERR_ABORTED";
 
+function isDataRequest(resourceType: string): boolean {
+  return resourceType === "fetch" || resourceType === "xhr";
+}
+
 export function recordFailedRequest(
   session: CaptureSession,
   request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure">,
@@ -3103,12 +3112,15 @@ export function recordFailedRequest(
   const resourceType = request.resourceType();
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
-  if (resourceType === "script" && failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
-    recordScriptLoadFailure(
-      session,
-      url,
-      classifyScriptLoadCause(url, session.serverUrl, failureText),
-    );
+  if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
+    if (isDataRequest(resourceType)) session.dataRequestFailed = true;
+    if (resourceType === "script") {
+      recordScriptLoadFailure(
+        session,
+        url,
+        classifyScriptLoadCause(url, session.serverUrl, failureText),
+      );
+    }
   }
   if (shouldIgnoreRequestFailureDiagnostic({ resourceType, url, failureText })) return;
   appendBrowserDiagnostic(
@@ -3264,6 +3276,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
       return;
     }
 
+    if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
         session,
@@ -5435,10 +5448,23 @@ export async function readChromePids(
   browserPid: number | undefined,
   createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
 ): Promise<ChromePids> {
+  return classifyChromeProcesses(browserPid, await readProcessInfo(createBrowserCdpSession));
+}
+
+/** CPU seconds each of the browser's processes has used since it started, by pid. */
+export async function readChromeCpuSeconds(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<Map<number, number>> {
+  const rows = await readProcessInfo(createBrowserCdpSession);
+  return new Map(rows.map((row) => [row.id, row.cpuTime]));
+}
+
+async function readProcessInfo(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<readonly CdpProcessInfoRow[]> {
   const cdp = await createBrowserCdpSession();
   try {
-    const info = await cdp.send("SystemInfo.getProcessInfo");
-    return classifyChromeProcesses(browserPid, info.processInfo);
+    return (await cdp.send("SystemInfo.getProcessInfo")).processInfo;
   } finally {
     await cdp.detach().catch(() => {});
   }
@@ -5589,11 +5615,33 @@ async function captureAccumulatedFrame(
   };
 }
 
+function absoluteFrameIndex(time: number, fps: CaptureOptions["fps"]): number {
+  return Math.floor(time * fpsToNumber(fps) + 1e-9);
+}
+
 function framesAreStatic(staticFrames: ReadonlySet<number>, from: number, to: number): boolean {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) return false;
   for (let frame = from; frame <= to; frame++) {
     if (!staticFrames.has(frame)) return false;
   }
   return true;
+}
+
+function recordLastEncodeResult(
+  session: CaptureSession,
+  absFrameIndex: number,
+  encodeResult: Promise<Buffer>,
+): void {
+  if (!session.staticFrames) return;
+  session.lastEncodeResult = encodeResult;
+  session.lastEncodeResultFrame = absFrameIndex;
+}
+
+export function clearStaticDedupAnchor(session: CaptureSession): void {
+  session.lastFrameBuffer = undefined;
+  session.lastFrameAbsoluteIndex = undefined;
+  session.lastEncodeResult = undefined;
+  session.lastEncodeResultFrame = undefined;
 }
 
 async function captureFrameCore(
@@ -5618,7 +5666,7 @@ async function captureFrameCore(
   // capturePerf.frames (that would dilute the per-frame timing averages).
   // Use the SAME floor+epsilon idiom as quantizeTimeToFrame so the dedup lookup agrees
   // with the frame the seek actually lands on, even if `time` ever isn't exactly i/fps.
-  const absFrameIndex = Math.floor(time * fpsToNumber(options.fps) + 1e-9);
+  const absFrameIndex = absoluteFrameIndex(time, options.fps);
   if (
     session.staticFrames?.has(absFrameIndex) &&
     session.lastFrameBuffer &&
@@ -5791,26 +5839,19 @@ export async function captureFrameToBufferPipelined(
   const startTime = Date.now();
   assertNotRiskFrame(session, frameIndex);
 
-  // Task B: static-frame dedup (worker path). Reuse the prior frame's encode result
-  // and skip the seek + drawElement + encode entirely. Same predicate as the serial
-  // path; clip-cut frames are excluded from staticFrames so they always capture.
-  if (session.staticFrames?.has(frameIndex) && session.lastEncodeResult) {
-    // Reuse is valid only when EVERY frame in (lastEncodeResultFrame, i] is
-    // predicted-static — then all of them (and the reused buffer) share the
-    // same pixels. Sequential capture reduces to has(i) (gap = {i}); the
-    // interleaved parallel stride makes the gap N frames wide.
-    const lastIdx = session.lastEncodeResultFrame ?? frameIndex - 1;
-    const gapStatic = framesAreStatic(session.staticFrames, lastIdx + 1, frameIndex);
-    if (gapStatic) {
-      session.staticDedupCount = (session.staticDedupCount ?? 0) + 1;
-      session.capturePerf.frames += 1;
-      // Advance the watermark on reuse too, not just on real captures — the
-      // gap-check above starts from lastEncodeResultFrame, so leaving it
-      // pinned to the last REAL capture makes every consecutive reuse rescan
-      // an ever-widening window instead of just the one new frame (review).
-      session.lastEncodeResultFrame = frameIndex;
-      return { encodeResult: session.lastEncodeResult, captureTimeMs: Date.now() - startTime };
-    }
+  // Static-frame dedup (worker path): reuse only when lastEncodeResultFrame is known
+  // and every frame in (lastEncodeResultFrame, absFrameIndex] is predicted-static.
+  const absFrameIndex = absoluteFrameIndex(time, options.fps);
+  if (
+    session.staticFrames?.has(absFrameIndex) &&
+    session.lastEncodeResult &&
+    session.lastEncodeResultFrame !== undefined &&
+    framesAreStatic(session.staticFrames, session.lastEncodeResultFrame + 1, absFrameIndex)
+  ) {
+    session.staticDedupCount = (session.staticDedupCount ?? 0) + 1;
+    session.capturePerf.frames += 1;
+    recordLastEncodeResult(session, absFrameIndex, session.lastEncodeResult);
+    return { encodeResult: session.lastEncodeResult, captureTimeMs: Date.now() - startTime };
   }
 
   try {
@@ -5854,11 +5895,7 @@ export async function captureFrameToBufferPipelined(
     session.capturePerf.totalMs += captureTimeMs;
     session.capturePerf.frameMs.push(captureTimeMs);
 
-    // Task B: retain this encode result so a following static frame can reuse it.
-    if (session.staticFrames) {
-      session.lastEncodeResult = encodeResult;
-      session.lastEncodeResultFrame = frameIndex;
-    }
+    recordLastEncodeResult(session, absFrameIndex, encodeResult);
 
     return { encodeResult, captureTimeMs };
   } catch (captureError) {
@@ -5997,14 +6034,17 @@ export async function captureFramesBatchPipelined(
   }
 
   const results: Array<{ frameIndex: number; encodeResult: Promise<Buffer> }> = [];
+  let lastBatchAnchor: { time: number; encodeResult: Promise<Buffer> } | undefined;
   for (let i = 0; i < okCount; i++) {
     const frameIndex = frameIndices[i];
     const encodeResult = encodeResults[i];
     if (frameIndex === undefined || !encodeResult) break;
-    results.push({
-      frameIndex,
-      encodeResult: asDrawElementCaptureFailure(frameIndex, encodeResult),
-    });
+    const wrapped = asDrawElementCaptureFailure(frameIndex, encodeResult);
+    results.push({ frameIndex, encodeResult: wrapped });
+    const time = times[i];
+    if (time !== undefined) {
+      lastBatchAnchor = { time, encodeResult: wrapped };
+    }
   }
 
   if (failedAt !== null) {
@@ -6022,6 +6062,13 @@ export async function captureFramesBatchPipelined(
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
       throw new DrawElementCaptureError(frameIndices[failedAt] ?? failedAt, reason, error);
     } else {
+      if (lastBatchAnchor) {
+        recordLastEncodeResult(
+          session,
+          absoluteFrameIndex(lastBatchAnchor.time, options.fps),
+          lastBatchAnchor.encodeResult,
+        );
+      }
       console.error(
         terminalText(
           `[engine] fast capture: batch produce failed at frame ` +
@@ -6037,11 +6084,13 @@ export async function captureFramesBatchPipelined(
         results.push({ frameIndex, encodeResult });
       }
     }
+  } else if (lastBatchAnchor) {
+    recordLastEncodeResult(
+      session,
+      absoluteFrameIndex(lastBatchAnchor.time, options.fps),
+      lastBatchAnchor.encodeResult,
+    );
   }
-
-  // Task B: retain the last encode result so a following static frame can reuse it.
-  const last = results[results.length - 1];
-  if (session.staticFrames && last) session.lastEncodeResult = last.encodeResult;
 
   return results;
 }
@@ -6099,6 +6148,8 @@ export async function discardWarmupCapture(
   const dedupCountBefore = session.staticDedupCount;
   const lastFrameBufferBefore = session.lastFrameBuffer;
   const lastFrameAbsoluteIndexBefore = session.lastFrameAbsoluteIndex;
+  const lastEncodeResultBefore = session.lastEncodeResult;
+  const lastEncodeResultFrameBefore = session.lastEncodeResultFrame;
   try {
     await innerCapture(session, frameIndex, time);
   } finally {
@@ -6111,6 +6162,8 @@ export async function discardWarmupCapture(
     session.staticDedupCount = dedupCountBefore;
     session.lastFrameBuffer = lastFrameBufferBefore;
     session.lastFrameAbsoluteIndex = lastFrameAbsoluteIndexBefore;
+    session.lastEncodeResult = lastEncodeResultBefore;
+    session.lastEncodeResultFrame = lastEncodeResultFrameBefore;
   }
 }
 
@@ -6208,12 +6261,9 @@ export async function prepareCaptureSessionForReuse(
   };
   session.beginFrameHasDamageCount = 0;
   session.beginFrameNoDamageCount = 0;
-  // Reset per-render dedup state so a buffer captured by the prior render/probe can't
-  // bleed into this render's first static frame. staticFrames (the armed set) is left
-  // intact: it's keyed in absolute frames and stays valid for a same-composition reuse;
-  // lastFrameBuffer must be re-seeded by this render's first fresh capture.
-  session.lastFrameBuffer = undefined;
-  session.lastFrameAbsoluteIndex = undefined;
+  // Reset per-render dedup anchors so a buffer captured by a prior render/probe
+  // cannot bleed into this render's first static frame.
+  clearStaticDedupAnchor(session);
   session.staticDedupCount = 0;
   await armDeferredStaticDedup(session);
 }

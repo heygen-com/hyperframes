@@ -381,12 +381,12 @@ export async function captionImagesWithGemini(
     provider
   ];
   // Override per provider via HYPERFRAMES_OPENROUTER_MODEL / HYPERFRAMES_VERTEX_MODEL /
-  // HYPERFRAMES_GEMINI_MODEL. Vertex publishes a different model set than the Gemini API —
-  // the API's flash-lite preview id is not resolvable there — so it carries its own default.
+  // HYPERFRAMES_GEMINI_MODEL. Vertex publishes a different model set than the Gemini API,
+  // so it carries its own default.
   const model = {
     openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || "google/gemini-3.1-flash-lite",
     vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-2.5-flash",
-    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite-preview",
+    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite",
   }[provider];
   const requestTimeoutMs = resolveVisionRequestTimeoutMs();
   for (const name of visionCredential() ?? []) {

@@ -108,6 +108,7 @@ import {
   explainDrawElementDisabled,
   chromeMajorCeiling,
   scaleProtocolTimeoutForComposition,
+  captureMemoryRetryWorkers,
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
@@ -123,6 +124,7 @@ import {
   type ChromaSubsampling,
   type MotionBlurOptions,
   type PageMotionBlurSummary,
+  type ParallelCaptureHooks,
 } from "@hyperframes/engine";
 import {
   referenceBackgroundResult,
@@ -225,7 +227,7 @@ import {
   roundDb,
   worstSubTimelineWaitOutcome,
 } from "./render/perfSummary.js";
-import { getCaptureStageBrowserConsole } from "./render/captureStageError.js";
+import { CaptureStageError, getCaptureStageBrowserConsole } from "./render/captureStageError.js";
 import { resolveVideoCaptureBeyondViewport } from "./render/captureBeyondViewport.js";
 import {
   type CaptureCalibrationSample,
@@ -591,6 +593,7 @@ export interface RenderPerfSummary {
   capturePeakMs?: number;
   captureCalibration?: {
     sampledFrames: number[];
+    sampleMs?: number[];
     p95Ms?: number;
     multiplier: number;
     reasons: string[];
@@ -867,6 +870,9 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
 export class RenderQualityError extends Error {
+  /** Set only when the composition's own script threw: rendering it again fails the same way. */
+  readonly code?: "COMPOSITION_SCRIPT_FAILED";
+
   constructor(readonly warnings: readonly RenderWarning[]) {
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
@@ -875,6 +881,10 @@ export class RenderQualityError extends Error {
           .join("\n"),
     );
     this.name = "RenderQualityError";
+    const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
+    if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
+      this.code = "COMPOSITION_SCRIPT_FAILED";
+    }
   }
 }
 
@@ -1394,6 +1404,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   pageErrorLines?: string[];
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  prepareSession?: ParallelCaptureHooks["prepareSession"];
+  onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1401,6 +1413,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
+  let memoryRetriesUsed = 0;
   // Set when the *previous* iteration retried after a transient browser death,
   // so the attempt it spawns is tagged `"transient-retry"` (vs the worker-halving
   // `"retry"`) for telemetry. Reset after each attempt is recorded.
@@ -1472,7 +1485,11 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               : undefined,
             undefined,
             options.cfg,
-            { verifyFirstSession: options.verifyFirstSession },
+            {
+              verifyFirstSession: options.verifyFirstSession,
+              prepareSession: options.prepareSession,
+              onSessionUnprepared: options.onSessionUnprepared,
+            },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
@@ -1599,6 +1616,30 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         missingRanges = remaining;
         attempt++;
         pendingTransientRetry = true;
+        continue;
+      }
+
+      // The pool stopped itself before memory ran out: capture the missing frames once more with the browsers
+      // that fit. A second stop fails below.
+      const fitWorkers =
+        memoryRetriesUsed === 0 && failure.kind === "memory_exhaustion"
+          ? captureMemoryRetryWorkers(error)
+          : undefined;
+      if (options.allowRetry && currentWorkers > 1 && fitWorkers !== undefined) {
+        memoryRetriesUsed++;
+        const nextWorkers = Math.min(fitWorkers, currentWorkers - 1);
+        options.log.warn(
+          "[Render] Capture stopped before memory ran out; retrying missing frames with fewer workers.",
+          {
+            fromWorkers: currentWorkers,
+            toWorkers: nextWorkers,
+            missingFrames: remainingCount,
+            error: failure.message,
+          },
+        );
+        currentWorkers = nextWorkers;
+        missingRanges = remaining;
+        attempt++;
         continue;
       }
 
@@ -5567,6 +5608,7 @@ async function executeRenderPipeline(input: {
           const isEncoderDeath = isRetryableEncoderDeath(err);
           const isCancellation =
             err instanceof RenderCancelledError || executionSignal.aborted === true;
+          if (err instanceof CaptureStageError && err.memoryRetryUsed) throw err;
           if (
             !shouldRetryViaPinnedFallback({
               isVerifyError,
@@ -5785,10 +5827,7 @@ async function executeRenderPipeline(input: {
           !cfg.useDrawElement &&
           workerSizing !== undefined &&
           canEncodeWhileCapturing(encodeInput, capturePlan.workerCount, cpuBudget())
-            ? encodeWhileCapturing(encodeInput, totalFrames, {
-                workerCount: capturePlan.workerCount,
-                cpuCount: cpuBudget(),
-              })
+            ? encodeWhileCapturing(encodeInput, totalFrames)
             : null;
         const captureFrameStart = Date.now();
         const invokeDiskCapture = (diskPlan: SdrDiskCapturePlan) =>

@@ -642,14 +642,21 @@ describe("TimelineToolbar split hint", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    const label = document.querySelector('[role="tooltip"]')?.textContent;
+    const tip = document.querySelector('[role="tooltip"]');
+    const hint = {
+      spoken: tip?.getAttribute("aria-label"),
+      keys: Array.from(tip?.querySelectorAll("kbd") ?? [], (k) => k.textContent),
+    };
     act(() => root.unmount());
     usePlayerStore.setState({ elements: [], selectedElementId: null, currentTime: 0 });
-    return label;
+    return hint;
   }
 
   it("names S unless the host binds Split to another key", async () => {
-    expect(await splitTooltip({})).toBe("Split at playhead (S)");
-    expect(await splitTooltip({ splitShortcut: "⌘B" })).toBe("Split at playhead (⌘B)");
+    expect(await splitTooltip({})).toEqual({ spoken: "Split at playhead, S", keys: ["S"] });
+    expect(await splitTooltip({ splitShortcut: "⌘B" })).toEqual({
+      spoken: "Split at playhead, ⌘B",
+      keys: ["⌘", "B"],
+    });
   });
 });

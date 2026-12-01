@@ -53,6 +53,7 @@ import {
   retainCapturePerf,
   initializeSession,
   prepareCaptureSessionForReuse,
+  type ParallelCaptureHooks,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -127,6 +128,8 @@ export interface CaptureStageInput {
   /** Each capture attempt opens one, so a stalled attempt is retried by the ladders below. */
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  prepareSession?: ParallelCaptureHooks["prepareSession"];
+  onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
 }
 
 export interface CaptureStageResult {
@@ -392,6 +395,8 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       pageErrorLines: workerPageErrors,
       openAttempt: input.openAttempt,
       verifyFirstSession: input.verifyFirstSession,
+      prepareSession: input.prepareSession,
+      onSessionUnprepared: input.onSessionUnprepared,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);

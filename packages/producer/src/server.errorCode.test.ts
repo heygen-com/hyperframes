@@ -8,6 +8,7 @@ import { VariablesInvalidError, type ExtractionResult } from "@hyperframes/engin
 import { AssetMediaTypeMismatchError } from "./services/assetMediaType.js";
 import { EncoderInterruptedError } from "./services/render/encoderInterruption.js";
 import { RenderStageStalledError } from "./services/render/observability.js";
+import { RenderQualityError } from "./services/renderOrchestrator.js";
 
 describe("extractSafeRenderErrorCode", () => {
   it("preserves allowlisted typed extraction codes", () => {
@@ -151,4 +152,31 @@ describe("VARIABLES_INVALID", () => {
       errorMetadata: { issues: [{ kind: "undeclared", variableId: "titel" }], total: 1 },
     });
   });
+});
+
+describe("COMPOSITION_SCRIPT_FAILED", () => {
+  const scriptFailure = (scriptThrew?: boolean) =>
+    new RenderQualityError([
+      {
+        code: "sub_timeline_script_failure",
+        message: "TypeError at /tmp/job/index.html?token=secret",
+        stage: "capture-readiness",
+        details: scriptThrew === undefined ? {} : { scriptThrew },
+      },
+    ]);
+
+  it("is what both error responses send when the composition's own script threw, and nothing from its message", () => {
+    expect(extractSafeRenderErrorMetadata(scriptFailure(true))).toEqual({
+      errorCode: "COMPOSITION_SCRIPT_FAILED",
+      errorOwner: undefined,
+      retryable: undefined,
+    });
+  });
+
+  it.each([false, undefined])(
+    "is not sent when a script failed to load or the cause is not known (scriptThrew %s): another render can pass",
+    (scriptThrew) => {
+      expect(extractSafeRenderErrorMetadata(scriptFailure(scriptThrew))).toBeUndefined();
+    },
+  );
 });
