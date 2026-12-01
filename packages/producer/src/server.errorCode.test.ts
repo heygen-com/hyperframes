@@ -8,6 +8,7 @@ import { VariablesInvalidError, type ExtractionResult } from "@hyperframes/engin
 import { AssetMediaTypeMismatchError } from "./services/assetMediaType.js";
 import { EncoderInterruptedError } from "./services/render/encoderInterruption.js";
 import { RenderStageStalledError } from "./services/render/observability.js";
+import { RenderQualityError } from "./services/renderOrchestrator.js";
 
 describe("extractSafeRenderErrorCode", () => {
   it("preserves allowlisted typed extraction codes", () => {
@@ -149,6 +150,24 @@ describe("VARIABLES_INVALID", () => {
       errorOwner: "user",
       retryable: false,
       errorMetadata: { issues: [{ kind: "undeclared", variableId: "titel" }], total: 1 },
+    });
+  });
+});
+
+describe("COMPOSITION_SCRIPT_FAILED", () => {
+  it("is what both error responses send for a failed composition script, and nothing from its message", () => {
+    const error = new RenderQualityError([
+      {
+        code: "sub_timeline_script_failure",
+        message: "TypeError at /tmp/job/index.html?token=secret",
+        stage: "capture-readiness",
+      },
+    ]);
+
+    expect(extractSafeRenderErrorMetadata(error)).toEqual({
+      errorCode: "COMPOSITION_SCRIPT_FAILED",
+      errorOwner: undefined,
+      retryable: undefined,
     });
   });
 });
