@@ -43,7 +43,7 @@ hyperframes add data-chart
 
 ```bash
 hyperframes lint
-hyperframes preview
+hyperframes preview --background --no-open
 ```
 
 ### 4. Customize (optional)

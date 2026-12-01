@@ -5,15 +5,14 @@ Serve, render, and share commands.
 ## preview
 
 ```bash
-npx hyperframes preview                   # foreground on a TTY; persistent in agent shells
-npx hyperframes preview --background      # explicit persistent session
-npx hyperframes preview --foreground --json # ready JSON, then remain attached
-npx hyperframes preview --background --port 4567 # agent-safe custom port (default 3002)
+npx hyperframes preview --background --no-open      # persistent session, browser left alone
+npx hyperframes preview --foreground --json --no-open # ready JSON, then remain attached
+npx hyperframes preview --background --no-open --port 4567 # custom port (default 3002)
 npx hyperframes preview --selection --json # print the current Studio selection and exit
 npx hyperframes preview --context --json  # print compact agent context from Studio
 ```
 
-Hot-reloads on file changes. Opens Studio in the browser automatically — the full timeline editor, where the user can play the video and edit anything by hand before rendering. This is the review surface, not just a viewer.
+Hot-reloads on file changes. Without `--no-open` it also opens Studio in the person's default browser, taking over their screen: an agent passes `--no-open` and hands over the link, and drops the flag only when the person asks to see Studio open. Studio is the full timeline editor, where the user can play the video and edit anything by hand before rendering. This is the review surface, not just a viewer.
 
 When handing a project back to the user, use the Studio project URL, not the source `index.html` path:
 
@@ -21,9 +20,9 @@ When handing a project back to the user, use the Studio project URL, not the sou
 http://localhost:<port>/#project/<project-name>
 ```
 
-Use the actual port and project directory name; treat `index.html` as source-code context, not the preview surface. For example, after `npx hyperframes preview --background --port 3017` in `codex-openai-video`, report `http://localhost:3017/#project/codex-openai-video`.
+Use the actual port and project directory name; treat `index.html` as source-code context, not the preview surface. For example, after `npx hyperframes preview --background --no-open --port 3017` in `codex-openai-video`, report `http://localhost:3017/#project/codex-openai-video`.
 
-Two ways a handed URL turns out dead — check both before handing it back: the URL is missing its `#project/<project-name>` hash (Studio loads but has no project to open), or the server is not actually running. Bare `preview` automatically creates a managed persistent session in a non-TTY agent shell; `--background` remains the clearest explicit form. Verify the printed URL returns HTTP 200, keep it alive for the whole review, and stop it explicitly with `npx hyperframes preview --stop` afterward. The desktop app can't edit a project while its preview runs; `npx hyperframes open` stops the background preview before handing the project over. Use the printed URL as-is: HyperFrames URL-encodes project names that contain route metacharacters.
+Two ways a handed URL turns out dead — check both before handing it back: the URL is missing its `#project/<project-name>` hash (Studio loads but has no project to open), or the server is not actually running. Bare `preview` automatically creates a managed persistent session in a non-TTY agent shell, and opens the browser; `--background --no-open` remains the clearest explicit form. Verify the printed URL returns HTTP 200, keep it alive for the whole review, and stop it explicitly with `npx hyperframes preview --stop` afterward. The desktop app can't edit a project while its preview runs; `npx hyperframes open` stops the background preview before handing the project over. Use the printed URL as-is: HyperFrames URL-encodes project names that contain route metacharacters.
 
 ### Agent context from Studio selection
 
@@ -57,7 +56,7 @@ Failure modes:
 
 | Code                       | Meaning                                                                    |
 | -------------------------- | -------------------------------------------------------------------------- |
-| `preview-not-running`      | Start Studio first with `npx hyperframes preview --background`.            |
+| `preview-not-running`      | Start Studio first with `npx hyperframes preview --background --no-open`.  |
 | `ambiguous-preview-server` | Multiple matching Studio servers are open; rerun with one listed `--port`. |
 | `preview-port-mismatch`    | The requested `--port` is not one of the matching Studio servers.          |
 | `no-selection`             | Studio is open, but the user has not selected an element yet.              |
@@ -88,7 +87,7 @@ Both `preview` and `play` can open inside an explicit Chromium-compatible browse
 | `--remote-debugging-port` | integer 1-65535 | Open a Chromium CDP endpoint on the given port. **Requires both** `--browser-path` and `--user-data-dir` — refused otherwise, so a CDP endpoint cannot leak into your main profile by accident. |
 
 ```bash
-# Open preview in an isolated Chromium profile
+# Open preview in an isolated Chromium profile, when the person asks for a window
 npx hyperframes preview --background --browser-path /usr/bin/chromium --user-data-dir /tmp/hf-profile
 
 # Same plus a CDP endpoint on :9222 (attach DevTools / Playwright / etc.)
