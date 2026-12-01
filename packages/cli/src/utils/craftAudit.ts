@@ -250,38 +250,76 @@ interface Anchor {
   sourceFile: string;
 }
 
+interface IndexedBlockTrack {
+  order: number;
+  track: BlockTrack;
+}
+
 function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
   const tracks: BlockTrack[] = [];
-  const byKey = new Map<number, BlockTrack>();
+  const byKey = new Map<number, IndexedBlockTrack>();
+  const seenAt = new Map<number, IndexedBlockTrack[]>();
+  const seenInFrame = new Map<number, Set<number>>();
+
+  const recordSeen = (frameIndex: number, entry: IndexedBlockTrack) => {
+    let seenOrders = seenInFrame.get(frameIndex);
+    if (!seenOrders) {
+      seenOrders = new Set();
+      seenInFrame.set(frameIndex, seenOrders);
+    }
+    if (!seenOrders.has(entry.order)) {
+      seenOrders.add(entry.order);
+      let list = seenAt.get(frameIndex);
+      if (!list) {
+        list = [];
+        seenAt.set(frameIndex, list);
+      }
+      list.push(entry);
+    }
+  };
+
   frames.forEach((frame, index) => {
+    seenAt.delete(index - 2);
+    seenInFrame.delete(index - 2);
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      let track = byKey.get(key) ?? trackContinuedBy(tracks, index, block);
-      if (!track) {
-        track = {
+      let entry = byKey.get(key) ?? trackContinuedBy(seenAt, index, block);
+      if (!entry) {
+        const track: BlockTrack = {
           blockKeys: new Set(),
           selector: block.selector,
           sourceFile: block.sourceFile,
           seen: new Map(),
         };
+        entry = { order: tracks.length, track };
         tracks.push(track);
       }
-      track.blockKeys.add(key);
-      byKey.set(key, track);
-      track.seen.set(index, { text: block.text, rect: block.rect });
+      entry.track.blockKeys.add(key);
+      byKey.set(key, entry);
+      entry.track.seen.set(index, { text: block.text, rect: block.rect });
+      recordSeen(index, entry);
     }
   });
   return tracks;
 }
 
 function trackContinuedBy(
-  tracks: BlockTrack[],
+  seenAt: Map<number, IndexedBlockTrack[]>,
   index: number,
   block: BlockFrame,
-): BlockTrack | undefined {
-  return tracks.find((track) => {
-    const last = track.seen.get(index) ?? track.seen.get(index - 1);
-    return !!last && last.text === block.text && sameBox(last.rect, block.rect);
-  });
+): IndexedBlockTrack | undefined {
+  let best: IndexedBlockTrack | undefined;
+  for (const frameIndex of [index, index - 1]) {
+    const candidates = seenAt.get(frameIndex);
+    if (!candidates) continue;
+    for (const candidate of candidates) {
+      if (best && candidate.order >= best.order) continue;
+      const last = candidate.track.seen.get(index) ?? candidate.track.seen.get(index - 1);
+      if (last && last.text === block.text && sameBox(last.rect, block.rect)) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
 }
 
 const SAME_BOX_OVERLAP = 0.9;
