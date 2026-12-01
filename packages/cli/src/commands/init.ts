@@ -24,16 +24,19 @@ export const examples: Example[] = [
   ["Skip installing AI skills", "hyperframes init my-video --skip-skills"],
 ];
 import {
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   copyFileSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   readFileSync,
   readdirSync,
 } from "node:fs";
-import { copyDirSync } from "../utils/copyDir.js";
+import { atomicTempPath, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { resolve, basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
@@ -359,9 +362,39 @@ function freeTranscodeName(destDir: string, localVideoName: string): string {
   }
 }
 
+/** Written beside `dest` and moved onto it: a link at that name is replaced, its target untouched. */
+function copyOntoName(src: string, dest: string): void {
+  const beside = atomicTempPath(dest);
+  copyFileSync(src, beside, constants.COPYFILE_EXCL);
+  try {
+    renameSync(beside, dest);
+  } catch (error) {
+    rmSync(beside, { force: true });
+    throw error;
+  }
+}
+
+export function copyTemplateInto(templateDir: string, destDir: string, inside = ""): void {
+  for (const entry of readdirSync(join(templateDir, inside), { withFileTypes: true })) {
+    const name = join(inside, entry.name);
+    const dest = join(destDir, name);
+    if (!entry.isDirectory()) {
+      copyOntoName(join(templateDir, name), dest);
+      continue;
+    }
+    if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(
+        `${name} in this folder is a link to another folder; remove it or pick another folder.`,
+      );
+    }
+    mkdirSync(dest, { recursive: true });
+    copyTemplateInto(templateDir, destDir, name);
+  }
+}
+
 function copyIntoProjectUnlessAlreadyThere(src: string, dest: string): void {
   const same = resolve(src) === resolve(dest) || fileOnDisk(src) === (fileOnDisk(dest) ?? "");
-  if (!same) copyFileSync(src, dest);
+  if (!same) copyOntoName(src, dest);
 }
 
 /** The longest folder name the common disks hold: 255 UTF-8 bytes on Linux, 255 UTF-16 units on macOS and Windows. */
@@ -716,7 +749,7 @@ async function scaffoldProject(
   // build toolchain should not prevent the remote fetch fallback.
   const templateDir = getStaticTemplateDir(templateId);
   if (existsSync(join(templateDir, "index.html"))) {
-    copyDirSync(templateDir, destDir);
+    copyTemplateInto(templateDir, destDir);
   } else {
     await fetchRemoteTemplate(templateId, destDir);
   }
@@ -725,7 +758,7 @@ async function scaffoldProject(
   if (typeof canvas === "string") applyResolutionPreset(destDir, canvas);
   else if (canvas) applyCanvasSize(destDir, canvas);
 
-  writeFileSync(
+  replaceFileAtomically(
     resolve(destDir, "meta.json"),
     JSON.stringify(
       {
@@ -736,7 +769,6 @@ async function scaffoldProject(
       null,
       2,
     ),
-    "utf-8",
   );
 
   // Write hyperframes.json so `hyperframes add` knows which registry to use
@@ -763,7 +795,7 @@ async function scaffoldProject(
       const src = join(sharedDir, entry.name);
       const dest = resolve(destDir, entry.name);
       if (entry.isFile() || entry.isSymbolicLink()) {
-        copyFileSync(src, dest);
+        copyOntoName(src, dest);
       }
     }
   }
