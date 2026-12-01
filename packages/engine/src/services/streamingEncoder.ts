@@ -189,7 +189,6 @@ export interface StreamingEncoderOptions {
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
   softwareEncoderThreads?: number;
-  /** Run ffmpeg one step below the priority it inherits, so a capture running beside it keeps the CPU first. */
   belowNormalPriority?: boolean;
 }
 
@@ -541,8 +540,6 @@ export async function spawnStreamingEncoder(
   });
 }
 
-/** One step below `current`: below normal from normal or higher, else the lowest; already lowest stays there.
- * Relative, so a process that already runs below normal still puts its encoder under itself. */
 export function lowerPriority(current: number): number {
   const { PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = constants.priority;
   return current < PRIORITY_BELOW_NORMAL ? PRIORITY_BELOW_NORMAL : PRIORITY_LOW;

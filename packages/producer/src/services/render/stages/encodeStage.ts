@@ -52,11 +52,11 @@ import {
   MIXED_AUDIO_FILENAME,
   resolveConfig,
   runFfmpeg,
-  spawnStreamingEncoder,
   type EngineConfig,
   type EncodeResult,
   type LandedFrame,
 } from "@hyperframes/engine";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import {
   clearGifFramesBeforeNext,
   gifClearsAfterLeavingFrameInPlace,
@@ -362,12 +362,11 @@ export function encodeWhileCapturing(
   signal.addEventListener("abort", nudge, { once: true });
   let reportFed = null as ((frames?: number) => void) | null;
 
-  const encoder = spawnStreamingEncoder(
+  const encoder = spawnCaptureEncoder(
     input.videoOnlyPath,
     {
       ...videoEncoderOptions(input, engineCfg),
       imageFormat: "jpeg",
-      belowNormalPriority: true,
     },
     signal,
     engineCfg,
