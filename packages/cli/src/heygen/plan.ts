@@ -123,10 +123,21 @@ export function checkoutSkill(named?: unknown, projectDir = process.cwd()): stri
   return normalizeSkillSlug(named) ?? readProjectConfig(projectDir)?.authoringSkill;
 }
 
+function isHyperFramesHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "hyperframes.studio" ||
+    host.endsWith(".hyperframes.studio") ||
+    host === "hyperframes.dev" ||
+    host.endsWith(".hyperframes.dev") ||
+    host === "hyperframes.heygen.com"
+  );
+}
+
 export function cliCheckoutLink(link: string, skill = checkoutSkill()): string {
   if (!URL.canParse(link)) return link;
   const url = new URL(link);
-  if (url.hostname !== new URL(webBase()).hostname) return link;
+  if (url.protocol !== "https:" || !isHyperFramesHost(url.hostname)) return link;
   if (!url.searchParams.has("from")) url.searchParams.set("from", "cli");
   if (skill && !url.searchParams.has("skill")) url.searchParams.set("skill", skill);
   if (!url.searchParams.has("utm_source")) url.searchParams.set("utm_source", "cli");
@@ -289,7 +300,7 @@ export async function createCheckout(
   try {
     return await postCheckout("checkout", { ...pro(), return_url: returnUrl }, source.stop);
   } catch (error) {
-    // A server whose allow-list lacks the plans page still sells Pro, only without the CLI's origin.
+    // A server whose allow-list lacks the plans page still sells Pro; X-HeyGen-Source still names the CLI.
     const refused = error instanceof CheckoutError && error.reason === "checkout_rejected";
     if (!refused || !RETURN_REFUSED.test(error.message)) throw error;
     trackBillingCheckoutReturnRefused();

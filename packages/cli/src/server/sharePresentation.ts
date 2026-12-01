@@ -1,4 +1,5 @@
 import type { LocalShareSpace, LocalShareState } from "@hyperframes/studio-server";
+import { cliCheckoutLink } from "../heygen/plan.js";
 import { shareSite } from "../share/auth.js";
 import { namedWorkspace } from "../share/workspace.js";
 import type { ShareService, ShareState } from "../share/service.js";
@@ -54,7 +55,10 @@ function planOffer(
   const plan = entitlements?.plan ?? null;
   return {
     plan,
-    upgradeUrl: plan === "free" ? `${shareSite()}/pricing?entry=local_studio_share` : null,
+    upgradeUrl:
+      plan === "free"
+        ? cliCheckoutLink(`${shareSite()}/pricing?entry=local_studio_share`, "")
+        : null,
   };
 }
 
