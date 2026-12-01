@@ -4,7 +4,7 @@ import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
-import { spawnStreamingEncoder } from "./streamingEncoder.js";
+import { lowerPriority, spawnStreamingEncoder } from "./streamingEncoder.js";
 
 const os = vi.hoisted(() => ({ setPriority: vi.fn() }));
 vi.mock("os", async (importOriginal) => {
@@ -60,14 +60,35 @@ async function encodeThreeFrames(belowNormalPriority?: boolean, whileRunning = (
 }
 
 describe("streaming encoder priority", () => {
-  it("runs ffmpeg below normal priority when asked", async () => {
-    let priority: number | undefined;
-    const result = await encodeThreeFrames(true, () => {
-      priority = getPriority(os.setPriority.mock.calls[0]?.[0]);
-    });
-    expect(result.success).toBe(true);
-    expect(priority).toBe(constants.priority.PRIORITY_BELOW_NORMAL);
+  it("goes one step below normal, below below-normal, and stays at the lowest", () => {
+    const { PRIORITY_HIGH, PRIORITY_NORMAL, PRIORITY_BELOW_NORMAL, PRIORITY_LOW } =
+      constants.priority;
+    expect(lowerPriority(PRIORITY_HIGH)).toBe(PRIORITY_BELOW_NORMAL);
+    expect(lowerPriority(PRIORITY_NORMAL)).toBe(PRIORITY_BELOW_NORMAL);
+    expect(lowerPriority(5)).toBe(PRIORITY_BELOW_NORMAL);
+    expect(lowerPriority(PRIORITY_BELOW_NORMAL)).toBe(PRIORITY_LOW);
+    expect(lowerPriority(15)).toBe(PRIORITY_LOW);
+    expect(lowerPriority(PRIORITY_LOW)).toBe(PRIORITY_LOW);
   });
+
+  // The runner's own priority is the baseline, so a runner that already runs below normal still checks the step.
+  it.runIf(getPriority() < constants.priority.PRIORITY_LOW)(
+    "runs its ffmpeg child below the priority it inherits",
+    async () => {
+      const parent = getPriority();
+      let child: number | undefined;
+      let priority: number | undefined;
+      const result = await encodeThreeFrames(true, () => {
+        child = os.setPriority.mock.calls[0]?.[0];
+        if (child !== undefined) priority = getPriority(child);
+      });
+      expect(result.success).toBe(true);
+      expect(child).toBeTypeOf("number");
+      expect(child).not.toBe(process.pid);
+      expect(priority).toBe(lowerPriority(parent));
+      expect(priority).toBeGreaterThan(parent);
+    },
+  );
 
   it("leaves ffmpeg at normal priority by default", async () => {
     expect((await encodeThreeFrames()).success).toBe(true);

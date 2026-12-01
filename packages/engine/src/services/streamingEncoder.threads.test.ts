@@ -19,4 +19,9 @@ describe("streaming encoder threads during a capture overlap", () => {
     expect(at).toBeGreaterThan(-1);
     expect(args[at + 1]).toBe(String(Math.max(1, Math.floor(cpuBudget()))));
   });
+
+  it("honours an explicit thread count, as the released option did", () => {
+    const args = buildStreamingArgs({ ...base, softwareEncoderThreads: 2 }, "out.mp4");
+    expect(args[args.indexOf("-threads") + 1]).toBe("2");
+  });
 });

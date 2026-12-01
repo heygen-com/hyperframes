@@ -163,9 +163,11 @@ describe("encodeWhileCapturing", () => {
     expect(sha(join(root, "overlap.mp4"))).toBe(sha(join(root, "after.mp4")));
   });
 
-  it.runIf(process.platform === "linux")(
+  // Relative to this process, the capture's stand-in: a runner already below normal still checks the step.
+  it.runIf(process.platform === "linux" && getPriority() < 19)(
     "runs its encoder below the capture's priority",
     async () => {
+      const capture = getPriority();
       const { root, framesDir, landed } = captureToWorkerDirs();
       const input = makeInput(root, framesDir, "overlap.mp4");
       const overlap = encodeWhileCapturing(input, FRAMES);
@@ -174,7 +176,8 @@ describe("encodeWhileCapturing", () => {
       const pid = ffmpegWriting(input.videoOnlyPath);
       const priority = pid === undefined ? undefined : getPriority(pid);
       await overlap.abort();
-      expect(priority).toBe(10);
+      expect(pid).toBeTypeOf("number");
+      expect(priority).toBeGreaterThan(capture);
     },
   );
 

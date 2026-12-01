@@ -17,7 +17,7 @@ import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { jpegInputError } from "../utils/jpegInput.js";
 import { spawn, type ChildProcess } from "child_process";
 import { once } from "events";
-import { constants, setPriority } from "os";
+import { constants, getPriority, setPriority } from "os";
 import { trackChildProcess } from "../utils/processTracker.js";
 import {
   ManagedChildProcess,
@@ -188,6 +188,8 @@ export interface StreamingEncoderOptions {
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
+  softwareEncoderThreads?: number;
+  /** Run ffmpeg one step below the priority it inherits, so a capture running beside it keeps the CPU first. */
   belowNormalPriority?: boolean;
 }
 
@@ -367,7 +369,7 @@ export function buildStreamingArgs(
     } else {
       const encoderName = codec === "h264" ? "libx264" : "libx265";
       args.push("-c:v", encoderName, "-preset", preset);
-      appendSoftwareEncoderThreadsArg(args, encoderName);
+      appendSoftwareEncoderThreadsArg(args, encoderName, options.softwareEncoderThreads);
       if (bitrate) args.push("-b:v", bitrate);
       else args.push("-crf", String(quality));
 
@@ -539,6 +541,13 @@ export async function spawnStreamingEncoder(
   });
 }
 
+/** One step below `current`: below normal from normal or higher, else the lowest; already lowest stays there.
+ * Relative, so a process that already runs below normal still puts its encoder under itself. */
+export function lowerPriority(current: number): number {
+  const { PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = constants.priority;
+  return current < PRIORITY_BELOW_NORMAL ? PRIORITY_BELOW_NORMAL : PRIORITY_LOW;
+}
+
 export function spawnFfmpegStream(
   outputPath: string,
   args: string[],
@@ -566,8 +575,10 @@ export function spawnFfmpegStream(
   trackChildProcess(ffmpeg);
   if (belowNormalPriority && ffmpeg.pid !== undefined) {
     try {
-      setPriority(ffmpeg.pid, constants.priority.PRIORITY_BELOW_NORMAL);
-    } catch {}
+      setPriority(ffmpeg.pid, lowerPriority(getPriority(ffmpeg.pid)));
+    } catch {
+      // expected: a system that refuses keeps the inherited priority; the encode runs either way
+    }
   }
 
   let exitStatus: "running" | "success" | "error" = "running";
