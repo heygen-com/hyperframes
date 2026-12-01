@@ -352,9 +352,8 @@ export function clearPlaybackThrottleForTest(): void {
 }
 
 const hasRoom = (job: ProxyJob) =>
-  isPlaybackActive()
-    ? activeTranscodes < 1
-    : activeTranscodes < MAX_CONCURRENT_TRANSCODES || (job.priority && activePriority === 0);
+  (isPlaybackActive() ? activeTranscodes < 1 : activeTranscodes < MAX_CONCURRENT_TRANSCODES) ||
+  (job.priority && activePriority === 0);
 
 function takeSlot(job: ProxyJob): void {
   activeTranscodes++;

@@ -1028,7 +1028,7 @@ function promoteOnScreenCopy(el: HTMLMediaElement): void {
   }
 }
 
-/** Drains off-screen lighter copies one at a time in the background without blocking previewCopies. */
+/** Drains off-screen lighter copies once copiesReady() is true; a failed copy pauses drain until retry. */
 function scheduleDeferredLightDrain(): void {
   if (deferredDraining || previewQuality !== deferredLightLevel || previewQuality >= 1) return;
   if (!copiesReady() || deferredLightQueue.length === 0) return;

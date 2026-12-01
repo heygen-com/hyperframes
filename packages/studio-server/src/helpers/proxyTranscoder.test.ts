@@ -970,6 +970,48 @@ describe("resolveProxy", () => {
     await second;
   });
 
+  it("lets a priority on-screen copy start immediately instead of queuing behind a background copy while playing", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const bgA = join(projectDir, "bg-a.mp4");
+    const bgB = join(projectDir, "bg-b.mp4");
+    const onScreen = join(projectDir, "on-screen.mp4");
+    writeFileSync(bgA, "source-bytes-bg-a");
+    writeFileSync(bgB, "source-bytes-bg-b");
+    writeFileSync(onScreen, "source-bytes-on-screen");
+
+    const firstBg = resolveProxy(projectDir, bgA, "h264", undefined, {
+      background: true,
+      playing: true,
+    });
+    await flush();
+    expect(calls).toHaveLength(1);
+
+    const secondBg = resolveProxy(projectDir, bgB, "h264", undefined, {
+      background: true,
+      playing: true,
+    });
+    await flush();
+    expect(calls).toHaveLength(1);
+
+    const priorityCopy = resolveProxy(projectDir, onScreen, "h264", undefined, {
+      priority: true,
+      playing: true,
+    });
+    await flush();
+    expect(calls).toHaveLength(2);
+
+    succeed(calls[1]!);
+    await priorityCopy;
+    succeed(calls[0]!);
+    await firstBg;
+    await flush();
+    expect(calls).toHaveLength(3);
+    succeed(calls[2]!);
+    await secondBg;
+  });
+
   it("decodes a VP9 alpha source with libvpx-vp9 so the VP8 proxy keeps its alpha", async () => {
     const { spawn, calls } = createSpawnSpy();
     const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH, false, null, "vp9");
