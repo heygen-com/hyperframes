@@ -261,11 +261,11 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             setCompositionLoading(false);
           };
           let connecting = false;
+          const isPreNavigationBlankLoad = () =>
+            connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
           let takeOverOnLoad: (() => void) | undefined;
           const handleLoad = () => {
-            // Inserting <hyperframes-player> synchronously fires a blank-document load on its
-            // shadow iframe before connectedCallback assigns src; ignore that pre-navigation load.
-            if (connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc")) return;
+            if (isPreNavigationBlankLoad()) return;
             const promote = takeOverOnLoad;
             takeOverOnLoad = undefined;
             promote?.();

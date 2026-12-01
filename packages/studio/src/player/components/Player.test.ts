@@ -229,8 +229,8 @@ describe("preview errors", () => {
   });
 
   // fails without the fix: Chromium fires a synchronous about:blank load when the
-  // player's iframe connects before src is assigned, which previously threw
-  // ReferenceError on `unmount` inside remount() and prematurely promoted a blank frame.
+  // player's iframe connects before src is assigned, throwing ReferenceError on
+  // `unmount` inside remount() and prematurely promoting a blank frame.
   it("ignores the pre-navigation blank-document load during retry insertion", async () => {
     const onLoad = vi.fn();
     const { host, player } = await mountPlayer({ onLoad });
