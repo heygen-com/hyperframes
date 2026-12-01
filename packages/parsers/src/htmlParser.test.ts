@@ -732,6 +732,11 @@ describe("removeElementFromHtml", () => {
     const withoutHost = removeElementFromHtml(index, "scene-host");
     expect(withoutHost).not.toContain('id="scene-host"');
     expect(withoutHost).toContain('data-composition-id="main"');
+
+    const withChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    const withoutNested = removeElementFromHtml(withChildTpl, "nested");
+    expect(withoutNested).not.toContain('id="nested"');
+    expect(withoutNested).toContain('data-composition-id="main"');
   });
 });
 

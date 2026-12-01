@@ -128,4 +128,11 @@ describe("a sub-composition file keeps its composition root through every delete
     expect(out).toContain('data-composition-id="main"');
     expect(out).toContain('data-composition-id="card"');
   });
+
+  it("still removes a nested composition that owns an inline child template", () => {
+    const index = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested" data-start="0" data-duration="4"><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    const out = removeElementsFromHtml(index, [{ id: "nested" }]);
+    expect(out).not.toContain('id="nested"');
+    expect(out).toContain('data-composition-id="main"');
+  });
 });

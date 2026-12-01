@@ -25,7 +25,10 @@ import {
   type PreviewTarget,
 } from "./timelineElementHelpers";
 import { postRuntimeControlMessage } from "./runtimeProtocol";
-import { transitionLabelsForDocument } from "@hyperframes/core/studio-preview-mark";
+import {
+  isMountedCompositionRoot,
+  transitionLabelsForDocument,
+} from "@hyperframes/core/studio-preview-mark";
 
 // ---------------------------------------------------------------------------
 // Viewport / DOM normalisation
@@ -441,7 +444,7 @@ export function buildMissingCompositionElements(
   for (const host of hosts) {
     const el = host as HTMLElement;
     const compId = el.getAttribute("data-composition-id");
-    if (!compId || compId === rootCompId) continue;
+    if (!compId || compId === rootCompId || isMountedCompositionRoot(el)) continue;
     if (existingIds.has(el.id) || existingIds.has(compId)) continue;
     resolveEnd ??= createReferenceEndResolver(createTimedElementLookup(doc), iframeWin);
     const entry = buildMissingCompositionEntry({
