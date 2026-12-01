@@ -71,6 +71,7 @@ async function size(frames: (number | Error)[], chromeCpuSeconds = 1.5, forceScr
   const baseline = calculateOptimalWorkers(FRAMES, undefined, cfg);
   expect(baseline).toBeGreaterThan(1);
   return {
+    calibration: calibration!,
     workers: resolveRenderWorkerCount(
       FRAMES,
       undefined,
@@ -108,6 +109,21 @@ describe.each(["software", "hardware"] as const)("a moment the host was busy (%s
       false,
     );
     expect(workers).toBe(baseline);
+  });
+
+  it("moves to screenshot capture when the retry times out on BeginFrame", async () => {
+    const beginFrameTimeout = new Error("HeadlessExperimental.beginFrame timed out");
+    const { workers, baseline } = await size(
+      [new Error("Target closed"), beginFrameTimeout, ...light],
+      1.5,
+      false,
+    );
+    expect(workers).toBe(baseline);
+  });
+
+  it("keeps the five timings when measuring the slowest frame again fails", async () => {
+    const { calibration } = await size([300, 300, 4_000, 300, 300, new Error("Target closed")]);
+    expect(calibration.samples.map((s) => s.captureTimeMs)).toEqual([300, 300, 4_000, 300, 300]);
   });
 
   it("still sizes down a page whose next frame is slow too", async () => {

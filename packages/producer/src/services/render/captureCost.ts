@@ -314,6 +314,18 @@ export function selectCaptureCalibrationFrames(totalFrames: number): number[] {
   ).sort((a, b) => a - b);
 }
 
+function remeasureFrame(frame: number, lastFrame: number): number {
+  return frame < lastFrame ? frame + 1 : frame - 1;
+}
+
+/** Every frame calibration can capture, sampled or measured again: their videos must be ready. */
+export function selectCaptureCalibrationFramesToPrepare(totalFrames: number): number[] {
+  const sampled = selectCaptureCalibrationFrames(totalFrames);
+  if (totalFrames <= 1) return sampled;
+  const again = sampled.map((frame) => remeasureFrame(frame, totalFrames - 1));
+  return Array.from(new Set([...sampled, ...again])).sort((a, b) => a - b);
+}
+
 export async function measureCaptureCostFromSession(
   session: CaptureSession,
   totalFrames: number,
@@ -343,16 +355,21 @@ export async function measureCaptureCostFromSession(
       log?.info(`Calibration: capturing test frame ${i + 1}/${totalSamples}...`);
       samples.push(await sample(sampledFrames[i]!));
     }
-    // The slowest sample alone sets the cost for the whole film, so a moment the host was busy
-    // would size it down for its life. The page's own cost shows again on the next frame;
-    // the next frame, not the same one, so the page has to draw again.
+    // A busy moment would set the whole film's cost; the next frame (not the same: it must draw) shows the page's own.
     if (estimateMeasuredCaptureCostMultiplier(samples).multiplier > 1 && totalFrames > 1) {
       const slowest = samples.reduce((a, b) => (b.captureTimeMs > a.captureTimeMs ? b : a));
-      const lastFrame = firstFrame + totalFrames - 1;
-      const next = slowest.frameIndex < lastFrame ? slowest.frameIndex + 1 : slowest.frameIndex - 1;
       log?.info("Calibration: measuring the slowest test frame again...");
-      const again = await sample(next);
-      if (again.captureTimeMs < slowest.captureTimeMs) samples[samples.indexOf(slowest)] = again;
+      const again = await sample(
+        remeasureFrame(slowest.frameIndex, firstFrame + totalFrames - 1),
+      ).catch((error: unknown) => {
+        log?.warn("Calibration: measuring again failed; keeping the samples taken.", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      });
+      if (again && again.captureTimeMs < slowest.captureTimeMs) {
+        samples[samples.indexOf(slowest)] = again;
+      }
     }
   } finally {
     session.staticFrames = savedStaticFrames;
@@ -545,8 +562,7 @@ export async function runCaptureCalibration(input: {
     | { estimate: CaptureCostEstimate; samples: CaptureCalibrationSample[] }
     | undefined;
 
-  // A failed calibration sizes the whole film to the fewest workers, and a moment the host
-  // was busy can fail it as well as slow it: one more try first.
+  // A busy moment can fail calibration as well as slow it, and failing means the fewest workers.
   const retryOnce = async (sessionDir: string, sessionCfg: EngineConfig, error: unknown) => {
     assertNotAborted();
     log.warn("[Render] Auto-worker calibration failed; trying once more.", {
@@ -564,21 +580,25 @@ export async function runCaptureCalibration(input: {
 
   try {
     calibration = await runOneCalibration(join(workDir, "capture-calibration"), calibrationCfg);
-  } catch (error) {
-    const shouldFallback =
-      !forceScreenshot && shouldFallbackToScreenshotAfterCalibrationError(error);
-    if (!shouldFallback) {
-      try {
-        calibration = await retryOnce(join(workDir, "capture-calibration"), calibrationCfg, error);
-      } catch (retryError) {
-        calibration = createFailedCaptureCalibrationEstimate("calibration-failed");
-        calibrationEvaluateTimedOut = isEvaluateTimeout(retryError);
-        log.warn("[Render] Auto-worker calibration failed; using conservative worker budget.", {
-          protocolTimeout: calibrationCfg.protocolTimeout,
-          error: retryError instanceof Error ? retryError.message : String(retryError),
-        });
-      }
-    } else {
+  } catch (firstError) {
+    const shouldFallback = (failure: unknown) =>
+      !forceScreenshot && shouldFallbackToScreenshotAfterCalibrationError(failure);
+    let error = firstError;
+    if (!shouldFallback(error)) {
+      const dir = join(workDir, "capture-calibration");
+      calibration = await retryOnce(dir, calibrationCfg, error).catch((retryError: unknown) => {
+        error = retryError;
+        return undefined;
+      });
+    }
+    if (!calibration && !shouldFallback(error)) {
+      calibration = createFailedCaptureCalibrationEstimate("calibration-failed");
+      calibrationEvaluateTimedOut = isEvaluateTimeout(error);
+      log.warn("[Render] Auto-worker calibration failed; using conservative worker budget.", {
+        protocolTimeout: calibrationCfg.protocolTimeout,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } else if (!calibration) {
       // BeginFrame failed on this host's Chrome build; switch the rest
       // of the pipeline to screenshot capture. Flip only the local
       // boolean — `cfg` stays the compile-time view; downstream stages
