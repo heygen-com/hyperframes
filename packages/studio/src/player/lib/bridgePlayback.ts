@@ -134,6 +134,11 @@ function tellStopped(mirror: PlaybackMirror) {
   for (const listener of stoppedListeners) listener(mirror.iframe);
 }
 
+function aboutAnEarlierPlay(mirror: PlaybackMirror, playSeq: unknown): boolean {
+  // A reloaded runtime starts again at 0, so 0 is never out of date.
+  return typeof playSeq === "number" && playSeq > 0 && playSeq < mirror.playSeq;
+}
+
 function mirrorState(
   mirror: PlaybackMirror,
   currentTime: number,
@@ -142,7 +147,7 @@ function mirrorState(
   playSeq?: unknown,
 ) {
   // Pause, play, pause in one round trip: the first stop would end the second play.
-  if (typeof playSeq === "number" && playSeq < mirror.playSeq) return;
+  if (aboutAnEarlierPlay(mirror, playSeq)) return;
   // A state posted before the runtime handled our seek would put the playhead back.
   const { seekTo } = mirror;
   const waiting = seekTo !== null && performance.now() < mirror.seekUntil;

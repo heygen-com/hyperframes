@@ -725,6 +725,17 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(stops).toEqual([1.4]);
   });
 
+  // A reloaded runtime numbers its plays from 0 again; its states are current, not out of date.
+  it("follows a reloaded runtime that has not been told to play yet", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.play();
+    adapter.pause();
+    fromFrame(frame, { type: "state", currentTime: 1, isPlaying: false, playSeq: 1 });
+    fromFrame(frame, { type: "state", currentTime: 0.5, isPlaying: false, playSeq: 0 });
+    expect(adapter.getTime()).toBe(0.5);
+  });
+
   // fails without the fix: the time a paused frame stopped at reached no one, so the playhead stayed behind it.
   it("says once where a pause stopped a playing frame, and not when it plays or seeks on first", () => {
     const { iframe, frame } = opaqueFrame();
