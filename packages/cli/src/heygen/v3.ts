@@ -193,11 +193,11 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
   );
 }
 
-export interface JobRoute {
+export interface JobRoute<Body = unknown> {
   path: string;
   start: (
     client: HyperframesCloudClient,
-    body: unknown,
+    body: Body,
     key: string,
     signal: AbortSignal,
   ) => Promise<unknown>;
@@ -319,11 +319,17 @@ function withinLimit(
   return true;
 }
 
+const startedButUnreadable = (id: string, { status, code }: Refused) =>
+  new Fix(
+    `HeyGen job ${id} has started, but reading it was refused (${status}${code ? ` ${code}` : ""})`,
+    status === 401 || status === 403 ? `npx hyperframes auth login, then ${resume}` : resume,
+  );
+
 /** Starts a job (or picks up the one this key already started) and polls its status until it ends. */
 // fallow-ignore-next-line complexity
-export async function runJob(
-  jobRoute: JobRoute,
-  body: unknown,
+export async function runJob<Body>(
+  jobRoute: JobRoute<Body>,
+  body: Body,
   key: string,
   opts: RunOptions = {},
 ): Promise<Job> {
@@ -368,7 +374,9 @@ export async function runJob(
       `${route}/${encodeURIComponent(id)}`,
       (client, signal) => status(client, id, signal),
       30_000,
-    );
+    ).catch((err: unknown) => {
+      throw err instanceof Refused ? startedButUnreadable(id, err) : err;
+    });
   }
   if (opts.log)
     log(
