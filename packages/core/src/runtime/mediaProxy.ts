@@ -765,7 +765,12 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     dropCopy(el);
     dropStill(el, forThisSource);
     if (proxyRequested.get(el) === originalAttr) proxyRequested.delete(el);
-    if (lightFacts && el.isConnected && el.getAttribute("src") === originalAttr) {
+    if (
+      lightFacts &&
+      el.isConnected &&
+      el.getAttribute("src") === originalAttr &&
+      !deferredLightQueue.includes(el)
+    ) {
       applyPreviewQuality(el);
     }
     finishCopy();
@@ -1028,10 +1033,18 @@ function promoteOnScreenCopy(el: HTMLMediaElement): void {
   }
 }
 
+function canDrainDeferredLight(): boolean {
+  if (deferredDraining || previewQuality !== deferredLightLevel || previewQuality >= 1)
+    return false;
+  if (!copiesReady() || deferredLightQueue.length === 0) return false;
+  return ![...document.querySelectorAll("video")].some(
+    (el) => copyStillComing(el) && !backgroundLightJobs.has(el),
+  );
+}
+
 /** Drains off-screen lighter copies once copiesReady() is true; a failed copy pauses drain until retry. */
 function scheduleDeferredLightDrain(): void {
-  if (deferredDraining || previewQuality !== deferredLightLevel || previewQuality >= 1) return;
-  if (!copiesReady() || deferredLightQueue.length === 0) return;
+  if (!canDrainDeferredLight()) return;
   const gen = deferredDrainGen;
   while (deferredLightQueue.length > 0) {
     const next = deferredLightQueue.shift()!;

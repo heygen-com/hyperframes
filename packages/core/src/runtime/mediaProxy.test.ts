@@ -2791,6 +2791,84 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(copiesReady()).toBe(true);
     });
 
+    it("keeps deferred off-screen clips queued when an in-flight higher-quality copy exits on step-down", async () => {
+      vi.useFakeTimers();
+      const readyBoxes = new Set<string>();
+      const asked: Array<{ path: string; box: string | null; priority: string | undefined }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const parsed = new URL(String(url), document.baseURI);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          const box = parsed.searchParams.get("hf-proxy-box");
+          asked.push({ path: parsed.pathname, box, priority: headers["X-HF-Proxy-Priority"] });
+          if (readyBoxes.has(`${parsed.pathname}@${box}`))
+            return new Response("x", { status: 206 });
+          return new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/on.mp4": HEAVY, "/off.mp4": HEAVY });
+      staged.setProxyDisplayScale(0.25);
+      const { syncRuntimeMedia } = await import("./media");
+      const { copiesReady } = await import("./previewCopies");
+      const on = staged.video("/on.mp4");
+      const off = staged.video("/off.mp4");
+      for (const el of [on, off]) {
+        el.play = vi.fn(() => Promise.resolve());
+        staged.maybeProxyProactively(el);
+      }
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: off,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      const fullBox = asked.find((a) => a.path === "/off.mp4")?.box;
+      expect(fullBox).toBeTruthy();
+
+      asked.length = 0;
+      staged.setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(1100);
+
+      const onHalfAsks = asked.filter((a) => a.path === "/on.mp4" && a.box !== fullBox);
+      const offHalfAsks = asked.filter((a) => a.path === "/off.mp4" && a.box !== fullBox);
+      expect(onHalfAsks.length).toBeGreaterThan(0);
+      expect(offHalfAsks).toHaveLength(0);
+
+      readyBoxes.add(`/on.mp4@${onHalfAsks[0]!.box}`);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(copiesReady()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const offDrained = asked.filter((a) => a.path === "/off.mp4" && a.box !== fullBox);
+      expect(offDrained.length).toBeGreaterThan(0);
+      expect(offDrained[0]?.priority).toBe("0");
+    });
+
     // fails without the fix: an aborted copy whose src changed mid-wait stayed in previewCopies forever.
     it("clears previewCopies when a clip's src changes while its copy is being made", async () => {
       vi.useFakeTimers();
