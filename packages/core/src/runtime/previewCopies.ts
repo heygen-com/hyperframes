@@ -85,7 +85,6 @@ export function noteCopy(
   scheduleReport();
 }
 
-/** Removes an element whose copy is no longer wanted or whose source was restored. */
 export function dropCopy(el: HTMLMediaElement): void {
   if (!copies.delete(el)) return;
   scheduleReport();

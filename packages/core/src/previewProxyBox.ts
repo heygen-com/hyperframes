@@ -15,7 +15,6 @@ export type ProxyPriorityHint = {
   playing?: boolean;
 };
 
-/** Encodes playback urgency on `X-HF-Proxy-Priority` so the transcoder shares one contract with every client. */
 export function formatProxyPriorityHeader({
   priority,
   background,
@@ -27,7 +26,6 @@ export function formatProxyPriorityHeader({
   return playing ? "playing" : undefined;
 }
 
-/** Parses `X-HF-Proxy-Priority` into transcoder urgency options. */
 export function parseProxyPriorityHeader(raw: string | undefined): ProxyPriorityHint {
   if (!raw) return { priority: false };
   const parts = raw
