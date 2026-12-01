@@ -6,6 +6,7 @@ import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
+import { markCliCheckoutLink } from "../utils/checkoutLink.js";
 import { readProjectConfig } from "../utils/projectConfig.js";
 
 export interface Plan {
@@ -123,25 +124,8 @@ export function checkoutSkill(named?: unknown, projectDir = process.cwd()): stri
   return normalizeSkillSlug(named) ?? readProjectConfig(projectDir)?.authoringSkill;
 }
 
-function isHyperFramesHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  return (
-    host === "hyperframes.studio" ||
-    host.endsWith(".hyperframes.studio") ||
-    host === "hyperframes.dev" ||
-    host.endsWith(".hyperframes.dev") ||
-    host === "hyperframes.heygen.com"
-  );
-}
-
 export function cliCheckoutLink(link: string, skill = checkoutSkill()): string {
-  if (!URL.canParse(link)) return link;
-  const url = new URL(link);
-  if (url.protocol !== "https:" || !isHyperFramesHost(url.hostname)) return link;
-  if (!url.searchParams.has("from")) url.searchParams.set("from", "cli");
-  if (skill && !url.searchParams.has("skill")) url.searchParams.set("skill", skill);
-  if (!url.searchParams.has("utm_source")) url.searchParams.set("utm_source", "cli");
-  return url.toString();
+  return markCliCheckoutLink(link, skill);
 }
 
 /** A plans, credits or plan-management page link with what the web side reads, incl. the signed-in `workspace_hint`. */
