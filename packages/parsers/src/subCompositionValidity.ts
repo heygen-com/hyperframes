@@ -160,7 +160,14 @@ function isLiveMountHost(document: Document, el: Element): boolean {
 
 function hasLiveMountAncestor(document: Document, el: Element): boolean {
   for (let cur = el.parentElement; cur; cur = cur.parentElement) {
-    if (cur.hasAttribute("data-composition-id") && isLiveMountHost(document, cur)) return true;
+    if (
+      cur.hasAttribute("data-composition-src") ||
+      cur.hasAttribute("data-composition-file") ||
+      cur.hasAttribute("data-hf-inner-root") ||
+      (cur.hasAttribute("data-composition-id") && isLiveMountHost(document, cur))
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -186,10 +193,10 @@ function scanPageCompositionRoot(document: Document): Element | null {
 /** The live document's own page composition root, skipping `<template>` shells and mount hosts. */
 export function findPageCompositionRoot(document: Document): Element | null {
   const explicit = document.querySelector('[data-composition-id][data-root="true"]');
-  if (explicit && !isHtmlTemplate(explicit) && !isDeclaredExternalMount(explicit)) return explicit;
+  if (explicit && isPageRootCandidate(document, explicit)) return explicit;
   const first = document.querySelector("[data-composition-id]");
   if (!first) return null;
-  if (!isHtmlTemplate(first) && !isLiveMountHost(document, first)) return first;
+  if (isPageRootCandidate(document, first) && !isLiveMountHost(document, first)) return first;
   return scanPageCompositionRoot(document);
 }
 
@@ -267,14 +274,9 @@ function isOwnedInlineTemplate(
 ): boolean {
   if (!liveRoot || deleted === template || containsElement(deleted, liveRoot)) return false;
   const targetId = mountedTargetId(template);
-  if (targetId && hasMountHostFor(document, targetId, (host) => !containsElement(deleted, host))) {
-    return false;
-  }
-  const id = deleted.getAttribute("data-composition-id");
-  if (id && !mountsComposition(document, deleted, id)) return true;
-  return Boolean(
-    targetId && hasMountHostFor(document, targetId, (host) => containsElement(deleted, host)),
-  );
+  if (!targetId) return false;
+  if (hasMountHostFor(document, targetId, (host) => !containsElement(deleted, host))) return false;
+  return hasMountHostFor(document, targetId, (host) => containsElement(deleted, host));
 }
 
 function holdsProtectedTemplate(

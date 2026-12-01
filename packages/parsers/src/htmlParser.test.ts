@@ -733,10 +733,13 @@ describe("removeElementFromHtml", () => {
     expect(withoutHost).not.toContain('id="scene-host"');
     expect(withoutHost).toContain('data-composition-id="main"');
 
-    const withChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
-    const withoutNested = removeElementFromHtml(withChildTpl, "nested");
+    const ownedChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><div data-composition-id="child"></div><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    const withoutNested = removeElementFromHtml(ownedChildTpl, "nested");
     expect(withoutNested).not.toContain('id="nested"');
     expect(withoutNested).toContain('data-composition-id="main"');
+
+    const unmountedChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    expect(removeElementFromHtml(unmountedChildTpl, "nested")).toContain('id="child-template"');
   });
 });
 

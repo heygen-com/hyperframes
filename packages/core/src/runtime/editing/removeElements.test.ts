@@ -166,4 +166,25 @@ describe("remove-elements", () => {
     expect(removeElements({ handles: [handle("host")] })).toEqual({ removed: 1 });
     expect(document.getElementById("root")).not.toBeNull();
   });
+
+  // fails without the fix: an anonymous external mount before an implicit root stole page-root selection.
+  it("protects an implicit page root after an anonymous external mount while allowing mount removal", () => {
+    document.body.innerHTML = `
+      <div id="anon-host" data-composition-file="compositions/banner.html" data-start="0" data-duration="5">
+        <div id="banner-root" data-composition-id="banner" data-start="0" data-duration="5"></div>
+      </div>
+      <div id="main" data-composition-id="main" data-start="0" data-duration="10">
+        <div id="clip" data-start="0" data-duration="3"></div>
+      </div>`;
+    const handle = (id: string) => handleFor(document.getElementById(id)!);
+    expect(removeElements({ handles: [handle("main")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("banner-root")] })).toEqual({ removed: 0 });
+
+    expect(removeElements({ handles: [handle("clip"), handle("anon-host")] })).toEqual({
+      removed: 2,
+    });
+    expect(document.getElementById("clip")).toBeNull();
+    expect(document.getElementById("anon-host")).toBeNull();
+    expect(document.getElementById("main")).not.toBeNull();
+  });
 });

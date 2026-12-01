@@ -1290,6 +1290,19 @@ describe("collectRuntimeTimelinePayload", () => {
       "title-2",
     ]);
   });
+
+  // fails without the fix: an anonymous external mount before an implicit root stole root selection.
+  it("skips an anonymous external mount's inner root and selects the implicit page root", () => {
+    document.body.innerHTML = `<div id="anon-host" data-composition-file="compositions/banner.html" data-start="0" data-duration="5">
+      <div id="banner-root" data-composition-id="banner" data-start="0" data-duration="5"></div>
+    </div>
+    <div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="clip" data-start="0" data-duration="3">Clip</div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.durationSeconds).toBe(10);
+    expect(result.clips.map((c) => c.id)).toEqual(["anon-host", "clip"]);
+  });
 });
 
 describe("runtimeElementWindow", () => {
