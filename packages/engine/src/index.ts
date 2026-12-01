@@ -140,6 +140,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
