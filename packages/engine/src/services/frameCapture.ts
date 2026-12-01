@@ -250,6 +250,11 @@ export interface CaptureSession {
   scriptLoadFailures: string[];
   /** Closed origin and error of each of `scriptLoadFailures`, same order. */
   scriptLoadCauses?: ScriptLoadCause[];
+  /**
+   * A request of any kind failed or answered HTTP >= 400 in this attempt. A script that
+   * throws on what such a request left it with may not throw on the next render.
+   */
+  resourceLoadFailed?: boolean;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
@@ -2758,7 +2763,9 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
   const outcome = session.subTimelineWaitOutcome;
   if (outcome === "ready" || !outcome) return;
   const threwThenTimedOut =
-    session.pageErrors.length > 0 && session.scriptLoadFailures.length === 0;
+    session.pageErrors.length > 0 &&
+    session.scriptLoadFailures.length === 0 &&
+    !session.resourceLoadFailed;
   const scriptFailure = isScriptFailure(session);
   const sources = [...session.scriptLoadFailures, ...session.pageErrors];
   const loadCauses = session.scriptLoadCauses ?? [];
@@ -3104,12 +3111,15 @@ export function recordFailedRequest(
   const resourceType = request.resourceType();
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
-  if (resourceType === "script" && failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
-    recordScriptLoadFailure(
-      session,
-      url,
-      classifyScriptLoadCause(url, session.serverUrl, failureText),
-    );
+  if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
+    session.resourceLoadFailed = true;
+    if (resourceType === "script") {
+      recordScriptLoadFailure(
+        session,
+        url,
+        classifyScriptLoadCause(url, session.serverUrl, failureText),
+      );
+    }
   }
   if (shouldIgnoreRequestFailureDiagnostic({ resourceType, url, failureText })) return;
   appendBrowserDiagnostic(
@@ -3265,6 +3275,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
       return;
     }
 
+    session.resourceLoadFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
         session,
