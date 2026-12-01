@@ -38,7 +38,7 @@ export const examples: Example[] = [
   ],
   [
     "The person's own HeyGen avatar look saying a script in their chosen voice, on Avatar 6",
-    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --model heygen-avatar-6 --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
+    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
   ],
   [
     "The person in a photo saying a finished voice, which stays as it is",
@@ -137,7 +137,7 @@ export default defineCommand({
     model: {
       type: "string",
       description:
-        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: avatar_iv (default), heygen-avatar-6 or heygen-avatar-6-turbo",
+        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: heygen-avatar-6 (default), heygen-avatar-6-turbo or avatar_iv",
     },
     bpm: { type: "string", description: "music: tempo, 60–180" },
     vocals: {

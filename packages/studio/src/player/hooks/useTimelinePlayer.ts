@@ -28,7 +28,6 @@ export {
 } from "../lib/playbackShortcuts";
 
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
-import { setFrameLoopStart } from "../lib/previewChannel";
 import { releaseStaticSeekCache, type StaticSeekCacheEntry } from "../lib/playbackAdapter";
 import { mergeTimelineElementsPreservingDowngrades } from "../lib/timelineDOM";
 import { findTimelineElementInIframe } from "../../hooks/timelineEditingHelpers";
@@ -167,16 +166,13 @@ export function useTimelinePlayer({
     [],
   );
 
-  const setLoopStart = useCallback((seconds: number | null) => {
-    if (iframeRef.current) setFrameLoopStart(iframeRef.current, seconds);
-  }, []);
-  const { startRAFLoop, stopRAFLoop, stopReverseLoop } = useTimelinePlayerLoop({
+  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopPlayhead } = useTimelinePlayerLoop({
     rafRef,
     reverseRafRef,
     getAdapter,
     setCurrentTime,
     setIsPlaying,
-    setLoopStart,
+    iframeRef,
   });
 
   const applyPlaybackRate = useCallback((rate: number) => {
@@ -291,12 +287,12 @@ export function useTimelinePlayer({
     stopReverseLoop();
     const adapter = getAdapter();
     adapter?.pause();
-    if (adapter) setCurrentTime(adapter.getTime()); // sync store so Split/Delete have accurate time
+    if (adapter) stopPlayhead(adapter);
     setIsPlaying(false);
     shuttleDirectionRef.current = null;
     shuttleSpeedIndexRef.current = 0;
     stopRAFLoop();
-  }, [getAdapter, setCurrentTime, setIsPlaying, stopRAFLoop, stopReverseLoop]);
+  }, [getAdapter, stopPlayhead, setIsPlaying, stopRAFLoop, stopReverseLoop]);
   const seek = useCallback(
     (time: number, options?: { keepPlaying?: boolean; follow?: boolean; settled?: boolean }) => {
       const wasReverseShuttle = shuttleDirectionRef.current === "backward";
