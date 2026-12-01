@@ -17,13 +17,6 @@
  * the probe `timeoutSeconds` (5s in prod prior to the companion change)
  * triggers a SIGKILL even when the process is still alive — just busy.
  *
- * Today's incident (2026-06-26): an infinite GSAP timeline caused the
- * distributed planner to try to enumerate ~300_000_000_000 frames, and
- * the sidecar got killed mid-arithmetic. Miguel's upstream `plan()`
- * duration guard kills that input class at the source. This module is
- * defense-in-depth: future wedge classes (sync I/O on video-heavy comps,
- * runaway loops, GC pauses) shouldn't kill an otherwise-alive pod either.
- *
  * Contract
  * --------
  *
