@@ -137,6 +137,7 @@ import {
   levelsWithLighterCopies,
   retryPreviewCopies,
   setPreviewQuality,
+  setProxyPlayingReader,
   setCopiesAhead,
   setProxyDisplayScale,
 } from "./mediaProxy";
@@ -6851,6 +6852,8 @@ export function initSandboxRuntimeModular(): void {
   // a not-yet-initialized helper (the 'before initialization' TDZ this fixes).
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
+  setProxyPlayingReader(() => clock.isPlaying());
+  registerRuntimeCleanup(() => setProxyPlayingReader(() => false));
   state.controlBridgeHandler = installRuntimeControlBridge({
     onPlay: (playSeq) => {
       if (playSeq !== undefined) lastHandledPlaySeq = playSeq;

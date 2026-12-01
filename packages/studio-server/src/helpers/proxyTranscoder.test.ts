@@ -858,7 +858,9 @@ describe("resolveProxy", () => {
     expect(args[args.indexOf("-ac") + 1]).toBe("2");
     expect(args).not.toContain("-row-mt");
     expect(args).toContain("-cpu-used");
-    expect(args[args.indexOf("-threads") + 1]).toBe(String(Math.min(4, availableParallelism())));
+    expect(args[args.indexOf("-threads") + 1]).toBe(
+      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
+    );
     expect(args).not.toContain("-movflags");
     expect(args).not.toContain("+faststart");
     expect(args[args.indexOf("-vf") + 1]).toContain("format=yuva420p");
@@ -881,6 +883,91 @@ describe("resolveProxy", () => {
     expect(args[args.indexOf("-force_key_frames") + 1]).toBe("expr:gte(t,n_forced*1)");
     succeed(calls[0]!);
     await result;
+  });
+
+  // fails without the fix: libx264 had no -threads cap, foreground encodes ran at normal OS priority,
+  // and playback did not cap concurrent proxy transcodes to one at a time.
+  it("caps libx264 threads on every h264 proxy encode so a copy leaves cores free for playback", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+
+    const result = resolveProxy(projectDir, sourcePath, "h264");
+    await flush();
+
+    const args = calls[0]!.args;
+    expect(args).toContain("-threads");
+    expect(args[args.indexOf("-threads") + 1]).toBe(
+      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
+    );
+    succeed(calls[0]!);
+    await result;
+  });
+
+  it("sets below-normal OS priority on active proxy encodes and lowest priority on background encodes", async () => {
+    const setPriority = vi.spyOn(os, "setPriority").mockImplementation(() => {});
+    try {
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const bgSrc = join(projectDir, "bg.mp4");
+      const fgSrc = join(projectDir, "fg.mp4");
+      writeFileSync(bgSrc, "source-bytes-bg");
+      writeFileSync(fgSrc, "source-bytes-fg");
+
+      const bg = resolveProxy(projectDir, bgSrc, "h264", undefined, { background: true });
+      await flush();
+      succeed(calls[0]!);
+      await bg;
+
+      const fg = resolveProxy(projectDir, fgSrc, "h264", undefined, { priority: true });
+      await flush();
+      succeed(calls[1]!);
+      await fg;
+
+      expect(setPriority).toHaveBeenNthCalledWith(
+        1,
+        expect.any(Number),
+        os.constants.priority.PRIORITY_LOW,
+      );
+      expect(setPriority).toHaveBeenNthCalledWith(
+        2,
+        expect.any(Number),
+        os.constants.priority.PRIORITY_BELOW_NORMAL,
+      );
+    } finally {
+      setPriority.mockRestore();
+    }
+  });
+
+  it("runs at most one proxy transcode at a time while the preview is playing", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const a = join(projectDir, "playing-a.mp4");
+    const b = join(projectDir, "playing-b.mp4");
+    writeFileSync(a, "source-bytes-playing-a");
+    writeFileSync(b, "source-bytes-playing-b");
+
+    const first = resolveProxy(projectDir, a, "h264", undefined, {
+      priority: true,
+      playing: true,
+    });
+    const second = resolveProxy(projectDir, b, "h264", undefined, {
+      priority: true,
+      playing: true,
+    });
+    await flush();
+
+    expect(calls).toHaveLength(1);
+    succeed(calls[0]!);
+    await first;
+    await flush();
+    expect(calls).toHaveLength(2);
+    succeed(calls[1]!);
+    await second;
   });
 
   it("decodes a VP9 alpha source with libvpx-vp9 so the VP8 proxy keeps its alpha", async () => {
@@ -1631,7 +1718,6 @@ describe("resolveProxy", () => {
 
       const later = resolveProxy(projectDir, clip.later!, "h264", undefined, { background: true });
       await flush();
-      const lowered = setPriority.mock.calls.length;
       succeed(calls[0]!);
       await later;
       const viewed = resolveProxy(projectDir, clip.viewed!, "h264", undefined, { priority: true });
@@ -1639,8 +1725,16 @@ describe("resolveProxy", () => {
       succeed(calls[1]!);
       await viewed;
 
-      expect(lowered).toBe(1);
-      expect(setPriority).toHaveBeenCalledTimes(1);
+      expect(setPriority).toHaveBeenNthCalledWith(
+        1,
+        expect.any(Number),
+        os.constants.priority.PRIORITY_LOW,
+      );
+      expect(setPriority).toHaveBeenNthCalledWith(
+        2,
+        expect.any(Number),
+        os.constants.priority.PRIORITY_BELOW_NORMAL,
+      );
       setPriority.mockRestore();
     });
 
