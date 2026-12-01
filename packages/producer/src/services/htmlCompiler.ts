@@ -2221,9 +2221,15 @@ function matchingBraces(css: string): Map<number, number> {
 }
 
 /** The address of a stylesheet link this compile inlines the font rules of, if it is one. */
+const attributeInAnyCase = (el: Element, name: string) =>
+  [...el.attributes].find((attribute) => attribute.name.toLowerCase() === name)?.value;
+
+const WHERE_A_BROWSER_LOADS_NO_LINK = "noscript, iframe, noembed, noframes, plaintext, svg, math";
+
 function remoteFontStylesheetHref(link: Element): string | undefined {
-  if (link.getAttribute("rel")?.toLowerCase() !== "stylesheet") return undefined;
-  const href = link.getAttribute("href");
+  if (attributeInAnyCase(link, "rel")?.toLowerCase() !== "stylesheet") return undefined;
+  if (link.closest(WHERE_A_BROWSER_LOADS_NO_LINK)) return undefined;
+  const href = attributeInAnyCase(link, "href");
   if (!href || !/^https?:\/\//i.test(href) || isGoogleFontsUrl(href)) return undefined;
   return href;
 }

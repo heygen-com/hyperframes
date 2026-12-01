@@ -83,6 +83,58 @@ describe("compileForRender and the text of a remote font stylesheet link", () =>
     expect(html).not.toContain("@font-face");
   });
 
+  it("inlines a link whose attribute names are written in capitals", async () => {
+    const linked = "https://fonts.example.com/capitals.css";
+    sheets.set(linked, FONT_RULE);
+
+    const { document } = await compiled(
+      `<LINK REL="STYLESHEET" HREF="${linked}">`,
+      `<h1 style="font-family: Brand">hello</h1>`,
+    );
+
+    expect(requested).toContain(linked);
+    const styles = [...document.querySelectorAll("style")].map((s) => s.textContent ?? "");
+    expect(styles.some((text) => text.includes('font-family: "Brand"'))).toBe(true);
+  });
+
+  it.each([
+    "noscript",
+    "iframe",
+    "noembed",
+    "noframes",
+    "svg",
+    "math",
+    "template",
+    "textarea",
+    "xmp",
+    "plaintext",
+  ])("leaves a link written inside <%s> alone and does not fetch it", async (container) => {
+    const inside = `https://inside-${container}.example.com/a.css`;
+    sheets.set(inside, FONT_RULE);
+
+    const { html } = await compiled(
+      "",
+      `<${container}><link rel="stylesheet" href="${inside}"></${container}>`,
+    );
+
+    expect(requested).toEqual([]);
+    expect(html).toContain(`href="${inside}"`);
+    expect(html).not.toContain("@font-face");
+  });
+
+  it.each(["preload", "icon", "alternate stylesheet"])(
+    'leaves a link with rel="%s" alone and does not fetch it',
+    async (rel) => {
+      const other = "https://other.example.com/a.css";
+      sheets.set(other, FONT_RULE);
+
+      const { html } = await compiled(`<link rel="${rel}" as="style" href="${other}">`, "");
+
+      expect(requested).toEqual([]);
+      expect(html).not.toContain("@font-face");
+    },
+  );
+
   it("puts a linked sheet's font rules in a style element where the link was, whatever the rules hold", async () => {
     const linked = "https://fonts.example.com/brand.css";
     const oddText = '`${window.__fromSheet = 1}` " onload="window.__fromSheet = 1" --> \' </style';
