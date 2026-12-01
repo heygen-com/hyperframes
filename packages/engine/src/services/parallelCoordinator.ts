@@ -20,6 +20,7 @@ import {
   captureFrameToBufferPipelined,
   captureFrameToBuffer,
   getCapturePerfSummary,
+  seekDeVerifyTruth,
   DrawElementVerificationError,
   type CaptureSession,
   type CaptureOptions,
@@ -1241,6 +1242,7 @@ async function launchWithinMemory(
     task: WorkerTask,
     onLoaded?: (session: CaptureSession) => Promise<void>,
   ) => Promise<WorkerResult>,
+  drawnRssMb: () => Promise<number | undefined>,
 ): Promise<WorkerResult[]> {
   const [first] = tasks;
   if (!first || tasks.length === 1) return Promise.all(tasks.map((task) => run(task)));
@@ -1250,18 +1252,68 @@ async function launchWithinMemory(
   const firstResult = run(first, async (session) => {
     await session.chromeMemory?.sampleOnce();
     const browserRssMb = session.chromeMemory?.stats().rssLastMb;
-    const keep = workersWithinMemory(requested, browserRssMb);
+    let keep = workersWithinMemory(requested, browserRssMb);
+    // One worker is the floor: a probe could not lower it, and its browser would sit beside worker 0's.
+    const drawn = keep > MIN_WORKERS && keep < requested ? await drawnRssMb() : undefined;
+    keep = workersWithinMemory(keep, drawn);
     if (shrinkTasks(tasks, keep)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
         requested,
         keep,
         browserRssMb,
+        drawnRssMb: drawn,
       });
     }
     release();
   }).finally(release);
   await loaded;
   return Promise.all([firstResult, ...tasks.slice(1).map((task) => run(task))]);
+}
+
+const MEMORY_PROBE_MS = 30_000;
+
+/**
+ * Memory of a throwaway browser that drew the middle frame; undefined when that fails or takes too long. Never a
+ * capture page: the seek back to its first frame changes what a page with one-way callbacks draws.
+ */
+async function measureDrawnRssMb(
+  serverUrl: string,
+  workDir: string,
+  time: number,
+  options: CaptureOptions,
+  config: Partial<EngineConfig> | undefined,
+  signal: AbortSignal,
+  limitMs: number,
+): Promise<number | undefined> {
+  const launch = createCaptureSession(
+    serverUrl,
+    join(workDir, "memory-probe"),
+    { ...options, onMemorySample: undefined },
+    null,
+    { ...config, enableBrowserPool: false },
+  );
+  const measured = launch.then(async (session) => {
+    await initializeSession(session);
+    await seekDeVerifyTruth(session.page, time, false);
+    await session.chromeMemory?.sampleOnce();
+    return session.chromeMemory?.stats().rssLastMb;
+  });
+  let opened = false;
+  void launch.then(
+    () => (opened = true),
+    () => {},
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopped = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), limitMs);
+    if (signal.aborted) resolve(undefined);
+    signal.addEventListener("abort", () => resolve(undefined), { once: true });
+  });
+  const rss = await Promise.race([measured.catch(() => undefined), stopped]);
+  clearTimeout(timer);
+  const closing = launch.then(closeCaptureSession).catch(() => {});
+  if (opened) await closing;
+  return rss;
 }
 
 export async function executeParallelCapture(
@@ -1346,7 +1398,7 @@ export async function executeParallelCapture(
     missed: (workerId) => hooks?.onSessionUnprepared?.(workerId),
   };
   const collected: CapturePerfSummary[] = [];
-  const results = await launchWithinMemory(tasks, (task, onLoaded) =>
+  const runTask = (task: WorkerTask, onLoaded?: (session: CaptureSession) => Promise<void>) =>
     executeWorkerTask(
       task,
       serverUrl,
@@ -1365,6 +1417,26 @@ export async function executeParallelCapture(
       preparation,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
+    );
+  const firstFrame = Math.min(...tasks.map((task) => task.startFrame));
+  const endFrame = Math.max(...tasks.map((task) => task.endFrame));
+  const middle =
+    (Math.floor((firstFrame + endFrame) / 2) * captureOptions.fps.den) / captureOptions.fps.num;
+  // The probe runs inside worker 0's page setup, so it leaves half of that step's limit, where there is one.
+  const setupLimitMs = resolveParallelWorkerTimeoutMs(
+    Boolean(parallel && onFrameBuffer && config?.useDrawElement),
+  );
+  const probeLimitMs =
+    setupLimitMs > 0 ? Math.min(MEMORY_PROBE_MS, setupLimitMs / 2) : MEMORY_PROBE_MS;
+  const results = await launchWithinMemory(tasks, runTask, () =>
+    measureDrawnRssMb(
+      serverUrl,
+      workDir,
+      middle,
+      captureOptions,
+      config,
+      workerSignal,
+      probeLimitMs,
     ),
   );
 
