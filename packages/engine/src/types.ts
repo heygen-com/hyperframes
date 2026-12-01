@@ -111,7 +111,6 @@ export interface CaptureOptions {
    * crash mid-render still reports the last known memory state.
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
-  /** Fired on each bounded in-place retry of a transient Page.captureScreenshot refusal. */
   onScreenshotRetry?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
