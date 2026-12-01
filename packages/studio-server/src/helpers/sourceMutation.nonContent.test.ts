@@ -135,4 +135,21 @@ describe("a sub-composition file keeps its composition root through every delete
     expect(out).not.toContain('id="nested"');
     expect(out).toContain('data-composition-id="main"');
   });
+
+  // fails without the fix: a referenced template root under a composition-marked shell was deleted.
+  it("keeps a referenced template root under a composition-marked shell and removes mounts beside root", () => {
+    const shelled = `<!doctype html><html><body><div id="shell" data-composition-id="shell"><template id="scene-template"><div id="scene-root" data-composition-id="scene-1"><div id="only" data-start="0" data-duration="4">Clip</div></div></template></div></body></html>`;
+    const afterClip = removeElementsFromHtml(shelled, [{ id: "only" }]);
+    expect(afterClip).not.toContain('id="only"');
+    expect(checkSubCompositionUsability(afterClip, parse)).toEqual({ ok: true });
+
+    const kept = removeElementsFromHtml(afterClip, [{ id: "scene-root" }]);
+    expect(kept).toBe(afterClip);
+    expect(checkSubCompositionUsability(kept, parse)).toEqual({ ok: true });
+
+    const beside = `<!doctype html><html><body><div id="root" data-composition-id="main" data-root="true"></div><div id="ext" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="4"></div></body></html>`;
+    const withoutExt = removeElementsFromHtml(beside, [{ id: "ext" }]);
+    expect(withoutExt).not.toContain('id="ext"');
+    expect(withoutExt).toContain('data-composition-id="main"');
+  });
 });

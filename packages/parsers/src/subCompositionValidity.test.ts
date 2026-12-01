@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
-import { checkSubCompositionUsability, type ParsableDocumentLike } from "./subCompositionValidity";
+import {
+  checkSubCompositionUsability,
+  holdsCompositionRoot,
+  type ParsableDocumentLike,
+} from "./subCompositionValidity";
 
 function parse(html: string): ParsableDocumentLike {
   return parseHTML(html).document as unknown as ParsableDocumentLike;
@@ -120,5 +124,103 @@ describe("checkSubCompositionUsability", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("no-composition-root");
+  });
+});
+
+function findByIdDeep(document: Document, id: string): Element {
+  const direct = document.getElementById(id);
+  if (direct) return direct;
+  const stack = Array.from(document.querySelectorAll("template"));
+  while (stack.length > 0) {
+    const tpl = stack.pop()!;
+    const hit =
+      tpl.querySelector(`#${id}`) ?? (tpl as HTMLTemplateElement).content?.querySelector(`#${id}`);
+    if (hit) return hit;
+    stack.push(...Array.from(tpl.querySelectorAll("template")));
+  }
+  throw new Error(`Missing test element #${id}`);
+}
+
+describe("holdsCompositionRoot placement matrix", () => {
+  // fails without the fix: template root under a composition-marked shell was deletable.
+  it.each([
+    {
+      name: "plain document root",
+      html: `<!doctype html><html><body><div id="wrap"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></div></body></html>`,
+      protectedIds: ["root", "wrap"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "standalone template root",
+      html: `<!doctype html><html><body><div id="wrap"><template id="scene-template"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></div></body></html>`,
+      protectedIds: ["root", "scene-template", "wrap"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "template carrying its own data-composition-id",
+      html: `<!doctype html><html><body><template id="scene-template" data-composition-id="scene"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></body></html>`,
+      protectedIds: ["root", "scene-template"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "referenced template root under a composition-marked shell",
+      html: `<!doctype html><html><body><div id="shell" data-composition-id="shell"><template id="scene-template"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></div></body></html>`,
+      protectedIds: ["shell", "scene-template", "root"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "nested composition owning an inline child template (with mount host)",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="nested" data-composition-id="nested"><div id="host" data-composition-id="child"></div><template id="child-template"><div id="child-root" data-composition-id="child"><div id="clip">Hi</div></div></template></div></div></body></html>`,
+      protectedIds: ["main", "child-template", "child-root"],
+      removableIds: ["nested", "host", "clip"],
+    },
+    {
+      name: "nested composition owning an inline child template (without mount host)",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div id="child-root" data-composition-id="child"><div id="clip">Hi</div></div></template></div></div></body></html>`,
+      protectedIds: ["main", "child-template", "child-root"],
+      removableIds: ["nested", "clip"],
+    },
+    {
+      name: "nested composition containing a template mounted outside it",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="host" data-composition-id="child"></div><div id="nested" data-composition-id="nested"><template id="child-template"><div id="child-root" data-composition-id="child"></div></template></div></div></body></html>`,
+      protectedIds: ["main", "nested", "child-template", "child-root"],
+      removableIds: ["host"],
+    },
+    {
+      name: "plain nested composition inside root",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="nested" data-composition-id="nested"><div id="clip">Hi</div></div></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["nested", "clip"],
+    },
+    {
+      name: "external mount host inside root",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="host" data-composition-id="scene" data-composition-src="compositions/scene.html"></div></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["host"],
+    },
+    {
+      name: "external mount host beside explicit page root (after and before)",
+      html: `<!doctype html><html><body><div id="before" data-composition-id="scene-a" data-composition-src="compositions/a.html"></div><div id="main" data-composition-id="main" data-root="true"></div><div id="after" data-composition-id="scene-b" data-composition-src="compositions/b.html"></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["before", "after"],
+    },
+    {
+      name: "inline template mount host beside explicit page root",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main" data-root="true"></div><div id="host" data-composition-id="card"></div><template id="card-template"><div id="card-root" data-composition-id="card"></div></template></body></html>`,
+      protectedIds: ["main", "card-template", "card-root"],
+      removableIds: ["host"],
+    },
+  ])("$name", ({ html, protectedIds, removableIds }) => {
+    const { document } = parseHTML(html);
+    for (const id of protectedIds) {
+      expect(holdsCompositionRoot(document, findByIdDeep(document, id)), `protect #${id}`).toBe(
+        true,
+      );
+    }
+    for (const id of removableIds) {
+      expect(holdsCompositionRoot(document, findByIdDeep(document, id)), `remove #${id}`).toBe(
+        false,
+      );
+    }
   });
 });

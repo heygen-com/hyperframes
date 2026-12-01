@@ -98,17 +98,32 @@ function isInsideTemplate(template: Element, node: Element): boolean {
   return false;
 }
 
-function findHtmlTemplates(document: Document): Element[] {
-  const out: Element[] = [];
-  const stack = Array.from(document.querySelectorAll("template"));
-  while (stack.length > 0) {
-    const el = stack.pop()!;
+function collectHtmlTemplates(root: ParentNode, out: Element[]): void {
+  for (const el of Array.from(root.querySelectorAll("template"))) {
     if (!isHtmlTemplate(el)) continue;
     out.push(el);
-    const frag = templateContent(el);
-    if (frag) stack.push(...Array.from(frag.querySelectorAll("template")));
+    const sub = el.children.length > 0 ? el : templateContent(el);
+    if (sub) collectHtmlTemplates(sub, out);
   }
+}
+
+function findHtmlTemplates(document: Document): Element[] {
+  const out: Element[] = [];
+  collectHtmlTemplates(document, out);
   return out;
+}
+
+function isExternalMountHost(el: Element): boolean {
+  return el.hasAttribute("data-composition-src") || el.hasAttribute("data-composition-file");
+}
+
+function findMatchingTemplate(document: Document, host: Element, id: string): Element | null {
+  const templateId = `${id}-template`;
+  return (
+    findHtmlTemplates(document).find(
+      (template) => template.id === templateId && !isInsideTemplate(template, host),
+    ) ?? null
+  );
 }
 
 /** Whether `host` mounts another composition rather than defining a file's root. */
@@ -117,47 +132,160 @@ export function mountsComposition(
   host: Element,
   compositionId: string,
 ): boolean {
-  if (host.hasAttribute("data-composition-src")) return true;
+  if (isExternalMountHost(host)) return true;
   if (host.children.length > 0) return false;
-  const templateId = `${compositionId}-template`;
-  return findHtmlTemplates(document).some(
-    (template) => template.id === templateId && !isInsideTemplate(template, host),
+  return findMatchingTemplate(document, host, compositionId) !== null;
+}
+
+function findLiveMatchingTemplate(document: Document, host: Element, id: string): Element | null {
+  const tpl =
+    typeof document.getElementById === "function"
+      ? document.getElementById(`${id}-template`)
+      : null;
+  if (tpl && isHtmlTemplate(tpl) && !isInsideTemplate(tpl, host)) return tpl;
+  return null;
+}
+
+function isLiveMountHost(document: Document, el: Element): boolean {
+  if (isExternalMountHost(el)) return true;
+  if (el.getAttribute("data-root") === "true") return false;
+  const id =
+    el.getAttribute("data-hf-original-composition-id") ?? el.getAttribute("data-composition-id");
+  return Boolean(id && findLiveMatchingTemplate(document, el, id));
+}
+
+function hasLiveMountAncestor(document: Document, el: Element): boolean {
+  for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+    if (cur.hasAttribute("data-composition-id") && isLiveMountHost(document, cur)) return true;
+  }
+  return false;
+}
+
+/** The live document's own page composition root, skipping `<template>` shells and mount hosts. */
+export function findPageCompositionRoot(document: Document): Element | null {
+  const explicit = document.querySelector('[data-composition-id][data-root="true"]');
+  if (explicit && !isHtmlTemplate(explicit) && !isExternalMountHost(explicit)) return explicit;
+  const first = document.querySelector("[data-composition-id]");
+  if (!first) return null;
+  if (!isHtmlTemplate(first) && !isLiveMountHost(document, first)) return first;
+  let fallback: Element | null = null;
+  for (const el of Array.from(document.querySelectorAll("[data-composition-id]"))) {
+    if (isHtmlTemplate(el) || isExternalMountHost(el) || hasLiveMountAncestor(document, el)) {
+      continue;
+    }
+    if (!isLiveMountHost(document, el)) return el;
+    fallback ??= el;
+  }
+  return fallback;
+}
+
+function firstCompositionRootIn(root: ParentNode, document: Document): Element | null {
+  const explicit = root.querySelector('[data-composition-id][data-root="true"]');
+  if (explicit && !isHtmlTemplate(explicit) && !isExternalMountHost(explicit)) return explicit;
+  for (const el of Array.from(root.querySelectorAll("[data-composition-id]"))) {
+    if (isHtmlTemplate(el)) continue;
+    const id = el.getAttribute("data-composition-id");
+    if (id && !mountsComposition(document, el, id)) return el;
+  }
+  return null;
+}
+
+function containsElement(container: Element, target: Element): boolean {
+  if (container === target) return true;
+  for (let cur: Node | null = target.parentNode; cur; cur = cur.parentNode) {
+    if (cur === container) return true;
+  }
+  return false;
+}
+
+function findContentOwner(root: ParentNode, fragment: Node): Element | null {
+  for (const el of Array.from(root.querySelectorAll("template"))) {
+    if (!isHtmlTemplate(el)) continue;
+    const content = templateContent(el);
+    if (content === fragment) return el;
+    if (content) {
+      const nested = findContentOwner(content, fragment);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function owningTemplate(
+  document: Document,
+  el: Element,
+): { template: Element; subtree: ParentNode } | null {
+  let root: Node = el;
+  for (let cur: Node | null = el.parentNode; cur; cur = cur.parentNode) {
+    if (cur.nodeType === 1 && isHtmlTemplate(cur as Element)) {
+      return { template: cur as Element, subtree: cur as Element };
+    }
+    root = cur;
+  }
+  if (root === document) return null;
+  const owner = findContentOwner(document, root);
+  return owner ? { template: owner, subtree: root as ParentNode } : null;
+}
+
+function mountedTargetId(template: Element): string | null {
+  return /^(.+)-template$/.exec(template.id)?.[1] ?? null;
+}
+
+function hasMountHostFor(
+  document: Document,
+  targetId: string,
+  predicate: (host: Element) => boolean,
+): boolean {
+  return Array.from(document.querySelectorAll("[data-composition-id]")).some(
+    (host) =>
+      !isHtmlTemplate(host) &&
+      host.getAttribute("data-composition-id") === targetId &&
+      mountsComposition(document, host, targetId) &&
+      predicate(host),
   );
 }
 
-function parentBeyondTemplate(document: Document, node: Element): Element | null {
-  if (node.parentElement) return node.parentElement;
-  const owner = findHtmlTemplates(document).find((template) => isInsideTemplate(template, node));
-  return owner?.parentElement ?? null;
-}
-
-function hasCompositionAncestor(document: Document, node: Element): boolean {
-  let cur = parentBeyondTemplate(document, node);
-  while (cur) {
-    if (!isHtmlTemplate(cur) && cur.hasAttribute("data-composition-id")) return true;
-    cur = parentBeyondTemplate(document, cur);
+function isOwnedInlineTemplate(
+  document: Document,
+  template: Element,
+  deleted: Element,
+  liveRoot: Element | null,
+): boolean {
+  if (!liveRoot || deleted === template || containsElement(deleted, liveRoot)) return false;
+  const targetId = mountedTargetId(template);
+  if (targetId && hasMountHostFor(document, targetId, (host) => !containsElement(deleted, host))) {
+    return false;
   }
-  return false;
+  const id = deleted.getAttribute("data-composition-id");
+  if (id && !mountsComposition(document, deleted, id)) return true;
+  return Boolean(
+    targetId && hasMountHostFor(document, targetId, (host) => containsElement(deleted, host)),
+  );
 }
 
-function isFileCompositionRoot(document: Document, node: Element): boolean {
-  if (isHtmlTemplate(node)) return false;
-  const compositionId = node.getAttribute("data-composition-id");
-  if (!compositionId || mountsComposition(document, node, compositionId)) return false;
-  return !hasCompositionAncestor(document, node);
+function holdsProtectedTemplate(
+  document: Document,
+  el: Element,
+  liveRoot: Element | null,
+): boolean {
+  return findHtmlTemplates(document).some((tpl) => {
+    if (!containsElement(el, tpl)) return false;
+    const sub = tpl.children.length > 0 ? tpl : templateContent(tpl);
+    if (!sub || !firstCompositionRootIn(sub, document)) return false;
+    return !isOwnedInlineTemplate(document, tpl, el, liveRoot);
+  });
 }
 
-/** Whether `el` is or wraps a file's top-level `[data-composition-id]` root. */
+/** Whether `el` is or wraps a protected composition root in `document`. */
 export function holdsCompositionRoot(document: Document, el: Element): boolean {
-  const stack: Element[] = [el];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (isFileCompositionRoot(document, node)) return true;
-    const children =
-      node.children.length > 0 ? node.children : (templateContent(node)?.children ?? []);
-    for (let i = 0; i < children.length; i++) stack.push(children[i]!);
-  }
-  return false;
+  const liveRoot = findPageCompositionRoot(document);
+  if (liveRoot && containsElement(el, liveRoot)) return true;
+
+  const owner = owningTemplate(document, el);
+  const tplRoot = owner ? firstCompositionRootIn(owner.subtree, document) : null;
+  if (tplRoot && containsElement(el, tplRoot)) return true;
+
+  return holdsProtectedTemplate(document, el, liveRoot);
 }
 
 /** Resolve authored content without invoking linkedom's synthetic body getter. */

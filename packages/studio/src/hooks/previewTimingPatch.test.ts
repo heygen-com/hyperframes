@@ -88,3 +88,45 @@ it("refuses same-origin removal of flattened or preserved sub-composition roots"
   expect(doc.getElementById("clip")).toBeNull();
   expect(doc.getElementById("scene-root")).not.toBeNull();
 });
+
+// fails without the fix: same-origin preview refused to remove an external mount beside the page root.
+it("removes an external mount sitting beside the explicit page root in same-origin preview", () => {
+  const iframe = document.createElement("iframe");
+  document.body.appendChild(iframe);
+  const doc = iframe.contentDocument!;
+  doc.open();
+  doc.write(`<!doctype html><html><body>
+    <div id="root" data-composition-id="main" data-root="true" data-start="0" data-duration="10"></div>
+    <div id="ext-host" data-composition-id="scene-1" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+      <div id="ext-inner" data-hf-inner-root="true" data-start="0" data-duration="5"></div>
+    </div></body></html>`);
+  doc.close();
+  removeIframeTimelineElements(
+    iframe,
+    [
+      {
+        id: "ext-inner",
+        domId: "ext-inner",
+        selector: "#ext-inner",
+        sourceFile: "compositions/scene-1.html",
+      },
+    ] as unknown as TimelineElement[],
+    "index.html",
+  );
+  expect(doc.getElementById("ext-inner")).not.toBeNull();
+
+  removeIframeTimelineElements(
+    iframe,
+    [
+      {
+        id: "scene-1",
+        domId: "ext-host",
+        kind: "composition",
+        compositionSrc: "compositions/scene-1.html",
+      },
+    ] as unknown as TimelineElement[],
+    "index.html",
+  );
+  expect(doc.getElementById("ext-host")).toBeNull();
+  expect(doc.getElementById("root")).not.toBeNull();
+});

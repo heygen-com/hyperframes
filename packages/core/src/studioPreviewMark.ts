@@ -4,7 +4,7 @@ export {
   TRANSITION_LABEL_PREFIX,
   transitionLabelsForDocument,
 } from "./runtime/transitionLabels.js";
-export { isMountedCompositionRoot } from "./runtime/flattenedRoot.js";
+export { findPageCompositionRoot, isMountedCompositionRoot } from "./runtime/flattenedRoot.js";
 export { isRemovableNode } from "./runtime/editing/removeElements.js";
 
 export const STUDIO_PREVIEW_MARK_META = "hyperframes-studio-preview";

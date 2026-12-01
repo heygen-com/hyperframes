@@ -3,7 +3,12 @@
 import type { EditingElementHandle } from "../editingElement";
 import { elementForHandle } from "../editingHandles";
 import { CLIP_NODES } from "../clipNodes";
-import { isMountHost, isMountedCompositionRoot, mountedRootHost } from "../flattenedRoot";
+import {
+  findPageCompositionRoot,
+  isMountHost,
+  isMountedCompositionRoot,
+  mountedRootHost,
+} from "../flattenedRoot";
 
 const NEVER_CLIPS = new Set([
   "html",
@@ -18,8 +23,7 @@ const NEVER_CLIPS = new Set([
 ]);
 
 const isRootComposition = (element: Element) =>
-  element.hasAttribute("data-composition-id") &&
-  !element.parentElement?.closest("[data-composition-id]");
+  Boolean(element.ownerDocument && element === findPageCompositionRoot(element.ownerDocument));
 
 const isProtectedRoot = (element: Element) =>
   isRootComposition(element) || isMountedCompositionRoot(element);

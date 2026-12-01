@@ -1,3 +1,7 @@
+import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
+
+export { findPageCompositionRoot };
+
 /**
  * Shared between the build-time bundler (htmlBundler) and the runtime
  * composition loader: when a sub-composition's inner root is flattened into
@@ -35,12 +39,13 @@ const ROOT_BOUNDARY_SELECTOR =
   "[data-hf-inner-root], [data-composition-file], [data-composition-src], [data-composition-id]";
 
 function isInlineTemplateHost(host: Element): boolean {
-  if (!host.parentElement?.closest("[data-composition-id]")) return false;
+  const doc = host.ownerDocument;
+  if (!doc || host === findPageCompositionRoot(doc)) return false;
   const id =
     host.getAttribute("data-hf-original-composition-id") ??
     host.getAttribute("data-composition-id");
   if (!id) return false;
-  const tpl = host.ownerDocument?.getElementById(`${id}-template`);
+  const tpl = doc.getElementById(`${id}-template`);
   return Boolean(tpl && tpl.localName === "template" && !tpl.contains(host));
 }
 

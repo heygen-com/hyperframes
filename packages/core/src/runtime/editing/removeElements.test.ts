@@ -128,4 +128,27 @@ describe("remove-elements", () => {
     expect(removeElements({ handles: [handle("slot-host")] })).toEqual({ removed: 1 });
     expect(document.getElementById("slot-host")).toBeNull();
   });
+
+  // fails without the fix: external mounts sitting beside the explicit page root were treated as roots.
+  it("removes external mounts sitting beside the explicit page root while protecting the root and mounted inner roots", () => {
+    document.body.innerHTML = `
+      <div id="before-host" data-composition-id="scene-a" data-composition-file="compositions/a.html" data-start="0" data-duration="4">
+        <div id="before-inner" data-hf-inner-root="true" data-start="0" data-duration="4"></div>
+      </div>
+      <div id="root" data-composition-id="main" data-root="true" data-start="0" data-duration="10"></div>
+      <div id="after-host" data-composition-id="slot" data-composition-file="compositions/b.html" data-start="4" data-duration="4">
+        <div id="after-inner" data-composition-id="scene-b" data-start="0" data-duration="4"></div>
+      </div>`;
+    const handle = (id: string) => handleFor(document.getElementById(id)!);
+    expect(removeElements({ handles: [handle("root")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("before-inner")] })).toEqual({ removed: 0 });
+    expect(removeElements({ handles: [handle("after-inner")] })).toEqual({ removed: 0 });
+
+    expect(removeElements({ handles: [handle("before-host"), handle("after-host")] })).toEqual({
+      removed: 2,
+    });
+    expect(document.getElementById("before-host")).toBeNull();
+    expect(document.getElementById("after-host")).toBeNull();
+    expect(document.getElementById("root")).not.toBeNull();
+  });
 });
