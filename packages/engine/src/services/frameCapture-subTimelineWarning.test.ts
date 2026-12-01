@@ -77,9 +77,14 @@ describe("recordSubTimelineWarning", () => {
     expect(timedOut.warnings[0].details).not.toHaveProperty("scriptThrew");
   });
 
-  it.each(["fetch", "xhr", "image"])(
-    "does not mark a script as thrown when a %s request failed in the same attempt",
-    (resourceType) => {
+  it.each([
+    ["fetch", false],
+    ["xhr", false],
+    ["image", true],
+    ["other", true],
+  ])(
+    "reads a throw after a failed %s request as the script's own: %s",
+    (resourceType, scriptThrew) => {
       // A script that throws on the body of a failed request may run clean on the next render.
       const session = makeSession({
         subTimelineWaitOutcome: "timeout",
@@ -95,16 +100,16 @@ describe("recordSubTimelineWarning", () => {
       recordSubTimelineWarning(session, 45_000);
       expect(session.warnings[0]).toMatchObject({
         code: "sub_timeline_script_failure",
-        details: { scriptThrew: false },
+        details: { scriptThrew },
       });
     },
   );
 
-  it("does not mark a script as thrown when a response in the same attempt was an HTTP error", () => {
+  it("does not mark a script as thrown when a data request in the same attempt was an HTTP error", () => {
     const session = makeSession({
       subTimelineWaitOutcome: "timeout",
       pageErrors: ["TypeError: x"],
-      resourceLoadFailed: true,
+      dataRequestFailed: true,
     });
     recordSubTimelineWarning(session, 45_000);
     expect(session.warnings[0].details).toMatchObject({ scriptThrew: false });

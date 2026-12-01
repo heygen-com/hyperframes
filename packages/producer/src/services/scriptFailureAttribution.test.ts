@@ -235,6 +235,13 @@ describe("which uncaught errors fail a timeline that never registers", () => {
     expect((await sessionErrors(files)).scriptThrew).toEqual([true]);
   }, 30_000);
 
+  it("does not read a throw as the script's own when the data it fetched did not come", async () => {
+    const script =
+      '<script>fetch("words.json").then(function (r) { if (!r.ok) throw new Error("no words"); });</script>';
+    const errors = await sessionErrors({ "index.html": composition(script) }, "no words");
+    expect(errors.scriptThrew).toEqual([false]);
+  }, 30_000);
+
   it("keeps a scene's throw after it registered as a page error, never a load failure", async () => {
     const register = (id: string) => `(window.__timelines = window.__timelines || {}).${id} = {};`;
     const files = {

@@ -234,7 +234,9 @@ describe("classifyPageError", () => {
   // fails without the fix: a data request answered 503 left no mark, so a script that threw on it read as always failing
   it.each([
     [503, "fetch", true],
-    [404, "image", true],
+    [404, "xhr", true],
+    [404, "image", undefined],
+    [404, "other", undefined],
     [200, "fetch", undefined],
   ])("marks the attempt when a response is HTTP %i (%s)", async (status, resourceType, marked) => {
     const { session, pageListeners } = await listenedSession();
@@ -244,7 +246,7 @@ describe("classifyPageError", () => {
       url: () => `${server}/words.json`,
       request: () => ({ resourceType: () => resourceType, method: () => "GET" }),
     });
-    expect(session.resourceLoadFailed).toBe(marked);
+    expect(session.dataRequestFailed).toBe(marked);
   });
 
   // fails without the fix: the page's text was logged and kept at whatever length it sent, in unbounded lists

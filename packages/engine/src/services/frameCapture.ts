@@ -251,10 +251,12 @@ export interface CaptureSession {
   /** Closed origin and error of each of `scriptLoadFailures`, same order. */
   scriptLoadCauses?: ScriptLoadCause[];
   /**
-   * A request of any kind failed or answered HTTP >= 400 in this attempt. A script that
-   * throws on what such a request left it with may not throw on the next render.
+   * A fetch or XHR request failed or answered HTTP >= 400 in this attempt. A script that
+   * throws on what such a request left it with may not throw on the next render. Only the
+   * requests a script makes for itself count: a browser asks for files of its own (an icon),
+   * and one of those failing says nothing about the script.
    */
-  resourceLoadFailed?: boolean;
+  dataRequestFailed?: boolean;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
@@ -2765,7 +2767,7 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
   const threwThenTimedOut =
     session.pageErrors.length > 0 &&
     session.scriptLoadFailures.length === 0 &&
-    !session.resourceLoadFailed;
+    !session.dataRequestFailed;
   const scriptFailure = isScriptFailure(session);
   const sources = [...session.scriptLoadFailures, ...session.pageErrors];
   const loadCauses = session.scriptLoadCauses ?? [];
@@ -3104,6 +3106,11 @@ function scriptLoadCauseSuffix(causes: readonly ScriptLoadCause[]): string {
 
 const CANCELLED_BY_THE_PAGE_NOT_REFUSED = "net::ERR_ABORTED";
 
+/** A request a script made for its own data, whose answer it may go on to read. */
+function isDataRequest(resourceType: string): boolean {
+  return resourceType === "fetch" || resourceType === "xhr";
+}
+
 export function recordFailedRequest(
   session: CaptureSession,
   request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure">,
@@ -3112,7 +3119,7 @@ export function recordFailedRequest(
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
   if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
-    session.resourceLoadFailed = true;
+    if (isDataRequest(resourceType)) session.dataRequestFailed = true;
     if (resourceType === "script") {
       recordScriptLoadFailure(
         session,
@@ -3275,7 +3282,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
       return;
     }
 
-    session.resourceLoadFailed = true;
+    if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
         session,
