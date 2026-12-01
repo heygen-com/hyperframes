@@ -71,7 +71,6 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -83,6 +82,7 @@ import {
   withWorkerPageErrors,
 } from "../perfSummary.js";
 import { createStallClock } from "../stallClock.js";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -343,7 +343,7 @@ export function createSessionInitBudget(input: {
  * passes it through so the stage doesn't have to reach back for the
  * preset's internal shape.
  */
-export type StreamingEncoderOptions = Parameters<typeof spawnStreamingEncoder>[1];
+export type StreamingEncoderOptions = Parameters<typeof spawnCaptureEncoder>[1];
 
 export interface CaptureStreamingStageInput {
   fileServer: FileServerHandle;
@@ -363,7 +363,7 @@ export interface CaptureStreamingStageInput {
   probeSession: CaptureSession | null;
   /** For the spawn-failure log message context only. */
   outputFormat: string;
-  /** Pre-built encoder options; passed straight to `spawnStreamingEncoder`. */
+  /** Pre-built encoder options; passed straight to `spawnCaptureEncoder`. */
   streamingEncoderOptions: StreamingEncoderOptions;
   /**
    * What the parallel workers capture with — "drawElement", "BeginFrame" or
@@ -820,7 +820,7 @@ export async function runCaptureStreamingStage(
   let streamingEncoderClosed = false;
 
   try {
-    streamingEncoder = await spawnStreamingEncoder(
+    streamingEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       streamingEncoderOptions,
       abortSignal,
