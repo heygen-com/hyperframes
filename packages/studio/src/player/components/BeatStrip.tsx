@@ -1,5 +1,5 @@
 import { memo, useSyncExternalStore } from "react";
-import { matchesKey } from "./studioShortcuts";
+import { heldHint, matchesKey } from "./studioShortcuts";
 import {
   deleteBeatAtCompositionTime,
   moveBeatCompositionTime,
@@ -421,7 +421,7 @@ export const BeatStrip = memo(function BeatStrip({
           <div
             key={`${t}-${i}`}
             className="absolute select-none"
-            title="Drag to move · ⌥-click to delete"
+            title={`Drag to move · ${heldHint({ alt: true }, "click", "-")} to delete`}
             draggable={false}
             style={{
               left: x - BEAT_HIT_W / 2,

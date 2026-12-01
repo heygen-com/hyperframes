@@ -74,7 +74,7 @@ function mountBeatStrip(renderTimeRange?: { start: number; end: number }) {
 }
 
 function firstBeat(): HTMLDivElement {
-  const beat = document.querySelector<HTMLDivElement>('[title="Drag to move · ⌥-click to delete"]');
+  const beat = document.querySelector<HTMLDivElement>('[title^="Drag to move"]');
   if (!beat) throw new Error("Expected a beat handle");
   return beat;
 }
@@ -277,7 +277,7 @@ describe("BeatStrip gesture ownership", () => {
       );
     });
 
-    expect(document.querySelectorAll('[title="Drag to move · ⌥-click to delete"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[title^="Drag to move"]')).toHaveLength(2);
     expect(commitBeatEditsSpy).not.toHaveBeenCalled();
 
     act(() => {
@@ -316,7 +316,7 @@ describe("BeatStrip gesture ownership", () => {
     });
 
     const lefts = Array.from(
-      document.querySelectorAll<HTMLDivElement>('[title="Drag to move · ⌥-click to delete"]'),
+      document.querySelectorAll<HTMLDivElement>('[title^="Drag to move"]'),
       (beat) => beat.style.left,
     );
     expect(lefts).toContain("128px");
@@ -328,9 +328,7 @@ describe("BeatStrip gesture ownership", () => {
   it("keeps the first pointer in control when a second touch starts", () => {
     mountBeatStrip();
     startBeatDrag();
-    const beats = document.querySelectorAll<HTMLDivElement>(
-      '[title="Drag to move · ⌥-click to delete"]',
-    );
+    const beats = document.querySelectorAll<HTMLDivElement>('[title^="Drag to move"]');
     act(() => {
       beats[1]?.dispatchEvent(
         pointerEvent("pointerdown", {
