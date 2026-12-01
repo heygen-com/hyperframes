@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler";
 import {
   headContentStart,
+  RUNTIME_BOOTSTRAP_ATTR,
   tagsOutsideCommentsAndRawText,
 } from "@hyperframes/core/compiler/html-document";
 import { PREVIEW_DOCUMENT_ATTR } from "@hyperframes/core/studio-preview-mark";
@@ -36,17 +36,29 @@ export function frameDocumentLoad(headers: Headers): boolean {
 }
 
 const RUNTIME_TAG = `<script ${RUNTIME_BOOTSTRAP_ATTR}="1"`;
-// An <html> or <head> handler can run while the runtime's own file is still on its way.
-const HANDLER_ATTR = /[\s"'/]on[a-z]+\s*=/i;
+// These run before the parser goes on, unless a policy stops them: nothing but the server's tags may come first.
+const DROP = `this.removeAttribute('${PREVIEW_DOCUMENT_ATTR}')`;
+const DROP_SECRET = `onload="${DROP}" onerror="${DROP}"`;
+
+const TAG_AHEAD_OF_RUNTIME =
+  /^<(?:base href="[^"]*"|meta name="[^"]*"(?: content="[^"]*")?|script data-hf-[a-z-]+(?:="")?)>$/;
+
+export const limitsScripts = (headers: Headers): boolean =>
+  /\b(?:script-src|default-src)/i.test(headers.get("content-security-policy") ?? "");
+
+const HANDLER_AHEAD_OF_RUNTIME = /[\s"'/]on[a-z]+\s*=/i;
 
 export function withDocumentSecret(html: string, secret: string): string {
   const head = headContentStart(html);
-  if (HANDLER_ATTR.test(html.slice(0, head))) return html;
+  if (HANDLER_AHEAD_OF_RUNTIME.test(html.slice(0, head))) return html;
   for (const tag of tagsOutsideCommentsAndRawText(html.slice(head))) {
     const at = head + tag.start;
-    if (!html.startsWith(RUNTIME_TAG, at)) continue;
-    const attrs = at + "<script".length;
-    return `${html.slice(0, attrs)} ${PREVIEW_DOCUMENT_ATTR}="${secret}"${html.slice(attrs)}`;
+    if (html.startsWith(RUNTIME_TAG, at)) {
+      const attrs = at + "<script".length;
+      return `${html.slice(0, attrs)} ${PREVIEW_DOCUMENT_ATTR}="${secret}" ${DROP_SECRET}${html.slice(attrs)}`;
+    }
+    if (!tag.closing && !TAG_AHEAD_OF_RUNTIME.test(html.slice(at, head + tag.endAfterBracket)))
+      return html;
   }
   return html;
 }

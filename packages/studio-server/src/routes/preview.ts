@@ -134,6 +134,7 @@ import { previewRefusalPage, previewRuntimeTag } from "../helpers/previewErrorPa
 import {
   createPreviewDocumentTickets,
   frameDocumentLoad,
+  limitsScripts,
   PREVIEW_DOCUMENT_PARAM,
   withDocumentSecret,
 } from "../helpers/previewDocumentTickets.js";
@@ -527,7 +528,7 @@ export function scriptJson(value: unknown): string {
 // Studio's console capture attaches at the iframe's load; this keeps what was raised before it.
 const earlyErrorsScript = (
   runtimeUrl: string,
-) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
+) => `<script data-hf-preview-errors>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
 addEventListener("error",function(e){var message=e.message||String(e);seen.push(message);
 if(!document.querySelector('meta[name="${PREVIEW_FOR_ANOTHER_SITE_META}"]'))try{parent.postMessage({source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:message},"*")}catch(_){}
 var name=e.error&&e.error.constructor&&e.error.constructor.name,path="";
@@ -696,10 +697,12 @@ export function registerPreviewRoutes(
     const ticket = c.req.query(PREVIEW_DOCUMENT_PARAM);
     if (ticket === undefined || !frameDocumentLoad(c.req.raw.headers)) return null;
     const secret = tickets.spend(ticket);
-    return (html: string) =>
-      c.html(secret ? withDocumentSecret(html, secret) : html, 200, {
+    return (html: string) => {
+      const give = secret && !limitsScripts(c.res.headers);
+      return c.html(give ? withDocumentSecret(html, secret) : html, 200, {
         "Cache-Control": "no-store",
       });
+    };
   };
 
   // One probe cache per server instance (this function runs once per

@@ -3,6 +3,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hono } from "hono";
 import { parseHTML } from "linkedom";
 import { createStudioApi } from "../createStudioApi";
 import {
@@ -22,12 +23,13 @@ let made = 0;
 function studio(
   html = `<!doctype html><html><head></head><body>${STAGE}</body></html>`,
   transformPreviewHtml?: StudioApiAdapter["transformPreviewHtml"],
+  policy?: string,
 ) {
   const dir = join(root, `p${++made}`);
   mkdirSync(dir);
   writeFileSync(join(dir, "index.html"), html);
   writeFileSync(join(dir, "scene.html"), html);
-  const api = createStudioApi({
+  const studioApi = createStudioApi({
     listProjects: () => [],
     resolveProject: async (id) => ({ id, dir }),
     bundle: async () => null,
@@ -37,6 +39,12 @@ function studio(
     rendersDir: () => join(dir, "renders"),
     startRender: () => ({ id: "job", status: "rendering", progress: 0, outputPath: "out.mp4" }),
   });
+  const api = new Hono();
+  api.use(async (c, next) => {
+    if (policy) c.header("Content-Security-Policy", policy);
+    await next();
+  });
+  api.route("/", studioApi);
   const at = (
     path: string,
     headers: Record<string, string> = { "sec-fetch-site": "same-origin" },
@@ -48,6 +56,18 @@ function studio(
     (await at("preview-ticket")).json();
   return { at, page, ticket };
 }
+
+const DROP = "this.removeAttribute('data-hf-doc')";
+const withSecret = (secret: string) =>
+  RUNTIME.replace("<script", `<script data-hf-doc="${secret}" onload="${DROP}" onerror="${DROP}"`);
+
+const HOSTILE = [
+  "</script><script>go()</script>",
+  "<!--<script",
+  "\u2028go()//",
+  '";go();"',
+  "';go();'",
+];
 
 const runtimeTags = (page: string) => [
   ...parseHTML(page).document.querySelectorAll('script[src="/api/runtime.js"]'),
@@ -73,6 +93,59 @@ describe("a sealed preview's document ticket", () => {
       expect(await (await at(path)).text()).not.toContain("data-hf-doc");
     },
   );
+
+  // fails without the fix: a runtime that did not load, or of a release that knows no secret, left it on the tag.
+  it.each(
+    ["preview", "preview/comp/scene.html"].flatMap((p) => [
+      [p, "load"],
+      [p, "error"],
+    ]),
+  )(
+    "leaves the runtime's tag of %s on its %s event, whatever the runtime's file did",
+    async (path, event) => {
+      const { page: load, ticket } = studio();
+      const { ticket: open, secret } = await ticket();
+      const [tag] = runtimeTags(await (await load(`${path}?hf-doc=${open}`)).text());
+      expect(tag!.getAttribute("data-hf-doc")).toBe(secret);
+      new Function(tag!.getAttribute(`on${event}`) ?? "").call(tag);
+      expect(tag!.hasAttribute("data-hf-doc")).toBe(false);
+    },
+  );
+
+  // Its handlers run before the parser goes on, so only what stands before the tag could read the secret.
+  it.each(["preview", "preview/comp/scene.html"])(
+    "is on a tag before everything the page's own head holds: %s",
+    async (path) => {
+      const own = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-a'"><base href="https://example.com/"><script>window["authored"]=1</script>`;
+      const { page: load, ticket } = studio(
+        `<!doctype html><html><head>${own}</head><body>${STAGE}</body></html>`,
+      );
+      const { ticket: open, secret } = await ticket();
+      const page = await (await load(`${path}?hf-doc=${open}`)).text();
+      const at = page.indexOf(secret);
+      expect(at).toBeGreaterThan(0);
+      for (const text of ['window["authored"]', "Content-Security-Policy", "https://example.com/"])
+        expect(page.indexOf(text)).toBeGreaterThan(at);
+    },
+  );
+
+  // What a film or its URL puts in the server's own scripts ahead of the tag stays text there.
+  it.each(
+    HOSTILE.flatMap((v) => [
+      ["preview", v],
+      ["preview/comp/scene.html", v],
+    ]),
+  )("stays first, and on the tag, when %s is loaded with the variable %s", async (path, value) => {
+    const { page: load, ticket } = studio();
+    const { ticket: open, secret } = await ticket();
+    const variables = encodeURIComponent(JSON.stringify({ [value!]: value }));
+    const page = await (await load(`${path}?variables=${variables}&hf-doc=${open}`)).text();
+    const scripts = [...parseHTML(page).document.querySelectorAll("script")];
+    const at = scripts.findIndex((s) => s.getAttribute("data-hf-doc") === secret);
+    expect(at).toBeGreaterThan(0);
+    for (const script of scripts.slice(0, at))
+      expect(script.outerHTML).toMatch(/^<script data-hf-/);
+  });
 
   it("gives its secret to a page the browser holds a copy of, never a 304", async () => {
     const { at, page: load, ticket } = studio();
@@ -173,14 +246,14 @@ describe("the secret of a page that spells the runtime's tag itself", () => {
     const { ticket: open, secret } = await ticket();
     const page = await (await load(`preview?hf-doc=${open}`)).text();
     expect(page.split(secret)).toHaveLength(2);
-    expect(page).toContain(`<script data-hf-doc="${secret}" ${RUNTIME.slice("<script ".length)}`);
+    expect(page).toContain(withSecret(secret));
   });
 });
 
 it("puts the secret on the tag after a comment a browser ends early, never on text in an attribute", () => {
   const html = `<!doctype html><!-- a --!><html data-x='${DECOY}'><head>${RUNTIME}</head></html>`;
   const page = withDocumentSecret(html, "s1");
-  expect(page).toBe(html.replace(RUNTIME, RUNTIME.replace("<script", '<script data-hf-doc="s1"')));
+  expect(page).toBe(html.replace(RUNTIME, withSecret("s1")));
 });
 
 describe("the secret of a page whose own code can run before the runtime", () => {
@@ -196,8 +269,39 @@ describe("the secret of a page whose own code can run before the runtime", () =>
     expect(withDocumentSecret(html, "s1")).toBe(html);
   });
 
+  // fails without the fix: a policy stops the tag's own handlers, and the rest can run page code ahead of it.
+  it.each([
+    `<META HTTP-EQUIV="Content-Security-Policy" content="script-src x">`,
+    `<script src="a.js"></script>`,
+    `<script>1</script>`,
+    `<script data-hf-media-codec-map>"</script><script>1</script>`,
+    `<script data-hf-x src="a.js"></script>`,
+    `<link rel="stylesheet" href="a.css" onload="go()">`,
+    `<iframe srcdoc="x"></iframe>`,
+    `<img src="x" onerror="go()">`,
+    `<body onload="go()">`,
+  ])("is not on a page with more than the server's own tags before the runtime: %s", (before) => {
+    const html = `<!doctype html><html><head>${before}${RUNTIME}</head></html>`;
+    expect(withDocumentSecret(html, "s1")).toBe(html);
+  });
+
+  it("is on a page with the server's own tags before the runtime", () => {
+    const html = `<!doctype html><html><head><meta name="a"><meta name="b" content="c"><base href="/b/"><script data-hf-x>1</script>${RUNTIME}</head></html>`;
+    expect(withDocumentSecret(html, "s1")).toContain(withSecret("s1"));
+  });
+
+  // fails without the fix: the response's own policy stops the tag's handlers too.
+  it.each(["script-src 'self'", "default-src 'none'"])(
+    "is not on a page answered under a policy of %s",
+    async (policy) => {
+      const { page: load, ticket } = studio(undefined, undefined, policy);
+      const { ticket: open, secret } = await ticket();
+      expect(await (await load(`preview?hf-doc=${open}`)).text()).not.toContain(secret);
+    },
+  );
+
   it("is on a page whose handlers only its body has", () => {
     const html = `<!doctype html><html lang="en"><head>${RUNTIME}</head><body onload="go()"></body></html>`;
-    expect(withDocumentSecret(html, "s1")).toContain('<script data-hf-doc="s1" data-hyperframes');
+    expect(withDocumentSecret(html, "s1")).toContain(withSecret("s1"));
   });
 });
