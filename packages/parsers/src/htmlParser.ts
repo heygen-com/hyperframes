@@ -14,7 +14,7 @@ import type {
 import { validateCompositionGsap } from "./gsapSerialize";
 import { parseCompositionVariables } from "./compositionVariables.js";
 import { walkCompositionDescendants } from "./hfIds.js";
-import { firstTemplateContent } from "./subCompositionValidity.js";
+import { firstTemplateContent, holdsCompositionRoot } from "./subCompositionValidity.js";
 import { assignHfIds } from "./hfIdAssignment.js";
 import { queryByAttr } from "./utils/cssSelector.js";
 import { removeAnimationsForSelectors } from "./gsapWriterAcorn.js";
@@ -768,7 +768,7 @@ export function removeElementFromHtml(html: string, elementId: string): string {
     );
   }
   const element = doc.getElementById(elementId);
-  if (element) removeElementWithGsapCascade(doc, element);
+  if (element && !holdsCompositionRoot(doc, element)) removeElementWithGsapCascade(doc, element);
   return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
 }
 

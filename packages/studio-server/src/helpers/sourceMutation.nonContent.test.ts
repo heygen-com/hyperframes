@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { checkSubCompositionUsability } from "@hyperframes/parsers/sub-composition-validity";
 import {
   patchElementInHtml,
   removeElementsFromHtml,
@@ -7,8 +9,8 @@ import {
   wrapElementsInHtml,
 } from "./sourceMutation.js";
 
-// A regression test: each of these removed, cut, grouped or dissolved the script, style or page shell it was aimed at.
-describe("a structural edit aimed at code or the page shell, not a layer", () => {
+// Regression: structural edits must leave non-content nodes, composition roots, and page shells intact.
+describe("a structural edit aimed at code, a composition root, or the page shell, not a layer", () => {
   const PAGE = `<!doctype html><html><head><title id="name">Film</title><style id="css">.a { color: red; }</style></head><body data-hf-group="page">
 <div id="root" data-composition-id="main">
   <div id="hero" data-start="0" data-duration="4">Hello</div>
@@ -17,6 +19,7 @@ describe("a structural edit aimed at code or the page shell, not a layer", () =>
 </div>
 </body></html>`;
   const NOT_LAYERS = [
+    { id: "root" },
     { id: "code" },
     { selector: "#root > script" },
     { id: "css" },
@@ -68,5 +71,50 @@ describe("a structural edit aimed at code or the page shell, not a layer", () =>
     expect(wrapElementsInHtml(PAGE, [{ id: "hero" }, { id: "code" }], "g", BOX, []).matched).toBe(
       true,
     );
+  });
+});
+
+// Regression: deleting a sub-composition root stripped data-composition-id and broke export.
+describe("a sub-composition file keeps its composition root through every delete", () => {
+  const parse = (html: string) => parseHTML(html).document;
+
+  it("deletes the last clip of a document sub-composition and keeps its root usable", () => {
+    const scene = `<!doctype html><html><body><div id="stage"><div id="root" data-composition-id="scene-1" data-width="1920" data-height="1080"><div id="only" data-start="0" data-duration="4">Last clip</div></div></div></body></html>`;
+    const afterLast = removeElementsFromHtml(scene, [{ id: "only" }]);
+    expect(afterLast).not.toContain("Last clip");
+    expect(checkSubCompositionUsability(afterLast, parse)).toEqual({ ok: true });
+
+    for (const target of [
+      { id: "root" },
+      { selector: '[data-composition-id="scene-1"]' },
+      { hfId: "hf-stale", selector: "div", selectorIndex: 0 },
+      { id: "stage" },
+    ]) {
+      const kept = removeElementsFromHtml(afterLast, [target]);
+      expect(kept, JSON.stringify(target)).toBe(afterLast);
+      expect(checkSubCompositionUsability(kept, parse)).toEqual({ ok: true });
+    }
+  });
+
+  it("deletes the last clip of a template sub-composition and keeps the now-empty root", () => {
+    const scene = `<template id="scene-1-template"><div data-composition-id="scene-1" data-width="1920" data-height="1080"><div id="only" data-start="0" data-duration="4">Last clip</div></div></template>`;
+    const afterLast = removeElementsFromHtml(scene, [{ id: "only" }]);
+    expect(afterLast).not.toContain("Last clip");
+    expect(checkSubCompositionUsability(afterLast, parse)).toEqual({ ok: true });
+
+    const kept = removeElementsFromHtml(afterLast, [
+      { selector: '[data-composition-id="scene-1"]' },
+    ]);
+    expect(kept).toBe(afterLast);
+    expect(checkSubCompositionUsability(kept, parse)).toEqual({ ok: true });
+  });
+
+  it("still removes a mounted sub-composition host from index.html", () => {
+    const index = `<!doctype html><html><body><div id="root" data-composition-id="main" data-width="1920" data-height="1080"><div id="scene-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="4"></div><div id="inline-host" data-composition-id="card" data-start="4" data-duration="2"></div></div><template id="card-template"><div data-composition-id="card" data-width="1920" data-height="1080"><p>Card</p></div></template></body></html>`;
+    const out = removeElementsFromHtml(index, [{ id: "scene-host" }, { id: "inline-host" }]);
+    expect(out).not.toContain('id="scene-host"');
+    expect(out).not.toContain('id="inline-host"');
+    expect(out).toContain('data-composition-id="main"');
+    expect(out).toContain('data-composition-id="card"');
   });
 });

@@ -23,7 +23,10 @@ import {
 } from "@hyperframes/core/composition-contract";
 import { relinkSplitHalves } from "@hyperframes/core/media-link";
 import { parseStyleDecls, patchStyleAttrString } from "./sourceStyleMutation.js";
-import { isHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  holdsCompositionRoot,
+  mountsComposition,
+} from "@hyperframes/parsers/sub-composition-validity";
 
 export interface SourceMutationTarget {
   id?: string | null;
@@ -228,7 +231,7 @@ export function removeElementsFromDocument(
   let removed = false;
   for (const target of targets) {
     const element = findTargetElement(document, target);
-    if (!element || isNotALayerToRestructure(element)) continue;
+    if (!element || isNotALayerToRestructure(document, element)) continue;
     const id = element.getAttribute("id");
     removeElementWithGsapCascade(document, element);
     if (id && !document.getElementById(id)) dropCssRulesForId(document, id);
@@ -245,17 +248,6 @@ export function removeElementFromHtml(source: string, target: SourceMutationTarg
 export function isHTMLElement(el: Node): el is HTMLElement {
   const HTMLEl = el.ownerDocument?.defaultView?.HTMLElement;
   return HTMLEl ? el instanceof HTMLEl : el.nodeType === 1 && "style" in el;
-}
-
-// A mount's id names the root it mounts; the runtime numbers repeated mounts (id__hf1, id__hf2).
-function mountsComposition(document: Document, host: Element, compositionId: string): boolean {
-  if (host.hasAttribute("data-composition-src")) return true;
-  return (
-    host.children.length === 0 &&
-    querySelectorAllWithTemplates(document, "template").some(
-      (template) => isHtmlTemplate(template) && template.id === `${compositionId}-template`,
-    )
-  );
 }
 
 export function dedupeClonedCompositionId(document: Document, clone: Element): void {
@@ -335,8 +327,12 @@ function stampNewChildIds(parent: Element): void {
 
 const PAGE_SHELL_TAGS = new Set(["html", "head", "body", "title"]);
 
-function isNotALayerToRestructure(el: Element): boolean {
-  return isNonContentElement(el) || PAGE_SHELL_TAGS.has(el.tagName.toLowerCase());
+function isNotALayerToRestructure(document: Document, el: Element): boolean {
+  return (
+    isNonContentElement(el) ||
+    PAGE_SHELL_TAGS.has(el.tagName.toLowerCase()) ||
+    holdsCompositionRoot(document, el)
+  );
 }
 
 // fallow-ignore-next-line complexity
@@ -539,7 +535,8 @@ export function splitElementInDocument(
 ): Omit<SplitElementResult, "html"> {
   const refused = (refusal: SplitRefusal) => ({ matched: false, newId: null, refusal });
   const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el) || isNotALayerToRestructure(el)) return refused("target-not-found");
+  if (!el || !isHTMLElement(el) || isNotALayerToRestructure(document, el))
+    return refused("target-not-found");
 
   // An untimed wrapper whose row is its timed media's own window is a view of that
   // media: cut the media and leave the wrappers untimed. A GSAP scene keeps its own window.
@@ -747,7 +744,8 @@ export function wrapElementsInHtml(
   const seen = new Set<Element>();
   for (const target of targets) {
     const el = findTargetElement(document, target);
-    if (!el || !isHTMLElement(el) || isNotALayerToRestructure(el) || seen.has(el)) continue;
+    if (!el || !isHTMLElement(el) || isNotALayerToRestructure(document, el) || seen.has(el))
+      continue;
     seen.add(el);
     els.push(el);
   }
@@ -879,7 +877,7 @@ export function unwrapElementsFromHtml(
 ): UnwrapElementsResult {
   const { document, wrappedFragment } = parseSourceDocument(source);
   const group = findTargetElement(document, groupTarget);
-  if (!group || !isHTMLElement(group) || isNotALayerToRestructure(group))
+  if (!group || !isHTMLElement(group) || isNotALayerToRestructure(document, group))
     return { html: source, unwrapped: false };
   // Shape guard mirroring the wrap-side contract: only ever dissolve an actual
   // group wrapper. A stale/desynced selection that resolves to a plain <div>

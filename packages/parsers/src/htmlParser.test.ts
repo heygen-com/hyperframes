@@ -718,6 +718,21 @@ describe("removeElementFromHtml", () => {
     expect(updated).not.toContain('data-hf-id="box"');
     expect(updated).not.toContain("x: 100");
   });
+
+  // fails without the fix: removeElementFromHtml removed a sub-composition's root element or its wrapper.
+  it("removes the last clip but keeps a file's composition root", () => {
+    const scene = `<!doctype html><html><body><div id="wrap"><div id="root" data-composition-id="scene-1" data-width="1920" data-height="1080"><div id="only" data-start="0" data-duration="4">Hi</div></div></div></body></html>`;
+    const afterLast = removeElementFromHtml(scene, "only");
+    expect(afterLast).not.toContain('id="only"');
+    expect(afterLast).toContain('data-composition-id="scene-1"');
+    expect(removeElementFromHtml(afterLast, "root")).toContain('data-composition-id="scene-1"');
+    expect(removeElementFromHtml(afterLast, "wrap")).toContain('data-composition-id="scene-1"');
+
+    const index = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="scene-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html"></div></div></body></html>`;
+    const withoutHost = removeElementFromHtml(index, "scene-host");
+    expect(withoutHost).not.toContain('id="scene-host"');
+    expect(withoutHost).toContain('data-composition-id="main"');
+  });
 });
 
 describe("validateCompositionHtml", () => {

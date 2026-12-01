@@ -90,6 +90,60 @@ export function findSceneTemplate<T extends SceneTemplateLike>(
   );
 }
 
+function isInsideTemplate(template: Element, node: Element): boolean {
+  const content = templateContent(template);
+  for (let cur: Node | null = node; cur; cur = cur.parentNode) {
+    if (cur === template || (content && cur === content)) return true;
+  }
+  return false;
+}
+
+function findHtmlTemplates(document: Document): Element[] {
+  const out: Element[] = [];
+  const stack = Array.from(document.querySelectorAll("template"));
+  while (stack.length > 0) {
+    const el = stack.pop()!;
+    if (!isHtmlTemplate(el)) continue;
+    out.push(el);
+    const frag = templateContent(el);
+    if (frag) stack.push(...Array.from(frag.querySelectorAll("template")));
+  }
+  return out;
+}
+
+/** Whether `host` mounts another composition rather than defining a file's root. */
+export function mountsComposition(
+  document: Document,
+  host: Element,
+  compositionId: string,
+): boolean {
+  if (host.hasAttribute("data-composition-src")) return true;
+  if (host.children.length > 0) return false;
+  const templateId = `${compositionId}-template`;
+  return findHtmlTemplates(document).some(
+    (template) => template.id === templateId && !isInsideTemplate(template, host),
+  );
+}
+
+function isFileCompositionRoot(document: Document, node: Element): boolean {
+  const compositionId = node.getAttribute("data-composition-id");
+  if (!compositionId || mountsComposition(document, node, compositionId)) return false;
+  return node.parentElement?.closest("[data-composition-id]") == null;
+}
+
+/** Whether `el` is or wraps a file's top-level `[data-composition-id]` root. */
+export function holdsCompositionRoot(document: Document, el: Element): boolean {
+  const stack: Element[] = [el];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (isFileCompositionRoot(document, node)) return true;
+    const children =
+      node.children.length > 0 ? node.children : (templateContent(node)?.children ?? []);
+    for (let i = 0; i < children.length; i++) stack.push(children[i]!);
+  }
+  return false;
+}
+
 /** Resolve authored content without invoking linkedom's synthetic body getter. */
 export function resolveSubCompositionContent(html: string, document: ParsableDocumentLike) {
   const templates = Array.from(document.querySelectorAll("template"));

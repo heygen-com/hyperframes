@@ -1243,6 +1243,29 @@ describe("collectRuntimeTimelinePayload", () => {
       expect(result.durationInFrames).toBe(Math.ceil(154.8 * 30));
     });
   });
+
+  // Regression: mounted [data-hf-inner-root] nodes were emitted as deletable timeline clips.
+  it("skips mounted data-hf-inner-root elements while keeping host and child clips", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="scene-1-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-1" data-start="0" data-duration="5">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="scene-2-host" data-composition-id="scene-2" data-composition-src="compositions/scene-2.html" data-start="5" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-2" data-composition-id="scene-2">
+          <div id="title-2" data-start="0" data-duration="4">Hi 2</div>
+        </div>
+      </div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "scene-1-host",
+      "title-1",
+      "scene-2-host",
+      "title-2",
+    ]);
+  });
 });
 
 describe("runtimeElementWindow", () => {

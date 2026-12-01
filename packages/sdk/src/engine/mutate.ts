@@ -19,6 +19,7 @@ import type {
 } from "../types.js";
 import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
+import { holdsCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
@@ -767,13 +768,18 @@ function handleSetHold(
   return result;
 }
 
+function resolveRemovable(document: Document, id: HfId): Element | null {
+  const el = resolveScoped(document, id);
+  return el && !holdsCompositionRoot(document, el) ? el : null;
+}
+
 function handleRemoveElement(parsed: ParsedDocument, ids: HfId[]): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   const origScript = getGsapScript(parsed.document);
   let currentScript = origScript;
 
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveRemovable(parsed.document, id);
     if (!el) continue;
     const parentEl = el.parentElement;
     const parentId = parentEl?.getAttribute("data-hf-id") ?? null;
@@ -1761,6 +1767,14 @@ export function validateOp(parsed: ParsedDocument, op: EditOp): CanResult {
           `Element(s) not found: ${missing.join(", ")}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
+      if (op.type === "removeElement") {
+        const protectedIds = ids.filter((id) => resolveRemovable(parsed.document, id) === null);
+        if (protectedIds.length > 0)
+          return canErr(
+            "E_INVALID_ARGS",
+            `Cannot remove composition root: ${protectedIds.join(", ")}.`,
+          );
+      }
       const refusal =
         op.type === "setTiming" && op.linked !== false
           ? planLinkedTiming(parsed, ids, op).refusal
