@@ -20,6 +20,7 @@ import {
   type WorkerSizingConfig,
   calculateOptimalWorkers,
   captureFrameToBuffer,
+  clearStaticDedupAnchor,
   closeCaptureSession,
   computeWorkerSizing,
   createCaptureSession,
@@ -347,7 +348,7 @@ export async function measureCaptureCostFromSession(
     }
   } finally {
     session.staticFrames = savedStaticFrames;
-    session.lastFrameBuffer = undefined;
+    clearStaticDedupAnchor(session);
   }
 
   const estimate = estimateMeasuredCaptureCostMultiplier(samples);
