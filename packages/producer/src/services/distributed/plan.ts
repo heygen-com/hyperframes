@@ -1375,7 +1375,7 @@ async function compilePlanComposition(
   // TODO: move this bump into compileStage so both call sites simplify and
   // the rule lives in one place (follow-up; out of scope for #1236 fix).
   let forceScreenshot = compileResult.forceScreenshot;
-  if (cfg.lowMemoryMode) forceScreenshot = true;
+  if (cfg.lowMemoryMode || deviceScaleFactor !== 1) forceScreenshot = true;
   // composition.{width,height} are the authored page dimensions. The
   // post-supersample output dims are `compileResult.outputWidth/outputHeight`
   // — chunks render at output dims, but planHash + composition.json record

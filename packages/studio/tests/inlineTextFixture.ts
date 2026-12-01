@@ -101,10 +101,36 @@ export function writeFates(seed: number): WriteFate[] {
   );
 }
 
-type Editing = {
+export type Editing = {
   hfStudio: { mountTextEditing: (...args: unknown[]) => TextEditing };
   __text: TextEditing;
+  __hold: boolean;
 };
+
+/** Studio's page with `markup`'s #t open in a text edit, focused, in a `mode` preview. */
+export async function openEdit(browser: Browser, bundle: string, mode: string, markup: string) {
+  const { page: studio, frame } = await openStudio(browser, bundle, page(markup), 2, mode);
+  // The test page has none of Studio's stylesheet; the toolbar's placement needs its own position.
+  await studio.addStyleTag({ content: ".fixed { position: fixed; }" });
+  await studio.evaluate(
+    async (sealed, saved) => {
+      const w = window as unknown as Editing;
+      w.__hold = false;
+      const iframe = document.querySelector("iframe");
+      w.__text = w.hfStudio.mountTextEditing(iframe, sealed, saved, "t", () => {});
+      w.__text.controls().start((await w.__text.select()).element);
+    },
+    mode === "sealed",
+    file(markup),
+  );
+  // The edit focuses the text and puts its caret on the next frame (useInlineTextEdit); a selection made before
+  // that is collapsed by it.
+  await frame.waitForFunction(() => {
+    const t = document.getElementById("t")!;
+    return t.isContentEditable && document.activeElement === t;
+  });
+  return { studio, frame };
+}
 
 /** Every text field's words came from the original or from a gesture, never invented or spliced. */
 export function wordsFromGestures(markup: string): boolean {
@@ -189,7 +215,10 @@ async function gesture(studioPage: Page, frame: Frame, step: Step, random: () =>
       const key = field(s.field);
       if (key) void text.commits().handleDomRemoveTextField(key);
     },
-    step as Exclude<Step, { type: unknown }>,
+    step as Extract<
+      Step,
+      { open: true } | { end: unknown } | { cancel: true } | { panel: unknown }
+    >,
   );
 }
 

@@ -370,6 +370,47 @@ describe("initSandboxRuntimeModular", () => {
     expect(caption.getAttribute("data-start")).toBe("0");
   });
 
+  it("does not stamp timing onto an element the runtime marks as its own", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-duration", "10");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const gradingCanvas = document.createElement("canvas");
+    gradingCanvas.id = "__hf_color_grading_clip";
+    gradingCanvas.setAttribute("data-hf-ignore", "");
+    root.appendChild(gradingCanvas);
+    const helperHost = document.createElement("div");
+    helperHost.setAttribute("data-hyperframes-ignore", "");
+    const helperChild = document.createElement("div");
+    helperChild.id = "helper-child";
+    helperHost.appendChild(helperChild);
+    root.appendChild(helperHost);
+    const caption = document.createElement("div");
+    caption.id = "cap-1";
+    root.appendChild(caption);
+
+    const main = createMockTimeline(10);
+    const tweenOnHelper = { ...mockTween(0, 10), targets: () => [helperChild] };
+    main.getChildren = () => [tweenOnHelper as unknown as RuntimeTimelineLike];
+    window.__timelines = { main };
+    const realParent = window.parent;
+    Object.defineProperty(window, "parent", { value: {}, configurable: true });
+    try {
+      initSandboxRuntimeModular();
+    } finally {
+      Object.defineProperty(window, "parent", { value: realParent, configurable: true });
+    }
+
+    expect(gradingCanvas.hasAttribute("data-start")).toBe(false);
+    expect(helperChild.hasAttribute("data-start")).toBe(false);
+    expect(caption.getAttribute("data-start")).toBe("0");
+  });
+
   describe("visibility of runtime-stamped elements in Studio preview", () => {
     afterEach(() => vi.restoreAllMocks());
 
@@ -3704,6 +3745,39 @@ describe("initSandboxRuntimeModular", () => {
     window.__player?.renderSeek(2);
 
     expect(seekCalls).toEqual([{ time: 2, suppressEvents: false }]);
+  });
+
+  // A sealed frame gets each seek as its own message, so Studio re-renders it with one seek to the time it shows.
+  const rootSeeking = (children?: unknown[]) => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-start="0" data-duration="10" data-width="1920" data-height="1080"></div>`;
+    const seekCalls: Array<{ time: number; suppressEvents?: boolean }> = [];
+    const rootTimeline = createMockTimeline(10);
+    const originalTotalTime = rootTimeline.totalTime;
+    rootTimeline.totalTime = (time: number, suppressEvents?: boolean) => {
+      if (time !== undefined) seekCalls.push({ time, suppressEvents });
+      return originalTotalTime?.(time, suppressEvents);
+    };
+    if (children) Object.assign(rootTimeline, { getChildren: () => children });
+    window.__timelines = { main: rootTimeline };
+    initSandboxRuntimeModular();
+    window.__player?.seek(2);
+    seekCalls.length = 0;
+    window.__player?.seek(2);
+    return seekCalls;
+  };
+
+  it("redraws the root timeline on a seek to the time it already shows", () => {
+    expect(rootSeeking()).toEqual([
+      { time: 2, suppressEvents: false },
+      { time: 1.999, suppressEvents: true },
+      { time: 2, suppressEvents: true },
+    ]);
+  });
+
+  it("does not redraw a root timeline holding a zero-duration callback on a seek to its own time", () => {
+    const callback = { vars: { onComplete: () => {} }, duration: () => 0, totalDuration: () => 0 };
+    // Known limit: a redraw would fire the callback again, so only the seek itself lands.
+    expect(rootSeeking([callback])).toEqual([{ time: 2, suppressEvents: false }]);
   });
 
   it("keeps a later root tween's value over a nested scene the root already drew", () => {

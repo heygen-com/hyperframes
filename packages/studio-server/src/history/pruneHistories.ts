@@ -10,6 +10,7 @@ import {
   readId,
   readIdOffThread,
   readRecord,
+  readRecordOffThread,
   statOffThread,
 } from "./historyId.js";
 import {
@@ -87,13 +88,14 @@ async function pruneWithin(
     onError = (error) => console.warn("[history] could not prune a history:", error),
     budgetMs = Infinity,
     measure = true,
-  }: PruneOptions & { measure?: boolean },
+    stopped = () => false,
+  }: PruneOptions & { measure?: boolean; stopped?: () => boolean },
 ): Promise<{ pruned: PrunedHistory[]; finished: boolean }> {
   const started = performance.now();
   const names = namesIn(historyRoot);
   const pruned: PrunedHistory[] = [];
   for (const name of names) {
-    if (performance.now() - started >= budgetMs) return { pruned, finished: false };
+    if (stopped() || performance.now() - started >= budgetMs) return { pruned, finished: false };
     try {
       const gone = await pruneEntry(historyRoot, name, { now, dryRun, tempDir, measure });
       if (gone) pruned.push(gone);
@@ -127,10 +129,10 @@ async function pruneOne(
   try {
     taken = await recheckAndMoveAway(historyRoot, id, run);
   } catch (error) {
-    release();
+    await release();
     throw error;
   }
-  if (!taken?.trash) release();
+  if (!taken?.trash) await release();
   if (!taken) return null;
   const bytes = await clearAway(taken.trash, home, run.measure);
   return { id, projectDir: taken.projectDir, bytes };
@@ -143,7 +145,7 @@ async function clearAway(trash: string | null, home: string, measure: boolean): 
   return bytes;
 }
 
-async function takeUnlessBusy(home: string): Promise<(() => void) | null> {
+async function takeUnlessBusy(home: string): Promise<(() => Promise<void>) | null> {
   try {
     return await takeHistoryOwnership(home, 0);
   } catch (error) {
@@ -176,10 +178,14 @@ async function abandonedProject(
   now: number,
   tempDir: string,
 ): Promise<string | null> {
-  const record = readRecord(home);
+  const record = await readRecordOffThread(home);
   const dir = record?.dir;
   if (typeof dir !== "string") return null;
-  if (now - lastUsed(home) < KEEP_GONE_PROJECT_HISTORY_MS && !isSafePath(tempDir, dir)) return null;
+  if (
+    now - (await lastUsedOffThread(home)) < KEEP_GONE_PROJECT_HISTORY_MS &&
+    !isSafePath(tempDir, dir)
+  )
+    return null;
   return (await projectGone(dir, id, record?.dev, tempDir)) ? dir : null;
 }
 
@@ -209,10 +215,17 @@ async function diskStillHere(dir: string, dev: unknown, tempDir: string): Promis
   return at === dir || isSafePath(tempDir, at);
 }
 
+const USE_MARKS = ["project.json", "log.jsonl"];
+
 function lastUsed(home: string): number {
   const mtime = (file: string) =>
     statSync(join(home, file), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-  return Math.max(mtime("project.json"), mtime("log.jsonl"));
+  return Math.max(...USE_MARKS.map(mtime));
+}
+
+async function lastUsedOffThread(home: string): Promise<number> {
+  const mtime = async (file: string) => (await statOffThread(join(home, file)))?.mtimeMs ?? 0;
+  return Math.max(...(await Promise.all(USE_MARKS.map(mtime))));
 }
 
 async function bytesIn(dir: string): Promise<number> {
@@ -224,30 +237,51 @@ async function bytesIn(dir: string): Promise<number> {
   return total;
 }
 
-function prunedWithinADay(stamp: string, now: number): boolean {
+async function prunedWithinADay(stamp: string, now: number): Promise<boolean> {
   try {
-    const last = Number(readPlainFile(stamp) ?? "");
+    const last = Number((await readPlainFile(stamp)) ?? "");
     return last <= now && now - last < DAY_MS;
   } catch {
     return false;
   }
 }
 
-const pruning = new Set<string>();
+const endRunningPrune = new Map<string, () => Promise<void>>();
 
 /** Prunes `historyRoot` in the background until one run finishes a day, whichever process opens a history first. */
 export function pruneGoneProjectHistoriesDaily(
   historyRoot: string,
   now: number,
   { onError, budgetMs }: Pick<PruneOptions, "onError" | "budgetMs"> = {},
-): void {
+): () => Promise<void> {
+  const running = endRunningPrune.get(historyRoot);
+  if (running) return running;
   const stamp = join(historyRoot, LAST_PRUNE_FILE);
-  if (pruning.has(historyRoot) || prunedWithinADay(stamp, now)) return;
-  pruning.add(historyRoot);
-  setImmediate(() => {
-    pruneWithin(historyRoot, { now, onError, budgetMs, measure: false })
-      .then(({ finished }) => finished && replaceOwnFile(stamp, String(now)))
-      .catch((error) => onError?.(error))
-      .finally(() => pruning.delete(historyRoot));
-  });
+  let stopped = false;
+  let started = false;
+  const forget = () => {
+    if (endRunningPrune.get(historyRoot) === end) endRunningPrune.delete(historyRoot);
+  };
+  const done = new Promise<void>((resolve) => setImmediate(resolve))
+    .then(() => {
+      if (stopped) return true;
+      started = true;
+      return prunedWithinADay(stamp, now);
+    })
+    .then(async (recent) => {
+      if (recent) return;
+      const run = { now, onError, budgetMs, measure: false, stopped: () => stopped };
+      const { finished } = await pruneWithin(historyRoot, run);
+      if (finished) await replaceOwnFile(stamp, String(now));
+    })
+    .catch((error) => onError?.(error))
+    .finally(forget);
+  const end = () => {
+    stopped = true;
+    if (started) return done;
+    forget();
+    return Promise.resolve();
+  };
+  endRunningPrune.set(historyRoot, end);
+  return end;
 }

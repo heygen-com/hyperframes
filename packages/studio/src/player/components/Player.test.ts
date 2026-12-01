@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Player, readPreviewErrorMessage, shouldShowCompositionLoadingOverlay } from "./Player";
 import { hasUnloadedAssets } from "./previewAssetWait";
 import { previewEditingClient } from "../lib/previewChannel";
+import { FRAME_TOKEN_DEADLINE_MS, primeFrameToken } from "../lib/frameToken";
 import { usePlayerStore } from "../store/playerStore";
 import { onPreviewDocumentLoaded } from "../sceneSwap";
 
@@ -16,6 +17,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 let lifecycleLog: string[] = [];
 const playersMade: HTMLElement[] = [];
+let onPlayerConnect: ((player: TestHyperframesPlayer) => void) | null = null;
 
 class TestHyperframesPlayer extends HTMLElement {
   readonly iframeElement = document.createElement("iframe");
@@ -43,6 +45,10 @@ class TestHyperframesPlayer extends HTMLElement {
       setPlayerAttribute(name, value);
     };
   }
+
+  connectedCallback() {
+    onPlayerConnect?.(this);
+  }
 }
 
 if (!customElements.get("hyperframes-player")) {
@@ -50,6 +56,7 @@ if (!customElements.get("hyperframes-player")) {
 }
 
 afterEach(() => {
+  onPlayerConnect = null;
   if (root) act(() => root?.unmount());
   root = null;
   lifecycleLog = [];
@@ -208,12 +215,135 @@ describe("preview errors", () => {
 
     act(() => retry.click());
 
-    const retryUrl = new URL(player.getAttribute("src") ?? "", window.location.origin);
+    const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    expect(retried).not.toBe(player);
+    expect(player.isConnected).toBe(true);
+    act(() => void retried.iframeElement.dispatchEvent(new Event("load")));
+    expect(player.isConnected).toBe(false);
+    const retryUrl = new URL(retried.getAttribute("src") ?? "", window.location.origin);
     expect(retryUrl.searchParams.get("_hfStudioRetry")).toBe("1");
     expect(host.querySelector('[data-testid="composition-preview-error"]')).toBeNull();
 
-    act(() => void player.dispatchEvent(new Event("painted")));
+    act(() => void retried.dispatchEvent(new Event("painted")));
     expect(onPainted.mock.calls.map(([details]) => details.loadId)).toEqual([1, 2]);
+  });
+
+  // fails without the fix: Chromium fires a synchronous about:blank load when the
+  // player's iframe connects before src is assigned, throwing ReferenceError on
+  // `unmount` inside remount() and prematurely promoting a blank frame.
+  it("ignores the pre-navigation blank-document load during retry insertion", async () => {
+    const onLoad = vi.fn();
+    const { host, player } = await mountPlayer({ onLoad });
+
+    act(() => {
+      player.dispatchEvent(
+        new CustomEvent("error", {
+          detail: { message: "Composition timeline not found after 8s" },
+        }),
+      );
+    });
+
+    const retry = Array.from(host.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry preview",
+    );
+    if (!retry) throw new Error("retry action did not render");
+
+    onPlayerConnect = (next) => {
+      next.iframeElement.dispatchEvent(new Event("load"));
+      next.iframeElement.setAttribute("src", next.getAttribute("src") ?? "");
+    };
+
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message);
+    window.addEventListener("error", onError);
+    try {
+      expect(() => act(() => retry.click())).not.toThrow();
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+    expect(errors).toEqual([]);
+
+    const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    expect(retried).not.toBe(player);
+    expect(player.isConnected).toBe(true);
+    expect(retried.style.visibility).toBe("hidden");
+    expect(onLoad).not.toHaveBeenCalled();
+
+    act(() => void retried.iframeElement.dispatchEvent(new Event("load")));
+    expect(player.isConnected).toBe(false);
+    expect(retried.style.visibility).toBe("");
+    expect(onLoad).toHaveBeenCalledTimes(1);
+
+    act(() => root?.unmount());
+    root = null;
+    expect(host.querySelectorAll("hyperframes-player")).toHaveLength(0);
+  });
+
+  // fails without the fix: a synchronous load during remount() hit TDZ on `unmount`
+  // and then wrote the already-promoted unmount back into `replacement`.
+  it("promotes cleanly when a retried player finishes loading synchronously on connect", async () => {
+    const { host, player } = await mountPlayer();
+
+    act(() => {
+      player.dispatchEvent(new CustomEvent("error", { detail: { message: "boom" } }));
+    });
+    const retryButton = () =>
+      Array.from(host.querySelectorAll("button")).find(
+        (button) => button.textContent === "Retry preview",
+      );
+
+    onPlayerConnect = (next) => {
+      next.iframeElement.setAttribute("src", next.getAttribute("src") ?? "");
+      next.iframeElement.dispatchEvent(new Event("load"));
+    };
+
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message);
+    window.addEventListener("error", onError);
+    try {
+      expect(() => act(() => retryButton()!.click())).not.toThrow();
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+    expect(errors).toEqual([]);
+
+    const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    expect(retried).not.toBe(player);
+    expect(player.isConnected).toBe(false);
+    expect(retried.isConnected).toBe(true);
+    expect(retried.style.visibility).toBe("");
+
+    // A second retry must keep the promoted player shown until the third player loads.
+    onPlayerConnect = null;
+    act(() => {
+      retried.dispatchEvent(new CustomEvent("error", { detail: { message: "boom again" } }));
+    });
+    act(() => retryButton()!.click());
+    const third = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    expect(third).not.toBe(retried);
+    expect(retried.isConnected).toBe(true);
+
+    act(() => void third.iframeElement.dispatchEvent(new Event("load")));
+    expect(retried.isConnected).toBe(false);
+    expect(third.isConnected).toBe(true);
+
+    act(() => root?.unmount());
+    root = null;
+    expect(host.querySelectorAll("hyperframes-player")).toHaveLength(0);
+  });
+
+  it("ignores the pre-navigation blank-document load on initial mount", async () => {
+    const onLoad = vi.fn();
+    onPlayerConnect = (next) => {
+      next.iframeElement.dispatchEvent(new Event("load"));
+      next.iframeElement.setAttribute("src", next.getAttribute("src") ?? "");
+    };
+
+    const { player } = await mountPlayer({ onLoad });
+    expect(onLoad).not.toHaveBeenCalled();
+
+    act(() => void player.iframeElement.dispatchEvent(new Event("load")));
+    expect(onLoad).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -228,7 +358,208 @@ describe("a host's sandbox origin", () => {
     act(async () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
-  afterEach(() => vi.restoreAllMocks());
+  const shown = () =>
+    [...document.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+  afterEach(() => {
+    primeFrameToken(null);
+    vi.restoreAllMocks();
+  });
+
+  // fails without the fix: a stale primed token left the player on a path the server refuses.
+  it("loads a sealed preview again under the current token when the primed one is stale", async () => {
+    stubFrameToken({ token });
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    const { player } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}`);
+
+    // A later retry keeps the current token, never the stale one.
+    act(() => {
+      shown().dispatchEvent(new CustomEvent("error", { detail: { message: "refused" } }));
+    });
+    const retry = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry preview",
+    );
+    if (!retry) throw new Error("retry action did not render");
+    act(() => retry.click());
+    await settle();
+    expect(shown()).not.toBe(player);
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1`,
+    );
+  });
+
+  it("loads a primed token found stale after the preview showed in a new frame", async () => {
+    let answer!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    );
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    const { player } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(player.getAttribute("src")).toBe(`/api/projects/demo/preview/~${"S".repeat(43)}`);
+    answer({ ok: true, json: async () => ({ token }) } as Response);
+    await settle();
+    expect(shown()).not.toBe(player);
+    act(() => void shown().iframeElement.dispatchEvent(new Event("load")));
+    expect(player.isConnected).toBe(false);
+    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}`);
+  });
+
+  // fails without the fix: when the background check failed, Retry preview kept loading the unconfirmed primed token.
+  it("asks for the current token again on Retry preview when the primed one was never confirmed", async () => {
+    const answers: ({ token: string } | null)[] = [null, { token }];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const body = answers.shift() ?? null;
+      return { ok: body !== null, json: async () => body } as Response;
+    });
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    const { player } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(player.getAttribute("src")).toBe(`/api/projects/demo/preview/~${"S".repeat(43)}`);
+
+    act(() => {
+      player.dispatchEvent(new CustomEvent("error", { detail: { message: "refused" } }));
+    });
+    const retry = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry preview",
+    );
+    if (!retry) throw new Error("retry action did not render");
+    act(() => retry.click());
+    await settle();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(shown()).not.toBe(player);
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1`,
+    );
+  });
+
+  /** Token lookups answered in the order the test releases them. */
+  const heldLookups = () => {
+    const held: ((token: string) => void)[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) =>
+          held.push((answer) =>
+            resolve({ ok: true, json: async () => ({ token: answer }) } as Response),
+          ),
+        ),
+    );
+    return held;
+  };
+  const retryAfterError = () => {
+    act(() => {
+      player().dispatchEvent(new CustomEvent("error", { detail: { message: "refused" } }));
+    });
+    const retry = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry preview",
+    );
+    if (!retry) throw new Error("retry action did not render");
+    act(() => retry.click());
+  };
+  const player = () => [...document.querySelectorAll("hyperframes-player")].at(-1) as HTMLElement;
+
+  // fails without the fix: the first load's late token check replaced the retry's URL with an older token.
+  it("keeps Retry preview's load when the first load's token check answers late", async () => {
+    const held = heldLookups();
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    retryAfterError();
+    held[1]?.(token);
+    await settle();
+    held[0]?.("O".repeat(43));
+    await settle();
+    expect(player().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1`,
+    );
+  });
+
+  // fails without the fix: a retry whose token lookup never answered stayed on the failed address with no Retry, and
+  // then dropped the token that was working.
+  it("starts a bounded load under the working token when Retry preview's token lookup never answers", async () => {
+    const held = heldLookups();
+    primeFrameToken({ projectId: "demo", token });
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    held[0]?.(token);
+    await settle();
+    vi.useFakeTimers();
+    try {
+      retryAfterError();
+      await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+      expect(player().getAttribute("src")).toBe(
+        `/api/projects/demo/preview/~${token}?_hfStudioRetry=1`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a retry took a token primed for the project while its preview was open, and kept it.
+  it("asks for the current token on Retry preview even when the host primed another one meanwhile", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => ({ ok: true, json: async () => ({ token }) }) as Response,
+    );
+    primeFrameToken({ projectId: "demo", token });
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    retryAfterError();
+    await settle();
+    expect(player().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1`,
+    );
+  });
+
+  // fails without the fix: a second retry whose lookup failed went back to the first load's token, not the last one.
+  it("keeps the token the last Retry preview loaded when a later retry's lookup fails", async () => {
+    const answers: ({ token: string } | null)[] = [{ token }, { token: "N".repeat(43) }, null];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const body = answers.shift() ?? null;
+      return { ok: body !== null, json: async () => body } as Response;
+    });
+    primeFrameToken({ projectId: "demo", token });
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    retryAfterError();
+    await settle();
+    retryAfterError();
+    await settle();
+    expect(player().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${"N".repeat(43)}?_hfStudioRetry=2`,
+    );
+  });
+
+  // fails without the fix: an earlier retry answering last loaded over the later one.
+  it("keeps the latest Retry preview's load when an earlier retry answers last", async () => {
+    const held = heldLookups();
+    primeFrameToken({ projectId: "demo", token });
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    retryAfterError();
+    retryAfterError();
+    held[2]?.(token);
+    await settle();
+    held[1]?.("O".repeat(43));
+    held[0]?.(token);
+    await settle();
+    expect(player().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=2`,
+    );
+  });
 
   it.each([
     ["/api/projects/demo/preview", `/api/projects/demo/preview/~${token}`],
@@ -277,6 +608,32 @@ describe("a host's sandbox origin", () => {
     expect(player.hasAttribute("sandbox-origin")).toBe(false);
     expect(player.getAttribute("src")).toBe("/api/projects/demo/preview");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the player read the sealed preview before loading it, after the editor's first render.
+  it("vouches that the sealed project preview it builds carries the runtime", async () => {
+    stubFrameToken({ token });
+    const { player } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(player.getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}`);
+    expect(player.hasAttribute("src-carries-runtime")).toBe(true);
+  });
+
+  it("vouches for no page a host hands it directly", async () => {
+    stubFrameToken({ token });
+    const { player } = await mountPlayer({ sandboxOrigin: "opaque" });
+    await settle();
+    expect(player.hasAttribute("src-carries-runtime")).toBe(false);
+  });
+
+  it("vouches for nothing on an unsealed preview", async () => {
+    const { player } = await mountPlayer({ directUrl: undefined, projectId: "demo" });
+    await settle();
+    expect(player.hasAttribute("src-carries-runtime")).toBe(false);
   });
 });
 

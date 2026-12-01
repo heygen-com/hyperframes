@@ -5,6 +5,7 @@
 // fallow-ignore-file complexity
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
+import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
 import { writeNewFileSync } from "../utils/writeNewFile.js";
 import { runCommand } from "citty";
 import { defineCommand } from "../utils/defineCommand.js";
@@ -50,7 +51,9 @@ import { trackInitTemplate } from "../telemetry/events.js";
 import { DEFAULT_MODEL, hasFFmpeg } from "../whisper/manager.js";
 import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import { initialModelForLanguage } from "../whisper/transcribe.js";
-import { mediaInputFormatArgs } from "@hyperframes/parsers/ff-binaries";
+import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { browsersCannotDecode } from "@hyperframes/studio-server/media-codec-map";
+import { proxyScaleFilter } from "@hyperframes/studio-server/proxy-transcoder";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { VERSION } from "../version.js";
 import {
@@ -84,9 +87,8 @@ interface VideoMeta {
   fps: number;
   hasAudio: boolean;
   videoCodec: string;
+  pixelFormat?: string;
 }
-
-const WEB_CODECS = new Set(["h264", "vp8", "vp9", "av1"]);
 
 const DEFAULT_META: VideoMeta = {
   durationSeconds: 5,
@@ -134,7 +136,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       [
         "-v",
         "quiet",
-        ...mediaInputFormatArgs(ffprobePath, filePath),
+        ...mediaInputArgs(ffprobePath, filePath),
         "-print_format",
         "json",
         "-show_format",
@@ -149,6 +151,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       streams?: {
         codec_type?: string;
         codec_name?: string;
+        pix_fmt?: string;
         width?: number;
         height?: number;
         r_frame_rate?: string;
@@ -208,6 +211,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       fps,
       hasAudio,
       videoCodec: videoStream.codec_name ?? "unknown",
+      ...(videoStream.pix_fmt && { pixelFormat: videoStream.pix_fmt }),
     };
   } catch {
     return undefined;
@@ -227,8 +231,13 @@ function clipFrame(templateId: string, clip: CanvasSize | undefined): CanvasSize
   return frame.width === 1920 && frame.height === 1080 ? undefined : frame;
 }
 
-function isWebCompatible(codec: string): boolean {
-  return WEB_CODECS.has(codec.toLowerCase());
+const codecWords = (meta: VideoMeta) =>
+  meta.videoCodec === "h264" && meta.pixelFormat
+    ? `${meta.videoCodec} ${meta.pixelFormat}`
+    : meta.videoCodec;
+
+function isWebCompatible(meta: VideoMeta): boolean {
+  return !browsersCannotDecode(meta.videoCodec.toLowerCase(), meta.pixelFormat);
 }
 
 // hasFFmpeg is imported from whisper/manager.ts to avoid duplication
@@ -243,11 +252,15 @@ export function transcodeToMp4(inputPath: string, outputPath: string): Promise<b
     const child = spawn(
       ffmpegPath,
       [
-        ...mediaInputFormatArgs(ffmpegPath, inputPath),
+        ...mediaInputArgs(ffmpegPath, inputPath),
         "-i",
         inputPath,
+        "-vf",
+        proxyScaleFilter(),
         "-c:v",
         "libx264",
+        "-pix_fmt",
+        "yuv420p",
         "-preset",
         "fast",
         "-crf",
@@ -494,6 +507,15 @@ async function patchTranscript(dir: string, transcriptPath: string): Promise<voi
   patchCaptionHtml(dir, words);
 }
 
+async function refuseInteractive(path: string): Promise<void> {
+  if (!(await playlistLeavingItsFolder([path]))) return;
+  clack.log.error(
+    `${terminalText(path)} is a playlist naming files outside its folder: pass the media file itself`,
+  );
+  clack.cancel("Setup cancelled.");
+  failCommand();
+}
+
 // ---------------------------------------------------------------------------
 // handleVideoFile — probe, check codec, optionally transcode, copy to destDir
 // ---------------------------------------------------------------------------
@@ -525,16 +547,16 @@ async function handleVideoFile(
   }
 
   // Check codec compatibility
-  if (probed && !keepOriginal && !isWebCompatible(probed.videoCodec)) {
+  if (probed && !keepOriginal && !isWebCompatible(probed)) {
     if (interactive) {
       clack.log.warn(
         c.warn(
-          `Video codec "${terminalText(probed.videoCodec)}" is not supported by web browsers.`,
+          `Video codec "${terminalText(codecWords(probed))}" is not supported by web browsers.`,
         ),
       );
     } else {
       console.log(
-        c.warn(`Video codec "${terminalText(probed.videoCodec)}" is not supported by browsers.`),
+        c.warn(`Video codec "${terminalText(codecWords(probed))}" is not supported by browsers.`),
       );
     }
 
@@ -965,6 +987,15 @@ export default defineCommand({
         printFailureLine((show) => c.error(`Audio file not found: ${show(String(audioFlag))}`));
         failCommand();
       }
+      const leaving = await playlistLeavingItsFolder([videoPath, audioPath]);
+      if (leaving) {
+        printFailureLine((show) =>
+          c.error(
+            `${show(leaving)} is a playlist naming files outside its folder: pass the media file itself`,
+          ),
+        );
+        failCommand();
+      }
 
       mkdirSync(destDir, { recursive: true });
 
@@ -1158,6 +1189,7 @@ export default defineCommand({
         clack.cancel("Setup cancelled.");
         failCommand();
       }
+      await refuseInteractive(videoPath);
       mkdirSync(destDir, { recursive: true });
       sourceFilePath = videoPath;
       const result = await handleVideoFile(videoPath, destDir, true, keepOriginal);
@@ -1172,6 +1204,7 @@ export default defineCommand({
         clack.cancel("Setup cancelled.");
         failCommand();
       }
+      await refuseInteractive(audioPath);
       mkdirSync(destDir, { recursive: true });
       sourceFilePath = audioPath;
       copyIntoProjectUnlessAlreadyThere(audioPath, resolve(destDir, basename(audioPath)));

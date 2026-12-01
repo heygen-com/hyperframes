@@ -94,11 +94,23 @@ describe("element handles over the editing port", () => {
       rect: { x: 0, y: 0, width: 0, height: 0 },
       truncated: false,
       textMarkup: true,
+      layout: { width: 0, height: 0 },
     });
     expect(root).toMatchObject({ tag: "div", selector: '[data-composition-id="card__hf1"]' });
     expect(root!.textMarkup).toBe(false);
     expect(root!.matchesBefore).toBeNull();
     expect(JSON.parse(JSON.stringify(described))).toEqual(described);
+  });
+
+  // fails without the fix: a selection got no size of the element, so a sealed crop drew after an open one.
+  it("describes an element's layout box, as a gesture start measures it", async () => {
+    document.body.innerHTML = `<div id="card" style="transform: scale(2)"></div>`;
+    const card = document.getElementById("card")!;
+    Object.defineProperties(card, {
+      offsetWidth: { configurable: true, value: 200 },
+      offsetHeight: { configurable: true, value: 100 },
+    });
+    expect((await describeOne(card)).layout).toEqual({ width: 200, height: 100 });
   });
 
   it("names an element by its rendered text, never its script or style source", async () => {
@@ -218,7 +230,7 @@ describe("element handles over the editing port", () => {
     document.body.innerHTML = `
       <div class="tile"></div>
       <div data-composition-file="cards.html"><div class="tile"></div><div class="tile"></div></div>
-      <div data-composition-src="cards.html"><div class="tile" id="t"></div></div>
+      <div data-composition-src="cards.html" data-composition-file="cards.html"><div class="tile" id="t"></div></div>
       <div data-composition-file="cards.html"><div class="tile"></div></div>`;
     const last = await describeOne(document.querySelectorAll(".tile")[4]!);
     expect(last.source.file).toBe("cards.html");
@@ -291,6 +303,25 @@ describe("element handles over the editing port", () => {
     const described = await describeHandles(matches.map((match) => match.handle));
     expect(described.map((entry) => entry?.id)).toEqual(["a", "b"]);
     expect((await ask<never>("query", { selector: "p[" })).error).toMatchObject({ code: "failed" });
+  });
+
+  it("answers every match's display in step with the page, null where a query leaves it out, capped", async () => {
+    const long = "x".repeat(MAX_ELEMENT_VALUE + 1);
+    document.body.innerHTML = `<b class="t"></b><div data-composition-id="${long}"><p class="t"></p></div><i class="t"></i>`;
+    const every = (selector: string) =>
+      ask<never>("computed-styles", { selector, every: true, properties: ["display"] });
+    expect((await every(".t")).result).toEqual({
+      styles: null,
+      matches: [{ display: "inline" }, null, { display: "inline" }],
+      truncated: false,
+    });
+    document.body.innerHTML = "<i></i>".repeat(MAX_QUERY_MATCHES + 1);
+    const { matches, truncated } = (await every("i")).result as unknown as {
+      matches: unknown[];
+      truncated: boolean;
+    };
+    expect(matches).toHaveLength(MAX_QUERY_MATCHES);
+    expect(truncated).toBe(true);
   });
 
   it("caps a query's matches and says so", async () => {

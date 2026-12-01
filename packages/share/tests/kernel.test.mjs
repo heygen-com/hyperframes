@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs, { mkdtemp, mkdir, readFile, writeFile, rm, symlink, utimes } from "node:fs/promises";
 import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -529,6 +529,76 @@ for (const code of ["EPERM", "ENOTSUP", "EXDEV", "EINVAL", "EISDIR", "EACCES"]) 
     await assert.rejects(readFile(join(dir, ".hyperframes/review.lock")), { code: "ENOENT" });
   });
 }
+test("a snapshot reports progress while it reads a large file, and keys it the same", async (t) => {
+  const dir = await folder(t);
+  await writeFile(join(dir, "index.html"), `<div>${"Film ".repeat(400_000)}</div>`);
+  await writeFile(join(dir, "clip.mp4"), Buffer.alloc(2_000_000, 7));
+  for (const byContent of [false, true]) {
+    let ticks = 0;
+    const read = await snapshotProject(dir, { byContent, progress: () => ticks++ });
+    assert.deepEqual(read, await snapshotProject(dir, { byContent }));
+    // Each 64 KiB chunk ticks: about 31 for the html, and 31 more when the video is hashed.
+    assert.ok(ticks > (byContent ? 60 : 30), `${ticks} ticks with byContent ${byContent}`);
+  }
+});
+
+test("a snapshot ticks per folder resolved and listed, and per file resolved and stat'd", async (t) => {
+  const dir = await folder(t);
+  await mkdir(join(dir, "assets"));
+  await writeFile(join(dir, "assets", "logo.png"), "png");
+  let ticks = 0;
+  await snapshotProject(dir, { progress: () => ticks++ });
+  assert.equal(ticks, 6);
+});
+
+test("a snapshot with progress keys an html file as it was when read began, while a writer appends", async (t) => {
+  const dir = await folder(t);
+  const page = join(dir, "index.html");
+  await writeFile(page, `<div>${"Film ".repeat(400_000)}</div>`);
+  const before = await snapshotProject(dir);
+  let ticks = 0;
+  const read = await snapshotProject(dir, {
+    progress: () => {
+      if (++ticks === 6) appendFileSync(page, "<p>added during the read</p>");
+    },
+  });
+  assert.deepEqual(read, before);
+});
+
+test("a snapshot with progress keys the html a plain one would, when it grows before the read starts", async (t) => {
+  for (const start of ["<div>Film</div>", ""]) {
+    const dir = await folder(t);
+    const page = join(dir, "index.html");
+    await writeFile(page, start);
+    let ticks = 0;
+    const read = await snapshotProject(dir, {
+      // Tick 4 is the file's stat, just before its content is read.
+      progress: () => {
+        if (++ticks === 4) appendFileSync(page, `<p>${"more ".repeat(100_000)}</p>`);
+      },
+    });
+    assert.deepEqual(read, await snapshotProject(dir));
+    assert.ok(ticks > 10, `${ticks} ticks reading ${JSON.stringify(start)} grown to 500 KB`);
+  }
+});
+
+test("a progress callback that throws fails the snapshot, wherever in the read it throws", async (t) => {
+  const dir = await folder(t);
+  await mkdir(join(dir, "scenes"));
+  await writeFile(join(dir, "scenes", "index.html"), `<div>${"Film ".repeat(200_000)}</div>`);
+  await writeFile(join(dir, "clip.mp4"), Buffer.alloc(200_000, 7));
+  let total = 0;
+  await snapshotProject(dir, { byContent: true, progress: () => total++ });
+  for (let at = 1; at <= total; at++) {
+    let ticks = 0;
+    const stop = new Error(`stop at tick ${at}`);
+    const progress = () => {
+      if (++ticks === at) throw stop;
+    };
+    await assert.rejects(snapshotProject(dir, { byContent: true, progress }), stop);
+  }
+});
+
 test("Desktop snapshots retain the original symlink-skipping fingerprint", async (t) => {
   const dir = await folder(t);
   const media = await folder(t);
