@@ -19,6 +19,7 @@ import { readPlainFile, takeHistoryOwnership } from "./ownerLock.js";
 import { openProjectHistory } from "./projectHistory.js";
 import {
   KEEP_GONE_PROJECT_HISTORY_MS,
+  LOW_DISK_FREE_BYTES,
   listProjectHistories,
   pruneGoneProjectHistories,
   pruneGoneProjectHistoriesDaily,
@@ -125,6 +126,34 @@ describe("pruneGoneProjectHistories", () => {
     expect(await prunedIds(historyRoot, { ...elsewhere, now: pastKeepWindow() })).toEqual([
       gone.id,
     ]);
+  });
+
+  // fails without the fix: gone projects waited the full 14 days even when free disk dropped below 5 GB.
+  it("releases a gone project's history immediately when free disk is under 5 GB, while still keeping unmounted drives", async () => {
+    const historyRoot = tempDir("hf-prune-lowdisk-root-");
+    const gone = await projectWithHistory(historyRoot);
+    const unmounted = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    await unmounted.history.close();
+    rmSync(gone.projectDir, { recursive: true, force: true });
+    rmSync(unmounted.projectDir, { recursive: true, force: true });
+    editRecord(historyRoot, unmounted.id, (rec) => ({ ...rec, dev: -999 }));
+    const elsewhere = { tempDir: historyRoot };
+
+    expect(
+      await prunedIds(historyRoot, {
+        ...elsewhere,
+        freeBytes: async () => LOW_DISK_FREE_BYTES,
+      }),
+    ).toEqual([]);
+    expect(
+      await prunedIds(historyRoot, {
+        ...elsewhere,
+        freeBytes: async () => LOW_DISK_FREE_BYTES - 1,
+      }),
+    ).toEqual([gone.id]);
+    expect(existsSync(join(historyRoot, gone.id))).toBe(false);
+    expect(existsSync(join(historyRoot, unmounted.id))).toBe(true);
   });
 
   it("keeps a moved project's history when it was reopened inside the 14 days, even if it was last edited long ago", async () => {
