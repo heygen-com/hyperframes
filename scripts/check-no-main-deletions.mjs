@@ -2179,6 +2179,22 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/studio/src/components/editor/gestureStartLayouts.ts",
     "the stored press layouts' last reader, the sealed crop handles, now reads the layout the selection carries",
   ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
 ]);
 
 export function parseBase(argv, fallback = "origin/main") {
