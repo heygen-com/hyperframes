@@ -12,4 +12,8 @@ mapfile -t FLIPPED < <(node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs 
 if (( ${#FLIPPED[@]} > 0 )); then
   FILTER="^($(IFS='|'; echo "${FLIPPED[*]}"))$"
   for run in 2 3; do bench --filter "$FILTER" --rerun --out "/tmp/edit-accuracy/run${run}"; done
+  # The merge queue's sealed shards measure the same cases as often on the base build (base/), for the gate.
+  if [ -f "${EDIT_ACCURACY_BASE_CLI:-}" ]; then
+    for run in 1 2 3; do bench --filter "$FILTER" --rerun --cli "$EDIT_ACCURACY_BASE_CLI" --out "/tmp/edit-accuracy/base/run${run}"; done
+  fi
 fi

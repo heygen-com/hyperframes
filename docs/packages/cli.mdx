@@ -1824,7 +1824,10 @@ All three still run, and all three print a deprecation line on stderr and set
 `_meta.deprecated: true` in `--json` output. `validate` was the runtime-only
 browser check; `inspect` (and its alias `layout`) was the layout sweep and
 motion-sidecar pass. [`check`](#check) does everything they did, in one browser
-session, and it is where new work should go. Their flags are unchanged — run
+session, and it is where new work should go. `validate` grades contrast the way
+`check` does: text that fails WCAG AA at two or more sampled times in the same
+composition is an error and exits 1; a failure at a single moment stays a warning.
+Pass `--no-contrast` to skip the audit. Their flags are unchanged — run
 `npx hyperframes inspect --help` if you are maintaining automation that still
 calls them.
 
@@ -2455,8 +2458,12 @@ a long render can fill the drive from there. Move it with that variable or
 
 **Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
 the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release (which flips the version row to not-ok) can
-never break your pipeline. Gate on the payload:
+`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
+required checks only: the optional rows (the version check, whisper-cpp, the
+local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
+packages, Docker) carry `optional: true`, print `!` instead of
+`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
+payload:
 
 ```bash
 hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
@@ -2474,15 +2481,17 @@ Find and remove what HyperFrames left on disk.
 npx hyperframes clean --dry-run   # list it, remove nothing
 npx hyperframes clean
 npx hyperframes clean --snapshots # also remove snapshots and saved check reports
+npx hyperframes clean --global    # also sweep machine-wide caches
 npx hyperframes clean --json
 ```
 
-It looks in the current project (not its subfolders) and every project the Studio history knows, and removes:
+By default it looks only in the current project (the one holding the current folder, not its subfolders) and that project's own history, and removes:
 
 - frames and staging folders left by renders that were killed or crashed (a render that is still running keeps its own);
-- work folders of `--debug` renders nothing has written to for six hours;
-- the history of projects that no longer exist;
-- extracted video frames and video proxies nobody has used for an hour (they rebuild on demand).
+- video proxies nobody has used for an hour (they rebuild on demand);
+- video and audio copies older versions left in the project's history.
+
+`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.

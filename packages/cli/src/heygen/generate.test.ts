@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, findFFmpeg } from "../browser/ffmpeg.js";
 import { loadSharp } from "../utils/optionalPackages.js";
-import { Fix, probeVideo } from "../measure/media.js";
+import { Fix, probeVideo, streamTypes } from "../measure/media.js";
 
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: async () => ({ "x-api-key": "k" }),
@@ -53,15 +53,19 @@ vi.mock("./v3.js", async (load) => ({
 const {
   avatar6Refusal,
   avatarModel,
+  checkOutInside,
   checkRequest,
+  dropStrayStreams,
   foldShort,
   generate,
   isVendorPriced,
   parseMask,
   pickVoice,
   ringChange,
+  strayStreamRemux,
   structureRatio,
   urlOf,
+  videoSeconds,
 } = await import("./generate.js");
 const { checkLimit, creditsOf, priceOf } = await import("./pricing.js");
 type GenerateRequest = import("./generate.js").GenerateRequest;
@@ -445,11 +449,11 @@ describe("generate", () => {
   });
 
   /** A static sine texture (smooth fills cannot copy it), with a white bar sliding through x 30..150 when `bar`. */
-  function textured(name: string, size: string, bar: boolean): string {
+  function textured(name: string, size: string, bar: boolean, seconds = 3): string {
     const path = join(project, name);
     const slide = bar ? ",drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill" : "";
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=3`],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=${seconds}`],
       ...[
         "-vf",
         `geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128${slide}`,
@@ -655,7 +659,7 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)(
     "crops a 1344x768 answer to the requested 16:9, never stretches it",
     async () => {
-      answers(textured("wide.mp4", "1344x768", false));
+      answers(textured("wide.mp4", "1344x768", false, 0.5));
       const r = await generate({
         type: "video",
         out: join(project, "assets/wide-out.mp4"),
@@ -724,7 +728,7 @@ describe("generate", () => {
       try {
         const kept = join(outside, "kept");
         writeFileSync(kept, "keep me");
-        answers(textured("wide-linked.mp4", "1344x768", false));
+        answers(textured("wide-linked.mp4", "1344x768", false, 0.5));
         const cases = [
           [join(project, "assets/fit-live.mp4"), kept],
           [join(project, "assets/fit-dangling.mp4"), join(outside, "made")],
@@ -755,7 +759,7 @@ describe("generate", () => {
   };
 
   it.skipIf(!ffmpeg)("crops to the first frame's shape when no --aspect is passed", async () => {
-    answers(textured("first-wide.mp4", "1344x768", false));
+    answers(textured("first-wide.mp4", "1344x768", false, 0.5));
     const r = await generate({
       type: "video",
       out: join(project, "assets/first-out.mp4"),
@@ -1113,11 +1117,14 @@ describe("generate", () => {
     expect(check("nano-banana-2.1", undefined, 15)).toThrow("at most 14 --reference pictures");
     expect(check("nano-banana-2")).toThrow("nano-banana-2 is no longer offered here");
     expect(check("gpt-image-2.5", "16:9")).toThrow("gpt-image-2.5 is no longer offered here");
-    expect(check("some-new-model", "7:5")).not.toThrow();
-    // A name every object carries is a model this build has no entry for, like any other.
-    for (const model of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
-      expect(check(model, "7:5")).not.toThrow();
-      expect(check(model, undefined, 20)).toThrow("no file at");
+    // An image model this build does not know is refused with the ones it does, before anything is sent.
+    const known =
+      "--model nano-banana-2.1|gpt-image-2.6|gpt-image-2.6-flare|minimax-h3-image|minimax-h3-image-4k";
+    for (const model of ["dall-e-9", "constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(check(model, "7:5")).toThrow(`--model ${model} is not an image model here`);
+      expect(() => checkRequest({ type: "image", out: "a.png", prompt: "p", model })).toThrow(
+        expect.objectContaining({ fix: known }),
+      );
     }
   });
 
@@ -1158,7 +1165,7 @@ describe("generate", () => {
     });
     const out = join(project, "lips-out.mp4");
     const request = { type: "lipsync" as const, video, audio, out };
-    const made = await generate(request);
+    const made = await settled(generate(request));
     expect(made.job).toBe("lip1");
     expect(sent[0]!.url).toBe("https://api.test/v3/lipsyncs");
     expect(sent[0]!.body).toMatchObject({
@@ -1171,6 +1178,57 @@ describe("generate", () => {
     expect(existsSync(out)).toBe(true);
     expect(creditsOf(priceOf(request))).toBe(14);
     expect(() => checkRequest({ type: "lipsync", audio, out })).toThrow("--video");
+  });
+
+  it.skipIf(!ffmpeg)("remuxes only a file with streams beyond picture and sound, by copy", () => {
+    expect(strayStreamRemux("in.mp4", ["video", "audio"])).toBeUndefined();
+    expect(strayStreamRemux("in.mp4", ["video"])).toBeUndefined();
+    for (const types of [
+      ["video", "audio", "subtitle"],
+      ["video", "data"],
+    ]) {
+      const args = strayStreamRemux("in.mp4", types)!;
+      expect(args.join(" ")).toMatch(/-i in\.mp4 -map 0:v -map 0:a\? -c copy$/);
+      expect(args).not.toContain("-c:v");
+      expect(args).not.toContain("-vf");
+    }
+  });
+
+  it.skipIf(!ffmpeg)("drops the empty subtitle stream HeyGen adds to a lipsync", async () => {
+    const srt = join(project, "empty.srt");
+    writeFileSync(srt, "1\n00:00:00,000 --> 00:00:00,001\n \n");
+    const served = join(project, "lips-served.mp4");
+    execFileSync(ffmpeg!, [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x64:r=25:d=2"],
+      ...["-f", "lavfi", "-i", "sine=d=2", "-i", srt],
+      ...["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac"],
+      ...["-c:s", "mov_text", "-pix_fmt", "yuv420p", served],
+    ]);
+    expect(streamTypes(served)).toEqual(["video", "audio", "subtitle"]);
+    const video = shots("lips-sub-shot.mp4", ["color=c=red:d=2"]);
+    const audio = join(project, "lips-sub-voice.mp3");
+    writeFileSync(audio, "voice");
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "https://files.test/lips-sub.mp4") return new Response(readFileSync(served));
+      if (init?.method === "POST") return json({ data: { lipsync_id: "lip2" } });
+      return json({
+        data: { id: "lip2", status: "completed", video_url: "https://files.test/lips-sub.mp4" },
+      });
+    });
+    const made = await settled(
+      generate({ type: "lipsync", video, audio, out: join(project, "assets/lips-sub-out.mp4") }),
+    );
+    expect(streamTypes(made.out)).toEqual(["video", "audio"]);
+    expect(made.notes).toEqual([
+      "dropped 1 subtitle stream HeyGen added; picture and sound copied as they were",
+    ]);
+    expect(probeVideo(made.out).duration).toBeCloseTo(probeVideo(served).duration, 2);
+    expect(probeVideo(made.out).codec).toBe("h264");
+    // Nothing to drop: the file is left alone; an unreadable download is not this step's to report.
+    expect(dropStrayStreams(made.out)).toBeUndefined();
+    const junk = join(project, "junk.mp4");
+    writeFileSync(junk, new Uint8Array([1, 2, 3]));
+    expect(dropStrayStreams(junk)).toBeUndefined();
   });
 
   it.skipIf(!ffmpeg)("cuts out a WebM or MOV shot as video, with its key in the body", async () => {
@@ -1562,15 +1620,33 @@ describe("pickVoice", () => {
   let catalog = [voice("a", "Lin"), voice("b", "Wei")];
   const asked: string[] = [];
   const posts: { key: string | null; body: Record<string, unknown> }[] = [];
+  /** Voices GET /v3/voices/{id} knows besides the catalog: a clone's id need not be 32 hex digits. */
+  const clones = [
+    { voice_id: "07OseBdM0E3mvMIZmrdV", name: "Expert Educator", language: "English" },
+  ];
+  /** GET /v3/voices/{id}: a catalog voice or a clone, else HeyGen's 404. */
+  const voiceById = (url: string, init?: RequestInit): Response | undefined => {
+    const one = /\/v3\/voices\/([^/?]+)$/.exec(url)?.[1];
+    if (!one || one === "speech" || init?.method) return undefined;
+    const id = decodeURIComponent(one);
+    const found = [...catalog, ...clones].find((v) => v.voice_id === id);
+    return found
+      ? json({ data: { name: found.name, language: found.language, gender: "female" } })
+      : new Response(JSON.stringify({ error: { code: "voice_not_found" } }), { status: 404 });
+  };
+  const recordPost = (init?: RequestInit) => {
+    if (init?.method !== "POST") return;
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    posts.push({ key, body: JSON.parse(String(init.body)) });
+  };
   const heygen = () =>
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       asked.push(url);
       if (url.includes("/v3/voices?")) return json({ data: catalog });
+      const byId = voiceById(url, init);
+      if (byId) return byId;
       if (url === "https://files.test/vo.mp3") return new Response(new Uint8Array([1]));
-      if (init?.method === "POST") {
-        const key = new Headers(init.headers).get("Idempotency-Key");
-        posts.push({ key, body: JSON.parse(String(init.body)) });
-      }
+      recordPost(init);
       // Speech answers in the request; a video is a job to poll.
       if (url.endsWith("/v3/voices/speech"))
         return json({ data: { audio_url: "https://files.test/vo.mp3", duration: 1 } });
@@ -1584,18 +1660,80 @@ describe("pickVoice", () => {
     posts.length = 0;
   });
 
-  it("takes a voice id as given, without asking HeyGen", async () => {
+  /** A project of its own, so no earlier test's pick is kept for it. */
+  const fresh = () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-voice-pick-"));
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    return dir;
+  };
+  const ledger = (dir: string) => join(dir, ".hyperframes", "heygen-jobs.jsonl");
+
+  it("looks a voice id up with HeyGen and takes it as given, whatever its shape", async () => {
     heygen();
+    catalog = [voice("c", "Cleo", "English")];
     const r = { type: "voice" as const, out: "vo.mp3", voice: "c".repeat(32) };
-    expect((await pickVoice(r)).voice_id).toBe("c".repeat(32));
-    expect(asked).toEqual([]);
+    expect(await pickVoice(r)).toMatchObject({ voice_id: "c".repeat(32), name: "Cleo" });
+    expect(asked).toEqual([`https://api.test/v3/voices/${"c".repeat(32)}`]);
+    // An id that is not 32 hex digits (a clone's, or an avatar's default voice) is still an id, never a language.
+    const clone = { type: "avatar" as const, out: "a.mp4", voice: "07OseBdM0E3mvMIZmrdV" };
+    expect(await pickVoice(clone)).toEqual({
+      voice_id: "07OseBdM0E3mvMIZmrdV",
+      name: "Expert Educator",
+      language: "English",
+      gender: "female",
+    });
+    expect(asked.some((u) => u.includes("/v3/voices?"))).toBe(false);
   });
 
-  it("picks HeyGen's first public voice for a language", async () => {
+  it("refuses a --voice that is neither a language nor a voice, instead of picking another one", async () => {
+    heygen();
+    for (const spelled of ["0123456789abcdef0123456789abcdef", "Annie - Lifelike", "Englsh"]) {
+      const r = { type: "voice" as const, out: join(fresh(), "vo.mp3"), voice: spelled };
+      await expect(pickVoice(r)).rejects.toMatchObject({
+        message: `--voice ${spelled} is neither a language nor a HeyGen voice this account can use; nothing was charged`,
+        fix: expect.stringContaining("npx hyperframes media-use voices"),
+      });
+    }
+    expect(asked.some((u) => u.includes("/v3/voices?"))).toBe(false);
+    expect(posts).toEqual([]);
+  });
+
+  it("picks HeyGen's first public voice for a language, and says it picked it", async () => {
     heygen();
     const r = { type: "voice" as const, out: join(project, "assets/a.mp3"), voice: "Chinese" };
-    expect((await pickVoice(r)).name).toBe("Lin");
+    const picked = await pickVoice(r);
+    expect(picked.name).toBe("Lin");
+    expect(picked.picked).toContain("the first public Chinese voice HeyGen listed");
     expect(asked[0]).toBe("https://api.test/v3/voices?type=public&language=Chinese&limit=1");
+  });
+
+  it("keeps one pick per language in a project, whatever else the request says", async () => {
+    heygen();
+    const dir = fresh();
+    const first = {
+      type: "voice" as const,
+      out: join(dir, "a.mp3"),
+      voice: "Chinese",
+      script: "一",
+    };
+    expect((await pickVoice(first)).name).toBe("Lin");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const other = { ...first, out: join(dir, "b.mp3"), voice: "zh", script: "二" };
+    expect((await pickVoice(other)).name).toBe("Lin");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
+  it("writes no pick with keep: false (--plan), and reads one already kept", async () => {
+    heygen();
+    const dir = fresh();
+    const r = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(r, { keep: false })).name).toBe("Lin");
+    expect(existsSync(ledger(dir))).toBe(false);
+    await pickVoice(r);
+    expect(readFileSync(ledger(dir), "utf8")).toContain("voice_pick");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    expect((await pickVoice(r, { keep: false })).name).toBe("Lin");
+    expect(readFileSync(ledger(dir), "utf8").trim().split("\n")).toHaveLength(1);
   });
 
   for (const [spelled, language] of [
@@ -1609,7 +1747,7 @@ describe("pickVoice", () => {
       catalog = [voice("a", "Lin", language)];
       const r = {
         type: "voice" as const,
-        out: join(project, `assets/${spelled}.mp3`),
+        out: join(fresh(), `${spelled}.mp3`),
         voice: spelled,
       };
       expect((await pickVoice(r)).name).toBe("Lin");
@@ -1620,9 +1758,9 @@ describe("pickVoice", () => {
   it("refuses the multilingual voice HeyGen offers for a language it does not list, instead of using it", async () => {
     heygen();
     catalog = [voice("g", "Gail in car", "Multilingual")];
-    const r = { type: "voice" as const, out: join(project, "assets/m.mp3"), voice: "Mandarin" };
+    const r = { type: "voice" as const, out: join(fresh(), "m.mp3"), voice: "Welsh" };
     await expect(pickVoice(r)).rejects.toMatchObject({
-      message: "HeyGen has no public voice for Mandarin (it offered a Multilingual one)",
+      message: "HeyGen has no public voice for Welsh (it offered a Multilingual one)",
       fix: expect.stringContaining("English or Chinese"),
     });
   });
@@ -1632,7 +1770,7 @@ describe("pickVoice", () => {
     catalog = [voice("g", "Gail in car", "Multilingual")];
     const r = {
       type: "voice" as const,
-      out: join(project, "assets/ml.mp3"),
+      out: join(fresh(), "ml.mp3"),
       voice: "Multilingual",
     };
     expect((await pickVoice(r)).name).toBe("Gail in car");
@@ -1756,5 +1894,80 @@ describe("pickVoice", () => {
     await runOnce(shot("who-lost"));
     expect(posts[1]!.key).toBe(posts[0]!.key);
     expect(posts[1]!.body).toEqual(posts[0]!.body);
+  });
+});
+
+describe("generate input checks", () => {
+  const face = join(project, "first-check.png");
+  writeFileSync(face, "");
+
+  it("refuses a shot length outside 5–15 whole seconds instead of clamping it", () => {
+    expect(videoSeconds({})).toBe(5);
+    expect(videoSeconds({ seconds: 15 })).toBe(15);
+    for (const seconds of [20, 4, 6.5])
+      expect(() => videoSeconds({ seconds })).toThrow(`--seconds ${seconds} is not a shot length`);
+    expect(() => checkRequest({ type: "video", out: "a.mp4", prompt: "p", seconds: 20 })).toThrow(
+      expect.objectContaining({ fix: expect.stringContaining("--seconds 15") }),
+    );
+    expect(() => priceOf({ type: "video", out: "a.mp4", seconds: 20 })).toThrow(
+      "not a shot length",
+    );
+  });
+
+  it("refuses a music length it would have to snap, naming the lengths it makes", () => {
+    const music = (seconds?: number, bpm?: number): GenerateRequest => ({
+      type: "music",
+      out: "m.mp3",
+      prompt: "lo-fi",
+      seconds,
+      bpm,
+    });
+    for (const seconds of [30, 60, 120, 180, undefined])
+      expect(() => checkRequest(music(seconds))).not.toThrow();
+    expect(() => checkRequest(music(45))).toThrow(
+      expect.objectContaining({
+        message: "--seconds 45 is not a music length: a track is 30, 60, 120, 180 seconds long",
+        fix: expect.stringContaining("--seconds 60"),
+      }),
+    );
+  });
+
+  it("refuses a tempo outside the 60–180 bpm --bpm documents", () => {
+    const music = (bpm: number): GenerateRequest => ({
+      type: "music",
+      out: "m.mp3",
+      prompt: "p",
+      bpm,
+    });
+    expect(() => checkRequest(music(90))).not.toThrow();
+    expect(() => checkRequest(music(60))).not.toThrow();
+    for (const bpm of [300, 59, 0, -5])
+      expect(() => checkRequest(music(bpm))).toThrow(`--bpm ${bpm} is outside 60–180`);
+  });
+
+  it("refuses --aspect with --first-frame, which takes the first frame's shape", () => {
+    const shot = { type: "video" as const, out: "a.mp4", prompt: "p", firstFrame: face };
+    expect(() => checkRequest(shot)).not.toThrow();
+    expect(() => checkRequest({ ...shot, aspect: "9:16" })).toThrow(
+      "--aspect 9:16 cannot be used with --first-frame",
+    );
+  });
+
+  it("refuses an --out that leaves the project", () => {
+    const inside = join(project, "assets");
+    mkdirSync(inside, { recursive: true });
+    expect(() => checkOutInside("assets/a.png", project)).not.toThrow();
+    expect(() => checkOutInside("a.png", inside)).not.toThrow();
+    expect(() => checkOutInside("../a.png", inside)).not.toThrow();
+    for (const out of ["../a.png", "/tmp/elsewhere.png", "assets/../../a.png"])
+      expect(() => checkOutInside(out, project)).toThrow(`--out ${out} is outside the project`);
+  });
+
+  it("says a cutout is priced only after the job", () => {
+    expect(priceOf({ type: "cutout", out: "c.webm" })).toMatchObject({
+      usd: null,
+      credits: null,
+      basis: expect.stringContaining("only after the job"),
+    });
   });
 });

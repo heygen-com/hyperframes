@@ -47,7 +47,7 @@ npx hyperframes memory --json         # what the person asked agents to remember
 npx hyperframes check  # lint + runtime + layout + motion + contrast (one command)
 npx hyperframes snapshot --at 1,3,5  # PNG frames at those seconds, to look at before rendering
 npx hyperframes render  # render to MP4
-npm run publish      # publish and get a shareable link
+npm run share        # share a rendered video for review and get a link
 npx hyperframes lint --verbose  # include info-level findings
 npx hyperframes lint --json     # machine-readable output for CI
 npx hyperframes docs <topic> # reference docs in terminal
