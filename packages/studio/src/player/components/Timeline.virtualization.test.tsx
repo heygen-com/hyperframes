@@ -90,11 +90,13 @@ async function advanceFrame(): Promise<void> {
 }
 
 const mounted = new Set<Root>();
+// reset() keeps view settings such as zoom: a test's 2000% manual zoom pushed the next test's clips off-window.
+const initialPlayerState = usePlayerStore.getState();
 
 function unmountAll(): void {
   for (const root of mounted) act(() => root.unmount());
   mounted.clear();
-  usePlayerStore.getState().reset();
+  usePlayerStore.setState(initialPlayerState, true);
 }
 
 afterEach(() => {
