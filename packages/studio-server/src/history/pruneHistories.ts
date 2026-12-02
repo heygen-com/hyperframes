@@ -24,7 +24,6 @@ import { freeDiskBytesAt, lastUsedOffThread, pruneHistoryToGlobalCap } from "./g
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A gone project's history stays this long after its last use, so a moved project reopened in time keeps it. */
 export const KEEP_GONE_PROJECT_HISTORY_MS = 14 * DAY_MS;
-/** Below this much free disk, gone-project histories are released immediately instead of waiting 14 days. */
 export const LOW_DISK_FREE_BYTES = 5 * 1024 ** 3;
 const PRUNED_PREFIX = ".pruned-";
 const LAST_PRUNE_FILE = ".last-prune";
@@ -35,7 +34,6 @@ interface PruneOptions {
   dryRun?: boolean;
   /** Projects under this folder are scratch: their history goes as soon as they do. */
   tempDir?: string;
-  /** Available bytes on the history volume; defaults to statfs(historyRoot). */
   freeBytes?: () => Promise<number | null>;
   /** One history that could not be checked or removed; the rest are still pruned. */
   onError?: (error: unknown) => void;
