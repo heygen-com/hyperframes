@@ -31,6 +31,7 @@ import {
   discoverAudioVolumeAutomationFromTimeline,
   discoverVideoVisibilityFromTimeline,
   inlineExternalScripts,
+  isOperatorMirrorGsapUrl,
   localizeRemoteMediaSources,
   localizeRemoteImageSources,
   localizeRemoteFontFaces,
@@ -449,6 +450,120 @@ describe("inlineExternalScripts", () => {
       if (previous === undefined) delete process.env.HYPERFRAMES_GSAP_BASE_URL;
       else process.env.HYPERFRAMES_GSAP_BASE_URL = previous;
     }
+  });
+
+  const MIRROR_ROOT = "http://127.0.0.1:8080/vendor/npm";
+
+  async function withMirror<T>(
+    respond: (url: string) => Response,
+    run: (asked: string[]) => Promise<T>,
+    env: Record<string, string | undefined> = {},
+  ): Promise<T> {
+    const asked: string[] = [];
+    const record = mock(async (url: string | URL | Request) => {
+      asked.push(String(url instanceof Request ? url.url : url));
+      return respond(String(url));
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = record as unknown as typeof fetch;
+    _setDownloadFetchForTests(record);
+    const vars = { HYPERFRAMES_GSAP_BASE_URL: MIRROR_ROOT, ...env };
+    const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+    for (const [key, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    try {
+      return await run(asked);
+    } finally {
+      globalThis.fetch = originalFetch;
+      _setDownloadFetchForTests();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  it("never requests other paths under a loopback mirror from Node", async () => {
+    const others = [
+      `${MIRROR_ROOT}/private/config.json`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/..%2f..%2fadmin.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.js?token=1`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.js#x`,
+      `${MIRROR_ROOT}/gsap@latest/dist/gsap.min.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/sub/x.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.json`,
+      `${MIRROR_ROOT}/left-pad@1.0.0/dist/index.js`,
+    ];
+    await withMirror(
+      () => new Response("window.fromMirror = 1;"),
+      async (asked) => {
+        const result = await inlineExternalScripts(
+          others.map((src) => `<script src="${src}"></script>`).join(""),
+        );
+        expect(asked).toEqual([]);
+        expect(result).not.toContain("window.fromMirror");
+      },
+    );
+  });
+
+  it("recognises only the GSAP files the compiler names under the mirror", () => {
+    const mirror = `${MIRROR_ROOT}/`;
+    for (const file of ["gsap.min.js", "CustomEase.min.js", "MotionPathPlugin.min.js", "gsap.js"]) {
+      expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/${file}`, mirror)).toBe(true);
+    }
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/gsap.min.js`, undefined)).toBe(false);
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/%2e%2e/x.js`, mirror)).toBe(false);
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0\\dist\\gsap.min.js`, mirror)).toBe(false);
+    expect(
+      isOperatorMirrorGsapUrl(
+        "http://127.0.0.1:8081/vendor/npm/gsap@3.15.0/dist/gsap.min.js",
+        mirror,
+      ),
+    ).toBe(false);
+  });
+
+  it("stops reading a mirror script once it passes the size limit", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    const src = `${MIRROR_ROOT}/gsap@3.15.0/dist/Oversized.min.js`;
+    await withMirror(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled += 1;
+              if (pulled > 64) controller.close();
+              else controller.enqueue(chunk);
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      async (asked) => {
+        const result = await inlineExternalScripts(`<script src="${src}"></script>`);
+        expect(asked).toEqual([src]);
+        expect(cancelled).toBe(true);
+        expect(pulled).toBeLessThan(24);
+        expect(result).toContain(`src="${src}"`);
+      },
+    );
+  });
+
+  it("refuses a non-public mirror when the render network is restricted", async () => {
+    const src = `${MIRROR_ROOT}/gsap@3.15.0/dist/CustomEase.min.js`;
+    await withMirror(
+      () => new Response("window.fromMirror = 1;"),
+      async (asked) => {
+        const result = await inlineExternalScripts(`<script src="${src}"></script>`);
+        expect(asked).toEqual([]);
+        expect(result).not.toContain("window.fromMirror");
+      },
+      { PRODUCER_RESTRICT_PAGE_NETWORK: "true" },
+    );
   });
 
   it("checks every redirect of a CDN script before following it", async () => {

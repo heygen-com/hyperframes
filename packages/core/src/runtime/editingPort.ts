@@ -249,11 +249,9 @@ export {
 
 export const EDITING_PROTOCOL_VERSION = 1 as const;
 export const DRAFT_CHROME = "draft-chrome";
-/** Parent to frame, on the window: asks the runtime for the port. */
+/** Parent to frame, on the window: the ask every released editor sends; the runtime answers with a fresh port. */
 export const EDITING_CONNECT = "editing-connect";
-export const PAGE_SHOWN = "page-shown";
-export const PAGE_LEFT = "page-left";
-/** Frame to parent, on the window: carries the port in its transfer list. */
+/** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
 export const EDITING_PORT = "editing-port";
 
 export const EDITING_REQUEST_KINDS = [
@@ -910,7 +908,7 @@ export class EditingPortError extends Error {
 }
 
 export interface EditingPortClient {
-  /** Settles when the frame's runtime has handed over its port. */
+  /** Settles when the frame's runtime serves the port this client sent it. */
   readonly ready: Promise<void>;
   request<K extends EditingRequestKind>(
     kind: K,
@@ -947,26 +945,6 @@ function replyOutcome(data: Record<string, unknown>): Outcome {
   return { error: new EditingPortError(error.code as EditingErrorCode, message) };
 }
 
-/** The port this frame handed over, "ready" when its runtime came up, else null. */
-function readHandoff(
-  event: MessageEvent<unknown>,
-  frame: Window | null,
-): MessagePort | "ready" | null {
-  const data = event.data;
-  if (!frame || event.source !== frame || !isPlainRecord(data) || data.source !== "hf-preview") {
-    return null;
-  }
-  if (data.type === "ready") return "ready";
-  return data.type === EDITING_PORT && data.v === EDITING_PROTOCOL_VERSION
-    ? onlyPort(event.ports)
-    : null;
-}
-
-const onlyPort = (ports: readonly MessagePort[]): MessagePort | null =>
-  ports.length === 1 ? (ports[0] ?? null) : null;
-
-const portsTaken = new WeakSet<MessagePort>();
-
 type Pending = {
   resolve: (result: unknown) => void;
   reject: (error: EditingPortError) => void;
@@ -974,17 +952,15 @@ type Pending = {
 };
 
 /**
- * The parent's end of the editing channel for one preview frame load. Asks for
- * the port at once and again on the runtime's `ready`, and takes the first port
- * that frame sends. Replies are data from the frame, so callers validate results.
+ * The parent's end of the editing channel for one preview frame load: `port` is the runtime's own, which the
+ * parent took from the frame's load, or null when that load has none. Replies are data from the frame, so
+ * callers validate results.
  */
 export function createEditingPortClient(options: {
-  iframe: HTMLIFrameElement;
+  port: Promise<MessagePort | null>;
   timeoutMs?: number;
-  host?: Window;
-  gate?: Promise<boolean>;
 }): EditingPortClient {
-  const { iframe, timeoutMs = EDITING_REQUEST_TIMEOUT_MS, host = window, gate } = options;
+  const { timeoutMs = EDITING_REQUEST_TIMEOUT_MS } = options;
   const pending = new Map<number, Pending>();
   const keyListeners = new Set<(key: EditingKeyEvent) => void>();
   const geometryListeners = new Set<(event: EditingGeometryEvent) => void>();
@@ -998,6 +974,8 @@ export function createEditingPortClient(options: {
   let watchedGeometry = false;
   let watchedPointer = false;
   let port: MessagePort | null = null;
+  let held: MessagePort | null = null;
+  let unanswered: ReturnType<typeof wallSetTimeout> | undefined;
   let disposed = false;
   let lastId = 0;
   let resolveReady!: () => void;
@@ -1035,33 +1013,23 @@ export function createEditingPortClient(options: {
     if (typeof data.id === "number") return settle(data.id, replyOutcome(data));
     onPush(data);
   };
-  const connect = () => {
-    try {
-      iframe.contentWindow?.postMessage(
-        { source: "hf-parent", type: EDITING_CONNECT, v: EDITING_PROTOCOL_VERSION },
-        "*",
-      );
-    } catch {
-      // The frame is mid-navigation; its runtime's `ready` asks again.
-    }
-  };
-  const onWindowMessage = (event: MessageEvent<unknown>) => {
-    const handoff = readHandoff(event, iframe.contentWindow);
-    if (handoff === "ready") return connect();
-    if (!handoff || portsTaken.has(handoff)) return;
-    portsTaken.add(handoff);
-    port = handoff;
-    host.removeEventListener("message", onWindowMessage);
-    port.onmessage = onReply;
-    resolveReady();
-  };
-  const start = () => {
-    if (disposed) return;
-    host.addEventListener("message", onWindowMessage);
-    connect();
-  };
-  if (gate) void gate.then((open) => (open ? start() : client.dispose()));
-  else start();
+  void options.port.then((runtime) => {
+    if (!runtime) return client.dispose();
+    if (disposed) return runtime.close();
+    runtime.onmessage = (event: MessageEvent<unknown>) => {
+      if (port === runtime) return onReply(event);
+      const data = event.data;
+      if (port || !isPlainRecord(data) || data.v !== EDITING_PROTOCOL_VERSION || data.ok !== true)
+        return;
+      port = runtime;
+      wallClearTimeout(unanswered);
+      resolveReady();
+    };
+    held = runtime;
+    // Waits in the port until the runtime serves it; the reply is what makes this client ready.
+    runtime.postMessage({ v: EDITING_PROTOCOL_VERSION, id: ++lastId, kind: "hello", params: {} });
+    unanswered = wallSetTimeout(() => port || client.dispose(), timeoutMs);
+  });
 
   const client: EditingPortClient = {
     ready,
@@ -1142,7 +1110,6 @@ export function createEditingPortClient(options: {
       canvasKeyActionListeners.clear();
       stageReadyListeners.clear();
       stageInputListeners.clear();
-      host.removeEventListener("message", onWindowMessage);
       if (watchedGeometry) {
         const stop = { kind: "watch-geometry", params: { handles: [] } };
         port?.postMessage({ v: EDITING_PROTOCOL_VERSION, id: ++lastId, ...stop });
@@ -1151,7 +1118,8 @@ export function createEditingPortClient(options: {
         const stop = { kind: "watch-pointer", params: { point: null } };
         port?.postMessage({ v: EDITING_PROTOCOL_VERSION, id: ++lastId, ...stop });
       }
-      port?.close();
+      held?.close();
+      wallClearTimeout(unanswered);
       rejectReady(new EditingPortError("disposed", "client disposed"));
       for (const id of [...pending.keys()]) {
         settle(id, { error: new EditingPortError("disposed", "client disposed") });

@@ -5,12 +5,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Player, readPreviewErrorMessage, shouldShowCompositionLoadingOverlay } from "./Player";
 import { hasUnloadedAssets } from "./previewAssetWait";
-import { previewEditingClient } from "../lib/previewChannel";
+import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
 import { FRAME_TOKEN_DEADLINE_MS, primeFrameToken } from "../lib/frameToken";
 import { usePlayerStore } from "../store/playerStore";
 import { onPreviewDocumentLoaded } from "../sceneSwap";
 
 vi.mock("@hyperframes/player", () => ({}));
+vi.mock("../lib/previewChannel", async (original) => {
+  const channel = await original<typeof import("../lib/previewChannel")>();
+  return { ...channel, expectPreviewDocument: vi.fn(channel.expectPreviewDocument) };
+});
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -349,11 +353,19 @@ describe("preview errors", () => {
 
 describe("a host's sandbox origin", () => {
   const token = "T".repeat(43);
-  const stubFrameToken = (body: { token?: string } | null) =>
+  const answered = (body: unknown) => ({ ok: body !== null, json: async () => body }) as Response;
+  /** Token lookups answered by `lookup`; a ticket lookup gets none, unless the test gives one. */
+  const stubLookups = (lookup: () => Promise<Response>, ticket: () => unknown = () => null) => {
+    const tokens = vi.fn(lookup);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/projects/demo/preview-ticket") return answered(ticket());
       expect(String(input)).toBe("/api/projects/demo/frame-token");
-      return { ok: body !== null, json: async () => body } as Response;
+      return tokens();
     });
+    return tokens;
+  };
+  const stubFrameToken = (body: { token?: string } | null, ticket?: () => unknown) =>
+    stubLookups(async () => answered(body), ticket);
   const settle = () =>
     act(async () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
@@ -395,9 +407,7 @@ describe("a host's sandbox origin", () => {
 
   it("loads a primed token found stale after the preview showed in a new frame", async () => {
     let answer!: (response: Response) => void;
-    vi.spyOn(globalThis, "fetch").mockImplementation(
-      () => new Promise<Response>((resolve) => (answer = resolve)),
-    );
+    stubLookups(() => new Promise<Response>((resolve) => (answer = resolve)));
     primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
     const { player } = await mountPlayer({
       directUrl: undefined,
@@ -417,10 +427,7 @@ describe("a host's sandbox origin", () => {
   // fails without the fix: when the background check failed, Retry preview kept loading the unconfirmed primed token.
   it("asks for the current token again on Retry preview when the primed one was never confirmed", async () => {
     const answers: ({ token: string } | null)[] = [null, { token }];
-    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-      const body = answers.shift() ?? null;
-      return { ok: body !== null, json: async () => body } as Response;
-    });
+    const fetch = stubLookups(async () => answered(answers.shift() ?? null));
     primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
     const { player } = await mountPlayer({
       directUrl: undefined,
@@ -449,12 +456,10 @@ describe("a host's sandbox origin", () => {
   /** Token lookups answered in the order the test releases them. */
   const heldLookups = () => {
     const held: ((token: string) => void)[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(
+    stubLookups(
       () =>
         new Promise<Response>((resolve) =>
-          held.push((answer) =>
-            resolve({ ok: true, json: async () => ({ token: answer }) } as Response),
-          ),
+          held.push((answer) => resolve(answered({ token: answer }))),
         ),
     );
     return held;
@@ -510,9 +515,7 @@ describe("a host's sandbox origin", () => {
 
   // fails without the fix: a retry took a token primed for the project while its preview was open, and kept it.
   it("asks for the current token on Retry preview even when the host primed another one meanwhile", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(
-      async () => ({ ok: true, json: async () => ({ token }) }) as Response,
-    );
+    stubFrameToken({ token });
     primeFrameToken({ projectId: "demo", token });
     await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
     await settle();
@@ -527,10 +530,7 @@ describe("a host's sandbox origin", () => {
   // fails without the fix: a second retry whose lookup failed went back to the first load's token, not the last one.
   it("keeps the token the last Retry preview loaded when a later retry's lookup fails", async () => {
     const answers: ({ token: string } | null)[] = [{ token }, { token: "N".repeat(43) }, null];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-      const body = answers.shift() ?? null;
-      return { ok: body !== null, json: async () => body } as Response;
-    });
+    stubLookups(async () => answered(answers.shift() ?? null));
     primeFrameToken({ projectId: "demo", token });
     await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
     await settle();
@@ -584,6 +584,41 @@ describe("a host's sandbox origin", () => {
       expect(player.getAttribute("src")).toBe(sealed);
     },
   );
+
+  // fails without the fix: no write named its page, so any page in the frame could answer for it.
+  it("loads each sealed write under a ticket of its own, and takes only that page's port", async () => {
+    let minted = 0;
+    stubFrameToken({ token }, () => ({ ticket: `t${++minted}`, secret: `s${minted}` }));
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t1`);
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s1");
+    retryAfterError();
+    await settle();
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t2`,
+    );
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s2");
+  });
+
+  // fails without the fix: a reload starts from the frame's own absolute src, which got no ticket, so nothing edited.
+  it("loads a reload of the frame's own URL under a new ticket, in place of the spent one", async () => {
+    stubFrameToken({ token }, () => ({ ticket: "t2", secret: "s2" }));
+    const own = `/api/projects/demo/preview/~${token}?hf-doc=t1&_t=5`;
+    const directUrl = new URL(own, window.location.origin).href;
+    await mountPlayer({ directUrl, sandboxOrigin: "opaque" });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t2&_t=5`);
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s2");
+  });
+
+  it("takes no port from a sealed write the server gave no ticket", async () => {
+    stubFrameToken({ token });
+    await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}`);
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, null);
+  });
 
   it("still seals the preview when the project has no frame token to give", async () => {
     stubFrameToken(null);
