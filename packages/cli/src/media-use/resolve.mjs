@@ -586,6 +586,9 @@ async function run() {
   const ext = searchResult.ext || extFromUrl(searchResult.url || "") || defaultExt(type);
   let reserved;
   try {
+    // Before the reservation, so the id generate's dropped record held is free again.
+    if (searchResult.localPath && searchResult.metadata?.provenance?.via === "media-use generate")
+      forgetGenerateRecord(projectDir, searchResult.localPath);
     reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
       if (searchResult.localPath) {
         freezeLocalFile(searchResult.localPath, reservation.fullPath);
@@ -598,11 +601,7 @@ async function run() {
     });
   } finally {
     // A local generator's private output folder is not needed once the file is in the project.
-    if (searchResult.localPath) {
-      if (searchResult.metadata?.provenance?.via === "media-use generate")
-        forgetGenerateRecord(projectDir, searchResult.localPath);
-      discardPrivateOutput(searchResult.localPath);
-    }
+    if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
   }
   const { id, localPath, fullPath } = reserved;
 

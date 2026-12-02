@@ -190,3 +190,48 @@ test("without a CLI handed to the engine, generate is never looked up on PATH", 
   assert.equal(answer.ok, false);
   assert.match(answer.error, /HYPERFRAMES_CLI_ENTRY/);
 });
+
+for (const [what, write] of [
+  ["no file", null],
+  ["an empty file", ""],
+]) {
+  test(`an ok answer with ${what} is a HeyGen failure, never a fall-through after the charge`, async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-generate-project-"));
+    const { run } = fakeGenerate({ ok: true, job: "job-9" }, { write });
+    const realError = console.error;
+    console.error = () => {};
+    try {
+      await assert.rejects(heygenTtsGenerate("Hi", { projectDir: project }, run), {
+        code: "heygen_generate_failed",
+        message: /job-9 finished without a file/,
+      });
+    } finally {
+      console.error = realError;
+      consumeHeygenGenerateFailure();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a generate that never started (no npx) is not an unread answer, so resolve falls back", async () => {
+  const exec = (code) => () => {
+    const err = new Error(`spawn ${code}`);
+    err.code = code;
+    throw err;
+  };
+  const env = { HYPERFRAMES_CLI_ENTRY: "/opt/hf/dist/cli.js" };
+  const missing = runHyperframesGenerate(["--type=voice"], { exec: exec("ENOENT"), env });
+  assert.equal(missing.unread, false);
+  const crashed = runHyperframesGenerate(["--type=voice"], { exec: exec(undefined), env });
+  assert.equal(crashed.unread, true);
+  const project = mkdtempSync(join(tmpdir(), "hf-generate-project-"));
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await heygenTtsGenerate("Hi", { projectDir: project }, () => missing), null);
+  } finally {
+    console.error = realError;
+    consumeHeygenGenerateFailure();
+    rmSync(project, { recursive: true, force: true });
+  }
+});

@@ -2073,6 +2073,7 @@ test("a HeyGen voice in resolve leaves one manifest record, for the file it put 
   const records = readManifest(tmp);
   assert.equal(records.length, 1, JSON.stringify(records));
   assert.equal(records[0].path, JSON.parse(result.stdout).path);
+  assert.equal(records[0].id, "voice_001", "the dropped record's id is used again");
   assert.equal(existsSync(join(tmp, records[0].path)), true);
   assert.doesNotMatch(readFileSync(join(tmp, ".media", "index.md"), "utf8"), /\.hyperframes/);
   cleanup();
