@@ -37,14 +37,14 @@ test("one job of a push to main writes each image cache", () => {
 test("preflight installs without downloading ffmpeg or Chrome", () => {
   const steps = load(join(root, ".github", "actions", "preflight", "action.yml")).runs.steps;
   const ffmpeg = steps.findIndex((step) => step.uses === "./.github/actions/prepare-ffmpeg-bin");
-  const install = steps.findIndex((step) => step.uses === "./.github/actions/bun-install");
-  assert.ok(install >= 0, "preflight installs through bun-install");
+  const install = steps.findIndex((step) => /install-workspace-dependencies/.test(step.run ?? ""));
+  assert.ok(install >= 0, "preflight installs through the bounded install script");
   assert.ok(ffmpeg >= 0 && ffmpeg < install, "prepare-ffmpeg-bin runs before bun install");
-  assert.equal(steps[install].with?.["skip-browser-download"], "true");
+  assert.equal(steps[install].env?.PUPPETEER_SKIP_DOWNLOAD, "true");
 });
 
 // fails without the fix: preflight saved a ~700 MB copy of the package cache from every pull request.
-test("only a push to main saves Bun's package cache, from one place", () => {
+test("only a push to main saves Bun's package cache", () => {
   const actionsDir = join(root, ".github", "actions");
   const files = [
     ...workflows.map(({ file, doc }) => ({ file, doc })),
@@ -61,7 +61,7 @@ test("only a push to main saves Bun's package cache, from one place", () => {
   const savers = steps.filter(({ step }) => !step.uses?.startsWith("actions/cache/restore@"));
   assert.deepEqual(
     savers.map(({ file }) => file),
-    ["actions/bun-install"],
+    ["actions/preflight"],
   );
   assert.match(
     savers[0].step.if,

@@ -31,7 +31,8 @@ runs:
       uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
       with:
         chrome-version: stable
-    - uses: ./.github/actions/bun-install
+    - shell: bash
+      run: bash scripts/ci/install-workspace-dependencies.sh
     - id: shell
       if: inputs.headless-shell == 'true'
       shell: bash
