@@ -6,11 +6,27 @@ import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { HyperframesLoader } from "../../components/ui";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
-import { handFrameToRef, hideWhileLoading, staleTokenSwap } from "./playerSwap";
+import {
+  clearFrameRef,
+  enableInteractiveIframe,
+  handFrameToRef,
+  hideWhileLoading,
+  staleTokenSwap,
+} from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
-import { previewUnderFrameToken, underCurrentFrameToken } from "../lib/frameToken";
-import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
+import {
+  type DocumentTicket,
+  fetchDocumentTicket,
+  previewUnderFrameToken,
+  underCurrentFrameToken,
+  underDocumentTicket,
+} from "../lib/frameToken";
+import {
+  expectPreviewDocument,
+  retirePreviewEditingClient,
+  watchStudioNavigations,
+} from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 // Importing "@hyperframes/player" registers a class extending HTMLElement at
 // module load, which throws under SSR, hence the dynamic import behind a
@@ -83,17 +99,6 @@ export function readPreviewErrorMessage(event: Event): string {
     : DEFAULT_PREVIEW_ERROR;
 }
 
-function enableInteractiveIframe(player: HyperframesPlayerElement): void {
-  const root = player.shadowRoot;
-  if (!root) return;
-
-  const container = root.querySelector<HTMLElement>(".hfp-container");
-  const iframe = root.querySelector<HTMLIFrameElement>(".hfp-iframe");
-
-  container?.style.setProperty("pointer-events", "auto");
-  iframe?.style.setProperty("pointer-events", "auto");
-}
-
 const studioDraws = (wait: boolean, loadingUi: PlayerProps["loadingUi"]) =>
   wait && loadingUi !== "host";
 
@@ -106,6 +111,14 @@ async function playerSrc(
   applyPreviewVariablesToUrl(url);
   const src = url.pathname + url.search;
   return opaque ? previewUnderFrameToken(src, onStale) : src;
+}
+
+function expectTicketedPage(
+  iframe: HTMLIFrameElement,
+  sealed: boolean,
+  ticket: DocumentTicket | null,
+): void {
+  if (sealed) expectPreviewDocument(iframe, ticket?.secret ?? null);
 }
 
 const runtimeBootedIn = (iframe: HTMLIFrameElement) =>
@@ -195,18 +208,23 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
 
       const swap = staleTokenSwap(() => canceled);
       const source = playerSrc(previewSource, opaque, swap.onStale);
+      const ticketed = opaque ? fetchDocumentTicket(previewSource) : null;
 
-      void Promise.all([loadPlayerModule(), source]).then(([, primed]) => {
+      void Promise.all([loadPlayerModule(), source, ticketed]).then((opened) => {
+        const [, primed, firstTicket] = opened;
         if (canceled) return;
         let shownIframe: HTMLIFrameElement | null = null;
         // A new player loads beside the shown one and takes its place once loaded, as a shadow reload does.
-        const remount = (src: string, retrying = false) => {
-          if (canceled) return;
+        let remounts = 0;
+        const remount = async (src: string, retrying = false) => {
+          const asked = ++remounts;
+          const ticket = opaque ? await fetchDocumentTicket(src) : null;
+          if (canceled || asked !== remounts) return;
           replacement?.();
           replacement = null;
           const retired = { iframe: shownIframe, unmount: cleanup };
           let promoted = false;
-          const unmount = mount(src, retrying, (live, nextUnmount) => {
+          const unmount = mount(src, ticket, retrying, (live, nextUnmount) => {
             promoted = true;
             retired.unmount?.();
             cleanup = nextUnmount;
@@ -218,6 +236,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         };
         const mount = (
           src: string,
+          ticket: DocumentTicket | null,
           retrying: boolean,
           takeOver?: (live: HTMLIFrameElement, unmount: () => void) => void,
         ): (() => void) => {
@@ -231,7 +250,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             const load = (current: string) => {
               const retryUrl = new URL(current, window.location.origin);
               retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
-              remount(retryUrl.pathname + retryUrl.search, true);
+              void remount(retryUrl.pathname + retryUrl.search, true);
             };
             const askAgain = () => underCurrentFrameToken(swap.src(primed));
             swap.retry(primed, load, opaque ? askAgain : undefined);
@@ -239,6 +258,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           retryPreviewRef.current = retryPreview;
           const iframe = player.iframeElement;
           const stopWatchingLoads = watchStudioNavigations(iframe);
+          expectTicketedPage(iframe, opaque, ticket);
           const preventToggle = (e: Event) => e.stopImmediatePropagation();
           const handleShaderTransitionState = (event: Event) => {
             const loading = getShaderTransitionLoading(event);
@@ -335,21 +355,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             // "Something went wrong". `remove()` is a no-op when already detached.
             player.remove();
             if (retryPreviewRef.current === retryPreview) retryPreviewRef.current = null;
-            // Clear the forwarded ref only if it still points to THIS iframe.
-            // During crossfade refreshes the retiring Player unmounts after the
-            // new Player has already assigned its iframe to the same ref — blindly
-            // nulling it would break seeking in the new Player.
-            // Callback refs are left alone: a shadow reload's promotion repoints
-            // the live frame without calling them, so a null here would wipe it.
-            // Their owners check `isConnected` instead (useShadowPreviewReload).
-            if (typeof ref === "function") {
-              // no-op
-            } else if (ref) {
-              const mutableRef = ref as React.MutableRefObject<HTMLIFrameElement | null>;
-              if (mutableRef.current === iframe) {
-                mutableRef.current = null;
-              }
-            }
+            clearFrameRef(ref, iframe);
           };
           takeOverOnLoad =
             takeOver &&
@@ -389,7 +395,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           player.style.background = "transparent";
           loadStartedAtRef.current = performance.now();
           loadIdRef.current += 1;
-          player.setAttribute("src", src);
+          player.setAttribute("src", underDocumentTicket(src, ticket));
           hideWhileLoading(player, !!takeOver);
           connecting = true;
           try {
@@ -402,8 +408,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           enableInteractiveIframe(player);
           return unmount;
         };
-        cleanup = mount(swap.src(primed), false);
-        swap.show((fresh) => remount(fresh));
+        cleanup = mount(swap.src(primed), firstTicket, false);
+        swap.show((fresh) => void remount(fresh));
       });
 
       return () => {

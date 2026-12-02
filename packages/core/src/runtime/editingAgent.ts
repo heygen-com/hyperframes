@@ -1,23 +1,22 @@
 /**
  * The runtime's end of the editing channel (wire types in `editingPort.ts`).
  *
- * Each connect from `window.parent` gets a fresh port, so only the parent holds a channel and a
- * remounted client is served too; any other connect, or any in a page served to another site, is
- * ignored. Earlier ports stay open: a client may take any of them; a disposed one closes its own.
+ * Each connect from `window.parent` carries a port the parent made, and the runtime serves it, so
+ * only the parent holds the other end and a remounted client is served too. The connect ends at
+ * the runtime's listener, which is added when the runtime first evaluates; one that is not served
+ * (another version, or a page served to another site) has its port closed.
  * Requests on the port are validated; a bad one gets a typed error reply, never a throw.
  */
 import { swallow } from "./diagnostics";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   EDITING_CONNECT,
-  PAGE_LEFT,
-  PAGE_SHOWN,
   EDITING_PORT,
   DRAFT_CHROME,
   EDITING_PROTOCOL_VERSION,
+  isPlainRecord,
   EDITING_REQUEST_KINDS,
   EDITING_REQUEST_TIMEOUT_MS,
-  isPlainRecord,
   type FramePresentedParams,
   parseEditingRequest,
   type EditingKeyMessage,
@@ -58,6 +57,7 @@ import { previewAssetsUnloaded } from "../lottieReadiness";
 import {
   getLogicalOpacity,
   markedForStudio,
+  PREVIEW_DOCUMENT_HANDOFF,
   previewConsoleErrorText,
   STUDIO_PREVIEW_ERRORS,
 } from "../studioPreviewMark";
@@ -79,7 +79,7 @@ import { editElement } from "./editing/editElement";
 import { endTextEdit, textEdit } from "./editing/textEdit";
 import { portPausedVideoProvider } from "./editing/pausedFrames";
 import { armCanvasKeys, resetCanvasKeys, resolveCanvasKeyAction } from "./editing/canvasKeys";
-import { closePort, createRuntimeChannel, onPortMessage, portMap, postOnPort } from "./runtimePort";
+import { closePort, onPortMessage, portMap, postOnPort, openRuntimeChannel } from "./runtimePort";
 import { measureStageDocument } from "./editing/stageMeasure";
 import { endStageAct, stageAct } from "./editing/stageAct";
 
@@ -362,7 +362,17 @@ function serve(port: MessagePort): void {
       else swallow("editingAgent.reply", err);
     }
   };
+  let connected = false;
   onPortMessage(port, (data) => {
+    if (!markedForStudio(document)) return closePort(port);
+    if (!connected) {
+      connected = true;
+      try {
+        preloadMotionPath();
+      } catch (err) {
+        swallow("editingAgent.preloadMotionPath", err);
+      }
+    }
     const request = parseEditingRequest(data);
     if (!request.ok) {
       reply({
@@ -395,72 +405,78 @@ function failure(id: number, err: unknown): EditingReply {
 
 const parentAtLoad = typeof window !== "undefined" ? window.parent : undefined;
 
-function isConnectRequest(event: MessageEvent<unknown>, parent: Window): boolean {
-  // A top-level page is its own parent, so a self-post would pass the source check.
-  if (parent === window || event.source !== parent) return false;
-  const data = event.data;
-  if (!isPlainRecord(data) || data.source !== "hf-parent" || data.type !== EDITING_CONNECT)
-    return false;
-  return data.v === EDITING_PROTOCOL_VERSION && markedForStudio(document);
+const waiting = portMap<true>();
+const hold = (port: MessagePort) => void waiting.set(port, true);
+let takeAtLoad: (port: MessagePort) => void = hold;
+
+/** Consumes the one-use secret handed off just ahead of the runtime tag; wiped right after the tag if unused. */
+export function takePreviewDocumentSecret(
+  host: Record<string, unknown> | null = typeof window === "undefined"
+    ? null
+    : (window as unknown as Record<string, unknown>),
+): string | null {
+  if (!host) return null;
+  const take = host[PREVIEW_DOCUMENT_HANDOFF];
+  delete host[PREVIEW_DOCUMENT_HANDOFF];
+  if (typeof take !== "function") return null;
+  const secret = (take as () => unknown)();
+  return typeof secret === "string" && secret.length > 0 ? secret : null;
 }
 
-export function announcePageLife(parent = parentAtLoad): () => void {
+export function offerEditingPort(
+  parent = parentAtLoad,
+  documentSecret: string | null = null,
+): void {
+  if (!parent || parent === window) return;
+  const channel = openRuntimeChannel();
+  if (!channel) return;
+  takeAtLoad(channel.keep);
+  try {
+    parent.postMessage(
+      {
+        source: "hf-preview",
+        type: EDITING_PORT,
+        v: EDITING_PROTOCOL_VERSION,
+        ...(documentSecret && { doc: documentSecret }),
+      },
+      "*",
+      [channel.give],
+    );
+  } catch {
+    closePort(channel.keep);
+  }
+}
+
+export function answerEditingConnects(parent = parentAtLoad): () => void {
   if (!parent || parent === window) return () => {};
-  const page = crypto.randomUUID?.() ?? String(performance.timeOrigin + Math.random());
-  const post = (type: string) => {
-    try {
-      parent.postMessage({ source: "hf-preview", type, page }, "*");
-    } catch {}
+  const onMessage = (event: MessageEvent<unknown>) => {
+    if (event.source !== parent) return;
+    const data = event.data;
+    const asked =
+      isPlainRecord(data) &&
+      data.source === "hf-parent" &&
+      data.type === EDITING_CONNECT &&
+      data.v === EDITING_PROTOCOL_VERSION;
+    if (asked && markedForStudio(document)) offerEditingPort(parent);
   };
-  post(PAGE_SHOWN);
-  let gone = false;
-  const left = () => {
-    if (gone) return;
-    gone = true;
-    post(PAGE_LEFT);
-  };
-  const going = ["beforeunload", "pagehide"] as const;
-  for (const type of going) window.addEventListener(type, left, { capture: true });
-  const root = document.documentElement;
-  const replaced = new MutationObserver(() => {
-    if (document.documentElement !== root) left();
-  });
-  replaced.observe(document, { childList: true });
-  return () => {
-    for (const type of going) window.removeEventListener(type, left, { capture: true });
-    replaced.disconnect();
-  };
+  window.addEventListener("message", onMessage, true);
+  return () => window.removeEventListener("message", onMessage, true);
 }
 
-export function installEditingAgent(parent: Window = parentAtLoad ?? window.parent): {
+export function installEditingAgent(): {
   dispose: () => void;
 } {
   const ports = portMap<true>();
-  const onMessage = (event: MessageEvent<unknown>) => {
-    const channel = isConnectRequest(event, parent) ? createRuntimeChannel() : null;
-    if (!channel) return;
-    const port = channel.port1;
+  const take = (port: MessagePort) => {
     ports.set(port, true);
     serve(port);
-    try {
-      // "*" as every runtime post does (bridge.ts): the frame is not told its parent's origin.
-      parent.postMessage(
-        { source: "hf-preview", type: EDITING_PORT, v: EDITING_PROTOCOL_VERSION },
-        "*",
-        [channel.port2],
-      );
-    } catch (err) {
-      swallow("editingAgent.handoff", err);
-      closePort(port);
-      ports.delete(port);
-      return;
-    }
-    preloadMotionPath();
   };
-  window.addEventListener("message", onMessage);
+  takeAtLoad = take;
+  waiting.forEach((_, port) => take(port));
+  waiting.clear();
   return {
     dispose() {
-      window.removeEventListener("message", onMessage);
+      if (takeAtLoad === take) takeAtLoad = hold;
       ports.forEach((_, port) => closePort(port));
       ports.clear();
       consoleWatch?.stop();
