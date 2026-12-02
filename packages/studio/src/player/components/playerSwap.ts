@@ -6,7 +6,6 @@ export function handFrameToRef(ref: ForwardedRef<HTMLIFrameElement>, iframe: HTM
 }
 
 export function clearFrameRef(ref: ForwardedRef<HTMLIFrameElement>, iframe: HTMLIFrameElement) {
-  // Callback refs are left alone: a shadow reload repoints the live frame without calling them.
   if (typeof ref !== "function" && ref && ref.current === iframe) ref.current = null;
 }
 

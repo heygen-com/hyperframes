@@ -476,7 +476,7 @@ export function installEditingAgent(): {
   waiting.clear();
   return {
     dispose() {
-      takeAtLoad = hold;
+      if (takeAtLoad === take) takeAtLoad = hold;
       ports.forEach((_, port) => closePort(port));
       ports.clear();
       consoleWatch?.stop();

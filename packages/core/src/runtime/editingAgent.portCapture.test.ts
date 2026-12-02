@@ -175,6 +175,17 @@ it("holds the port it offered before the agent starts, and serves it at start", 
   expect(await answers(atLoad.ports[0]!)).toBe(true);
 });
 
+it("keeps serving ports offered to a newer agent after an earlier agent disposes", async () => {
+  const atLoad = parentTaking();
+  const loaded = await loadedIn(atLoad.parent);
+  const first = loaded.installEditingAgent();
+  const second = loaded.installEditingAgent();
+  cleanups.push(() => second.dispose());
+  first.dispose();
+  loaded.offerEditingPort();
+  expect(await answers(atLoad.ports[0]!)).toBe(true);
+});
+
 it("offers no port when the port's own methods could not be read at load", async () => {
   delete (proto as { onmessage?: unknown }).onmessage;
   vi.resetModules();

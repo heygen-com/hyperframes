@@ -35,7 +35,6 @@ export function frameDocumentLoad(headers: Headers): boolean {
   return dest === null ? !!headers.get("accept")?.includes("text/html") : dest === "iframe";
 }
 
-const RUNTIME_TAG = `<script ${RUNTIME_BOOTSTRAP_ATTR}="1"`;
 // An event handler on any tag before the runtime can run while the runtime's own file is still on its way.
 const HANDLER_ATTR = /[\s"'/]on[a-z]+\s*=/i;
 // A non-synchronous runtime tag would run after the post-runtime wipe script.
@@ -52,11 +51,14 @@ const jsString = (value: string) =>
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
 
-const HANDOFF_KEY = JSON.stringify(PREVIEW_DOCUMENT_HANDOFF);
-const WIPE_SCRIPT = `<script>(function(){var c=document.currentScript;if(c)c.remove();var k=${HANDOFF_KEY},t=window[k];if(typeof t==="function")t();delete window[k]})()</script>`;
-
 function handoffScript(secret: string): string {
-  return `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${HANDOFF_KEY};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
+  const key = JSON.stringify(PREVIEW_DOCUMENT_HANDOFF);
+  return `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${key};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
+}
+
+function wipeScript(): string {
+  const key = JSON.stringify(PREVIEW_DOCUMENT_HANDOFF);
+  return `<script>(function(){var c=document.currentScript;if(c)c.remove();var k=${key},t=window[k];if(typeof t==="function")t();delete window[k]})()</script>`;
 }
 
 function syncRuntimeEnd(html: string, start: number, endAfterBracket: number): number {
@@ -80,10 +82,11 @@ function hasCspMeta(html: string): boolean {
 }
 
 function findRuntimeSpan(html: string, head: number): { start: number; end: number } | null {
+  const runtimeTag = `<script ${RUNTIME_BOOTSTRAP_ATTR}="1"`;
   for (const tag of tagsOutsideCommentsAndRawText(html)) {
     if (tag.closing) continue;
     if (HANDLER_ATTR.test(html.slice(tag.start, tag.endAfterBracket))) return null;
-    if (tag.start < head || !html.startsWith(RUNTIME_TAG, tag.start)) continue;
+    if (tag.start < head || !html.startsWith(runtimeTag, tag.start)) continue;
     const end = syncRuntimeEnd(html, tag.start, tag.endAfterBracket);
     return end === -1 ? null : { start: tag.start, end };
   }
@@ -95,5 +98,5 @@ export function withDocumentSecret(html: string, secret: string): string {
   if (HANDLER_ATTR.test(html.slice(0, head)) || hasCspMeta(html)) return html;
   const span = findRuntimeSpan(html, head);
   if (!span) return html;
-  return `${html.slice(0, span.start)}${handoffScript(secret)}${html.slice(span.start, span.end)}${WIPE_SCRIPT}${html.slice(span.end)}`;
+  return `${html.slice(0, span.start)}${handoffScript(secret)}${html.slice(span.start, span.end)}${wipeScript()}${html.slice(span.end)}`;
 }
