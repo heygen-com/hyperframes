@@ -513,12 +513,19 @@ export async function serveStaticProjectHtml(
     res.end();
   });
 
-  const neverAsked = new Set<Duplex>();
+  const sockets = new Set<Duplex>();
+  const active = new Set<Duplex>();
   server.on("connection", (socket) => {
-    neverAsked.add(socket);
-    socket.once("close", () => neverAsked.delete(socket));
+    sockets.add(socket);
+    socket.once("close", () => {
+      sockets.delete(socket);
+      active.delete(socket);
+    });
   });
-  server.on("request", (req) => neverAsked.delete(req.socket));
+  server.on("request", (req, res) => {
+    active.add(req.socket);
+    res.once("close", () => active.delete(req.socket));
+  });
 
   // Bind loopback only (SECURITY F-001): a bare listen(0) binds 0.0.0.0/::,
   // which an IDE's port auto-forward surfaces as a transient "preview". The
@@ -553,11 +560,24 @@ export async function serveStaticProjectHtml(
   return {
     url: `http://127.0.0.1:${port}/`,
     port,
-    close: () =>
-      new Promise<void>((resolveClose) => {
-        copies.abort();
-        server.close(() => resolveClose());
-        for (const socket of neverAsked) socket.destroy();
-      }),
+    close: async () => {
+      copies.abort();
+      const closed = new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+      for (const socket of sockets) if (!active.has(socket)) socket.destroy();
+      // In-flight handlers get a moment to answer (an aborted proxy copy
+      // writes its 500), then remaining connections end: a media response
+      // the client stopped reading would otherwise hold server.close()
+      // (and the process) open on its read stream.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        closed,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        }),
+      ]);
+      clearTimeout(timer);
+      for (const socket of sockets) socket.destroy();
+      await closed;
+    },
   };
 }

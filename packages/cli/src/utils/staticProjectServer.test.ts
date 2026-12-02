@@ -182,6 +182,35 @@ it("closes at once while a browser holds a connection it never sent a request on
   }
 });
 
+// fails without the fix: close waited on a media response the client had stopped reading,
+// so check cleanup timed out and the process stayed alive on the open read stream.
+it("closes at once while a media response is still streaming", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-stream-"));
+  const assetPath = join(dir, "large.mp4");
+  writeFileSync(assetPath, "x");
+  fs.truncateSync(assetPath, 32 * 1024 * 1024);
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const req = get(`${served.url}large.mp4`, { headers: { Range: "bytes=0-16777215" } });
+  try {
+    const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      req.once("response", resolve);
+      req.once("error", reject);
+    });
+    response.pause();
+    response.on("error", () => undefined);
+    expect(response.statusCode).toBe(206);
+    await Promise.race([
+      served.close(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("close hung on a streaming response")), 1500),
+      ),
+    ]);
+  } finally {
+    req.destroy();
+    await served.close();
+  }
+});
+
 describe("serveStaticProjectHtml colour-tagged PNGs", () => {
   it("serves a BT.709-tagged PNG without the tag, so check and snapshot see the file's values", async () => {
     const { url } = await serveWith(TAGGED_PNG, "tagged.png");
