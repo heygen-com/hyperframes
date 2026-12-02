@@ -234,6 +234,7 @@ function runWait(dir, meta) {
     { encoding: "utf8" },
   );
   assert.equal(run.status, 0, run.stderr);
+  return run;
 }
 
 test("a link planted at bgm_status.json is replaced, and the file it named is untouched", () => {
@@ -416,6 +417,52 @@ test("a zero timeout looks once and never waits, even when the wall clock steps 
     mkdirSync(join(dir, "assets/bgm"), { recursive: true });
     assert.equal(waitOnMovingClock(dir, 0, { WALL_CLOCK_STEPS_BACK: "1" }), "timeout");
     assert.deepEqual(waitsIn(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--help and -h print usage and exit 0 without reading audio_meta.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mu-wait-bgm-help-"));
+  try {
+    const script = new URL("./wait-bgm.mjs", import.meta.url).pathname;
+    for (const flag of ["--help", "-h"]) {
+      const run = spawnSync(process.execPath, [script, flag], { cwd: dir, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /^Usage: node wait-bgm\.mjs/);
+      assert.equal(existsSync(join(dir, "bgm_status.json")), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("music already in place is ready, not disabled; a named track with no file is missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mu-wait-bgm-existing-"));
+  try {
+    mkdirSync(join(dir, "assets/bgm"), { recursive: true });
+    writeFileSync(join(dir, "assets/bgm/track.mp3"), "music");
+    const meta = {
+      bgm: { path: "assets/bgm/track.mp3" },
+      bgm_pending: false,
+      bgm_provider: "heygen",
+      bgm_mode: "retrieve",
+    };
+    const ready = runWait(dir, meta);
+    let status = JSON.parse(readFileSync(join(dir, "bgm_status.json"), "utf8"));
+    assert.equal(status.status, "ready");
+    assert.equal(status.ready, true);
+    assert.equal(status.size_bytes, 5);
+    assert.match(
+      ready.stdout,
+      /bgm: ready \(BGM already in place at assets\/bgm\/track\.mp3 \(heygen retrieve\)/,
+    );
+    rmSync(join(dir, "assets/bgm/track.mp3"));
+    const missing = runWait(dir, meta);
+    status = JSON.parse(readFileSync(join(dir, "bgm_status.json"), "utf8"));
+    assert.equal(status.status, "missing");
+    assert.equal(status.ready, false);
+    assert.match(missing.stdout, /! bgm: missing/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
