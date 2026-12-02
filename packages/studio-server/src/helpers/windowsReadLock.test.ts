@@ -113,17 +113,19 @@ describe("verified input binding on Windows and error paths", () => {
     }
   });
 
-  // The restricted language mode managed PCs enforce refuses the helper's .NET calls; __PSLockdownPolicy=4 turns it on.
+  // A PC where PowerShell cannot start: with no path to it, the real helper never runs and the copy is still made.
   it.runIf(process.platform === "win32")(
-    "still makes the copy when PowerShell runs in restricted language mode",
+    "still makes the copy on Windows when PowerShell cannot start",
     async () => {
       const dir = tempDir();
       const src = join(dir, "clip.mp4");
       writeFileSync(src, "verified-bytes");
-      const before = process.env["__PSLockdownPolicy"];
-      process.env["__PSLockdownPolicy"] = "4";
+      const path = process.env["PATH"];
+      process.env["PATH"] = dir;
+      let lock: Awaited<ReturnType<typeof acquireWindowsReadLock>> = null;
       try {
-        expect(await acquireWindowsReadLock(src)).toBe(LOCK_UNAVAILABLE);
+        lock = await acquireWindowsReadLock(src);
+        expect(lock).toBe(LOCK_UNAVAILABLE);
         const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
         const checked = sourceVersion(statSync(src, { bigint: true }));
         const copy = join(dir, ".in-1.mp4");
@@ -132,8 +134,8 @@ describe("verified input binding on Windows and error paths", () => {
         expect(await staged!.openBoundInput()).toMatchObject({ path: copy });
         await staged!.close();
       } finally {
-        if (before === undefined) delete process.env["__PSLockdownPolicy"];
-        else process.env["__PSLockdownPolicy"] = before;
+        process.env["PATH"] = path;
+        if (lock && lock !== LOCK_UNAVAILABLE) await lock.release();
       }
     },
     60_000,
