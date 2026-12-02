@@ -212,6 +212,7 @@ function tmpProject(): string {
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.resetModules();
+  vi.restoreAllMocks();
   vi.doUnmock("node:child_process");
   vi.doUnmock("@hyperframes/parsers/ff-binaries");
   vi.doUnmock("./windowsReadLock.js");
