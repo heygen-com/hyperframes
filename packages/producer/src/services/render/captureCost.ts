@@ -316,6 +316,24 @@ export function selectCaptureCalibrationFrames(totalFrames: number): number[] {
   ).sort((a, b) => a - b);
 }
 
+/** A neighbour inside the range that must draw: never `shown`, the frame the page still holds. */
+function remeasureFrame(
+  frame: number,
+  first: number,
+  last: number,
+  shown: number,
+): number | undefined {
+  return [frame + 1, frame - 1].find((next) => next >= first && next <= last && next !== shown);
+}
+
+/** Every frame calibration can capture, sampled or measured again: their videos must be ready. */
+export function selectCaptureCalibrationFramesToPrepare(totalFrames: number): number[] {
+  const sampled = selectCaptureCalibrationFrames(totalFrames);
+  const shown = sampled[sampled.length - 1]!;
+  const again = sampled.flatMap((frame) => remeasureFrame(frame, 0, totalFrames - 1, shown) ?? []);
+  return Array.from(new Set([...sampled, ...again])).sort((a, b) => a - b);
+}
+
 export async function measureCaptureCostFromSession(
   session: CaptureSession,
   totalFrames: number,
@@ -335,18 +353,37 @@ export async function measureCaptureCostFromSession(
   // calibration-era buffer) so the real render that reuses this session still dedups.
   const savedStaticFrames = session.staticFrames;
   session.staticFrames = undefined;
+  const sample = async (frameIndex: number): Promise<CaptureCalibrationSample> => {
+    const startedAt = Date.now();
+    const result = await captureFrameToBuffer(session, frameIndex, frameIndex / fps);
+    return {
+      frameIndex,
+      captureTimeMs: result.captureTimeMs || Date.now() - startedAt,
+      bytes: result.buffer.length,
+    };
+  };
   try {
     for (let i = 0; i < sampledFrames.length; i++) {
-      const frameIndex = sampledFrames[i]!;
       log?.info(`Calibration: capturing test frame ${i + 1}/${totalSamples}...`);
-      const time = frameIndex / fps;
-      const startedAt = Date.now();
-      const result = await captureFrameToBuffer(session, frameIndex, time);
-      samples.push({
-        frameIndex,
-        captureTimeMs: result.captureTimeMs || Date.now() - startedAt,
-        bytes: result.buffer.length,
-      });
+      samples.push(await sample(sampledFrames[i]!));
+    }
+    // A busy moment would set the whole film's cost; a neighbour that must draw shows the page's own.
+    if (estimateMeasuredCaptureCostMultiplier(samples).multiplier > 1) {
+      const slowest = samples.reduce((a, b) => (b.captureTimeMs > a.captureTimeMs ? b : a));
+      const lastFrame = firstFrame + totalFrames - 1;
+      const next = remeasureFrame(slowest.frameIndex, firstFrame, lastFrame, sampledFrames.at(-1)!);
+      if (next !== undefined) {
+        log?.info("Calibration: measuring the slowest test frame again...");
+        const again = await sample(next).catch((error: unknown) => {
+          log?.warn("Calibration: measuring again failed; keeping the samples taken.", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return undefined;
+        });
+        if (again && again.captureTimeMs < slowest.captureTimeMs) {
+          samples[samples.indexOf(slowest)] = again;
+        }
+      }
     }
   } finally {
     session.staticFrames = savedStaticFrames;
@@ -539,19 +576,43 @@ export async function runCaptureCalibration(input: {
     | { estimate: CaptureCostEstimate; samples: CaptureCalibrationSample[] }
     | undefined;
 
+  // A busy moment can fail calibration as well as slow it, and failing means the fewest workers.
+  const retryOnce = async (sessionDir: string, sessionCfg: EngineConfig, error: unknown) => {
+    assertNotAborted();
+    log.warn("[Render] Auto-worker calibration failed; trying once more.", {
+      protocolTimeout: sessionCfg.protocolTimeout,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (sessionRef.current) {
+      lastBrowserConsole = sessionRef.current.browserConsoleBuffer;
+      await closeCaptureSession(sessionRef.current).catch(() => {});
+      sessionRef.current = null;
+    }
+    assertNotAborted();
+    return runOneCalibration(`${sessionDir}-retry`, sessionCfg);
+  };
+
   try {
     calibration = await runOneCalibration(join(workDir, "capture-calibration"), calibrationCfg);
-  } catch (error) {
-    const shouldFallback =
-      !forceScreenshot && shouldFallbackToScreenshotAfterCalibrationError(error);
-    if (!shouldFallback) {
+  } catch (firstError) {
+    const shouldFallback = (failure: unknown) =>
+      !forceScreenshot && shouldFallbackToScreenshotAfterCalibrationError(failure);
+    let error = firstError;
+    if (!shouldFallback(error)) {
+      const dir = join(workDir, "capture-calibration");
+      calibration = await retryOnce(dir, calibrationCfg, error).catch((retryError: unknown) => {
+        error = retryError;
+        return undefined;
+      });
+    }
+    if (!calibration && !shouldFallback(error)) {
       calibration = createFailedCaptureCalibrationEstimate("calibration-failed");
       calibrationEvaluateTimedOut = isEvaluateTimeout(error);
       log.warn("[Render] Auto-worker calibration failed; using conservative worker budget.", {
         protocolTimeout: calibrationCfg.protocolTimeout,
         error: error instanceof Error ? error.message : String(error),
       });
-    } else {
+    } else if (!calibration) {
       // BeginFrame failed on this host's Chrome build; switch the rest
       // of the pipeline to screenshot capture. Flip only the local
       // boolean — `cfg` stays the compile-time view; downstream stages
@@ -581,10 +642,10 @@ export async function runCaptureCalibration(input: {
       );
 
       const screenshotCfg = createCaptureCalibrationConfig({ ...cfg, forceScreenshot: true });
+      const screenshotDir = join(workDir, "capture-calibration-screenshot");
       try {
-        calibration = await runOneCalibration(
-          join(workDir, "capture-calibration-screenshot"),
-          screenshotCfg,
+        calibration = await runOneCalibration(screenshotDir, screenshotCfg).catch((firstError) =>
+          retryOnce(screenshotDir, screenshotCfg, firstError),
         );
       } catch (fallbackError) {
         calibration = createFailedCaptureCalibrationEstimate("calibration-screenshot-failed");
