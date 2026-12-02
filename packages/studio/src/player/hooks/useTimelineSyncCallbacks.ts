@@ -277,30 +277,25 @@ export function useTimelineSyncCallbacks({
   );
 
   // A sealed frame's rows bind to its document copy and clip tree from the editing port.
-  // One copy per frame at a time; messages that arrive meanwhile collapse into the newest.
-  const sealedReads = useRef(new WeakMap<HTMLIFrameElement, { next: (() => void) | null }>());
+  const sealedReads = useRef(new WeakMap<HTMLIFrameElement, (read: () => Promise<void>) => void>());
   const readSealedTimeline = useCallback<SealedTimelineRead>(
-    function read(iframe, manifest, previewDuration) {
-      const reading = sealedReads.current.get(iframe);
-      if (reading) {
-        reading.next = () => read(iframe, manifest, previewDuration);
-        return;
-      }
-      const own = { next: null as (() => void) | null };
-      sealedReads.current.set(iframe, own);
-      const revision = nextTimelineRevision();
-      const sameLoad = samePreviewLoad(iframe);
-      void Promise.all([manifest, previewDocumentCopy(iframe), previewClipParents(iframe)])
-        .then(([data, doc, parents]) => {
-          // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
-          if (!data || !iframe.isConnected || !sameLoad()) return;
-          if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
-            addMissingCompositions(doc, manifestTimelines(data.clips));
-        })
-        .finally(() => {
-          sealedReads.current.delete(iframe);
-          own.next?.();
-        });
+    (iframe, manifest, previewDuration) => {
+      let schedule = sealedReads.current.get(iframe);
+      if (!schedule)
+        sealedReads.current.set(iframe, (schedule = latestPerWindow(SEALED_READ_WINDOW_MS)));
+      schedule(async () => {
+        const revision = nextTimelineRevision();
+        const sameLoad = samePreviewLoad(iframe);
+        const [data, doc, parents] = await Promise.all([
+          manifest,
+          previewDocumentCopy(iframe),
+          previewClipParents(iframe),
+        ]);
+        // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
+        if (!data || !iframe.isConnected || !sameLoad()) return;
+        if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
+          addMissingCompositions(doc, manifestTimelines(data.clips));
+      });
     },
     [applyTimelineMessage, addMissingCompositions],
   );
@@ -469,5 +464,44 @@ export function useTimelineSyncCallbacks({
     initializeAdapter,
     onIframeLoad,
     cancelPendingLoad,
+  };
+}
+
+/** A scrub posts a timeline per scene it parks or mounts; each read copies the whole frame document. */
+const SEALED_READ_WINDOW_MS = 200;
+
+/** Runs a read at once when none was asked for in the last window; reads asked for sooner wait until the asks stop
+ * for a window (and any read under way ends), then only the newest runs. */
+function latestPerWindow(windowMs: number, now = () => performance.now()) {
+  let running = false;
+  let next: (() => Promise<void>) | null = null;
+  let lastAsk = Number.NEGATIVE_INFINITY;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const start = (read: () => Promise<void>) => {
+    running = true;
+    void read().finally(() => {
+      running = false;
+      if (next && timer === null) arm();
+    });
+  };
+  const arm = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(
+      () => {
+        timer = null;
+        if (running || !next) return;
+        const read = next;
+        next = null;
+        start(read);
+      },
+      Math.max(0, lastAsk + windowMs - now()),
+    );
+  };
+  return (read: () => Promise<void>) => {
+    const quiet = now() - lastAsk >= windowMs;
+    lastAsk = now();
+    if (quiet && !running && !next) return start(read);
+    next = read;
+    arm();
   };
 }

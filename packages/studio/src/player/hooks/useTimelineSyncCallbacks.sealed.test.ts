@@ -536,3 +536,37 @@ it("reads the frame's document at most twice for a burst of timeline messages, a
   await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(20));
   expect(kinds.filter((kind) => kind === "document-markup").length).toBeLessThanOrEqual(2);
 });
+
+it("collapses timeline messages spaced through a scrub into one read after it settles, and reads a lone one at once", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const kinds: unknown[] = [];
+  const wrapHandedOverPort = (port: MessagePort) => {
+    const end = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      postMessage(request: { kind?: unknown }) {
+        kinds.push(request.kind);
+        port.postMessage(request);
+      },
+      close: () => port.close(),
+    };
+    port.onmessage = (event) => end.onmessage?.(event);
+    return end as unknown as MessagePort;
+  };
+  const { sync, process } = processWith(sealedPreviewFrame({ wrapHandedOverPort }).iframe);
+  const copies = () => kinds.filter((kind) => kind === "document-markup").length;
+  const send = (duration: number) =>
+    process({ clips: [{ ...boxClip, duration }], durationInFrames: 600 });
+
+  send(1);
+  await vi.waitFor(() => expect(copies()).toBe(1));
+  for (let duration = 2; duration <= 12; duration += 1) {
+    await vi.advanceTimersByTimeAsync(30);
+    send(duration);
+  }
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(12));
+  expect(copies()).toBe(2);
+});
