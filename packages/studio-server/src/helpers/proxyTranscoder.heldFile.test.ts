@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // fails without the fix: a copy or still moved into place with renameSync held the whole process while another
-// program kept the new file open, as Windows lets a scanner do.
-const HELD_MS = 1000;
+// program kept the new file open, as Windows lets a scanner do. Counted, not timed: a hosted runner can stall a
+// process for seconds on its own.
 
 type FakeProc = EventEmitter & {
   stderr: EventEmitter;
@@ -36,20 +36,22 @@ function ffmpegThatWrites(projectDir: string) {
   };
 }
 
-/** The module with a rename that is held HELD_MS, as a file another program has open: the sync one holds the thread. */
+/** The module with its renames counted: a sync one would hold the whole process while another program has the
+ * file open. `moved` counts the renames into the project by kind. */
 async function loadHeld(projectDir: string, durationSeconds: number) {
+  const moved = { sync: 0, async: 0 };
+  const intoProject = (to: realFs.PathLike) => String(to).startsWith(projectDir);
   vi.resetModules();
   vi.doMock("node:fs", () => {
     const renameSync = (from: realFs.PathLike, to: realFs.PathLike) => {
-      const until = Date.now() + HELD_MS;
-      while (Date.now() < until);
+      if (intoProject(to)) moved.sync++;
       realFs.renameSync(from, to);
     };
     return { ...realFs, renameSync, default: { ...realFs, renameSync } };
   });
   vi.doMock("node:fs/promises", () => {
     const rename = async (from: realFs.PathLike, to: realFs.PathLike) => {
-      await new Promise((done) => setTimeout(done, HELD_MS));
+      if (intoProject(to)) moved.async++;
       await realFsPromises.rename(from, to);
     };
     return { ...realFsPromises, rename, default: { ...realFsPromises, rename } };
@@ -84,23 +86,7 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     }),
     probeFirstFrameColour: async () => ({}),
   }));
-  return import("./proxyTranscoder.js");
-}
-
-/** The longest the event loop went without running a 20 ms timer while `work` ran. */
-async function longestPause(work: () => Promise<unknown>): Promise<number> {
-  let last = Date.now();
-  let longest = 0;
-  const tick = setInterval(() => {
-    longest = Math.max(longest, Date.now() - last);
-    last = Date.now();
-  }, 20);
-  try {
-    await work();
-  } finally {
-    clearInterval(tick);
-  }
-  return Math.max(longest, Date.now() - last);
+  return { ...(await import("./proxyTranscoder.js")), moved };
 }
 
 function project() {
@@ -122,28 +108,28 @@ afterEach(() => {
 describe("a preview copy or still whose new file another program holds", () => {
   it("keeps the process answering while a whole copy is moved into place", async () => {
     const { dir, source } = project();
-    const { resolveProxy } = await loadHeld(dir, 4);
-    let copy = "";
-    const pause = await longestPause(async () => (copy = await resolveProxy(dir, source)));
+    const { resolveProxy, moved } = await loadHeld(dir, 4);
+    const copy = await resolveProxy(dir, source);
     expect(realFs.existsSync(copy)).toBe(true);
-    expect(pause).toBeLessThan(HELD_MS / 2);
+    expect(moved.sync).toBe(0);
+    expect(moved.async).toBeGreaterThan(0);
   });
 
   it("keeps the process answering while each piece of a long copy is moved into place", async () => {
     const { dir, source } = project();
-    const { resolveProxy } = await loadHeld(dir, 40);
-    let copy = "";
-    const pause = await longestPause(async () => (copy = await resolveProxy(dir, source)));
+    const { resolveProxy, moved } = await loadHeld(dir, 40);
+    const copy = await resolveProxy(dir, source);
     expect(realFs.existsSync(copy)).toBe(true);
-    expect(pause).toBeLessThan(HELD_MS / 2);
+    expect(moved.sync).toBe(0);
+    expect(moved.async).toBeGreaterThan(0);
   });
 
   it("keeps the process answering while a still is moved into place", async () => {
     const { dir, source } = project();
-    const { resolveStill } = await loadHeld(dir, 4);
-    let still = "";
-    const pause = await longestPause(async () => (still = await resolveStill(dir, source, 1)));
+    const { resolveStill, moved } = await loadHeld(dir, 4);
+    const still = await resolveStill(dir, source, 1);
     expect(realFs.existsSync(still)).toBe(true);
-    expect(pause).toBeLessThan(HELD_MS / 2);
+    expect(moved.sync).toBe(0);
+    expect(moved.async).toBeGreaterThan(0);
   });
 });

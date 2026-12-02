@@ -638,12 +638,23 @@ async function collectGridSamples(
     };
   });
   let finished = 0;
+  let firstPageDone = false;
+  const onHelper = new Map<CheckAuditDriver, number>();
   const work = async (worker: CheckAuditDriver, taken: number[] = []) => {
-    for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
+    // A helper still sampling after the first page moved on no longer speaks for the check's progress.
+    const counts = () => worker === driver || !firstPageDone;
+    const next = () => (counts() ? pending.shift() : undefined);
+    for (let index = next(); index !== undefined; index = next()) {
       taken.push(index);
       const time = times[index] ?? 0;
-      enter("samples", `layout sample at ${time}s`);
-      perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+      if (worker !== driver) onHelper.set(worker, index);
+      if (counts()) enter("samples", `layout sample at ${time}s`);
+      try {
+        perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+      } finally {
+        onHelper.delete(worker);
+      }
+      if (!counts()) continue;
       enter("samples");
       report("samples", ++finished, times.length);
     }
@@ -656,21 +667,22 @@ async function collectGridSamples(
       await work(helper, taken);
       helper.markSamples?.("end");
     } catch {
+      // Once the first page has taken over, the samples this helper finished stand.
+      if (firstPageDone) return;
       helper.markSamples?.("drop");
       for (const index of taken) delete perTime[index];
       pending.push(...taken);
     }
   };
-  let firstPageDone = false;
-  const running: Promise<void>[] = [];
   void helpers.then((ready) => {
-    for (const helper of ready) if (!firstPageDone) running.push(helpWith(helper));
+    for (const helper of ready) if (!firstPageDone) void helpWith(helper);
   });
   driver.markSamples?.("start");
   await work(driver);
-  // A helper still opening is never waited for; one mid-sample may yet hand samples back.
+  // No helper is waited for: one still opening is dropped, and the first page takes the sample a helper is on,
+  // since a helper's seek can wait for good on a video request that never completes.
   firstPageDone = true;
-  await Promise.all(running);
+  pending.push(...onHelper.values());
   await work(driver);
   driver.markSamples?.("end");
   const collected = emptyGridSamples();

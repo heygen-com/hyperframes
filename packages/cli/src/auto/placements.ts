@@ -33,6 +33,18 @@ export interface Checked {
 }
 
 /** The rows of a plan (`whole`: the plan of the clip, whose mix and gaps count too) or of a part. Refuses with every fault. */
+export function chosenRows(
+  rows: Json[],
+  allowed: Map<string, Effect>,
+): { effect: Effect; start: number; end: number }[] {
+  return rows.filter(isObject).flatMap((one) => {
+    const effect = allowed.get(String(one.effect));
+    return effect
+      ? [{ effect, start: onGrid(Number(one.start)), end: onGrid(Number(one.end)) }]
+      : [];
+  });
+}
+
 // fallow-ignore-next-line complexity
 export async function placements(given: Json, work: Work, whole = false): Promise<Checked> {
   const clip = await work.clip();
@@ -41,8 +53,10 @@ export async function placements(given: Json, work: Work, whole = false): Promis
   const wrong: string[] = [];
   const made: Placed[] = [];
   const shots = whole ? await work.shots() : [];
-  const fingers = whole ? noFingers(await work.motion()) : () => false;
   const rows = Array.isArray(given) ? given : isObject(given) ? listOf(given.placements) : [];
+  const fingers = whole
+    ? await noFingers(chosenRows(rows, allowed), (a, b) => work.handsIn(a, b))
+    : () => false;
   for (const one of rows.filter(isObject)) {
     const effect = allowed.get(String(one.effect));
     if (!effect) {

@@ -33,7 +33,11 @@ import { defineCommand } from "../utils/defineCommand.js";
 import { projectConfigPath, seedProjectAuthoringSkill } from "../utils/projectConfig.js";
 import { trackSkillCommandRan } from "../telemetry/events.js";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
+import {
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
 import type { Example } from "./_examples.js";
 
 const STYLE_SAMPLING = "style-sampling";
@@ -306,8 +310,10 @@ export async function pullTemplate(slug: string, dir: string): Promise<string> {
 type KitEntry = { size: number; sha256: string } | "folder";
 type KitManifest = Map<string, KitEntry>;
 
-const manifestFile = (pack: TemplatePack) =>
-  hyperframesCacheDir("template-manifests", `${pack.sha256}.json`);
+const manifestFile = (pack: TemplatePack) => {
+  const root = trustedCacheRoot();
+  return { root, path: join(root, "template-manifests", `${pack.sha256}.json`) };
+};
 
 const isKitEntry = (value: unknown): value is KitEntry =>
   value === "folder" ||
@@ -323,8 +329,10 @@ const isManifestRow = (row: unknown): row is [string, KitEntry] =>
 
 /** The file list a verified download of `pack` unpacked to, kept in the user's cache, never in the project. */
 function readManifest(pack: TemplatePack): KitManifest | null {
+  const { root, path } = manifestFile(pack);
+  if (foreignWritablePath(path, root)) return null;
   try {
-    const rows: unknown = JSON.parse(readFileSync(manifestFile(pack), "utf8"));
+    const rows: unknown = JSON.parse(readFileSync(path, "utf8"));
     return Array.isArray(rows) && rows.every(isManifestRow) ? new Map(rows) : null;
   } catch {
     return null;
@@ -332,9 +340,10 @@ function readManifest(pack: TemplatePack): KitManifest | null {
 }
 
 function saveManifest(pack: TemplatePack, verified: KitManifest): void {
+  const { root, path } = manifestFile(pack);
   try {
-    mkdirSync(dirname(manifestFile(pack)), { recursive: true });
-    replaceFileAtomically(manifestFile(pack), JSON.stringify([...verified]));
+    ensurePrivateCacheDir(dirname(path), root);
+    replaceFileAtomically(path, JSON.stringify([...verified]));
   } catch {}
 }
 

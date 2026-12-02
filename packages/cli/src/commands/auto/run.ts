@@ -43,8 +43,9 @@ export default defineCommand({
     project: { type: "string", description: "The project folder (default: this folder)" },
     look: {
       type: "boolean",
-      description: "Look at each effect as it plays and put right what is broken",
-      default: true,
+      description:
+        "Also look at each effect as it plays and put right what is broken (more model calls)",
+      default: false,
     },
     json: { type: "boolean", description: "One JSON event per line on stdout", default: false },
   },
@@ -87,7 +88,7 @@ export default defineCommand({
       );
       await run(work, new HttpAsker(), tell, {
         note: String(args.note ?? ""),
-        look: args.look !== false,
+        look: args.look === true,
       });
     } catch (err) {
       tell({
