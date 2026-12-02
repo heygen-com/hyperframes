@@ -1342,6 +1342,13 @@ async function transcodeToCache(
         contentKey,
       );
       if (made) return made;
+      const filed = async () => {
+        if (contentIndex) {
+          await writeCopyIndex(contentIndex, target);
+          await writeCopyIndex(fastIndexPath(cachePath), target);
+        }
+        return target;
+      };
       const chunks = {
         projectDir,
         prefix: unguessablePiecePrefix(cacheDir, parse(target).name),
@@ -1358,7 +1365,7 @@ async function transcodeToCache(
           : error;
       });
       if (!release) {
-        if (copyMade(target)) return target;
+        if (copyMade(target)) return await filed();
         throw new ProxyTranscodeError("the copy is not a plain file in the cache", null, "");
       }
       const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(target)}`);
@@ -1384,10 +1391,7 @@ async function transcodeToCache(
           () => (job.background || isPlaybackActive()) && !job.priority,
         );
         await renameWithRetryAsync(tempPath, target);
-        if (contentIndex) {
-          await writeCopyIndex(contentIndex, target);
-          await writeCopyIndex(fastIndexPath(cachePath), target);
-        }
+        await filed();
         maintainProxyCache(cacheDir);
         return target;
       } finally {

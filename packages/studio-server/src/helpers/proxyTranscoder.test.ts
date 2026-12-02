@@ -307,7 +307,8 @@ describe("resolveProxy on a source that changes", () => {
       message: "media changed while it was copied",
     });
     const copies = () => copiesIn(join(projectDir, ".transcode-cache"));
-    return { calls, projectDir, sourcePath, ask, changed, copies };
+    const copyPathOf = (path: string) => module.getProxyCachePath(projectDir, path);
+    return { calls, projectDir, sourcePath, ask, changed, copies, copyPathOf };
   };
 
   it("converts the bytes it checked when another file takes the name during the copy", async () => {
@@ -845,7 +846,7 @@ describe("resolveProxy on a source that changes", () => {
   });
 
   it("shares the copy in progress with another state of the file that holds the same bytes", async () => {
-    const { calls, sourcePath, ask } = await setUp();
+    const { calls, sourcePath, ask, copyPathOf } = await setUp();
     const first = ask();
     await flush();
     moveAwayAndBack(sourcePath);
@@ -854,6 +855,7 @@ describe("resolveProxy on a source that changes", () => {
     expect(calls).toHaveLength(1);
     await answerUntilIdle(calls, (call) => succeed(call));
     expect(await second).toBe(await first);
+    expect(await copyPathOf(sourcePath)).toBe(await first);
   });
 
   it("does not file a finished copy under a file that changed while its content was read", async () => {
