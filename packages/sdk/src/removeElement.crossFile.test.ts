@@ -132,6 +132,53 @@ describe("openComposition cross-file delete guard", () => {
     comp.dispose();
   });
 
+  // fails without the fix: omitting persistPath skipped the graph guard even though flush writes composition.html.
+  it("protects the default composition.html output path when persistPath is omitted", async () => {
+    const persist = createMemoryAdapter();
+    await persist.write(
+      "index.html",
+      `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="composition.html"></div></div></body></html>`,
+    );
+    await persist.write("composition.html", LEAF_HTML);
+
+    const comp = await openComposition(LEAF_HTML, { persist });
+    const nested = comp.getElements().find((el) => el.attributes.id === "nested");
+    expect(nested).toBeDefined();
+    expect(comp.can({ type: "removeElement", target: nested!.id }).ok).toBe(false);
+
+    comp.removeElement(nested!.id);
+    await comp.flush();
+    expect((await persist.read("composition.html")) ?? "").toContain('id="child-template"');
+    comp.dispose();
+  });
+
+  // fails without the fix: a sibling reference added after open still let the old session flush a destructive delete.
+  it("refuses persisting a delete when a sibling adds a reference after the session opened", async () => {
+    const persist = createMemoryAdapter();
+    await persist.write("compositions/leaf.html", LEAF_HTML);
+
+    const comp = await openComposition(LEAF_HTML, {
+      persist,
+      persistPath: "compositions/leaf.html",
+    });
+    const errors: string[] = [];
+    comp.on("persist:error", ({ error }) => errors.push(error.message));
+
+    await persist.write(
+      "index.html",
+      `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="compositions/leaf.html"></div></div></body></html>`,
+    );
+
+    const nested = comp.getElements().find((el) => el.attributes.id === "nested");
+    expect(nested).toBeDefined();
+    comp.removeElement(nested!.id);
+    await comp.flush();
+
+    expect(errors.length).toBeGreaterThan(0);
+    expect((await persist.read("compositions/leaf.html")) ?? "").toContain('id="child-template"');
+    comp.dispose();
+  });
+
   // Property check through the outermost SDK door: every can()=ok deletion keeps page root + project refs usable.
   it("preserves page root and referenced templates for every SDK-permitted deletion across placement table", async () => {
     const scenarios: Array<{

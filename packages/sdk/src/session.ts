@@ -45,6 +45,7 @@ import {
 import { extractGsapLabels } from "@hyperframes/core/gsap-parser-acorn";
 import {
   collectExternalCompositionReferences,
+  preservesRequiredCompositionRoots,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
 import {
@@ -68,7 +69,7 @@ import {
 import { buildPatchEvent, pathToKey } from "./engine/patches.js";
 import { createHistory } from "./history.js";
 import type { HistoryModule } from "./history.js";
-import { createPersistQueue } from "./persist-queue.js";
+import { createPersistQueue, DEFAULT_PERSIST_PATH } from "./persist-queue.js";
 import type { PersistQueueModule } from "./persist-queue.js";
 
 export interface OpenCompositionOptions {
@@ -95,9 +96,28 @@ export interface OpenCompositionOptions {
 }
 
 const sessionExternalRefs = new WeakMap<Composition, HoldsCompositionRootOptions>();
+const sessionPersistContext = new WeakMap<Composition, { persist: PersistAdapter; path: string }>();
 
 /** Returns the cross-file reference context bound to an opened Composition, if any. */
 export function externalRefsOf(comp: Composition): HoldsCompositionRootOptions | undefined {
+  return sessionExternalRefs.get(comp);
+}
+
+/** Re-reads sibling project files from the session's adapter when available, falling back to cached refs. */
+export async function resolveLiveExternalRefs(
+  comp: Composition,
+  targetPath?: string,
+  targetContent?: string,
+): Promise<HoldsCompositionRootOptions | undefined> {
+  const ctx = sessionPersistContext.get(comp);
+  if (ctx?.persist.listFiles) {
+    const path = targetPath ?? ctx.path;
+    const files = await readPersistHtmlFiles(ctx.persist);
+    if (targetContent !== undefined) files.set(path, targetContent);
+    const refs = collectExternalCompositionReferences(path, files, parseHTMLContent);
+    sessionExternalRefs.set(comp, refs);
+    return refs;
+  }
   return sessionExternalRefs.get(comp);
 }
 
@@ -112,16 +132,44 @@ async function readPersistHtmlFiles(persist: PersistAdapter): Promise<Map<string
   return files;
 }
 
+function effectivePersistPathOf(opts?: OpenCompositionOptions): string | undefined {
+  return opts?.persistPath ?? (opts?.persist ? DEFAULT_PERSIST_PATH : undefined);
+}
+
 async function resolveSessionExternalRefs(
   opts?: OpenCompositionOptions,
 ): Promise<HoldsCompositionRootOptions | undefined> {
   if (opts?.externalRefs) return opts.externalRefs;
-  if (!opts?.persistPath) return undefined;
+  const persistPath = effectivePersistPathOf(opts);
+  if (!persistPath) return undefined;
   const files =
-    opts.projectFiles ??
-    (opts.persist?.listFiles ? await readPersistHtmlFiles(opts.persist) : null);
+    opts?.projectFiles ??
+    (opts?.persist?.listFiles ? await readPersistHtmlFiles(opts.persist) : null);
   if (!files) return undefined;
-  return collectExternalCompositionReferences(opts.persistPath, files, parseHTMLContent);
+  return collectExternalCompositionReferences(persistPath, files, parseHTMLContent);
+}
+
+function createPersistWriteValidator(
+  session: CompositionImpl,
+  persist: PersistAdapter,
+  initialHtml: string,
+): ((writePath: string, nextHtml: string) => Promise<void>) | undefined {
+  if (!persist.listFiles) return undefined;
+  let lastPersistedHtml = initialHtml;
+  return async (writePath, nextHtml) => {
+    const liveFiles = await readPersistHtmlFiles(persist);
+    const baselineHtml = liveFiles.get(writePath) ?? lastPersistedHtml;
+    liveFiles.set(writePath, baselineHtml);
+    const liveRefs = collectExternalCompositionReferences(writePath, liveFiles, parseHTMLContent);
+    session.updateExternalRefs(liveRefs);
+    sessionExternalRefs.set(session, liveRefs);
+    if (!preservesRequiredCompositionRoots(baselineHtml, nextHtml, liveRefs, parseHTMLContent)) {
+      throw new Error(
+        `Cannot save ${writePath}: deletion removes a composition root referenced by another file`,
+      );
+    }
+    lastPersistedHtml = nextHtml;
+  };
 }
 
 // ─── Implementation ───────────────────────────────────────────────────────────
@@ -145,7 +193,7 @@ class CompositionImpl implements Composition {
   private warnedDisposedRead = false;
   private readonly persist: PersistAdapter | undefined;
   readonly preview: PreviewAdapter | undefined;
-  private readonly externalRefs: HoldsCompositionRootOptions | undefined;
+  private externalRefs: HoldsCompositionRootOptions | undefined;
 
   /** Accumulated override-set — T3 embedded mode fold contract. */
   private overrides: OverrideSet;
@@ -206,6 +254,10 @@ class CompositionImpl implements Composition {
 
   attachPersistQueue(module: PersistQueueModule): void {
     this.persistQueueModule = module;
+  }
+
+  updateExternalRefs(next: HoldsCompositionRootOptions): void {
+    this.externalRefs = next;
   }
 
   _fireError(e: PersistErrorEvent): void {
@@ -1005,9 +1057,13 @@ export async function openComposition(
 
   if (opts?.overrides) applyOverrideSet(parsed, opts.overrides);
 
+  const effectivePersistPath = effectivePersistPathOf(opts);
   const externalRefs = await resolveSessionExternalRefs(opts);
   const session = new CompositionImpl(parsed, opts ?? {}, baseVariableDefaults, externalRefs);
   if (externalRefs) sessionExternalRefs.set(session, externalRefs);
+  if (opts?.persist && effectivePersistPath) {
+    sessionPersistContext.set(session, { persist: opts.persist, path: effectivePersistPath });
+  }
 
   const isEmbedded = opts?.overrides !== undefined;
 
@@ -1025,7 +1081,8 @@ export async function openComposition(
 
     if (opts?.persist) {
       const pq = createPersistQueue(session, opts.persist, {
-        path: opts.persistPath,
+        path: effectivePersistPath,
+        validateWrite: createPersistWriteValidator(session, opts.persist, html),
         onError: (e) => session._fireError(e),
       });
       session.attachPersistQueue(pq);

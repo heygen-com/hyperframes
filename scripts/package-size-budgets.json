@@ -40,8 +40,8 @@
     "unpacked": 3800000
   },
   "@hyperframes/sdk": {
-    "packed": 90662,
-    "unpacked": 325069
+    "packed": 92000,
+    "unpacked": 328000
   },
   "@hyperframes/shader-transitions": {
     "packed": 212864,

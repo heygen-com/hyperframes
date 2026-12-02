@@ -17,9 +17,13 @@ export interface PersistQueueModule {
   dispose(): void;
 }
 
+export const DEFAULT_PERSIST_PATH = "composition.html";
+
 export interface PersistQueueOptions {
   /** Adapter path to write to. Default: "composition.html" */
   path?: string;
+  /** Optional save-time guard invoked before each adapter write. */
+  validateWrite?: (path: string, content: string) => Promise<void> | void;
   /** Called when adapter.write() or adapter.flush() rejects. */
   onError?: (e: PersistErrorEvent) => void;
 }
@@ -29,7 +33,7 @@ export function createPersistQueue(
   adapter: PersistAdapter,
   opts: PersistQueueOptions = {},
 ): PersistQueueModule {
-  const path = opts.path ?? "composition.html";
+  const path = opts.path ?? DEFAULT_PERSIST_PATH;
   let pendingWrite: ReturnType<typeof setTimeout> | null = null;
   // Promise-chain mutex: each write chains onto the prior, preventing concurrent writes.
   let writeChain: Promise<void> = Promise.resolve();
@@ -49,6 +53,7 @@ export function createPersistQueue(
     writeChain = writeChain.then(async () => {
       if (disposed) return;
       try {
+        await opts.validateWrite?.(path, content);
         await adapter.write(path, content);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

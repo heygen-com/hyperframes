@@ -1,16 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { Composition } from "@hyperframes/sdk";
+import { openComposition, type Composition } from "@hyperframes/sdk";
 import { isSelfWriteEcho } from "./sdkSelfWriteRegistry";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import { addExternalFileReloadListener } from "./externalFileReloadBus";
 import { whenPreviewBooted } from "../player/store/playerStore";
 import { studioApiFetch } from "../utils/studioApiFetch";
-import {
-  applyReadFailure,
-  openProjectComposition,
-  reportSessionOpenError,
-} from "./sdkSessionHelpers";
+import { applyReadFailure, reportSessionOpenError } from "./sdkSessionHelpers";
 
 /**
  * Why an optional project-file read produced no usable content. `stage: "read"`
@@ -277,12 +273,7 @@ async function loadAndInstallSession(ctx: OpenSessionContext): Promise<void> {
     if (ctx.isCancelled()) return;
     if (!read.ok) return ctx.onReadFailure(read);
     ctx.onResetErrors();
-    const comp = await openProjectComposition(
-      ctx.projectId,
-      ctx.activeCompPath,
-      read.content,
-      readProjectFileOptional,
-    );
+    const comp = await openComposition(read.content, { history: false });
     if (ctx.isCancelled()) return disposeSdkSession(comp);
     if (!ctx.isCurrent()) {
       disposeSdkSession(comp);
