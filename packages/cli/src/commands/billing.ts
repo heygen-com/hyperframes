@@ -18,6 +18,9 @@ import {
 import { c } from "../ui/colors.js";
 import { trackBillingCheckoutFailed, trackBillingWaitTimeout } from "../telemetry/events.js";
 import { failCommand, setCommandExitCode } from "../utils/commandResult.js";
+import { recordFailure } from "../utils/jsonError.js";
+import { isAuthError } from "../auth/errors.js";
+import { resolveCloudAuthHeaders } from "../cloud/auth.js";
 import { isRemoteOrHeadless, isUnattended } from "../utils/attendedTerminal.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { defineCommand } from "../utils/defineCommand.js";
@@ -173,7 +176,26 @@ function reportCheckoutFailure(error: unknown): CheckoutError | null {
   return error;
 }
 
+/** The reason no plan can be read for lack of a sign-in, or null when there is one (or the check itself failed). */
+async function signedOut(): Promise<string | null> {
+  try {
+    await resolveCloudAuthHeaders();
+    return null;
+  } catch (error) {
+    if (!isAuthError(error)) return null;
+    return error.code === "NOT_CONFIGURED" ? "Not signed in to HyperFrames." : error.message;
+  }
+}
+
 async function showPlan(open: boolean): Promise<void> {
+  const why = await signedOut();
+  if (why) {
+    const hint = "Run `hyperframes auth login`, then `hyperframes billing` again.";
+    console.error(c.error(terminalLines(why)));
+    console.error(hint);
+    recordFailure(why, hint);
+    failCommand(1, undefined, "not_signed_in");
+  }
   const plan = await readPlan();
   console.log(`HyperFrames: ${plan ? terminalText(describe(plan)) : "plan unavailable"}`);
   if (plan?.plan === "none" && !open) return;
