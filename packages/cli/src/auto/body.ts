@@ -35,7 +35,6 @@ const POSE_MODEL: Served = {
 const WIDTH = 480;
 const MAX_SECONDS = 15;
 const MAX_FRAMES = MAX_SECONDS * 5;
-const PAGES = 2;
 const ORIGIN = "https://body.hyperframes.invalid";
 // The skeleton's points kept per frame (pose indices): the person's own left and right wrist, index knuckle and pinky
 // knuckle, the nose and the two ears, and the torso round. The visibility kept is the first point's.
@@ -115,10 +114,7 @@ export class BodyReader {
   private opening: Promise<Browser> | null = null;
   private closed = false;
   private closeBrowser: ((browser: Browser) => Promise<void>) | null = null;
-  private readonly lanes = Array.from({ length: PAGES }, () => ({
-    queue: Promise.resolve() as Promise<unknown>,
-    waiting: 0,
-  }));
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly onStatus?: (message: string) => void) {}
 
@@ -168,14 +164,10 @@ export class BodyReader {
     return page;
   }
 
-  /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second; `PAGES` stretches at a time per reader. */
+  /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second; one stretch at a time per reader. */
   read(video: string, t0: number, t1: number, fps: number, hands = true): Promise<Body> {
-    const lane = this.lanes.reduce((a, b) => (b.waiting < a.waiting ? b : a));
-    lane.waiting += 1;
-    const run = lane.queue
-      .then(() => this.readNow(video, t0, t1, fps, hands))
-      .finally(() => (lane.waiting -= 1));
-    lane.queue = run.catch(() => undefined);
+    const run = this.queue.then(() => this.readNow(video, t0, t1, fps, hands));
+    this.queue = run.catch(() => undefined);
     return run;
   }
 

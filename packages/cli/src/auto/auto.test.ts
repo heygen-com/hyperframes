@@ -524,7 +524,7 @@ describe("Work.checked", () => {
 });
 
 describe("BodyReader.read", () => {
-  it("reads two stretches at a time, never more", async () => {
+  it("reads one stretch at a time", async () => {
     const reader = new BodyReader();
     let open = 0;
     let most = 0;
@@ -536,6 +536,6 @@ describe("BodyReader.read", () => {
       return { hands: [], pose: [] };
     };
     await Promise.all(Array.from({ length: 5 }, (_, k) => reader.read("c.mp4", k, k + 1, 5)));
-    expect(most).toBe(2);
+    expect(most).toBe(1);
   });
 });
