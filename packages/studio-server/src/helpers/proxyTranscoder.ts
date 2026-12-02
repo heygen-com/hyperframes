@@ -27,9 +27,15 @@ import {
 import { alphaDecoderFor } from "@hyperframes/parsers/media-alpha";
 import { ffmpegHasHdrFilters } from "./hdrFilters.js";
 import { mediaInputArgs, NOT_MEDIA } from "./mediaExtensions.js";
-import { type MediaMetadata, probeFirstFrameColour, probeMediaMetadata } from "./mediaMetadata.js";
+import {
+  type FfprobeRunner,
+  type MediaMetadata,
+  probeFirstFrameColour,
+  probeMediaMetadata,
+} from "./mediaMetadata.js";
 import { cleanupProxyCache } from "./proxyCache.js";
 import {
+  type BoundInput,
   contentCopyKey,
   copyCheckedSource,
   type StagedCopy,
@@ -844,15 +850,16 @@ const VP8_ARGS = [
 async function buildVideoFilter(
   ffmpegPath: string,
   sourcePath: string,
-  metadata: Awaited<ReturnType<typeof probeMediaMetadata>>,
+  metadata: MediaMetadata,
   keepsAlpha: boolean,
   box: PreviewProxyBox | undefined,
+  probeRunner?: FfprobeRunner,
 ): Promise<string> {
   const { hdrTransfer } = metadata.color;
   const toneMap = (hdrTransfer === "pq" || hdrTransfer === "hlg") && !keepsAlpha;
   if (toneMap) await ensureHdrFilters(ffmpegPath);
   const firstFrame = toneMap
-    ? await probeFirstFrameColour(sourcePath, metadata.color.codecName)
+    ? await probeFirstFrameColour(sourcePath, metadata.color.codecName, probeRunner)
     : {};
   const evenScale = proxyScaleFilter(box);
   const pixelFormat = keepsAlpha ? "yuva420p" : "yuv420p";
@@ -866,8 +873,76 @@ async function buildVideoFilter(
     : [evenScale, `format=${pixelFormat}`].join(",");
 }
 
-/** The bytes a copy is made from: `stillChecked` throws once another file has had the name or the file was written. */
-type CheckedInput = { path: string; from: string; stillChecked: () => Promise<unknown> };
+/** The bytes a copy is made from: `openBoundInput` binds one child process to the verified inode, and `stillChecked`
+ * throws once another file has had the name or the file was written. */
+type CheckedInput = {
+  path: string;
+  from: string;
+  openBoundInput: () => Promise<BoundInput | null>;
+  stillChecked: () => Promise<unknown>;
+};
+
+async function withBoundInput<T>(
+  source: CheckedInput,
+  run: (inputPath: string, extraFd?: number) => Promise<T>,
+): Promise<T> {
+  const bound = await source.openBoundInput();
+  if (!bound) throw sourceChanged();
+  try {
+    return await run(bound.path, bound.fd);
+  } finally {
+    await bound.close();
+  }
+}
+
+/** Runs ffprobe/ffmpeg metadata probes against the bound descriptor instead of reopening the cache path. */
+function boundProbeRunner(source: CheckedInput): FfprobeRunner {
+  return (command, args, options) =>
+    withBoundInput(source, (inputPath, extraFd) => {
+      const boundArgs = args.map((arg) => (arg === source.path ? inputPath : arg));
+      return new Promise((resolvePromise) => {
+        const proc = spawn(command, boundArgs, {
+          stdio:
+            extraFd !== undefined
+              ? ["ignore", "pipe", "pipe", extraFd]
+              : ["ignore", "pipe", "pipe"],
+          signal: options?.signal,
+          windowsHide: true,
+        });
+        const maxBuffer = options?.maxBuffer ?? 1024 * 1024;
+        let stdout = "";
+        let stderr = "";
+        let overflowed = false;
+        let timer: NodeJS.Timeout | undefined;
+        if (options?.timeout) {
+          timer = setTimeout(() => proc.kill("SIGKILL"), options.timeout);
+          timer.unref();
+        }
+        proc.stdout?.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString();
+          if (stdout.length > maxBuffer) {
+            overflowed = true;
+            proc.kill("SIGKILL");
+          }
+        });
+        proc.stderr?.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString();
+          if (stderr.length > maxBuffer) {
+            overflowed = true;
+            proc.kill("SIGKILL");
+          }
+        });
+        proc.on("error", (error: NodeJS.ErrnoException) => {
+          clearTimeout(timer);
+          resolvePromise({ status: null, stdout: "", stderr: "", error });
+        });
+        proc.on("close", (code) => {
+          clearTimeout(timer);
+          resolvePromise({ status: overflowed ? 1 : (code ?? 1), stdout, stderr });
+        });
+      });
+    });
+}
 
 async function runFfmpeg(
   source: CheckedInput,
@@ -880,15 +955,22 @@ async function runFfmpeg(
   onProgress: (progress: ProxyProgress) => void,
   isBackground: () => boolean = () => false,
 ): Promise<void> {
-  const sourcePath = source.path;
-  const metadata = await probeMediaMetadata(sourcePath);
+  const metadata = await probeMediaMetadata(source.path, boundProbeRunner(source));
   if (metadata.probeError === NOT_MEDIA) throw new ProxyTranscodeError(NOT_MEDIA, null, "");
+  await source.stillChecked();
   const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
   if (!ffmpegPath) {
     throw new FfmpegUnavailableError();
   }
   const keepsAlpha = variant === "vp8";
-  const videoFilter = await buildVideoFilter(ffmpegPath, sourcePath, metadata, keepsAlpha, box);
+  const videoFilter = await buildVideoFilter(
+    ffmpegPath,
+    source.path,
+    metadata,
+    keepsAlpha,
+    box,
+    boundProbeRunner(source),
+  );
   const alphaDecoder = keepsAlpha ? alphaDecoderFor(metadata.color.codecName) : null;
   const decoderArgs = alphaDecoder ? ["-c:v", alphaDecoder] : [];
   const soundMap =
@@ -901,31 +983,35 @@ async function runFfmpeg(
     String(Math.min(4, Math.floor(CORES / pieces))),
   ];
   const encode: EncodeFn = async (target, range, pieceSignal, onEncoded) => {
-    await spawnFfmpeg(
-      ffmpegPath,
-      [
-        "-y",
-        "-progress",
-        "pipe:1",
-        "-nostats",
-        ...(range ? ["-ss", String(range.startSeconds)] : []),
-        ...decoderArgs,
-        ...mediaInputArgs(sourcePath),
-        "-i",
-        sourcePath,
-        ...["-map", "0:V:0"],
-        ...(range ? [] : soundMap),
-        ...lengthArgs(range?.lengthSeconds ?? limitSeconds),
-        "-vf",
-        videoFilter,
-        ...KEYFRAME_EVERY_SECOND_ARGS,
-        ...(keepsAlpha ? [...VP8_ARGS, ...vp8Threads(range ? gate.size : 1)] : H264_ARGS),
-        target,
-      ],
-      TRANSCODE_STALL_MS,
-      pieceSignal,
-      onEncoded,
-      isBackground(),
+    await withBoundInput(source, (inputPath, extraFd) =>
+      spawnFfmpeg(
+        ffmpegPath,
+        [
+          "-y",
+          "-progress",
+          "pipe:1",
+          "-nostats",
+          ...(range ? ["-ss", String(range.startSeconds)] : []),
+          ...decoderArgs,
+          ...mediaInputArgs(inputPath),
+          "-i",
+          inputPath,
+          ...["-map", "0:V:0"],
+          ...(range ? [] : soundMap),
+          ...lengthArgs(range?.lengthSeconds ?? limitSeconds),
+          "-vf",
+          videoFilter,
+          ...KEYFRAME_EVERY_SECOND_ARGS,
+          ...(keepsAlpha ? [...VP8_ARGS, ...vp8Threads(range ? gate.size : 1)] : H264_ARGS),
+          target,
+        ],
+        TRANSCODE_STALL_MS,
+        pieceSignal,
+        onEncoded,
+        isBackground(),
+        undefined,
+        extraFd,
+      ),
     );
     await source.stillChecked();
   };
@@ -1015,18 +1101,24 @@ async function addSoundFromSource(
   const soundPath = besideAsTemp(outputPath, keepsAlpha ? ".webm" : ".m4a");
   const container = keepsAlpha ? "matroska" : "mov";
   try {
-    await spawnFfmpeg(
-      ffmpegPath,
-      [
-        ...["-y", "-progress", "pipe:1", "-nostats"],
-        ...mediaInputArgs(input.path),
-        ...["-i", input.path, ...soundMap],
-        ...lengthArgs(limitSeconds),
-        ...(keepsAlpha ? ["-ac", "2", "-c:a", "libopus"] : ["-c:a", "aac"]),
-        soundPath,
-      ],
-      TRANSCODE_STALL_MS,
-      signal,
+    await withBoundInput(input, (inputPath, extraFd) =>
+      spawnFfmpeg(
+        ffmpegPath,
+        [
+          ...["-y", "-progress", "pipe:1", "-nostats"],
+          ...mediaInputArgs(inputPath),
+          ...["-i", inputPath, ...soundMap],
+          ...lengthArgs(limitSeconds),
+          ...(keepsAlpha ? ["-ac", "2", "-c:a", "libopus"] : ["-c:a", "aac"]),
+          soundPath,
+        ],
+        TRANSCODE_STALL_MS,
+        signal,
+        undefined,
+        false,
+        undefined,
+        extraFd,
+      ),
     );
     await input.stillChecked();
     await spawnFfmpeg(
@@ -1077,12 +1169,14 @@ function spawnFfmpeg(
   onProgress?: (encodedSeconds: number) => void,
   background = false,
   cwd?: string,
+  extraFd?: number,
 ): Promise<void> {
   return new Promise((resolvePromise, reject) => {
     signal.throwIfAborted();
     const proc = spawn(ffmpegPath, args, {
       cwd,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio:
+        extraFd !== undefined ? ["ignore", "pipe", "pipe", extraFd] : ["ignore", "pipe", "pipe"],
       killSignal: "SIGKILL",
       signal,
       windowsHide: true,
@@ -1173,7 +1267,7 @@ async function transcodeToCache(
         job.abandoned.signal,
       );
       if (!copied) throw sourceChanged();
-      const { bytesHash, isStill } = copied;
+      const { bytesHash, isStill, openBoundInput } = copied;
       const contentIndex = contentIndexPath(
         cacheDir,
         contentCopyKey(bytesHash, PROXY_PARAMS_VERSION, keyVariant(variant, limitSeconds), box),
@@ -1209,6 +1303,7 @@ async function transcodeToCache(
           {
             path: checkedPath,
             from: absoluteSourcePath,
+            openBoundInput,
             stillChecked: async () => {
               if (!(await isStill())) throw sourceChanged();
             },

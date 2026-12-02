@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -88,7 +89,12 @@ function createFakeProc(): FakeProc {
   return proc;
 }
 
-type SpawnOptions = { windowsHide?: boolean; signal?: AbortSignal; cwd?: string };
+type SpawnOptions = {
+  windowsHide?: boolean;
+  signal?: AbortSignal;
+  cwd?: string;
+  stdio?: unknown[];
+};
 type SpawnCall = {
   command: string;
   args: string[];
@@ -99,12 +105,30 @@ type SpawnCall = {
 };
 type SpawnImpl = (command: string, args: string[], options?: SpawnOptions) => FakeProc;
 
+function readFdText(fd: number): string {
+  const parts: Buffer[] = [];
+  const buf = Buffer.alloc(4096);
+  for (let pos = 0; ; ) {
+    const n = readSync(fd, buf, 0, buf.length, pos);
+    if (n <= 0) break;
+    parts.push(Buffer.from(buf.subarray(0, n)));
+    pos += n;
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
 function createSpawnSpy(): { spawn: SpawnImpl; calls: SpawnCall[] } {
   const calls: SpawnCall[] = [];
   const spawn: SpawnImpl = (command, args, options) => {
     const proc = createFakeProc();
+    const boundFd = Array.isArray(options?.stdio) ? options.stdio[3] : undefined;
     const inputPath = args[args.indexOf("-i") + 1];
-    const input = inputPath && existsSync(inputPath) ? readFileSync(inputPath, "utf8") : undefined;
+    const input =
+      typeof boundFd === "number"
+        ? readFdText(boundFd)
+        : inputPath && existsSync(inputPath)
+          ? readFileSync(inputPath, "utf8")
+          : undefined;
     calls.push({ command, args, options, proc, input });
     return proc;
   };
@@ -265,11 +289,16 @@ describe("resolveProxy on a source that changes", () => {
     const other = join(projectDir, "other.mov");
     writeFileSync(other, "another file");
     renameSync(other, sourcePath);
-    const input = calls[0]!.args[calls[0]!.args.indexOf("-i") + 1]!;
-    expect(readFileSync(input, "utf8")).toBe("source-bytes");
+    expect(calls[0]!.input).toBe("source-bytes");
+    if (process.platform === "linux")
+      expect(calls[0]!.args[calls[0]!.args.indexOf("-i") + 1]).toBe("/proc/self/fd/3");
+    if (process.platform === "darwin")
+      expect(calls[0]!.args[calls[0]!.args.indexOf("-i") + 1]).toBe("/dev/fd/3");
     succeed(calls[0]!);
     expect(readFileSync((await made) as string, "utf8")).toBe("fake-h264-bytes");
-    expect(existsSync(input)).toBe(false);
+    expect(
+      readdirSync(join(projectDir, ".transcode-cache")).filter((name) => name.startsWith(".in-")),
+    ).toEqual([]);
   });
 
   it("neither copies nor serves a file in any state but the one the caller checked", async () => {
@@ -345,10 +374,15 @@ describe("resolveProxy on a source that changes", () => {
     }
   });
 
-  const inputOf = (call: SpawnCall) => call.args[call.args.indexOf("-i") + 1]!;
+  const stagedIn = (projectDir: string) => {
+    const cacheDir = join(projectDir, ".transcode-cache");
+    const name = readdirSync(cacheDir).find((entry) => entry.startsWith(".in-"));
+    if (!name) throw new Error(`no staged .in- file in ${cacheDir}`);
+    return join(cacheDir, name);
+  };
   /** Another file takes the name of the copy the converter reads; `back` then puts the first one back. */
-  const replaceInput = (call: SpawnCall, back = false): void => {
-    const input = inputOf(call);
+  const replaceInput = (projectDir: string, back = false): void => {
+    const input = stagedIn(projectDir);
     if (back) return moveAwayAndBack(input);
     writeFileSync(`${input}.other`, "another file");
     renameSync(`${input}.other`, input);
@@ -360,10 +394,10 @@ describe("resolveProxy on a source that changes", () => {
   ])(
     "publishes nothing when another file takes the converter's input's name and %s",
     async (_, back) => {
-      const { calls, ask, changed, copies } = await setUp();
+      const { calls, projectDir, ask, changed, copies } = await setUp();
       const made = ask();
       await flush();
-      replaceInput(calls[0]!, back);
+      replaceInput(projectDir, back);
       succeed(calls[0]!, "a copy of another file");
       expect(await made).toEqual(changed);
       expect(copies()).toEqual([]);
@@ -445,7 +479,7 @@ describe("resolveProxy on a source that changes", () => {
     const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);
     const made = ask();
     await flush();
-    replaceInput(calls[0]!);
+    replaceInput(projectDir);
     succeed(calls[0]!, "a piece of another file");
     await answerUntilIdle(calls, (call) => call.proc.emit("close", null, "SIGKILL"));
     const ended = await made;
@@ -455,16 +489,98 @@ describe("resolveProxy on a source that changes", () => {
   });
 
   it("publishes nothing when the sound was read from another file", async () => {
-    const { calls, ask, changed, copies } = await setUp(3 * PIECE_SECONDS + 5, 0);
+    const { calls, projectDir, ask, changed, copies } = await setUp(3 * PIECE_SECONDS + 5, 0);
     const made = ask();
     await answerUntilIdle(calls, (call) => {
-      if (!call.args.includes("-ss") && call.args.includes("aac")) replaceInput(call);
+      if (!call.args.includes("-ss") && call.args.includes("aac")) replaceInput(projectDir);
       succeed(call);
     });
     expect(calls.some((call) => call.args.includes("aac"))).toBe(true);
     expect(await made).toEqual(changed);
     expect(copies()).toEqual([]);
   });
+
+  // fails without the fix: swapping the whole cache folder away and back left the staged file's inode and times
+  // unchanged while real ffmpeg opened the imposter file at the same path and published its frames.
+  it.skipIf(!realFfmpeg || process.platform === "win32")(
+    "reads only the verified input via bound descriptor when the entire cache folder is swapped away and back",
+    async () => {
+      const projectDir = tmpProject();
+      const cacheDir = join(projectDir, ".transcode-cache");
+      const cacheBackup = join(projectDir, ".transcode-cache-backup");
+      const sourcePath = join(projectDir, "white.mp4");
+      const imposterPath = join(projectDir, "black.mp4");
+      for (const [target, colour] of [
+        [sourcePath, "white"],
+        [imposterPath, "black"],
+      ] as const) {
+        execFileSync(
+          realFfmpeg!,
+          [
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            `color=c=${colour}:s=64x64:r=10:d=0.5`,
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            target,
+          ],
+          { encoding: "utf8" },
+        );
+      }
+      // Intercept the real ffmpeg spawn to swap the whole cache directory for an imposter right before ffmpeg opens
+      // its input, and restore the real cache directory after ffmpeg finishes (before stillChecked runs).
+      let swapped = false;
+      vi.doMock("node:child_process", async (importOriginal) => {
+        const real = await importOriginal<typeof import("node:child_process")>();
+        const spawn: typeof real.spawn = ((...args: Parameters<typeof real.spawn>) => {
+          const [cmd, argv] = args;
+          const isEncode =
+            String(cmd).includes("ffmpeg") && Array.isArray(argv) && argv.includes("-progress");
+          if (isEncode && !swapped) {
+            swapped = true;
+            const stagedName = readdirSync(cacheDir).find((name) => name.startsWith(".in-"))!;
+            const outPath = argv.at(-1)!;
+            renameSync(cacheDir, cacheBackup);
+            mkdirSync(cacheDir);
+            cpSync(imposterPath, join(cacheDir, stagedName));
+            const proc = real.spawn(...args);
+            const realOut = join(cacheBackup, basename(outPath));
+            const origEmit = proc.emit.bind(proc);
+            proc.emit = ((event: string, ...rest: unknown[]) => {
+              if (event === "close") {
+                if (existsSync(outPath)) cpSync(outPath, realOut);
+                rmSync(cacheDir, { recursive: true, force: true });
+                renameSync(cacheBackup, cacheDir);
+              }
+              return origEmit(event, ...rest);
+            }) as typeof proc.emit;
+            return proc;
+          }
+          return real.spawn(...args);
+        }) as typeof real.spawn;
+        return { ...real, spawn, default: { ...real, spawn } };
+      });
+      try {
+        vi.resetModules();
+        vi.doUnmock("./mediaMetadata.js");
+        vi.doUnmock("@hyperframes/core/preview-proof");
+        const { resolveProxy } = await import("./proxyTranscoder.js");
+        const proxyPath = await resolveProxy(projectDir, sourcePath, "h264");
+        expect(swapped).toBe(true);
+        // The verified source is bright white (luma > 200); the swapped-in imposter is pitch black (luma < 30).
+        expect(meanLuma(proxyPath)).toBeGreaterThan(200);
+      } finally {
+        vi.doUnmock("node:child_process");
+      }
+    },
+    30_000,
+  );
 
   describe("the converter's input when the cache is swept", () => {
     const HOURS = 2 * 60 * 60 * 1000;
@@ -483,7 +599,7 @@ describe("resolveProxy on a source that changes", () => {
       const call = made.calls[before]!;
       vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + HOURS });
       const lock = join(cacheDir, readdirSync(cacheDir).find((name) => name.startsWith(".lock-"))!);
-      return { ...made, cacheDir, job, call, input: inputOf(call), lock };
+      return { ...made, cacheDir, job, call, input: stagedIn(made.projectDir), lock };
     };
     /** A sweep by another process: it knows none of this one's jobs. */
     const sweptElsewhere = async (cacheDir: string) => {

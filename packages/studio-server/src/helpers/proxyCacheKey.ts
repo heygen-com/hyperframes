@@ -44,10 +44,32 @@ export function contentCopyKey(
   return digest(bytesHash, version, variant, boxPart(box));
 }
 
+async function openVerifiedBoundFd(
+  target: string,
+  childPath: string,
+  matches: (stats: BigIntStats) => boolean,
+): Promise<BoundInput | null> {
+  const bound = await open(target, "r").catch(missingAsUndefined);
+  if (!bound) return null;
+  if (!matches(await bound.stat({ bigint: true }))) {
+    await bound.close();
+    return null;
+  }
+  return { path: childPath, fd: bound.fd, close: () => bound.close() };
+}
+
+/** One child process's verified input: on POSIX a fresh descriptor passed on stdio[3], on Windows the locked path. */
+export interface BoundInput {
+  path: string;
+  fd?: number;
+  close: () => Promise<void>;
+}
+
 /** The copy of a checked file, held open from its first byte: `isStill` is false once its name or bytes moved on. */
 export interface StagedCopy {
   bytesHash: string;
   isStill: () => Promise<boolean>;
+  openBoundInput: () => Promise<BoundInput | null>;
   close: () => Promise<void>;
 }
 
@@ -74,9 +96,26 @@ export async function copyCheckedSource(
       const named = await lstat(copyPath, { bigint: true }).catch(missingAsUndefined);
       return named?.dev === dev && named.ino === ino && (await openVersion(made)) === version;
     };
+    const openBoundInput = async (): Promise<BoundInput | null> => {
+      if (process.platform === "linux") {
+        return openVerifiedBoundFd(
+          `/proc/self/fd/${made.fd}`,
+          "/proc/self/fd/3",
+          (s) => sourceVersion(s) === version,
+        );
+      }
+      if (process.platform === "darwin") {
+        return openVerifiedBoundFd(
+          copyPath,
+          "/dev/fd/3",
+          (s) => s.dev === dev && s.ino === ino && sourceVersion(s) === version,
+        );
+      }
+      return (await isStill()) ? { path: copyPath, close: async () => {} } : null;
+    };
     if ((await hashOf(made, signal)) !== bytesHash || !(await isStill())) return null;
     if (!(await isChecked())) return null;
-    return (staged = { bytesHash, isStill, close: () => made.close() });
+    return (staged = { bytesHash, isStill, openBoundInput, close: () => made.close() });
   } finally {
     await file.close();
     if (!staged) await copy?.close();
