@@ -18,11 +18,12 @@ import { validRegistryName, validRegistryManifest, validRegistryItem } from "./v
  * `<type-dir>` comes from ITEM_TYPE_DIRS in @hyperframes/core.
  */
 
-import { join, basename } from "node:path";
-import { mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
-import { namedCacheDir } from "@hyperframes/core/cache-dir";
+import {
+  privateCacheFile,
+  privateCacheFolder,
+  type PrivateCacheFolder,
+} from "../utils/privateCacheFolder.js";
 import {
   ITEM_TYPE_DIRS,
   type FileTarget,
@@ -59,8 +60,8 @@ const MAX_MANIFEST_BYTES = 10 * 1024 * 1024;
 // 24h TTL on manifest fetches so the interactive picker stays snappy offline.
 // Item files aren't cached — they're written straight to destDir on install.
 
-const cacheDir = () => namedCacheDir("registry") ?? join(homedir(), ".hyperframes", "cache");
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
 
 interface CacheEntry<T> {
   fetchedAt: number;
@@ -68,11 +69,21 @@ interface CacheEntry<T> {
   data: T;
 }
 
+const cacheFolder = (create = false) =>
+  privateCacheFolder("registry", { fallback: "cache", create });
+
+interface CacheFile {
+  folder: PrivateCacheFolder;
+  name: string;
+}
+
 // The slug alone maps different URLs to one name; the digest and recorded source keep registries apart.
-function cachePath(baseUrl: string, key: string): string {
+function cachePath(baseUrl: string, key: string, create = false): CacheFile | undefined {
+  const folder = cacheFolder(create);
+  if (!folder) return undefined;
   const slug = baseUrl.replace(/[^a-zA-Z0-9]/g, "_");
   const digest = createHash("sha256").update(baseUrl).digest("hex").slice(0, 16);
-  return join(cacheDir(), `${slug}-${digest}__${key}.json`);
+  return { folder, name: `${slug}-${digest}__${key}.json` };
 }
 
 /**
@@ -85,10 +96,12 @@ function cachePath(baseUrl: string, key: string): string {
  * hand-write what they already had on disk.
  */
 function readCacheEntry<T>(
-  path: string,
+  file: CacheFile | undefined,
   source: string,
   validate: (value: unknown) => value is T,
 ): CacheEntry<T> | undefined {
+  const path = file && privateCacheFile(file.folder, file.name);
+  if (!path) return undefined;
   try {
     const entry = JSON.parse(
       readBoundedRegistryFile(path, MAX_MANIFEST_BYTES).toString("utf8"),
@@ -110,15 +123,16 @@ function readCacheEntry<T>(
 }
 
 function isFresh<T>(entry: CacheEntry<T>): boolean {
-  return Date.now() - entry.fetchedAt <= CACHE_TTL_MS;
+  const age = Date.now() - entry.fetchedAt;
+  return age >= -CLOCK_SLACK_MS && age <= CACHE_TTL_MS;
 }
 
-function writeCache<T>(path: string, source: string, data: T): void {
+function writeCache<T>(file: CacheFile | undefined, source: string, data: T): void {
+  if (!file) return;
   try {
-    mkdirSync(cacheDir(), { recursive: true });
-    const root = registryRoot(cacheDir());
+    const root = registryRoot(file.folder.dir);
     const entry: CacheEntry<T> = { fetchedAt: Date.now(), source, data };
-    publishRegistryFile(root, basename(path), JSON.stringify(entry));
+    publishRegistryFile(root, file.name, JSON.stringify(entry));
   } catch {
     // Cache writes are opportunistic. A read-only home directory or sandboxed
     // environment should not make the registry appear unreachable.
@@ -165,13 +179,12 @@ export async function readRegistryManifest(
   options?: { skipCache?: boolean; publicOnly?: boolean },
 ): Promise<RegistryManifest> {
   const url = registryPathUrl(baseUrl, "registry.json");
-  const cacheFile = cachePath(baseUrl, "registry");
-  const cached = readCacheEntry(cacheFile, baseUrl, validRegistryManifest);
+  const cached = readCacheEntry(cachePath(baseUrl, "registry"), baseUrl, validRegistryManifest);
   if (!options?.skipCache && cached && isFresh(cached)) return cached.data;
 
   try {
     const manifest = await fetchJson(url, validRegistryManifest, options?.publicOnly);
-    writeCache(cacheFile, baseUrl, manifest);
+    writeCache(cachePath(baseUrl, "registry", true), baseUrl, manifest);
     return manifest;
   } catch (err) {
     if (cached) return cached.data;
@@ -196,15 +209,15 @@ export async function fetchItemManifest(
   const dir = ITEM_TYPE_DIRS[type];
   const validate = (value: unknown): value is RegistryItem => validRegistryItem(value, name, type);
   const url = registryPathUrl(baseUrl, dir, name, "registry-item.json");
-  const cacheFile = cachePath(baseUrl, `${dir}__${name}`);
-  const cached = readCacheEntry(cacheFile, baseUrl, validate);
+  const cacheKey = `${dir}__${name}`;
+  const cached = readCacheEntry(cachePath(baseUrl, cacheKey), baseUrl, validate);
   if (cached && (options?.cacheOnly || (!options?.skipCache && isFresh(cached))))
     return cached.data;
   if (options?.cacheOnly) throw new Error("not fetched after an earlier registry timeout");
 
   try {
     const item = await fetchJson(url, validate, options?.publicOnly);
-    writeCache(cacheFile, baseUrl, item);
+    writeCache(cachePath(baseUrl, cacheKey, true), baseUrl, item);
     return item;
   } catch (err) {
     if (cached) return cached.data;
