@@ -43,7 +43,6 @@ export const examples: Example[] = [
 interface Check {
   name: string;
   run: () => CheckResult | Promise<CheckResult>;
-  /** Only some features need it; when it fails the report warns instead of failing. */
   optional?: boolean;
 }
 
@@ -402,9 +401,6 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
  * that renames fields, drops `hint`, or reorders `checks[]` will fail that
  * test before it reaches users or agents parsing the output.
  *
- * `ok` covers the required checks only; a failed optional check (an update
- * available, a local model or Docker missing) is named in `warnings`.
- *
  * @param options.redact - when true, replaces HOME paths in `detail`/`hint`
  *   with the literal `$HOME`. Default off so tests can assert on raw values;
  *   the CLI turns it on for `--json` output.
@@ -506,7 +502,6 @@ export default defineCommand({
         ...(result.hint ? { hint: result.hint } : {}),
       });
     }
-    // Docker is only for `render --docker`.
     for (const check of [
       { name: "Docker", run: () => checkDocker() },
       { name: "Docker running", run: () => checkDockerRunning() },

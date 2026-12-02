@@ -12,12 +12,7 @@ export function isMissingPackageError(error: unknown, pkg: string): boolean {
   );
 }
 
-/**
- * True when this CLI runs through `npx hyperframes` or `npm exec hyperframes`. npm marks the
- * child with `npm_command=exec`; older npx points `npm_execpath` at its own script; and the
- * package itself sits in npm's `_npx` cache. A global install never reaches that cache, so
- * telling an npx user to `npm install -g` the missing package changes nothing.
- */
+/** Under `npx`/`npm exec` the CLI runs from npm's `_npx` cache, which a global install never reaches. */
 export function isNpxRun(
   env: NodeJS.ProcessEnv = process.env,
   entry: string | undefined = process.argv[1],

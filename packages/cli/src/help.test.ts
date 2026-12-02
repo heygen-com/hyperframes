@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { CommandDef } from "citty";
@@ -72,7 +72,7 @@ describe("command examples", () => {
     const helpSource = readFileSync(join(srcDir, "helpExamples.ts"), "utf8");
     const exporting = commandSources(join(srcDir, "commands"))
       .filter((path) => /^export const examples\b/m.test(readFileSync(path, "utf8")))
-      .map((path) => `./${relative(srcDir, path).replace(/\.ts$/, ".js")}`);
+      .map((path) => `./${relative(srcDir, path).split(sep).join("/").replace(/\.ts$/, ".js")}`);
     expect(exporting.length).toBeGreaterThan(40);
     expect(exporting.filter((path) => !helpSource.includes(`import("${path}")`))).toEqual([]);
   });

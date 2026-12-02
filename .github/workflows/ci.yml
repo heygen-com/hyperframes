@@ -249,7 +249,7 @@ jobs:
               - "packages/player/src/**"
               - "packages/sdk/src/**"
               - "packages/lint/src/**"
-              - "packages/cli/src/{cli,help,version}.ts"
+              - "packages/cli/src/{cli,help,helpExamples,version}.ts"
               - "packages/cli/src/renderSetupWorker*.ts"
               - "packages/cli/src/commands/{preview*,add,browser,batchRender,render}.ts"
               - "packages/cli/src/commands/render/**"
