@@ -1,6 +1,7 @@
 // A part's values and words: what the fit is asked, and its answer put right by code where code can (a value given at the
 // top that the template keeps inside an object, the template's own sample words left in).
 import { runInNewContext } from "node:vm";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { Refused } from "./refused.js";
 import { clone, isObject, type Json, type JsonObject } from "./json.js";
 
@@ -228,44 +229,48 @@ export function lightGrid(grey: Uint8Array, px: number, wide: number, high: numb
   );
 }
 
-const GSAP = /<script[^>]*\ssrc="[^"]*gsap(?:\.min)?\.js"[^>]*><\/script\s*>/gi;
+const GSAP = /gsap(?:\.min)?\.js$/;
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const markupOf = (nodes: ChildNode[]) =>
+  nodes
+    .map((node) =>
+      node.nodeType === COMMENT ? "" : isElement(node) ? node.outerHTML : (node.textContent ?? ""),
+    )
+    .join("")
+    .trim();
+const COMMENT = 8;
+const isElement = (node: ChildNode): node is Element => node.nodeType === 1;
 
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
  * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
  * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
 export function livePage(html: string, id: string, folder: string, names: string[]): string | null {
-  const was = /<div\b[^>]*\bdata-composition-id="([^"]+)"[^>]*>/.exec(html);
-  const head = /<head[^>]*>([\s\S]*?)<\/head>/i.exec(html)?.[1];
-  const body = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1];
-  if (!was || head === undefined || body === undefined) return null;
+  const { document } = parseHTML(html);
+  const rootNode = document.querySelector("[data-composition-id]");
+  if (!rootNode || rootNode.parentElement !== document.body) return null;
+  const root: Element = rootNode;
+  // A script in a comment, the templates' own example, is not one: only elements are taken.
   const scripts: string[] = [];
-  // A comment goes whole: the templates' own holds a script as an example, which is not one.
-  const taken = (text: string) =>
-    text.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, (one) => {
-      if (!one.startsWith("<!--")) scripts.push(one);
-      return "";
-    });
-  const styles = [...head.matchAll(/<style\b[^>]*>[\s\S]*?<\/style>/gi)].map((m) => m[0]);
-  taken(head.replace(GSAP, ""));
-  const markup = taken(body.replace(GSAP, ""));
-  const at = markup.indexOf(was[0]);
-  const last = markup.lastIndexOf("</div>");
-  if (at < 0 || last < at) return null;
+  for (const script of [...document.querySelectorAll("script")]) {
+    if (!GSAP.test(script.getAttribute("src") ?? "")) scripts.push(script.outerHTML);
+    script.remove();
+  }
+  const styles = [...document.head.querySelectorAll("style")].map((style) => style.outerHTML);
   // What stands beside the root, an svg's filters, goes inside: only the root is mounted.
-  const beside = [markup.slice(0, at), markup.slice(last + "</div>".length)].map((text) =>
-    text.replace(/<!--[\s\S]*?-->/g, "").trim(),
-  );
-  const root = `${was[0]}${beside.join("")}${markup.slice(at + was[0].length, last)}</div>`;
+  const siblings = [...document.body.childNodes];
+  const at = siblings.indexOf(root);
+  const beside = markupOf(siblings.slice(0, at)) + markupOf(siblings.slice(at + 1));
+  root.innerHTML = beside + root.innerHTML;
+  const original = escapeRe(root.getAttribute("data-composition-id") ?? "");
   const sizes = new Map<string, string>();
   for (const name of ["duration", "width", "height"]) {
-    const value = new RegExp(`data-${name}="([\\d.]+)"`).exec(was[0])?.[1];
-    if (value) sizes.set(name, `(${value})`);
+    const value = root.getAttribute(`data-${name}`) ?? "";
+    if (/^[\d.]+$/.test(value)) sizes.set(name, `(${value})`);
   }
   const own = `[data-composition-id="${id}"]`;
-  const original = escapeRe(was[1] ?? "");
   const paths = names.map(escapeRe).join("|");
-  const page = [...styles, root, ...scripts]
+  const page = [...styles, root.outerHTML, ...scripts]
     .join("\n")
     .replace(
       new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),
@@ -282,7 +287,7 @@ export function livePage(html: string, id: string, folder: string, names: string
     .replaceAll("document.documentElement", `document.querySelector('${own}')`)
     .replaceAll("document.body", `document.querySelector('${own}')`)
     .replace(
-      new RegExp(`(["'\`(])(?:\\./)?(${paths})`, "g"),
+      paths ? new RegExp(`(["'\`(])(?:\\./)?(${paths})`, "g") : /$^/,
       (_, open: string, name: string) => `${open}${folder}/${name}`,
     );
   return `<!doctype html>\n<html>\n<head><meta charset="UTF-8" /></head>\n<body>\n<template>\n${page}\n</template>\n</body>\n</html>\n`;

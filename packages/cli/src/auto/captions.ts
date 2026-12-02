@@ -1,5 +1,6 @@
 // The captions: every word once, in groups of a few, key words big on a line of their own, in the video's style, one
 // layer over the whole clip and off the effects that fill the frame with words.
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { type JsonObject, numberText, objectOf, round } from "./json.js";
 import type { Style } from "./plan.js";
 import { shown, type Word } from "./words.js";
@@ -178,11 +179,13 @@ export function captionPage(
   clip: { width: number; height: number; seconds: number },
   font: (name: string) => string,
 ): string {
-  const style = [...template.matchAll(/<style>([\s\S]*?)<\/style\s*>/gi)]
-    .map((m) => m[1])
-    .join("\n");
-  const script =
-    [...template.matchAll(/<script>([\s\S]*?)<\/script\s*>/gi)].map((m) => m[1] ?? "").at(-1) ?? "";
+  const { document } = parseHTML(template);
+  const bare = (tag: string) =>
+    [...document.querySelectorAll(tag)]
+      .filter((one) => one.attributes.length === 0)
+      .map((one) => one.textContent ?? "");
+  const style = bare("style").join("\n");
+  const script = bare("script").at(-1) ?? "";
   const values = JSON.stringify(params).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html>

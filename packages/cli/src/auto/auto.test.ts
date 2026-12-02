@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Answer, type Asker, type AskRequest, AskError, asked, MOST_ASKS } from "./ask.js";
 import { Refused } from "./refused.js";
+import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
-import { inPlace } from "./fit.js";
+import { inPlace, livePage } from "./fit.js";
 import { g, isObject, jsonIn } from "./json.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
@@ -294,5 +295,50 @@ describe("inPlace", () => {
     expect(() => inPlace({ [name]: 4294967295 }, {}, defaults)).toThrow(Refused);
     expect(Object.keys(Object.prototype)).toEqual([]);
     expect("reached" in {}).toBe(false);
+  });
+});
+
+describe("livePage", () => {
+  const page = `<!doctype html><html><HEAD><style>.a{}</style>
+<script src="https://cdn/gsap.min.js"></script></HEAD><body>
+<!-- <script>example()</script> -->
+<svg><filter id="f"></filter></svg>
+<div data-composition-id="main" data-duration="4"><p>hi</p></div>
+<SCRIPT>window.__timelines["main"] = root.dataset.duration;</SCRIPT >
+</body></html>`;
+
+  it("mounts the root with what stood beside it, its own scripts only, under its new id", () => {
+    const live = livePage(page, "auto-p1", "effects/p1", []) ?? "";
+    expect(live).toContain('data-composition-id="auto-p1"');
+    expect(live).toContain('__timelines["auto-p1"] = (4)');
+    expect(live).not.toContain("gsap");
+    expect(live).not.toContain("example()");
+    expect(live.indexOf('<filter id="f"')).toBeGreaterThan(
+      live.indexOf('data-composition-id="auto-p1"'),
+    );
+    expect(live.indexOf('<filter id="f"')).toBeLessThan(live.indexOf("<p>hi</p>"));
+  });
+
+  it("is null for a page whose root is not the body's own", () => {
+    expect(
+      livePage("<body><main><div data-composition-id='x'></div></main></body>", "a", "f", []),
+    ).toBeNull();
+  });
+});
+
+describe("captionPage", () => {
+  it("takes the template's bare styles and its last bare script, whatever case its tags are in", () => {
+    const template = `<STYLE>.w{}</STYLE><style media="x">.no{}</style><script>first()</script><script src="a.js"></script><SCRIPT>const p = window.__EFFECT_PARAMS || {};</SCRIPT >`;
+    const out = captionPage(
+      template,
+      "auto-c",
+      { words: [] },
+      { width: 10, height: 10, seconds: 2 },
+      (n) => n,
+    );
+    expect(out).toContain("<style>.w{}</style>");
+    expect(out).not.toContain(".no{}");
+    expect(out).not.toContain("first()");
+    expect(out).toContain('const p = {"words":[]};');
   });
 });
