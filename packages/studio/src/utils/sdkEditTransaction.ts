@@ -171,23 +171,23 @@ function disposeCandidate(candidate: Composition | undefined, live: Composition)
 }
 
 export async function listStudioProjectFiles(projectId: string): Promise<string[]> {
-  try {
-    const res = await studioApiFetch(`/api/projects/${encodeURIComponent(projectId)}`);
-    if (!res.ok) return [];
-    const body = (await res.json()) as { files?: unknown };
-    if (!Array.isArray(body.files)) return [];
-    return body.files
-      .map((entry) =>
-        typeof entry === "string"
-          ? entry
-          : entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string"
-            ? entry.path
-            : null,
-      )
-      .filter((rel): rel is string => rel !== null);
-  } catch {
-    return [];
+  const res = await studioApiFetch(`/api/projects/${encodeURIComponent(projectId)}`);
+  if (!res.ok) {
+    throw new Error(`Cannot read project files for ${projectId} (HTTP ${res.status})`);
   }
+  const body = (await res.json()) as { files?: unknown };
+  if (!Array.isArray(body.files)) {
+    throw new Error(`Invalid project file listing for ${projectId}`);
+  }
+  return body.files
+    .map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string"
+          ? entry.path
+          : null,
+    )
+    .filter((rel): rel is string => rel !== null);
 }
 
 async function readTransactionProjectFiles(
@@ -201,11 +201,7 @@ async function readTransactionProjectFiles(
   const htmlPaths = listed.filter((rel) => /\.html?$/i.test(rel) && rel !== targetPath);
   await Promise.all(
     htmlPaths.map(async (rel) => {
-      try {
-        files.set(rel, await deps.readProjectFile!(rel));
-      } catch {
-        // Skip unreadable or vanished sibling files during graph scan.
-      }
+      files.set(rel, await deps.readProjectFile!(rel));
     }),
   );
   return files;

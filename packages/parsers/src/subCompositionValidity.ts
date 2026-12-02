@@ -39,6 +39,8 @@
 import {
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
   templateContent,
   type HoldsCompositionRootOptions,
   type SceneTemplateLike,
@@ -47,6 +49,8 @@ import {
 export {
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
   templateContent,
   type HoldsCompositionRootOptions,
   type SceneTemplateLike,

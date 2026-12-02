@@ -29,6 +29,7 @@ export interface HistoryModule {
   redo(): boolean;
   canUndo(): boolean;
   canRedo(): boolean;
+  clear?(): void;
   dispose(): void;
 }
 
@@ -134,6 +135,11 @@ export function createHistory(session: Composition, opts: HistoryOptions = {}): 
 
     canRedo(): boolean {
       return redoStack.length > 0;
+    },
+
+    clear(): void {
+      undoStack.length = 0;
+      redoStack.length = 0;
     },
 
     dispose(): void {

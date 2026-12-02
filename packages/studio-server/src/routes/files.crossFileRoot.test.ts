@@ -104,9 +104,9 @@ describe("cross-file template reachability on delete", () => {
   });
 
   // fails without the fix: adding edges to both root and referrer-dir blocked deletes in unused compositions/a.html.
-  it("allows deleting a removable wrapper in unused compositions/a.html when root a.html satisfies data-composition-src", async () => {
+  it("allows deleting a removable wrapper in unused compositions/a.html when a mounted template scene selects root a.html", async () => {
     const indexHtml = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="mid" data-composition-src="compositions/middle.html"></div></div></body></html>`;
-    const middleHtml = `<!doctype html><html><body><div id="mid" data-composition-id="mid"><div data-composition-id="child" data-composition-src="a.html"></div></div></body></html>`;
+    const middleHtml = `<template id="mid-template"><div id="mid" data-composition-id="mid"><div data-composition-id="child" data-composition-src="a.html"></div></div></template>`;
     const { dir, removeElements } = createTwoFileProject(indexHtml);
     writeFileSync(join(dir, "a.html"), SCENE_WITH_LOCAL_MOUNT);
     writeFileSync(join(dir, "compositions", "middle.html"), middleHtml);
@@ -118,5 +118,17 @@ describe("cross-file template reachability on delete", () => {
     const unusedAfter = readFileSync(join(dir, "compositions", "a.html"), "utf-8");
     expect(unusedAfter).not.toContain('id="nested"');
     expect(unusedAfter).toContain('data-composition-id="a"');
+  });
+
+  // fails without the fix: root-first lookup missed directory-local a.html used by standalone compositions/parent.html.
+  it("protects compositions/a.html when standalone nested compositions/parent.html mounts a.html beside a root a.html", async () => {
+    const indexHtml = `<!doctype html><html><body><div id="main" data-composition-id="main"><p>Home</p></div></body></html>`;
+    const parentHtml = `<!doctype html><html><body><div id="parent" data-composition-id="parent"><div data-composition-id="child" data-composition-src="a.html"></div></div></body></html>`;
+    const { dir, removeElements } = createTwoFileProject(indexHtml);
+    writeFileSync(join(dir, "a.html"), SCENE_WITH_LOCAL_MOUNT);
+    writeFileSync(join(dir, "compositions", "parent.html"), parentHtml);
+
+    await removeElements("compositions/a.html", ["nested"]);
+    expect(readFileSync(join(dir, "compositions", "a.html"), "utf-8")).toBe(SCENE_WITH_LOCAL_MOUNT);
   });
 });

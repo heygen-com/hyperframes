@@ -33,73 +33,85 @@ function normalizeProjectPath(raw: string): string {
   return out.join("/");
 }
 
-function resolveFromFileDir(fromFile: string, cleaned: string): string {
+/** Compiler-shared base folder for resolving `data-composition-src` while bundling `entryPath`. */
+export function resolveBundleSourceDir(entryPath: string, hasMountedShell: boolean): string {
+  if (hasMountedShell) return "";
+  const norm = normalizeProjectPath(entryPath);
+  const slash = norm.lastIndexOf("/");
+  return slash >= 0 ? norm.slice(0, slash) : "";
+}
+
+/** Compiler-shared resolution of a `data-composition-src` attribute relative to a bundle's `sourceDir`. */
+export function resolveBundleSubCompositionPath(sourceDir: string, ref: string): string | null {
+  const cleaned = ref.trim();
+  if (!cleaned || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(cleaned)) return null;
   const normalized = cleaned.replace(/\\/g, "/");
-  if (normalized.startsWith("/")) return normalizeProjectPath(normalized.slice(1));
-  const fromNorm = normalizeProjectPath(fromFile);
-  const slash = fromNorm.lastIndexOf("/");
-  const baseDir = slash >= 0 ? fromNorm.slice(0, slash) : "";
-  return normalizeProjectPath(baseDir ? `${baseDir}/${normalized}` : normalized);
+  if (normalized.startsWith("/")) return null;
+  const joined = sourceDir ? `${sourceDir}/${normalized}` : normalized;
+  const resolved = normalizeProjectPath(joined);
+  if (!resolved || resolved === ".." || resolved.startsWith("../")) return null;
+  return resolved;
 }
 
-function resolveCompositionSrcCandidates(fromFile: string, ref: string): string[] {
-  const cleaned = ref.trim().split(/[?#]/)[0] ?? "";
-  if (!cleaned || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(cleaned)) return [];
-  const rootRef = normalizeProjectPath(cleaned.replace(/\\/g, "/").replace(/^\/+/, ""));
-  const dirRef = resolveFromFileDir(fromFile, cleaned);
-  return dirRef === rootRef ? [rootRef] : [rootRef, dirRef];
+function isTemplateSceneEntry(document: Document): boolean {
+  if (document.querySelector("[data-composition-id]") !== null) return false;
+  const templates = Array.from(document.querySelectorAll("template"));
+  return templates.some(
+    (tpl) =>
+      isHtmlTemplate(tpl) &&
+      (tpl.children.length > 0 ? tpl : templateContent(tpl))?.querySelector(
+        "[data-composition-id]",
+      ) != null,
+  );
 }
 
-function recordFileElement(
-  el: Element,
-  filePath: string,
-  knownFiles: ReadonlySet<string>,
-  edges: Set<string>,
-  inlineMounts: Set<string>,
-): void {
+function isMountedByIndex(indexDoc: Document, entryPath: string): boolean {
+  const body = indexDoc.querySelector("body");
+  if (!body) return false;
+  const hasRoot = Array.from(body.children).some((el) => el.hasAttribute("data-composition-id"));
+  if (!hasRoot) return false;
+  const target = normalizeProjectPath(entryPath);
+  return Array.from(indexDoc.querySelectorAll("[data-composition-src]")).some(
+    (host) => normalizeProjectPath(host.getAttribute("data-composition-src") ?? "") === target,
+  );
+}
+
+function recordGraphElement(el: Element, rawSrcs: string[], inlineMounts: Set<string>): void {
   if (isHtmlTemplate(el)) return;
   const src = el.getAttribute("data-composition-src");
   if (src) {
-    for (const cand of resolveCompositionSrcCandidates(filePath, src)) {
-      if (cand && knownFiles.has(cand)) {
-        if (cand !== filePath) edges.add(cand);
-        break;
-      }
-    }
+    rawSrcs.push(src);
     return;
   }
   const id = el.getAttribute("data-composition-id");
   if (id && el.children.length === 0) inlineMounts.add(id);
 }
 
-function scanFileGraphNode(
-  root: ParentNode,
-  filePath: string,
-  knownFiles: ReadonlySet<string>,
-  edges: Set<string>,
-  inlineMounts: Set<string>,
-): void {
+function scanFileGraphNode(root: ParentNode, rawSrcs: string[], inlineMounts: Set<string>): void {
   for (const el of Array.from(
     root.querySelectorAll("[data-composition-src], [data-composition-id]"),
   )) {
-    recordFileElement(el, filePath, knownFiles, edges, inlineMounts);
+    recordGraphElement(el, rawSrcs, inlineMounts);
   }
   for (const tpl of Array.from(root.querySelectorAll("template"))) {
     const sub = isHtmlTemplate(tpl) ? (tpl.children.length > 0 ? tpl : templateContent(tpl)) : null;
-    if (sub) scanFileGraphNode(sub, filePath, knownFiles, edges, inlineMounts);
+    if (sub) scanFileGraphNode(sub, rawSrcs, inlineMounts);
   }
 }
 
-function reachableFilesFrom(
-  start: string,
-  edgesByFile: ReadonlyMap<string, ReadonlySet<string>>,
+function reachableFilesForEntry(
+  entry: string,
+  sourceDir: string,
+  knownFiles: ReadonlySet<string>,
+  rawSrcsByFile: ReadonlyMap<string, readonly string[]>,
 ): Set<string> {
-  const visited = new Set<string>([start]);
-  const stack = [start];
+  const visited = new Set<string>([entry]);
+  const stack = [entry];
   while (stack.length > 0) {
     const cur = stack.pop()!;
-    for (const next of edgesByFile.get(cur) ?? []) {
-      if (!visited.has(next)) {
+    for (const src of rawSrcsByFile.get(cur) ?? []) {
+      const next = resolveBundleSubCompositionPath(sourceDir, src);
+      if (next && knownFiles.has(next) && !visited.has(next)) {
         visited.add(next);
         stack.push(next);
       }
@@ -120,7 +132,7 @@ function addBundleMounts(
   }
 }
 
-/** Collects cross-file references to `targetPath` via the project's compilation graph. */
+/** Collects cross-file references to `targetPath` via the compiler's own entry-resolution rules. */
 export function collectExternalCompositionReferences(
   targetPath: string,
   siblingHtmlByPath: ReadonlyMap<string, string>,
@@ -131,33 +143,37 @@ export function collectExternalCompositionReferences(
   for (const [path, html] of siblingHtmlByPath) normFiles.set(normalizeProjectPath(path), html);
   const knownFiles = new Set<string>([targetNorm, ...normFiles.keys()]);
 
-  const edgesByFile = new Map<string, Set<string>>();
+  const docsByFile = new Map<string, Document>();
+  const rawSrcsByFile = new Map<string, string[]>();
   const mountsByFile = new Map<string, Set<string>>();
   for (const [filePath, html] of normFiles) {
     if (!html.includes("data-composition-")) continue;
-    const edges = new Set<string>();
+    const doc = parseHtml(html);
+    docsByFile.set(filePath, doc);
+    const srcs: string[] = [];
     const mounts = new Set<string>();
-    scanFileGraphNode(parseHtml(html), filePath, knownFiles, edges, mounts);
-    edgesByFile.set(filePath, edges);
+    scanFileGraphNode(doc, srcs, mounts);
+    rawSrcsByFile.set(filePath, srcs);
     mountsByFile.set(filePath, mounts);
   }
 
+  const indexDoc = docsByFile.get("index.html") ?? null;
   let externallyReferenced = false;
   const externalMountIds = new Set<string>();
   for (const entry of normFiles.keys()) {
-    if (entry === targetNorm) continue;
-    const bundle = reachableFilesFrom(entry, edgesByFile);
-    if (!bundle.has(targetNorm)) continue;
-    externallyReferenced = true;
-    addBundleMounts(bundle, targetNorm, mountsByFile, externalMountIds);
-  }
-  if (edgesByFile.has(targetNorm)) {
-    addBundleMounts(
-      reachableFilesFrom(targetNorm, edgesByFile),
-      targetNorm,
-      mountsByFile,
-      externalMountIds,
+    const entryDoc = docsByFile.get(entry);
+    const hasMountedShell = Boolean(
+      entry !== "index.html" &&
+      indexDoc &&
+      entryDoc &&
+      isTemplateSceneEntry(entryDoc) &&
+      isMountedByIndex(indexDoc, entry),
     );
+    const sourceDir = resolveBundleSourceDir(entry, hasMountedShell);
+    const bundle = reachableFilesForEntry(entry, sourceDir, knownFiles, rawSrcsByFile);
+    if (!bundle.has(targetNorm)) continue;
+    if (entry !== targetNorm) externallyReferenced = true;
+    addBundleMounts(bundle, targetNorm, mountsByFile, externalMountIds);
   }
   return { externallyReferenced, externalMountIds };
 }

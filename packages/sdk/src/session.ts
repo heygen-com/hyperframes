@@ -157,18 +157,24 @@ function createPersistWriteValidator(
   if (!persist.listFiles) return undefined;
   let lastPersistedHtml = initialHtml;
   return async (writePath, nextHtml) => {
-    const liveFiles = await readPersistHtmlFiles(persist);
-    const baselineHtml = liveFiles.get(writePath) ?? lastPersistedHtml;
-    liveFiles.set(writePath, baselineHtml);
-    const liveRefs = collectExternalCompositionReferences(writePath, liveFiles, parseHTMLContent);
-    session.updateExternalRefs(liveRefs);
-    sessionExternalRefs.set(session, liveRefs);
-    if (!preservesRequiredCompositionRoots(baselineHtml, nextHtml, liveRefs, parseHTMLContent)) {
-      throw new Error(
-        `Cannot save ${writePath}: deletion removes a composition root referenced by another file`,
-      );
+    let baselineHtml = lastPersistedHtml;
+    try {
+      const liveFiles = await readPersistHtmlFiles(persist);
+      baselineHtml = liveFiles.get(writePath) ?? lastPersistedHtml;
+      liveFiles.set(writePath, baselineHtml);
+      const liveRefs = collectExternalCompositionReferences(writePath, liveFiles, parseHTMLContent);
+      session.updateExternalRefs(liveRefs);
+      sessionExternalRefs.set(session, liveRefs);
+      if (!preservesRequiredCompositionRoots(baselineHtml, nextHtml, liveRefs, parseHTMLContent)) {
+        throw new Error(
+          `Cannot save ${writePath}: deletion removes a composition root referenced by another file`,
+        );
+      }
+      lastPersistedHtml = nextHtml;
+    } catch (error) {
+      session.restoreFromDurable(baselineHtml);
+      throw error;
     }
-    lastPersistedHtml = nextHtml;
   };
 }
 
@@ -258,6 +264,14 @@ class CompositionImpl implements Composition {
 
   updateExternalRefs(next: HoldsCompositionRootOptions): void {
     this.externalRefs = next;
+  }
+
+  restoreFromDurable(html: string): void {
+    if (this.disposed) return;
+    this.parsedDoc = parseMutable(html);
+    this.elementsCache = null;
+    this.rootsCache = null;
+    this.historyModule?.clear?.();
   }
 
   _fireError(e: PersistErrorEvent): void {

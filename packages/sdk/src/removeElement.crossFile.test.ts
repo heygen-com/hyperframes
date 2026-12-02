@@ -179,6 +179,50 @@ describe("openComposition cross-file delete guard", () => {
     comp.dispose();
   });
 
+  // fails without the fix: a refused flush left the delete + co-batched edit in memory/undo and broke later saves.
+  it("restores live memory and undo history on refused flush so subsequent valid edits save cleanly", async () => {
+    const persist = createMemoryAdapter();
+    await persist.write("compositions/leaf.html", LEAF_HTML);
+
+    const comp = await openComposition(LEAF_HTML, {
+      persist,
+      persistPath: "compositions/leaf.html",
+    });
+    const errors: string[] = [];
+    comp.on("persist:error", ({ error }) => errors.push(error.message));
+
+    await persist.write(
+      "index.html",
+      `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="compositions/leaf.html"></div></div></body></html>`,
+    );
+
+    const nested = comp.getElements().find((el) => el.attributes.id === "nested");
+    const clip = comp.getElements().find((el) => el.attributes.id === "clip");
+    expect(nested).toBeDefined();
+    expect(clip).toBeDefined();
+
+    comp.batch(() => {
+      comp.removeElement(nested!.id);
+      comp.setText(clip!.id, "Co-batched");
+    });
+    await comp.flush();
+
+    expect(errors).toHaveLength(1);
+    expect(comp.serialize()).toContain('id="child-template"');
+    expect(comp.serialize()).not.toContain("Co-batched");
+    expect(comp.canUndo()).toBe(false);
+    expect((await persist.read("compositions/leaf.html")) ?? "").toContain('id="child-template"');
+
+    const restoredClip = comp.getElements().find((el) => el.attributes.id === "clip");
+    expect(restoredClip).toBeDefined();
+    comp.setText(restoredClip!.id, "Recovered");
+    await comp.flush();
+
+    expect(errors).toHaveLength(1);
+    expect((await persist.read("compositions/leaf.html")) ?? "").toContain("Recovered");
+    comp.dispose();
+  });
+
   // Property check through the outermost SDK door: every can()=ok deletion keeps page root + project refs usable.
   it("preserves page root and referenced templates for every SDK-permitted deletion across placement table", async () => {
     const scenarios: Array<{
