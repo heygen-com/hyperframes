@@ -18,6 +18,7 @@ import { parseTimeExpression } from "./timeExpr.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
 import { withMeta } from "../utils/updateCheck.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 import {
   allRows,
   decideMutation,
@@ -59,7 +60,7 @@ export async function runIds(args: Record<string, unknown>): Promise<void> {
   });
   let receipts: AppliedFileMutation[] = [];
   try {
-    if (inputs.length > 0) receipts = applyFileMutations(project.dir, inputs);
+    if (inputs.length > 0) receipts = await applyAsCommand(project.dir, "ids", inputs);
   } catch (error) {
     if (isFileChanged(error))
       return refusal(error.message, "re-run hyperframes timeline ids", json);
@@ -131,17 +132,13 @@ function preparePlanEdit(
     : { ok: true, edit, row: resolved.row, before, resolved };
 }
 
-function applyPlanEdit(
-  edit: unknown,
+function planEditContext(
+  prepared: PreparedPlanEdit,
   timeline: ProjectTimeline,
   project: ReturnType<typeof resolveProject>,
-  sourceByFile: Map<string, string>,
-): ApplyEditResult {
-  const prepared = preparePlanEdit(edit, timeline, sourceByFile);
-  if (!prepared.ok) return prepared;
+): MutationContext {
   const { edit: planEdit, row, before, resolved } = prepared;
-  const verb = planEdit.verb as MutationVerb;
-  const context: MutationContext = {
+  return {
     ref: planEdit.ref as string,
     row,
     before,
@@ -158,6 +155,19 @@ function applyPlanEdit(
       }),
     duration: row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration,
   };
+}
+
+function applyPlanEdit(
+  edit: unknown,
+  timeline: ProjectTimeline,
+  project: ReturnType<typeof resolveProject>,
+  sourceByFile: Map<string, string>,
+): ApplyEditResult {
+  const prepared = preparePlanEdit(edit, timeline, sourceByFile);
+  if (!prepared.ok) return prepared;
+  const { edit: planEdit, row } = prepared;
+  const verb = planEdit.verb as MutationVerb;
+  const context = planEditContext(prepared, timeline, project);
   const decision = decideMutation(verb, context, { ...planEdit, _: [planEdit.ref] });
   if (!decision.ok) return { ok: false, reason: decision.reason, fix: decision.fix };
   const movesClip = verb === "move" || verb === "trim";
@@ -281,7 +291,7 @@ export async function runApply(args: Record<string, unknown>): Promise<void> {
     warnings: [],
   };
   if (!plan) {
-    const receipts = inputs.length > 0 ? applyFileMutations(project.dir, inputs) : [];
+    const receipts = inputs.length > 0 ? await applyAsCommand(project.dir, "apply", inputs) : [];
     result.receipt = receipts.map((receipt) => publicReceipt(receipt));
   }
   if (json) console.log(JSON.stringify(withMeta(result), null, 2));
@@ -289,6 +299,16 @@ export async function runApply(args: Record<string, unknown>): Promise<void> {
     console.log(
       `${plan ? "planned" : "applied"} ${inputs.length} file${inputs.length === 1 ? "" : "s"}`,
     );
+}
+
+function applyAsCommand(
+  projectDir: string,
+  verb: string,
+  inputs: Parameters<typeof applyFileMutations>[1],
+): Promise<AppliedFileMutation[]> {
+  return withCliWrites(projectDir, `timeline ${verb}`, () =>
+    applyFileMutations(projectDir, inputs),
+  );
 }
 
 type UndoReceipt = { file: string; version: string; backupPath: string };
@@ -421,7 +441,7 @@ export async function runUndo(args: Record<string, unknown>): Promise<void> {
         after: await readUndoBackup(project.dir, backup),
         expectedVersion: receipt.version,
       });
-    receipts = applyFileMutations(project.dir, inputs);
+    receipts = await applyAsCommand(project.dir, "undo", inputs);
   } catch (error) {
     return refuseUndoError(error, project.dir, json);
   }

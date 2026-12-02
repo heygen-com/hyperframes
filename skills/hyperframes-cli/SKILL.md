@@ -82,7 +82,7 @@ After a verified render, send one `feedback --rating`, plus a report for anythin
 | Unusual codec looks blank | Keep `--proxy` on (the default) |
 | Render slow on Linux | The summary's second line says `screenshot` + `software gpu`: the slow path |
 | `capture` fails or writes `BLOCKED.md` | Take nothing from its partial files; retry into a new `-o` folder |
-| Disk tight | `clean --dry-run`, then `clean`; never delete `.hyperframes` (it holds history) |
+| Disk tight | `clean --dry-run`, `clean`; `--global` for all projects; keep `.hyperframes` |
 
 ## References
 
