@@ -15,6 +15,25 @@ import {
   skipWorkingDirectoryInExeSearch,
   withOnlyTrustedPathFolders,
 } from "../utils/windowsExeSearch.js";
+import type { Example } from "./_examples.js";
+
+export const examples: Example[] = [
+  [
+    "Find background music for this project and freeze a local copy",
+    'hyperframes media-use resolve --type bgm --intent "upbeat tech launch" --project .',
+  ],
+  [
+    "Price a generated image before paying for it",
+    'hyperframes media-use generate --type image --prompt "a sunlit desk, top-down" --out assets/desk.png --plan',
+  ],
+  [
+    "Bring in a logo file you already have",
+    "hyperframes media-use resolve --from ./acme-logo.svg --type logo",
+  ],
+  ["List the voice clones the account's workspace can speak with", "hyperframes media-use voices"],
+  ["List the avatar looks the account can present with", "hyperframes media-use avatars"],
+  ["Check the local tools and sign-in media-use relies on", "hyperframes media-use doctor"],
+];
 
 const MEDIA_USE_ARGS = {
   type: { type: "string", description: "What to find: bgm, sfx, image, icon, logo, voice" },

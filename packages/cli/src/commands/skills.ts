@@ -32,11 +32,17 @@ import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { projectCopyHint } from "../utils/projectCopyHint.js";
 
 export const examples: Example[] = [
-  ["Install all HyperFrames skills", "hyperframes skills"],
+  ["Install every HyperFrames skill, core and on-demand", "hyperframes skills"],
   ["Check whether installed skills are up to date", "hyperframes skills check"],
   ["Check, machine-readable (for agents / CI)", "hyperframes skills check --json"],
-  ["Update the core set + everything already installed", "hyperframes skills update"],
-  ["Also install one on-demand skill", "hyperframes skills update slideshow"],
+  [
+    "Refresh the core set (hyperframes, hyperframes-cli, hyperframes-registry, media-use) and every skill already installed",
+    "hyperframes skills update",
+  ],
+  [
+    "Also install on-demand skills (figma, slideshow, remotion-to-hyperframes)",
+    "hyperframes skills update figma slideshow",
+  ],
 ];
 
 // The install is global, so npm never reads the project's node_modules or .npmrc.
@@ -750,6 +756,13 @@ const updateCommand = defineCommand({
       "Update the core set plus every installed HyperFrames skill to the latest. Pass skill names to also install those (how on-demand skills install) — without names it never expands a partial install, and it never removes a skill",
   },
   args: {
+    // Read from `args._`, so every name counts; declared so the usage line shows it.
+    skills: {
+      type: "positional",
+      required: false,
+      description:
+        "Skill names to also install, e.g. figma slideshow remotion-to-hyperframes (any number)",
+    },
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   async run({ args }) {

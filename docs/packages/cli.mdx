@@ -2455,8 +2455,11 @@ a long render can fill the drive from there. Move it with that variable or
 
 **Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
 the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release (which flips the version row to not-ok) can
-never break your pipeline. Gate on the payload:
+`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
+required checks only: the optional rows (the version check, whisper-cpp, the
+local TTS and BGM models, Docker) carry `optional: true`, print `!` instead of
+`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
+payload:
 
 ```bash
 hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
