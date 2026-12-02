@@ -35,8 +35,6 @@ export const LOCAL_MODEL_SIZE_MB = 33;
 /** bge retrieval expects short queries to carry this prefix; passages do not. */
 export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: ";
 
-// The folder is created through the private-cache rule: another account cannot plant files or
-// links in it. The per-user path stands in when no private folder exists, and downloads fail.
 const modelsDir = () =>
   privateCacheFolder("models")?.dir ?? join(homedir(), ".hyperframes", "models");
 

@@ -4,11 +4,6 @@ import { isAbsolute } from "node:path";
 
 type GlobalInstallLocation = { cwd: string } | { reason: string };
 
-/**
- * The home folder, when the effective user owns it and no other account can write it.
- * npm reads project configuration, packages and bin links from the folder it starts in,
- * so a folder another account controls must never be used, and there is no fallback.
- */
 export function privateHomeFolder(purpose = "npm"): GlobalInstallLocation {
   const unavailable = { reason: `${purpose} needs an accessible, absolute home directory.` };
   try {

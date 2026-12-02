@@ -61,7 +61,6 @@ const MAX_MANIFEST_BYTES = 10 * 1024 * 1024;
 // Item files aren't cached — they're written straight to destDir on install.
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-// Clocks drift a little between machines; anything dated further ahead was not written by this one.
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
 
 interface CacheEntry<T> {
@@ -70,8 +69,6 @@ interface CacheEntry<T> {
   data: T;
 }
 
-// A cached manifest is trusted like a registry answer, so it is kept only where no other account
-// can change it. Without such a folder nothing is cached, and every read asks the registry.
 const cacheFolder = (create = false) =>
   privateCacheFolder("registry", { fallback: "cache", create });
 
@@ -103,7 +100,6 @@ function readCacheEntry<T>(
   source: string,
   validate: (value: unknown) => value is T,
 ): CacheEntry<T> | undefined {
-  // An entry another account owns or can rewrite is never read, not even as a stale fallback.
   const path = file && privateCacheFile(file.folder, file.name);
   if (!path) return undefined;
   try {

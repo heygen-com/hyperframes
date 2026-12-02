@@ -161,8 +161,6 @@ function planResponse(res: IncomingMessage, offset: number): ResponsePlan {
   return { kind: "refuse", status };
 }
 
-// A fresh partial file is always a new file, and an existing one is appended to only when it is
-// a regular file, so a link planted at the partial name is replaced and never written through.
 const APPEND_FLAGS = constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
 
 function openPartFile(path: string, append: boolean): number {
@@ -171,7 +169,6 @@ function openPartFile(path: string, append: boolean): number {
   return openSync(path, "wx");
 }
 
-/** Write `content` to a new file at `path`, replacing whatever entry was there without following it. */
 function writeNewFile(path: string, content: string): void {
   removePartialFile(path);
   writeFileSync(path, content, { flag: "wx" });

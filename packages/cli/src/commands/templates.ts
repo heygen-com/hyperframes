@@ -294,8 +294,6 @@ export async function pullTemplate(slug: string, dir: string): Promise<string> {
 type KitEntry = { size: number; sha256: string } | "folder";
 type KitManifest = Map<string, KitEntry>;
 
-// A saved file list is what proves a folder is the verified download, so it is only kept in, and
-// only read from, a cache folder that no other account can change.
 const manifestFile = (pack: TemplatePack) => {
   const root = trustedCacheRoot();
   return { root, path: join(root, "template-manifests", `${pack.sha256}.json`) };

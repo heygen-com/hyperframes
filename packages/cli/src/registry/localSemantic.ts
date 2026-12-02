@@ -81,11 +81,7 @@ const CATALOG_ARTIFACT_TIMEOUT_MS = 30_000;
 const developmentVectorDirectory = () =>
   process.env["HYPERFRAMES_CATALOG_ARTIFACT_DIR"] || undefined;
 
-/**
- * Where the bundled vector set lives, overridable for development. The cached set is read
- * back as the search index, so it lives in a folder no other account can change. When there
- * is none, the per-user path is named and its files are refused as not private.
- */
+/** Where the bundled vector set lives, overridable for development. */
 function localVectorDirectory(): string {
   return (
     developmentVectorDirectory() ??
@@ -94,11 +90,9 @@ function localVectorDirectory(): string {
   );
 }
 
-/** Where a fetched set may be written: the development folder, or a private cache folder. */
 const writableVectorDirectory = (): string | undefined =>
   developmentVectorDirectory() ?? privateCacheFolder("catalog", { create: true })?.dir;
 
-/** Reads `file` in `directory` only while no other account can change it. */
 function readVectorFile(directory: string, file: string): Buffer {
   const path = join(directory, file);
   if (!developmentVectorDirectory() && foreignWritablePath(path, directory))
@@ -203,8 +197,7 @@ export async function fetchLocalVectors(
     ) {
       return false;
     }
-    // 0o600: the cache is this user's. Each file is written new and renamed into place, so
-    // a link at the output name is replaced rather than written through.
+    // 0o600: the cache is this user's.
     for (const [file, bytes] of fetched) {
       replaceFileAtomically(join(directory, file), bytes, 0o600);
     }
