@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { isHfColorGradingActive } from "@hyperframes/core/color-grading";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
+import { focusMovedIntoAFrameOnThePage } from "../../utils/focusMovedIntoAFrame";
 import { Compare, RotateCcw } from "../../icons/SystemIcons";
 import type { ColorGradingControllerState } from "./useColorGradingController";
 
@@ -49,13 +50,14 @@ export function FlatColorGradingAccessory({
             commitCompare(false);
             window.removeEventListener("pointerup", release);
             window.removeEventListener("pointercancel", release);
-            window.removeEventListener("blur", release);
+            window.removeEventListener("blur", releaseOnBlur);
             releaseRef.current = null;
           };
+          const releaseOnBlur = () => !focusMovedIntoAFrameOnThePage() && release();
           releaseRef.current = release;
           window.addEventListener("pointerup", release);
           window.addEventListener("pointercancel", release);
-          window.addEventListener("blur", release);
+          window.addEventListener("blur", releaseOnBlur);
         }}
         onBlur={() => {
           if (compareEnabled) commitCompare(false);

@@ -10,16 +10,17 @@ import {
   relative as nodeRelative,
   isAbsolute as nodeIsAbsolute,
 } from "node:path";
-import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isSafePath } from "@hyperframes/core/safe-path";
+import { isPrivateFileUnder, isSafePath, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import {
-  isCopiedOutsideFileType,
-  isPrivateOutsideFile,
   type LeftOutReason,
   leftOutWarning,
   linksOutside,
+  type OutsideFilePolicy,
+  outsideLinkRefusal,
 } from "@hyperframes/studio-server/outside-file";
+
+export type { OutsideFilePolicy };
 import { realFilePath } from "@hyperframes/studio-server/safe-path";
 
 export interface RenderPaths {
@@ -81,19 +82,28 @@ export function escapesAssetRoot(path: string, assetRoot: string | undefined): b
 }
 
 /** Why a trusted local render leaves out `path`, which leads outside `projectDir`, as publish does; null to bring it in. */
-export function outsideAssetRefusal(projectDir: string, path: string): LeftOutReason | null {
-  if (!linksOutside(projectDir, path)) return null;
-  if (isPrivateOutsideFile(projectDir, path)) return "blocklisted";
-  const folder = statSync(path, { throwIfNoEntry: false })?.isDirectory();
-  return folder || isCopiedOutsideFileType(path) ? null : "file_type";
+export function outsideAssetRefusal(
+  projectDir: string,
+  path: string,
+  policy: OutsideFilePolicy = {},
+): LeftOutReason | null {
+  if (linksOutside(projectDir, path)) return outsideLinkRefusal(projectDir, path, policy);
+  const privateByAnotherSpelling =
+    !isPathInside(path, projectDir) && isPrivateFileUnder(projectDir, path, isStudioPrivatePath);
+  return privateByAnotherSpelling ? "blocklisted" : null;
 }
 
 export const leftOutOfRender = (file: string, reference: string, reason: LeftOutReason): string =>
   leftOutWarning(file, reference, reason, "render");
 
 /** True, after a warning, when a trusted local render must not serve or copy `path`, a project file that leads outside. */
-export function refusesOutsideLink(projectDir: string, path: string, warn: (line: string) => void) {
-  const refusal = outsideAssetRefusal(projectDir, path);
+export function refusesOutsideLink(
+  projectDir: string,
+  path: string,
+  warn: (line: string) => void,
+  policy: OutsideFilePolicy = {},
+) {
+  const refusal = outsideAssetRefusal(projectDir, path, policy);
   if (!refusal) return false;
   const file = nodeRelative(projectDir, path).split(sep).join("/");
   warn(leftOutOfRender(file, realFilePath(path), refusal));

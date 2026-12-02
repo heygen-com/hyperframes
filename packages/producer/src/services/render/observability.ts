@@ -191,6 +191,7 @@ export interface RenderCaptureObservability {
    * out-of-memory exhaustion (`Set maximum size exceeded` and friends).
    */
   transientRetries?: number;
+  screenshotRetries?: number;
   memoryExhaustionDetected?: boolean;
   /**
    * Chrome process memory from the engine's per-session sampler (Phase −1 of
@@ -224,6 +225,7 @@ export interface RenderExtractionObservability {
   vfrPreflightCount?: number;
   cacheHits?: number;
   cacheMisses?: number;
+  cachePublishFailures?: number;
   /** Per-source transient download/metadata/FFmpeg retries performed during extraction. */
   transientRetries?: number;
   /**

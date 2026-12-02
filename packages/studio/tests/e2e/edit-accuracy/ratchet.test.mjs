@@ -56,6 +56,18 @@ describe("accurate", () => {
   });
 });
 
+describe("a sealed run judged against the same head's unsealed run", () => {
+  it("fails a case unsealed newly passes and sealed fails, which the stored baseline lets through", () => {
+    const stored = baseline({ a: good, b: { ...good, drop: 2 } });
+    const sealed = [run("a"), run("b", 2)];
+    expect(gate(stored, stored, sealed).ok).toBe(true);
+    const unsealed = bankable([run("a"), run("b")]);
+    const sameHead = baseline(Object.fromEntries(unsealed.map((r) => [r.id, entry(r)])));
+    const cross = gate(sameHead, sameHead, sealed);
+    expect([cross.ok, cross.regressed]).toEqual([false, ["b"]]);
+  });
+});
+
 describe("quarantine", () => {
   const base = baseline({ a: good, b: good });
   const q = { a: "#1234" };
@@ -64,6 +76,7 @@ describe("quarantine", () => {
     const failing = [run("a", 9), run("a", 9), run("a", 9), run("b")];
     expect(gate(base, base, failing, q)).toMatchObject({ regressed: [], ok: true });
     expect(gate(base, base, failing, {})).toMatchObject({ regressed: ["a"], ok: false });
+    expect(gate(base, base, failing, {}).results).toEqual({ a: false, b: true });
     const fresh = baseline({});
     expect(gate(fresh, fresh, [run("a"), run("b")], q)).toMatchObject({
       unbanked: ["b"],
@@ -199,13 +212,16 @@ describe("teleport in the gate", () => {
 describe("gate command, as CI runs it", () => {
   const script = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
   /** Runs `gate --shards <shards>` over the given shard results; returns its exit code, comment and verdict. */
-  function runGate(shards, shardCases) {
+  function runGate(shards, shardCases, grid = "pr") {
     const dir = mkdtempSync(join(tmpdir(), "edit-accuracy-gate-"));
     const base = join(dir, "base.json");
     writeFileSync(base, JSON.stringify(baseline({ a: good, b: good })));
     const results = shardCases.map((cases, i) => {
       const path = join(dir, `shard-${i}.json`);
-      writeFileSync(path, JSON.stringify({ meta: { grid: `pr shard ${i + 1}/${shards}` }, cases }));
+      writeFileSync(
+        path,
+        JSON.stringify({ meta: { grid: `${grid} shard ${i + 1}/${shards}` }, cases }),
+      );
       return path;
     });
     const out = join(dir, "out");
@@ -221,6 +237,7 @@ describe("gate command, as CI runs it", () => {
       code: run.status,
       comment: readFileSync(join(out, "comment.md"), "utf8"),
       verdict: report.verdict,
+      report,
     };
   }
 
@@ -240,6 +257,18 @@ describe("gate command, as CI runs it", () => {
     expect(g.verdict).toBe(
       "Edit accuracy did not run: 1 of 2 shards reported results; see the shard jobs.",
     );
+  });
+
+  it("says a full grid with a shard missing did not run, not that the missing cases fell", () => {
+    const g = runGate(2, [[run("a")]], "full");
+    expect(g.code).toBe(2);
+    expect(g.verdict).toBe(
+      "Edit accuracy did not run: 1 of 2 shards reported results; see the shard jobs.",
+    );
+    expect(g.comment).not.toMatch(/fell/);
+    // The parity row reads the grid and the cases that reported: b, on the missing shard, is absent.
+    expect(g.report).toMatchObject({ grid: "full", results: { a: true } });
+    expect(g.report.results).not.toHaveProperty("b");
   });
 
   it("still says accuracy fell when a case that ran regressed, even with a shard missing", () => {

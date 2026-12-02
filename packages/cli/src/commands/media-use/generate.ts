@@ -1,9 +1,11 @@
+import { terminalText } from "@hyperframes/core";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import { jsonArg, num, runMeasure } from "../../measure/command.js";
 import { Fix } from "../../measure/media.js";
 import {
   GENERATE_TYPES,
+  checkOutInside,
   checkRequest,
   generate,
   isVendorPriced,
@@ -34,6 +36,10 @@ export const examples: Example[] = [
   [
     "The presenter cut out of their room, on a transparent background",
     "hyperframes media-use generate --type cutout --video assets/presenter.mp4 --out assets/presenter-cutout.webm",
+  ],
+  [
+    "The person's own HeyGen avatar look saying a script in their chosen voice, on Avatar 6",
+    'hyperframes media-use generate --type avatar --avatar <look-id> --script "Hi, I am Ana" --voice <voice-id> --prompt "warm, small open-hand gestures" --out assets/ana.mp4',
   ],
   [
     "The person in a photo saying a finished voice, which stays as it is",
@@ -72,12 +78,13 @@ export default defineCommand({
     },
     out: {
       type: "string",
-      description: "The project file to write, e.g. assets/plate.png",
-      required: true,
+      description:
+        "The project file to write, inside the project, e.g. assets/plate.png (required)",
     },
     prompt: {
       type: "string",
-      description: "What it shows or sounds like (image, video, music); avatar: how a photo moves",
+      description:
+        "What it shows or sounds like (image, video, music); avatar: how the person moves (a photo, or a look on Avatar 6)",
     },
     reference: {
       type: "string",
@@ -118,20 +125,22 @@ export default defineCommand({
     voice: {
       type: "string",
       description:
-        "avatar, voice: a HeyGen voice id, or a language (English, Chinese, en, zh-CN) for its first voice in it",
+        "avatar, voice: a HeyGen voice id (checked with HeyGen first), or a language (English, Chinese, en, zh-CN) for its first voice in it, named in the output",
     },
     seconds: {
       type: "string",
-      description: "video 5–15 (default 5); music: 30, 60, 120 or 180 (default 30)",
+      description:
+        "video: whole seconds, 5–15 (default 5); music: 30, 60, 120 or 180 (default 30); anything else is refused",
     },
     aspect: {
       type: "string",
-      description: "Aspect ratio, e.g. 9:16 (image, video without a first frame, avatar)",
+      description:
+        "Aspect ratio, e.g. 9:16 (image, video without a first frame, avatar); refused with --first-frame",
     },
     model: {
       type: "string",
       description:
-        "image: nano-banana-2.1 (default), nano-banana-2, gpt-image-2.5, gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k",
+        "image: nano-banana-2.1 (default), gpt-image-2.6, gpt-image-2.6-flare, minimax-h3-image (2K) or minimax-h3-image-4k; avatar: heygen-avatar-6 (default), heygen-avatar-6-turbo or avatar_iv",
     },
     bpm: { type: "string", description: "music: tempo, 60–180" },
     vocals: {
@@ -156,6 +165,8 @@ export default defineCommand({
       const type = String(args.type);
       if (!isType(type))
         throw new Fix(`unknown --type ${type}`, `--type ${GENERATE_TYPES.join("|")}`);
+      if (!args.out) throw new Fix("--out is required", "--out assets/<name>.<ext>");
+      checkOutInside(String(args.out));
       const request: GenerateRequest = {
         type,
         out: String(args.out),
@@ -180,12 +191,12 @@ export default defineCommand({
         bpm: num(args.bpm, "--bpm"),
         instrumental: !args.vocals,
       };
-      const voice = await voiceFor(request);
+      const voice = await voiceFor(request, { keep: !args.plan });
       if (voice) request.voice = voice.voice_id;
+      checkRequest(request);
       const price = priceOf(request);
       const credits = creditsOf(price);
       if (args.plan) {
-        checkRequest(request);
         return {
           plan: true,
           type,
@@ -199,7 +210,7 @@ export default defineCommand({
       checkLimit(credits, num(args["max-credits"], "--max-credits"), isVendorPriced(request));
       const made = await generate(
         request,
-        (status) => console.error(`generate: ${status}…`),
+        (status) => console.error(`generate: ${terminalText(status)}…`),
         credits ?? undefined,
       );
       return { ...made, price, credits, ...(voice ? { voice } : {}) };

@@ -24,6 +24,8 @@ MP4.
 
 > **Tailwind v4 projects** (`hyperframes init --tailwind`): see `hyperframes-cli/references/init-and-scaffold.md` (Tailwind).
 
+> Follow the loaded skill’s launcher instructions for every CLI command below.
+>
 > **Using a HyperFrames plugin?** Load skills from that installed bundle and follow
 > its `hyperframes/references/plugin-installation.md` execution rules. The person updates
 > the plugin through its plugin manager; the standalone commands below do not apply.
@@ -41,6 +43,7 @@ npm run dev          # human-operated foreground preview (blocks until stopped)
 npx hyperframes preview --background  # agent-safe persistent Studio preview
 npx hyperframes preview --status      # verify the persistent preview is listening
 npx hyperframes preview --stop        # stop it when review is finished
+npx hyperframes memory --json         # what the person asked agents to remember, on every project
 npm run check        # lint + runtime + layout + motion + contrast (one command)
 npx hyperframes snapshot --at 1,3,5  # PNG frames at those seconds, to look at before rendering
 npm run render       # render to MP4
@@ -50,7 +53,8 @@ npx hyperframes lint --json     # machine-readable output for CI
 npx hyperframes docs <topic> # reference docs in terminal
 ```
 
-> **Agents must use `npx hyperframes preview --background` for Studio handoff.** Do not rely
+> **Agents must use `npx hyperframes preview --background` for Studio handoff.** It opens
+> Studio the first time for this folder; after that, give the person the link. Do not rely
 > on a shell/tool `run_in_background` wrapper around `npm run dev`: that foreground process
 > remains owned by the invoking session and can disappear while the browser stays open,
 > leaving refreshes at `ERR_CONNECTION_TIMED_OUT`. Verify with `preview --status`. The desktop
@@ -60,7 +64,7 @@ npx hyperframes docs <topic> # reference docs in terminal
 
 > **Back from the desktop app.** Once this project was opened in the HyperFrames desktop app, run `npx hyperframes catch-up` before your next change here: it lists what the person asked Framey in the app and which files changed since.
 
-> **Pinned CLI version.** These scripts pin an exact `hyperframes@X.Y.Z` so this project re-renders identically over time. Weeks later that pin lags fixes shipped since. To move up: `npx hyperframes@latest upgrade --project . --check` (shows the delta), then `npx hyperframes@latest upgrade --project .` to rewrite the pins. Always unpinned — the pinned script re-runs the old version against itself.
+> **Pinned CLI version.** These scripts pin an exact `hyperframes@X.Y.Z` so this project re-renders identically over time. Weeks later that pin lags fixes shipped since. With standalone skills, run the installed launcher with `--cli-version latest upgrade --project . --check` to see the delta. Repeat without `--check` to rewrite the pins. Plugin workflows keep their bundled CLI.
 
 ## Documentation
 
