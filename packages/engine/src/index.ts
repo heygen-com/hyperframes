@@ -140,6 +140,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
@@ -173,6 +174,7 @@ export {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";

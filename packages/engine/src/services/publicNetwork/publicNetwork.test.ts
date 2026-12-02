@@ -111,7 +111,8 @@ describe("public address policy", () => {
         callback(Object.assign(new Error("Command failed"), ended), "", "");
         return liveChild();
       });
-      await expect(resolvePublicAddress("helper-died.example.org")).rejects.toThrow(message);
+      const host = `helper-died-${String(ended.code)}.example.org`;
+      await expect(resolvePublicAddress(host)).rejects.toThrow(message);
     },
   );
   it("checks a system answer like a DNS one, and asks the system once per host", async () => {

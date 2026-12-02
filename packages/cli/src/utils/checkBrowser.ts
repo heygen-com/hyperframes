@@ -1,4 +1,5 @@
-import { DEFAULT_CONFIG } from "@hyperframes/engine";
+import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { publicRequest } from "@hyperframes/engine/public-network";
 import { CheckCopiesUnfinishedError, COPY_BUDGET_MS, type CheckDeadline } from "./checkDeadline.js";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
 import { logCheckProgress } from "./checkProgress.js";
@@ -51,6 +52,7 @@ import type { LayoutIssue, LayoutIssueCode, LayoutRect } from "./layoutAudit.js"
 import { serveStaticProjectHtml, type StaticProjectServer } from "./staticProjectServer.js";
 import { prepareFindingInspector } from "./checkFindingInspect.js";
 import { collectTweenRecords, findTweenTails, tweenTailMessage } from "./gsapTweenTails.js";
+import { collectNestedVisibilityDrafts } from "./gsapNestedVisibility.js";
 import {
   measuredInMotion,
   readContrastMotion,
@@ -520,6 +522,7 @@ export async function runBrowserCheck(
       const message = tweenTailMessage(tail);
       drafts.push({ code: "gsap_tween_tail", severity: "warning", message, time: tail.later.end });
     }
+    drafts.push(...(await collectNestedVisibilityDrafts(page)));
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
     const sampleLog = sampleWindow(drafts);
@@ -538,7 +541,7 @@ export async function runBrowserCheck(
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
     const broken = await abortedImagesStillBroken(page, merged);
-    const unreachable = await networkChangesStillFailing(merged);
+    const unreachable = await networkChangesStillFailing(merged, server.url);
     return {
       ...result,
       ...(mediaCopies && { mediaCopies }),
@@ -989,26 +992,95 @@ function decodedPath(url: URL | undefined): string | undefined {
 }
 
 const IMAGE_DECODE_CAP_MS = 5000;
+const NETWORK_RECHECK_TIMEOUT_MS = 5000;
+const MAX_NETWORK_RECHECK_REDIRECTS = 5;
+const NETWORK_RECHECK_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+export const MAX_NETWORK_RECHECKS = 100;
 
-export async function networkChangesStillFailing(drafts: RuntimeDraft[]): Promise<Set<string>> {
+function parseRecheckHttpUrl(raw: string | undefined, base?: URL): URL | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw, base);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function sendRecheckHop(
+  target: URL,
+  pageOrigin: string | undefined,
+  allowPageServer: boolean,
+  restricted: boolean,
+  signal: AbortSignal,
+): Promise<Response> {
+  const ownPageOrigin = allowPageServer && target.origin === pageOrigin ? pageOrigin : undefined;
+  const headers: Record<string, string> = { Range: "bytes=0-0" };
+  if (ownPageOrigin) headers.Referer = `${ownPageOrigin}/`;
+  return restricted && !ownPageOrigin
+    ? publicRequest(target, { headers, signal }, null)
+    : fetch(target.href, { headers, redirect: "manual", signal });
+}
+
+async function networkChangeUrlStillFailing(
+  rawUrl: string,
+  pageOrigin: string | undefined,
+  restricted: boolean,
+): Promise<boolean> {
+  let target = parseRecheckHttpUrl(rawUrl);
+  if (!target) return true;
+  const allowPageServer = pageOrigin !== undefined && target.origin === pageOrigin;
+  const signal = AbortSignal.timeout(NETWORK_RECHECK_TIMEOUT_MS);
+  try {
+    for (let redirects = 0; redirects <= MAX_NETWORK_RECHECK_REDIRECTS; redirects++) {
+      const response = await sendRecheckHop(
+        target,
+        pageOrigin,
+        allowPageServer,
+        restricted,
+        signal,
+      );
+      const isRedirect = NETWORK_RECHECK_REDIRECT_STATUSES.has(response.status);
+      const location = isRedirect ? (response.headers.get("location") ?? undefined) : undefined;
+      await response.body?.cancel().catch(() => {});
+      if (!isRedirect) return response.status >= 400;
+      target = parseRecheckHttpUrl(location, target);
+      if (!target) return true;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function networkChangesStillFailing(
+  drafts: RuntimeDraft[],
+  pageServerUrl?: string,
+): Promise<Set<string>> {
   const urls = [
     ...new Set(drafts.filter((draft) => draft.networkChanged).map((draft) => draft.url ?? "")),
   ];
+  if (urls.length === 0) return new Set();
+  if (urls.length > MAX_NETWORK_RECHECKS) {
+    console.error(
+      `[hyperframes] check: ${urls.length - MAX_NETWORK_RECHECKS} of ${urls.length} requests cut by a network change were not tried again`,
+    );
+  }
+  const pageOrigin = parseRecheckHttpUrl(pageServerUrl)?.origin;
+  const restricted = resolveRestrictPageNetwork();
   const failing = await Promise.all(
-    urls.map(async (url) => {
-      try {
-        const response = await fetch(url, {
-          headers: { Range: "bytes=0-0", Referer: `${new URL(url).origin}/` },
-          signal: AbortSignal.timeout(5000),
-        });
-        await response.body?.cancel();
-        return response.status >= 400;
-      } catch {
-        return true;
-      }
-    }),
+    urls
+      .slice(0, MAX_NETWORK_RECHECKS)
+      .map((url) => networkChangeUrlStillFailing(url, pageOrigin, restricted)),
   );
-  return new Set(urls.filter((_, i) => failing[i]));
+  return new Set(urls.filter((_, i) => failing[i] ?? true));
 }
 
 async function abortedImagesStillBroken(page: Page, drafts: RuntimeDraft[]): Promise<Set<string>> {

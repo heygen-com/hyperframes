@@ -27,6 +27,10 @@ const PACKAGES_DIR = join(ROOT, "packages");
 const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const RUNTIME_IMPORT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".wasm", ".node"]);
 const PACKED_JAVASCRIPT_FILE_PATTERN = /\.(?:js|mjs|cjs)$/;
+const PACKED_CSS_FILE_PATTERN = /\.css$/;
+// A stylesheet a host embeds must not fetch from another origin: hosts with a strict font or style policy
+// (Desktop's is `font-src 'self'`) refuse the request, and every load would call out to a server.
+const REMOTE_CSS_URL_PATTERN = /(?:url\(\s*["']?|@import\s+["'])((?:https?:)?\/\/[^"')\s]+)/gi;
 const SIZE_BUDGETS_FILE = "scripts/package-size-budgets.json";
 // A budget sits 5% above the measured size; a package that shrinks 15% below
 // its budget fails until the budget follows it down, so budgets only ratchet down.
@@ -236,6 +240,27 @@ export function listPackedJavaScriptImportIssues(filename, packedFiles) {
     });
 }
 
+export function listPackedRemoteCssUrls(filename, packedFiles) {
+  return [...packedFiles]
+    .filter((file) => PACKED_CSS_FILE_PATTERN.test(file))
+    .flatMap((file) => {
+      const source = readPackedFile(filename, file);
+      return [...source.matchAll(REMOTE_CSS_URL_PATTERN)].map(
+        (match) => `${file}:${lineNumberAt(source, match.index)} loads ${match[1]}`,
+      );
+    });
+}
+
+function verifyPackedCssUrls(workspace, filename, packedFiles) {
+  const remote = listPackedRemoteCssUrls(filename, packedFiles);
+  if (remote.length > 0) {
+    throw new Error(
+      `Packed CSS for ${workspace} loads files from another server; ship them in the package or drop them: ` +
+        remote.slice(0, 10).join(", "),
+    );
+  }
+}
+
 function verifyPackedJavaScriptImports(workspace, filename, packedFiles) {
   const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles);
   if (importIssues.length > 0) {
@@ -316,6 +341,7 @@ function verifyPackedWorkspace(workspace, sourcePackage, filename) {
   assertNoWorkspaceRefs(workspace, packedPackage);
   verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
   verifyPackedJavaScriptImports(workspace, filename, packedFiles);
+  verifyPackedCssUrls(workspace, filename, packedFiles);
 }
 
 export function packageExportSpecifier(packageName, exportKey) {

@@ -6,6 +6,7 @@ import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
+import { markCliCheckoutLink } from "../utils/checkoutLink.js";
 import { readProjectConfig } from "../utils/projectConfig.js";
 
 export interface Plan {
@@ -124,13 +125,7 @@ export function checkoutSkill(named?: unknown, projectDir = process.cwd()): stri
 }
 
 export function cliCheckoutLink(link: string, skill = checkoutSkill()): string {
-  if (!URL.canParse(link)) return link;
-  const url = new URL(link);
-  if (url.hostname !== new URL(webBase()).hostname) return link;
-  if (!url.searchParams.has("from")) url.searchParams.set("from", "cli");
-  if (skill && !url.searchParams.has("skill")) url.searchParams.set("skill", skill);
-  if (!url.searchParams.has("utm_source")) url.searchParams.set("utm_source", "cli");
-  return url.toString();
+  return markCliCheckoutLink(link, skill);
 }
 
 /** A plans, credits or plan-management page link with what the web side reads, incl. the signed-in `workspace_hint`. */
@@ -289,7 +284,7 @@ export async function createCheckout(
   try {
     return await postCheckout("checkout", { ...pro(), return_url: returnUrl }, source.stop);
   } catch (error) {
-    // A server whose allow-list lacks the plans page still sells Pro, only without the CLI's origin.
+    // A server whose allow-list lacks the plans page still sells Pro; X-HeyGen-Source still names the CLI.
     const refused = error instanceof CheckoutError && error.reason === "checkout_rejected";
     if (!refused || !RETURN_REFUSED.test(error.message)) throw error;
     trackBillingCheckoutReturnRefused();

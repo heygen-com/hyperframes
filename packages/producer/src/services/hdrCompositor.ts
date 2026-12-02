@@ -765,7 +765,7 @@ export async function compositeHdrFrame(
 
       // 4. Screenshot
       const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
-        captureAlphaPng(domSession.page, width, height),
+        captureAlphaPng(domSession.page, width, height, domSession.options?.onScreenshotRetry),
       );
 
       // 5. Tear down the mask

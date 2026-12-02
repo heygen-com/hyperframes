@@ -7,11 +7,16 @@ import type { Browser, Frame, HTTPRequest, Page } from "puppeteer-core";
 import { build } from "esbuild";
 import { expect } from "vitest";
 import { emptyNodeBuiltins } from "./chromeTestUtils";
+import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 
 const require = createRequire(import.meta.url);
+const RUNTIME = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
+const RUNTIME_TAG_START = `<script>${RUNTIME.slice(0, 200)}`;
 
 export type Studio = typeof import("../src/utils/gsapSoftReload") & {
   previewRequest: typeof import("../src/player/lib/previewChannel").previewRequest;
+  watchStudioNavigations: typeof import("../src/player/lib/previewChannel").watchStudioNavigations;
+  expectPreviewDocument: typeof import("../src/player/lib/previewChannel").expectPreviewDocument;
   patchRuntimeTweenInPlace: typeof import("../src/hooks/gsapRuntimePatch").patchRuntimeTweenInPlace;
   applyPreviewSync: typeof import("../src/hooks/useGsapScriptCommits").applyPreviewSync;
   applyUndoRestoreToPreview: typeof import("../src/utils/gsapUndoRestore").applyUndoRestoreToPreview;
@@ -38,6 +43,7 @@ export async function buildStudioBundle(extra: string[] = []): Promise<string> {
         `export { markStudioWriteToken, studioFileRevision } from "./utils/studioFileVersion";`,
         `export { previewLoadShows } from "./utils/sealedPreviewLedger";`,
         `export { watchPreviewFrame } from "./player/lib/bridgePlayback";`,
+        `export { expectPreviewDocument, watchStudioNavigations } from "./player/lib/previewChannel";`,
         ...extra,
       ].join(" "),
       resolveDir: fileURLToPath(new URL("../src", import.meta.url)),
@@ -75,6 +81,13 @@ function holdReplies() {
   w.__neverAnswer = false;
   w.__refusals = 0;
   const own = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage")!;
+  // The hello a client connects with is its channel coming up, not a request a test holds or counts.
+  const connects = new WeakMap<MessagePort, unknown>();
+  const connectsWith = (port: MessagePort, request: { id?: unknown; kind?: string } | null) => {
+    if (request?.kind !== "hello" || connects.has(port)) return false;
+    connects.set(port, request.id);
+    return true;
+  };
   // A request of a swallowed kind never reaches the frame; the test answers it as the frame would.
   const post = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (
@@ -83,6 +96,7 @@ function holdReplies() {
     ...rest: never[]
   ) {
     const request = data as { v?: unknown; id?: unknown; kind?: string } | null;
+    if (connectsWith(this, request)) return post.call(this, data, ...rest);
     if (typeof request?.id === "number") w.__posted++;
     if (typeof request?.id !== "number" || !w.__swallow.has(request.kind ?? ""))
       return post.call(this, data, ...rest);
@@ -120,7 +134,7 @@ function holdReplies() {
       };
       own.set!.call(this, (event: MessageEvent) => {
         const reply = typeof event.data?.id === "number";
-        if (!reply) return handler?.call(this, event);
+        if (!reply || connects.get(this) === event.data.id) return handler?.call(this, event);
         if (!w.__hold) return deliver(event.data);
         w.__held.push((result) =>
           deliver(result === undefined ? event.data : { ...event.data, result }),
@@ -177,17 +191,39 @@ export async function openPreview(
   await page.evaluate(holdReplies);
   await page.evaluate(studioBundle);
   await page.evaluate(
-    (srcdoc, sealed) => {
+    (srcdoc, sealed, runtimeTag, handoffKey) => {
+      const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+      // A load Studio starts is watched before its write, as each new player's frame is.
+      const watches = new Map<HTMLIFrameElement, () => void>();
+      const loads = (frame: HTMLIFrameElement, page: string) => {
+        watches.get(frame)?.();
+        watches.set(frame, studio.watchStudioNavigations(frame));
+        // The preview server hands each write's secret off just ahead of the runtime tag.
+        const secret = "the harness page";
+        if (frame.hasAttribute("sandbox")) studio.expectPreviewDocument(frame, secret);
+        const jsString = (value: string) =>
+          JSON.stringify(value)
+            .replace(/</g, "\\u003c")
+            .replace(/>/g, "\\u003e")
+            .replace(/\//g, "\\u002f")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029");
+        const handoff = `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${jsString(handoffKey)};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
+        frame.srcdoc = page.replace(runtimeTag, () => `${handoff}${runtimeTag}`);
+      };
+      (window as unknown as { __studioLoads: typeof loads }).__studioLoads = loads;
       const iframe = document.createElement("iframe");
       if (sealed) iframe.setAttribute("sandbox", "allow-scripts");
       iframe.style.cssText = "width: 1920px; height: 1080px; border: 0";
-      iframe.srcdoc = srcdoc;
+      loads(iframe, srcdoc);
       document.body.append(iframe);
       // As Studio's player does, before the frame loads: the frame's posted size reaches the mirror.
-      (window as unknown as { hfStudio: Studio }).hfStudio.watchPreviewFrame(iframe);
+      studio.watchPreviewFrame(iframe);
     },
     html,
     mode === "sealed",
+    RUNTIME_TAG_START,
+    PREVIEW_DOCUMENT_HANDOFF,
   );
   const frame: Frame = await (async () => {
     for (;;) {

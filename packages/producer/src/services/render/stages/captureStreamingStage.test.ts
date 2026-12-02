@@ -517,6 +517,18 @@ describe("runCaptureStreamingStage", () => {
     expect(spawnStreamingEncoder.mock.calls[0]?.[3]).toBe(cfg);
   });
 
+  // fails without the fix: the encoder fed during capture ran at the capture's own priority.
+  it("starts its encoder below the capture's priority", async () => {
+    failCaptureFrameToBuffer = false;
+    failInitializeSession = false;
+    spawnStreamingEncoder.mockClear();
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+
+    await runCaptureStreamingStage(createInput({ forceScreenshot: false }));
+
+    expect(spawnStreamingEncoder.mock.calls[0]?.[1]).toMatchObject({ belowNormalPriority: true });
+  });
+
   describe("drawElement self-verify on the sequential loop", () => {
     const run = async (psnr: (frame: Buffer) => number) => {
       const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
@@ -1842,6 +1854,7 @@ describe("runCaptureHdrStage", () => {
         codec: "h265",
         hdr: { transfer: "pq" },
         rawInputFormat: "rgb48le",
+        belowNormalPriority: true,
       }),
       undefined,
       { ffmpegStreamingTimeout: 3_600_000 },

@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
 import type { CaptureSession } from "./frameCapture.js";
-import { pollSubCompositionTimelines, recordSubTimelineWarning } from "./frameCapture.js";
+import {
+  pollSubCompositionTimelines,
+  recordFailedRequest,
+  recordSubTimelineWarning,
+} from "./frameCapture.js";
 
 function makeSession(overrides: Partial<CaptureSession> = {}): CaptureSession {
   return {
@@ -45,6 +49,86 @@ describe("recordSubTimelineWarning", () => {
     // not only that something timed out.
     expect(warning.message).toContain("can be intentional");
     expect(warning.details).toMatchObject({ timeoutMs: 45_000, pendingCompositionIds: [] });
+  });
+
+  it("marks a script failure as thrown only when a page error was seen and every script loaded", () => {
+    const threw = makeSession({ subTimelineWaitOutcome: "timeout", pageErrors: ["TypeError: x"] });
+    recordSubTimelineWarning(threw, 45_000);
+    expect(threw.warnings[0]).toMatchObject({
+      code: "sub_timeline_script_failure",
+      details: { scriptThrew: true },
+    });
+
+    for (const pageErrors of [[], ["ReferenceError: gsap is not defined"]]) {
+      const notLoaded = makeSession({
+        subTimelineWaitOutcome: "script_failure",
+        scriptLoadFailures: ["https://cdn.example.com/lib.js"],
+        pageErrors,
+      });
+      recordSubTimelineWarning(notLoaded, 45_000);
+      expect(notLoaded.warnings[0]).toMatchObject({
+        code: "sub_timeline_script_failure",
+        details: { scriptThrew: false },
+      });
+    }
+
+    const timedOut = makeSession({ subTimelineWaitOutcome: "timeout" });
+    recordSubTimelineWarning(timedOut, 45_000);
+    expect(timedOut.warnings[0].details).not.toHaveProperty("scriptThrew");
+  });
+
+  it.each([
+    ["fetch", false],
+    ["xhr", false],
+    ["image", true],
+    ["other", true],
+  ])(
+    "reads a throw after a failed %s request as the script's own: %s",
+    (resourceType, scriptThrew) => {
+      // A script that throws on the body of a failed request may run clean on the next render.
+      const session = makeSession({
+        subTimelineWaitOutcome: "timeout",
+        pageErrors: ["TypeError: Cannot read properties of undefined (reading 'forEach')"],
+        browserConsoleBuffer: [],
+      });
+      recordFailedRequest(session, {
+        resourceType: () => resourceType,
+        url: () => "http://localhost:4173/words.json",
+        method: () => "GET",
+        failure: () => ({ errorText: "net::ERR_CONNECTION_RESET" }),
+      });
+      recordSubTimelineWarning(session, 45_000);
+      expect(session.warnings[0]).toMatchObject({
+        code: "sub_timeline_script_failure",
+        details: { scriptThrew },
+      });
+    },
+  );
+
+  it("does not mark a script as thrown when a data request in the same attempt was an HTTP error", () => {
+    const session = makeSession({
+      subTimelineWaitOutcome: "timeout",
+      pageErrors: ["TypeError: x"],
+      dataRequestFailed: true,
+    });
+    recordSubTimelineWarning(session, 45_000);
+    expect(session.warnings[0].details).toMatchObject({ scriptThrew: false });
+  });
+
+  it("still marks a script as thrown when the only failed request was one the page cancelled", () => {
+    const session = makeSession({
+      subTimelineWaitOutcome: "timeout",
+      pageErrors: ["TypeError: x"],
+      browserConsoleBuffer: [],
+    });
+    recordFailedRequest(session, {
+      resourceType: () => "fetch",
+      url: () => "http://localhost:4173/words.json",
+      method: () => "GET",
+      failure: () => ({ errorText: "net::ERR_ABORTED" }),
+    });
+    recordSubTimelineWarning(session, 45_000);
+    expect(session.warnings[0].details).toMatchObject({ scriptThrew: true });
   });
 
   it("names the still-unregistered composition ids when the poll reported them", () => {
