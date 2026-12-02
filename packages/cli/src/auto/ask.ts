@@ -92,7 +92,7 @@ export function autoBaseUrl(
   if (given) return given.replace(/\/+$/, "");
   const url = new URL(api);
   if (url.hostname.startsWith("api.")) url.hostname = `cutroom-${url.hostname}`;
-  return url.origin;
+  return url.href.replace(/\/+$/, "");
 }
 
 /** The service, with the person's own login, as the CLI's other cloud commands use it. */

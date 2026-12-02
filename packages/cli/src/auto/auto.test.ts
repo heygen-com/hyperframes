@@ -374,6 +374,9 @@ describe("autoBaseUrl", () => {
       "https://cutroom-api.dev.heygen.com",
     );
     expect(autoBaseUrl(undefined, "http://127.0.0.1:4100/")).toBe("http://127.0.0.1:4100");
+    expect(autoBaseUrl(undefined, "http://127.0.0.1:4100/heygen/")).toBe(
+      "http://127.0.0.1:4100/heygen",
+    );
     expect(autoBaseUrl("https://elsewhere.test/", "https://api.heygen.com")).toBe(
       "https://elsewhere.test",
     );
