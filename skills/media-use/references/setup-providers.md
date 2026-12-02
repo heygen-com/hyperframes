@@ -3,9 +3,11 @@
 ## Setup — sign in to HyperFrames, and install the search helper
 
 `npx hyperframes auth login` is all `media-use generate`, `transcribe --engine heygen`,
-the audio engine and `heygen-tts.mjs` need: they call HeyGen directly. `resolve`
-shells the HeyGen CLI as a helper for its catalog search and for `--type voice` and
-`--type video`, so for `resolve` also
+the audio engine and `heygen-tts.mjs` need: they call HeyGen directly. `resolve`'s
+`--type voice` and `--type video` run `media-use generate` on that sign-in and spend
+HyperFrames credits (capped by `.hyperframes/credit-limit.json`); video needs the
+person's `--avatar-id` (Avatar 6, no default avatar). `resolve` shells the HeyGen CLI
+only for its catalog search, so for searches also
 install it through its [verified release instructions](https://developers.heygen.com/cli):
 
 ```bash
@@ -49,8 +51,8 @@ HeyGen is not signed in or has nothing:
 | Engine       | Need  | Order it tries                                                           |
 | ------------ | ----- | ------------------------------------------------------------------------ |
 | `resolve`    | image | HeyGen asset search → mflux (if installed, RAM fits) → codex `image_gen` |
-| `resolve`    | voice | HeyGen TTS → Kokoro                                                      |
-| `resolve`    | video | HeyGen avatar video → LTX (if installed, RAM fits)                       |
+| `resolve`    | voice | HeyGen TTS via `generate` (credits) → Kokoro                             |
+| `resolve`    | video | Avatar 6 via `generate` (credits, `--avatar-id`) → LTX (if installed)    |
 | `resolve`    | sfx   | HeyGen sounds → Openverse → bundled library → local sound index          |
 | audio engine | voice | HeyGen → ElevenLabs (`$ELEVENLABS_API_KEY`) → Kokoro                     |
 | audio engine | music | HeyGen catalog when signed in; else Lyria (Gemini key) → MusicGen        |

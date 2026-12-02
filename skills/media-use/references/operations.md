@@ -280,15 +280,18 @@ ask first, and prices. The output lands at `--out` and is already in the
 ledger.
 
 `resolve --type video --intent "<script>"` is the search-free shortcut: it
-makes a HeyGen avatar video of the intent as the script (`--avatar-id` /
-`--voice-id` pick the look and voice), and falls back by itself to **local
+makes an Avatar 6 video of the intent as the script through `generate`, paid
+from HyperFrames credits (capped by `.hyperframes/credit-limit.json`). It needs
+the person's own look (`--avatar-id`, from `hyperframes media-use avatars`);
+there is no default avatar, and without one HeyGen makes and charges nothing.
+`--voice-id` picks the voice. It falls back by itself to **local
 LTX 2.3 on MLX** (`dgrauet/ltx-2-mlx`, the `videogen` ladder bundled in the
 HyperFrames CLI, spec-gated to RAM; verified on 24GB: 512x320 x 33f with audio)
 when HeyGen is unavailable, not signed in, or `--local-only` is passed. The
 two are non-substitutable outputs (a real presenter vs. a generic generative
 clip), so treat the fallback as "HeyGen wasn't reachable," not "upgrade the
-quality". For anything more specific than a script read by a default
-presenter, use `generate`.
+quality". For anything more than a script read by one of the person's
+looks, use `generate`.
 
 ## HEVC / H.265 sources
 
