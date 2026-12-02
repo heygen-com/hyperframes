@@ -65,4 +65,4 @@ async function main(argv: string[]): Promise<number> {
 }
 
 const code = await main(process.argv.slice(2));
-process.stdout.write("", () => process.exit(code));
+process.stdout.once("finish", () => process.exit(code)).end();
