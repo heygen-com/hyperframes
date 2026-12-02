@@ -17,14 +17,16 @@ A weak match is still returned, with a `media-use: low-confidence match` line on
 | `image` | Photos, backgrounds              | HeyGen asset search (75k+ vectors); on a miss, local mflux → codex `image_gen` if installed           |
 | `icon`  | Icons, symbols                   | HeyGen asset search (type=icon)                                                                       |
 | `logo`  | Official brand marks             | theSVG → GitHub org avatar → domain favicon                                                           |
-| `voice` | TTS voiceover                    | HeyGen TTS; local Kokoro when HeyGen gives nothing                                                    |
-| `video` | A presenter reading the intent   | HeyGen avatar video; local LTX when HeyGen gives nothing                                              |
+| `voice` | TTS voiceover                    | HeyGen TTS via `generate` (HyperFrames credits); local Kokoro when HeyGen gives nothing               |
+| `video` | A presenter reading the intent   | Avatar 6 via `generate` (credits, needs `--avatar-id`); local LTX when HeyGen gives nothing           |
 | `grade` | HyperFrames color-grading blocks | Core preset → look index params/CDN LUT → deterministic cube                                          |
 | `lut`   | Reusable `.cube` LUT files       | Look index params/CDN LUT → deterministic cube                                                        |
 
 To make something new on HeyGen (an image, a shot, an avatar, a voice, music), use
 `npx hyperframes media-use generate` (`references/heygen.md`); `resolve` searches
-first and falls back to local generators by itself.
+first and falls back to local generators by itself. Its `voice` and `video` are paid
+`generate` calls, capped by `.hyperframes/credit-limit.json`; `video` has no default
+avatar, so it needs `--avatar-id`.
 
 ## Examples
 
