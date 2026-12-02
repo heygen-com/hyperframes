@@ -1,6 +1,6 @@
 import { failCommand } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
-import { existsSync, readFileSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { join, dirname, resolve } from "node:path";
 import {
@@ -98,12 +98,31 @@ function report(file: string, result: MusicBeatAnalysis, json: boolean): void {
   );
 }
 
-function answerNoBeats(rel: string, json: boolean): void {
+function answerNoBeats(rel: string, removed: boolean, json: boolean): void {
   if (json) {
     console.log(JSON.stringify({ ok: true, track: rel, file: null, count: 0, bpm: null }, null, 2));
+  } else if (removed) {
+    console.log(
+      c.dim(`No beats in ${terminalText(rel)}; removed beats/${terminalText(rel)}.json.`),
+    );
   } else {
     console.log(c.dim(`No beats in ${terminalText(rel)}; nothing written.`));
   }
+}
+
+function saveBeatFile(projectDir: string, rel: string, result: MusicBeatAnalysis, json: boolean) {
+  const outPath = join(projectDir, "beats", `${rel}.json`);
+  if (!isSafePath(projectDir, outPath)) fail(`Beat file path resolves outside the project: ${rel}`);
+  // The Studio ignores a 0-beat file (treats it as a stale seed), so don't write one. A grid
+  // saved for an earlier track at this path would still win over detection, so remove it.
+  if (result.beatTimes.length === 0) {
+    const removed = existsSync(outPath);
+    if (removed) rmSync(outPath);
+    return answerNoBeats(rel, removed, json);
+  }
+  mkdirSync(dirname(outPath), { recursive: true });
+  replaceFileAtomically(outPath, serializeBeats(result.beatTimes, result.beatStrengths, rel));
+  report(`beats/${rel}.json`, result, json);
 }
 
 async function analyzeFile(audioPath: string, json: boolean): Promise<void> {
@@ -165,14 +184,6 @@ export default defineCommand({
     if (!args.json) console.log(c.dim(`Analyzing ${terminalText(rel)}…`));
 
     const result = await analyzeMusicFromSignal(await decode(audioPath));
-    // The Studio ignores a 0-beat file (treats it as a stale seed), so don't write one.
-    if (result.beatTimes.length === 0) return answerNoBeats(rel, Boolean(args.json));
-
-    const outPath = join(project.dir, "beats", `${rel}.json`);
-    if (!isSafePath(project.dir, outPath))
-      fail(`Beat file path resolves outside the project: ${rel}`);
-    mkdirSync(dirname(outPath), { recursive: true });
-    replaceFileAtomically(outPath, serializeBeats(result.beatTimes, result.beatStrengths, rel));
-    report(`beats/${rel}.json`, result, Boolean(args.json));
+    saveBeatFile(project.dir, rel, result, Boolean(args.json));
   },
 });
