@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Clip, wordsOf } from "./clip.js";
-import { copyTemplate, folderIn, makeFile, writeProjectFile } from "./output.js";
+import { copyRealTree, folderIn, makeFile, writeProjectFile } from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -85,6 +85,27 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await expect(Work.open(work)).rejects.toBeInstanceOf(Refused);
   });
 
+  it("a later step refuses a work folder reached through a linked folder before reading its state", async () => {
+    rmSync(join(project, ".hyperframes"), { recursive: true });
+    mkdirSync(join(outside, "auto"));
+    // Unreadable as state: a step that read it before checking the folder would fail on the read instead.
+    writeFileSync(join(outside, "auto", "state.json"), "not state");
+    symlinkSync(outside, join(project, ".hyperframes"));
+    await expect(Work.open(work, undefined, project)).rejects.toThrow(/is a link/);
+  });
+
+  it("the effect published into the project refuses a staged folder holding a link", async () => {
+    const staged = join(work, "made", "p1");
+    mkdirSync(staged, { recursive: true });
+    writeFileSync(join(staged, "index.html"), "<p></p>");
+    symlinkSync(join(outside, "kept.txt"), join(staged, "still.jpg"));
+    const published = join(project, "effects", "p1");
+    await expect(
+      copyRealTree(staged, published, (src) => src === join(staged, "index.html")),
+    ).rejects.toBeInstanceOf(Refused);
+    expect(existsSync(join(published, "still.jpg"))).toBe(false);
+  });
+
   it("a work folder that is itself a link out of the project is refused", async () => {
     rmSync(work, { recursive: true });
     symlinkSync(outside, work);
@@ -102,7 +123,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     mkdirSync(join(template, "assets"), { recursive: true });
     writeFileSync(join(template, "index.html"), "<p></p>");
     symlinkSync(join(outside, "kept.txt"), join(template, "assets", "still.jpg"));
-    await expect(copyTemplate(template, join(work, "made", "p1"))).rejects.toBeInstanceOf(Refused);
+    await expect(copyRealTree(template, join(work, "made", "p1"))).rejects.toBeInstanceOf(Refused);
   });
 
   it("a made file (an ffmpeg output) replaces a link at its name", async () => {

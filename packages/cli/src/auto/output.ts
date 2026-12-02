@@ -63,14 +63,18 @@ export async function appendTo(file: string, text: string): Promise<void> {
   await appendFile(ownOrMissing(file), text);
 }
 
-/** A library template copied in whole; a link in it is refused, so the copy holds only real files. */
-export async function copyTemplate(from: string, to: string): Promise<void> {
+/** A folder copied in whole, without what `skip` names; a link in it is refused, so the copy holds only real files. */
+export async function copyRealTree(
+  from: string,
+  to: string,
+  skip: (src: string) => boolean = () => false,
+): Promise<void> {
   await cp(from, to, {
     recursive: true,
     filter: (src) => {
       if (lstatSync(src).isSymbolicLink())
-        throw new Refused(`${src} is a link; an effect template is copied only as real files.`);
-      return true;
+        throw new Refused(`${src} is a link; Auto copies a folder only as real files.`);
+      return !skip(src);
     },
   });
 }

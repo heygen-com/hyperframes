@@ -1,11 +1,11 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
 import { existsSync } from "node:fs";
-import { cp, readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   copyOver,
-  copyTemplate,
+  copyRealTree,
   folderIn,
   makeFile,
   writeOver,
@@ -48,7 +48,7 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   const at = join(folderIn(work.dir, join(work.dir, "made")), p.id);
   await rm(at, { recursive: true, force: true });
-  await copyTemplate(join(p.effect.folder, "template"), at);
+  await copyRealTree(join(p.effect.folder, "template"), at);
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte")) await copyOver(cutoutAt(work, p), join(at, MATTE));
@@ -138,7 +138,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const project = work.state.project;
   const folder = join(folderIn(project, join(project, FOLDER)), p.id);
   await rm(folder, { recursive: true, force: true });
-  await cp(at, folder, { recursive: true, filter: (src) => src !== join(at, "index.html") });
+  await copyRealTree(at, folder, (src) => src === join(at, "index.html"));
   await writeProjectFile(project, join(project, "compositions", `auto-${p.id}.html`), page);
   return { p, live: true, notes };
 }
