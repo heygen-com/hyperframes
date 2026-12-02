@@ -1,4 +1,5 @@
 import { execFileSync, spawn as realSpawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { MEDIA_INPUT_ARGS } from "./mediaExtensions.js";
 import os from "node:os";
 import { EventEmitter, once } from "node:events";
@@ -202,6 +203,7 @@ afterEach(() => {
   vi.resetModules();
   vi.doUnmock("node:child_process");
   vi.doUnmock("@hyperframes/parsers/ff-binaries");
+  vi.doUnmock("./windowsReadLock.js");
   delete process.env.HYPERFRAMES_PROXY_MAX_CONCURRENCY;
   delete process.env.HYPERFRAMES_PROXY_MAX_QUEUE;
 });
@@ -219,6 +221,9 @@ async function loadModule(
 ): Promise<typeof import("./proxyTranscoder.js")> {
   vi.resetModules();
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
+  vi.doMock("./windowsReadLock.js", () => ({
+    acquireWindowsReadLock: async () => ({ isHeld: () => true, release: async () => {} }),
+  }));
   vi.doMock("node:child_process", () => {
     const mocked = { spawn };
     return { ...mocked, default: mocked };
@@ -581,6 +586,39 @@ describe("resolveProxy on a source that changes", () => {
     },
     30_000,
   );
+
+  // fails without the fix: old v7 content-index entries written before verified input binding were reused.
+  it("ignores a pre-existing v7 content index and re-encodes under the current cache version", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy, CACHE_DIR_NAME, PROXY_PARAMS_VERSION } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+    );
+    const { contentCopyKey, contentIndexPath } = await import("./proxyCacheKey.js");
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    const bytes = "verified-source-bytes";
+    writeFileSync(sourcePath, bytes);
+    const bytesHash = createHash("sha256").update(bytes).digest("hex");
+    const cacheDir = join(projectDir, CACHE_DIR_NAME);
+    mkdirSync(cacheDir, { recursive: true });
+    const legacyProxy = join(cacheDir, `${"9".repeat(64)}.mp4`);
+    writeFileSync(legacyProxy, "legacy-unverified-proxy");
+    const legacyIndex = contentIndexPath(
+      cacheDir,
+      contentCopyKey(bytesHash, "v7", "h264", undefined),
+    );
+    writeFileSync(legacyIndex, basename(legacyProxy));
+
+    expect(PROXY_PARAMS_VERSION).not.toBe("v7");
+    const pending = resolveProxy(projectDir, sourcePath, "h264");
+    await flush();
+    expect(calls).toHaveLength(1);
+    succeed(calls[0]!, "fresh-verified-proxy");
+    const made = await pending;
+    expect(made).not.toBe(legacyProxy);
+    expect(readFileSync(made, "utf8")).toBe("fresh-verified-proxy");
+  });
 
   describe("the converter's input when the cache is swept", () => {
     const HOURS = 2 * 60 * 60 * 1000;

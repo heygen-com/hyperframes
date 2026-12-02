@@ -370,12 +370,13 @@ export async function probeMediaMetadata(
   filePath: string,
   runner: FfprobeRunner = execFileRunner,
   signal?: AbortSignal,
+  head?: Buffer,
 ): Promise<MediaMetadata> {
   const kind = inferKindFromPath(filePath);
   if (kind === "audio" || kind === "unknown") {
     return { kind, color: classifyMediaColor(null) };
   }
-  if (await readsAsMediaPlaylist(filePath)) {
+  if (head !== undefined ? startsAsMediaPlaylist(head) : await readsAsMediaPlaylist(filePath)) {
     return { kind, color: classifyMediaColor(null), probeError: NOT_MEDIA };
   }
 

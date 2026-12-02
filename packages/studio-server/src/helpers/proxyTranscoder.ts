@@ -68,7 +68,7 @@ import {
  * dropped from the queue or its ffmpeg is killed.
  */
 
-export const PROXY_PARAMS_VERSION = "v7";
+export const PROXY_PARAMS_VERSION = "v8";
 const STILL_ENCODING = "jpeg-matrix";
 
 export const CACHE_DIR_NAME = ".transcode-cache";
@@ -878,6 +878,7 @@ async function buildVideoFilter(
 type CheckedInput = {
   path: string;
   from: string;
+  head: Buffer;
   openBoundInput: () => Promise<BoundInput | null>;
   stillChecked: () => Promise<unknown>;
 };
@@ -955,7 +956,12 @@ async function runFfmpeg(
   onProgress: (progress: ProxyProgress) => void,
   isBackground: () => boolean = () => false,
 ): Promise<void> {
-  const metadata = await probeMediaMetadata(source.path, boundProbeRunner(source));
+  const metadata = await probeMediaMetadata(
+    source.path,
+    boundProbeRunner(source),
+    signal,
+    source.head,
+  );
   if (metadata.probeError === NOT_MEDIA) throw new ProxyTranscodeError(NOT_MEDIA, null, "");
   await source.stillChecked();
   const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
@@ -1267,7 +1273,7 @@ async function transcodeToCache(
         job.abandoned.signal,
       );
       if (!copied) throw sourceChanged();
-      const { bytesHash, isStill, openBoundInput } = copied;
+      const { bytesHash, head, isStill, openBoundInput } = copied;
       const contentIndex = contentIndexPath(
         cacheDir,
         contentCopyKey(bytesHash, PROXY_PARAMS_VERSION, keyVariant(variant, limitSeconds), box),
@@ -1303,6 +1309,7 @@ async function transcodeToCache(
           {
             path: checkedPath,
             from: absoluteSourcePath,
+            head,
             openBoundInput,
             stillChecked: async () => {
               if (!(await isStill())) throw sourceChanged();
