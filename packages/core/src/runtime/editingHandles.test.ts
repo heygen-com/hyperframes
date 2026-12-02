@@ -334,4 +334,24 @@ describe("element handles over the editing port", () => {
     second.remove();
     expect(await styles(["color"])).toEqual({ styles: null });
   });
+
+  it("walks rendered text at most once per described element and skips it for non-text labels", async () => {
+    const { buildElementLabel } = await import("./elementLabel");
+    document.body.innerHTML = `<div id="card"><span>Title</span></div><svg id="icon"><text>Shape</text></svg>`;
+    const card = document.getElementById("card")!;
+    const icon = document.getElementById("icon")!;
+    const walkerSpy = vi.spyOn(document, "createTreeWalker");
+    const textWalks = () =>
+      walkerSpy.mock.calls.filter(([, mask]) => ((mask ?? 0) & NodeFilter.SHOW_TEXT) !== 0).length;
+    try {
+      expect(buildElementLabel(icon)).toBe("Shape");
+      expect(textWalks()).toBe(0);
+
+      const described = await describeOne(card);
+      expect(described).toMatchObject({ label: "Title", text: "Title" });
+      expect(textWalks()).toBe(1);
+    } finally {
+      walkerSpy.mockRestore();
+    }
+  });
 });

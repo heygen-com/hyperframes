@@ -14,7 +14,12 @@ const browserMocks = vi.hoisted(() => {
     close: vi.fn(async () => {}),
   };
   const newPage = vi.fn(async () => page);
-  const sharedBrowser = { connected: true as boolean, newPage };
+  const sharedBrowser = {
+    connected: true as boolean,
+    newPage,
+    close: vi.fn(async () => {}),
+    process: vi.fn(() => null),
+  };
   const launch = vi.fn(async () => sharedBrowser);
   const versionProbe = vi.fn(() => "150.0.0.0");
   return { cdp, launch, newPage, page, sharedBrowser, versionProbe };
@@ -27,7 +32,12 @@ vi.mock("node:child_process", async (original) => ({
 }));
 
 import { thumbnailSeekReadyInBrowser } from "@hyperframes/studio-server";
-import { findSystemChrome, generateThumbnail, type GenerateThumbnailOptions } from "./vite.browser";
+import {
+  closeSharedBrowser,
+  findSystemChrome,
+  generateThumbnail,
+  type GenerateThumbnailOptions,
+} from "./vite.browser";
 
 const originalBrowserPath = process.env["HYPERFRAMES_BROWSER_PATH"];
 
@@ -69,14 +79,49 @@ describe("generateThumbnail", () => {
     browserMocks.cdp.send.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     // Cancel any request a timed-out test left running, so it cannot close pages in the next test.
     for (const controller of controllers.splice(0)) controller.abort();
+    // Each test starts with no browser, so a launch it expects is not skipped for an earlier one's.
+    await closeSharedBrowser();
   });
 
   afterAll(() => {
     if (originalBrowserPath === undefined) delete process.env["HYPERFRAMES_BROWSER_PATH"];
     else process.env["HYPERFRAMES_BROWSER_PATH"] = originalBrowserPath;
+  });
+
+  // fails without the fix: a closed Studio server left its thumbnail Chrome running until the process exited.
+  it("closes the shared browser when the server closes, and the next thumbnail starts a new one", async () => {
+    browserMocks.sharedBrowser.connected = false;
+    browserMocks.launch.mockImplementation(async () => {
+      browserMocks.sharedBrowser.connected = true;
+      return browserMocks.sharedBrowser;
+    });
+    await expect(generateThumbnail(options())).resolves.toEqual(Buffer.from("thumbnail"));
+    browserMocks.sharedBrowser.close.mockClear();
+
+    await closeSharedBrowser();
+    expect(browserMocks.sharedBrowser.close).toHaveBeenCalledTimes(1);
+    await expect(generateThumbnail(options())).resolves.toEqual(Buffer.from("thumbnail"));
+    expect(browserMocks.launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes a browser that is still launching when the server closes", async () => {
+    let finishLaunch = (_browser: typeof browserMocks.sharedBrowser) => {};
+    browserMocks.sharedBrowser.connected = false;
+    browserMocks.launch.mockImplementationOnce(
+      () => new Promise((resolve) => (finishLaunch = resolve)),
+    );
+    const thumbnail = generateThumbnail(options());
+    await vi.waitFor(() => expect(browserMocks.launch).toHaveBeenCalledTimes(1));
+    browserMocks.sharedBrowser.close.mockClear();
+
+    const closed = closeSharedBrowser();
+    finishLaunch(browserMocks.sharedBrowser);
+    await closed;
+    await thumbnail;
+    expect(browserMocks.sharedBrowser.close).toHaveBeenCalledTimes(1);
   });
 
   it("contains a transient browser launch failure and retries the next request", async () => {

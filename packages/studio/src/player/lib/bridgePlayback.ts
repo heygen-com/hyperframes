@@ -211,9 +211,10 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
       send("pause");
       Object.assign(mirror, { playing: false, stopping: mirror.stopping || mirror.playing });
     },
-    // The bridge's seek takes no keepPlaying or settled option yet.
-    seek: (time) => {
-      send("seek", { timeSeconds: time });
+    seek: (time, options) => {
+      const seekMode =
+        options?.settled === false ? "drag" : options?.settled === true ? "commit" : undefined;
+      send("seek", seekMode ? { timeSeconds: time, seekMode } : { timeSeconds: time });
       const seekUntil = performance.now() + SEEK_CONFIRM_MS;
       Object.assign(mirror, { time, seekTo: time, seekUntil, stopping: false });
     },
