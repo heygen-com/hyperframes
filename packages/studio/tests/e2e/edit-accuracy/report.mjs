@@ -39,6 +39,7 @@ export const METRICS = [
   "renderKey",
   "smooth",
   "crop",
+  "escape",
 ];
 
 /** Worst-first value per metric; undo ranks by box distance, and its byte failures are counted apart. */
@@ -56,6 +57,7 @@ const worstValue = {
   undo: (r) => Math.max(r.undo.box, r.undo.redoBox ?? 0),
   smooth: (r) => r.smooth.dropped - r.smooth.control.dropped,
   crop: (r) => r.crop ?? 0,
+  escape: (r) => (r.leftSelected ? 1 : 0),
 };
 
 /** Dropped frames and the worst frame's main-thread ms, from the raw intervals and trace work a case stores. */
@@ -99,6 +101,8 @@ export function score(spec, r) {
     renderKey: r.renderKey === undefined || (r.renderKey !== null && r.renderKey <= LIMIT_PX),
     // Cropped-target cases only: the saved crop is the first one scaled with the box.
     crop: r.crop === undefined || r.crop <= CROP_LIMIT_PX,
+    // The Escape after the gesture leaves nothing selected; a miss names itself here, not as crop or reload px.
+    escape: !r.leftSelected,
     drop: r.drop <= LIMIT_PX,
     reload: r.reload <= LIMIT_PX,
     render: r.render !== null && r.render <= LIMIT_PX,
@@ -230,6 +234,7 @@ export function entry(r) {
     drop: roundUp(r.drop),
     reload: roundUp(r.reload),
     ...(r.crop !== undefined && { crop: roundUp(r.crop) }),
+    ...(r.leftSelected && { leftSelected: true }),
     render: roundUp(r.render),
     undo: r.checks.undo,
     dropped: r.smooth.dropped,

@@ -19,6 +19,7 @@ export {
   getTimelineElementSelector,
   mergeTimelineElementsPreservingDowngrades,
   parseTimelineFromDOM,
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   resolveStandaloneRootCompositionSrc,
 } from "../lib/timelineDOM";

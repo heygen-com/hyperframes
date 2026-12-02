@@ -6,7 +6,16 @@ import {
   type ServerResponse,
 } from "node:http";
 import { Duplex, Writable } from "node:stream";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  createReadStream,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
@@ -28,6 +37,7 @@ import {
 } from "@hyperframes/studio-server/request-identity";
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
+import { savedThisRun } from "./savedThisRun.js";
 import { injectMediaCodecMap } from "./compositionServer.js";
 import {
   resolveProxy,
@@ -143,9 +153,53 @@ export function inProcessAnswer(url: string) {
   return inProcessAnswers.get(new URL(url).origin);
 }
 
-function serveUntaggedPng(filePath: string, res: ServerResponse): boolean {
-  if (getMimeType(filePath) !== "image/png") return false;
-  const untagged = stripSdrPngColourTags(readFileSync(filePath));
+// Non-blocking, so a pipe in the project cannot hold the process; undefined on Windows.
+const OPEN_FILE = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+
+/** Opens `filePath` once for `serve`, which answers from that handle and says whether it kept it. */
+function withOpenFile(
+  filePath: string,
+  res: ServerResponse,
+  serve: (file: number) => boolean,
+): void {
+  let file: number | undefined;
+  let kept = false;
+  try {
+    file = openSync(filePath, OPEN_FILE);
+    if (savedThisRun(filePath, file) || !fstatSync(file).isFile()) return void notServed(res);
+    kept = serve(file);
+  } catch {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  } finally {
+    if (file !== undefined && !kept) closeSync(file);
+  }
+}
+
+function notServed(res: ServerResponse): void {
+  res.writeHead(404);
+  res.end();
+}
+
+function serveProjectFile(
+  filePath: string,
+  rangeHeader: string | undefined,
+  anotherSite: boolean,
+  res: ServerResponse,
+): void {
+  withOpenFile(filePath, res, (file) => {
+    const contentType = getMimeType(filePath);
+    if (anotherSite && contentType.startsWith("text/html")) {
+      serveMarkedDocument(file, res, contentType);
+      return false;
+    }
+    if (contentType === "image/png" && serveUntaggedPng(file, res)) return false;
+    return serveFileWithRange(file, rangeHeader, res, contentType);
+  });
+}
+
+function serveUntaggedPng(file: number, res: ServerResponse): boolean {
+  const untagged = stripSdrPngColourTags(readFileSync(file));
   if (!untagged) return false;
   res.writeHead(200, { "Content-Type": "image/png", "Content-Length": String(untagged.length) });
   res.end(untagged);
@@ -161,12 +215,12 @@ function serveUntaggedPng(filePath: string, res: ServerResponse): boolean {
  * that a perfectly valid local WAV's duration "could not be read".
  */
 function serveFileWithRange(
-  filePath: string,
+  file: number,
   rangeHeader: string | undefined,
   res: ServerResponse,
-  contentType = getMimeType(filePath),
-) {
-  const size = statSync(filePath).size;
+  contentType: string,
+): boolean {
+  const size = fstatSync(file).size;
   const headers: Record<string, string> = {
     "Content-Type": contentType,
     "Accept-Ranges": "bytes",
@@ -192,7 +246,7 @@ function serveFileWithRange(
     if (start > end || start > last) {
       res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}` });
       res.end();
-      return;
+      return false;
     }
     status = 206;
     headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
@@ -202,24 +256,21 @@ function serveFileWithRange(
   if (size === 0) {
     res.writeHead(status, headers);
     res.end();
-    return;
+    return false;
   }
 
   // Stream only the requested window instead of buffering the whole file: a
   // 1KB Range of a 50MB asset must not allocate 50MB. createReadStream reads
-  // just `[start, end]` and closes its own fd on end/error. writeHead is
-  // deferred to `open` so a failed open can still answer 500.
-  const stream = createReadStream(filePath, { start, end });
+  // just `[start, end]` and closes the handle on end/error.
+  const stream = createReadStream("", { fd: file, start, end });
   res.once("close", () => stream.destroy());
-  stream.on("open", () => {
-    res.writeHead(status, headers);
-    stream.pipe(res);
-  });
   stream.on("error", () => {
-    if (!res.headersSent) res.writeHead(500);
     res.end();
     stream.destroy();
   });
+  res.writeHead(status, headers);
+  stream.pipe(res);
+  return true;
 }
 
 /**
@@ -247,9 +298,23 @@ function writeProxyError(err: unknown, res: ServerResponse): void {
   res.end();
 }
 
+/** Making the copy can span a whole transcode: the client may be gone, and this run may have saved over its source. */
+function serveCopy(
+  source: string,
+  copyPath: string,
+  contentType: string,
+  rangeHeader: string | undefined,
+  res: ServerResponse,
+): void {
+  if (res.writableEnded || res.destroyed) return;
+  if (savedThisRun(source)) return notServed(res);
+  withOpenFile(copyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, contentType));
+}
+
 async function serveProxyRequest(
   projectDir: string,
   filePath: string,
+  checkedSource: BigIntStats,
   request: ProxyVariantRequest,
   box: PreviewProxyBox | undefined,
   autoProxy: boolean,
@@ -265,7 +330,7 @@ async function serveProxyRequest(
     return;
   }
   try {
-    const facts = await probeAssetCodec(filePath);
+    const facts = await probeAssetCodec(filePath, undefined, undefined, checkedSource);
     const eligibility = decideMediaProxyEligibility(facts);
     if (!eligibility.eligible) {
       res.writeHead(422, { "Content-Type": "text/plain" });
@@ -287,10 +352,9 @@ async function serveProxyRequest(
     const proxyPath = await resolveProxy(projectDir, filePath, variant, box, {
       signal,
       limitSeconds,
+      checkedSource,
     });
-    // The await above can span a whole transcode; the client may be gone.
-    if (res.writableEnded || res.destroyed) return;
-    serveFileWithRange(proxyPath, rangeHeader, res, PROXY_VARIANT_CONFIG[variant].contentType);
+    serveCopy(filePath, proxyPath, PROXY_VARIANT_CONFIG[variant].contentType, rangeHeader, res);
   } catch (err) {
     writeProxyError(err, res);
   }
@@ -320,9 +384,9 @@ function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean
   return anotherSite;
 }
 
-function serveMarkedDocument(filePath: string, res: ServerResponse): void {
-  const body = markForAnotherSite(readFileSync(filePath, "utf-8"));
-  res.writeHead(200, { "Content-Type": getMimeType(filePath) });
+function serveMarkedDocument(file: number, res: ServerResponse, contentType: string): void {
+  const body = markForAnotherSite(readFileSync(file, "utf-8"));
+  res.writeHead(200, { "Content-Type": contentType });
   res.end(body);
 }
 
@@ -410,25 +474,27 @@ export async function serveStaticProjectHtml(
       const filePath = resolve(root, requestPath);
       const rel = relative(root, filePath);
       if (rel.startsWith("..") || isAbsolute(rel)) continue; // traversal guard; try next root
-      if (isPrivateFileUnder(root, filePath, isStudioPrivatePath)) continue;
+      if (isPrivateFileUnder(root, filePath, isStudioPrivatePath) || savedThisRun(filePath))
+        continue;
       if (existsSync(filePath)) {
         if (proxyRequest) {
-          void serveProxyRequest(
-            projectDir,
-            filePath,
-            proxyRequest,
-            proxyBox,
-            autoProxy,
-            req.headers.range,
-            res,
-            copies.signal,
-            proxyLimits.get(filePath),
-          );
-        } else if (anotherSite && getMimeType(filePath).startsWith("text/html")) {
-          serveMarkedDocument(filePath, res);
+          withOpenFile(filePath, res, (file) => {
+            void serveProxyRequest(
+              projectDir,
+              filePath,
+              fstatSync(file, { bigint: true }),
+              proxyRequest,
+              proxyBox,
+              autoProxy,
+              req.headers.range,
+              res,
+              copies.signal,
+              proxyLimits.get(filePath),
+            );
+            return false;
+          });
         } else {
-          if (!serveUntaggedPng(filePath, res))
-            serveFileWithRange(filePath, req.headers.range, res);
+          serveProjectFile(filePath, req.headers.range, anotherSite, res);
         }
         return;
       }
@@ -446,6 +512,13 @@ export async function serveStaticProjectHtml(
     res.writeHead(404);
     res.end();
   });
+
+  const neverAsked = new Set<Duplex>();
+  server.on("connection", (socket) => {
+    neverAsked.add(socket);
+    socket.once("close", () => neverAsked.delete(socket));
+  });
+  server.on("request", (req) => neverAsked.delete(req.socket));
 
   // Bind loopback only (SECURITY F-001): a bare listen(0) binds 0.0.0.0/::,
   // which an IDE's port auto-forward surfaces as a transient "preview". The
@@ -484,6 +557,7 @@ export async function serveStaticProjectHtml(
       new Promise<void>((resolveClose) => {
         copies.abort();
         server.close(() => resolveClose());
+        for (const socket of neverAsked) socket.destroy();
       }),
   };
 }

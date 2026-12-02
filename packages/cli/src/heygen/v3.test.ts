@@ -343,9 +343,14 @@ describe("runJob", () => {
     vi.stubGlobal("fetch", async () =>
       reply(402, { error: { code: "insufficient_credit", message: "no" } }),
     );
-    await expect(runJob(X, {}, "k")).rejects.toMatchObject({
-      fix: expect.stringContaining("add-on credits"),
+    const short = await runJob(X, {}, "k").catch((e: unknown) => e);
+    // The CLI's own billing commands, never a HeyGen web page.
+    expect(short).toMatchObject({
+      message: expect.stringContaining("nothing was charged"),
+      fix: expect.stringContaining("`npx hyperframes billing add-credits --skill media-use`"),
     });
+    expect((short as Fix).fix).toContain("`npx hyperframes billing subscribe --skill media-use`");
+    expect((short as Fix).fix).not.toContain("app.heygen.com");
     vi.stubGlobal("fetch", async () =>
       reply(402, { error: { code: "hf_subscription_required", message: "no plan" } }),
     );
@@ -730,6 +735,30 @@ describe("ownVoices", () => {
   it("refuses with the sign-in fix when the HyperFrames account cannot be reached, instead of listing anything", async () => {
     vi.stubGlobal("fetch", async () => reply(401, { message: "no" }));
     await expect(ownVoices(5)).rejects.toMatchObject({ fix: "npx hyperframes auth login" });
+  });
+  it("refuses a --limit past the 100 HeyGen lists at once, before asking (101 answers 400)", async () => {
+    const fetched = vi.fn(async () => reply(200, { data: [] }));
+    vi.stubGlobal("fetch", fetched);
+    for (const limit of [500, 101, 0, 2.5])
+      await expect(ownVoices(limit)).rejects.toMatchObject({
+        message: `--limit ${limit} is not a page HeyGen lists: it lists 1 to 100 voices at once`,
+        fix: "--limit 100",
+      });
+    expect(fetched).not.toHaveBeenCalled();
+    await ownVoices(100);
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("refusal copy", () => {
+  it("api_key_required says nothing was charged and what the person can choose, the skill's words too", async () => {
+    vi.stubGlobal("fetch", async () => reply(403, { error: { code: "api_key_required" } }));
+    const err = await runJob(X, {}, "k-api").catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      message:
+        "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged",
+      fix: "continue without this step, or, only if the person chooses to pay with their own HeyGen API key: npx hyperframes auth logout, then npx hyperframes auth login --api-key, and run the same command again",
+    });
   });
 });
 

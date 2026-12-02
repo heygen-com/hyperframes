@@ -543,7 +543,7 @@ it("reads the frame's document at most twice for a burst of timeline messages, a
   expect(kinds.filter((kind) => kind === "document-markup").length).toBeLessThanOrEqual(2);
 });
 
-it("collapses timeline messages spaced through a scrub into one read after it settles, and reads a lone one at once", async () => {
+it("reads timeline messages spaced through a scrub about once a window, the newest last, and a lone one at once", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   onTestFinished(() => void vi.useRealTimers());
   document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
@@ -562,7 +562,8 @@ it("collapses timeline messages spaced through a scrub into one read after it se
     send(duration);
   }
   await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(12));
-  expect(copies()).toBe(2);
+  // 11 messages over 330 ms: the lone first, then one read per 200 ms window.
+  expect(copies()).toBe(3);
 });
 
 it("drops a read that waited out a scrub when the frame reloads before it starts", async () => {
@@ -585,4 +586,25 @@ it("drops a read that waited out a scrub when the frame reloads before it starts
   await previewClipParents(sealed.iframe);
 
   expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).not.toContain(7);
+});
+
+// fails without the fix: messages every 80 ms never left the 200 ms window quiet, so no read after the first ran.
+it("still reads the newest timeline while messages keep coming faster than the window", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const sealed = sealedPreviewFrame();
+  const { sync, process } = processWith(sealed.iframe, adapterOf(2));
+
+  process({ clips: [boxClip], durationInFrames: 600 });
+  await vi.waitFor(() => expect(sync).toHaveBeenCalled());
+  for (let i = 0; i < 12; i++) {
+    await vi.advanceTimersByTimeAsync(80);
+    process({ clips: [{ ...boxClip, duration: 7 }], durationInFrames: 600 });
+  }
+  await vi.advanceTimersByTimeAsync(20);
+
+  expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).toContain(7);
 });
