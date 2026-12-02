@@ -381,7 +381,10 @@ describe("registerCompositionRoute", () => {
     mocks.resolveProxy.mockResolvedValue(proxyPath);
     const app = await buildApp(project, true);
 
-    const res = await app.request("/composition/clip.mp4?hf-proxy=auto&hf-proxy-box=2048x1218", OWN_PAGE);
+    const res = await app.request(
+      "/composition/clip.mp4?hf-proxy=auto&hf-proxy-box=2048x1218",
+      OWN_PAGE,
+    );
 
     expect(res.status).toBe(422);
     expect(await res.text()).toContain("browser_safe_codec");
