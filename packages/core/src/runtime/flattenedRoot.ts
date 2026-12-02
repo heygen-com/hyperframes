@@ -60,6 +60,17 @@ export function isMountHost(el: Element): boolean {
   );
 }
 
+/** A preview's preserved root: the loader keeps a file's root, marked with that file, inside a host of the same id. */
+function isPreservedInnerRoot(el: Element): boolean {
+  const id = el.getAttribute("data-composition-id");
+  const host = el.parentElement?.closest("[data-composition-id]");
+  return Boolean(
+    id &&
+    el.hasAttribute("data-composition-file") &&
+    host?.getAttribute("data-composition-id") === id,
+  );
+}
+
 /** The mounted host owning a flattened or preserved sub-composition root, else null. */
 export function mountedRootHost(node: Element): Element | null {
   if (node.hasAttribute("data-hf-inner-root")) {
@@ -72,7 +83,8 @@ export function mountedRootHost(node: Element): Element | null {
   if (!node.hasAttribute("data-composition-id") || isMountHost(node)) return null;
   const boundary = node.parentElement?.closest(ROOT_BOUNDARY_SELECTOR);
   if (!boundary || boundary.hasAttribute("data-hf-inner-root")) return null;
-  return isMountHost(boundary) ? boundary : null;
+  // A timed host inside a preserved root (a composition nested in a sub-composition) is a host, not that root.
+  return isMountHost(boundary) && !isPreservedInnerRoot(boundary) ? boundary : null;
 }
 
 /** Whether `node` is a mounted sub-composition's own root (flattened or preserved). */
