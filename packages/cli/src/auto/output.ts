@@ -1,6 +1,6 @@
-// Every file Auto writes, reads back or adds to, in its work folder and in the project, goes through here. A folder that
-// came from someone else may hold links (or files that share their data with another name) at the names Auto uses: a
-// write replaces what is at its name, never writes through it, and a folder on the way that is a link is refused.
+// Every file Auto writes, reads back or adds to goes through here. A folder from someone else may hold links (or files
+// sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
+// through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
