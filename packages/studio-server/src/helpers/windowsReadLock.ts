@@ -10,7 +10,7 @@ export interface WindowsReadLock {
 
 const LOCK_START_TIMEOUT_MS = 30_000;
 // Hashing a large clip on slow storage may take minutes; it fails only after this long with no progress line.
-const HASH_STALL_TIMEOUT_MS = 30_000;
+export const HASH_STALL_TIMEOUT_MS = 30_000;
 const OPENED_LINE = /^OPENED\r?$/m;
 const LOCK_STOP_TIMEOUT_MS = 2_000;
 const LOCKED_LINE = /^LOCKED ([0-9a-f]{64}) ([A-Za-z0-9+/=]*)\r?\n/m;
@@ -47,22 +47,27 @@ function closeChild(child: ChildProcess): Promise<void> {
   });
 }
 
+/** The helper never took the lock (PowerShell refused, crashed or never started); after `OPENED`, a failure is null. */
+export const LOCK_UNAVAILABLE = "unavailable";
+
 function waitForLockReady(
   child: ChildProcess,
   signal: AbortSignal | undefined,
-): Promise<{ bytesHash: string; head: Buffer } | null> {
+): Promise<{ bytesHash: string; head: Buffer } | typeof LOCK_UNAVAILABLE | null> {
   return new Promise((resolve) => {
     let stdout = "";
     let settled = false;
     let opened = false;
-    let timer = setTimeout(() => finish(null), LOCK_START_TIMEOUT_MS);
+    let timer = setTimeout(() => onFail(), LOCK_START_TIMEOUT_MS);
     timer.unref();
     const restartTimer = (ms: number) => {
       clearTimeout(timer);
       timer = setTimeout(() => finish(null), ms);
       timer.unref();
     };
-    const finish = (ready: { bytesHash: string; head: Buffer } | null) => {
+    const finish = (
+      ready: { bytesHash: string; head: Buffer } | typeof LOCK_UNAVAILABLE | null,
+    ) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -72,7 +77,7 @@ function waitForLockReady(
       child.off("close", onFail);
       resolve(ready);
     };
-    const onFail = () => finish(null);
+    const onFail = () => finish(opened ? null : LOCK_UNAVAILABLE);
     const onAbort = () => finish(null);
     const onData = (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
@@ -93,7 +98,7 @@ function waitForLockReady(
 export async function acquireWindowsReadLock(
   filePath: string,
   signal?: AbortSignal,
-): Promise<WindowsReadLock | null> {
+): Promise<WindowsReadLock | typeof LOCK_UNAVAILABLE | null> {
   if (signal?.aborted) return null;
   let child: ChildProcess;
   try {
@@ -116,12 +121,12 @@ export async function acquireWindowsReadLock(
       },
     );
   } catch {
-    return null;
+    return LOCK_UNAVAILABLE;
   }
   const locked = await waitForLockReady(child, signal);
-  if (!locked) {
+  if (!locked || locked === LOCK_UNAVAILABLE) {
     await closeChild(child);
-    return null;
+    return locked;
   }
   let held = true;
   child.once("close", () => {

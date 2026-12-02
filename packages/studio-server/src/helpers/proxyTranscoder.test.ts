@@ -232,7 +232,10 @@ async function loadModule(
 ): Promise<typeof import("./proxyTranscoder.js")> {
   vi.resetModules();
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
-  vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
+  vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+    acquireWindowsReadLock: mockWindowsReadLock,
+  }));
   vi.doMock("node:child_process", () => {
     const mocked = { spawn };
     return { ...mocked, default: mocked };
@@ -788,7 +791,8 @@ describe("resolveProxy on a source that changes", () => {
           return { ...real, open, default: { ...real, open } };
         });
         if (process.platform === "win32") {
-          vi.doMock("./windowsReadLock.js", () => ({
+          vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+            ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
             acquireWindowsReadLock: async (filePath: string) => {
               if (phase === "createReadStream") await wait();
               const lock = await mockWindowsReadLock(filePath);
@@ -988,7 +992,10 @@ describe("resolveProxy on a long source", () => {
     const { spawn, calls } = createSpawnSpy();
     vi.resetModules();
     vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
-    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
+    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+      acquireWindowsReadLock: mockWindowsReadLock,
+    }));
     vi.doMock("node:child_process", () => ({ spawn, default: { spawn } }));
     vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
       ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -1451,6 +1458,49 @@ describe("resolveProxy", () => {
     await expect(waitForProxy(shared, 1)).rejects.toBeInstanceOf(ProxyWaitTimeoutError);
     finish("eventual-proxy.mp4");
     await expect(shared).resolves.toBe("eventual-proxy.mp4");
+  });
+
+  // fails without the fix: a copy made without the Windows lock was published under the verified copy's name and
+  // content index, so asks after the helper came back reused it instead of making a lock-verified one.
+  it("keeps a copy made without the Windows lock apart from the lock-verified copy", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+    let helperRuns = false;
+    vi.doMock("./windowsReadLock.js", async (importOriginal) => {
+      const real = await importOriginal<typeof import("./windowsReadLock.js")>();
+      return {
+        ...real,
+        acquireWindowsReadLock: async (filePath: string) =>
+          helperRuns ? mockWindowsReadLock(filePath) : real.LOCK_UNAVAILABLE,
+      };
+    });
+    vi.resetModules();
+    const { resolveProxy } = await import("./proxyTranscoder.js");
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "video.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const verified = await getProxyCachePath(projectDir, sourcePath);
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const unlocked = resolveProxy(projectDir, sourcePath);
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      succeed(calls[0]!, "unlocked-bytes");
+      const unlockedCopy = await unlocked;
+      expect(unlockedCopy).not.toBe(verified);
+      expect(existsSync(verified)).toBe(false);
+      await expect(resolveProxy(projectDir, sourcePath)).resolves.toBe(unlockedCopy);
+      expect(calls).toHaveLength(1);
+
+      helperRuns = true;
+      const locked = resolveProxy(projectDir, sourcePath);
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      succeed(calls[1]!, "verified-bytes");
+      await expect(locked).resolves.toBe(verified);
+      expect(readFileSync(verified, "utf8")).toBe("verified-bytes");
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    }
   });
 
   it("transcodes once on a cache miss and caches via temp+rename", async () => {
@@ -2714,7 +2764,10 @@ describe("resolveProxy", () => {
         vi.doMock("@hyperframes/core/preview-proof", () => ({
           previewToken: () => "a".repeat(64),
         }));
-        vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
+        vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+          acquireWindowsReadLock: mockWindowsReadLock,
+        }));
         vi.doMock("node:child_process", () => ({
           spawn: spawnStub,
           default: { spawn: spawnStub },
@@ -3123,7 +3176,10 @@ describe("resolveProxy", () => {
     probe: () => Promise<unknown>,
   ): Promise<typeof import("./proxyTranscoder.js")> {
     vi.resetModules();
-    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
+    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+      acquireWindowsReadLock: mockWindowsReadLock,
+    }));
     vi.doMock("node:child_process", () => {
       const mocked = { spawn };
       return { ...mocked, default: mocked };
@@ -3396,7 +3452,10 @@ describe("resolveStill", () => {
   it("refuses a playlist named as a video without running ffmpeg", async () => {
     const { spawn, calls } = createSpawnSpy();
     vi.resetModules();
-    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
+    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+      acquireWindowsReadLock: mockWindowsReadLock,
+    }));
     vi.doMock("node:child_process", () => ({ spawn, default: { spawn } }));
     vi.doMock("@hyperframes/parsers/ff-binaries", () => ({ findFfBinary: () => FFMPEG_PATH }));
     vi.doUnmock("./mediaMetadata.js");

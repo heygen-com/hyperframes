@@ -12,9 +12,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { Readable } from "node:stream";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireWindowsReadLock } from "./windowsReadLock.js";
+import { acquireWindowsReadLock, LOCK_UNAVAILABLE } from "./windowsReadLock.js";
+
+/** The lock module with its real constants and a stand-in for taking the lock. */
+const withLock =
+  (acquire: (...args: never[]) => unknown) =>
+  async (importOriginal: () => Promise<typeof import("./windowsReadLock.js")>) => ({
+    ...(await importOriginal()),
+    acquireWindowsReadLock: acquire,
+  });
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -71,14 +80,14 @@ describe("verified input binding on Windows and error paths", () => {
     writeFileSync(src, "verified-bytes");
     const stopped = new AbortController();
     // The helper fails; the second ask is also cancelled while its lock is being taken.
-    const acquire = vi.fn(async () => null);
+    const acquire = vi.fn(async (): Promise<typeof LOCK_UNAVAILABLE> => LOCK_UNAVAILABLE);
     acquire
-      .mockImplementationOnce(async () => null)
+      .mockImplementationOnce(async () => LOCK_UNAVAILABLE)
       .mockImplementationOnce(async () => {
         stopped.abort();
-        return null;
+        return LOCK_UNAVAILABLE;
       });
-    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: acquire }));
+    vi.doMock("./windowsReadLock.js", withLock(acquire));
     const origPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     try {
@@ -115,7 +124,7 @@ describe("verified input binding on Windows and error paths", () => {
       const before = process.env["__PSLockdownPolicy"];
       process.env["__PSLockdownPolicy"] = "4";
       try {
-        expect(await acquireWindowsReadLock(src)).toBeNull();
+        expect(await acquireWindowsReadLock(src)).toBe(LOCK_UNAVAILABLE);
         const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
         const checked = sourceVersion(statSync(src, { bigint: true }));
         const copy = join(dir, ".in-1.mp4");
@@ -135,7 +144,7 @@ describe("verified input binding on Windows and error paths", () => {
     const dir = tempDir();
     const src = join(dir, "clip.mp4");
     writeFileSync(src, "verified-bytes");
-    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: vi.fn(async () => null) }));
+    vi.doMock("./windowsReadLock.js", withLock(vi.fn(async () => LOCK_UNAVAILABLE)));
     vi.doMock("node:fs/promises", async (importOriginal) => {
       const real = await importOriginal<typeof import("node:fs/promises")>();
       const open = async (...args: Parameters<typeof real.open>) => {
@@ -191,7 +200,7 @@ describe("verified input binding on Windows and error paths", () => {
         isHeld: () => held,
         release,
       });
-    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: acquire }));
+    vi.doMock("./windowsReadLock.js", withLock(acquire));
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     try {
       const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
@@ -269,7 +278,10 @@ describe("verified input binding on Windows and error paths", () => {
       });
     const slow = child();
     const stalled = child();
-    const children = [slow, stalled];
+    const refused = child();
+    const silent = child();
+    const quit = child();
+    const children = [slow, stalled, refused, silent, quit];
     vi.resetModules();
     vi.doMock("node:child_process", () => ({
       spawn: () => children.shift(),
@@ -299,8 +311,90 @@ describe("verified input binding on Windows and error paths", () => {
       stalled.emit("close", 1, null);
       await vi.advanceTimersByTimeAsync(0);
       expect(stalledLock).toBeNull();
+
+      // Only a helper that never took the lock is "unavailable": PowerShell refused it, or it never answered.
+      const notTaken = [acquire("C:\\tmp\\.in-refused.mp4"), acquire("C:\\tmp\\.in-silent.mp4")];
+      refused.exitCode = 1;
+      refused.emit("close", 1, null);
+      await vi.advanceTimersByTimeAsync(30_000);
+      silent.emit("close", 1, null);
+      expect(await Promise.all(notTaken)).toEqual([LOCK_UNAVAILABLE, LOCK_UNAVAILABLE]);
+      // One that took the lock and then ended is a failure, not a reason to read without it.
+      const ended = acquire("C:\\tmp\\.in-quit.mp4");
+      quit.stdout.emit("data", Buffer.from("OPENED\r\n"));
+      quit.exitCode = 1;
+      quit.emit("close", 1, null);
+      expect(await ended).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a lock that was taken and then stalled fell through to a second, unlocked read.
+  it("makes no unlocked copy when the helper took the lock and then failed", async () => {
+    const dir = tempDir();
+    const src = join(dir, "clip.mp4");
+    writeFileSync(src, "verified-bytes");
+    const readBack = vi.fn();
+    vi.doMock("./windowsReadLock.js", withLock(vi.fn(async () => null)));
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:fs/promises")>();
+      const open = async (...args: Parameters<typeof real.open>) => {
+        if (String(args[0]).includes(".in-") && args[1] === "r") readBack();
+        return real.open(...args);
+      };
+      return { ...real, open, default: { ...real, open } };
+    });
+    const origPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+      const checked = sourceVersion(statSync(src, { bigint: true }));
+      const copy = join(dir, ".in-1.mp4");
+      expect(await copyCheckedSource(src, checked, copy, new AbortController().signal)).toBeNull();
+      expect(readBack).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+    }
+  });
+
+  // fails without the fix: the unlocked read-back had no deadline, unlike the helper's own hash.
+  it("gives up on an unlocked read-back that stops making progress", async () => {
+    const dir = tempDir();
+    const src = join(dir, "clip.mp4");
+    writeFileSync(src, "verified-bytes");
+    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+      acquireWindowsReadLock: vi.fn(async () => LOCK_UNAVAILABLE),
+      HASH_STALL_TIMEOUT_MS: 50,
+    }));
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:fs/promises")>();
+      const open = async (...args: Parameters<typeof real.open>) => {
+        const file = await real.open(...args);
+        if (String(args[0]).includes(".in-") && args[1] === "r")
+          file.createReadStream = ((options: { signal?: AbortSignal }) =>
+            new Readable({ read() {}, signal: options.signal })) as never;
+        return file;
+      };
+      return { ...real, open, default: { ...real, open } };
+    });
+    const origPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+      const checked = sourceVersion(statSync(src, { bigint: true }));
+      const made = copyCheckedSource(
+        src,
+        checked,
+        join(dir, ".in-1.mp4"),
+        new AbortController().signal,
+      );
+      await expect(made).rejects.toThrow(
+        "reading the media's copy back stalled without the Windows lock helper",
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
     }
   });
 
@@ -331,14 +425,17 @@ describe("verified input binding on Windows and error paths", () => {
       };
     });
     const release = vi.fn(async () => {});
-    vi.doMock("./windowsReadLock.js", () => ({
-      acquireWindowsReadLock: vi.fn(async () => ({
-        bytesHash: createHash("sha256").update("verified-bytes").digest("hex"),
-        head: Buffer.from("verified-bytes"),
-        isHeld: () => true,
-        release,
-      })),
-    }));
+    vi.doMock(
+      "./windowsReadLock.js",
+      withLock(
+        vi.fn(async () => ({
+          bytesHash: createHash("sha256").update("verified-bytes").digest("hex"),
+          head: Buffer.from("verified-bytes"),
+          isHeld: () => true,
+          release,
+        })),
+      ),
+    );
     const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
     const checked = sourceVersion(statSync(src, { bigint: true }));
     failSourceClose.on = true;

@@ -58,7 +58,8 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     const mocked = { spawn: ffmpegThatWrites(projectDir) };
     return { ...mocked, default: mocked };
   });
-  vi.doMock("./windowsReadLock.js", () => ({
+  vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
     acquireWindowsReadLock: async (filePath: string) => {
       const bytes = realFs.readFileSync(filePath);
       return {
