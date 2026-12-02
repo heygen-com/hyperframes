@@ -116,9 +116,9 @@ function pieceSecret(): string {
   return UNSIGNED_PIECE_SECRET;
 }
 
-function unguessablePiecePrefix(cacheDir: string, stem: string, version: string): string {
+function unguessablePiecePrefix(cacheDir: string, stem: string): string {
   const tag = createHmac("sha256", pieceSecret())
-    .update(`proxy-picture-piece\n${stem}\n${version}`)
+    .update(`proxy-picture-piece\n${stem}`)
     .digest("hex")
     .slice(0, 32);
   return join(cacheDir, `${CHUNK_PREFIX}${stem}-${tag}-`);
@@ -245,7 +245,7 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
-/** The copy for this source: the one at its fast name, the one its fast index names, or where a new one goes. */
+/** The copy for this source: the one at its fast name, the one its fast index names, or that fast name when none is. */
 async function getCanonicalProxyCachePath(
   source: CanonicalProxySource,
   checked: string,
@@ -467,10 +467,10 @@ function forget(job: ProxyJob): void {
   if (inFlight.get(job.cachePath)?.job === job) inFlight.delete(job.cachePath);
 }
 
-const stagedInputs = new Set<string>();
+const pathsInUse = new Set<string>();
 
 function maintainProxyCache(cacheDir: string, staleTempMs?: number, justServed?: string): void {
-  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys(), ...stagedInputs]);
+  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys(), ...pathsInUse]);
   if (justServed) protectedPaths.add(justServed);
   try {
     cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs });
@@ -1317,7 +1317,7 @@ async function transcodeToCache(
       cacheDir,
       `.in-${process.pid}-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
-    stagedInputs.add(checkedPath);
+    pathsInUse.add(checkedPath);
     let copied: StagedCopy | null = null;
     try {
       copied = await copyCheckedSource(
@@ -1344,7 +1344,7 @@ async function transcodeToCache(
       if (made) return made;
       const chunks = {
         projectDir,
-        prefix: unguessablePiecePrefix(cacheDir, parse(target).name, job.version),
+        prefix: unguessablePiecePrefix(cacheDir, parse(target).name),
       };
       const release = await acquireCopyLock(
         target,
@@ -1362,6 +1362,7 @@ async function transcodeToCache(
         throw new ProxyTranscodeError("the copy is not a plain file in the cache", null, "");
       }
       const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(target)}`);
+      pathsInUse.add(target);
       try {
         await runFfmpeg(
           {
@@ -1383,16 +1384,20 @@ async function transcodeToCache(
           () => (job.background || isPlaybackActive()) && !job.priority,
         );
         await renameWithRetryAsync(tempPath, target);
-        if (contentIndex) await writeCopyIndex(contentIndex, target);
+        if (contentIndex) {
+          await writeCopyIndex(contentIndex, target);
+          await writeCopyIndex(fastIndexPath(cachePath), target);
+        }
         maintainProxyCache(cacheDir);
         return target;
       } finally {
         // No partial files: if anything above threw, remove what ffmpeg wrote under the temp name.
         if (existsSync(tempPath)) unlinkSync(tempPath);
+        pathsInUse.delete(target);
         release();
       }
     } finally {
-      stagedInputs.delete(checkedPath);
+      pathsInUse.delete(checkedPath);
       try {
         await copied?.close();
       } finally {
@@ -1405,8 +1410,8 @@ async function transcodeToCache(
 }
 
 /**
- * Where a new copy goes, and a copy already made for it. A copy made without the Windows lock never answers for, or
- * from, a lock-verified one: it has its own name and no content index.
+ * Where a new copy goes (named by its bytes, so its pieces carry over to another path), and one already made. A copy
+ * made without the Windows lock never answers for, or from, a lock-verified one: own name, no content index.
  */
 async function copyTarget(
   projectDir: string,
@@ -1414,8 +1419,9 @@ async function copyTarget(
   staged: StagedCopy,
   contentKey: string,
 ): Promise<{ target: string; contentIndex: string | null; made: string | null }> {
+  const contentPath = join(dirname(cachePath), `${contentKey}${extname(cachePath)}`);
   if (staged.unlocked) {
-    const target = unlockedCopyPath(cachePath);
+    const target = unlockedCopyPath(contentPath);
     return {
       target,
       contentIndex: null,
@@ -1425,7 +1431,7 @@ async function copyTarget(
   const contentIndex = contentIndexPath(dirname(cachePath), contentKey);
   const made = await readCopyIndex(projectDir, contentIndex);
   if (made) await writeCopyIndex(fastIndexPath(cachePath), made);
-  return { target: cachePath, contentIndex, made };
+  return { target: contentPath, contentIndex, made };
 }
 
 /** Another 64-hex name in the same folder, so the cache's sweeps and piece names still fit it. */
