@@ -27,8 +27,9 @@ import {
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "fs";
 import { join, dirname, resolve, basename, relative, sep } from "path";
-import { parseHTML } from "linkedom";
-import { bundledScript } from "./bundledScripts.js";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { compositionRootSize } from "@hyperframes/parsers";
+import { bundledGsapStandIn, bundledScript } from "./bundledScripts.js";
 import {
   inlineScriptBlocks,
   remoteSrcUrls,
@@ -66,6 +67,7 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
   emitVariablesByCompScript,
   inlineSubCompositions as inlineSubCompositionsShared,
@@ -134,6 +136,7 @@ import {
   NotMediaPayloadError,
   parseMasterFxChain,
   probeMediaProfile,
+  resolveRestrictPageNetwork,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -564,6 +567,106 @@ export function detectThreeDTransformUsage(html: string): boolean {
   return THREE_D_CONTEXT_PATTERN.test(html);
 }
 
+type AncestorStep = { compound: string; child: boolean };
+const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[^])?/y;
+
+/**
+ * Each selector of a list as plain compounds, pseudo-classes, pseudo-elements and sibling steps dropped:
+ * each drop only widens the match, and a plain compound matches in bounded time. null when unbalanced.
+ */
+function ancestorSelectorSteps(list: string): AncestorStep[][] | null {
+  const selectors: AncestorStep[][] = [];
+  let steps: AncestorStep[] = [];
+  let combinators: (string | null)[] = [];
+  let compound = "";
+  let open = false;
+  let combinator: string | null = null;
+  const skipGroup = (at: number, close: string): number => {
+    let depth = 0;
+    for (let i = at; i < list.length; i++) {
+      const ch = list[i]!;
+      if (ch === "\\") i++;
+      else if (ch === '"' || ch === "'") {
+        const end = list.indexOf(ch, i + 1);
+        if (end < 0) return -1;
+        i = end;
+      } else if (ch === list[at]) depth++;
+      else if (ch === close && --depth === 0) return i;
+    }
+    return -1;
+  };
+  const flush = () => {
+    if (!open) return;
+    if ((combinator === "+" || combinator === "~") && steps.length > 0) {
+      steps.pop();
+      combinator = combinators.pop() ?? null;
+    }
+    steps.push({ compound: compound || "*", child: combinator === ">" });
+    combinators.push(combinator);
+    compound = "";
+    open = false;
+    combinator = null;
+  };
+  for (let i = 0; i <= list.length; i++) {
+    const ch = list[i];
+    if (ch === undefined || ch === ",") {
+      flush();
+      if (steps.length) selectors.push(steps);
+      steps = [];
+      combinators = [];
+      combinator = null;
+    } else if (ch === "\\") {
+      CSS_ESCAPE.lastIndex = i;
+      const escape = CSS_ESCAPE.exec(list)![0];
+      compound += escape;
+      i += escape.length - 1;
+      open = true;
+    } else if (ch === "[") {
+      const end = skipGroup(i, "]");
+      if (end < 0) return null;
+      compound += list.slice(i, end + 1);
+      open = true;
+      i = end;
+    } else if (ch === ":") {
+      while (/[:\w-]/.test(list[i + 1] ?? "")) i++;
+      if (list[i + 1] === "(") i = skipGroup(i + 1, ")");
+      if (i < 0) return null;
+      open = true;
+    } else if (/\s/.test(ch)) {
+      flush();
+      if (steps.length) combinator ??= " ";
+    } else if (ch === ">" || ch === "+" || ch === "~") {
+      flush();
+      combinator = ch;
+    } else if (ch === "(" || ch === ")" || ch === "]") {
+      return null;
+    } else {
+      compound += ch;
+      open = true;
+    }
+  }
+  return selectors;
+}
+
+/** Whether the steps select one of `ancestors` (nearest first), at most steps x ancestors plain matches. */
+function matchesAnAncestor(steps: AncestorStep[], ancestors: Element[]): boolean {
+  let reach = ancestors.map((el) => el.matches(steps[0]!.compound));
+  for (const step of steps.slice(1)) {
+    let above = false;
+    const next = ancestors.map(() => false);
+    for (let j = ancestors.length - 1; j >= 0; j--) {
+      const placed = step.child ? reach[j + 1] === true : above;
+      next[j] = placed && ancestors[j]!.matches(step.compound);
+      above ||= reach[j]!;
+    }
+    reach = next;
+  }
+  return reach.includes(true);
+}
+
+const MAX_ROOT_ANCESTORS = 256;
+const MAX_ANCESTOR_SELECTOR_CHECKS = 100_000;
+
 /**
  * Background-image signals on ancestors of the composition root.
  * drawElementImage only paints the captured subtree; drawElementService's
@@ -587,28 +690,29 @@ export function detectAncestorBackgroundImage(html: string): boolean {
   if (document.documentElement && !ancestors.includes(document.documentElement)) {
     ancestors.push(document.documentElement);
   }
+  // Past these bounds the answer is "yes": the baseline capture route paints any background.
+  if (ancestors.length > MAX_ROOT_ANCESTORS) return true;
+  let selectorChecks = 0;
   // Inline styles on the ancestor chain.
   for (const el of ancestors) {
     const style = el.getAttribute("style");
     if (style && hasBackgroundImageDeclaration(`{${style}}`)) return true;
   }
-  // <style> rules: any rule carrying an image-painting background declaration
-  // whose selector resolves to an ancestor of the root. Selector matching goes
-  // through querySelectorAll so class/id/compound selectors on wrappers are
-  // covered, not just literal `body`/`html`.
+  // <style> rules whose image background selects an ancestor of the root, by
+  // Element.matches, so class/id/compound selectors on wrappers count too.
   for (const styleEl of document.querySelectorAll("style")) {
     const css = styleEl.textContent ?? "";
     for (const { parts: rule } of cssRuleMatches(css)) {
       const [, selectorList, declarations] = rule;
       if (!hasBackgroundImageDeclaration(`{${declarations}}`)) continue;
-      for (const selector of selectorList.split(",")) {
-        const sel = selector.trim();
-        if (!sel || sel.startsWith("@")) continue;
-        if (/^(?:html|:root)$/i.test(sel)) return true;
+      if (selectorList.trim().startsWith("@")) continue;
+      const selectors = ancestorSelectorSteps(selectorList);
+      if (!selectors) return true;
+      for (const steps of selectors) {
+        selectorChecks += steps.length * ancestors.length;
+        if (selectorChecks > MAX_ANCESTOR_SELECTOR_CHECKS) return true;
         try {
-          for (const matched of document.querySelectorAll(sel)) {
-            if (ancestors.includes(matched)) return true;
-          }
+          if (matchesAnAncestor(steps, ancestors)) return true;
         } catch {
           // Selector syntax linkedom can't parse (e.g. vendor pseudo) — skip.
         }
@@ -735,7 +839,7 @@ async function resolveMediaDuration(
     if (!filePath.startsWith("/")) filePath = join(baseDir, filePath);
     if (
       escapesAssetRoot(filePath, assetRoot) ||
-      isPrivateUnderAssetRoots(filePath, [projectDir, downloadDir])
+      isPrivateUnderAssetRoots(filePath, [projectDir, downloadDir], assetRoot === undefined)
     ) {
       return { duration: null, resolvedPath: filePath };
     }
@@ -1096,7 +1200,7 @@ async function parseSubCompositions(
  * Chromium's `load` event and `networkidle2` correctly track them, preventing
  * font-swap artifacts during frame capture.
  */
-function promoteCssImportsToLinkTags(html: string): string {
+function promoteCssImportsToLinkTags(html: string, budget: CompositionExpansionBudget): string {
   const { document } = parseHTML(html);
   const head = document.querySelector("head");
   if (!head) return html;
@@ -1107,18 +1211,16 @@ function promoteCssImportsToLinkTags(html: string): string {
 
   for (const styleEl of styleEls) {
     const original = styleEl.textContent || "";
-    let modified = original;
-    let match: RegExpExecArray | null;
-    importRe.lastIndex = 0;
-    while ((match = importRe.exec(original)) !== null) {
+    const rulesBetweenImports: string[] = [];
+    let keptTo = 0;
+    for (const match of original.matchAll(importRe)) {
       const url = match[1] ?? "";
       if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
-      if (seenUrls.has(url)) {
-        modified = modified.replace(match[0], "");
-        continue;
-      }
+      rulesBetweenImports.push(original.slice(keptTo, match.index));
+      keptTo = match.index + match[0].length;
+      if (seenUrls.has(url)) continue;
       seenUrls.add(url);
-      modified = modified.replace(match[0], "");
+      budget.chargeElements(ENTRY_PAGE, 2);
 
       const preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
@@ -1131,8 +1233,8 @@ function promoteCssImportsToLinkTags(html: string): string {
       link.setAttribute("href", url);
       head.appendChild(link);
     }
-    if (modified !== original) {
-      styleEl.textContent = modified;
+    if (keptTo > 0) {
+      styleEl.textContent = rulesBetweenImports.join("") + original.slice(keptTo);
     }
   }
 
@@ -1292,6 +1394,7 @@ function inlineSubCompositions(
   budget: CompositionExpansionBudget,
 ): { html: string; variablesByComp: Record<string, Record<string, unknown>> } {
   const { document } = parseHTML(html);
+  dropAuthoredCompositionFiles(document);
   budget.chargeElements(ENTRY_PAGE, document.querySelectorAll("*").length);
   const head = document.querySelector("head");
   const body = document.querySelector("body");
@@ -1579,20 +1682,70 @@ function operatorGsapMirror(): string | undefined {
   }
 }
 
+/** The files `gsapCdnDist` names under a mirror: `gsap@<version>/dist/<file>.js`, nothing else. */
+const MIRROR_GSAP_FILE = /^gsap@\d+(?:\.\d+)*\/dist\/[A-Za-z0-9][\w-]*(?:\.[\w-]+)*\.js$/;
+
+/** Only a GSAP distribution file the compiler would itself name under the operator's mirror skips the address checks. */
+export function isOperatorMirrorGsapUrl(src: string, mirror: string | undefined): boolean {
+  if (!mirror || /[?#%\\]/.test(src) || !URL.canParse(src)) return false;
+  const url = new URL(src);
+  if (url.search || url.hash || !url.href.startsWith(mirror)) return false;
+  return MIRROR_GSAP_FILE.test(url.href.slice(mirror.length));
+}
+
+let warnedRestrictedMirror = false;
+
+/** On a restricted render network the mirror must pass the same public-address checks as any other script. */
+function mirrorExemptionAllowed(): boolean {
+  if (!resolveRestrictPageNetwork()) return true;
+  if (!warnedRestrictedMirror) {
+    warnedRestrictedMirror = true;
+    defaultLogger.warn(
+      "[Compiler] PRODUCER_RESTRICT_PAGE_NETWORK is on, so HYPERFRAMES_GSAP_BASE_URL is fetched only from a public HTTPS address.",
+    );
+  }
+  return false;
+}
+
+async function readCappedBody(response: Response, src: string): Promise<Uint8Array> {
+  const tooLarge = () => new Error(`Script over 16 MiB: ${src}`);
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_SCRIPT_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > MAX_SCRIPT_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function downloadScript(
   src: string,
   mirror: string | undefined,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
-  if (mirror && new URL(src).href.startsWith(mirror)) {
-    const response = await fetch(src, {
+  if (isOperatorMirrorGsapUrl(src, mirror) && mirrorExemptionAllowed()) {
+    const response = await fetch(new URL(src).href, {
       redirect: "error",
       signal: AbortSignal.any([AbortSignal.timeout(15_000), signal]),
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status} for ${src}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_SCRIPT_BYTES) throw new Error(`Script over 16 MiB: ${src}`);
-    return bytes;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${response.status} for ${src}`);
+    }
+    return readCappedBody(response, src);
   }
   return fetchPublicHttpsBytes(src, { maxBytes: MAX_SCRIPT_BYTES, timeoutMs: 15_000, signal });
 }
@@ -1659,6 +1812,9 @@ export async function inlineExternalScripts(
   });
   const remote = new Set(externalScripts.filter((_, i) => !local[i]).map(({ src }) => src));
   assertRemoteFetchCount("scripts", remote.size);
+  const pinned = new Set(
+    externalScripts.filter(({ el }) => el.getAttribute("integrity")).map(({ src }) => src),
+  );
 
   const mirror = operatorGsapMirror();
   const limit = createConcurrencyLimit(MAX_CONCURRENT_SCRIPT_FETCHES);
@@ -1683,7 +1839,17 @@ export async function inlineExternalScripts(
     if (!bytes) {
       bytes = limit(async () => {
         fetchSignal.throwIfAborted();
-        const downloaded = await downloadScript(src, mirror, fetchSignal);
+        const downloaded = await downloadScript(src, mirror, fetchSignal).catch(
+          (error: unknown) => {
+            // GSAP keeps its API within a major version, so a blocked CDN's 3.x file runs as the host's 3.x.
+            const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
+            if (!standIn) throw error;
+            defaultLogger.warn(
+              `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+            );
+            return standIn;
+          },
+        );
         charge(downloaded.byteLength);
         return downloaded;
       }, fetchSignal);
@@ -1885,7 +2051,9 @@ async function downloadAndRewriteUrls(
 
   let result = html;
   for (const [url, relPath] of urlToRelPath) {
-    result = result.replaceAll(`"${url}"`, `"${relPath}"`).replaceAll(`'${url}'`, `'${relPath}'`);
+    result = result
+      .replaceAll(`"${url}"`, () => `"${relPath}"`)
+      .replaceAll(`'${url}'`, () => `'${relPath}'`);
     if (extraRewrite) result = extraRewrite(result, url, relPath);
   }
 
@@ -2016,7 +2184,7 @@ export async function localizeRemoteBackgroundImages(
     assets,
     // Quoted url('..')/url("..") are rewritten by downloadAndRewriteUrls' default
     // replaceAll; this handles the unquoted url(https://..) form.
-    (h, url, rel) => h.replaceAll(`url(${url})`, `url(${rel})`),
+    (h, url, rel) => h.replaceAll(`url(${url})`, () => `url(${rel})`),
   );
 }
 
@@ -2102,8 +2270,15 @@ function matchingBraces(css: string): Map<number, number> {
 }
 
 /** The address of a stylesheet link this compile inlines the font rules of, if it is one. */
-function remoteFontStylesheetHref(tag: string): string | undefined {
-  const href = /\bhref=["']([^"']+)["']/i.exec(tag)?.[1];
+const attributeInAnyCase = (el: Element, name: string) =>
+  [...el.attributes].find((attribute) => attribute.name.toLowerCase() === name)?.value;
+
+const WHERE_A_BROWSER_LOADS_NO_LINK = "noscript, iframe, noembed, noframes, plaintext, svg, math";
+
+function remoteFontStylesheetHref(link: Element): string | undefined {
+  if (attributeInAnyCase(link, "rel")?.toLowerCase() !== "stylesheet") return undefined;
+  if (link.closest(WHERE_A_BROWSER_LOADS_NO_LINK)) return undefined;
+  const href = attributeInAnyCase(link, "href");
   if (!href || !/^https?:\/\//i.test(href) || isGoogleFontsUrl(href)) return undefined;
   return href;
 }
@@ -2123,9 +2298,12 @@ async function inlineExternalFontStylesheets(
   budget = new CompositionExpansionBudget(),
   signal?: FetchSignal,
 ): Promise<string> {
+  if (!/<link\b/i.test(html)) return html;
+  const { document } = parseHTML(html);
+  const linkElements = [...document.querySelectorAll("link")];
   const hrefs = new Set<string>();
-  for (const { parts } of stylesheetLinkMatches(html)) {
-    const href = remoteFontStylesheetHref(parts[0]);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     if (href) hrefs.add(href);
   }
   if (hrefs.size === 0) return html;
@@ -2141,7 +2319,8 @@ async function inlineExternalFontStylesheets(
     const css = await fetchExternalStylesheetCss(href, fetchSignal);
     const fontFaceBlocks = css ? extractFontFaceBlocks(css) : [];
     if (fontFaceBlocks.length === 0) return;
-    const inlineStyle = `<style>/* Inlined external font stylesheet */\n${fontFaceBlocks.join("\n")}\n</style>`;
+    const fontCssWithLtAsCssEscape = fontFaceBlocks.join("\n").replace(/</g, "\\3c ");
+    const inlineStyle = `/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n`;
     try {
       budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     } catch (error) {
@@ -2160,15 +2339,18 @@ async function inlineExternalFontStylesheets(
   if (stop.signal.aborted) throw stop.signal.reason;
 
   const placed = new Set<string>();
-  return replaceMatches(html, stylesheetLinkMatches(html), (tag) => {
-    const href = remoteFontStylesheetHref(tag);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     const inlineStyle = href ? inlineByHref.get(href) : undefined;
-    if (!href || !inlineStyle) return tag;
+    if (!href || !inlineStyle) continue;
     // The first copy was charged when it arrived; each repeat adds the whole sheet again.
     if (placed.has(href)) budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     placed.add(href);
-    return inlineStyle;
-  });
+    const style = document.createElement("style");
+    style.textContent = inlineStyle;
+    link.replaceWith(style);
+  }
+  return placed.size === 0 ? html : document.toString();
 }
 
 // Families a linked project stylesheet declares with an @font-face file the project ships.
@@ -2255,7 +2437,15 @@ function localizeFontFaceUrls(
     "Remote font download failed",
     "Localized remote font face(s)",
     assets,
-    (h, url, relPath) => h.replaceAll(`url(${url})`, `url("${relPath}")`),
+    (h, url, relPath) =>
+      replaceMatches(h, styleBlockMatches(h), (style, css) =>
+        replaceInner(
+          style,
+          css,
+          "</style>".length,
+          css.replaceAll(`url(${url})`, () => `url("${relPath}")`),
+        ),
+      ),
   );
 }
 
@@ -2544,7 +2734,7 @@ function rebaseDirectEntryAssetPaths(
 
 export const MAX_VARIABLE_MEDIA_SRC_BYTES = 8 * 1024;
 // oxlint-disable-next-line no-control-regex
-const MEDIA_SRC_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const MEDIA_SRC_NON_URL_CHARS = /[\u0000-\u001f\u007f<>]/;
 
 /**
  * Point each `data-var-src` video/audio at the clip its variable names, so the length and sound read below
@@ -2569,7 +2759,7 @@ function bindVariableMediaSources(
     const bound = boundMediaSrc(el, values);
     if (bound === null) continue;
     const src = bound.trim();
-    if (src.length > MAX_VARIABLE_MEDIA_SRC_BYTES || MEDIA_SRC_CONTROL_CHARS.test(src)) {
+    if (src.length > MAX_VARIABLE_MEDIA_SRC_BYTES || MEDIA_SRC_NON_URL_CHARS.test(src)) {
       log?.warn("[Compiler] Refused a variable media source that cannot be a URL", {
         length: src.length,
       });
@@ -2715,7 +2905,7 @@ async function compileWithAssets(
     ]));
   // Remote font stylesheets join the page first, or the font check below cannot see them.
   const fontSheetHtml = await inlineExternalFontStylesheets(
-    promoteCssImportsToLinkTags(sanitizedHtml),
+    promoteCssImportsToLinkTags(sanitizedHtml, budget),
     budget,
     remoteFetches,
   );
@@ -2725,7 +2915,7 @@ async function compileWithAssets(
   );
 
   const coalescedHtml = await injectDeterministicFontFaces(normalizedFontHtml, {
-    logger: defaultLogger,
+    logger: options.log ?? defaultLogger,
     failClosedFontFetch: options.failClosedFontFetch === true,
     allowSystemFontCapture: options.allowSystemFontCapture,
     projectFontFamilies: projectStylesheetFontFamilies(fontSheetHtml, projectDir),
@@ -2794,6 +2984,7 @@ async function compileWithAssets(
     cacheDir: options.animatedGifCacheDir,
     sourceAssets: remoteImageAssets,
     timeoutMs: options.ffmpegProcessTimeout,
+    signal: options.abortSignal,
     allowOutsideFiles: assetRoot === undefined,
   });
   if (preparedHeifImages.length > 0) {
@@ -2811,6 +3002,7 @@ async function compileWithAssets(
     cacheDir: options.animatedGifCacheDir,
     sourceAssets: gifSourceAssets,
     timeoutMs: options.ffmpegProcessTimeout,
+    signal: options.abortSignal,
     allowOutsideFiles: assetRoot === undefined,
   });
   if (preparedGifs.length > 0) {
@@ -2880,7 +3072,7 @@ async function compileWithAssets(
       namesAnotherNetworkRoot(projectDir, videoPath) ||
       !existsSync(videoPath) ||
       escapesAssetRoot(videoPath, assetRoot) ||
-      isPrivateUnderAssetRoots(videoPath, [projectDir, downloadDir])
+      isPrivateUnderAssetRoots(videoPath, [projectDir, downloadDir], assetRoot === undefined)
     )
       continue;
     advised.add(videoPath);
@@ -2912,8 +3104,7 @@ async function compileWithAssets(
   const { document } = parseHTML(html);
   const rootEl = document.querySelector("[data-composition-id]");
 
-  const width = rootEl ? parseInt(rootEl.getAttribute("data-width") || "1080", 10) : 1080;
-  const height = rootEl ? parseInt(rootEl.getAttribute("data-height") || "1920", 10) : 1920;
+  const { width, height } = compositionRootSize(rootEl);
 
   // Static duration (may be 0 if set at runtime by GSAP)
   const staticDuration = rootEl

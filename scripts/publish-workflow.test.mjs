@@ -166,7 +166,10 @@ esac
         ...push(history.push, history.total),
         FAKE_REVIEWS: JSON.stringify(reviews),
         FAKE_COMMITS: JSON.stringify(history.commits),
-        FAKE_PULL: JSON.stringify({ commits: history.listed ?? history.commits.length }),
+        FAKE_PULL: JSON.stringify({
+          ...history.byNumber,
+          commits: history.listed ?? history.commits.length,
+        }),
         FAKE_ACTIVITY: JSON.stringify(history.activity),
         FAKE_EVENTS: JSON.stringify(history.events),
         FAKE_PERMISSIONS: history.permissions,
@@ -222,6 +225,22 @@ esac
       run([], releaseSubject).status,
       1,
       "a release commit whose PR is not listed yet fails, never skips",
+    );
+    // GitHub links a merge commit to its PR seconds after the merge; the subject's own number is read at once.
+    assert.deepEqual(run([], releaseSubject, approved, { byNumber: pull() }), {
+      status: 0,
+      outputs: { sha, version: "0.9.61", source: "release-pr", ref: "release/v0.9.61" },
+    });
+    assert.deepEqual(
+      run([pull()], releaseSubject, approved, { byNumber: pull() }).outputs.ref,
+      "release/v0.9.61",
+      "the same PR from both lookups is one release",
+    );
+    assert.equal(
+      run([], releaseSubject, approved, { byNumber: pull({ merge_commit_sha: "b".repeat(40) }) })
+        .status,
+      1,
+      "a subject naming a PR merged as another commit is no release",
     );
     assert.equal(
       run([], { ...releaseSubject, HEAD_MESSAGE: "fix: name chore: release v1 in the docs" })
@@ -375,6 +394,12 @@ esac
       run([], main, approved, batched([])).status,
       1,
       "a release commit below the tip that GitHub has not linked yet fails, never skips",
+    );
+    assert.deepEqual(
+      run([], main, approved, { ...batched([]), byNumber: pull({ merge_commit_sha: release }) })
+        .outputs.sha,
+      release,
+      "a release commit below the tip is found by its subject's number before GitHub links it",
     );
     assert.equal(
       run([], main, approved, batched([pull({ merge_commit_sha: release })], 300)).status,
@@ -543,6 +568,54 @@ test("the Lambda handler zip is pinned before packing and attached before npm pu
   assert.doesNotMatch(attach.run, /--clobber/);
 });
 
+/** The steps a job runs, with each local composite action's own steps in place of its `uses`. */
+function stepsWithLocalActions(steps) {
+  return steps.flatMap((step) => {
+    if (!step.uses?.startsWith("./")) return [step];
+    const action = parse(
+      readFileSync(new URL(`../${step.uses.slice(2)}/action.yml`, import.meta.url), "utf8"),
+    );
+    return stepsWithLocalActions(action.runs?.steps ?? []);
+  });
+}
+
+test("no release job restores an Actions cache, which any run on main can write", () => {
+  for (const [name, job] of Object.entries(config.jobs)) {
+    const cached = stepsWithLocalActions(job.steps ?? []).filter((step) =>
+      /^actions\/cache(\/restore)?@/.test(step.uses ?? ""),
+    );
+    assert.deepEqual(cached, [], `${name} restores an Actions cache`);
+  }
+});
+
+test("pack always builds its own bundle, and publish takes only that bundle", () => {
+  assert.equal(pack.outputs.bundle_id, "${{ steps.bundle.outputs.artifact-id }}");
+  for (const step of pack.steps) {
+    assert.ok(
+      !/previous_bundle/.test(JSON.stringify(step)),
+      `pack step reuses a bundle: ${step.name ?? step.uses}`,
+    );
+    if (step.uses?.startsWith("actions/download-artifact@"))
+      assert.notEqual(
+        step.with?.name,
+        "release-bundle",
+        "pack downloads a release-bundle it did not build",
+      );
+  }
+  const upload = pack.steps.find((step) => step.id === "bundle");
+  assert.equal(upload.with.name, "release-bundle");
+  // A release-bundle that another job uploaded first makes this upload fail, so the release stops.
+  assert.equal(upload.with.overwrite, false);
+  assert.equal(upload.if, undefined);
+  const download = publish.steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/download-artifact@") &&
+      /release-bundle/.test(step.with?.path ?? ""),
+  );
+  assert.equal(download.with["artifact-ids"], "${{ needs.pack.outputs.bundle_id }}");
+  assert.equal(download.with.name, undefined);
+});
+
 test("packing pins only the freshly built zip and never downloads release assets", () => {
   const step = pack.steps.find((s) => s.name === "Pin Lambda handler zip");
   assert.match(step.run, /ACTUAL_SHA256.*sha256sum/);
@@ -592,7 +665,7 @@ test("the workflow publishes exactly the public workspace packages", () => {
 });
 
 test("release-commit code runs only in a job without secrets", () => {
-  assert.deepEqual(pack.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(pack.permissions, { contents: "read" });
   assert.equal(pack.environment, undefined);
   const packCheckout = pack.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(packCheckout.with["persist-credentials"], false);
@@ -1042,7 +1115,6 @@ function runFindPrevious(step, artifacts) {
 }
 
 for (const [job, name, artifact] of [
-  ["pack", "Find previous release bundle", "release-bundle"],
   ["publish", "Find previous release receipt", "lambda-release-receipt"],
 ]) {
   test(`"${name}" hands the download step a bare artifact id, or nothing on a first attempt`, () => {
@@ -1135,6 +1207,59 @@ test("npm publishes only what the check read: name, version and every file", () 
     renamed.stdout,
     /would publish core\.tgz as @hyperframes\/other@1\.2\.3-alpha\.1, not @hyperframes\/core@1\.2\.3-alpha\.1/,
   );
+});
+
+// fails without the fix: a rerun after a partial publish dry-ran a version npm already held, which npm refuses.
+test("a rerun checks only the tarballs npm does not hold yet, and fails on one npm holds otherwise", () => {
+  const step = stepOf(publish, "Check what npm will publish");
+  const run = (viewResult) => {
+    const temp = mkdtempSync(join(tmpdir(), "hyperframes-npm-rerun-"));
+    try {
+      const bin = join(temp, "bin");
+      mkdirSync(bin);
+      const log = join(temp, "npm.log");
+      writeFileSync(log, "");
+      // npm refuses to dry-run a version it already holds.
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = view ]; then [ -n "$VIEW_RESULT" ] || exit 1; echo "$VIEW_RESULT"; exit 0; fi\necho "npm error code E403" >&2\nexit 1\n`,
+      );
+      chmodSync(join(bin, "npm"), 0o755);
+      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3" });
+      writeFileSync(
+        join(temp, "publish-order.tsv"),
+        `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
+      );
+      const integrity = `sha512-${createHash("sha512")
+        .update(readFileSync(join(temp, "core.tgz")))
+        .digest("base64")}`;
+      const result = runStep(step, {
+        cwd: temp,
+        path: `${bin}:${process.env.PATH}`,
+        env: {
+          VERSION: "1.2.3",
+          DIST_TAG: "latest",
+          VIEW_RESULT: viewResult === "same" ? integrity : viewResult,
+        },
+      });
+      return { ...result, calls: readFileSync(log, "utf8") };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  };
+
+  const identical = run("same");
+  assert.equal(identical.status, 0, identical.stdout + identical.stderr);
+  assert.doesNotMatch(identical.calls, /npm publish/);
+
+  const other = run("sha512-other");
+  assert.equal(other.status, 1);
+  assert.match(other.stdout, /this run did not publish it/);
+  assert.doesNotMatch(other.calls, /npm publish/);
+
+  const fresh = run("");
+  assert.equal(fresh.status, 1);
+  assert.match(fresh.calls, /npm publish .*core\.tgz --dry-run/);
 });
 
 const stepIndex = (job, name) => {

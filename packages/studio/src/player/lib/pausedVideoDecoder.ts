@@ -1,19 +1,23 @@
 import {
   ALL_FORMATS,
+  HLS,
   Input,
+  Logging,
+  LogLevel,
   UrlSource,
   VideoSample,
   VideoSampleSink,
   type Rotation,
 } from "mediabunny";
-import type {
-  PausedVideoFrame,
-  PausedVideoFrameProvider,
-  PausedVideoFrameRequest,
-} from "@hyperframes/core";
+import type { PausedVideoFrame } from "@hyperframes/core";
+import { PAUSED_FRAME_SOURCES } from "@hyperframes/core/runtime/editing-port";
 import { untaggedVideoMatrix } from "@hyperframes/parsers/media-streams";
-import { mediaUrlSourceOptions } from "./mediaFetch";
-import type { IframeWindow } from "./playbackTypes";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+} from "./mediaFetch";
 import {
   previewDecodeTime,
   previewPresentationTime,
@@ -21,7 +25,7 @@ import {
 } from "./previewVideoTime";
 
 const FRAME_BUDGET = 64 * 1024 * 1024;
-const MAX_READERS = 4;
+const MAX_READERS = PAUSED_FRAME_SOURCES;
 const NEARBY_FORWARD_SECONDS = 0.5;
 const ALPHA_DRAIN_WAIT_MS = 2000;
 
@@ -89,7 +93,22 @@ async function asBt601(sample: VideoSample): Promise<VideoSample> {
   });
 }
 
-export function createPausedVideoDecoder(iframe: HTMLIFrameElement): PausedVideoFrameProvider {
+export interface PausedVideoDecodeAsk {
+  source: string;
+  time: number;
+  frameRate?: number;
+  variableFrameRate?: boolean;
+  seekMode?: "drag" | "commit";
+  maxWidth?: number;
+}
+
+export interface PausedVideoDecoder {
+  decode(asks: PausedVideoDecodeAsk[], signal: AbortSignal): Promise<PausedVideoFrame[]>;
+  suspend(): Promise<void>;
+  dispose(): void;
+}
+
+export function createPausedVideoDecoder(): PausedVideoDecoder {
   const readers = new Map<string, Promise<Reader>>();
   const opened = new Map<string, Reader>();
   const opening = new Map<Input, () => void>();
@@ -97,18 +116,6 @@ export function createPausedVideoDecoder(iframe: HTMLIFrameElement): PausedVideo
   const cacheOrder = new Map<Cached, Reader>();
   let bytes = 0;
   let disposed = false;
-
-  const sourceFacts = (source: string) => {
-    let path = new URL(source, location.href).pathname;
-    try {
-      path = decodeURIComponent(path);
-    } catch {}
-    return Object.entries(
-      (iframe.contentWindow as IframeWindow | null)?.__HF_MEDIA_SOURCE_FACTS__ ?? {},
-    )
-      .filter(([suffix]) => path.endsWith(suffix))
-      .sort(([a], [b]) => b.length - a.length)[0]?.[1];
-  };
 
   const trim = (budget = FRAME_BUDGET) => {
     for (const [entry, reader] of cacheOrder) {
@@ -164,9 +171,17 @@ export function createPausedVideoDecoder(iframe: HTMLIFrameElement): PausedVideo
     }, 10000);
   };
   const open = async (source: string): Promise<Reader> => {
+    configureMediabunnyLogging({ Logging, LogLevel });
     const options = mediaUrlSourceOptions("thumbnail");
-    const input = new Input({ source: new UrlSource(source, options), formats: ALL_FORMATS });
-    opening.set(input, options.cancelReads);
+    const input = new Input({
+      source: new UrlSource(source, options),
+      formats: selfContainedFormats({ ALL_FORMATS, HLS }),
+    });
+    let openCancelled = false;
+    opening.set(input, () => {
+      openCancelled = true;
+      options.cancelReads();
+    });
     try {
       const track = await input.getPrimaryVideoTrack();
       if (!track || disposed) throw new Error("Preview video unavailable");
@@ -217,6 +232,7 @@ export function createPausedVideoDecoder(iframe: HTMLIFrameElement): PausedVideo
     } catch (error) {
       input.dispose();
       options.cancelReads();
+      if (openCancelled) throw new DOMException("Preview suspended", "AbortError");
       throw error;
     } finally {
       opening.delete(input);
@@ -379,24 +395,29 @@ export function createPausedVideoDecoder(iframe: HTMLIFrameElement): PausedVideo
       if (signal.aborted || disposed) await closeIterator(reader).catch(() => {});
     }
   };
-  const sourceTiming = (request: PausedVideoFrameRequest, reader: Reader) => {
-    const facts = sourceFacts(request.source);
+  const sourceTiming = (request: PausedVideoDecodeAsk, reader: Reader) => {
     return {
-      frameRate: facts?.frameRate,
-      variableFrameRate: facts?.variableFrameRate,
+      frameRate: request.frameRate,
+      variableFrameRate: request.variableFrameRate,
       sourceLead: reader.lead,
       inputLead: reader.lead,
       timeResolution: reader.ticks,
     };
   };
   const decodeOne = async (
-    request: PausedVideoFrameRequest,
+    request: PausedVideoDecodeAsk,
     signal: AbortSignal,
   ): Promise<PausedVideoFrame> => {
     signal.throwIfAborted();
     const source = request.source;
     if (!source) throw new Error("Preview source unavailable");
-    const reader = await readerFor(source);
+    let reader: Reader;
+    try {
+      reader = await readerFor(source);
+    } catch (error) {
+      if (!signal.aborted && !disposed) reportMediaFetchFailure(error);
+      throw error;
+    }
     try {
       const timing = sourceTiming(request, reader);
       const job = reader.tail.then(() => readFrame(reader, request.time, timing, signal));
@@ -421,6 +442,9 @@ export function createPausedVideoDecoder(iframe: HTMLIFrameElement): PausedVideo
           scheduleIdle(reader);
         },
       };
+    } catch (error) {
+      if (!signal.aborted && !disposed && !reader.disposed) reportMediaFetchFailure(error);
+      throw error;
     } finally {
       reader.users--;
       scheduleIdle(reader);

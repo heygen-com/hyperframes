@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Browser, Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { NO_PATH_TWEEN_META } from "@hyperframes/core/gsap-cdn";
 import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
 import {
   buildStudioBundle,
@@ -11,11 +12,14 @@ import {
   type Preview,
   type Studio,
 } from "../../tests/sealedPreviewHarness";
+import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
-const STUDIO_MARK = '<meta name="hyperframes-studio-preview" content="1" />';
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
+// A srcdoc preview has no origin of its own, so its plugin comes from a configured mirror, as Studio configures one.
+const STUDIO_MARK =
+  '<meta name="hyperframes-studio-preview" content="1" />' +
+  '<meta name="hyperframes-gsap-base-url" content="https://fixture.hyperframes.test/npm" />';
 let browser: Browser;
 let studioBundle: string;
 
@@ -51,8 +55,8 @@ function timeline(key: "main" | "other", name: string, x: number, motion = false
   })();${motion ? "\n// motionPath: held until the plugin loads" : ""}`;
 }
 
-/** A Studio preview page with two timelines, "main" and "other", GSAP and the runtime inline. */
-function previewHtml(): string {
+/** A Studio preview page with two timelines, "main" (`main`'s script tag) and "other", GSAP and the runtime inline. */
+function previewHtml(main = `<script>${timeline("main", "file", 120)}</script>`): string {
   const gsap = readFileSync(require.resolve("gsap/dist/gsap.min.js"), "utf8");
   const runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
   const box = (id: string, track: number, style: string) =>
@@ -65,11 +69,36 @@ function previewHtml(): string {
       ${box("target", 1, "left: 100px; top: 100px")}${box("b", 2, "left: 600px; top: 100px")}
       <div id="c" data-hf-id="c" class="clip box" data-start="0" data-duration="4" data-track-index="3" style="left: 0px; top: 500px"></div>
     </div>
-    <script>${gsap}</script><script>${timeline("main", "file", 120)}</script><script>${timeline("other", "file", 120)}</script>
+    <script>${gsap}</script>${main}<script>${timeline("other", "file", 120)}</script>
     <script>${runtime}</script></body></html>`;
 }
 
 const openPreview = (mode: string) => openSharedPreview(browser, studioBundle, previewHtml(), mode);
+
+/** Studio's undo of #c's left back to `left`, with the timeline script the same on both sides. */
+const undoLeftOfC = (page: Page, left: number) =>
+  page.evaluate(
+    (l, script) => {
+      const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+      const c = (at: number) =>
+        `<div id="c" data-hf-id="c" class="clip box" style="left: ${at}px; top: 500px"></div>`;
+      const file = (at: number) =>
+        `<html><body><div id="root" data-composition-id="main">${c(at)}</div><script>${script}</script></body></html>`;
+      const files = { "index.html": { previous: file(0), restored: file(l) } };
+      const reload = () => ((window as unknown as { __reloads?: number }).__reloads = 1);
+      return studio.applyUndoRestoreToPreview(
+        document.querySelector("iframe"),
+        null,
+        files,
+        2,
+        reload,
+      );
+    },
+    left,
+    timeline("main", "file", 120),
+  );
+const reloads = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __reloads?: number }).__reloads ?? 0);
 
 /** Studio's re-run of `script` at `time`: its answer now, or with `late`, "reload" if Studio falls back later. */
 function rerun(page: Page, script: string, time: number, restore: unknown[] = [], late = false) {
@@ -160,7 +189,7 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
         document.querySelector("iframe")!.contentWindow!.postMessage(msg, "*");
       }, action);
     await control("play");
-    await expect.poll(p.time).toBeGreaterThan(1);
+    await expect.poll(p.time, { timeout: 3_000 }).toBeGreaterThan(1);
     await control("pause");
     await p.frame.waitForFunction(
       () => !(window as unknown as { __player: { isPlaying(): boolean } }).__player.isPlaying(),
@@ -169,7 +198,7 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
     await p.frame.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
-    pausedAt = Math.round((await p.time()) * 100) / 100;
+    pausedAt = await p.time();
   },
   // Studio's editing port gives a request 5 s (editingPort.ts); the plugin stays held past that.
   late: () => new Promise((done) => setTimeout(done, 5_500)),
@@ -229,7 +258,7 @@ async function play(mode: string, steps: Step[]) {
   const sealed = mode === "sealed";
   pausedAt = undefined;
   const preview = await openPreview(mode);
-  const { page, frame, held, seek, time } = preview;
+  const { page, frame, pluginRequested, seek, time } = preview;
   await seek(4);
   if (!sealed) await restoreLeftOfC(preview, sealed, 1);
   const older = rerun(
@@ -239,7 +268,7 @@ async function play(mode: string, steps: Step[]) {
     sealed ? restoreC(1) : [],
     true,
   );
-  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await pluginRequested;
   for (const step of steps) await STEPS[step](preview, sealed);
   const answer = await Promise.race([older, Promise.resolve("kept")]);
   const state = await frame.evaluate(() => {
@@ -251,12 +280,16 @@ async function play(mode: string, steps: Step[]) {
       x: Math.round(new DOMMatrix(getComputedStyle(target).transform).m41),
     };
   });
-  const at = Math.round((await time()) * 100) / 100;
+  const now = await time();
+  const at = Math.round(now * 100) / 100;
   const outcome = {
     answer,
     ...state,
     at,
-    ...(pausedAt === undefined ? {} : { moved: Math.abs(at - pausedAt) > 1 / 30, pausedAt }),
+    // The swap seeks to the frame at or below the paused time; only a whole frame or more is a move.
+    ...(pausedAt === undefined
+      ? {}
+      : { moved: Math.abs(now - pausedAt) >= 1 / 30, pausedAt: Math.round(pausedAt * 100) / 100 }),
   };
   await page.close();
   return outcome;
@@ -300,21 +333,120 @@ describe.each(MODES)("a re-run waiting for the MotionPath plugin, %s", (mode) =>
   });
 });
 
+const PATH_TWEEN = `(function () {
+  window.__timelines = window.__timelines || {};
+  var tl = gsap.timeline({ paused: true });
+  tl.to("#target", { motionPath: { path: [{ x: 0, y: 0 }, { x: 50, y: 0 }] }, duration: 4, ease: "none" }, 0);
+  window.__timelines["main"] = tl;
+})();`;
+const PATH_TWEEN_URL = "https://fixture.hyperframes.test/path-tween.js";
+
+/** Studio meeting a freshly loaded preview: the same-origin preload (NLEContext), then the editing port. */
+const connect = (page: Page) =>
+  page.evaluate(async () => {
+    const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+    const iframe = document.querySelector("iframe")!;
+    studio.ensureMotionPathPluginLoaded(iframe);
+    await studio.previewRequest(iframe, "runtime-snapshot", {});
+  });
+const pluginScripts = ({ frame }: Preview) =>
+  frame.evaluate(() => document.querySelectorAll('script[src*="MotionPathPlugin"]').length);
+
 // Parity: a same-origin preview gets the plugin on load (NLEContext), and a sealed one when Studio connects.
 it.each(MODES)(
   "the first motion-path re-run after load finds the plugin loaded (%s)",
   async (mode) => {
-    const { page, frame, release } = await openPreview(mode);
+    const { page, frame, release } = await openSharedPreview(
+      browser,
+      studioBundle,
+      previewHtml(`<script>${PATH_TWEEN}</script>`),
+      mode,
+    );
     await release(200);
-    await page.evaluate(async () => {
-      const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
-      const iframe = document.querySelector("iframe")!;
-      studio.ensureMotionPathPluginLoaded(iframe);
-      await studio.previewRequest(iframe, "runtime-snapshot", {});
-    });
+    await connect(page);
     await frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
     expect(await rerun(page, timeline("main", "older", 60, true), 1)).toBe("applied");
     await page.close();
+  },
+);
+
+// fails without the fix: the preload read only inline scripts, so this page's plugin was never requested.
+it.each(MODES)(
+  "a path tween from an external script gets the plugin when Studio connects (%s)",
+  async (mode) => {
+    const preview = await openSharedPreview(
+      browser,
+      studioBundle,
+      previewHtml(`<script src="${PATH_TWEEN_URL}"></script>`),
+      mode,
+      { [PATH_TWEEN_URL]: PATH_TWEEN },
+    );
+    await preview.release(200);
+    await connect(preview.page);
+    expect(await pluginScripts(preview)).toBe(1);
+    await preview.frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
+    await preview.page.close();
+  },
+);
+
+const LATE_PATH_TWEEN = `(function () {
+  window.__timelines = window.__timelines || {};
+  var tl = gsap.timeline({ paused: true });
+  window.__timelines["main"] = tl;
+  window.buildPathTween = function () {
+    tl.to("#target", { motionPath: { path: [{ x: 0, y: 0 }, { x: 50, y: 0 }] }, duration: 4, ease: "none" }, 0);
+  };
+})();`;
+
+const LATE_TWEEN_CASES = MODES.flatMap((mode) =>
+  [PATH_TWEEN_URL, "https://fixture.hyperframes.test/authored/gsap.js"].map(
+    (url) => [mode, url] as const,
+  ),
+);
+
+// fails without the fix: an external script that builds its first path tween after connect, named gsap.js, got no
+// plugin and stayed at 0.
+it.each(LATE_TWEEN_CASES)(
+  "a path tween an external script builds after connect plays (%s, %s)",
+  async (mode, url) => {
+    const preview = await openSharedPreview(
+      browser,
+      studioBundle,
+      previewHtml(`<script src="${url}"></script>`),
+      mode,
+      { [url]: LATE_PATH_TWEEN },
+    );
+    await preview.release(200);
+    await connect(preview.page);
+    await preview.frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
+    await preview.frame.evaluate(() =>
+      (window as unknown as { buildPathTween(): void }).buildPathTween(),
+    );
+    await preview.seek(4);
+    const x = await preview.frame.evaluate(() =>
+      Number(
+        (
+          window as unknown as { gsap: { getProperty(t: string, p: string): unknown } }
+        ).gsap.getProperty("#target", "x"),
+      ),
+    );
+    expect(x).toBeCloseTo(50, 0);
+    await preview.page.close();
+  },
+);
+
+// fails without the fix: every preview Studio connected to requested the plugin.
+it.each(MODES)(
+  "a page the preview builder marked as path-free requests no plugin (%s)",
+  async (mode) => {
+    const marked = previewHtml().replace(
+      STUDIO_MARK,
+      `${STUDIO_MARK}<meta name="${NO_PATH_TWEEN_META}">`,
+    );
+    const preview = await openSharedPreview(browser, studioBundle, marked, mode);
+    await connect(preview.page);
+    expect(await pluginScripts(preview)).toBe(0);
+    await preview.page.close();
   },
 );
 
@@ -356,37 +488,13 @@ describe("late answers held in transit, sealed", () => {
       script,
       x,
     );
-  const undoLeftOfC = (page: Page, left: number) =>
-    page.evaluate(
-      (l, script) => {
-        const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
-        const c = (at: number) =>
-          `<div id="c" data-hf-id="c" class="clip box" style="left: ${at}px; top: 500px"></div>`;
-        const file = (at: number) =>
-          `<html><body><div id="root" data-composition-id="main">${c(at)}</div><script>${script}</script></body></html>`;
-        const files = { "index.html": { previous: file(0), restored: file(l) } };
-        const reload = () => ((window as unknown as { __reloads?: number }).__reloads = 1);
-        return studio.applyUndoRestoreToPreview(
-          document.querySelector("iframe"),
-          null,
-          files,
-          2,
-          reload,
-        );
-      },
-      left,
-      timeline("main", "file", 120),
-    );
-  const reloads = (page: Page) =>
-    page.evaluate(() => (window as unknown as { __reloads?: number }).__reloads ?? 0);
-
   it("drops an older explicit refusal that arrives after a newer run painted", async () => {
     const p = await openPreview("sealed");
     // A page closed under a still-waiting run rejects its evaluate.
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true).catch(
       () => "closed",
     );
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     await hold(p.page, true);
     await p.release(404);
     await expect.poll(() => heldCount(p.page)).toBe(1);
@@ -401,7 +509,7 @@ describe("late answers held in transit, sealed", () => {
   it("re-runs the newest script when a patch refusal held across the swap arrives late", async () => {
     const p = await openPreview("sealed");
     void rerun(p.page, timeline("main", "older", 60, true), 2, [], true).catch(() => {});
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     await hold(p.page, true);
     await commit(p.page, timeline("main", "p1", 10), 10);
     await expect.poll(() => heldCount(p.page)).toBe(1);
@@ -419,7 +527,7 @@ describe("late answers held in transit, sealed", () => {
   it("still recovers an older script refusal after an unrelated successful patch", async () => {
     const p = await openPreview("sealed");
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true);
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     await hold(p.page, true);
     await p.release(404);
     await expect.poll(() => heldCount(p.page)).toBe(1);
@@ -433,7 +541,7 @@ describe("late answers held in transit, sealed", () => {
   it("still recovers an older run that times out after an attribute-only undo", async () => {
     const p = await openPreview("sealed");
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true);
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     expect(await undoLeftOfC(p.page, 5)).toBe("soft");
     await expect
       .poll(() => p.frame.evaluate(() => document.getElementById("c")!.style.left))
@@ -454,10 +562,25 @@ describe("late answers held in transit, sealed", () => {
         new Promise<void>((loaded) => {
           const iframe = document.querySelector("iframe")!;
           iframe.addEventListener("load", () => setTimeout(loaded, 0), { once: true });
-          iframe.srcdoc = iframe.srcdoc + " ";
+          const loads = (
+            window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+          ).__studioLoads;
+          loads(iframe, iframe.srcdoc + " ");
         }),
     );
     await deliver(p.page);
+    expect(await reloads(p.page)).toBe(0);
+    await p.page.close();
+  });
+});
+
+describe.each(MODES)("an undo, %s", (mode) => {
+  it("shows an undone style in place, without reloading the preview", async () => {
+    const p = await openPreview(mode);
+    expect(await undoLeftOfC(p.page, 5)).toBe("soft");
+    await expect
+      .poll(() => p.frame.evaluate(() => document.getElementById("c")!.style.left))
+      .toBe("5px");
     expect(await reloads(p.page)).toBe(0);
     await p.page.close();
   });

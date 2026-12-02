@@ -235,6 +235,16 @@ describe("classify", () => {
     expect(classify(signal(10, pad)).value).toBe("music");
   });
 
+  // fails without the fix: a held tone's framing ripple read as syllable-rate modulation, and it was pitched.
+  it("does not call a steady pure tone voice", () => {
+    for (const seconds of [2, 4, 10])
+      for (const hz of [100, 300, 440, 700]) {
+        const tone = classify(signal(seconds, (t) => 0.5 * Math.sin(2 * Math.PI * hz * t)));
+        expect(tone.value, `${seconds} s at ${hz} Hz`).not.toBe("voice");
+        expect(tone.features.syllables).toBe(0);
+      }
+  });
+
   it("reports what the guess was made from", () => {
     expect(Object.keys(classify(signal(3, speechLike)).features)).toEqual([
       "duration",

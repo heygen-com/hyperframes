@@ -1,5 +1,6 @@
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parsers";
-import { statSync } from "node:fs";
+import { type BigIntStats, statSync } from "node:fs";
+import { sourceVersion } from "./proxyCacheKey.js";
 import { realpath } from "./safePath.js";
 import { sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -36,6 +37,8 @@ export interface AssetCodecFacts {
   hasAlpha: boolean;
   /** Size, bit depth and bitrate, for deciding whether a playable file deserves a lighter copy. */
   source?: PreviewSourceFacts;
+  /** ffprobe's `pix_fmt`: H.264 plays in browsers only as 8-bit 4:2:0. */
+  pixelFormat?: string;
 }
 
 /** Server-root-relative URL pathname -> that asset's codec facts. */
@@ -82,17 +85,29 @@ const BROWSER_PLAYABLE_CODECS: ReadonlySet<string> = new Set(["h264", "vp8"]);
 
 const UNLISTED_HOSTILE: BrowserHostileCodec = { representativeMime: null, prewarm: true };
 
+/** The only H.264 pixel formats browsers decode: 8-bit 4:2:0. A 10-bit or 4:2:2/4:4:4 H.264 file shows blank. */
+const BROWSER_H264_PIXEL_FORMATS: ReadonlySet<string> = new Set(["yuv420p", "yuvj420p"]);
+
 /** `Object.hasOwn` rather than a bare index: a codec named `constructor` or
  * `toString` would otherwise resolve against `Object.prototype`. */
-function hostileCodecEntry(codecName: string): BrowserHostileCodec | undefined {
+function hostileCodecEntry(
+  codecName: string,
+  pixelFormat?: string,
+): BrowserHostileCodec | undefined {
   if (Object.hasOwn(BROWSER_HOSTILE_CODECS, codecName)) return BROWSER_HOSTILE_CODECS[codecName];
+  if (codecName === "h264" && pixelFormat && !BROWSER_H264_PIXEL_FORMATS.has(pixelFormat))
+    return UNLISTED_HOSTILE;
   return BROWSER_PLAYABLE_CODECS.has(codecName) ? undefined : UNLISTED_HOSTILE;
+}
+
+export function browsersCannotDecode(codecName: string, pixelFormat?: string): boolean {
+  return hostileCodecEntry(codecName, pixelFormat)?.prewarm === true;
 }
 
 /** The pre-warm gate: true only for codecs with no cross-platform browser
  * decode, so some client will ask. See `BrowserHostileCodec.prewarm`. */
 export function shouldPrewarmProxy(facts: AssetCodecFacts): boolean {
-  return hostileCodecEntry(facts.codecName)?.prewarm === true;
+  return browsersCannotDecode(facts.codecName, facts.pixelFormat);
 }
 
 // Per process, and deliberately in one unit — a call to `resolveProxy` — so
@@ -215,8 +230,9 @@ function codecFactsFor(
   hasAlpha: boolean,
   source?: PreviewSourceFacts,
   toneMapsToSdr = false,
+  pixelFormat?: string,
 ): AssetCodecFacts {
-  const hostile = hostileCodecEntry(codecName);
+  const hostile = hostileCodecEntry(codecName, pixelFormat);
   return {
     codecName,
     browserHostile: hostile !== undefined || toneMapsToSdr,
@@ -224,6 +240,7 @@ function codecFactsFor(
     representativeMime: toneMapsToSdr ? null : (hostile?.representativeMime ?? null),
     hasAlpha,
     ...(source && { source }),
+    ...(pixelFormat && { pixelFormat }),
   };
 }
 
@@ -241,7 +258,7 @@ async function probeCodecFacts(
   if (!codecName) return null;
   const hasAlpha = metadata.hasAlpha === true;
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps);
+  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps, metadata.color.pixelFormat);
 }
 
 let warnedNoHdrFilters = false;
@@ -263,12 +280,11 @@ async function toneMapsHdr(hdrTransfer: string | null): Promise<boolean> {
 interface CachedAssetProbe {
   /** The file a symlinked path pointed at, so retargeting the link is a miss. */
   target: string;
-  mtimeMs: number;
-  size: number;
+  version: string;
   facts: AssetCodecFacts | null;
 }
 
-/** Per (path, mtime) probe cache. Construct one per project/server lifetime
+/** Per (path, file version) probe cache. Construct one per project/server lifetime
  * and reuse it across scans; a fresh instance defeats the caching benefit. */
 export type MediaCodecProbeCache = Map<string, CachedAssetProbe>;
 
@@ -294,36 +310,35 @@ function rememberProbeResult(
   cache.set(filePath, result);
 }
 
+function fileState(path: string): { target: string; version: string } | null {
+  try {
+    return { target: realpath(path), version: sourceVersion(statSync(path, { bigint: true })) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Codec facts for one video, cached per path until its target, mtime or size changes; a hit skips
- * `runner`. Never throws: no video stream or a failed probe gives `null`, and a failed probe is not cached.
+ * Codec facts for one video, cached per path until its target or version changes; a hit skips `runner`. Never
+ * throws: no video stream, a failed probe or a file other than `checked` gives `null`; only a steady file is cached.
  */
 export async function probeAssetCodec(
   filePath: string,
   runner?: FfprobeRunner,
   cache: MediaCodecProbeCache = defaultProbeCache,
+  checked?: BigIntStats,
 ): Promise<AssetCodecFacts | null> {
-  let stat: ReturnType<typeof statSync>;
-  let target: string;
-  try {
-    stat = statSync(filePath);
-    target = realpath(filePath);
-  } catch {
-    return null;
-  }
+  const now = fileState(filePath);
+  if (!now || (checked && now.version !== sourceVersion(checked))) return null;
   const cached = cache.get(filePath);
-  if (
-    cached &&
-    cached.target === target &&
-    cached.mtimeMs === stat.mtimeMs &&
-    cached.size === stat.size
-  ) {
+  if (cached && cached.target === now.target && cached.version === now.version) {
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
   const facts = await probeCodecFacts(filePath, runner);
   if (facts === undefined) return null;
-  rememberProbeResult(cache, filePath, { target, mtimeMs: stat.mtimeMs, size: stat.size, facts });
+  if (fileState(filePath)?.version !== now.version) return checked ? null : facts;
+  rememberProbeResult(cache, filePath, { ...now, facts });
   return facts;
 }
 
@@ -439,7 +454,12 @@ export async function scanProjectMedia(
   const scan: ProjectMediaScan = { codecMap: {}, sourceFacts: {} };
   for (const [pathname, facts] of await probeProjectAssets(projectDir, htmlSources, options)) {
     if (facts?.browserHostile) scan.codecMap[pathname] = facts;
-    if (facts?.source) scan.sourceFacts[pathname] = { ...facts.source, codec: facts.codecName };
+    if (facts?.source)
+      scan.sourceFacts[pathname] = {
+        ...facts.source,
+        codec: facts.codecName,
+        ...(facts.hasAlpha ? { hasAlpha: true } : {}),
+      };
   }
   return scan;
 }

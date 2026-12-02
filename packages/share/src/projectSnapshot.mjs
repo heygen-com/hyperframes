@@ -8,10 +8,20 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { isOutsideFilm } from "./appOwnedPaths.mjs";
 
+export { readSourceIgnore };
+export { listReferencedHiddenSourceAssets } from "./sources/capture.mjs";
+export { isEligibleHiddenSourcePath } from "./sources/pathPolicy.mjs";
+export { isPrivateSourcePath, privateSourceSpelling } from "./sources/privateSource.mjs";
+
 export const HF_ID_ATTRIBUTE = /\sdata-hf-id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g;
 
 const sha256 = (/** @type {import("node:crypto").BinaryLike} */ data) =>
   createHash("sha256").update(data).digest("hex");
+
+/** Identity of the hidden paths shown with the normal share action. @param {readonly string[]} paths */
+export function referencedHiddenDigest(paths) {
+  return sha256(JSON.stringify([...new Set(paths)].sort()));
+}
 
 // A write that only adds data-hf-id stamps must not count as a change, or reload -> stamp -> reload never ends (KTD4).
 /** @param {string} html */
@@ -19,32 +29,65 @@ export function contentKey(html) {
   return sha256(html.replace(HF_ID_ATTRIBUTE, ""));
 }
 
+const noTick = () => {};
+
+/** A throw from the caller's `progress`, carried past the catches that skip one unreadable entry. */
+class ProgressThrew {
+  /** @param {unknown} cause */
+  constructor(cause) {
+    this.cause = cause;
+  }
+}
+
 /** A file renamed away between readdir and stat (atomic writes), or one the app may not read, is simply not there
- * (undefined): one unreadable entry must not blind the whole scan. @param {string} full @param {boolean} byContent */
-async function snapshotKey(full, byContent) {
+ * (undefined): one unreadable entry must not blind the whole scan. @param {string} full @param {boolean} byContent
+ * @param {() => void} [progress] */
+async function snapshotKey(full, byContent, progress) {
+  const tick = progress ?? noTick;
   const resolved = await fs.realpath(full).catch(() => null);
   if (!resolved) return undefined;
+  tick();
   const handle = await fs
     .open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW)
     .catch(() => null);
   if (!handle) return undefined;
   try {
     const stat = await handle.stat();
+    tick();
     if (!stat.isFile()) return undefined;
-    if (full.endsWith(".html")) return contentKey(await handle.readFile("utf8"));
-    if (byContent) return await hashFile(handle);
+    if (full.endsWith(".html")) return contentKey(await readText(handle, progress));
+    if (byContent) return await hashFile(handle, progress);
     return `${stat.mtimeMs}:${stat.size}`;
-  } catch {
+  } catch (error) {
+    if (error instanceof ProgressThrew) throw error;
     return undefined;
   } finally {
     await handle.close();
   }
 }
 
-/** @param {import("node:fs/promises").FileHandle} handle */
-async function hashFile(handle) {
+// Measured when the read starts and bounded as readFile bounds it, so both paths key the same bytes.
+/** @param {import("node:fs/promises").FileHandle} handle @param {() => void} [progress] */
+async function readText(handle, progress) {
+  if (!progress) return handle.readFile("utf8");
+  const { size } = await handle.stat();
+  const extent = size > 0 ? { end: size - 1 } : {};
+  const chunks = [];
+  const stream = handle.createReadStream({ encoding: "utf8", autoClose: false, ...extent });
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+    progress();
+  }
+  return chunks.join("");
+}
+
+/** @param {import("node:fs/promises").FileHandle} handle @param {() => void} [progress] */
+async function hashFile(handle, progress) {
   const hash = createHash("sha256");
-  for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+  for await (const chunk of handle.createReadStream({ autoClose: false })) {
+    hash.update(chunk);
+    progress?.();
+  }
   return hash.digest("hex");
 }
 
@@ -60,19 +103,24 @@ async function entryKind(entry, full, followSymlinks) {
 // A `.hyperframesignore` this package can't read makes the snapshot throw, so a caller that picks files to send never
 // sends one the file meant to exclude. Change detection passes `lenientIgnore`: it then sees more files, never fewer.
 /** @typedef {{ lenientIgnore?: boolean }} IgnoreOptions */
-/** @param {string} dir @param {{ byContent?: boolean, followSymlinks?: boolean } & IgnoreOptions} [options]
+// `progress` is called as the read moves, so a caller timing it out can tell a slow disk from a stuck one.
+/** @param {string} dir
+ * @param {{ byContent?: boolean, followSymlinks?: boolean, progress?: () => void } & IgnoreOptions} [options]
  * @returns {Promise<Snapshot>} */
 export async function snapshotProject(
   dir,
-  { byContent = false, followSymlinks = false, lenientIgnore = false } = {},
+  { byContent = false, followSymlinks = false, lenientIgnore = false, progress } = {},
 ) {
   /** @type {Snapshot} */
   const result = new Map();
   const ignored = await ignoreFor(dir, lenientIgnore);
+  const tick = progress ? () => callProgress(progress) : noTick;
+  const fileTick = progress && tick;
   /** @param {string} current @param {Set<string>} ancestors */
   async function walk(current, ancestors) {
     const real = await fs.realpath(current).catch(() => null);
     if (!real || ancestors.has(real)) return;
+    tick();
     const parents = new Set([...ancestors, real]);
     /** @type {import("node:fs").Dirent[]} */
     let entries;
@@ -81,19 +129,33 @@ export async function snapshotProject(
     } catch {
       return;
     }
+    tick();
     for (const entry of entries) {
       const full = path.join(current, entry.name);
       if (excludedFromSnapshot(dir, full, ignored)) continue;
       const kind = await entryKind(entry, full, followSymlinks);
       if (kind?.isDirectory()) await walk(full, parents);
       else if (kind?.isFile()) {
-        const key = await snapshotKey(full, byContent);
-        if (key !== undefined) result.set(path.relative(dir, full), key);
+        const key = await snapshotKey(full, byContent, fileTick);
+        if (key !== undefined) result.set(snapshotRelativePath(dir, full), key);
       }
     }
   }
-  await walk(dir, new Set());
+  try {
+    await walk(dir, new Set());
+  } catch (error) {
+    throw error instanceof ProgressThrew ? error.cause : error;
+  }
   return result;
+}
+
+/** @param {() => void} progress */
+function callProgress(progress) {
+  try {
+    progress();
+  } catch (cause) {
+    throw new ProgressThrew(cause);
+  }
 }
 
 /** What an export's sidecar records of the project, from a snapshot already taken.
@@ -111,11 +173,11 @@ export async function snapshotFiles(dir, files, { lenientIgnore = false } = {}) 
   const result = new Map();
   const ignored = await ignoreFor(dir, lenientIgnore);
   for (const file of files) {
-    const full = path.join(dir, file);
+    const full = path.join(dir, file.replaceAll("\\", "/"));
     const stat = await fs.lstat(full).catch(() => null);
     if (stat?.isDirectory()) return null;
     const holds = stat?.isFile() && !excludedFromSnapshot(dir, full, ignored);
-    result.set(file, holds ? await snapshotKey(full, false) : undefined);
+    result.set(snapshotRelativePath(dir, full), holds ? await snapshotKey(full, false) : undefined);
   }
   return result;
 }
@@ -142,8 +204,11 @@ export const projectFingerprint = async (projectPath, options) =>
 /** @param {string} dir @param {boolean} lenient */
 const ignoreFor = (dir, lenient) => (lenient ? readChangeIgnore(dir) : readSourceIgnore(dir));
 
+/** @param {string} dir @param {string} full */
+const snapshotRelativePath = (dir, full) => path.relative(dir, full).replaceAll("\\", "/");
+
 /** @param {string} dir @param {string} full @param {(path: string) => boolean} ignored */
 function excludedFromSnapshot(dir, full, ignored) {
-  const relative = path.relative(dir, full);
-  return isOutsideFilm(relative) || ignored(relative.split(path.sep).join("/"));
+  const relative = snapshotRelativePath(dir, full);
+  return isOutsideFilm(relative) || ignored(relative);
 }
