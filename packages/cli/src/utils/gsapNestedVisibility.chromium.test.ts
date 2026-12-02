@@ -2,13 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { ensureBrowser } from "../browser/manager.js";
 import {
   collectVisibilityTweens,
   findNestedVisibility,
   nestedVisibilityMessage,
 } from "./gsapNestedVisibility.js";
 
-const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
 const gsapPath = createRequire(resolve(__dirname, "../../../core/package.json")).resolve(
   "gsap/dist/gsap.js",
 );
@@ -17,11 +17,12 @@ const gsapPath = createRequire(resolve(__dirname, "../../../core/package.json"))
 const FILM = `<style>.later { visibility: hidden }</style>
 <div id="laptop" class="later"><div id="screen-card">card</div><div id="logo">logo</div></div>`;
 
-describe.runIf(executablePath)("nested visibility tweens in Chromium", () => {
+describe("nested visibility tweens in Chromium", () => {
   let browser: Browser;
   beforeAll(async () => {
-    browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
-  });
+    const { executablePath } = await ensureBrowser();
+    browser = await puppeteer.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  }, 60_000);
   afterAll(() => browser?.close());
 
   /** The film with `script` building `tl`; returns what the check reads and where the card is after `seeks`. */
