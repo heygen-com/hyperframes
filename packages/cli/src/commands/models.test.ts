@@ -27,7 +27,7 @@ vi.mock("../whisper/parakeet.js", async (importOriginal) => ({
 
 // The models other commands download on first use, cached under a temp folder the tests fill.
 const cache = vi.hoisted(() => ({ dir: "" }));
-const cached = (name: string, bytes: number) => ({ path: `${cache.dir}/${name}`, bytes });
+const cached = (name: string, bytes: number) => ({ path: join(cache.dir, name), bytes });
 vi.mock("../tts/manager.js", () => ({
   DEFAULT_MODEL: "kokoro-v1.0",
   ttsModelFiles: () => [cached("tts/kokoro-v1.0.onnx", 4), cached("tts/voices-v1.0.bin", 2)],
@@ -38,7 +38,7 @@ vi.mock("../background-removal/manager.js", () => ({
 }));
 vi.mock("../registry/localModel.js", () => ({
   LOCAL_MODEL_ID: "bge-small-en-v1.5",
-  LOCAL_MODEL_ARTIFACTS: [{ dest: () => `${cache.dir}/bge/model.onnx`, bytes: 1 }],
+  LOCAL_MODEL_ARTIFACTS: [{ dest: () => join(cache.dir, "bge", "model.onnx"), bytes: 1 }],
 }));
 vi.mock("../measure/hands.js", () => ({
   handModelFiles: () => [cached("mediapipe/hand_landmarker.task", 1)],

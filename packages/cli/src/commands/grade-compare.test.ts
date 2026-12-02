@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { HF_COLOR_GRADING_ATTR, serializeHfColorGrading } from "@hyperframes/core";
 import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
@@ -150,7 +150,7 @@ describe("parseGradeCompareArgs", () => {
     ).toBe("gradesInline");
     expect(
       parseGradeCompareArgs({ for: "frame.png", grades: "grades.json", project: "/p" }).source,
-    ).toEqual({ kind: "grades", path: "/p/grades.json" });
+    ).toEqual({ kind: "grades", path: resolve("/p", "grades.json") });
   });
 
   it.each([
