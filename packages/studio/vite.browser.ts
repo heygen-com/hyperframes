@@ -35,7 +35,7 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
     try {
       browser = await puppeteer.default.launch({
         headless: true,
-        // Over a pipe Chrome exits when this process dies, however it dies; a websocket Chrome outlives a killed server.
+        // Over a pipe, Chrome exits with this process however it dies; over a websocket it outlived a killed server.
         pipe: true,
         executablePath,
         args: [
