@@ -32,6 +32,7 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { framePixels } from "../utils/framePixels.js";
+import type { Example } from "./_examples.js";
 import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -631,16 +632,19 @@ export function emitFailureReport(message: string, asJson: boolean): void {
   if (stepsWrittenByCli) console.error(`\n${stepsWrittenByCli}\n`);
 }
 
+export const examples: Example[] = [
+  ["The same check, and lint and layout with it (replaces validate)", "hyperframes check"],
+  ["Validate the current project", "hyperframes validate"],
+  ["Validate a specific project", "hyperframes validate ./my-project"],
+  ["Output as JSON", "hyperframes validate --json"],
+  ["Wait longer for scripts and media to settle", "hyperframes validate --timeout 5000"],
+];
+
 export default defineCommand({
   meta: {
     name: "validate",
-    description: `Load a composition in headless Chrome and report console errors (deprecated, use check)
-
-Examples:
-  hyperframes validate
-  hyperframes validate ./my-project
-  hyperframes validate --json
-  hyperframes validate --timeout 5000`,
+    description:
+      "Load a composition in headless Chrome and report console errors (deprecated, use check)",
   },
   args: {
     dir: { type: "positional", description: "Project directory", required: false },

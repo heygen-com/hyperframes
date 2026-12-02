@@ -24,6 +24,17 @@ import { resolveCloudAuthHeaders } from "../cloud/auth.js";
 import { isRemoteOrHeadless, isUnattended } from "../utils/attendedTerminal.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { defineCommand } from "../utils/defineCommand.js";
+import type { Example } from "./_examples.js";
+
+export const examples: Example[] = [
+  ["Show your plan and where to manage or cancel it", "hyperframes billing"],
+  ["Open the page to manage or cancel your plan", "hyperframes billing --manage"],
+  ["Open the plans page and wait until a plan is active", "hyperframes billing subscribe"],
+  [
+    "Buy add-on credits and wait until the balance covers 400",
+    'hyperframes billing add-credits --needed 400 --tool "media-use generate"',
+  ],
+];
 
 const describe = (p: Plan | null) =>
   p && p.plan !== "none" ? `${p.plan} plan, ${p.credits.toLocaleString("en-US")} credits` : "Free";

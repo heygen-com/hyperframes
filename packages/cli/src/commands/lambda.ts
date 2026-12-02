@@ -81,7 +81,10 @@ ${c.bold("FIRST RUN:")}
 ${c.bold("REQUIREMENTS:")}
   • AWS CLI configured (env vars, ~/.aws/credentials, or SSO)
   • AWS SAM CLI installed (https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
-  • bun on PATH (used to build the handler ZIP)
+  • @hyperframes/aws-lambda installed for sites, render, render-batch and progress
+    (npm install -g @hyperframes/aws-lambda)
+  • bun on PATH only when deploying from a HyperFrames source checkout, which builds the
+    handler ZIP; an installed CLI deploys the prebuilt one
 `;
 
 /** The Lambda SDK for `subcommand`, loaded once its own checks passed, so a usage error never waits on it. It is a
@@ -106,7 +109,7 @@ export default defineCommand({
     subcommand: {
       type: "positional",
       required: false,
-      description: "deploy | sites | render | progress | destroy | policies",
+      description: "deploy | sites | render | render-batch | progress | destroy | policies",
     },
     target: {
       type: "positional",
@@ -162,11 +165,12 @@ export default defineCommand({
     width: {
       type: "string",
       description:
-        "Output width in pixels: the composition's width, or a whole-number multiple of it (3840 on a 1920x1080 composition renders at scale 2)",
+        "Required for render and render-batch. Output width in pixels: the composition's width, or a whole-number multiple of it (3840 on a 1920x1080 composition renders at scale 2)",
     },
     height: {
       type: "string",
-      description: "Output height in pixels, at the same multiple as --width",
+      description:
+        "Required for render and render-batch. Output height in pixels, at the same multiple as --width",
     },
     "output-resolution": {
       type: "string",
@@ -224,7 +228,7 @@ export default defineCommand({
     batch: {
       type: "string",
       description:
-        'Path to a JSONL batch file for `render-batch`. Each line: {"outputKey":"...","variables":{...}}',
+        'Required for render-batch. Path to a JSONL batch file. Each line: {"outputKey":"...","variables":{...}}',
     },
     "max-concurrent": {
       type: "string",
@@ -234,7 +238,7 @@ export default defineCommand({
     "dry-run": {
       type: "boolean",
       description:
-        "For `render-batch`: parse the batch file and print the manifest without invoking AWS. Every entry's status becomes `would-invoke`.",
+        "For `render-batch`: parse the batch file and print the manifest without invoking AWS. Every entry's status becomes `would-invoke`. Still needs @hyperframes/aws-lambda installed.",
       default: false,
     },
     wait: { type: "boolean", description: "Block until the render finishes" },
