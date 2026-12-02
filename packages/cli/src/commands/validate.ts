@@ -33,6 +33,7 @@ import {
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { framePixels } from "../utils/framePixels.js";
 import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
+import { contrastFailureHeld } from "../utils/contrastSeverity.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -540,32 +541,55 @@ async function validateInBrowser(
   return { errors, warnings, contrast };
 }
 
-function printContrastFailures(failures: ContrastEntry[]) {
-  console.log();
-  console.log(`  ${c.warn("⚠")} WCAG AA contrast warnings (${failures.length}):`);
-  for (const cf of failures) {
-    const threshold = cf.large ? "3" : "4.5";
+/** A contrast failure graded the way `check` grades it: held across samples is an error, one moment is a warning. */
+type GradedContrastEntry = ContrastEntry & { severity: "error" | "warning" };
+
+export function gradeContrastFailures(contrast: readonly ContrastEntry[]): GradedContrastEntry[] {
+  const held = contrastFailureHeld(contrast, (entry) => entry.selector);
+  return contrast
+    .filter((entry) => !entry.wcagAA)
+    .map((entry) => ({ ...entry, severity: held(entry) ? "error" : "warning" }));
+}
+
+function printContrastFailures(failures: GradedContrastEntry[]) {
+  for (const severity of ["error", "warning"] as const) {
+    const shown = failures.filter((failure) => failure.severity === severity);
+    if (shown.length === 0) continue;
+    const paint = severity === "error" ? c.error : c.warn;
+    console.log();
     console.log(
-      `    ${c.warn("·")} ${cf.selector} ${c.dim(`"${cf.text}"`)} — ${c.warn(cf.ratio + ":1")} ${c.dim(`(need ${threshold}:1, t=${cf.time}s)`)}`,
+      `  ${paint(severity === "error" ? "✗" : "⚠")} WCAG AA contrast ${severity}s (${shown.length}):`,
     );
+    for (const cf of shown) {
+      const threshold = cf.large ? "3" : "4.5";
+      console.log(
+        `    ${paint("·")} ${terminalText(cf.selector)} ${c.dim(`"${terminalText(cf.text)}"`)} — ${paint(cf.ratio + ":1")} ${c.dim(`(need ${threshold}:1, t=${cf.time}s)`)}`,
+      );
+    }
   }
 }
+
+const contrastErrorCount = (failures: readonly GradedContrastEntry[]) =>
+  failures.filter((failure) => failure.severity === "error").length;
 
 function emitJsonReport(
   errors: ConsoleEntry[],
   warnings: ConsoleEntry[],
   contrast: ContrastEntry[] | undefined,
-  contrastFailures: ContrastEntry[],
+  contrastFailures: GradedContrastEntry[],
 ): void {
+  const contrastErrors = contrastErrorCount(contrastFailures);
   console.log(
     JSON.stringify(
       withMeta(
         {
-          ok: errors.length === 0,
+          ok: errors.length === 0 && contrastErrors === 0,
           errors,
           warnings,
           contrast,
           contrastFailures: contrastFailures.length,
+          contrastErrors,
+          contrastWarnings: contrastFailures.length - contrastErrors,
         },
         { deprecated: true },
       ),
@@ -582,17 +606,20 @@ function formatConsoleEntry(prefix: string, e: ConsoleEntry): string {
 function formatTotals(
   errors: ConsoleEntry[],
   warnings: ConsoleEntry[],
-  contrastFailures: ContrastEntry[],
+  contrastFailures: GradedContrastEntry[],
 ): string {
   const parts = [`${errors.length} error(s)`, `${warnings.length} warning(s)`];
-  if (contrastFailures.length > 0) parts.push(`${contrastFailures.length} contrast warning(s)`);
+  const contrastErrors = contrastErrorCount(contrastFailures);
+  const contrastWarnings = contrastFailures.length - contrastErrors;
+  if (contrastErrors > 0) parts.push(`${contrastErrors} contrast error(s)`);
+  if (contrastWarnings > 0) parts.push(`${contrastWarnings} contrast warning(s)`);
   return parts.join(", ");
 }
 
 function emitTextReport(
   errors: ConsoleEntry[],
   warnings: ConsoleEntry[],
-  contrastFailures: ContrastEntry[],
+  contrastFailures: GradedContrastEntry[],
   contrastPassed: ContrastEntry[],
 ): void {
   const hasIssues = errors.length > 0 || warnings.length > 0 || contrastFailures.length > 0;
@@ -689,7 +716,7 @@ export function printValidationResult(
   asJson: boolean,
 ): number {
   const { errors, warnings, contrast } = result;
-  const contrastFailures = (contrast ?? []).filter((e) => !e.wcagAA);
+  const contrastFailures = gradeContrastFailures(contrast ?? []);
   const contrastPassed = (contrast ?? []).filter((e) => e.wcagAA);
 
   if (asJson) {
@@ -698,5 +725,5 @@ export function printValidationResult(
     const shown = terminalTextDeep({ errors, warnings, contrastFailures, contrastPassed });
     emitTextReport(shown.errors, shown.warnings, shown.contrastFailures, shown.contrastPassed);
   }
-  return errors.length > 0 ? 1 : 0;
+  return errors.length > 0 || contrastErrorCount(contrastFailures) > 0 ? 1 : 0;
 }

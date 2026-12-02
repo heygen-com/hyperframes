@@ -930,6 +930,7 @@ describe("resolveBrowserGpuMode", () => {
     };
 
     it("auto mode says it fell back to software, why, and the fix, once", async () => {
+      vi.stubEnv("HF_DEBUG_RENDER", "1");
       setMockWebGlProbe({ hasWebGL: false, vendor: "", renderer: "" });
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       expect(await resolveBrowserGpuMode("auto", { platform: "linux", wslHost })).toBe("software");
@@ -942,6 +943,16 @@ describe("resolveBrowserGpuMode", () => {
       expect(text).toContain('is not in its group ("render")');
       expect(text).toContain("sudo usermod -aG render $USER");
       expect(text.match(/usermod/g)).toHaveLength(1);
+    });
+
+    it("keeps the probe trace line quiet on a normal run, and the WSL fix visible", async () => {
+      vi.stubEnv("HF_DEBUG_RENDER", "");
+      setMockWebGlProbe({ hasWebGL: false, vendor: "", renderer: "" });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await resolveBrowserGpuMode("auto", { platform: "linux", wslHost })).toBe("software");
+      const text = output(error);
+      expect(text).not.toContain("browserGpuMode probe");
+      expect(text).toContain("WSL: the GPU check found no hardware GPU");
     });
 
     it("auto mode says the check did not finish when the probe page times out", async () => {

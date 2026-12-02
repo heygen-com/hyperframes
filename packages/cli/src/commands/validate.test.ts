@@ -15,6 +15,7 @@ import {
   extractCompositionErrorsFromLint,
   navigationTimeoutHint,
   emitFailureReport,
+  gradeContrastFailures,
   printValidationResult,
   projectPathOfUrl,
   raceMediaReady,
@@ -405,6 +406,52 @@ describe("projectPathOfUrl", () => {
     expect(projectPathOfUrl("http://127.0.0.1:4000/assets/50%25%20off.png")).toBe(
       "assets/50% off.png",
     );
+  });
+});
+
+describe("validate contrast severity", () => {
+  const entry = (time: number, selector: string, wcagAA = false) => ({
+    time,
+    selector,
+    text: selector,
+    ratio: wcagAA ? 7 : 2.7,
+    wcagAA,
+    large: true,
+    fg: "#fff",
+    bg: "#cc8832",
+  });
+
+  // fails without the fix: validate called every contrast failure a warning and exited 0,
+  // while check failed the same held failure as an error.
+  it("grades a failure the way check does: held is an error, one moment is a warning", () => {
+    const graded = gradeContrastFailures([
+      entry(1, "#stat"),
+      entry(3, "#stat"),
+      entry(1, "#fading"),
+      entry(3, "#fading", true),
+    ]);
+    expect(graded.map((e) => [e.selector, e.time, e.severity])).toEqual([
+      ["#stat", 1, "error"],
+      ["#stat", 3, "error"],
+      ["#fading", 1, "warning"],
+    ]);
+  });
+
+  it("exits 1 on a held contrast failure and 0 on a passing one", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const held = { errors: [], warnings: [], contrast: [entry(1, "#stat"), entry(3, "#stat")] };
+      expect(printValidationResult(held, true)).toBe(1);
+      expect(JSON.parse(String(log.mock.calls.at(-1)![0]))).toMatchObject({
+        ok: false,
+        contrastErrors: 2,
+        contrastWarnings: 0,
+      });
+      const brief = { errors: [], warnings: [], contrast: [entry(1, "#a"), entry(3, "#a", true)] };
+      expect(printValidationResult(brief, false)).toBe(0);
+    } finally {
+      log.mockRestore();
+    }
   });
 });
 

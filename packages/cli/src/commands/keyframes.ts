@@ -6,9 +6,10 @@ import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { resolve, dirname, basename, join, relative, sep } from "node:path";
 import {
-  parseGsapScript,
+  parseGsapTimelines,
   GSAP_DEFAULT_DURATION,
   type GsapAnimation,
+  type GsapTimelineGroup,
 } from "@hyperframes/core/gsap-parser";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
@@ -385,21 +386,27 @@ export function surfaceComposition(
   source: string,
 ): SurfacedComposition {
   const script = inlineScriptText(html);
-  let animations: GsapAnimation[] = [];
+  let timelines: GsapTimelineGroup[] = [];
   try {
-    animations = parseGsapScript(script).animations;
+    // Every timeline in the file, not only the first: a file often declares an
+    // empty overlay timeline before the one that carries its motion.
+    timelines = parseGsapTimelines(script);
   } catch {
-    animations = [];
+    timelines = [];
   }
-  let cursorChanged = false;
-  const tweens = animations
-    .filter((a) => !isHoldMarker(a))
-    .map((anim) => {
-      const tween = surfaceTween(anim, html);
-      if (cursorChanged && followsTimelineCursor(anim)) forgetStart(tween);
-      if (movesCursorUnpredictably(anim, tween)) cursorChanged = true;
-      return tween;
-    });
+  const tweens = timelines.flatMap((timeline) => {
+    // Each timeline keeps its own cursor.
+    let cursorChanged = false;
+    return timeline.animations
+      .filter((a) => !isHoldMarker(a))
+      .map((anim) => {
+        const tween = surfaceTween(anim, html);
+        if (timeline.offset === null && !anim.global) forgetStart(tween);
+        else if (cursorChanged && followsTimelineCursor(anim)) forgetStart(tween);
+        if (movesCursorUnpredictably(anim, tween)) cursorChanged = true;
+        return tween;
+      });
+  });
   attachComposedAncestors(tweens, html);
   return {
     composition: label,

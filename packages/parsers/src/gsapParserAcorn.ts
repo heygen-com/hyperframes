@@ -2036,21 +2036,12 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     }
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
-    const calls = findAllTweenCalls(ast, ref, scope, targetBindings);
-    sortBySourcePosition(calls);
-    const rawAnims = calls.map((call) =>
-      tweenCallToAnimation(call, scope, script, identifierBindings),
+    const rawAnims = readTimelineAnimations(
+      { ast, script, scope, identifierBindings, targetBindings },
+      ref,
+      detection.defaults,
+      true,
     );
-    applyTimelineDefaults(rawAnims, detection.defaults);
-    // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
-    // enrichment; the write path keeps source untouched for round-trip parity).
-    seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
-    const labelDefs = collectAddLabelDefs(ast, ref, scope, calls);
-    resolveTimelinePositions(rawAnims, labelDefs);
-    // Honesty pass (read path only): make staggered collection tweens read as
-    // real per-element motion instead of a flat no-op. Done after positions so
-    // duration is settled; before ids so the annotation is part of the id.
-    annotateStaggeredCollections(rawAnims);
     const animations = assignStableIds(rawAnims);
 
     const declPattern =
@@ -2081,6 +2072,191 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     return result;
   } catch {
     return { animations: [], timelineVar: "tl", preamble: "", postamble: "" };
+  }
+}
+
+interface ReadContext {
+  ast: acorn.Program;
+  script: string;
+  scope: ScopeBindings;
+  identifierBindings: IdentifierBindingIndex;
+  targetBindings: TargetBindings;
+}
+
+/** The read-path tweens of one timeline, positioned on that timeline; base `gsap.set` holds only when asked. */
+function readTimelineAnimations(
+  context: ReadContext,
+  ref: TimelineRef,
+  defaults: TimelineDefaults | undefined,
+  withGlobalSets: boolean,
+): Omit<GsapAnimation, "id">[] {
+  const { ast, script, scope, identifierBindings, targetBindings } = context;
+  const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
+    (call) => withGlobalSets || !call.global,
+  );
+  sortBySourcePosition(calls);
+  const rawAnims = calls.map((call) =>
+    tweenCallToAnimation(call, scope, script, identifierBindings),
+  );
+  applyTimelineDefaults(rawAnims, defaults);
+  // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
+  // enrichment; the write path keeps source untouched for round-trip parity).
+  seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
+  resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
+  // Honesty pass (read path only): make staggered collection tweens read as
+  // real per-element motion instead of a flat no-op. Done after positions so
+  // duration is settled; before ids so the annotation is part of the id.
+  annotateStaggeredCollections(rawAnims);
+  return rawAnims;
+}
+
+/** One `gsap.timeline()` in a script and the tweens authored on it. */
+export interface GsapTimelineGroup {
+  /** How the timeline is written in source: `tl`, or `window.__timelines["intro"]`. */
+  name: string;
+  /**
+   * Seconds this timeline starts at on the timeline it is nested in: 0 for a root, the
+   * `.add(child, position)` position for a nested one, null when that position is not a static number.
+   */
+  offset: number | null;
+  /** The timeline this one is `.add()`ed into, when nested. */
+  parent?: string;
+  /** Its tweens; `resolvedStart` already includes `offset` when it is known. */
+  animations: GsapAnimation[];
+}
+
+interface TimelineEntry {
+  name: string;
+  ref: TimelineRef;
+  defaults?: TimelineDefaults;
+}
+
+/** Every distinct `gsap.timeline()` a script declares or assigns, in source order. */
+function findAllTimelines(
+  ast: acorn.Program,
+  script: string,
+  scope: ScopeBindings,
+): TimelineEntry[] {
+  const found: Array<TimelineEntry & { at: number }> = [];
+  const add = (ref: TimelineRef, call: unknown, at: number) => {
+    const name = timelineRootSource(ref, script);
+    if (found.some((entry) => entry.name === name)) return;
+    found.push({ name, ref, defaults: extractTimelineDefaults(call, scope), at });
+  };
+  acornWalk.simple(ast, {
+    VariableDeclarator(node: acorn.VariableDeclarator) {
+      if (isGsapTimelineCall(node.init) && node.id.type === "Identifier")
+        add({ kind: "identifier", name: node.id.name }, node.init, node.start);
+    },
+    AssignmentExpression(node: acorn.AssignmentExpression) {
+      if (!isGsapTimelineCall(node.right)) return;
+      const left = node.left;
+      if (left.type === "Identifier")
+        add({ kind: "identifier", name: left.name }, node.right, node.start);
+      else if (isStaticMemberRef(left)) add({ kind: "member", node: left }, node.right, node.start);
+    },
+  });
+  return found.sort((a, b) => a.at - b.at).map(({ at: _at, ...entry }) => entry);
+}
+
+function refersTo(node: unknown, ref: TimelineRef): boolean {
+  if (ref.kind === "identifier")
+    return (
+      typeof node === "object" &&
+      node !== null &&
+      "type" in node &&
+      node.type === "Identifier" &&
+      "name" in node &&
+      node.name === ref.name
+    );
+  return sameMemberAccess(node, ref.node);
+}
+
+/** `parent.add(child, position)` links between the script's timelines, keyed by child name. */
+function findNestedTimelines(
+  ast: acorn.Program,
+  entries: readonly TimelineEntry[],
+  scope: ScopeBindings,
+): Map<string, { parent: string; position: number | null }> {
+  const nested = new Map<string, { parent: string; position: number | null }>();
+  acornWalk.simple(ast, {
+    CallExpression(node: acorn.CallExpression) {
+      const callee = node.callee;
+      if (callee.type !== "MemberExpression" || callee.property.type !== "Identifier") return;
+      if (callee.property.name !== "add") return;
+      const parent = entries.find((entry) => isTimelineRootedCall(node, entry.ref));
+      const child = entries.find((entry) => refersTo(node.arguments[0], entry.ref));
+      if (!parent || !child || parent === child || nested.has(child.name)) return;
+      const positionArg = node.arguments[1];
+      const position = positionArg === undefined ? null : resolveNode(positionArg, scope);
+      nested.set(child.name, {
+        parent: parent.name,
+        position: typeof position === "number" && Number.isFinite(position) ? position : null,
+      });
+    },
+  });
+  return nested;
+}
+
+/**
+ * Read-only: the tweens of EVERY timeline in a script, not just the first one
+ * `parseGsapScriptAcorn` edits. A timeline `.add()`ed into another is shifted to
+ * where it plays in its parent. For inspection (keyframes, motion probes); the
+ * write path still edits only the primary timeline.
+ */
+export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
+  try {
+    const ast = parseProgram(script);
+    const scope = collectScopeBindings(ast);
+    const entries = findAllTimelines(ast, script, scope);
+    if (entries.length === 0) entries.push({ name: "tl", ref: { kind: "identifier", name: "tl" } });
+    for (const entry of entries) {
+      if (entry.ref.kind !== "identifier") continue;
+      try {
+        inlineComputedTimelines(ast, entry.name, (node) => resolveNode(node, scope));
+      } catch {
+        /* keep the un-inlined AST for this timeline */
+      }
+    }
+    const identifierBindings = collectIdentifierBindingIndex(ast);
+    const context: ReadContext = {
+      ast,
+      script,
+      scope,
+      identifierBindings,
+      targetBindings: collectTargetBindings(ast, scope, identifierBindings),
+    };
+    const nested = findNestedTimelines(ast, entries, scope);
+    const offsetOf = (name: string, seen: Set<string> = new Set()): number | null => {
+      const link = nested.get(name);
+      if (!link) return 0;
+      if (seen.has(name) || link.position === null) return null;
+      seen.add(name);
+      const parentOffset = offsetOf(link.parent, seen);
+      return parentOffset === null ? null : parentOffset + link.position;
+    };
+    const raw = entries.map((entry, i) => {
+      const animations = readTimelineAnimations(context, entry.ref, entry.defaults, i === 0);
+      const offset = offsetOf(entry.name);
+      if (offset)
+        for (const anim of animations)
+          if (!anim.global && typeof anim.resolvedStart === "number") anim.resolvedStart += offset;
+      return { entry, offset, animations };
+    });
+    // Ids are assigned across every timeline so two timelines' tweens never share one.
+    const ids = assignStableIds(raw.flatMap((group) => group.animations));
+    let next = 0;
+    return raw.map(({ entry, offset, animations }) => {
+      const parent = nested.get(entry.name)?.parent;
+      return {
+        name: entry.name,
+        offset,
+        ...(parent ? { parent } : {}),
+        animations: animations.map(() => ids[next++]!),
+      };
+    });
+  } catch {
+    return [];
   }
 }
 

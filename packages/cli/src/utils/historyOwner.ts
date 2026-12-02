@@ -50,11 +50,16 @@ export interface Owner {
     exclusive?: boolean,
   ): Promise<{ id: string; startedAt: number }>;
   end(id: string): Promise<HistoryEntry | null>;
+  /** Opens a window of the person's: writes until the returned close are one entry under `label`. */
+  window(label: string): Promise<() => Promise<void>>;
   checkpoint(): Promise<void>;
   close(): Promise<void>;
 }
 
 export type Reader = Pick<Owner, "via" | "list" | "peek" | "blob">;
+
+/** Who a CLI command's window records: the person who ran it, as the preview's window route defaults to. */
+const CLI_WRITER: HistoryWho = { kind: "person", name: "You" };
 
 /** Swapped by tests. */
 export const historyDeps = {
@@ -215,6 +220,10 @@ function previewOwner(route: (path: string) => string): Owner {
       json(`/window/${encodeURIComponent(id)}/close`, {})
         .then((closed) => closed.entry as HistoryEntry | null)
         .catch(async () => (await list()).find((entry) => entry.id === id) ?? null),
+    window: async (label) => {
+      const { windowId } = await json("/window", { who: CLI_WRITER, label });
+      return async () => void (await json(`/window/${encodeURIComponent(windowId)}/close`, {}));
+    },
     checkpoint: async () => void (await json("/checkpoint", {}, AbortSignal.timeout(5_000))),
     close: async () => {},
   };
@@ -278,6 +287,10 @@ async function directOwner(
       // Opening filed every earlier write; the turn's own writes are filed to it when the next open passes it.
       begin: async () => ({ id: randomUUID(), startedAt: historyDeps.now() }),
       end: async (id) => history.list().find((entry) => entry.id === id) ?? null,
+      window: async (label) => {
+        const open = await history.beginWindow(CLI_WRITER, label);
+        return async () => void (await open.close());
+      },
       checkpoint: () => history.checkpoint(),
       close: () => history.close(),
     },
