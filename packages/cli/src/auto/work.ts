@@ -10,13 +10,13 @@ import { selfCommand } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
-import { type Effect, pool } from "./library.js";
+import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readMotion } from "./motion.js";
 import { type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
 
-export interface State {
+export interface State extends Partial<LibraryVersion> {
   project: string;
   library: string;
   clip: string;
@@ -43,12 +43,17 @@ export class Work {
     state: State,
     onStatus?: (message: string) => void,
   ): Promise<Work> {
+    const kept = { ...state, ...libraryVersion(state.library) };
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "state.json"), JSON.stringify(state, null, 1));
-    return new Work(resolve(dir), state, onStatus);
+    await writeFile(join(dir, "state.json"), JSON.stringify(kept, null, 1));
+    return new Work(resolve(dir), kept, onStatus);
   }
 
-  static async open(dir: string, onStatus?: (message: string) => void): Promise<Work> {
+  static async open(
+    dir: string,
+    onStatus?: (message: string) => void,
+    project?: string,
+  ): Promise<Work> {
     const given = await readJson(join(dir, "state.json")).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
@@ -56,11 +61,13 @@ export class Work {
     return new Work(
       resolve(dir),
       {
-        project: String(state.project),
+        project: project ?? String(state.project),
         library: String(state.library),
         clip: String(state.clip),
         run_id: String(state.run_id ?? ""),
         ...(typeof state.style === "string" ? { style: state.style } : {}),
+        library_version: typeof state.library_version === "string" ? state.library_version : null,
+        library_serial: typeof state.library_serial === "number" ? state.library_serial : null,
       },
       onStatus,
     );

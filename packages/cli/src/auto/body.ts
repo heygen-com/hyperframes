@@ -108,22 +108,39 @@ export interface Body {
 
 /** One Chrome for every stretch read in a run; `close` when done. */
 export class BodyReader {
-  private browser: Browser | null = null;
+  private opening: Promise<Browser> | null = null;
+  private closed = false;
   private closeBrowser: ((browser: Browser) => Promise<void>) | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly onStatus?: (message: string) => void) {}
 
-  private async open(): Promise<Browser> {
-    if (this.browser) return this.browser;
+  private open(): Promise<Browser> {
+    if (this.closed) return Promise.reject(new Error("the body reader is closed"));
+    this.opening ??= this.launch().catch((err: unknown) => {
+      this.opening = null;
+      throw err;
+    });
+    return this.opening;
+  }
+
+  private stillOpen(): void {
+    if (this.closed) throw new Error("the body reader is closed");
+  }
+
+  private async launch(): Promise<Browser> {
     await ensurePinnedFiles(MEDIAPIPE_DIR, ROOT, MEDIAPIPE_FILES, this.onStatus);
+    this.stillOpen();
     await ensurePinnedFiles(POSE_DIR, ROOT, [POSE_MODEL], this.onStatus);
+    this.stillOpen();
     const { ensureBrowser } = await import("../browser/manager.js");
     const { closeManagedBrowser, launchManagedBrowser } = await import("../browser/launch.js");
     const { buildChromeArgs } = await import("@hyperframes/engine");
     const puppeteer = await import("puppeteer-core");
     const chrome = await ensureBrowser();
-    this.browser = await launchManagedBrowser(puppeteer.default, {
+    this.stillOpen();
+    this.closeBrowser = closeManagedBrowser;
+    return launchManagedBrowser(puppeteer.default, {
       headless: true,
       executablePath: chrome.executablePath,
       args: buildChromeArgs(
@@ -131,8 +148,6 @@ export class BodyReader {
         { browserGpuMode: "software" },
       ),
     });
-    this.closeBrowser = closeManagedBrowser;
-    return this.browser;
   }
 
   private async page(frames: string): Promise<Page> {
@@ -181,8 +196,10 @@ export class BodyReader {
   }
 
   async close(): Promise<void> {
-    const browser = this.browser;
-    this.browser = null;
+    this.closed = true;
+    const opening = this.opening;
+    this.opening = null;
+    const browser = await opening?.catch(() => null);
     if (browser && this.closeBrowser) await this.closeBrowser(browser);
   }
 }

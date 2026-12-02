@@ -40,12 +40,16 @@ import type { Work } from "./work.js";
 const NOT_READ =
   /^##[ \t]*\d*\.?[ \t]*(?:Capabilities used|Files|On the hosted library|How to film|Examples|Beat map|用什么能力做|实例|Remix)[\s\S]*?(?=^## |^values \(effect\.json)/gm;
 
-const answerIn = async (file: string): Promise<Json> => {
+export const answerIn = async (file: string): Promise<Json> => {
   const text = await readFile(file, "utf8");
   try {
     return JSON.parse(text);
   } catch {
-    return jsonIn(text);
+    try {
+      return jsonIn(text);
+    } catch {
+      throw new Refused("the answer holds no JSON");
+    }
   }
 };
 
