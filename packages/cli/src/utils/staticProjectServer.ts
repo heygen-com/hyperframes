@@ -564,10 +564,7 @@ export async function serveStaticProjectHtml(
       copies.abort();
       const closed = new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       for (const socket of sockets) if (!active.has(socket)) socket.destroy();
-      // In-flight handlers get a moment to answer (an aborted proxy copy
-      // writes its 500), then remaining connections end: a media response
-      // the client stopped reading would otherwise hold server.close()
-      // (and the process) open on its read stream.
+      // Grace for in-flight handlers to answer, then end stalled connections.
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         closed,
