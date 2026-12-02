@@ -156,7 +156,7 @@ test("--help and -h print usage and exit 0 without a request; unknown flags and 
       },
     });
   try {
-    for (const args of [["-h"], ["--help"], ["Hello", "-o", "x.wav", "-h"]]) {
+    for (const args of [["-h"], ["--help"], ["help"], ["Hello", "-o", "x.wav", "-h"]]) {
       const help = run(...args);
       assert.equal(help.status, 0, help.stderr);
       assert.match(help.stdout, /^Usage: node heygen-tts\.mjs/);
@@ -169,6 +169,9 @@ test("--help and -h print usage and exit 0 without a request; unknown flags and 
       [["   ", "--voice", "v"], /input text is empty/],
       [["--voice", "v"], /no text given/],
       [["Hello", "--voice", "v", "--speed", "fast"], /--speed must be a number above 0/],
+      [["Hello", "--voice", "v", "--speed", "0x10"], /at most 3/],
+      [["-", "--voice", "v"], /unknown flag -\./],
+      [["scirpt.txt", "--voice", "v"], /no file at scirpt\.txt/],
     ];
     for (const [args, message] of refused) {
       const stopped = run(...args);

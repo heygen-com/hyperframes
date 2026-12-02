@@ -61,16 +61,69 @@ import { engineBgmLog, projectPath } from "./lib/project-path.mjs";
 import { terminalText } from "../../scripts/lib/terminal-text.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const USAGE = `Usage: node audio.mjs [--hyperframes .] [--request <path>] [--out <path>] [options]
+
+Makes the voice lines, music and sound effects an audio_request.json asks for.
+Voice and music can be paid HeyGen calls.
+
+Options:
+  --hyperframes <dir>     the project folder. Default: .
+  --request <path>        Default: <project>/audio_request.json
+  --out <path>            Default: <project>/audio_meta.json
+  --only <parts>          comma list of tts,bgm,sfx; merges into an existing --out
+  --provider <name>       auto | heygen | elevenlabs | kokoro | gemini
+  --voice <id>            voice for every line
+  --lang <code>           language. Default: the request's, else en
+  --speed <n>             above 0, at most 3. Default: the request's, else 1
+  --tts-model <id>        Gemini TTS model
+  --style <text>          Gemini delivery direction
+  --bgm-mode <mode>       retrieve | generate | none
+  --no-bgm                no music
+  --seed-seconds <n>      length of a generated music seed. Default: 28
+  --sfx-lib <dir>         sound-effect library. Default: the bundled one
+  --lyria-recipe <path>   Lyria generation script
+  -h, --help              show this help and exit`;
+
+const die = (m) => {
+  console.error(`✗ audio engine: ${m}`.split("\n").map(terminalText).join("\n"));
+  process.exit(1);
+};
 const argv = process.argv.slice(2);
+// Help answers before the request is read, and makes no request.
+if (argv.includes("-h") || argv.includes("--help")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const VALUE_FLAGS = new Set([
+  "hyperframes",
+  "request",
+  "out",
+  "only",
+  "provider",
+  "voice",
+  "lang",
+  "speed",
+  "tts-model",
+  "style",
+  "bgm-mode",
+  "seed-seconds",
+  "sfx-lib",
+  "lyria-recipe",
+]);
+// A mistyped flag (`--no-bgms`) stops the run: ignored, it would let paid work it meant to skip go ahead.
+for (let i = 0; i < argv.length; i++) {
+  const name = argv[i].startsWith("--") ? argv[i].slice(2) : null;
+  if (name === "no-bgm") continue;
+  if (name === null || !VALUE_FLAGS.has(name))
+    die(`unknown argument ${argv[i]}. Run with --help for the flags.`);
+  if (i + 1 >= argv.length) die(`--${name} needs a value after it.`);
+  i++;
+}
 const flag = (name, def) => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def;
 };
 const has = (name) => argv.includes(`--${name}`);
-const die = (m) => {
-  console.error(`✗ audio engine: ${m}`.split("\n").map(terminalText).join("\n"));
-  process.exit(1);
-};
 const r3 = (x) => Number(x.toFixed(3));
 
 // Two independent reports of an unbounded Promise.all over TTS lines
@@ -241,7 +294,7 @@ if (only.has("tts") && lines.length) {
 }
 const hasVoice = voices.length > 0;
 // Every line failed: music sized to a voice that isn't there, or cues for it, would be wasted work
-// (and a paid generate). BGM and SFX keep what an earlier run left; the run ends non-zero below.
+// (and a paid generate). Voices, BGM and SFX keep what an earlier run left; the run ends non-zero below.
 const noVoiceMade = voiceAsked > 0 && voices.length === 0;
 if (noVoiceMade) {
   for (const part of ["bgm", "sfx"])
@@ -357,15 +410,22 @@ if (only.has("sfx")) {
 }
 
 // ── write audio_meta.json ─────────────────────────────────────────────────────
+const kept = noVoiceMade
+  ? {
+      tts_provider: prev.tts_provider ?? null,
+      voice_id: prev.voice_id ?? null,
+      voices: prev.voices ?? [],
+    }
+  : { tts_provider: ttsProvider, voice_id: voiceId, voices };
 const meta = {
-  tts_provider: ttsProvider,
-  voice_id: voiceId,
-  voice_credit: voiceCredit(voices, ttsProvider),
+  tts_provider: kept.tts_provider,
+  voice_id: kept.voice_id,
+  voice_credit: voiceCredit(kept.voices, kept.tts_provider),
   bgm,
   ...bgmFields,
-  voices,
+  voices: kept.voices,
   sfx,
-  total_duration_s: totalDuration,
+  total_duration_s: noVoiceMade ? (prev.total_duration_s ?? 0) : totalDuration,
 };
 mkdirSync(dirname(outPath), { recursive: true });
 audioMeta.write(meta);

@@ -345,11 +345,11 @@ globalThis.fetch = async (url, init) => {
 const { mediaTransport } = await import(${JSON.stringify(new URL("../../scripts/lib/media-fetch.mjs", import.meta.url).href)});
 mediaTransport.fetch = (url, init) => globalThis.fetch(url, init);`;
 
-function runTts(dir, lines, audio = "") {
+function runTts(dir, lines, audio = "", args = []) {
   writeFileSync(join(dir, "audio_request.json"), JSON.stringify({ voice: "v", lines }));
   return spawnSync(
     process.execPath,
-    ["--import", speakingOnlyOk, join(HERE, "audio.mjs"), "--hyperframes", dir],
+    ["--import", speakingOnlyOk, join(HERE, "audio.mjs"), "--hyperframes", dir, ...args],
     {
       encoding: "utf8",
       env: {
@@ -379,6 +379,45 @@ test("every TTS line failing ends the run non-zero, names the provider, and runs
     assert.match(run.stderr, /no voice line was made: all 2 failed with heygen/);
     assert.match(run.stdout, /bgm: not run — no voice line was made/);
     assert.equal(existsSync(join(dir, "assets/bgm")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every TTS line failing keeps the voices an earlier run wrote", () => {
+  const dir = mkdtempSync(join(tmpdir(), "audio-tts-keep-"));
+  try {
+    const earlier = { id: "01", path: "assets/voice/01.wav", duration_s: 1, words: [] };
+    writeFileSync(
+      join(dir, "audio_meta.json"),
+      JSON.stringify({ tts_provider: "kokoro", voice_id: "af", voices: [earlier] }),
+    );
+    const run = runTts(dir, [{ id: "01", text: "one" }]);
+    assert.equal(run.status, 1, run.stdout);
+    const meta = JSON.parse(readFileSync(join(dir, "audio_meta.json"), "utf8"));
+    assert.deepEqual(meta.voices, [earlier]);
+    assert.equal(meta.tts_provider, "kokoro");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--help and -h print usage and an unknown flag is refused, all before any request", () => {
+  const dir = mkdtempSync(join(tmpdir(), "audio-help-"));
+  try {
+    for (const args of [["--help"], ["-h"], ["--only", "bgm", "--help"]]) {
+      const run = runTts(dir, [{ id: "01", text: "ok" }], "", args);
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /^Usage: node audio\.mjs/);
+      assert.doesNotMatch(run.stderr, /tts:/);
+    }
+    for (const args of [["--no-bgms"], ["stray"], ["--out"]]) {
+      const run = runTts(dir, [{ id: "01", text: "ok" }], "", args);
+      assert.equal(run.status, 1, run.stdout);
+      assert.match(run.stderr, /unknown argument|needs a value/);
+      assert.doesNotMatch(run.stderr, /tts:/);
+    }
+    assert.equal(existsSync(join(dir, "audio_meta.json")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -32,7 +32,7 @@ Options:
   -o, --output <path>   .wav (ffmpeg transcode) or .mp3 (raw bytes). Default: narration.wav
   --words <path>        also write word timestamps as JSON
   --voice <id>          HeyGen voice id (default: a starfish voice for --lang)
-  --speed <n>           speaking speed, a number above 0. Default: 1
+  --speed <n>           speaking speed, above 0, at most 3. Default: 1
   --lang <code>         language. Default: en
   --list                list starfish voices and exit
   -h, --help            show this help and exit
@@ -49,7 +49,8 @@ const given = process.argv.slice(2);
 const flagsEnd = given.indexOf("--");
 const argv = flagsEnd < 0 ? given : given.slice(0, flagsEnd);
 // Help answers before anything else is read, and makes no request.
-if (argv.includes("-h") || argv.includes("--help")) {
+// A bare `help` too: spoken, it would be a paid call for the word. To speak it, put it after a lone --.
+if (argv.includes("-h") || argv.includes("--help") || (argv.length === 1 && argv[0] === "help")) {
   console.log(USAGE);
   process.exit(0);
 }
@@ -84,7 +85,7 @@ for (let i = 0; i < argv.length; i++) {
     i++;
     continue;
   }
-  if (a.startsWith("-") && a !== "-")
+  if (a.startsWith("-"))
     die(
       `unknown flag ${a}. Run with --help for the flags. Text that starts with - goes after a lone --.`,
     );
@@ -103,8 +104,8 @@ const output = resolve(opts.output ?? "narration.wav");
 const wordsPath = opts.words ? resolve(opts.words) : null;
 const userVoice = opts.voice ?? null;
 const speed = opts.speed === undefined ? 1.0 : Number(opts.speed);
-if (!Number.isFinite(speed) || speed <= 0)
-  die(`--speed must be a number above 0, not ${opts.speed}.`);
+if (!(speed > 0 && speed <= 3))
+  die(`--speed must be a number above 0, at most 3, not ${opts.speed}.`);
 const lang = opts.lang ?? "en";
 const listOnly = opts.list === true;
 
@@ -136,10 +137,11 @@ if (!positional)
   );
 if (/^[\\/]{2}/.test(positional) && /\.txt$/i.test(positional))
   die("a .txt path on a network share is not read. Copy the file to a local folder.");
-const text =
-  positional.endsWith(".txt") && existsSync(resolve(positional))
-    ? readFileSync(resolve(positional), "utf8").trim()
-    : positional;
+if (positional.endsWith(".txt") && !existsSync(resolve(positional)))
+  die(`no file at ${positional}. To speak text that ends in .txt, end it with a space.`);
+const text = positional.endsWith(".txt")
+  ? readFileSync(resolve(positional), "utf8").trim()
+  : positional;
 if (!text.trim()) die("input text is empty");
 
 const voiceId = await resolveVoiceId({ provider: "heygen", userVoice, lang });
