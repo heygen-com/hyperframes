@@ -207,8 +207,7 @@ async function lockedWindowsCopy(
   };
 }
 
-// No lock when the helper cannot run (PowerShell blocked by policy). The copy is read by name and checked by
-// its bytes once, then by identity and change time; a same-user program could swap it and back between checks.
+// Without the helper the copy is read by name: a same-user swap between two checks goes unseen.
 async function unlockedWindowsCopy(
   copyPath: string,
   bytesHash: string,
@@ -241,7 +240,6 @@ async function unlockedWindowsCopy(
   }
 }
 
-/** The read the lock helper would have made, with its deadline: it fails once no bytes arrive for that long. */
 async function hashWithinStall(file: FileHandle, signal: AbortSignal): Promise<string> {
   const stalled = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
