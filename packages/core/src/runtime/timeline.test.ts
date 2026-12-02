@@ -1243,6 +1243,66 @@ describe("collectRuntimeTimelinePayload", () => {
       expect(result.durationInFrames).toBe(Math.ceil(154.8 * 30));
     });
   });
+
+  // Regression: mounted [data-hf-inner-root] nodes were emitted as deletable timeline clips.
+  it("skips mounted data-hf-inner-root elements while keeping host and child clips", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="scene-1-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-1" data-start="0" data-duration="5">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="scene-2-host" data-composition-id="scene-2" data-composition-src="compositions/scene-2.html" data-start="5" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-2" data-composition-id="scene-2">
+          <div id="title-2" data-start="0" data-duration="4">Hi 2</div>
+        </div>
+      </div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "scene-1-host",
+      "title-1",
+      "scene-2-host",
+      "title-2",
+    ]);
+  });
+
+  // Regression: mismatched host/source composition IDs left the preserved root in timeline clips.
+  it("skips a preserved sub-composition root under a differently named host", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="slot-host" data-composition-id="slot" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div id="scene-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="inline-host" data-composition-id="card" data-start="5" data-duration="5">
+        <div id="card-root" data-composition-id="card-inner" data-width="1920" data-height="1080">
+          <div id="title-2" data-start="0" data-duration="4">Card</div>
+        </div>
+      </div>
+    </div>
+    <template id="card-template"><div data-composition-id="card-inner"></div></template>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "slot-host",
+      "title-1",
+      "inline-host",
+      "title-2",
+    ]);
+  });
+
+  // fails without the fix: an anonymous external mount before an implicit root stole root selection.
+  it("skips an anonymous external mount's inner root and selects the implicit page root", () => {
+    document.body.innerHTML = `<div id="anon-host" data-composition-file="compositions/banner.html" data-start="0" data-duration="5">
+      <div id="banner-root" data-composition-id="banner" data-start="0" data-duration="5"></div>
+    </div>
+    <div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="clip" data-start="0" data-duration="3">Clip</div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.durationSeconds).toBe(10);
+    expect(result.clips.map((c) => c.id)).toEqual(["anon-host", "clip"]);
+  });
 });
 
 describe("runtimeElementWindow", () => {
