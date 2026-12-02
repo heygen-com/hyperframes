@@ -314,6 +314,40 @@ describe("resolveProxy on a source that changes", () => {
     ).toEqual([]);
   });
 
+  // fails without the fix: a rejected close of the staged copy skipped removing its file.
+  it.skipIf(process.platform === "win32")(
+    "removes the staged copy even when closing it fails",
+    async () => {
+      vi.doMock("node:fs/promises", async (importOriginal) => {
+        const real = await importOriginal<typeof import("node:fs/promises")>();
+        const open = (async (...args: Parameters<typeof real.open>) => {
+          const file = await real.open(...args);
+          if (basename(String(args[0])).startsWith(".in-")) {
+            const close = file.close.bind(file);
+            file.close = async () => {
+              await close();
+              throw new Error("EIO on close");
+            };
+          }
+          return file;
+        }) as typeof real.open;
+        return { ...real, open, default: { ...real, open } };
+      });
+      try {
+        const { calls, projectDir, ask } = await setUp();
+        const made = ask();
+        await flush();
+        succeed(calls[0]!);
+        expect(await made).toMatchObject({ message: "EIO on close" });
+        expect(
+          readdirSync(join(projectDir, ".transcode-cache")).filter((n) => n.startsWith(".in-")),
+        ).toEqual([]);
+      } finally {
+        vi.doUnmock("node:fs/promises");
+      }
+    },
+  );
+
   it("neither copies nor serves a file in any state but the one the caller checked", async () => {
     const { calls, sourcePath, ask, changed, copies } = await setUp();
     const checked = statSync(sourcePath, { bigint: true });

@@ -1351,8 +1351,11 @@ async function transcodeToCache(
       }
     } finally {
       stagedInputs.delete(checkedPath);
-      await copied?.close();
-      rmSync(checkedPath, { force: true });
+      try {
+        await copied?.close();
+      } finally {
+        rmSync(checkedPath, { force: true });
+      }
     }
   } finally {
     releaseSlot(job);
