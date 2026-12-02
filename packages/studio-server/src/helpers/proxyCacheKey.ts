@@ -94,8 +94,6 @@ function makeBoundOpener(
   dev: bigint,
   ino: bigint,
   version: string,
-  isStill: () => Promise<boolean>,
-  winLock: WindowsReadLock | null,
 ): () => Promise<BoundInput | null> {
   return async () => {
     if (process.platform === "linux") {
@@ -111,11 +109,6 @@ function makeBoundOpener(
         "/dev/fd/3",
         (s) => s.dev === dev && s.ino === ino && sourceVersion(s) === version,
       );
-    }
-    if (process.platform === "win32") {
-      return winLock?.isHeld() && (await isStill())
-        ? { path: copyPath, close: async () => {} }
-        : null;
     }
     return null;
   };
@@ -139,33 +132,32 @@ export async function copyCheckedSource(
     const bytesHash = await hashOf(file, signal, async (chunk) => {
       for (let at = 0; at < chunk.length; ) at += (await written.write(chunk, at)).bytesWritten;
     });
-    let made = written;
     if (process.platform === "win32") {
       await written.close();
       copy = undefined;
       winLock = await acquireWindowsReadLock(copyPath, signal);
-      if (!winLock) return null;
-      made = copy = await open(copyPath, "r");
+      if (!winLock || winLock.bytesHash !== bytesHash || !(await isChecked())) return null;
+      const heldLock = winLock;
+      return (staged = {
+        bytesHash,
+        head: heldLock.head,
+        isStill: async () => heldLock.isHeld(),
+        openBoundInput: async () =>
+          heldLock.isHeld() ? { path: copyPath, close: async () => {} } : null,
+        close: () => heldLock.release(),
+      });
     }
-    const version = await openVersion(made);
-    const { dev, ino } = await made.stat({ bigint: true });
+    const version = await openVersion(written);
+    const { dev, ino } = await written.stat({ bigint: true });
     const isStill = async () => {
-      if (winLock && !winLock.isHeld()) return false;
       const named = await lstat(copyPath, { bigint: true }).catch(missingAsUndefined);
-      return named?.dev === dev && named.ino === ino && (await openVersion(made)) === version;
+      return named?.dev === dev && named.ino === ino && (await openVersion(written)) === version;
     };
-    if ((await hashOf(made, signal)) !== bytesHash || !(await isStill())) return null;
+    if ((await hashOf(written, signal)) !== bytesHash || !(await isStill())) return null;
     if (!(await isChecked())) return null;
-    const head = await readOpenHead(made);
-    const openBoundInput = makeBoundOpener(copyPath, made, dev, ino, version, isStill, winLock);
-    const close = async () => {
-      try {
-        await made.close();
-      } finally {
-        await winLock?.release();
-      }
-    };
-    return (staged = { bytesHash, head, isStill, openBoundInput, close });
+    const head = await readOpenHead(written);
+    const openBoundInput = makeBoundOpener(copyPath, written, dev, ino, version);
+    return (staged = { bytesHash, head, isStill, openBoundInput, close: () => written.close() });
   } finally {
     await file.close();
     if (!staged) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as realFs from "node:fs";
 import * as realFsPromises from "node:fs/promises";
@@ -58,7 +59,15 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     return { ...mocked, default: mocked };
   });
   vi.doMock("./windowsReadLock.js", () => ({
-    acquireWindowsReadLock: async () => ({ isHeld: () => true, release: async () => {} }),
+    acquireWindowsReadLock: async (filePath: string) => {
+      const bytes = realFs.readFileSync(filePath);
+      return {
+        bytesHash: createHash("sha256").update(bytes).digest("hex"),
+        head: bytes.subarray(0, 64),
+        isHeld: () => true,
+        release: async () => {},
+      };
+    },
   }));
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
   vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({

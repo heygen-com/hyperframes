@@ -208,6 +208,16 @@ afterEach(() => {
   delete process.env.HYPERFRAMES_PROXY_MAX_QUEUE;
 });
 
+async function mockWindowsReadLock(filePath: string) {
+  const bytes = readFileSync(filePath);
+  return {
+    bytesHash: createHash("sha256").update(bytes).digest("hex"),
+    head: bytes.subarray(0, 64),
+    isHeld: () => true,
+    release: async () => {},
+  };
+}
+
 async function loadModule(
   spawn: SpawnImpl,
   ffmpegPath: string | undefined,
@@ -221,9 +231,7 @@ async function loadModule(
 ): Promise<typeof import("./proxyTranscoder.js")> {
   vi.resetModules();
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
-  vi.doMock("./windowsReadLock.js", () => ({
-    acquireWindowsReadLock: async () => ({ isHeld: () => true, release: async () => {} }),
-  }));
+  vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
   vi.doMock("node:child_process", () => {
     const mocked = { spawn };
     return { ...mocked, default: mocked };
@@ -723,10 +731,9 @@ describe("resolveProxy on a source that changes", () => {
               file.write = (async (...rest: []) => (
                 await wait(), was.write.apply(file, rest)
               )) as never;
-            const isFinalClose = process.platform === "win32" ? args[1] === "r" : args[1] !== "r";
-            if (phase === "close" && isFinalClose)
+            if (phase === "close" && process.platform !== "win32" && args[1] !== "r")
               file.close = async () => (await wait(), was.close.call(file));
-            if (phase === "createReadStream")
+            if (phase === "createReadStream" && process.platform !== "win32")
               file.createReadStream = ((options: object) =>
                 Readable.from(
                   (async function* () {
@@ -738,6 +745,21 @@ describe("resolveProxy on a source that changes", () => {
           }) as typeof real.open;
           return { ...real, open, default: { ...real, open } };
         });
+        if (process.platform === "win32") {
+          vi.doMock("./windowsReadLock.js", () => ({
+            acquireWindowsReadLock: async (filePath: string) => {
+              if (phase === "createReadStream") await wait();
+              const lock = await mockWindowsReadLock(filePath);
+              return {
+                ...lock,
+                release: async () => {
+                  if (phase === "close") await wait();
+                  await lock.release();
+                },
+              };
+            },
+          }));
+        }
         try {
           vi.resetModules();
           const { resolveProxy } = await import("./proxyTranscoder.js");
@@ -924,6 +946,7 @@ describe("resolveProxy on a long source", () => {
     const { spawn, calls } = createSpawnSpy();
     vi.resetModules();
     vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
     vi.doMock("node:child_process", () => ({ spawn, default: { spawn } }));
     vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
       ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -2513,6 +2536,7 @@ describe("resolveProxy", () => {
         vi.doMock("@hyperframes/core/preview-proof", () => ({
           previewToken: () => "a".repeat(64),
         }));
+        vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
         vi.doMock("node:child_process", () => ({
           spawn: spawnStub,
           default: { spawn: spawnStub },
@@ -2921,6 +2945,7 @@ describe("resolveProxy", () => {
     probe: () => Promise<unknown>,
   ): Promise<typeof import("./proxyTranscoder.js")> {
     vi.resetModules();
+    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
     vi.doMock("node:child_process", () => {
       const mocked = { spawn };
       return { ...mocked, default: mocked };
@@ -3193,6 +3218,7 @@ describe("resolveStill", () => {
   it("refuses a playlist named as a video without running ffmpeg", async () => {
     const { spawn, calls } = createSpawnSpy();
     vi.resetModules();
+    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: mockWindowsReadLock }));
     vi.doMock("node:child_process", () => ({ spawn, default: { spawn } }));
     vi.doMock("@hyperframes/parsers/ff-binaries", () => ({ findFfBinary: () => FFMPEG_PATH }));
     vi.doUnmock("./mediaMetadata.js");

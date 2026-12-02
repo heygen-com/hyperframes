@@ -2,18 +2,22 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 
 export interface WindowsReadLock {
+  bytesHash: string;
+  head: Buffer;
   isHeld: () => boolean;
   release: () => Promise<void>;
 }
 
-const LOCK_START_TIMEOUT_MS = 10_000;
+const LOCK_START_TIMEOUT_MS = 30_000;
 const LOCK_STOP_TIMEOUT_MS = 2_000;
+const LOCKED_LINE = /^LOCKED ([0-9a-f]{64}) ([A-Za-z0-9+/=]*)\r?\n/m;
 
-// Opens the path read-only with FileShare.Read (deny write, deny delete/rename, and deny parent directory rename).
+// Opens with FileShare.Read (deny write/delete/rename), refuses reparse points, and hashes/reads the locked handle.
 const LOCK_SCRIPT = [
   "$ErrorActionPreference='Stop'",
-  "$fs=[System.IO.File]::Open($env:HF_LOCK_PATH,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::Read)",
-  "try{[Console]::Out.WriteLine('LOCKED');[Console]::Out.Flush();$null=[Console]::In.ReadLine()}finally{$fs.Dispose()}",
+  "$p=$env:HF_LOCK_PATH",
+  "$fs=[System.IO.File]::Open($p,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::Read)",
+  "try{if(([int][System.IO.File]::GetAttributes($p) -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'};$h=New-Object byte[] 64;$n=0;while($n -lt 64){$r=$fs.Read($h,$n,64-$n);if($r -le 0){break};$n+=$r};$fs.Position=0;$sha=[System.Security.Cryptography.SHA256]::Create();try{$hash=[BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()};$b64=[Convert]::ToBase64String($h,0,$n);[Console]::Out.WriteLine('LOCKED '+$hash+' '+$b64);[Console]::Out.Flush();$null=[Console]::In.ReadLine()}finally{$fs.Dispose()}",
 ].join(";");
 
 function closeChild(child: ChildProcess): Promise<void> {
@@ -40,11 +44,14 @@ function closeChild(child: ChildProcess): Promise<void> {
   });
 }
 
-function waitForLockReady(child: ChildProcess, signal: AbortSignal | undefined): Promise<boolean> {
+function waitForLockReady(
+  child: ChildProcess,
+  signal: AbortSignal | undefined,
+): Promise<{ bytesHash: string; head: Buffer } | null> {
   return new Promise((resolve) => {
     let stdout = "";
     let settled = false;
-    const finish = (ok: boolean) => {
+    const finish = (ready: { bytesHash: string; head: Buffer } | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -52,13 +59,14 @@ function waitForLockReady(child: ChildProcess, signal: AbortSignal | undefined):
       child.stdout?.off("data", onData);
       child.off("error", onFail);
       child.off("close", onFail);
-      resolve(ok);
+      resolve(ready);
     };
-    const onFail = () => finish(false);
-    const onAbort = () => finish(false);
+    const onFail = () => finish(null);
+    const onAbort = () => finish(null);
     const onData = (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
-      if (stdout.includes("LOCKED")) finish(true);
+      const match = LOCKED_LINE.exec(stdout);
+      if (match) finish({ bytesHash: match[1]!, head: Buffer.from(match[2]!, "base64") });
     };
     const timer = setTimeout(onFail, LOCK_START_TIMEOUT_MS);
     timer.unref();
@@ -109,6 +117,8 @@ export async function acquireWindowsReadLock(
   });
   let releasing: Promise<void> | null = null;
   return {
+    bytesHash: locked.bytesHash,
+    head: locked.head,
     isHeld: () => held && child.exitCode === null && child.signalCode === null,
     release: () => {
       held = false;

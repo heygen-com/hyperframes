@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -24,6 +26,7 @@ function tempDir(): string {
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.resetModules();
+  vi.doUnmock("node:child_process");
   vi.doUnmock("./windowsReadLock.js");
   vi.doUnmock("node:fs/promises");
 });
@@ -43,6 +46,8 @@ describe("verified input binding on Windows and error paths", () => {
       const lock = await acquireWindowsReadLock(staged);
       expect(lock).not.toBeNull();
       expect(lock!.isHeld()).toBe(true);
+      expect(lock!.bytesHash).toBe(createHash("sha256").update("verified-bytes").digest("hex"));
+      expect(lock!.head.toString("utf8")).toBe("verified-bytes");
       try {
         expect(readFileSync(staged, "utf8")).toBe("verified-bytes");
         expect(() => writeFileSync(staged, "imposter-bytes")).toThrow();
@@ -65,14 +70,27 @@ describe("verified input binding on Windows and error paths", () => {
     const copy = join(dir, ".in-1.mp4");
     writeFileSync(src, "verified-bytes");
     const origPlatform = process.platform;
+    const expectedHash = createHash("sha256").update("verified-bytes").digest("hex");
     let held = true;
     const release = vi.fn(async () => {
       held = false;
     });
+    const tamperedRelease = vi.fn(async () => {});
     const acquire = vi
       .fn()
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ isHeld: () => held, release });
+      .mockResolvedValueOnce({
+        bytesHash: "0".repeat(64),
+        head: Buffer.from("imposter"),
+        isHeld: () => true,
+        release: tamperedRelease,
+      })
+      .mockResolvedValueOnce({
+        bytesHash: expectedHash,
+        head: Buffer.from("verified-bytes"),
+        isHeld: () => held,
+        release,
+      });
     vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: acquire }));
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     try {
@@ -81,9 +99,19 @@ describe("verified input binding on Windows and error paths", () => {
       const blocked = await copyCheckedSource(src, checked, copy, new AbortController().signal);
       expect(blocked).toBeNull();
 
+      const tampered = await copyCheckedSource(
+        src,
+        checked,
+        join(dir, ".in-tampered.mp4"),
+        new AbortController().signal,
+      );
+      expect(tampered).toBeNull();
+      expect(tamperedRelease).toHaveBeenCalledTimes(1);
+
       const copy2 = join(dir, ".in-2.mp4");
       const staged = await copyCheckedSource(src, checked, copy2, new AbortController().signal);
       expect(staged).not.toBeNull();
+      expect(staged!.head.toString("utf8")).toBe("verified-bytes");
       try {
         expect(await staged!.openBoundInput()).toMatchObject({ path: copy2 });
         held = false;
@@ -96,6 +124,41 @@ describe("verified input binding on Windows and error paths", () => {
     } finally {
       Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
     }
+  });
+
+  it("parses split LOCKED hash and head chunks and releases via stdin", async () => {
+    const hash = createHash("sha256").update("verified-bytes").digest("hex");
+    const b64 = Buffer.from("verified-bytes").toString("base64");
+    const proc = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      stdin: {
+        end: vi.fn(() => {
+          proc.exitCode = 0;
+          proc.emit("close", 0, null);
+        }),
+      },
+      kill: vi.fn(),
+    });
+    vi.resetModules();
+    vi.doMock("node:child_process", () => ({
+      spawn: () => proc,
+      default: { spawn: () => proc },
+    }));
+    const { acquireWindowsReadLock: acquire } = await import("./windowsReadLock.js");
+    const pending = acquire("C:\\tmp\\.in-1.mp4");
+    proc.stdout.emit("data", Buffer.from(`LOCKED ${hash.slice(0, 32)}`));
+    proc.stdout.emit("data", Buffer.from(`${hash.slice(32)} ${b64}\r\n`));
+    const lock = await pending;
+    expect(lock).not.toBeNull();
+    expect(lock!.bytesHash).toBe(hash);
+    expect(lock!.head.toString("utf8")).toBe("verified-bytes");
+    expect(lock!.isHeld()).toBe(true);
+    await lock!.release();
+    expect(proc.stdin.end).toHaveBeenCalledTimes(1);
+    expect(lock!.isHeld()).toBe(false);
   });
 
   // fails without the fix: a freshly opened bound descriptor leaked if its identity stat rejected.
