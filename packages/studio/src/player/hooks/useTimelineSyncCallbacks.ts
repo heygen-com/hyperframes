@@ -283,9 +283,9 @@ export function useTimelineSyncCallbacks({
       let schedule = sealedReads.current.get(iframe);
       if (!schedule)
         sealedReads.current.set(iframe, (schedule = latestPerWindow(SEALED_READ_WINDOW_MS)));
+      const revision = nextTimelineRevision();
+      const sameLoad = samePreviewLoad(iframe);
       schedule(async () => {
-        const revision = nextTimelineRevision();
-        const sameLoad = samePreviewLoad(iframe);
         const [data, doc, parents] = await Promise.all([
           manifest,
           previewDocumentCopy(iframe),

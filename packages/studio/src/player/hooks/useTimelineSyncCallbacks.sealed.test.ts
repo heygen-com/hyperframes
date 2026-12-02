@@ -58,6 +58,24 @@ function processWith(
   };
 }
 
+/** The kinds of the requests Studio sends the frame, for `wrapHandedOverPort`. */
+function requestKinds() {
+  const kinds: unknown[] = [];
+  const wrapHandedOverPort = (port: MessagePort) => {
+    const end = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      postMessage(request: { kind?: unknown }) {
+        kinds.push(request.kind);
+        port.postMessage(request);
+      },
+      close: () => port.close(),
+    };
+    port.onmessage = (event) => end.onmessage?.(event);
+    return end as unknown as MessagePort;
+  };
+  return { kinds, wrapHandedOverPort };
+}
+
 const boxClip = {
   id: "box",
   label: "box",
@@ -515,19 +533,7 @@ it("reads the frame's document at most twice for a burst of timeline messages, a
   document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
     <div id="box" class="clip" data-start="0" data-duration="2"></div>
   </div>`;
-  const kinds: unknown[] = [];
-  const wrapHandedOverPort = (port: MessagePort) => {
-    const end = {
-      onmessage: null as ((event: MessageEvent) => void) | null,
-      postMessage(request: { kind?: unknown }) {
-        kinds.push(request.kind);
-        port.postMessage(request);
-      },
-      close: () => port.close(),
-    };
-    port.onmessage = (event) => end.onmessage?.(event);
-    return end as unknown as MessagePort;
-  };
+  const { kinds, wrapHandedOverPort } = requestKinds();
   const { sync, process } = processWith(sealedPreviewFrame({ wrapHandedOverPort }).iframe);
 
   for (let duration = 1; duration <= 20; duration += 1)
@@ -543,19 +549,7 @@ it("collapses timeline messages spaced through a scrub into one read after it se
   document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
     <div id="box" class="clip" data-start="0" data-duration="2"></div>
   </div>`;
-  const kinds: unknown[] = [];
-  const wrapHandedOverPort = (port: MessagePort) => {
-    const end = {
-      onmessage: null as ((event: MessageEvent) => void) | null,
-      postMessage(request: { kind?: unknown }) {
-        kinds.push(request.kind);
-        port.postMessage(request);
-      },
-      close: () => port.close(),
-    };
-    port.onmessage = (event) => end.onmessage?.(event);
-    return end as unknown as MessagePort;
-  };
+  const { kinds, wrapHandedOverPort } = requestKinds();
   const { sync, process } = processWith(sealedPreviewFrame({ wrapHandedOverPort }).iframe);
   const copies = () => kinds.filter((kind) => kind === "document-markup").length;
   const send = (duration: number) =>
@@ -569,4 +563,26 @@ it("collapses timeline messages spaced through a scrub into one read after it se
   }
   await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(12));
   expect(copies()).toBe(2);
+});
+
+it("drops a read that waited out a scrub when the frame reloads before it starts", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const sealed = sealedPreviewFrame();
+  const { sync, process, load } = processWith(sealed.iframe);
+
+  process({ clips: [boxClip], durationInFrames: 600 });
+  await vi.waitFor(() => expect(sync).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(30);
+  process({ clips: [{ ...boxClip, duration: 7 }], durationInFrames: 600 });
+  sealed.reload();
+  load();
+  await vi.advanceTimersByTimeAsync(300);
+  await previewDocumentCopy(sealed.iframe);
+  await previewClipParents(sealed.iframe);
+
+  expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).not.toContain(7);
 });
