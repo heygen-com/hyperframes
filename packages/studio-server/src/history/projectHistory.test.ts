@@ -48,6 +48,21 @@ const mediaCopy = vi.hoisted(() => ({
   copies: [] as string[],
   fails: null as ((copy: number) => boolean) | null,
 }));
+// A test can make the history log refuse its next entries, as a full disk does.
+const logWrites = vi.hoisted(() => ({ fails: 0 }));
+vi.mock("./historyLog", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./historyLog")>();
+  return {
+    ...real,
+    saveRecord: ((...args) => {
+      if (logWrites.fails > 0 && args[2].type === "entry") {
+        logWrites.fails -= 1;
+        throw new Error("The disk is full.");
+      }
+      return real.saveRecord(...args);
+    }) satisfies typeof real.saveRecord,
+  };
+});
 vi.mock("./blobStore", async (importOriginal) => {
   const real = await importOriginal<typeof import("./blobStore")>();
   return {
@@ -81,6 +96,7 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
   Object.assign(mediaCopy, { held: null, entered: null, stored: null, copies: [], fails: null });
+  logWrites.fails = 0;
 });
 
 const inside = (dir: string, path: string) => readFileSync(join(dir, path), "utf-8");
@@ -544,7 +560,7 @@ describe("openProjectHistory", () => {
     });
     expect(entry.files.map((file) => file.path)).toEqual(["index.html"]);
     expect(Object.keys(history.peek(entry.id)!)).toEqual(["index.html"]);
-    const reader = readProjectHistory({ projectDir, historyRoot, ignores });
+    const reader = await readProjectHistory({ projectDir, historyRoot, ignores });
     expect(Object.keys(reader.peek(entry.id)!)).toEqual(["index.html"]);
   });
 
@@ -565,7 +581,7 @@ describe("openProjectHistory", () => {
     await history.close();
     const ignores = (path: string) => path === "temp.html";
     const again = await open(projectDir, historyRoot, { ignores });
-    const reader = readProjectHistory({ projectDir, historyRoot, ignores });
+    const reader = await readProjectHistory({ projectDir, historyRoot, ignores });
     for (const [entry] of [again.list(), reader.list()])
       expect(entry!.targets).toEqual([{ file: "index.html", selector: "#i" }]);
   });
@@ -585,7 +601,7 @@ describe("openProjectHistory", () => {
     });
     write("index.html", "B");
     await again.claim(you, "Page", ["index.html"]);
-    const reader = readProjectHistory({ projectDir, historyRoot });
+    const reader = await readProjectHistory({ projectDir, historyRoot });
     for (const point of [START, ...reader.list().map((entry) => entry.id)])
       for (const hash of Object.values(reader.peek(point) ?? {}))
         await expect(reader.readBlob(hash)).resolves.toBeInstanceOf(Buffer);
@@ -659,7 +675,7 @@ describe("openProjectHistory", () => {
     await history.close();
     const ignores = (path: string) => path === "assets/song.mp3";
     const again = await open(projectDir, historyRoot, { ignores });
-    const reader = readProjectHistory({ projectDir, historyRoot, ignores });
+    const reader = await readProjectHistory({ projectDir, historyRoot, ignores });
     expect(JSON.stringify(again.list())).not.toContain("song.mp3");
     expect(JSON.stringify(reader.list())).not.toContain("song.mp3");
     expect(again.next("forward", you)).toBeUndefined();
@@ -1143,7 +1159,7 @@ describe("openProjectHistory", () => {
     mkdirSync(projectDir);
     writeFileSync(join(projectDir, "index.html"), "new project");
 
-    expect(history.replacedAtPath()).toBe(true);
+    expect(await history.replacedNow()).toBe(true);
     await expect(history.restore(START, you)).rejects.toThrow(HistoryClosedError);
     expect(() => history.list()).toThrow(HistoryClosedError);
     // What the turn wrote before the swap is still its entry; nothing of the new project is.
@@ -1165,7 +1181,7 @@ describe("openProjectHistory", () => {
 
     await expect(history.restore(START, you)).rejects.toThrow("The project folder is gone");
     expect(existsSync(projectDir)).toBe(false);
-    expect(history.replacedAtPath()).toBe(false);
+    expect(await history.replacedNow()).toBe(false);
   });
 
   it.each([
@@ -1345,9 +1361,17 @@ describe("openProjectHistory", () => {
     rmSync(join(projectDir, ".hyperframes"), { recursive: true });
     write("index.html", "new project");
 
-    expect(history.replacedAtPath()).toBe(true);
+    expect(await history.replacedNow()).toBe(true);
     await expect(history.restore(START, you)).rejects.toThrow(HistoryClosedError);
     expect(read("index.html")).toBe("new project");
+  });
+
+  it("says at once that a folder whose history id is gone was replaced, so a caller reopens before it writes", async () => {
+    const { history, write, projectDir } = await project({ "index.html": "v1" });
+    await change(history, you, "Second", () => write("index.html", "v2"));
+    rmSync(join(projectDir, ".hyperframes"), { recursive: true });
+
+    expect(history.replacedAtPath()).toBe(true);
   });
 
   it.each([["the copy"], ["the moved original"]])(
@@ -1421,7 +1445,7 @@ describe("openProjectHistory", () => {
       );
     const before = files();
 
-    const view = readProjectHistory({ projectDir, historyRoot });
+    const view = await readProjectHistory({ projectDir, historyRoot });
     expect(view.list()).toEqual(history.list());
     expect(view.list().map((entry) => entry.label)).toEqual(["Second"]);
     expect(view.peek(START)).toEqual(history.peek(START));
@@ -1434,14 +1458,14 @@ describe("openProjectHistory", () => {
     await change(history, you, "Second", () => write("index.html", "v2"));
     const copy = tempDir("hf-history-copy-");
     cpSync(projectDir, copy, { recursive: true });
-    expect(readProjectHistory({ projectDir: copy, historyRoot }).list()).toEqual([]);
+    expect((await readProjectHistory({ projectDir: copy, historyRoot })).list()).toEqual([]);
 
     const [entry] = history.list();
     const hidden = { path: ".hidden/x", before: null, after: entry!.files[0]!.after };
     const older = { ...entry!, id: "older", files: [...entry!.files, hidden] };
     const logFile = join(historyRoot, history.projectId, "log.jsonl");
     appendFileSync(logFile, `${JSON.stringify({ type: "entry", entry: older })}\n`);
-    const paths = readProjectHistory({ projectDir, historyRoot })
+    const paths = (await readProjectHistory({ projectDir, historyRoot }))
       .list()
       .map((item) => item.files.map((file) => file.path));
     expect(paths).toEqual([["index.html"], ["index.html"]]);
@@ -1971,6 +1995,97 @@ describe("openProjectHistory", () => {
 });
 
 describe("claim: a writer that records after writing", () => {
+  /** A save the history has seen but not yet logged: the change is pending outside when the next claim runs. */
+  async function pendingOutside(history: Awaited<ReturnType<typeof open>>, path: string) {
+    history.noteChange(path);
+    await vi.waitFor(() =>
+      expect(history.next("back", you)?.files.map((file) => file.path)).toContain(path),
+    );
+  }
+  const backdate = (file: string) =>
+    utimesSync(file, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+
+  // fails without the fix: the import's claim logged the save as a change from outside, the save's own claim then
+  // found nothing, and Cmd+Z took back the import instead of the edit. Both files share one modified time, as two
+  // writes a few milliseconds apart do on a file system with a coarse clock.
+  it("a save made while an import is still taken in keeps its own step: Cmd+Z undoes the edit, the media stays", async () => {
+    const { history, write, read, has, projectDir } = await project(
+      { "index.html": "<h1>Hello</h1>" },
+      { quietMs: 60_000 },
+    );
+    write("assets/logo.png", "png");
+    write("index.html", "<h1>Two</h1>");
+    const at = new Date();
+    for (const file of ["assets/logo.png", "index.html"])
+      utimesSync(join(projectDir, file), at, at);
+    await pendingOutside(history, "index.html");
+    await Promise.all([
+      history.claim(you, "Imported media", ["assets/logo.png"]),
+      history.claim(you, "Edited", ["index.html"]),
+    ]);
+    expect(history.list().map((entry) => entry.label)).toEqual(["Imported media", "Edited"]);
+    expect(await history.step("back", you)).toMatchObject({ ok: true });
+    expect(read("index.html")).toBe("<h1>Hello</h1>");
+    expect(has("assets/logo.png")).toBe(true);
+  });
+
+  // fails without the fix: the import's failed entry took the waiting save's change with it; the save recorded nothing.
+  it("a save waiting behind an import that fails to record still records its own step", async () => {
+    const { history, write } = await project(
+      { "index.html": "<h1>Hello</h1>", "notes.md": "n" },
+      { quietMs: 60_000 },
+    );
+    write("notes.md", "agent notes");
+    write("assets/logo.png", "png");
+    write("index.html", "<h1>Two</h1>");
+    await pendingOutside(history, "index.html");
+    logWrites.fails = 1;
+    const [imported, edited] = await Promise.allSettled([
+      history.claim(you, "Imported media", ["assets/logo.png"]),
+      history.claim(you, "Edited", ["index.html"]),
+    ]);
+    expect(imported.status).toBe("rejected");
+    expect(edited).toMatchObject({ status: "fulfilled", value: { id: expect.any(String) } });
+    expect(history.list().map((entry) => entry.label)).toContain("Edited");
+  });
+
+  // fails without the fix: the import cut the whole agent window into its entry, the save's change with it.
+  it("a save caught inside an open agent window keeps its own step when an import's claim runs first", async () => {
+    const { history, write, read } = await project(
+      { "index.html": "<h1>Hello</h1>" },
+      { quietMs: 60_000 },
+    );
+    const window = await history.beginWindow(agent, "Agent turn");
+    write("assets/logo.png", "png");
+    write("index.html", "<h1>Two</h1>");
+    await Promise.all([
+      history.claim(you, "Imported media", ["assets/logo.png"]),
+      history.claim(you, "Edited", ["index.html"]),
+    ]);
+    await window.close();
+    expect(history.list().map((entry) => entry.label)).toEqual(["Imported media", "Edited"]);
+    expect(await history.step("back", you)).toMatchObject({ ok: true });
+    expect(read("index.html")).toBe("<h1>Hello</h1>");
+  });
+
+  it("a change made before a claim's own files is still logged ahead of the claim", async () => {
+    const { history, write, projectDir } = await project(
+      { "index.html": "v1" },
+      { quietMs: 60_000 },
+    );
+    write("style.css", "h1 {}");
+    backdate(join(projectDir, "style.css"));
+    await pendingOutside(history, "style.css");
+    write("index.html", "v2");
+    await history.claim(you, "Edited", ["index.html"]);
+    expect(
+      history.list().map((entry) => [entry.who.kind, entry.files.map((file) => file.path)]),
+    ).toEqual([
+      ["outside", ["style.css"]],
+      ["person", ["index.html"]],
+    ]);
+  });
+
   it("files the claimed paths' writes as the claimer's entry; other outside writes stay outside, logged first", async () => {
     const { history, write, read } = await project({ "index.html": "A", "notes.md": "n" });
     write("index.html", "B");
@@ -2856,16 +2971,17 @@ describe("restore refuses to empty a project", () => {
   it("refuses start while its media copy is still adopting", async () => {
     let release = () => {};
     mediaCopy.held = new Promise<void>((resolve) => (release = resolve));
+    // The hold only gates .bin copies: as clip.mp4 nothing was held, so this raced a 2 MB copy against the open.
     const clip = Buffer.alloc(2 * 1024 ** 2, 7);
-    const { history, projectDir, read } = await project({ "index.html": "A", "clip.mp4": clip });
+    const { history, projectDir, read } = await project({ "index.html": "A", "clip.bin": clip });
     try {
       await expect(history.restore(START, you)).rejects.toThrow(HistoryRefusedError);
       expect(read("index.html")).toBe("A");
-      expect(readFileSync(join(projectDir, "clip.mp4")).equals(clip)).toBe(true);
+      expect(readFileSync(join(projectDir, "clip.bin")).equals(clip)).toBe(true);
     } finally {
       release();
     }
-    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["clip.mp4"]));
+    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["clip.bin"]));
     await expect(history.restore(START, you)).resolves.toBeNull();
   });
 

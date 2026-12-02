@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -17,6 +17,7 @@ import {
   planCompositionAssembly,
 } from "./compositionAssembly";
 import { SCENE_FONTS_ATTR, SCENE_PART_ATTR } from "../sceneParts";
+import { dropAuthoredCompositionFiles } from "../compositionSource";
 import { stripSdrPngColourTags } from "./pngColourTags";
 import {
   ensureExternalScriptTag,
@@ -75,6 +76,7 @@ import {
   assertCompositionFileSize,
   CompositionExpansionBudget,
   LOCAL_SCRIPTS,
+  LOCAL_STYLESHEETS,
 } from "./compositionSizeLimit";
 import {
   ensureExternalLinkTag,
@@ -91,7 +93,12 @@ import {
 } from "../safePath.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
-import { isHtmlTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
+  templateContent,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
 import { terminalText } from "../terminalText.js";
@@ -286,7 +293,10 @@ function inlineCssFile(
   cssFileDir: string,
   projectDir: string,
   activeImports: Set<string>,
+  budget: CompositionExpansionBudget,
 ): string {
+  // Charged per copy, before its imports are read: a file imported twice at every level doubles per level.
+  budget.chargeGenerated(LOCAL_STYLESHEETS, Buffer.byteLength(css));
   const { stripped: strippedCss, comments: placeholders } = withCommentsStripped(css);
   const withPlaceholders = replaceMatches(
     strippedCss,
@@ -302,7 +312,7 @@ function inlineCssFile(
       const content = safeReadFile(resolved);
       if (content == null) return full;
       activeImports.add(resolved);
-      const inlined = inlineCssFile(content, dirname(resolved), projectDir, activeImports);
+      const inlined = inlineCssFile(content, dirname(resolved), projectDir, activeImports, budget);
       activeImports.delete(resolved);
       const trimmedMedia = (mediaQuery || "").trim();
       const block = trimmedMedia ? `@media ${trimmedMedia} {\n${inlined}\n}\n` : inlined + "\n";
@@ -776,10 +786,10 @@ function pushRun<T>(runs: PartRun<T>[], scene: string | undefined, chunk: T): vo
   else runs.push({ scene, chunks: [chunk] });
 }
 
-async function coalesceHeadStylesAndBodyScripts(
+function coalesceHeadStylesAndBodyScripts(
   document: Document,
   provenance?: BundleOptions["scriptProvenance"],
-): Promise<void> {
+): void {
   const allHeadStyles = [...document.querySelectorAll("head style")];
   const isScenePart = (el: Element) => el.hasAttribute(SCENE_PART_ATTR);
   for (const run of allHeadStyles.length > 1 ? headStyleRuns(allHeadStyles, isScenePart) : []) {
@@ -799,13 +809,13 @@ async function coalesceHeadStylesAndBodyScripts(
     const mergedJs = joinJsChunks(members.map((el) => el.textContent || ""));
     if (mergedJs && !parsesAsScript(mergedJs)) {
       for (const el of members)
-        el.textContent = await inlineScriptSource(el.textContent || "", provenance);
+        el.textContent = inlineScriptSource(el.textContent || "", provenance);
       continue;
     }
     for (const el of members) el.remove();
     if (!mergedJs) continue;
     const inlineScript = document.createElement("script");
-    inlineScript.textContent = await inlineScriptSource(mergedJs, provenance);
+    inlineScript.textContent = inlineScriptSource(mergedJs, provenance);
     if (anchor) anchor.before(inlineScript);
     else document.body.appendChild(inlineScript);
   }
@@ -853,7 +863,9 @@ function joinJsChunks(chunks: string[]): string {
   return chunks
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.length > 0)
-    .map((chunk) => (chunk.endsWith(";") ? chunk : chunk + "\n;"))
+    .map((chunk) =>
+      chunk.endsWith(";") ? chunk : chunk + (endsWithLineComment(chunk) ? "\n;" : ";"),
+    )
     .join("\n");
 }
 
@@ -868,37 +880,8 @@ export function parsesAsScript(source: string): boolean {
   }
 }
 
-async function stripJsCommentsParserSafe(
-  source: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  if (!source) return source;
-  const { transform } = await import("esbuild");
-  try {
-    const result = await transform(source, {
-      loader: "js",
-      minify: false,
-      legalComments: "none",
-      ...(provenance
-        ? { sourcemap: "external" as const, sourcefile: "hf-authored-bundle.js" }
-        : {}),
-    });
-    if (provenance) {
-      const sourceURL = `hf-inspect-${createHash("sha256").update(source).digest("hex")}.js`;
-      provenance({ input: source, output: result.code.trim(), sourceMap: result.map, sourceURL });
-      return `${result.code.trim()}\n//# sourceURL=${sourceURL}`;
-    }
-    return result.code.trim();
-  } catch {
-    return source;
-  }
-}
-
-async function inlineScriptSource(
-  js: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  return escapeInlineScriptSource(await stripJsCommentsParserSafe(js, provenance));
+function inlineScriptSource(js: string, provenance?: BundleOptions["scriptProvenance"]): string {
+  return escapeInlineScriptSource(stripJsCommentsInProcess(js, provenance));
 }
 
 export interface BundleScriptProvenance {
@@ -1031,7 +1014,25 @@ function localScriptPins(
 interface SeenCompScripts {
   srcs: Set<string>;
   paths: Set<string>;
-  keepsPinned: (src: string) => boolean;
+  inlineFile: (src: string, js: string) => DeferredScriptChunk;
+}
+
+/**
+ * A local script file copied in for a composition. Charged when read, so many names for one file stop at
+ * the budget; given back if a pin keeps the file external.
+ */
+function inlinedScriptFile(
+  js: string,
+  keepsPinned: () => boolean,
+  budget: CompositionExpansionBudget,
+): DeferredScriptChunk {
+  const bytes = Buffer.byteLength(js);
+  budget.chargeGenerated(LOCAL_SCRIPTS, bytes);
+  return () => {
+    if (!keepsPinned()) return js;
+    budget.chargeGenerated(LOCAL_SCRIPTS, -bytes);
+    return "";
+  };
 }
 
 function hoistExternalScript(
@@ -1055,7 +1056,7 @@ function hoistExternalScript(
     const js = jsPath ? readScriptOnce(jsPath) : null;
     if (jsPath && js != null) {
       seen.paths.add(jsPath);
-      chunks.push(() => (seen.keepsPinned(src) ? "" : js));
+      chunks.push(seen.inlineFile(src, js));
       return;
     }
   }
@@ -1162,7 +1163,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   assertCompositionFileSize(indexPath, entryFile);
   const entryHtml = readTextFile(indexPath);
   const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
-  const sourceDir = mountedShell ? projectDir : dirname(indexPath);
+  const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
+  const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.
   const safePaths = new Map<string, boolean>();
   const isSafeProjectPath = (resolved: string): boolean => {
@@ -1216,6 +1218,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);
   }
 
+  const budget = new CompositionExpansionBudget();
   for (const el of [...document.querySelectorAll('link[rel="stylesheet"]')]) {
     const href = el.getAttribute("href");
     if (!href || !isRelativeUrl(href) || cssStyleMergeKey(el) === undefined) continue;
@@ -1229,7 +1232,13 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const value = el.getAttribute(name);
       if (value !== null) style.setAttribute(name, value);
     }
-    style.textContent = inlineCssFile(css, dirname(cssPath), projectDir, new Set([cssPath]));
+    style.textContent = inlineCssFile(
+      css,
+      dirname(cssPath),
+      projectDir,
+      new Set([cssPath]),
+      budget,
+    );
     el.replaceWith(style);
   }
 
@@ -1251,6 +1260,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       ].map((text) => (isLibraryCopy(text) ? "" : text))
     : [];
 
+  dropAuthoredCompositionFiles(document);
   // Inline sub-compositions (via shared function)
   const trackedCompositionHosts = getBundledTrackedCompositionHosts(document);
   const hostIdentityByElement = assignBundledRuntimeCompositionIds(trackedCompositionHosts);
@@ -1258,11 +1268,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     host.hasAttribute("data-composition-src"),
   );
   const sceneSources = new Map<string, string | null>();
-  const budget = new CompositionExpansionBudget();
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
     resolveHtml: (srcPath: string) => {
-      if (!isRelativeUrl(srcPath)) return null;
-      const compPath = resolveEntryPath(srcPath);
+      const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
+      const compPath = rel ? resolveProjectPath(rel) : null;
       if (!compPath) return null;
       let source = sceneSources.get(compPath);
       if (source === undefined) {
@@ -1321,14 +1330,15 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   };
   const pageScriptTags = scriptTagsBySrc(document);
   const keepsEntryPinned = localScriptPins(document, resolveEntryUrl, pageScriptTags);
+  const keepsCompPinned = localScriptPins(
+    document,
+    (value) => resolveWithinProject(projectDir, decodedUrlPath(value)),
+    pageScriptTags,
+  );
   const seenCompScripts: SeenCompScripts = {
     srcs: new Set(),
     paths: new Set(),
-    keepsPinned: localScriptPins(
-      document,
-      (value) => resolveWithinProject(projectDir, decodedUrlPath(value)),
-      pageScriptTags,
-    ),
+    inlineFile: (src, js) => inlinedScriptFile(js, () => keepsCompPinned(src), budget),
   };
   const scriptFile = (src: string) => (isRelativeUrl(src) && resolveEntryUrl(src)) || src;
   const scenesByFile = new Map<string, Set<string | undefined>>();
@@ -1359,7 +1369,11 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const js = jsPath ? readScriptOnce(jsPath) : null;
       if (jsPath && js != null) {
         seenCompScripts.paths.add(jsPath);
-        pushRun(scriptRuns, scene, () => (keepsEntryPinned(extSrc) ? "" : js));
+        pushRun(
+          scriptRuns,
+          scene,
+          inlinedScriptFile(js, () => keepsEntryPinned(extSrc), budget),
+        );
         continue;
       }
     }
@@ -1543,7 +1557,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const script = document.createElement("script");
       if (scene) script.setAttribute(SCENE_PART_ATTR, scene);
       script.textContent = skipsRunMerge
-        ? await inlineScriptSource(text, options?.scriptProvenance)
+        ? inlineScriptSource(text, options?.scriptProvenance)
         : text;
       document.body.appendChild(script);
     }
@@ -1554,11 +1568,11 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
-  await coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
+  coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
   for (const el of document.querySelectorAll(`script[${INLINED_FILE_ATTR}]`)) {
     const js = el.textContent ?? "";
     el.textContent = escapeInlineScriptSource(
-      isJavaScriptType(el) ? await stripJsCommentsParserSafe(js, options?.scriptProvenance) : js,
+      isJavaScriptType(el) ? stripJsCommentsInProcess(js, options?.scriptProvenance) : js,
     );
   }
   deferScriptsUntilFonts(document, (el) => el.hasAttribute(RUNTIME_BOOTSTRAP_ATTR));

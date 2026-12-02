@@ -1,5 +1,7 @@
 import { wallSetTimeout } from "./wallClock";
+import { capturePageIn } from "../studioPreviewMark";
 import {
+  formatProxyPriorityHeader,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
@@ -16,12 +18,17 @@ function withoutRetryFlag(href: string): string {
 function askHeaders(
   atPlayhead: boolean,
   background: boolean,
+  playing: boolean,
   onAsk?: () => void,
 ): Record<string, string> {
   onAsk?.();
   const headers: Record<string, string> = { Range: "bytes=0-0" };
-  if (atPlayhead) headers[PREVIEW_PROXY_PRIORITY_HEADER] = "1";
-  else if (background) headers[PREVIEW_PROXY_PRIORITY_HEADER] = "0";
+  const urgency = formatProxyPriorityHeader({
+    priority: atPlayhead,
+    background: !atPlayhead && background,
+    playing,
+  });
+  if (urgency !== undefined) headers[PREVIEW_PROXY_PRIORITY_HEADER] = urgency;
   return headers;
 }
 
@@ -41,12 +48,19 @@ export async function waitForServedProxy(
   atPlayhead: () => boolean = () => false,
   background = false,
   onAsk?: () => void,
+  playing: () => boolean = () => false,
 ): Promise<boolean> {
   let failed = 0;
   let ask = href;
+  const onUnwatchedCapturePage = capturePageIn(document);
   try {
     while (live()) {
-      const headers = askHeaders(atPlayhead(), background, onAsk);
+      const headers = askHeaders(
+        !onUnwatchedCapturePage && atPlayhead(),
+        background || onUnwatchedCapturePage,
+        !onUnwatchedCapturePage && playing(),
+        onAsk,
+      );
       const res = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
       ask = withoutRetryFlag(href);
       void res?.body?.cancel().catch(() => {});

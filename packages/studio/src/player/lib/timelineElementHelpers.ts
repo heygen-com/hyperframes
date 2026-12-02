@@ -133,6 +133,10 @@ export function furthestClipEndFromDocument(doc: Document | null | undefined): n
   return maxEnd;
 }
 
+export function readRootDeclaredDuration(doc: Document | null | undefined): number {
+  return readDurationAttribute(doc?.querySelector("[data-composition-id]"));
+}
+
 export function readTimelineDurationFromDocument(doc: Document | null | undefined): number {
   if (!doc) return 0;
   const rootDuration = readDurationAttribute(doc.querySelector("[data-composition-id]"));
@@ -278,6 +282,7 @@ export function applyMediaMetadataFromElement(entry: TimelineElement, el: Elemen
   if (Number.isFinite(sourceDuration) && sourceDuration > 0) {
     entry.sourceDuration = sourceDuration;
   }
+  setOptional(entry, "loop", mediaEl.hasAttribute("loop") ? true : undefined);
 
   const playbackRate = mediaEl.defaultPlaybackRate;
   if (entry.playbackRate == null && Number.isFinite(playbackRate) && playbackRate > 0) {

@@ -39,7 +39,7 @@ async function blobSizes(blobs: string, hashes: Iterable<string>): Promise<Map<s
 }
 
 async function reclaimOne(home: string, dryRun: boolean): Promise<number> {
-  const log = readLog(join(home, "log.jsonl"), () => {});
+  const log = await readLog(join(home, "log.jsonl"), () => {});
   if (!log) return 0;
   const blobs = join(home, "blobs");
   const sizes = await blobSizes(blobs, namedHashes(log));
@@ -53,15 +53,23 @@ async function reclaimOne(home: string, dryRun: boolean): Promise<number> {
   return bytes;
 }
 
+interface ReclaimOptions {
+  dryRun?: boolean;
+  onError?: (error: unknown) => void;
+  ids?: readonly string[];
+}
+
 /** Drops the media copies older versions left in every history no running process holds; the same rule as on open. */
 export async function reclaimUncopiedBlobs(
   historyRoot: string,
-  { dryRun = false, onError }: { dryRun?: boolean; onError?: (error: unknown) => void } = {},
+  { dryRun = false, onError, ids }: ReclaimOptions = {},
 ): Promise<ReclaimedHistory[]> {
   const reclaimed: ReclaimedHistory[] = [];
+  const only = ids ? new Set(ids) : null;
   for (const id of historyIds(historyRoot)) {
+    if (only && !only.has(id)) continue;
     const home = join(historyRoot, id);
-    let release: (() => void) | undefined;
+    let release: (() => Promise<void>) | undefined;
     try {
       release = await takeHistoryOwnership(home, 0);
       const bytes = await reclaimOne(home, dryRun);
@@ -69,7 +77,7 @@ export async function reclaimUncopiedBlobs(
     } catch (error) {
       if (!(error instanceof HistoryBusyError)) onError?.(error);
     } finally {
-      release?.();
+      await release?.();
     }
   }
   return reclaimed;

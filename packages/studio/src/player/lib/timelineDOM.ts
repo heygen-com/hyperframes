@@ -39,6 +39,7 @@ import {
 // existing import sites (hook + tests) don't need to change.
 // fallow-ignore-next-line unused-exports
 export {
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   // fallow-ignore-next-line unused-exports
   resolveMediaElement,

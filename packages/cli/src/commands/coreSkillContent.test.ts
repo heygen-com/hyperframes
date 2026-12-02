@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -81,6 +81,48 @@ describe("hyperframes contract docs", () => {
     expect(cloudReference).toContain(".hyperframesignore");
     expect(cloudReference).toContain("Never ignore all of `assets/`");
     expect(cloudReference).toContain("dynamically computed asset path");
+  });
+});
+
+describe("agent preview instructions", () => {
+  // A preview that opens the browser on every start pulls the person away from what they are doing;
+  // `--background` opens Studio once per folder and then only the link is handed over.
+  it("starts every preview in the background without forcing the browser open", () => {
+    const files = [
+      ...readdirSync(join(REPO_ROOT, "skills"), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile() && /\.(md|mjs|js|ts|py|sh)$/.test(entry.name))
+        .map((entry) => join(entry.parentPath, entry.name).slice(REPO_ROOT.length + 1)),
+      "packages/cli/src/templates/_shared/AGENTS.md",
+      "packages/cli/src/templates/_shared/CLAUDE.md",
+    ];
+    const problems: string[] = [];
+    for (const file of files) {
+      read(file)
+        .split("\n")
+        .forEach((line, index) => {
+          for (const [command] of line.matchAll(/hyperframes preview\b[^`\n#]*/g)) {
+            // These read or stop a running preview, or name the browser the person asked for.
+            if (/--(stop|status|list|kill-all|context|selection|browser-path)\b/.test(command))
+              continue;
+            const at = `${file}:${index + 1}: ${command.trim()}`;
+            if (!command.includes("--background")) problems.push(`no --background: ${at}`);
+            if (/(^|\s)--open\b/.test(command) && !/asks? to see/.test(line))
+              problems.push(`forces the browser open: ${at}`);
+          }
+        });
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("has agents read and add to the person's memory", () => {
+    const skill = read("skills", "hyperframes", "SKILL.md");
+    expect(skill).toContain("npx hyperframes memory --json");
+    expect(skill).toContain('npx hyperframes memory add "<their words>"');
+    for (const file of ["AGENTS.md", "CLAUDE.md"]) {
+      expect(read("packages", "cli", "src", "templates", "_shared", file)).toContain(
+        "npx hyperframes memory --json",
+      );
+    }
   });
 });
 
