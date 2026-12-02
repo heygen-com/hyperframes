@@ -7,6 +7,7 @@ import type { Browser, Frame, HTTPRequest, Page } from "puppeteer-core";
 import { build } from "esbuild";
 import { expect } from "vitest";
 import { emptyNodeBuiltins } from "./chromeTestUtils";
+import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 
 const require = createRequire(import.meta.url);
 const RUNTIME = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
@@ -190,19 +191,18 @@ export async function openPreview(
   await page.evaluate(holdReplies);
   await page.evaluate(studioBundle);
   await page.evaluate(
-    (srcdoc, sealed, runtimeTag) => {
+    (srcdoc, sealed, runtimeTag, handoffKey) => {
       const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
       // A load Studio starts is watched before its write, as each new player's frame is.
       const watches = new Map<HTMLIFrameElement, () => void>();
       const loads = (frame: HTMLIFrameElement, page: string) => {
         watches.get(frame)?.();
         watches.set(frame, studio.watchStudioNavigations(frame));
-        // The preview server puts each write's secret on the runtime's tag.
+        // The preview server hands each write's secret off just ahead of the runtime tag.
         const secret = "the harness page";
         if (frame.hasAttribute("sandbox")) studio.expectPreviewDocument(frame, secret);
-        frame.srcdoc = page.replace(runtimeTag, () =>
-          runtimeTag.replace("<script", `<script data-hf-doc="${secret}"`),
-        );
+        const handoff = `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${JSON.stringify(handoffKey)};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${JSON.stringify(secret)})</script>`;
+        frame.srcdoc = page.replace(runtimeTag, () => `${handoff}${runtimeTag}`);
       };
       (window as unknown as { __studioLoads: typeof loads }).__studioLoads = loads;
       const iframe = document.createElement("iframe");
@@ -216,6 +216,7 @@ export async function openPreview(
     html,
     mode === "sealed",
     RUNTIME_TAG_START,
+    PREVIEW_DOCUMENT_HANDOFF,
   );
   const frame: Frame = await (async () => {
     for (;;) {

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { installEditingAgent, offerEditingPort, takePreviewDocumentSecret } from "./editingAgent";
 import { parentTaking } from "./editingAgent.test-helpers";
-import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
+import { PREVIEW_DOCUMENT_HANDOFF, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
 const mark = document.createElement("meta");
 mark.name = STUDIO_PREVIEW_MARK_META;
@@ -186,25 +186,36 @@ it("offers no port when the port's own methods could not be read at load", async
   expect(offers).toEqual([]);
 });
 
-function tagWithSecret(secret?: string): HTMLScriptElement {
-  const script = document.createElement("script");
-  if (secret) script.setAttribute("data-hf-doc", secret);
-  return script;
+function hostWithSecret(secret?: string): Record<string, unknown> {
+  const host: Record<string, unknown> = {};
+  if (secret) {
+    let value: string | null = secret;
+    Object.defineProperty(host, PREVIEW_DOCUMENT_HANDOFF, {
+      configurable: true,
+      value: () => {
+        const current = value;
+        value = null;
+        delete host[PREVIEW_DOCUMENT_HANDOFF];
+        return current;
+      },
+    });
+  }
+  return host;
 }
 
 // fails without the fix: the runtime's port named no page, so Studio could not tell it from a page script's.
-it("sends the secret on its own tag with its port, and leaves none on the tag", () => {
-  const script = tagWithSecret("s1");
+it("sends the secret from its one-use handoff with its port, and leaves nothing on the host", () => {
+  const host = hostWithSecret("s1");
   const { parent, offers } = parentTaking();
-  offerEditingPort(parent, takePreviewDocumentSecret(script));
+  offerEditingPort(parent, takePreviewDocumentSecret(host));
   expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1, doc: "s1" }]);
-  expect(script.hasAttribute("data-hf-doc")).toBe(false);
-  expect(takePreviewDocumentSecret(script)).toBeNull();
+  expect(PREVIEW_DOCUMENT_HANDOFF in host).toBe(false);
+  expect(takePreviewDocumentSecret(host)).toBeNull();
 });
 
 it("sends no secret from a page without one, or asked again after load", () => {
   const { parent, offers } = parentTaking();
-  offerEditingPort(parent, takePreviewDocumentSecret(tagWithSecret()));
+  offerEditingPort(parent, takePreviewDocumentSecret(hostWithSecret()));
   offerEditingPort(parent);
   expect(offers).toEqual(Array(2).fill({ source: "hf-preview", type: "editing-port", v: 1 }));
 });

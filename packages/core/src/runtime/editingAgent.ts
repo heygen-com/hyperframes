@@ -57,7 +57,7 @@ import { previewAssetsUnloaded } from "../lottieReadiness";
 import {
   getLogicalOpacity,
   markedForStudio,
-  PREVIEW_DOCUMENT_ATTR,
+  PREVIEW_DOCUMENT_HANDOFF,
   previewConsoleErrorText,
   STUDIO_PREVIEW_ERRORS,
 } from "../studioPreviewMark";
@@ -409,14 +409,18 @@ const waiting = portMap<true>();
 const hold = (port: MessagePort) => void waiting.set(port, true);
 let takeAtLoad: (port: MessagePort) => void = hold;
 
-/** The secret the preview route put on this runtime's own tag, taken off before any page script can read it. */
+/** Consumes the one-use secret handed off just ahead of the runtime tag; wiped right after the tag if unused. */
 export function takePreviewDocumentSecret(
-  script = typeof document === "undefined" ? null : document.currentScript,
+  host: Record<string, unknown> | null = typeof window === "undefined"
+    ? null
+    : (window as unknown as Record<string, unknown>),
 ): string | null {
-  if (!script) return null;
-  const secret = script.getAttribute(PREVIEW_DOCUMENT_ATTR);
-  script.removeAttribute(PREVIEW_DOCUMENT_ATTR);
-  return secret;
+  if (!host) return null;
+  const take = host[PREVIEW_DOCUMENT_HANDOFF];
+  delete host[PREVIEW_DOCUMENT_HANDOFF];
+  if (typeof take !== "function") return null;
+  const secret = (take as () => unknown)();
+  return typeof secret === "string" && secret.length > 0 ? secret : null;
 }
 
 export function offerEditingPort(

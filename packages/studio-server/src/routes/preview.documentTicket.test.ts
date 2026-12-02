@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHTML } from "linkedom";
+import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 import { createStudioApi } from "../createStudioApi";
 import {
   createPreviewDocumentTickets,
@@ -53,10 +54,26 @@ const runtimeTags = (page: string) => [
   ...parseHTML(page).document.querySelectorAll('script[src="/api/runtime.js"]'),
 ];
 
+function expectBracketedRuntime(page: string, secret: string) {
+  const tags = runtimeTags(page);
+  expect(tags).toHaveLength(1);
+  const runtime = tags[0]!;
+  expect(runtime.hasAttribute("data-hf-doc")).toBe(false);
+  const before = runtime.previousElementSibling;
+  const after = runtime.nextElementSibling;
+  expect(before?.tagName.toLowerCase()).toBe("script");
+  expect(before?.textContent).toContain(secret);
+  expect(before?.textContent).toContain("c.remove()");
+  expect(after?.tagName.toLowerCase()).toBe("script");
+  expect(after?.textContent).toContain(PREVIEW_DOCUMENT_HANDOFF);
+  expect(after?.textContent).toContain("c.remove()");
+  expect(after?.textContent).not.toContain(secret);
+}
+
 describe("a sealed preview's document ticket", () => {
   // fails without the fix: the page under a ticket carried nothing Studio could tell it by.
   it.each(["preview", "preview/comp/scene.html"])(
-    "puts its secret on the runtime's tag of %s, for the first request only",
+    "brackets the runtime tag of %s with a self-removing handoff and wipe, for the first request only",
     async (path) => {
       const { at, page: load, ticket } = studio();
       const { ticket: spent, secret } = await ticket();
@@ -64,13 +81,13 @@ describe("a sealed preview's document ticket", () => {
       expect(first.headers.get("cache-control")).toBe("no-store");
       expect(first.headers.get("etag")).toBeNull();
       const page = await first.text();
-      expect(runtimeTags(page).map((tag) => tag.getAttribute("data-hf-doc"))).toEqual([secret]);
+      expectBracketedRuntime(page, secret);
       expect(page.split(secret)).toHaveLength(2);
 
       const again = await load(`${path}?hf-doc=${spent}`);
       expect(again.headers.get("cache-control")).toBe("no-store");
       expect(await again.text()).not.toContain(secret);
-      expect(await (await at(path)).text()).not.toContain("data-hf-doc");
+      expect(await (await at(path)).text()).not.toContain(PREVIEW_DOCUMENT_HANDOFF);
     },
   );
 
@@ -80,7 +97,7 @@ describe("a sealed preview's document ticket", () => {
     const { ticket: open, secret } = await ticket();
     const res = await load(`preview?hf-doc=${open}`, { "if-none-match": etag });
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain(secret);
+    expectBracketedRuntime(await res.text(), secret);
   });
 
   it("reaches the page loaded under the project's frame token", async () => {
@@ -89,7 +106,7 @@ describe("a sealed preview's document ticket", () => {
     const { ticket: open, secret } = await ticket();
     const res = await load(`preview/~${token}?hf-doc=${open}`);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(runtimeTags(await res.text())[0]?.getAttribute("data-hf-doc")).toBe(secret);
+    expectBracketedRuntime(await res.text(), secret);
   });
 
   // fails without the fix: the player's own read of a reloaded page spent the ticket, so the page edited nothing.
@@ -168,23 +185,26 @@ describe("the secret of a page that spells the runtime's tag itself", () => {
     decoys.flatMap(([where, html]) =>
       rewrites.map(([step, fn]) => [where, step, html, fn] as const),
     ),
-  )("is only on the runtime's own tag: %s, %s", async (_where, _step, html, fn) => {
+  )("is only around the runtime's own tag: %s, %s", async (_where, _step, html, fn) => {
     const { page: load, ticket } = studio(html, fn);
     const { ticket: open, secret } = await ticket();
     const page = await (await load(`preview?hf-doc=${open}`)).text();
     expect(page.split(secret)).toHaveLength(2);
-    expect(page).toContain(`<script data-hf-doc="${secret}" ${RUNTIME.slice("<script ".length)}`);
+    expectBracketedRuntime(page, secret);
   });
 });
 
-it("puts the secret on the tag after a comment a browser ends early, never on text in an attribute", () => {
+it("brackets the tag after a comment a browser ends early, never text in an attribute", () => {
   const html = `<!doctype html><!-- a --!><html data-x='${DECOY}'><head>${RUNTIME}</head></html>`;
   const page = withDocumentSecret(html, "s1");
-  expect(page).toBe(html.replace(RUNTIME, RUNTIME.replace("<script", '<script data-hf-doc="s1"')));
+  expect(page.split("s1")).toHaveLength(2);
+  expect(page).toContain(`<head><script>(function(s){`);
+  expect(page).toContain(`${RUNTIME}<script>(function(){`);
+  expect(page).not.toContain("data-hf-doc");
 });
 
-describe("the secret of a page whose own code can run before the runtime", () => {
-  // fails without the fix: a handler on <html> read the secret off the tag while the runtime was loading.
+describe("the secret of a page whose own code can run before the runtime or block inline handoff", () => {
+  // fails without the fix: a handler on <html> or CSP meta could expose the proof to page code.
   it.each([
     `<!doctype html><html onpointermove="go()"><head>${RUNTIME}</head></html>`,
     `<!doctype html><html lang=en ONpointermove = go()><head>${RUNTIME}</head></html>`,
@@ -192,12 +212,27 @@ describe("the secret of a page whose own code can run before the runtime", () =>
     `<!doctype html><html/onclick=go()><head>${RUNTIME}</head></html>`,
     `<!doctype html><html><head onfocusin=go()>${RUNTIME}</head></html>`,
     `<!doctype html><html><html onclick=go()><head>${RUNTIME}</head></html>`,
+    `<!doctype html><html><head><link rel="stylesheet" href="/a.css" onload="go()">${RUNTIME}</head></html>`,
+    `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="script-src 'self'">${RUNTIME}</head></html>`,
+    `<!doctype html><html><head>${RUNTIME}<meta http-equiv="content-security-policy" content="script-src 'self'"></head></html>`,
+    `<!doctype html><html><head><meta http-equiv="&#67;ontent-Security-Policy" content="script-src 'self'">${RUNTIME}</head></html>`,
+    `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" defer src="/api/runtime.js"></script></head></html>`,
+    `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" async src="/api/runtime.js"></script></head></html>`,
+    `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" type="module" src="/api/runtime.js"></script></head></html>`,
+    `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" src="/api/runtime.js" onerror="go()"></script></head></html>`,
   ])("is not on the page: %s", (html) => {
     expect(withDocumentSecret(html, "s1")).toBe(html);
   });
 
   it("is on a page whose handlers only its body has", () => {
     const html = `<!doctype html><html lang="en"><head>${RUNTIME}</head><body onload="go()"></body></html>`;
-    expect(withDocumentSecret(html, "s1")).toContain('<script data-hf-doc="s1" data-hyperframes');
+    expectBracketedRuntime(withDocumentSecret(html, "s1"), "s1");
+  });
+
+  it("allows a runtime src path containing words like type or defer", () => {
+    const html = `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" src="/api/type/defer/runtime.js"></script></head></html>`;
+    const page = withDocumentSecret(html, "s1");
+    expect(page).toContain('"s1"');
+    expect(page).toContain(PREVIEW_DOCUMENT_HANDOFF);
   });
 });
