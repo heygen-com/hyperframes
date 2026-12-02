@@ -1970,6 +1970,20 @@ describe("runProbeStage — a page call that never answers", () => {
     }
   });
 
+  it("leaves the words of a font or picture that never loaded as they are", async () => {
+    resetRetryMocks();
+    const { PageNotReadyError } = await import("@hyperframes/engine");
+    browserMediaError = new PageNotReadyError("font", "Never Font");
+    const { runProbeStage } = await import("./probeStage.js");
+    try {
+      await expect(runProbeStage(makeProbeInput({}))).rejects.toThrow(
+        /^The font Never Font didn't load, so the export stopped\.$/,
+      );
+    } finally {
+      browserMediaError = null;
+    }
+  });
+
   it("leaves a bare out-of-memory message as it is, so it is still read as memory exhaustion", async () => {
     resetRetryMocks();
     browserMediaError = new Error("Out of memory");
