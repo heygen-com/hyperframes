@@ -14,12 +14,12 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import { join } from "node:path";
 
 import { downloadFile } from "../utils/download.js";
+import { privateCacheFolder } from "../utils/privateCacheFolder.js";
 import { readConfig, updateLocalModelConsent } from "../telemetry/config.js";
 
 /**
@@ -35,7 +35,10 @@ export const LOCAL_MODEL_SIZE_MB = 33;
 /** bge retrieval expects short queries to carry this prefix; passages do not. */
 export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: ";
 
-const modelsDir = () => namedCacheDir("models") ?? join(homedir(), ".hyperframes", "models");
+// The folder is created through the private-cache rule: another account cannot plant files or
+// links in it. The per-user path stands in when no private folder exists, and downloads fail.
+const modelsDir = () =>
+  privateCacheFolder("models")?.dir ?? join(homedir(), ".hyperframes", "models");
 
 /**
  * Where the two halves come from.
@@ -153,7 +156,7 @@ export function localModelStatus(): LocalModelStatus {
 export async function ensureLocalModel(): Promise<boolean> {
   if (isLocalModelReady()) return true;
   try {
-    mkdirSync(modelsDir(), { recursive: true });
+    if (!privateCacheFolder("models", { create: true })) return false;
     for (const file of LOCAL_MODEL_ARTIFACTS) {
       if (modelFileIsValid(file)) continue;
       const dest = file.dest();

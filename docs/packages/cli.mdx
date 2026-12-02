@@ -2183,7 +2183,11 @@ browser, packages and helpers each account runs. HyperFrames never
 runs a cached one that another account can write: it installs its own copy,
 under `~/.cache/hyperframes` when another account can write the cache folder
 itself (a shared folder such as `/tmp` included), and stops with an error rather
-than install into a folder inside it that another account owns. A render whose process died frees its slot on its own. `--workers` is
+than install into a folder inside it that another account owns. The same rule covers what it
+trusts from the cache: cached registry manifests, the on-device search model and catalog
+vectors, and the file lists of pulled templates are only read from and written to folders no
+other account can change, so a shared cache folder is passed over for the per-user one under
+`~/.hyperframes` (or `~/.cache/hyperframes` for template file lists). A render whose process died frees its slot on its own. `--workers` is
 unaffected: it sets the parallelism inside the one render that runs.
 
 Low-memory detection reads **host** RAM, not cgroup or container limits, so
