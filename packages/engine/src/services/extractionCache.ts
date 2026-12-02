@@ -16,8 +16,9 @@
  * - Cache entries live under `<rootDir>/<SCHEMA_PREFIX><key[0..16]>/` so
  *   `ls` output and tracing logs stay short. Truncation to 16 hex chars
  *   leaves 64 bits of entropy — collision risk at cache scale is negligible.
- * - Frames are extracted into a unique `<entry>.partial-<pid>-<uuid>/` dir.
- *   Once all frames are written, the partial dir receives the `.hf-complete`
+ * - Frames are extracted into a `<entry>.partial-<pid>-<random>/` dir that
+ *   `mkdtemp` creates for that one writer. Once all frames are written and
+ *   their count is the writer's own, the partial dir receives the `.hf-complete`
  *   sentinel and is atomically renamed to the final key dir. Concurrent
  *   same-key writers may duplicate ffmpeg work, but readers only ever serve
  *   complete entries.
@@ -32,22 +33,31 @@
  * become inert and can be gc'd by the caller.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
+  chmodSync,
+  closeSync,
+  constants,
   createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
   utimesSync,
   writeFileSync,
+  type Dirent,
 } from "node:fs";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { defaultExtractCacheDir } from "../config.js";
 import type { VideoMetadata } from "../utils/ffprobe.js";
 import { FRAME_FILENAME_PREFIX, framePathsFromDirectory } from "./extractedFrameIndex.js";
+import { ownerRecordState, processOwnerRecord } from "../utils/processOwner.js";
 
 /** Filename prefix for extracted frames. Shared with the extractor. */
 export { FRAME_FILENAME_PREFIX } from "./extractedFrameIndex.js";
@@ -57,6 +67,19 @@ export const COMPLETE_SENTINEL = ".hf-complete";
 
 /** Marker file stamped after each GC sweep; drives the staleness fallback. */
 export const GC_MARKER = ".hf-last-gc";
+
+/**
+ * `root` when it may hold cache entries, else undefined. The default root sits in the shared temp directory, so it
+ * is used only as a real directory this user owns, closed to every other user.
+ */
+export function privateCacheRoot(root: string, uid = process.getuid?.()): string | undefined {
+  if (uid === undefined || root !== defaultExtractCacheDir()) return root;
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(root);
+  if (!stat.isDirectory() || stat.uid !== uid) return undefined;
+  if ((stat.mode & 0o077) !== 0) chmodSync(root, 0o700);
+  return root;
+}
 
 /**
  * Current schema version. Bump it whenever extraction writes different frames for the same key,
@@ -219,12 +242,23 @@ export function ensureCacheEntryDir(entry: CacheEntry): void {
   mkdirSync(entry.dir, { recursive: true });
 }
 
+/** A new render-owned directory to populate a cache entry in before the atomic publish rename. */
+export function createPartialCacheEntryDir(entry: CacheEntry): string {
+  return createPartialDir(dirname(entry.dir), basename(entry.dir));
+}
+
 /**
- * Unique render-owned directory used to populate a cache entry before the
- * atomic publish rename.
+ * A new, empty `<name>.partial-<pid>-<random>` directory under `parent`, named so the GC's aged-partial
+ * sweep removes it if its writer dies. `mkdtemp` creates it atomically under a name no other writer
+ * can predict or reuse, so only its creator writes to it.
  */
-export function partialCacheEntryDir(entry: CacheEntry): string {
-  return `${entry.dir}.partial-${process.pid}-${randomUUID().slice(0, 8)}`;
+export function createPartialDir(parent: string, name: string): string {
+  mkdirSync(parent, { recursive: true });
+  return createStagingDir(parent, `${name}.partial-${process.pid}-`);
+}
+
+function frameFileCount(dir: string): number {
+  return readdirSync(dir).filter((file) => file.startsWith(FRAME_FILENAME_PREFIX)).length;
 }
 
 function isTargetExistsRenameError(err: unknown): boolean {
@@ -232,14 +266,6 @@ function isTargetExistsRenameError(err: unknown): boolean {
   return code === "EEXIST" || code === "ENOTEMPTY" || code === "EPERM";
 }
 
-/**
- * Publish an extracted partial directory as the final cache entry.
- *
- * Same-filesystem directory rename is atomic: readers either see no entry or
- * a complete sentineled entry. When another writer wins the race, the caller
- * should rehydrate from the final dir. If publish cannot complete safely, the
- * partial remains render-owned and must be cleaned up by the render cleanup.
- */
 /**
  * If a concurrent writer's completed entry is visible, discard our partial
  * and serve theirs. Identical keys produce identical frames, so adopting the
@@ -251,8 +277,22 @@ function adoptPublishedWinner(entry: CacheEntry, partialDir: string): CachePubli
   return { dir: entry.dir, published: true };
 }
 
-export function publishCacheEntry(entry: CacheEntry, partialDir: string): CachePublishResult {
+/**
+ * Publish an extracted partial directory as the final cache entry, only when it
+ * holds exactly the `expectedFrames` its writer put there.
+ *
+ * Same-filesystem directory rename is atomic: readers either see no entry or
+ * a complete sentineled entry. When another writer wins the race, the caller
+ * should rehydrate from the final dir. If publish cannot complete safely, the
+ * partial remains render-owned and must be cleaned up by the render cleanup.
+ */
+export function publishCacheEntry(
+  entry: CacheEntry,
+  partialDir: string,
+  expectedFrames: number,
+): CachePublishResult {
   try {
+    if (frameFileCount(partialDir) !== expectedFrames) return { dir: partialDir, published: false };
     writeFileSync(join(partialDir, COMPLETE_SENTINEL), "", "utf-8");
   } catch {
     return { dir: partialDir, published: false };
@@ -330,6 +370,85 @@ export function touchCacheEntry(entry: CacheEntry): void {
  */
 export function markCacheEntryComplete(entry: CacheEntry): void {
   writeFileSync(join(entry.dir, COMPLETE_SENTINEL), "", "utf-8");
+}
+
+/** `<entry>.hold-<pid>` beside an entry: a running process still reads it, so no sweep removes it. */
+const HOLD_SUFFIX = ".hold-";
+/** Leases in this process holding each entry; its hold file goes when the last one releases. */
+const leasesByDir = new Map<string, number>();
+const HOLD_FLAGS =
+  constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
+
+const holdFile = (dir: string) => `${dir}${HOLD_SUFFIX}${process.pid}`;
+
+/** The cache entries one render reads, held from when it finds them until `release`. */
+export interface CacheLease {
+  hold(dir: string): void;
+  release(): void;
+}
+
+export function createCacheLease(): CacheLease {
+  const dirs = new Set<string>();
+  let released = false;
+  return {
+    hold(dir) {
+      // A late find from an aborted extraction must not outlive the render it belonged to.
+      if (released || dirs.has(dir)) return;
+      dirs.add(dir);
+      const leases = leasesByDir.get(dir) ?? 0;
+      leasesByDir.set(dir, leases + 1);
+      if (leases > 0) return;
+      try {
+        const fd = openSync(holdFile(dir), HOLD_FLAGS, 0o600);
+        try {
+          writeFileSync(fd, JSON.stringify(processOwnerRecord()));
+        } finally {
+          closeSync(fd);
+        }
+      } catch {
+        // An unwritable hold leaves the entry to the age guard alone.
+      }
+    },
+    release() {
+      released = true;
+      for (const dir of dirs) {
+        const leases = (leasesByDir.get(dir) ?? 1) - 1;
+        if (leases > 0) {
+          leasesByDir.set(dir, leases);
+          continue;
+        }
+        leasesByDir.delete(dir);
+        // A hold left behind names this pid; the next sweep drops it once the process has exited.
+        removeDir(holdFile(dir));
+      }
+      dirs.clear();
+    },
+  };
+}
+
+function holdState(path: string): "gone" | "live" | "unknown" {
+  try {
+    return ownerRecordState(JSON.parse(readFileSync(path, "utf-8")));
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Names of the entries a live process holds; holds of exited processes are removed on the way. */
+function liveHolds(
+  rootDir: string,
+  children: Dirent[],
+  remove: (path: string) => void,
+): Set<string> {
+  const held = new Set<string>();
+  for (const child of children) {
+    const at = child.name.lastIndexOf(HOLD_SUFFIX);
+    if (!child.isFile() || at <= 0) continue;
+    const state = holdState(join(rootDir, child.name));
+    if (state === "live") held.add(child.name.slice(0, at));
+    else if (state === "gone") remove(join(rootDir, child.name));
+  }
+  return held;
 }
 
 /** Any generation of this cache's entries ("hfcache-v*"), current or superseded. */
@@ -438,13 +557,6 @@ export interface GcStats {
 }
 
 /**
- * Opportunistic size-capped LRU cleanup for extracted video frames.
- *
- * Scans only direct cache-looking children and never throws. The age guard is
- * a liveness heuristic, not a lock. Returns counts so the caller can surface
- * eviction pressure in render observability.
- */
-/**
  * Whether the staleness fallback should force a sweep: true when no sweep
  * marker exists or the last sweep is older than `maxAgeMs`. Lets 100%-warm
  * workloads (which skip the per-miss sweep) still reclaim space eventually.
@@ -465,6 +577,10 @@ function markGcSweep(rootDir: string): void {
   }
 }
 
+/**
+ * Size-capped LRU cleanup of direct cache-looking children; never throws. An entry a live process holds
+ * (`createCacheLease`) is never removed. Returns counts for render observability.
+ */
 export function gcExtractionCache(
   rootDir: string,
   opts: { maxBytes: number; minAgeMs: number; dryRun?: boolean },
@@ -475,8 +591,10 @@ export function gcExtractionCache(
   try {
     const now = Date.now();
     const entries: GcEntry[] = [];
-    for (const child of readdirSync(rootDir, { withFileTypes: true })) {
-      if (!child.isDirectory() || !isCacheLikeChild(child.name)) continue;
+    const children = readdirSync(rootDir, { withFileTypes: true });
+    const held = liveHolds(rootDir, children, remove);
+    for (const child of children) {
+      if (!child.isDirectory() || !isCacheLikeChild(child.name) || held.has(child.name)) continue;
       const entry = collectGcEntry(
         join(rootDir, child.name),
         child.name,
@@ -493,7 +611,7 @@ export function gcExtractionCache(
 
     entries.sort((a, b) => a.lastUseMs - b.lastUseMs);
     for (const entry of entries) {
-      // ponytail: age-based liveness guard, not a lock; a render longer than minAge with a full cache could lose entries mid-read - acceptable, next render re-extracts.
+      // Unheld entries keep the age guard: a render on another host, or one whose hold failed, is not seen here.
       if (entry.ageMs < opts.minAgeMs) continue;
       remove(entry.dir);
       stats.evictedEntries += 1;

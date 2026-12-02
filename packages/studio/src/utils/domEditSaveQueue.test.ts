@@ -29,7 +29,12 @@ describe("dom edit save queue", () => {
 
     expect(onOpen).toHaveBeenCalledWith({
       consecutiveFailures: 2,
-      errorMessage: "Still down",
+      errorCodes: {
+        error_class: "StudioSaveHttpError",
+        error_key: "http",
+        server_why: "other",
+        block_reason: undefined,
+      },
       statusCode: 503,
     });
 
@@ -60,7 +65,7 @@ describe("dom edit save queue", () => {
       onReset,
     });
 
-    let rejectFirst: ((error: Error) => void) | null = null;
+    let rejectFirst: ((error: Error) => void) | undefined;
     let resolveFirstStarted: (() => void) | null = null;
     const firstStarted = new Promise<void>((resolve) => {
       resolveFirstStarted = resolve;
@@ -146,7 +151,12 @@ describe("dom edit save queue", () => {
 
     expect(onOpen).toHaveBeenCalledWith({
       consecutiveFailures: 1,
-      errorMessage: "File changed elsewhere",
+      errorCodes: {
+        error_class: "StudioSaveHttpError",
+        error_key: "http",
+        server_why: "other",
+        block_reason: undefined,
+      },
       statusCode: 409,
     });
     await expect(queue.enqueue(async () => {})).rejects.toThrow("Auto-save is paused");

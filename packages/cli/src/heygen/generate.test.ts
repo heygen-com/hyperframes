@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, findFFmpeg } from "../browser/ffmpeg.js";
 import { loadSharp } from "../utils/optionalPackages.js";
-import { probeVideo } from "../measure/media.js";
+import { Fix, probeVideo } from "../measure/media.js";
 
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: async () => ({ "x-api-key": "k" }),
@@ -42,6 +51,8 @@ vi.mock("./v3.js", async (load) => ({
 }));
 
 const {
+  avatar6Refusal,
+  avatarModel,
   checkRequest,
   foldShort,
   generate,
@@ -161,7 +172,7 @@ describe("generate", () => {
       type: "image",
       out: join(project, "assets/charged.png"),
       prompt: "a charged picture",
-      model: "gpt-image-2.5",
+      model: "gpt-image-2.6",
     });
     expect(r.charged_credits).toBe(41);
     expect(readFileSync(join(project, ".media/manifest.jsonl"), "utf8")).toContain(
@@ -182,7 +193,7 @@ describe("generate", () => {
         type: "image",
         out: join(dir, "assets/limited.png"),
         prompt: "a limited picture",
-        model: "gpt-image-2.5",
+        model: "gpt-image-2.6",
         aspect: "16:9",
       } as const;
       return generate(request, undefined, creditsOf(priceOf(request)) ?? undefined);
@@ -250,7 +261,7 @@ describe("generate", () => {
       type: "image",
       out: join(project, "assets/api-charged.png"),
       prompt: "an api-charged picture",
-      model: "gpt-image-2.5",
+      model: "gpt-image-2.6",
     });
     expect(r).not.toHaveProperty("charged_credits");
   });
@@ -658,6 +669,82 @@ describe("generate", () => {
     },
   );
 
+  const canLink = (() => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-generate-link-"));
+    try {
+      symlinkSync(join(dir, "nowhere"), join(dir, "link"));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  })();
+
+  it.skipIf(!canLink)(
+    "replaces a live or dangling link at --out, never writing through it",
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), "hf-generate-outside-"));
+      try {
+        const kept = join(outside, "kept");
+        writeFileSync(kept, "keep me");
+        const live = join(project, "assets/linked-live.png");
+        const dangling = join(project, "assets/linked-dangling.png");
+        mkdirSync(join(project, "assets"), { recursive: true });
+        symlinkSync(kept, live);
+        symlinkSync(join(outside, "made"), dangling);
+        vi.stubGlobal("fetch", async (url: string) =>
+          url === "https://files.test/linked.png"
+            ? new Response(new Uint8Array([7]))
+            : json({
+                data: {
+                  id: "img-linked",
+                  status: "completed",
+                  images: [{ url: "https://files.test/linked.png" }],
+                },
+              }),
+        );
+        for (const out of [live, dangling]) {
+          await generate({ type: "image", out, prompt: "a linked picture" });
+          expect(lstatSync(out).isFile()).toBe(true);
+          expect(readFileSync(out)).toEqual(Buffer.from([7]));
+        }
+        expect(readFileSync(kept, "utf8")).toBe("keep me");
+        expect(existsSync(join(outside, "made"))).toBe(false);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!ffmpeg || !canLink)(
+    "crops past a live or dangling link at <out>.fit.mp4, never writing through it",
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), "hf-generate-outside-"));
+      try {
+        const kept = join(outside, "kept");
+        writeFileSync(kept, "keep me");
+        answers(textured("wide-linked.mp4", "1344x768", false));
+        const cases = [
+          [join(project, "assets/fit-live.mp4"), kept],
+          [join(project, "assets/fit-dangling.mp4"), join(outside, "made")],
+        ] as const;
+        for (const [out, target] of cases) {
+          symlinkSync(target, `${out}.fit.mp4`);
+          const r = await generate({ type: "video", out, prompt: "p" });
+          expect(lstatSync(r.out).isFile()).toBe(true);
+          const { width, height } = probeVideo(r.out);
+          expect([width, height]).toEqual([1344, 756]);
+          expect(lstatSync(`${out}.fit.mp4`).isSymbolicLink()).toBe(true);
+        }
+        expect(readFileSync(kept, "utf8")).toBe("keep me");
+        expect(existsSync(join(outside, "made"))).toBe(false);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
   const still = (name: string, size: string) => {
     const path = join(project, name);
     execFileSync(ffmpeg!, [
@@ -893,7 +980,7 @@ describe("generate", () => {
       priceOf({
         type: "image",
         out: "a.png",
-        model: "gpt-image-2.5",
+        model: "gpt-image-2.6",
         aspect: "1:1",
         references: ["a", "b"],
       }).usd,
@@ -905,7 +992,7 @@ describe("generate", () => {
   it("prices every reference picture of a GPT Image edit, on each GPT Image model", () => {
     const edit = (model: string, references: string[]) =>
       creditsOf(priceOf({ type: "image", out: "a.png", model, aspect: "16:9", references }));
-    for (const model of ["gpt-image-2.5", "gpt-image-2.6", "gpt-image-2.6-flare"]) {
+    for (const model of ["gpt-image-2.6", "gpt-image-2.6-flare"]) {
       expect(edit(model, [])).toBe(66);
       expect(edit(model, ["a"])).toBe(87);
       expect(
@@ -925,9 +1012,9 @@ describe("generate", () => {
 
   it("says a GPT Image price is an estimate charged on the vendor's bill, and a Nano Banana one is not", () => {
     expect(
-      priceOf({ type: "image", out: "a.png", model: "gpt-image-2.5", aspect: "16:9" }).basis,
+      priceOf({ type: "image", out: "a.png", model: "gpt-image-2.6", aspect: "16:9" }).basis,
     ).toBe(
-      "gpt-image-2.5 at 16:9, about 66 credits (charged on the vendor's bill), with about $0.0125 a reference; vendor price x1.5 on an API key, x1.6545 in HyperFrames credits",
+      "gpt-image-2.6 at 16:9, about 66 credits (charged on the vendor's bill), with about $0.0125 a reference; vendor price x1.5 on an API key, x1.6545 in HyperFrames credits",
     );
     expect(priceOf({ type: "image", out: "a.png" }).basis).toBe(
       "nano-banana-2.1, $0.0336 an image and $0.00168 a reference; vendor price x1.5 on an API key, x1.6545 in HyperFrames credits",
@@ -982,8 +1069,7 @@ describe("generate", () => {
     const rows: [string, string, number][] = [
       ["gpt-image-2.6", "1:1", 87.15906],
       ["gpt-image-2.6-flare", "16:9", 65.5182],
-      ["gpt-image-2.5", "4:3", 59.76054],
-      ["nano-banana-2", "21:9", 110.8515],
+      ["gpt-image-2.6", "4:3", 59.76054],
       ["nano-banana-2.1", "3:2", 55.5912],
     ];
     for (const [model, aspect, row] of rows)
@@ -994,9 +1080,6 @@ describe("generate", () => {
     expect(
       image("nano-banana-2.1", "1:1", 1).credits! - image("nano-banana-2.1", "1:1").credits!,
     ).toBeCloseTo(2.77956, 6);
-    expect(image("nano-banana-2", "1:1", 3).credits).toBe(image("nano-banana-2", "1:1").credits);
-    expect(image("nano-banana-2", "1:1").list).toBeCloseTo(0.1005, 9);
-    expect(image("nano-banana-2", "1:1").usd).toBe(0.12);
     expect(image("gpt-image-2.6", "16:9").list).toBeCloseTo(0.0594, 9);
     expect(image("gpt-image-2.6", "16:9").usd).toBe(0.07);
     expect(image("nano-banana-2.1", "16:9", 2).list).toBeCloseTo((0.0336 + 2 * 0.00168) * 1.5, 9);
@@ -1027,8 +1110,15 @@ describe("generate", () => {
     }
     expect(check("gpt-image-2.6", "21:9")).toThrow("gpt-image-2.6 does not make 21:9");
     expect(check("nano-banana-2.1", "21:9")).not.toThrow();
-    expect(check("nano-banana-2", undefined, 15)).toThrow("at most 14 --reference pictures");
+    expect(check("nano-banana-2.1", undefined, 15)).toThrow("at most 14 --reference pictures");
+    expect(check("nano-banana-2")).toThrow("nano-banana-2 is no longer offered here");
+    expect(check("gpt-image-2.5", "16:9")).toThrow("gpt-image-2.5 is no longer offered here");
     expect(check("some-new-model", "7:5")).not.toThrow();
+    // A name every object carries is a model this build has no entry for, like any other.
+    for (const model of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(check(model, "7:5")).not.toThrow();
+      expect(check(model, undefined, 20)).toThrow("no file at");
+    }
   });
 
   it("prices only a request the real call would accept", () => {
@@ -1148,6 +1238,11 @@ describe("generate", () => {
     const out = join(project, "avatar-out.mp4");
     await generate({ type: "avatar", photo, audio, prompt: "talks with both hands", out });
     await generate({ type: "avatar", avatar: "look1", audio, out });
+    await generate({ type: "avatar", photo, audio, model: "heygen-avatar-6-turbo", out });
+    await generate({ type: "avatar", photo, audio, model: "avatar_iv", out });
+    expect(sent[0]).toMatchObject({ engine: { type: "heygen-avatar-6" } });
+    expect(sent[3]).not.toHaveProperty("engine");
+    expect(sent[2]).toMatchObject({ type: "image", engine: { type: "heygen-avatar-6-turbo" } });
     expect(sent[0]).toMatchObject({
       type: "image",
       audio_asset_id: "asset-avatar-voice.wav",
@@ -1155,15 +1250,174 @@ describe("generate", () => {
     });
     expect(sent[0]).not.toHaveProperty("script");
     expect(sent[1]).toMatchObject({ type: "avatar", avatar_id: "look1" });
-    expect(creditsOf(priceOf({ type: "avatar", photo, audio, out }))).toBe(116);
+    expect(creditsOf(priceOf({ type: "avatar", photo, audio, out }))).toBe(300);
+    expect(creditsOf(priceOf({ type: "avatar", photo, audio, model: "avatar_iv", out }))).toBe(116);
     expect(() => checkRequest({ type: "avatar", photo, out })).toThrow("--script");
+  });
+
+  it("renders a look on Avatar 6 by default, with its motion prompt", async () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.body) sent.push(JSON.parse(String(init.body)));
+      if (url === "https://files.test/a6.mp4") return new Response(new Uint8Array([1]));
+      return json({
+        data: { id: "a6", status: "completed", video_url: "https://files.test/a6.mp4" },
+      });
+    });
+    const look = { type: "avatar", avatar: "look-6", script: "hi there", voice: "v1" } as const;
+    const prompt = "warm, small open-hand gestures";
+    await settled(
+      generate({
+        ...look,
+        prompt,
+        out: join(project, "assets/a6-pro.mp4"),
+      }),
+    );
+    await settled(
+      generate({
+        ...look,
+        model: "heygen-avatar-6-turbo",
+        out: join(project, "assets/a6-turbo.mp4"),
+      }),
+    );
+    await settled(
+      generate({ ...look, prompt, model: "avatar_iv", out: join(project, "assets/a6-iv.mp4") }),
+    );
+    expect(sent[0]).toMatchObject({
+      type: "avatar",
+      avatar_id: "look-6",
+      engine: { type: "heygen-avatar-6" },
+      motion_prompt: prompt,
+      resolution: "1080p",
+    });
+    expect(sent[1]).toMatchObject({ engine: { type: "heygen-avatar-6-turbo" } });
+    expect(sent[2]).toMatchObject({ type: "avatar", avatar_id: "look-6" });
+    expect(sent[2]).not.toHaveProperty("engine");
+    expect(sent[2]).not.toHaveProperty("motion_prompt");
+  });
+
+  it("sends an avatar to Avatar 6 unless --model names another engine, and names the engines it takes", () => {
+    expect(avatarModel({})).toBe("heygen-avatar-6");
+    expect(avatarModel({ model: "avatar_iv" })).toBe("avatar_iv");
+    expect(avatarModel({ model: "heygen-avatar-6" })).toBe("heygen-avatar-6");
+    expect(() => avatarModel({ model: "avatar_v" })).toThrow("not an avatar engine");
+  });
+
+  it("turns HeyGen's 404 on an Avatar 6 render into the Avatar IV rerun", () => {
+    const look: GenerateRequest = {
+      type: "avatar",
+      avatar: "look-6",
+      model: "heygen-avatar-6",
+      out: "a.mp4",
+    };
+    const notFound = Object.assign(new Fix("HeyGen 404", "fix the request"), { status: 404 });
+    expect(avatar6Refusal(look, notFound)?.fix).toBe("run the same command with --model avatar_iv");
+    const photo = {
+      type: "avatar",
+      photo: "p.png",
+      model: "heygen-avatar-6",
+      out: "a.mp4",
+    } as const;
+    expect(avatar6Refusal(photo, notFound)).toBeInstanceOf(Fix);
+    expect(avatar6Refusal({ ...look, model: "avatar_iv" }, notFound)).toBeUndefined();
+    const named = Object.assign(new Fix("HeyGen 404 avatar_not_found", "fix the request"), {
+      status: 404,
+      code: "avatar_not_found",
+    });
+    expect(avatar6Refusal(look, named)).toBeUndefined();
+    for (const code of ["voice_not_found", "asset_not_found"])
+      expect(avatar6Refusal(look, Object.assign(named, { code }))).toBeUndefined();
+    expect(avatar6Refusal(look, Object.assign(notFound, { status: 402 }))).toBeUndefined();
+  });
+
+  it("keeps HeyGen's own words for a look id it does not know, on Avatar 6 too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "avatar_not_found", message: "Avatar not found: typo" },
+          }),
+          { status: 404 },
+        ),
+    );
+    await expect(
+      generate({
+        type: "avatar",
+        avatar: "typo",
+        model: "heygen-avatar-6",
+        script: "hi",
+        voice: "v1",
+        out: join(project, "assets/typo.mp4"),
+      }),
+    ).rejects.toThrow("Avatar not found: typo");
+  });
+
+  describe("a 404 on an Avatar 6 render", () => {
+    const refused = () =>
+      new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), {
+        status: 404,
+      });
+    const render = (model: string, start: () => Response, keys: (string | null)[] = []) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return refused();
+        keys.push(new Headers(init.headers).get("idempotency-key"));
+        return start();
+      });
+      const look = { type: "avatar", avatar: "look-6", script: "hi", voice: "v1" } as const;
+      const out = join(project, "assets/a6-404.mp4");
+      return settled(generate({ ...look, model, out }).catch((err: unknown) => err));
+    };
+    beforeEach(() => {
+      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", mkdtempSync(join(tmpdir(), "hf-a6-404-test-")));
+    });
+
+    it.each(["heygen-avatar-6", "heygen-avatar-6-turbo"])(
+      "never says a started %s job was not charged, and a re-run resumes it",
+      async (model) => {
+        const keys: (string | null)[] = [];
+        const started = () => json({ data: { video_id: "v1", status: "pending" } });
+        const err = await render(model, started, keys);
+        expect(err).toBeInstanceOf(Fix);
+        expect(`${err}`).toContain("v1");
+        expect(`${err}`).not.toContain("nothing was charged");
+        expect((err as Fix).fix).toContain("run the same command again");
+        await render(model, started, keys);
+        expect(keys).toEqual([expect.any(String), keys[0]]);
+      },
+    );
+
+    it.each(["heygen-avatar-6", "heygen-avatar-6-turbo"])(
+      "says a %s job refused at its start was not charged, and to use Avatar IV",
+      async (model) => {
+        const err = await render(model, refused);
+        expect(`${err}`).toContain("nothing was charged");
+        expect((err as Fix).fix).toBe("run the same command with --model avatar_iv");
+      },
+    );
+  });
+
+  it("prices an avatar at the engine it sends", () => {
+    const script = Array.from({ length: 30 }, () => "word").join(" ");
+    const look = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
+    const pro = priceOf({ ...look, model: "heygen-avatar-6" });
+    expect(creditsOf(pro)).toBe(750);
+    expect(pro.list).toBeCloseTo(1.5);
+    expect(creditsOf(priceOf({ ...look, model: "heygen-avatar-6-turbo" }))).toBe(375);
+    const photo = { type: "avatar", photo: "p.png", out: "a.mp4", script } as const;
+    expect(priceOf({ ...photo, model: "heygen-avatar-6-turbo" }).list).toBeCloseTo(0.75);
+    expect(priceOf(photo).list).toBeCloseTo(1.5);
+    expect(creditsOf(priceOf(look))).toBe(750);
+    const older = priceOf({ ...look, model: "avatar_iv" });
+    expect(creditsOf(older)).toBe(604);
+    expect(older.list).toBeCloseTo(1.2075);
   });
 
   it("prices an avatar on the plan's avatar rows, not its API price", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
-    const avatar = priceOf({ type: "avatar", out: "a.mp4", script });
+    const avatar = priceOf({ type: "avatar", out: "a.mp4", script, model: "avatar_iv" });
     expect(creditsOf(avatar)).toBe(289);
-    expect(avatar.list).toBeCloseTo(1.2167);
+    expect(avatar.list).toBeCloseTo(0.5775);
     expect(() => checkLimit(creditsOf(avatar), 300)).not.toThrow();
   });
 
@@ -1194,16 +1448,16 @@ describe("generate", () => {
   it("keeps 10% headroom under the limit for an image charged on the vendor's bill", () => {
     const limited = (request: GenerateRequest, limit: number) => () =>
       checkLimit(creditsOf(priceOf(request)), limit, isVendorPriced(request));
-    const gpt = { type: "image", out: "a.png", model: "gpt-image-2.5", aspect: "16:9" } as const;
+    const gpt = { type: "image", out: "a.png", model: "gpt-image-2.6", aspect: "16:9" } as const;
     expect(creditsOf(priceOf(gpt))).toBe(66);
     expect(limited(gpt, 66)).toThrow(
       "about 66 credits, 73 with 10% headroom because it is charged on the vendor's bill, over --max-credits 66",
     );
     expect(limited(gpt, 72)).toThrow("73 with 10% headroom");
     expect(limited(gpt, 73)).not.toThrow();
-    const nano = { type: "image", out: "a.png", model: "nano-banana-2" } as const;
+    const nano = { type: "image", out: "a.png", model: "nano-banana-2.1" } as const;
     expect(isVendorPriced(nano)).toBe(false);
-    expect(limited(nano, 111)).not.toThrow();
+    expect(limited(nano, 56)).not.toThrow();
   });
 });
 

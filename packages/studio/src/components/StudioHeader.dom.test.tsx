@@ -8,7 +8,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buttonSizes, buttonVariants } from "./ui";
-import { isTypingTarget } from "../utils/typingTarget";
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { shouldIgnorePlaybackShortcutTarget } from "../player/lib/playbackShortcuts";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -202,4 +202,13 @@ it("shows no theme toggle and leaves the host's data-theme alone when embedded",
 
 it("shows the theme toggle in Studio's own app", () => {
   expect(mount({ themeToggle: true }).querySelector('[aria-label^="Switch to"]')).not.toBeNull();
+});
+
+it("renders Desktop's HyperFrames mark with a slash divider and project name", () => {
+  const host = mount();
+  const logo = query(host, '[aria-label="HyperFrames"]');
+  expect(logo.textContent).toBe("HyperFrames");
+  expect(logo.querySelector("svg")).not.toBeNull();
+  const left = logo.parentElement!;
+  expect(left.textContent).toBe("HyperFrames/demo");
 });

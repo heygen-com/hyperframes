@@ -5,7 +5,8 @@ export type CaptureFailureKind =
   | "memory_exhaustion"
   | "verification"
   | "authoring"
-  | "io";
+  | "io"
+  | "unknown";
 
 export interface CaptureWorkerDiagnostic {
   workerId: number;
@@ -42,6 +43,13 @@ export class CaptureFailure extends Error {
   }
 }
 
+// CDP can refuse a capture call outright with this exact wording; timed-out
+// variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
+// Anchored to this literal reason (not just the CDP method) so an unrelated,
+// genuinely deterministic Page.captureScreenshot error isn't swept in too.
+const TRANSIENT_SCREENSHOT_REFUSAL_PATTERN =
+  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i;
+
 const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Navigating frame was detached/i,
   /Target closed/i,
@@ -56,11 +64,9 @@ const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /net::ERR_NETWORK_CHANGED/i,
   /Composition has zero duration[\s\S]*Runtime ready: false/,
   /Composition setup did not finish/,
-  // CDP can refuse a capture call outright with this exact wording; timed-out
-  // variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
-  // Anchored to this literal reason (not just the CDP method) so an unrelated,
-  // genuinely deterministic Page.captureScreenshot error isn't swept in too.
-  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i,
+  /window\.__hf not ready after \d+ms/,
+  /net::ERR_INSUFFICIENT_RESOURCES/,
+  TRANSIENT_SCREENSHOT_REFUSAL_PATTERN,
 ];
 
 const PROTOCOL_TIMEOUT_PATTERNS = [
@@ -84,6 +90,7 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Cannot create a string longer than/i,
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
+  /capture memory limit reached/i,
 ];
 
 // Bun/JSC reports oversized allocations as the bare string "Out of memory".
@@ -137,6 +144,8 @@ function hasIoOperationFailure(message: string): boolean {
  */
 const BROKEN_PIPE_MESSAGE = /\bwrite (?:EPIPE|EOF|ECONNRESET)\b/;
 
+const EXTRACTOR_DISK_FULL_WORDS = /The disk filled up/i;
+
 function ioError(error: unknown, message: string): boolean {
   const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
   return (
@@ -147,6 +156,7 @@ function ioError(error: unknown, message: string): boolean {
       ),
     ) ||
     BROKEN_PIPE_MESSAGE.test(message) ||
+    EXTRACTOR_DISK_FULL_WORDS.test(message) ||
     hasIoOperationFailure(message)
   );
 }
@@ -176,7 +186,7 @@ function classifyKind(
   }
   const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));
   if (rule) return rule[0];
-  return ioError(error, message) ? "io" : "authoring";
+  return ioError(error, message) ? "io" : "unknown";
 }
 
 export function classifyCaptureFailure(
@@ -204,6 +214,10 @@ export function classifyCaptureFailure(
 
 export function isTransientBrowserError(error: unknown): boolean {
   return classifyCaptureFailure(error).kind === "transient_browser";
+}
+
+export function isTransientScreenshotRefusal(error: unknown): boolean {
+  return TRANSIENT_SCREENSHOT_REFUSAL_PATTERN.test(messageOf(error));
 }
 
 export function isMemoryExhaustionError(error: unknown): boolean {

@@ -55,6 +55,8 @@ import {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  captureMemoryRetryWorkers,
+  classifyCaptureFailure,
   closeCaptureSession,
   createCaptureSession,
   createFrameReorderBuffer,
@@ -62,24 +64,25 @@ import {
   distributeFramesInterleaved,
   executeParallelCapture,
   getCapturePerfSummary,
+  retainCapturePerf,
   psnrDb,
   resolveDeVerifyMinDb,
   recaptureDrawElementFrameForVerify,
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
 import {
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
 import { createStallClock } from "../stallClock.js";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -177,11 +180,9 @@ function stallBudgetMs(
  * caller fails fast to the exactly-once fresh-session fallback instead of
  * waiting out the ~5min CDP protocol timeout.
  *
- * `signal` is read only at trip time to label the rejection, never to cancel
- * the race early — a parent abort during a wedge still has to wait out the
- * same deadline (nothing can unstick the underlying call), but the message
- * must say "aborted", not "stalled", so downstream logs/telemetry don't
- * misreport a deliberate cancellation as a capture failure.
+ * `signal` rejects the race as soon as it aborts so the caller's finally
+ * closes the browser immediately instead of waiting out the stall deadline,
+ * and labels the rejection as aborted rather than stalled.
  */
 function captureModeLabel(mode: CaptureSession["captureMode"]): string {
   if (mode === "drawelement") return "drawElement";
@@ -195,6 +196,18 @@ export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
   captureStep: "opening the capture session",
 };
+
+export async function openCaptureSessionWithinBudget(
+  withinInitBudget: ReturnType<typeof createSessionInitBudget>,
+  opening: Promise<CaptureSession>,
+): Promise<CaptureSession> {
+  try {
+    return await withinInitBudget(opening, OPENING_CAPTURE_SESSION);
+  } catch (error) {
+    void opening.then(closeCaptureSession).catch(() => {});
+    throw error;
+  }
+}
 
 const OPENING_RISK_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -233,14 +246,36 @@ export function raceAgainstStall<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const abortError = () =>
+      new Error(
+        `[Render] Sequential ${captureModeLabel(input.session.captureMode)} capture aborted ` +
+          `while a capture call was in flight (frame ${input.frameIndex}/${input.totalFrames}).`,
+      );
+    if (signal?.aborted) {
+      promise.catch(() => {});
+      reject(abortError());
+      return;
+    }
     const clock = createStallClock();
-    const trip = () =>
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError());
+    };
+    const trip = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(
         signal?.aborted
-          ? new Error(
-              `[Render] Sequential ${captureModeLabel(input.session.captureMode)} capture aborted ` +
-                `while a capture call was in flight (frame ${input.frameIndex}/${input.totalFrames}).`,
-            )
+          ? abortError()
           : new SequentialCaptureStallError(
               input.session,
               input.stallTimeoutMs,
@@ -248,9 +283,10 @@ export function raceAgainstStall<T>(
               input.totalFrames,
             ),
       );
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const deadline = Math.max(0, deadlineMs);
     let wait = Math.min(deadline, DE_STALL_POLL_MS);
-    let timer: ReturnType<typeof setTimeout>;
     const look = () => {
       const idle = clock.idle(wait);
       if (idle >= deadline) return trip();
@@ -260,11 +296,15 @@ export function raceAgainstStall<T>(
     timer = setTimeout(look, wait);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(value);
       },
       (error) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(error);
       },
     );
@@ -303,7 +343,7 @@ export function createSessionInitBudget(input: {
  * passes it through so the stage doesn't have to reach back for the
  * preset's internal shape.
  */
-export type StreamingEncoderOptions = Parameters<typeof spawnStreamingEncoder>[1];
+export type StreamingEncoderOptions = Parameters<typeof spawnCaptureEncoder>[1];
 
 export interface CaptureStreamingStageInput {
   fileServer: FileServerHandle;
@@ -323,7 +363,7 @@ export interface CaptureStreamingStageInput {
   probeSession: CaptureSession | null;
   /** For the spawn-failure log message context only. */
   outputFormat: string;
-  /** Pre-built encoder options; passed straight to `spawnStreamingEncoder`. */
+  /** Pre-built encoder options; passed straight to `spawnCaptureEncoder`. */
   streamingEncoderOptions: StreamingEncoderOptions;
   /**
    * What the parallel workers capture with — "drawElement", "BeginFrame" or
@@ -780,7 +820,7 @@ export async function runCaptureStreamingStage(
   let streamingEncoderClosed = false;
 
   try {
-    streamingEncoder = await spawnStreamingEncoder(
+    streamingEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       streamingEncoderOptions,
       abortSignal,
@@ -858,6 +898,7 @@ export async function runCaptureStreamingStage(
       let writtenFrames = 0;
       let resumeFrom = 0;
       let resumes = 0;
+      let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
         const parallelReorder = createFrameReorderBuffer(resumeFrom, totalFrames);
@@ -1017,6 +1058,31 @@ export async function runCaptureStreamingStage(
             resumes++;
             continue;
           }
+          // The pool stopped itself before memory ran out: a screenshot capture resumes once with the browsers
+          // that fit. A second stop fails, marked so that the caller does not render again.
+          const stop = parallelDrainError ?? err;
+          const memoryStop =
+            abortSignal?.aborted !== true &&
+            captureLabel === "screenshot" &&
+            classifyCaptureFailure(stop).kind === "memory_exhaustion";
+          const fitWorkers =
+            memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
+          if (workerCount > 1 && fitWorkers !== undefined) {
+            memoryRetryUsed = true;
+            const nextWorkers = Math.min(fitWorkers, workerCount - 1);
+            log.warn(
+              "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
+              { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
+            );
+            workerCount = nextWorkers;
+            resumeFrom = writtenFrames;
+            continue;
+          }
+          if (memoryStop && memoryRetryUsed) {
+            const failure = poolFailure(stop, probeSession);
+            if (failure instanceof CaptureStageError) failure.memoryRetryUsed = true;
+            throw failure;
+          }
           // Surface the TYPED drain error (DrawElementVerificationError) so the
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
@@ -1068,19 +1134,14 @@ export async function runCaptureStreamingStage(
           abortSignal,
         });
         const openSession = async (): Promise<CaptureSession> => {
-          const opening = createCaptureSession(
-            fileServer.url,
-            framesDir,
-            buildCaptureOptions(),
-            videoInjector,
-            captureCfg,
+          assertNotAborted();
+          return openCaptureSessionWithinBudget(
+            withinInitBudget,
+            createCaptureSession(fileServer.url, framesDir, buildCaptureOptions(), videoInjector, {
+              ...captureCfg,
+              signal: abortSignal,
+            }),
           );
-          try {
-            return await withinInitBudget(opening, OPENING_CAPTURE_SESSION);
-          } catch (error) {
-            void opening.then(closeCaptureSession, () => {});
-            throw error;
-          }
         };
         const session = probeSession ?? (await openSession());
         captureBeyondViewport = session.options.captureBeyondViewport;
@@ -1104,6 +1165,7 @@ export async function runCaptureStreamingStage(
               useDrawElement: false,
               staticFrameDedup: false,
               enableBrowserPool: false,
+              signal: abortSignal,
             },
           );
           if (attemptClosed) {
@@ -1208,7 +1270,7 @@ export async function runCaptureStreamingStage(
           }
           // Capture the session's static-dedup perf before close (counters valid
           // only while the session is live).
-          dedupPerfs.push(getCapturePerfSummary(session));
+          retainCapturePerf(dedupPerfs, getCapturePerfSummary(session));
           // This must mirror disk capture: catch wraps the original failure with
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
