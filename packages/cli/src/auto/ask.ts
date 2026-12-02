@@ -85,9 +85,19 @@ function answerOf(body: unknown): Answer {
   };
 }
 
+export function autoBaseUrl(
+  given = process.env.HF_AUTO_API_URL,
+  api = resolveCloudBaseUrl(),
+): string {
+  if (given) return given.replace(/\/+$/, "");
+  const url = new URL(api);
+  if (url.hostname.startsWith("api.")) url.hostname = `cutroom-${url.hostname}`;
+  return url.href.replace(/\/+$/, "");
+}
+
 /** The service, with the person's own login, as the CLI's other cloud commands use it. */
 export class HttpAsker implements Asker {
-  constructor(private readonly base = resolveCloudBaseUrl()) {}
+  constructor(private readonly base = autoBaseUrl()) {}
 
   async ask(request: AskRequest): Promise<Answer> {
     for (const retry of [false, true]) {

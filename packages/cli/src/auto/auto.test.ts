@@ -2,7 +2,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type Answer, type Asker, type AskRequest, AskError, asked, MOST_ASKS } from "./ask.js";
+import {
+  type Answer,
+  type Asker,
+  type AskRequest,
+  AskError,
+  asked,
+  autoBaseUrl,
+  MOST_ASKS,
+} from "./ask.js";
 import { Refused } from "./refused.js";
 import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
@@ -356,5 +364,21 @@ describe("captionPage", () => {
     expect(out).not.toContain(".no{}");
     expect(out).not.toContain("first()");
     expect(out).toContain('const p = {"words":[]};');
+  });
+});
+
+describe("autoBaseUrl", () => {
+  it("asks the API's cutroom-api host, a gateway as it is, and HF_AUTO_API_URL over both", () => {
+    expect(autoBaseUrl(undefined, "https://api.heygen.com")).toBe("https://cutroom-api.heygen.com");
+    expect(autoBaseUrl(undefined, "https://api.dev.heygen.com")).toBe(
+      "https://cutroom-api.dev.heygen.com",
+    );
+    expect(autoBaseUrl(undefined, "http://127.0.0.1:4100/")).toBe("http://127.0.0.1:4100");
+    expect(autoBaseUrl(undefined, "http://127.0.0.1:4100/heygen/")).toBe(
+      "http://127.0.0.1:4100/heygen",
+    );
+    expect(autoBaseUrl("https://elsewhere.test/", "https://api.heygen.com")).toBe(
+      "https://elsewhere.test",
+    );
   });
 });
