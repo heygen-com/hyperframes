@@ -79,9 +79,11 @@ describe("generateThumbnail", () => {
     browserMocks.cdp.send.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     // Cancel any request a timed-out test left running, so it cannot close pages in the next test.
     for (const controller of controllers.splice(0)) controller.abort();
+    // Each test starts with no browser, so a launch it expects is not skipped for an earlier one's.
+    await closeSharedBrowser();
   });
 
   afterAll(() => {
