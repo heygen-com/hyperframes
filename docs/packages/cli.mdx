@@ -2100,7 +2100,7 @@ With `--json`, `run` prints one event per line:
 | --- | --- |
 | `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "look","message":"…"}` | a stage begins |
 | `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
-| `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…"}` | all cut-outs are back and the run is over |
+| `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
 | `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
 
 The same run in steps, each offline, its input and output files in one work

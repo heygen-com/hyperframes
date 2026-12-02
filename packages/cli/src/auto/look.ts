@@ -285,6 +285,8 @@ export interface Done {
   effects: { id: string; effect: string; start: number; end: number; live: boolean }[];
   left_out: { id: string; effect: string; start: number; end: number; reason: string }[];
   run_id: string;
+  library_version: string | null;
+  library_serial: number | null;
 }
 
 /** Step finish: the run's account, and what was made kept beside the plan. */
@@ -326,6 +328,8 @@ export async function finishStep(
         reason: String(left[p.id]),
       })),
     run_id: work.state.run_id,
+    library_version: work.state.library_version ?? null,
+    library_serial: work.state.library_serial ?? null,
   };
   const style = await work.style();
   await work.write(

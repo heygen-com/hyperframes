@@ -106,6 +106,27 @@ export const WITHOUT: Record<string, string> = {
     'With no hand: the switch flips at `trigger_s` on the word that turns things ("on", "now", "switch", "finally")',
 };
 
+export interface LibraryVersion {
+  library_version: string | null;
+  library_serial: number | null;
+}
+
+/** The library's version and serial, from manifest.json at its root; null for either it does not give. */
+export function libraryVersion(library: string): LibraryVersion {
+  let manifest: Json = null;
+  try {
+    manifest = JSON.parse(readFileSync(join(library, "manifest.json"), "utf8"));
+  } catch {
+    manifest = null;
+  }
+  const given = objectOf(manifest);
+  return {
+    library_version: typeof given.version === "string" && given.version ? given.version : null,
+    library_serial:
+      typeof given.serial === "number" && Number.isFinite(given.serial) ? given.serial : null,
+  };
+}
+
 const read = (file: string): string | null => {
   try {
     return readFileSync(file, "utf8");
