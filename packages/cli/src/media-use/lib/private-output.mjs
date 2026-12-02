@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -7,8 +7,11 @@ import { dirname, join } from "node:path";
 // shared temp folder, which is /tmp on Linux, could be created first by another account and
 // then taken as the generated file. `made` holds the folders this run created.
 const made = new Set();
-export function privateOutputPath(provider, ext) {
-  const dir = mkdtempSync(join(tmpdir(), `media-use-${provider}-`));
+// `base` puts the folder somewhere else, such as inside the project for a tool that refuses
+// to write outside it (`media-use generate --out`).
+export function privateOutputPath(provider, ext, base = tmpdir()) {
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, `media-use-${provider}-`));
   made.add(dir);
   return join(dir, `output${ext}`);
 }
