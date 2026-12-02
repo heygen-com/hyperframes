@@ -1734,6 +1734,32 @@ export const gsapRules: LintRule<LintContext>[] = [
     return findings;
   },
 
+  // gsap_negative_position
+  // GSAP delays every other child when one is placed before 0, and the parser clamps that start
+  // to 0, so read the position as authored.
+  async ({ scripts }) => {
+    const findings: HyperframeLintFinding[] = [];
+    const parseGsapScript = await loadParseGsapScript();
+    for (const script of scripts) {
+      if (!/gsap\.timeline/.test(script.content)) continue;
+      const parsed = parseGsapScript(script.content);
+      for (const anim of parsed.animations) {
+        if (anim.global || typeof anim.position !== "number" || anim.position >= 0) continue;
+        const shift = -anim.position;
+        findings.push({
+          code: "gsap_negative_position",
+          severity: "error",
+          message: `A GSAP ${anim.method} on "${anim.targetSelector}" is placed at ${anim.position}s. GSAP then moves every other tween on this timeline ${shift}s later so nothing starts before 0, so every authored time in the composition shifts.`,
+          selector: anim.targetSelector,
+          fixHint:
+            "Place it at 0 or later. To offset a looping tween's phase, change its from-value or duration, or call .progress() on the tween, instead of using a negative position.",
+          snippet: truncateSnippet(synthesizeWindowRaw(parsed.timelineVar, anim)),
+        });
+      }
+    }
+    return findings;
+  },
+
   // gsap_repeat_ceil_overshoot
   ({ scripts, locate }) => {
     const findings: HyperframeLintFinding[] = [];
