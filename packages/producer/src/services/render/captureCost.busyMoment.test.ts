@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { calculateOptimalWorkers, resolveConfig } from "@hyperframes/engine";
-import { resolveRenderWorkerCount, runCaptureCalibration } from "./captureCost.js";
+import {
+  measureCaptureCostFromSession,
+  resolveRenderWorkerCount,
+  runCaptureCalibration,
+} from "./captureCost.js";
 
 // Each captured frame takes the next time in `frames`, or throws it.
 const { state } = vi.hoisted(() => ({
@@ -165,5 +169,28 @@ describe.each(["software", "hardware"] as const)("a moment the host was busy (%s
   it("measures the frame before the last one when the last one was slowest", async () => {
     await size([300, 300, 300, 300, 4_000, 300]);
     expect(state.captured).toEqual([0, 450, 900, 1350, 1799, 1798]);
+  });
+});
+
+describe("a short range, where every frame is a sample", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    return () => vi.useRealTimers();
+  });
+
+  async function measure(totalFrames: number, frames: number[]) {
+    state.frames = [...frames];
+    state.captured = [];
+    await measureCaptureCostFromSession({} as never, totalFrames, 30, silent);
+    return state.captured;
+  }
+
+  // fails without the fix: a short range measured its last frame again while the page still showed it.
+  it("measures again a frame the page must draw, not the last one it still shows", async () => {
+    expect(await measure(5, [300, 300, 300, 4_000, 300, 300])).toEqual([0, 1, 2, 3, 4, 2]);
+  });
+
+  it("measures nothing again when no other frame is left to draw", async () => {
+    expect(await measure(2, [4_000, 300, 300])).toEqual([0, 1]);
   });
 });
