@@ -1,8 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
+import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
+
+vi.mock("./mediaProxy", async (original) => {
+  const real = await original<typeof import("./mediaProxy")>();
+  return { ...real, playsItsFileUntilCopy: vi.fn(real.playsItsFileUntilCopy) };
+});
 
 function audio(id: string, duration: number, readyState: { value: number; bufferedTo?: number }) {
   const el = document.getElementById(id) as HTMLAudioElement;
@@ -163,6 +169,28 @@ it("the music plays on while a video shows a still across a copy swap", () => {
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+// fails without the fix: on a first open of many 4K clips, the one clip given its file back while its copy was made
+// loaded from cold and stopped the film, and the next clip to get the turn stopped it again (playhead 17 s in 30 s).
+it("the film plays on while a clip given its own file until its copy is made is still loading", () => {
+  const { music, voice, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+
+  playFor(2);
+  expect(window.__player!.getTime()).toBeGreaterThan(1.9);
+  expect(music.paused).toBe(false);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("the film still waits for such a clip that has its own sound, so its first words are not lost", () => {
+  const { voice, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+
+  playFor(2);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+});
+
 it("a copy that never lands stops standing in, and the film waits for it", () => {
   const { music, voice, states, playFor } = playPodcast(0, "video");
   heldPosters.set(voice, { poster: null, since: performance.now() - 60_000 });
@@ -315,6 +343,27 @@ it("a seek during a hold is not undone when a clip the hold reloaded loads later
   expect(music.currentTime).toBe(landed);
 });
 
+it("a hold for an audio clip leaves a video on screen that has played as it is, so its picture stays", () => {
+  const { music, musicReady, voice, voiceReady, playFor } = playPodcast(0, "video");
+  for (const el of [music, voice])
+    Object.defineProperty(el, "played", { get: () => ({ length: 1 }), configurable: true });
+  voiceReady.value = 4;
+  playFor(1);
+  const preload = voice.preload;
+  const srcWrites = new MutationObserver(() => {});
+  srcWrites.observe(voice, { attributeFilter: ["src"] });
+
+  musicReady.value = 1;
+  playFor(0.5);
+  expect(srcWrites.takeRecords()).toHaveLength(0);
+  expect(voice.preload).toBe(preload);
+
+  musicReady.value = 4;
+  const heldAt = window.__player!.getTime();
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(heldAt + 0.9);
+});
+
 it("a hold for data does not reload a later clip", () => {
   const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   const mark = document.createElement("meta");
@@ -419,5 +468,6 @@ it("a seek that keeps playing during a hold for data plays on once the track is 
 afterEach(() => {
   window.__hfRuntimeTeardown?.();
   vi.restoreAllMocks();
+  vi.mocked(playsItsFileUntilCopy).mockReset();
   resetRuntimeFixtureDom();
 });

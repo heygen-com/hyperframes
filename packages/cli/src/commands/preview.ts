@@ -92,6 +92,11 @@ import {
 } from "./previewLifecycleOutput.js";
 import { resolveLocalBrowserGpuMode, type BrowserGpuMode } from "../browser/gpuPolicy.js";
 import { parsePort } from "../utils/port.js";
+import {
+  backgroundPreviewOpens,
+  recordStudioOpened,
+  studioOpenedBefore,
+} from "../utils/studioOpened.js";
 
 interface BrowserLaunchOptions {
   noOpen?: boolean;
@@ -205,8 +210,9 @@ export default defineCommand({
     },
     open: {
       type: "boolean",
-      default: true,
-      description: "Open browser automatically",
+      description:
+        "Open Studio in the browser (default: always in a terminal; a background preview opens it only the first time for this folder)",
+      negativeDescription: "Leave the browser closed",
     },
     selection: {
       type: "boolean",
@@ -468,7 +474,8 @@ export default defineCommand({
       return;
     }
 
-    const noOpen = !args.open;
+    const openFlag = args.open as boolean | undefined;
+    const noOpen = openFlag === false;
     const browserPath = args["browser-path"] as string | undefined;
     const browserNoGpu = !!args["browser-no-gpu"];
     if (browserNoGpu && !browserPath) {
@@ -548,6 +555,11 @@ export default defineCommand({
         return;
       }
       const url = `http://localhost:${background.port}`;
+      const opensBrowser = backgroundPreviewOpens({
+        open: openFlag,
+        browserPath,
+        openedBefore: studioOpenedBefore(dir),
+      });
       if (args.json) {
         writeLifecycleJson(
           lifecyclePayload(
@@ -560,6 +572,7 @@ export default defineCommand({
               port: background.port,
               pid: background.pid,
               ...(background.logPath ? { logPath: background.logPath } : {}),
+              browserOpened: opensBrowser,
             }),
           ),
         );
@@ -572,12 +585,19 @@ export default defineCommand({
               ? "Reusing the background server already running for this project."
               : `Running in the background. Log: ${background.logPath}`,
             "Changes reload automatically in the studio.",
+            ...(opensBrowser
+              ? []
+              : [
+                  openFlag === false
+                    ? "Browser left closed (--no-open)."
+                    : "Studio was opened for this folder before, so the browser is left alone. Pass --open to open it.",
+                ]),
           ],
           footer: `Stop with: ${stopBackgroundCommand(dir)}`,
         });
       }
-      openStudioBrowser(url, projectName, {
-        noOpen,
+      openStudioBrowser(url, projectName, dir, {
+        noOpen: !opensBrowser,
         browserPath,
         userDataDir,
         remoteDebuggingPort,
@@ -1000,7 +1020,7 @@ async function printCurrentSelection(
   if (!server) {
     printSelectionFailure(
       "preview-not-running",
-      "No running Studio preview found for this project. Start one with: npx hyperframes preview",
+      "No running Studio preview found for this project. Start one with: npx hyperframes preview --background",
       json,
     );
     return;
@@ -1122,7 +1142,7 @@ async function printCurrentContext(
   if (!server) {
     printSelectionFailure(
       "preview-not-running",
-      "No running Studio preview found for this project. Start one with: npx hyperframes preview",
+      "No running Studio preview found for this project. Start one with: npx hyperframes preview --background",
       options.json,
     );
     return;
@@ -1314,6 +1334,7 @@ function previewLifecycleSession(options: {
   pid: number | null;
   host?: string;
   logPath?: string;
+  browserOpened?: boolean;
 }): PreviewLifecycleSession {
   const host = options.host ?? "127.0.0.1";
   const serverUrl = previewBaseUrl(options.port, host);
@@ -1329,10 +1350,16 @@ function previewLifecycleSession(options: {
     studioUrl: studioDeepLink(serverUrl, options.projectName),
     ready: true,
     ...(options.logPath ? { logPath: options.logPath } : {}),
+    ...(options.browserOpened === undefined ? {} : { browserOpened: options.browserOpened }),
   };
 }
 
-function openStudioBrowser(url: string, projectName: string, options?: BrowserLaunchOptions): void {
+function openStudioBrowser(
+  url: string,
+  projectName: string,
+  projectDir: string,
+  options?: BrowserLaunchOptions,
+): void {
   if (options?.noOpen) return;
   openBrowser(studioDeepLink(url, projectName), {
     browserPath: options?.browserPath,
@@ -1340,6 +1367,7 @@ function openStudioBrowser(url: string, projectName: string, options?: BrowserLa
     remoteDebuggingPort: options?.remoteDebuggingPort,
     disableGpu: options?.browserNoGpu,
   });
+  recordStudioOpened(projectDir);
 }
 
 function printStudioSummary(
@@ -1466,7 +1494,7 @@ function attachStudioReadyHandler(
         footer: "Press Ctrl+C to stop",
       });
     }
-    openStudioBrowser(url, projectName, options);
+    openStudioBrowser(url, projectName, projectDir, options);
     child.stdout.removeListener("data", handleOutput);
     child.stderr.removeListener("data", handleOutput);
   }
@@ -1725,7 +1753,7 @@ export async function runEmbeddedMode(
         details: ["Reusing existing server. Use --force-new to start a fresh instance."],
       });
     }
-    openStudioBrowser(url, pName, options);
+    openStudioBrowser(url, pName, dir, options);
     return;
   }
 
@@ -1754,7 +1782,7 @@ export async function runEmbeddedMode(
       footer: "Press Ctrl+C to stop",
     });
   }
-  openStudioBrowser(url, pName, options);
+  openStudioBrowser(url, pName, dir, options);
   void prebuildPreview(app.fetch, url, pName);
 
   // Block until Ctrl+C. Node would normally exit on SIGINT, but the listening

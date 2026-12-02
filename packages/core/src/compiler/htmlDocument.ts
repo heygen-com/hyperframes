@@ -1,4 +1,5 @@
 import { acceleratedCanvasTrackerSource } from "../pageMotionBlur.js";
+import { PREVIEW_FOR_ANOTHER_SITE_META } from "../studioPreviewMark.js";
 import { findSceneTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
@@ -417,6 +418,10 @@ export function insertRuntimeTag(html: string, tag: string, atHeadStart = false)
   if (!OPTS_INTO_MOTION_BLUR.test(html) || html.includes(ACCEL_TRACKER_ATTR)) return withRuntime;
   const tracker = `<script ${ACCEL_TRACKER_ATTR}>${acceleratedCanvasTrackerSource()}</script>`;
   return (atHeadStart ? insertWhereScriptsFirstRun : injectTagsAtHeadStart)(withRuntime, tracker);
+}
+
+export function markForAnotherSite(html: string): string {
+  return insertWhereScriptsFirstRun(html, `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
 }
 
 function insertWhereScriptsFirstRun(html: string, tags: string): string {

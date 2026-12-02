@@ -16,6 +16,9 @@ it("hears a draft or any other write to the frame, and no read of it", () => {
   const changes = heard();
   frameRequestSent("query");
   frameRequestSent("gesture-start");
+  frameRequestSent("motion-path-home");
+  frameRequestSent("stage-measure");
+  frameRequestSent("assets-unloaded");
   frameRequestSent("draft");
   frameRequestSent("edit-element");
   frameRequestSent("soft-reload");

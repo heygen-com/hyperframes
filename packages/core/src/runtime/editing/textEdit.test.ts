@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleFor } from "../editingHandles";
-import { MAX_EDIT_VALUE } from "./editElement";
+import { MAX_TEXT_MARKUP } from "./textMarkup";
 import {
   endTextEdit,
   parseTextEdit,
@@ -101,7 +101,7 @@ describe("text-edit", () => {
   it("puts the original back and keeps nothing when the typed markup is refused", () => {
     const { element, handle } = page();
     start(handle);
-    element.textContent = "x".repeat(MAX_EDIT_VALUE + 1);
+    element.textContent = "x".repeat(MAX_TEXT_MARKUP + 1);
     expect(end(handle, true)).toMatchObject({ applied: true, html: null });
     expect(element.innerHTML).toBe("Hello <b>world</b>");
   });
@@ -185,7 +185,7 @@ describe("text-edit", () => {
     const { element, handle } = page();
     const starter = port();
     start(handle, starter);
-    element.textContent = "x".repeat(MAX_EDIT_VALUE + 1);
+    element.textContent = "x".repeat(MAX_TEXT_MARKUP + 1);
     key(element, { key: "Enter" });
     expect(starter.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ html: null, previous: "Hello <b>world</b>" }),

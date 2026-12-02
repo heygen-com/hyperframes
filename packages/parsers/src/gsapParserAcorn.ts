@@ -2036,21 +2036,12 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     }
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
-    const calls = findAllTweenCalls(ast, ref, scope, targetBindings);
-    sortBySourcePosition(calls);
-    const rawAnims = calls.map((call) =>
-      tweenCallToAnimation(call, scope, script, identifierBindings),
+    const rawAnims = readTimelineAnimations(
+      { ast, script, scope, identifierBindings, targetBindings },
+      ref,
+      detection.defaults,
+      true,
     );
-    applyTimelineDefaults(rawAnims, detection.defaults);
-    // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
-    // enrichment; the write path keeps source untouched for round-trip parity).
-    seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
-    const labelDefs = collectAddLabelDefs(ast, ref, scope, calls);
-    resolveTimelinePositions(rawAnims, labelDefs);
-    // Honesty pass (read path only): make staggered collection tweens read as
-    // real per-element motion instead of a flat no-op. Done after positions so
-    // duration is settled; before ids so the annotation is part of the id.
-    annotateStaggeredCollections(rawAnims);
     const animations = assignStableIds(rawAnims);
 
     const declPattern =
@@ -2082,6 +2073,41 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   } catch {
     return { animations: [], timelineVar: "tl", preamble: "", postamble: "" };
   }
+}
+
+export interface ReadContext {
+  ast: acorn.Program;
+  script: string;
+  scope: ScopeBindings;
+  identifierBindings: IdentifierBindingIndex;
+  targetBindings: TargetBindings;
+}
+
+/** The read-path tweens of one timeline, positioned on that timeline; base `gsap.set` holds only when asked. */
+export function readTimelineAnimations(
+  context: ReadContext,
+  ref: TimelineRef,
+  defaults: TimelineDefaults | undefined,
+  withGlobalSets: boolean,
+): Omit<GsapAnimation, "id">[] {
+  const { ast, script, scope, identifierBindings, targetBindings } = context;
+  const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
+    (call) => withGlobalSets || !call.global,
+  );
+  sortBySourcePosition(calls);
+  const rawAnims = calls.map((call) =>
+    tweenCallToAnimation(call, scope, script, identifierBindings),
+  );
+  applyTimelineDefaults(rawAnims, defaults);
+  // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
+  // enrichment; the write path keeps source untouched for round-trip parity).
+  seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
+  resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
+  // Honesty pass (read path only): make staggered collection tweens read as
+  // real per-element motion instead of a flat no-op. Done after positions so
+  // duration is settled; before ids so the annotation is part of the id.
+  annotateStaggeredCollections(rawAnims);
+  return rawAnims;
 }
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */
@@ -2228,3 +2254,20 @@ export function extractGsapLabels(script: string): GsapLabelEntry[] {
     return [];
   }
 }
+
+/** @internal For gsapTimelinesAcorn.ts, kept in its own module so the edit path's bundles skip it. */
+export const timelineReadInternals = {
+  parseProgram,
+  collectScopeBindings,
+  collectIdentifierBindingIndex,
+  collectTargetBindings,
+  assignStableIds,
+  timelineRootSource,
+  extractTimelineDefaults,
+  isGsapTimelineCall,
+  isStaticMemberRef,
+  sameMemberAccess,
+  isTimelineRootedCall,
+  resolveNode,
+};
+export type { ScopeBindings, TimelineDefaults, TimelineRef };

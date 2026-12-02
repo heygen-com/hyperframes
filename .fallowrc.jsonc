@@ -9,8 +9,8 @@
     "packages/producer/src/**/*.test.ts",
     // Studio's browser-journey helpers are plain .mjs under tests/e2e; their unit tests live beside them.
     "packages/studio/tests/e2e/**/*.test.mjs",
-    // Mounted by inlineTextGenerated.browser.test.ts through buildStudioBundle, which imports it by path in a string.
-    "packages/studio/tests/inlineTextMount.ts",
+    // Mounted by browser tests through buildStudioBundle, which imports them by path in a string.
+    "packages/studio/tests/*Mount.ts",
     "packages/aws-lambda/src/**/*.test.ts",
     "packages/gcp-cloud-run/src/**/*.test.ts",
     "packages/gcp-cloud-run/terraform/*.test.ts",
@@ -60,6 +60,7 @@
     "packages/cli/src/commands/contrast-audit.browser.js",
     "packages/cli/src/commands/motion-sample.browser.js",
     "packages/cli/src/commands/motion-signature.browser.js",
+    "packages/cli/src/commands/blank-span.browser.js",
     // Worker entry points loaded dynamically by their *Pool.ts companions.
     "packages/producer/src/services/pngDecodeBlitWorker.ts",
     "packages/producer/src/services/shaderTransitionWorker.ts",
@@ -82,6 +83,7 @@
     "packages/cli/src/warmCheckClient.fixture.ts",
     "packages/cli/src/browser/chromeOrphans.fixture.ts",
     "packages/cli/src/capture/publicNetwork.fixture.ts",
+    "packages/cli/src/registry/envProxy.fixture.ts",
     "packages/cli/src/utils/commandResult.fixture.ts",
     "packages/studio-server/src/routes/recoveryDrafts.fixture.ts",
     // Test fixture worker, spawned by path via the pools' workerEntryPath

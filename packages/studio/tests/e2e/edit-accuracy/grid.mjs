@@ -159,10 +159,18 @@ const caseId = (c) =>
   [c.gesture, c.gsap, c.placement, `r${c.rotation}`, c.nesting, `z${c.zoom}`].join("-");
 
 /**
- * `pr` is the pull request slice, zoom 100 and no rotation in both nestings: it held a regressed case for 10 of the 11
- * pull requests the full gate caught in its first two weeks (the miss was a zoom 50 pick). The merge queue runs `full`.
- * `keyframes` is the GSAP-animated set alone, which `full` also runs.
+ * `pr` is the pull request slice: zoom 100 and no rotation in both nestings, plus the 11 plain root zoom-50 cases
+ * (core gestures + drag paths) so zoom-50 picks and preview chrome layout changes are caught before the merge queue.
+ * The merge queue runs `full`. `keyframes` is the GSAP-animated set alone, which `full` also runs.
  */
+const inPrSlice = (c) =>
+  (c.zoom === 100 && c.rotation === 0) ||
+  (c.zoom === 50 &&
+    c.rotation === 0 &&
+    c.nesting === "root" &&
+    c.placement === "px" &&
+    c.gsap === "none");
+
 export function buildGrid(kind = "full") {
   if (kind === "keyframes") return keyframedCases();
   return (
@@ -171,7 +179,7 @@ export function buildGrid(kind = "full") {
       .filter((c) => c.placement !== "xpercent" || !["none", "idle"].includes(c.gsap))
       .map((c) => ({ id: caseId(c), ...c, other: c.gsap === "idle" }))
       .concat(dragCases(), keyframedCases(), cropCases())
-      .filter((c) => kind !== "pr" || (c.zoom === 100 && c.rotation === 0))
+      .filter((c) => kind !== "pr" || inPrSlice(c))
   );
 }
 

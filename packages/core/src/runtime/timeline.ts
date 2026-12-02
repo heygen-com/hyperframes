@@ -9,6 +9,7 @@ import { transitionLabelsForDocument } from "./transitionLabels";
 import { unproxiedSrc } from "./proxySrc";
 import { stableClipId } from "./clipTree";
 import { CLIP_NODES } from "./clipNodes";
+import { isMountedCompositionRoot } from "./flattenedRoot";
 import { findRootCompositionElement, parseCompositionDimension } from "./compositionDimension";
 import {
   AUTHORED_DURATION_ATTR,
@@ -444,7 +445,7 @@ export function collectRuntimeTimelinePayload(params: {
   const nodes = Array.from(document.querySelectorAll(CLIP_NODES));
   let maxEnd = 0;
   const clipOf = (node: Element, i: number): RuntimeTimelineClip | null => {
-    if (node === root) return null;
+    if (node === root || isMountedCompositionRoot(node)) return null;
     if (["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"].includes(node.tagName))
       return null;
     const compositionContext = resolveNearestCompositionContext(node, root);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectFrom, installMarkedEditingAgent } from "../editingAgent.test-helpers";
+import { offeredPort, installMarkedEditingAgent } from "../editingAgent.test-helpers";
 
 const target = { id: "clip", hfId: null, selector: "#clip", selectorIndex: 0 };
 
@@ -12,16 +12,15 @@ afterEach(() => {
 });
 
 function connect(): MessagePort {
-  const parent = document.body.appendChild(document.createElement("iframe")).contentWindow!;
-  agent = installMarkedEditingAgent(parent);
-  return connectFrom(parent);
+  agent = installMarkedEditingAgent();
+  return offeredPort();
 }
 
 let nextId = 1;
 function ask(port: MessagePort, kind: string, params: unknown): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
     port.onmessage = (event) => resolve(event.data);
-    port.postMessage({ v: 2, id: nextId++, kind, params });
+    port.postMessage({ v: 1, id: nextId++, kind, params });
   });
 }
 

@@ -7,6 +7,7 @@ import {
   EDITING_PROTOCOL_VERSION,
   EDITING_REQUEST_TIMEOUT_MS,
 } from "@hyperframes/core/runtime/editing-port";
+import { MAX_TEXT_MARKUP } from "../../../core/src/runtime/editing/textMarkup";
 import {
   findPreviewElementForSelection,
   resolveFoundSelection,
@@ -1003,7 +1004,7 @@ it("holds the pending-edit drain until a save the frame started on blur lands", 
 });
 
 it("leaves Enter to playback on text too long for the frame to edit", async () => {
-  const long = "x".repeat(200_001);
+  const long = "x".repeat(MAX_TEXT_MARKUP + 1);
   document.body.innerHTML = `<p id="long">${long}</p><p id="short">${long.slice(1)}</p>`;
   const { iframe } = sealedFrame();
   expect(canEditSealedTextInline(await select(iframe, "long"))).toBe(false);

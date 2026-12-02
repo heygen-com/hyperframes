@@ -18,6 +18,7 @@ const closers: Array<() => void> = [];
 afterEach(() => {
   closers.splice(0).forEach((close) => close());
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
 });
 
 function opaqueFrame(
@@ -50,7 +51,18 @@ describe("holdPreviewStage", () => {
       op: "hold",
       acts: [act("a"), act("b")],
       ...opts,
+      expiresAt: expect.any(Number),
     });
+  });
+
+  it("tells the frame when it stops waiting, so a hold read later is not done", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const { iframe, handed } = opaqueFrame(() => ({ op: "late" }));
+    expect(await holdPreviewStage(iframe, [act("a")], { ...opts, timeoutMs: 240 })).toBeNull();
+    expect(handed).toHaveBeenCalledWith(
+      "stage-act",
+      expect.objectContaining({ op: "hold", expiresAt: 1_000_240 }),
+    );
   });
 
   it.each([
@@ -77,7 +89,7 @@ describe("holdPreviewStage", () => {
       const { id, params } = event.data;
       ops.push(params.op);
       if (params.op === "hold") return;
-      port.postMessage({ v: 2, id, ok: true, result: { op: "restore", restored: 1 } });
+      port.postMessage({ v: 1, id, ok: true, result: { op: "restore", restored: 1 } });
     };
     expect(await holdPreviewStage(iframe, [act("a")], { ...opts, timeoutMs: 10 })).toBeNull();
     await vi.waitFor(() => expect(ops).toEqual(["hold", "restore"]));
@@ -166,7 +178,7 @@ describe("previewStageDrawer", () => {
       const { id, params } = event.data;
       asked.push(params);
       const result = { op: "frame", rects: params.draws.map(({ key }) => ({ key, rect })) };
-      replies.push(() => port.postMessage({ v: 2, id, ok: true, result }));
+      replies.push(() => port.postMessage({ v: 1, id, ok: true, result }));
     };
 
     drawer.draw("a", { scale: 1 });
@@ -240,10 +252,10 @@ describe("frame events", () => {
     onPreviewStageActReady(iframe, new Set(["a"]), ready);
     onPreviewStageInput(iframe, input);
     await restorePreviewStage(iframe, null);
-    port.postMessage({ v: 2, event: "stage-act-ready", held: [held("z")] });
-    port.postMessage({ v: 2, event: "stage-act-ready", held: [held("a"), held("z")] });
+    port.postMessage({ v: 1, event: "stage-act-ready", held: [held("z")] });
+    port.postMessage({ v: 1, event: "stage-act-ready", held: [held("a"), held("z")] });
     port.postMessage({
-      v: 2,
+      v: 1,
       event: "stage-input",
       type: "keydown",
       key: "Escape",
@@ -253,7 +265,7 @@ describe("frame events", () => {
     await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(1));
     expect(ready.mock.calls).toEqual([[[held("a")]]]);
     expect(input).toHaveBeenCalledWith({
-      v: 2,
+      v: 1,
       event: "stage-input",
       type: "keydown",
       key: "Escape",

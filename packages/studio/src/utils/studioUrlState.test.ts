@@ -11,9 +11,10 @@ import {
   resolveMasterCompositionPath,
 } from "./studioUrlState";
 import { useStudioUrlState } from "../hooks/useStudioUrlState";
+import { makeSelection } from "../hooks/domSelectionTestHarness";
 import { usePlayerStore } from "../player";
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("resolveMasterCompositionPath", () => {
   it("prefers index.html when present", () => {
@@ -67,7 +68,6 @@ function renderStudioUrlStateHarness(
   const baseProps: React.ComponentProps<typeof StudioUrlStateHarness> = {
     projectId: "demo",
     activeCompPath: null,
-    currentTime: 0,
     duration: 30,
     isPlaying: false,
     compositionLoading: false,
@@ -185,13 +185,8 @@ describe("studio url state", () => {
     const memberElement = previewDoc.createElement("div");
     memberElement.className = "dot";
     previewDoc.body.append(primaryElement, memberElement);
-    const primary = { element: primaryElement, id: "hero", sourceFile: "index.html" };
-    const member = {
-      element: memberElement,
-      selector: ".dot",
-      selectorIndex: 0,
-      sourceFile: "index.html",
-    };
+    const primary = makeSelection("Hero", primaryElement);
+    const member = { ...makeSelection("Dot", memberElement), selector: ".dot", selectorIndex: 0 };
     const applyMarqueeSelection = vi.fn();
 
     const harness = renderStudioUrlStateHarness({
@@ -229,9 +224,9 @@ describe("studio url state", () => {
     const secondElement = previewDoc.createElement("div");
     secondElement.id = "second";
     previewDoc.body.append(firstElement, secondElement);
-    const first = { element: firstElement, id: "first", sourceFile: "index.html" };
-    const second = { element: secondElement, id: "second", sourceFile: "index.html" };
-    let resolveFirst = (_selection: typeof first) => undefined;
+    const first = makeSelection("First", firstElement);
+    const second = makeSelection("Second", secondElement);
+    let resolveFirst: (selection: typeof first) => void = () => {};
     const firstResolution = new Promise<typeof first>((resolve) => {
       resolveFirst = resolve;
     });
@@ -334,34 +329,7 @@ describe("studio url state", () => {
     const previewDoc = document.implementation.createHTMLDocument("preview");
     previewDoc.body.append(selectedElement);
     const applyDomSelection = vi.fn();
-    const restoredSelection = {
-      element: selectedElement,
-      id: "hero",
-      selector: "#hero",
-      selectorIndex: 0,
-      sourceFile: "index.html",
-      tagName: "div",
-      label: "Hero",
-      textContent: "",
-      textFields: [],
-      capabilities: {
-        canEditText: false,
-        canEditLayout: true,
-        canApplyManualOffset: true,
-        canApplyManualSize: true,
-        canApplyManualRotation: true,
-        canAdjustOpacity: true,
-        canAdjustFill: true,
-        canAdjustBorderRadius: true,
-        canAdjustStroke: true,
-        canAdjustShadow: true,
-        canAdjustZIndex: true,
-      },
-      computedStyle: {
-        display: "block",
-        position: "absolute",
-      },
-    };
+    const restoredSelection = makeSelection("Hero", selectedElement);
 
     const harness = renderStudioUrlStateHarness({
       previewIframeRef: {
@@ -392,16 +360,12 @@ describe("studio url state", () => {
     expect(window.location.hash).toContain("t=4.2");
     expect(applyDomSelection).not.toHaveBeenCalled();
 
-    // Drive the hook's internal currentTime read. Per #1311 the hook stopped
-    // taking currentTime as a prop and now subscribes to the player store
-    // directly (usePlayerStore((s) => s.currentTime)). The harness prop is a
-    // no-op; the selection-hydration useEffect's time-stability guard
-    // (`Math.abs(currentTime - stableTimeRef.current) > 0.05`) only passes
-    // once the store's currentTime catches up to the seek target.
+    // The hook reads currentTime from the player store; selection hydration
+    // waits until it is within 0.05s of the seek target.
     act(() => {
       usePlayerStore.setState({ currentTime: 4.2 });
     });
-    harness.rerender({ currentTime: 4.2 });
+    harness.rerender();
     await act(async () => {
       vi.advanceTimersByTime(250);
       // Flush microtasks so the async buildDomSelectionFromTarget Promise resolves
@@ -409,7 +373,7 @@ describe("studio url state", () => {
     });
     expect(applyDomSelection).toHaveBeenCalledWith(restoredSelection, { revealPanel: false });
 
-    harness.rerender({ currentTime: 4.2, domEditSelection: restoredSelection });
+    harness.rerender({ domEditSelection: restoredSelection });
     act(() => {
       vi.advanceTimersByTime(250);
     });
@@ -425,7 +389,6 @@ describe("studio url state", () => {
       label: "Dot",
     };
     harness.rerender({
-      currentTime: 4.2,
       domEditSelection: restoredSelection,
       domEditGroupSelections: [restoredSelection, selectorMember],
     });

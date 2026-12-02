@@ -6,6 +6,7 @@ import {
   collectSubCompositionHostState,
   hydrateTimelineFromPreview,
   reseekPreviewAtTime,
+  syncAdapterDuration,
 } from "./timelineSyncHydration";
 import type { ClipManifestClip, PlaybackAdapter } from "../lib/playbackTypes";
 
@@ -187,5 +188,22 @@ describe("reseekPreviewAtTime", () => {
     const seek = vi.fn();
     reseekPreviewAtTime({ seek }, 1, document.createElement("iframe"));
     expect(seek.mock.calls).toEqual([[0.999], [1]]);
+  });
+});
+
+describe("syncAdapterDuration", () => {
+  const adapter = (seconds: number) => ({ getDuration: () => seconds }) as PlaybackAdapter;
+
+  it("takes a length of two hours or more when the film declares it", () => {
+    const setDuration = vi.fn();
+    syncAdapterDuration(adapter(9000), setDuration, 9000);
+    expect(setDuration).toHaveBeenCalledWith(9000);
+  });
+
+  it("still ignores a loop-inflated length when the film declares none", () => {
+    const setDuration = vi.fn();
+    syncAdapterDuration(adapter(9000), setDuration);
+    syncAdapterDuration(adapter(9000), setDuration, 44.5);
+    expect(setDuration).not.toHaveBeenCalled();
   });
 });

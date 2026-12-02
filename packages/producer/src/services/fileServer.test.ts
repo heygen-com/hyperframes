@@ -1406,6 +1406,19 @@ describe("createFileServer page editing agent", () => {
       }
     },
   );
+
+  it("puts the mark first in a page that has a body and no head", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-mark-"));
+    try {
+      writeFileSync(join(projectDir, "scene.html"), '<link rel="stylesheet" href="a.css"><body>');
+      await withFileServer(projectDir, async (server) => {
+        const body = await (await fetch(`${server.url}/scene.html`)).text();
+        expect(body.startsWith('<meta name="hyperframes-preview-for-another-site">')).toBe(true);
+      });
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("createFileServer tool records", () => {

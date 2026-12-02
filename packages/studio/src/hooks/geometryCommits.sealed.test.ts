@@ -12,12 +12,17 @@ import {
   previewDraftsSent,
   previewStandIn,
 } from "../components/editor/previewDrafts";
-import { captureStudioBoxSize, restoreStudioBoxSize } from "../components/editor/manualEdits";
+import {
+  applyStudioBoxSizeDraft,
+  captureStudioBoxSize,
+  restoreStudioBoxSize,
+} from "../components/editor/manualEdits";
 import {
   STUDIO_ORIGINAL_BOX_HEIGHT_ATTR,
   STUDIO_ORIGINAL_BOX_WIDTH_ATTR,
 } from "../components/editor/manualEditsTypes";
 import { sealedPreviewFrame } from "../player/lib/sealedPreviewFrame.test-helpers";
+import { PARITY_MODES as MODES, type ParityMode } from "../../tests/parityModes";
 import { resizeSelectionFromAgent } from "../webmcp/StudioAgentTools";
 import { writeSizeWithCrop } from "../components/editor/cropResize";
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
@@ -67,6 +72,16 @@ async function sealedCard(persist: PersistDomEditOperations) {
   return { card, selection, commits: commits! };
 }
 
+/** CARD's commits as a selection takes it: an element on the page unsealed, a stand-in sealed. */
+async function cardIn(mode: ParityMode, persist: PersistDomEditOperations) {
+  const sealed = await sealedCard(persist);
+  if (mode === "sealed") return sealed;
+  const open = laidOut(document.createElement("div"));
+  open.style.cssText = sealed.card.style.cssText;
+  document.body.append(open);
+  return { ...sealed, card: open, selection: { ...sealed.selection, element: open } };
+}
+
 /** happy-dom lays nothing out: the element's box follows its inline size, as a browser's would here. */
 function laidOut(element: HTMLElement) {
   Object.defineProperties(element, {
@@ -85,9 +100,9 @@ const originalBox = (element: HTMLElement) => [
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 const saved = () => vi.fn<PersistDomEditOperations>(async () => undefined);
 
-describe("geometry commits in a sealed preview", () => {
-  it("draws a resize from the agent on the frame's element", async () => {
-    const { card, selection, commits } = await sealedCard(saved());
+describe.each(MODES)("geometry commits in a %s preview", (mode) => {
+  it("draws a resize from the agent on the card", async () => {
+    const { card, selection, commits } = await cardIn(mode, saved());
 
     await resizeSelectionFromAgent(
       selection,
@@ -99,9 +114,9 @@ describe("geometry commits in a sealed preview", () => {
     expect([card.style.width, card.style.height]).toEqual(["200px", "80px"]);
   });
 
-  it("draws a size typed in the inspector on the frame's element", async () => {
+  it("draws a size typed in the inspector on the card", async () => {
     const persist = saved();
-    const { card, selection, commits } = await sealedCard(persist);
+    const { card, selection, commits } = await cardIn(mode, persist);
 
     await commits.handleDomBoxSizeCommit(selection, { width: 160, height: 90 });
     await settle();
@@ -110,8 +125,8 @@ describe("geometry commits in a sealed preview", () => {
     expect(persist.mock.calls[0]?.[2]).toMatchObject({ skipRefresh: true });
   });
 
-  it("draws an offset typed in the inspector on the frame's element", async () => {
-    const { card, selection, commits } = await sealedCard(saved());
+  it("draws an offset typed in the inspector on the card", async () => {
+    const { card, selection, commits } = await cardIn(mode, saved());
 
     await commits.stageElementPositionOffset(selection, { x: 40, y: 20 }, true).save();
     await settle();
@@ -120,8 +135,8 @@ describe("geometry commits in a sealed preview", () => {
     expect(card.style.translate).toMatch(/40px/);
   });
 
-  it("draws a rotation from the agent on the frame's element", async () => {
-    const { card, selection, commits } = await sealedCard(saved());
+  it("draws a rotation from the agent on the card", async () => {
+    const { card, selection, commits } = await cardIn(mode, saved());
 
     await commits.handleDomRotationCommit(selection, { angle: 30 });
     await settle();
@@ -129,22 +144,11 @@ describe("geometry commits in a sealed preview", () => {
     expect(card.style.rotate).toBe("30deg");
   });
 
-  it("leaves the frame to a drag whose draft is still live", async () => {
-    const { card, selection, commits } = await sealedCard(saved());
-    drawPreviewDraft(selection.element, { size: { width: 150, height: 50 } });
-    await settle();
-
-    await commits.handleDomBoxSizeCommit(selection, { width: 200, height: 80 });
-    await settle();
-
-    expect(card.style.width).toBe("150px");
-  });
-
-  it("puts the frame's element and the selection back exactly when the save fails", async () => {
+  it("puts the card and the selection back exactly when the save fails", async () => {
     const failed = vi.fn<PersistDomEditOperations>(async () => {
       throw new Error("disk full");
     });
-    const { card, selection, commits } = await sealedCard(failed);
+    const { card, selection, commits } = await cardIn(mode, failed);
     const frameBefore = card.style.cssText;
     const shownBefore = selection.element.style.cssText;
 
@@ -156,6 +160,17 @@ describe("geometry commits in a sealed preview", () => {
     expect(card.style.cssText).toBe(frameBefore);
     expect(selection.element.style.cssText).toBe(shownBefore);
   });
+});
+
+it("leaves the frame to a drag whose draft is still live", async () => {
+  const { card, selection, commits } = await sealedCard(saved());
+  drawPreviewDraft(selection.element, { size: { width: 150, height: 50 } });
+  await settle();
+
+  await commits.handleDomBoxSizeCommit(selection, { width: 200, height: 80 });
+  await settle();
+
+  expect(card.style.width).toBe("150px");
 });
 
 // fails without the fix: a resize with no press read the stand-in's own box (0 x 0) or the last press's.
@@ -204,18 +219,25 @@ describe("a sealed resize with no press saves the box the frame lays out now", (
   });
 });
 
+async function sealedDraftsSent(element: Element) {
+  const standIn = previewStandIn(element);
+  if (standIn) await previewDraftsSent(standIn.iframe);
+}
+
 // fails without the fix: the agent's draft stayed on the stand-in, so a scale resize found its drop point at the old
 // centre and saved no re-centring move.
-it("draws the agent's resize on the frame before its commit measures it", async () => {
-  const { card, selection } = await sealedCard(saved());
-  let drawn = "";
+describe.each(MODES)("the agent's resize in a %s preview", (mode) => {
+  it("draws its draft on the card before the commit saves it", async () => {
+    const { card, selection } = await cardIn(mode, saved());
+    let drawn = "";
 
-  await resizeSelectionFromAgent(selection, { width: 200, height: 80 }, async () => {
-    await previewDraftsSent(previewStandIn(selection.element)!.iframe);
-    drawn = `${card.style.width} ${card.style.height}`;
+    await resizeSelectionFromAgent(selection, { width: 200, height: 80 }, async () => {
+      await sealedDraftsSent(selection.element);
+      drawn = `${card.style.width} ${card.style.height}`;
+    });
+
+    expect(drawn).toBe("200px 80px");
   });
-
-  expect(drawn).toBe("200px 80px");
 });
 
 it("hands the frame back once the agent's resize is saved", async () => {
@@ -249,6 +271,26 @@ it("rescales the crop with a sealed resize, the same as an open element", async 
   expect(selection.element.style.getPropertyValue("clip-path")).toBe(
     open.style.getPropertyValue("clip-path"),
   );
+});
+
+// fails without the fix: with the resize's draft still live, the commit drew nothing on the frame, so the frame kept
+// the old crop on the new box until a reload.
+it("draws the rescaled crop on the frame while the resize's draft is still live", async () => {
+  const { card, selection, commits } = await sealedCard(saved());
+  card.style.setProperty("clip-path", "inset(10px 20px 10px 20px)");
+  selection.element.style.setProperty("clip-path", "inset(10px 20px 10px 20px)");
+  const pressed = { width: 100, height: 50 };
+  const next = { width: 200, height: 100 };
+  drawPreviewDraft(selection.element, {
+    size: applyStudioBoxSizeDraft(selection.element, next, pressed),
+  });
+  await settle();
+
+  await commits.handleDomBoxSizeCommit(selection, next);
+  await settle();
+
+  expect(card.style.getPropertyValue("clip-path")).toBe("inset(20px 40px 20px 40px)");
+  expect([card.style.width, card.style.height]).toEqual(["200px", "100px"]);
 });
 
 it("rescales the crop with a size typed on an animated element, from the box the frame lays out", async () => {

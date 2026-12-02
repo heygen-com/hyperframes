@@ -1167,7 +1167,7 @@ export async function inStudio(
   }
 }
 
-/** The saved crop's distance, in px, from the authored one scaled with the box: a crop follows a resize. Studio
+/** A crop's distance, in px, from the authored one scaled with the box: a crop follows a resize. Studio
  *  shows a selected element uncropped, so the crop before the gesture is the fixture's. */
 function cropDrift(authored, pre, now) {
   const first = parseInset(authored);
@@ -1204,6 +1204,10 @@ async function measureCase(
   await blurPreview(page);
   await page.keyboard.press("Escape");
   const committed = await settled(ctx);
+  // Studio draws a selected element whole (uncropped): a selection the Escape left would skew every later read.
+  const leftSelected = (await overlayRect(page, "[data-dom-edit-selection-box]")).some(
+    (box) => box.w > 0 && box.h > 0,
+  );
   const frames = await stopFrames(page);
   await shoot("committed");
   const committedFiles = readFiles(dir, files);
@@ -1247,6 +1251,7 @@ async function measureCase(
       frames: drive.errors.length,
     },
     pressJump: drive.pressJump,
+    leftSelected,
     teleport:
       spec.gesture === "nudge"
         ? null
@@ -1254,7 +1259,10 @@ async function measureCase(
             spec.gesture,
             (frames[0] ?? []).map((f) => (spec.crop ? { ...f, clip: undefined } : f)),
           ),
-    ...(spec.crop && { crop: cropDrift(spec.crop, pre, reloaded) }),
+    // The crop shown right after the save too, not only once a reload redraws it.
+    ...(spec.crop && {
+      crop: Math.max(cropDrift(spec.crop, pre, committed), cropDrift(spec.crop, pre, reloaded)),
+    }),
     drop: quadDistance(drive.lastQuad, committed.visible),
     // Also against the box the gesture left, so a write the file drops shows here and not only as drop.
     reload: Math.max(
