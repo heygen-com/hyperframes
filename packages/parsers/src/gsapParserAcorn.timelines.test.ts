@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseGsapScriptAcorn, parseGsapTimelinesAcorn } from "./gsapParserAcorn.js";
+import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
+import { parseGsapTimelinesAcorn } from "./gsapTimelinesAcorn.js";
 
 const starts = (script: string) =>
   parseGsapTimelinesAcorn(script).map((group) => ({

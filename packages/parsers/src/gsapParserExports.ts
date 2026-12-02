@@ -46,9 +46,7 @@ export {
 export { getObjectArrayKeyframeTiming } from "./gsapObjectArrayTiming.js";
 export { generateSpringEaseData, SPRING_PRESETS } from "./springEase.js";
 export type { SpringPreset } from "./springEase.js";
-export {
-  parseGsapScriptAcorn as parseGsapScript,
-  parseGsapTimelinesAcorn as parseGsapTimelines,
-} from "./gsapParserAcorn.js";
-export type { GsapTimelineGroup } from "./gsapParserAcorn.js";
+export { parseGsapScriptAcorn as parseGsapScript } from "./gsapParserAcorn.js";
+export { parseGsapTimelinesAcorn as parseGsapTimelines } from "./gsapTimelinesAcorn.js";
+export type { GsapTimelineGroup } from "./gsapTimelinesAcorn.js";
 export type { SplitAnimationsOptions, SplitAnimationsResult } from "./gsapSerialize.js";
