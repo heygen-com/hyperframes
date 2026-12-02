@@ -27,6 +27,7 @@ export const accurate = (e) =>
   e.css !== false &&
   e.renderKey !== null &&
   !(e.crop > CROP_LIMIT_PX) &&
+  !e.leftSelected &&
   GATED_PX.every((m) => !(e[m] > LIMIT_PX));
 
 /** Cases whose verdict here differs from the base branch, either way: each is re-run twice before the gate. */

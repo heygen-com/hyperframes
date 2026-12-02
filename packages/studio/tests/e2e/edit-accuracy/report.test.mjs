@@ -112,6 +112,21 @@ describe("the crop check", () => {
   });
 });
 
+// fails without the fix: a selection the Escape left showed only as 28 to 40 px of crop, drop and reload.
+describe("the Escape check", () => {
+  it("fails a case whose Escape left the target selected, by that name, and banks it as failing", () => {
+    const left = score({ id: "case" }, { ...result({}), leftSelected: true });
+    expect(left.checks.escape).toBe(false);
+    expect(left.pass).toBe(false);
+    expect(accurate(entry({ ...left, id: "case" }))).toBe(false);
+  });
+
+  it("passes a case the Escape deselected, and entries from before the check", () => {
+    expect(score({ id: "case" }, { ...result({}), leftSelected: false }).checks.escape).toBe(true);
+    expect(score({ id: "case" }, result({})).checks.escape).toBe(true);
+  });
+});
+
 describe("the run's exit code", () => {
   it("fails a run in which the harness could not measure a case, apart from inaccurate cases", () => {
     const measured = { id: "a", checks: { tracking: false } };
