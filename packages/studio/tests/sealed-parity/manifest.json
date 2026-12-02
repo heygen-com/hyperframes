@@ -4,27 +4,62 @@
     {
       "id": "preview-loads",
       "behaviour": "Studio preview loads and plays",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "Studio's preview loads and plays in a %s preview"
+        }
+      ]
     },
     {
       "id": "late-ready-recovers",
       "behaviour": "A preview that answers after the player's first load check still comes up",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "a %s preview whose runtime answers after the player's load check still comes up"
+        }
+      ]
     },
     {
       "id": "player-plays-without-runtime",
       "behaviour": "The player plays a composition that does not include the runtime",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player plays a film that does not include the runtime, and its sound"
+        }
+      ]
     },
     {
       "id": "player-iphone-audio",
       "behaviour": "The player keeps sound when the frame may not autoplay (iPhone)",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player's film is heard when its frame may not start sound"
+        }
+      ]
     },
     {
       "id": "player-video-pixels",
       "behaviour": "The player keeps a video's pixels readable for effects",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player keeps a video's pixels readable for effects"
+        }
+      ]
     },
     {
       "id": "select-click",
@@ -65,7 +100,14 @@
     {
       "id": "property-panel-edits",
       "behaviour": "Property panel typed style and attribute fields show at once",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditCommits.sealed.test.ts",
+          "name": "the property panel's typed fields in a %s preview"
+        }
+      ]
     },
     {
       "id": "text-fields",
@@ -112,12 +154,50 @@
     {
       "id": "inline-text",
       "behaviour": "Typing and committing inline text on the canvas",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save on Enter and show on the canvas"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Shift+Enter in a %s text edit types a line break"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save when it loses focus"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Escape in a %s text edit keeps the typed words and saves them"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "a %s text edit whose save fails shows its words again and says so"
+        }
+      ]
     },
     {
       "id": "inline-text-long",
       "behaviour": "Inline text editing on a text element over 200,000 characters",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed after a %s text over 200,000 characters save"
+        }
+      ]
     },
     {
       "id": "move-resize-commits",
@@ -152,12 +232,31 @@
     {
       "id": "move-nudge-resize",
       "behaviour": "Move drag and resize handle land where dropped",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a move drag where it was dropped"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a resize from its"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview saves the size and offset a corner resize drew"
+        }
+      ]
     },
     {
       "id": "scale-resize",
       "behaviour": "A resize of a scaled layer lands where dropped",
-      "tests": []
+      "tests": [{ "kind": "edit-accuracy", "cases": "^(resize|seqscaletwice)-scale-" }]
     },
     {
       "id": "rotate-commit",
@@ -174,7 +273,14 @@
     {
       "id": "rotate",
       "behaviour": "Rotate handle lands where dropped",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a turn of the rotate handle where it was dropped"
+        }
+      ]
     },
     {
       "id": "crop",
@@ -214,8 +320,51 @@
     },
     {
       "id": "undo-in-place",
-      "behaviour": "Redo, and undo of anything but a style change, shows in place",
-      "tests": []
+      "behaviour": "Redo, and undo of a clip's timing or a tween, shows in place",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a style undone and then redone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a clip's timing undone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a tween edit undone in place"
+        }
+      ]
+    },
+    {
+      "id": "undo-structural",
+      "behaviour": "An undo that adds, removes or renames an element reloads the preview",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that adds an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that removes an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that renames an element"
+        }
+      ]
     },
     {
       "id": "layers-after-undo-restack",
@@ -232,7 +381,14 @@
     {
       "id": "layers-after-undo",
       "behaviour": "The layers panel after an undo that adds, removes or renames a layer",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview lists the layers after an undo that"
+        }
+      ]
     },
     {
       "id": "reload-waits-for-drag",
@@ -261,7 +417,32 @@
     {
       "id": "timeline-sync",
       "behaviour": "Timeline live retime and the playhead",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/timelineSync.browser.test.ts",
+          "name": "a clip retimed on the timeline moves its tween live in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/timelineSync.browser.test.ts",
+          "name": "the playhead follows a %s preview as it plays and moves it on a seek"
+        }
+      ]
+    },
+    {
+      "id": "clip-ids-on-reread",
+      "behaviour": "A clip list read again with the same clips gives them their ids on the timeline",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/useTimelinePlayer.reloadedTimeline.test.ts",
+          "name": "a %s preview gives a clip its ids when its list is read again with the same clips"
+        }
+      ]
     },
     {
       "id": "gsap-route",
@@ -308,17 +489,38 @@
     {
       "id": "agent-tools",
       "behaviour": "Studio's agent sees and edits the film",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/webmcp/agentPreview.sealed.test.ts",
+          "name": "agent tools on a %s preview"
+        }
+      ]
     },
     {
       "id": "agent-resize-draft",
       "behaviour": "The agent's resize draft shows before it saves",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "the agent's resize in a %s preview"
+        }
+      ]
     },
     {
       "id": "thumbnails",
       "behaviour": "Thumbnails",
-      "tests": []
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/clipThumbnails.sealed.test.ts",
+          "name": "timeline thumbnails in a %s preview"
+        }
+      ]
     },
     {
       "id": "copy-paste",
@@ -335,7 +537,11 @@
     {
       "id": "edit-accuracy",
       "behaviour": "Edit accuracy bench",
-      "tests": []
+      "tests": [
+        {
+          "kind": "edit-accuracy"
+        }
+      ]
     },
     {
       "id": "caption-editing",
@@ -350,9 +556,64 @@
       ]
     },
     {
+      "id": "shortcuts-after-reload",
+      "behaviour": "Studio's shortcuts act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useAppHotkeys.previewForwarding.test.tsx",
+          "name": "Studio's shortcuts in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "captions-after-reload",
+      "behaviour": "Caption editing by drag, field, arrow key and model update after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/captions/components/CaptionOverlay.sealed.test.ts",
+          "name": "%s preview after a reload"
+        }
+      ]
+    },
+    {
+      "id": "grading-after-reload",
+      "behaviour": "Colour grading's unsaved grade, shader status, preset cards, hover playback and graded capture after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/useColorGradingController.sealed.test.ts",
+          "name": "grading on a %s preview after a reload"
+        }
+      ]
+    },
+    {
+      "id": "playback-keys-after-reload",
+      "behaviour": "Playback keys act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/playbackKeysAfterReload.sealed.test.ts",
+          "name": "playback keys in a %s preview"
+        }
+      ]
+    },
+    {
       "id": "captions-grading-hotkeys",
-      "behaviour": "Captions editing, colour grading and hotkeys after a reload",
-      "tests": []
+      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.ts",
+          "name": "a selected layer's canvas keys in a %s preview"
+        }
+      ]
     }
   ]
 }

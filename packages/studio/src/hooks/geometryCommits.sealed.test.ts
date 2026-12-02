@@ -219,18 +219,25 @@ describe("a sealed resize with no press saves the box the frame lays out now", (
   });
 });
 
+async function sealedDraftsSent(element: Element) {
+  const standIn = previewStandIn(element);
+  if (standIn) await previewDraftsSent(standIn.iframe);
+}
+
 // fails without the fix: the agent's draft stayed on the stand-in, so a scale resize found its drop point at the old
 // centre and saved no re-centring move.
-it("draws the agent's resize on the frame before its commit measures it", async () => {
-  const { card, selection } = await sealedCard(saved());
-  let drawn = "";
+describe.each(MODES)("the agent's resize in a %s preview", (mode) => {
+  it("draws its draft on the card before the commit saves it", async () => {
+    const { card, selection } = await cardIn(mode, saved());
+    let drawn = "";
 
-  await resizeSelectionFromAgent(selection, { width: 200, height: 80 }, async () => {
-    await previewDraftsSent(previewStandIn(selection.element)!.iframe);
-    drawn = `${card.style.width} ${card.style.height}`;
+    await resizeSelectionFromAgent(selection, { width: 200, height: 80 }, async () => {
+      await sealedDraftsSent(selection.element);
+      drawn = `${card.style.width} ${card.style.height}`;
+    });
+
+    expect(drawn).toBe("200px 80px");
   });
-
-  expect(drawn).toBe("200px 80px");
 });
 
 it("hands the frame back once the agent's resize is saved", async () => {

@@ -166,7 +166,10 @@ esac
         ...push(history.push, history.total),
         FAKE_REVIEWS: JSON.stringify(reviews),
         FAKE_COMMITS: JSON.stringify(history.commits),
-        FAKE_PULL: JSON.stringify({ commits: history.listed ?? history.commits.length }),
+        FAKE_PULL: JSON.stringify({
+          ...history.byNumber,
+          commits: history.listed ?? history.commits.length,
+        }),
         FAKE_ACTIVITY: JSON.stringify(history.activity),
         FAKE_EVENTS: JSON.stringify(history.events),
         FAKE_PERMISSIONS: history.permissions,
@@ -222,6 +225,22 @@ esac
       run([], releaseSubject).status,
       1,
       "a release commit whose PR is not listed yet fails, never skips",
+    );
+    // GitHub links a merge commit to its PR seconds after the merge; the subject's own number is read at once.
+    assert.deepEqual(run([], releaseSubject, approved, { byNumber: pull() }), {
+      status: 0,
+      outputs: { sha, version: "0.9.61", source: "release-pr", ref: "release/v0.9.61" },
+    });
+    assert.deepEqual(
+      run([pull()], releaseSubject, approved, { byNumber: pull() }).outputs.ref,
+      "release/v0.9.61",
+      "the same PR from both lookups is one release",
+    );
+    assert.equal(
+      run([], releaseSubject, approved, { byNumber: pull({ merge_commit_sha: "b".repeat(40) }) })
+        .status,
+      1,
+      "a subject naming a PR merged as another commit is no release",
     );
     assert.equal(
       run([], { ...releaseSubject, HEAD_MESSAGE: "fix: name chore: release v1 in the docs" })
@@ -375,6 +394,12 @@ esac
       run([], main, approved, batched([])).status,
       1,
       "a release commit below the tip that GitHub has not linked yet fails, never skips",
+    );
+    assert.deepEqual(
+      run([], main, approved, { ...batched([]), byNumber: pull({ merge_commit_sha: release }) })
+        .outputs.sha,
+      release,
+      "a release commit below the tip is found by its subject's number before GitHub links it",
     );
     assert.equal(
       run([], main, approved, batched([pull({ merge_commit_sha: release })], 300)).status,

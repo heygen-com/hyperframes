@@ -1199,7 +1199,7 @@ async function parseSubCompositions(
  * Chromium's `load` event and `networkidle2` correctly track them, preventing
  * font-swap artifacts during frame capture.
  */
-function promoteCssImportsToLinkTags(html: string): string {
+function promoteCssImportsToLinkTags(html: string, budget: CompositionExpansionBudget): string {
   const { document } = parseHTML(html);
   const head = document.querySelector("head");
   if (!head) return html;
@@ -1210,18 +1210,16 @@ function promoteCssImportsToLinkTags(html: string): string {
 
   for (const styleEl of styleEls) {
     const original = styleEl.textContent || "";
-    let modified = original;
-    let match: RegExpExecArray | null;
-    importRe.lastIndex = 0;
-    while ((match = importRe.exec(original)) !== null) {
+    const rulesBetweenImports: string[] = [];
+    let keptTo = 0;
+    for (const match of original.matchAll(importRe)) {
       const url = match[1] ?? "";
       if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
-      if (seenUrls.has(url)) {
-        modified = modified.replace(match[0], "");
-        continue;
-      }
+      rulesBetweenImports.push(original.slice(keptTo, match.index));
+      keptTo = match.index + match[0].length;
+      if (seenUrls.has(url)) continue;
       seenUrls.add(url);
-      modified = modified.replace(match[0], "");
+      budget.chargeElements(ENTRY_PAGE, 2);
 
       const preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
@@ -1234,8 +1232,8 @@ function promoteCssImportsToLinkTags(html: string): string {
       link.setAttribute("href", url);
       head.appendChild(link);
     }
-    if (modified !== original) {
-      styleEl.textContent = modified;
+    if (keptTo > 0) {
+      styleEl.textContent = rulesBetweenImports.join("") + original.slice(keptTo);
     }
   }
 
@@ -2843,7 +2841,7 @@ async function compileWithAssets(
     ]));
   // Remote font stylesheets join the page first, or the font check below cannot see them.
   const fontSheetHtml = await inlineExternalFontStylesheets(
-    promoteCssImportsToLinkTags(sanitizedHtml),
+    promoteCssImportsToLinkTags(sanitizedHtml, budget),
     budget,
     remoteFetches,
   );

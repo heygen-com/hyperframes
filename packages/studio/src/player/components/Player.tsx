@@ -6,7 +6,13 @@ import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { HyperframesLoader } from "../../components/ui";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
-import { handFrameToRef, hideWhileLoading, staleTokenSwap } from "./playerSwap";
+import {
+  clearFrameRef,
+  enableInteractiveIframe,
+  handFrameToRef,
+  hideWhileLoading,
+  staleTokenSwap,
+} from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import {
@@ -91,17 +97,6 @@ export function readPreviewErrorMessage(event: Event): string {
   return typeof event.detail.message === "string" && event.detail.message.trim()
     ? event.detail.message
     : DEFAULT_PREVIEW_ERROR;
-}
-
-function enableInteractiveIframe(player: HyperframesPlayerElement): void {
-  const root = player.shadowRoot;
-  if (!root) return;
-
-  const container = root.querySelector<HTMLElement>(".hfp-container");
-  const iframe = root.querySelector<HTMLIFrameElement>(".hfp-iframe");
-
-  container?.style.setProperty("pointer-events", "auto");
-  iframe?.style.setProperty("pointer-events", "auto");
 }
 
 const studioDraws = (wait: boolean, loadingUi: PlayerProps["loadingUi"]) =>
@@ -226,21 +221,24 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           const ticket = opaque ? await fetchDocumentTicket(src) : null;
           if (canceled || asked !== remounts) return;
           replacement?.();
+          replacement = null;
           const retired = { iframe: shownIframe, unmount: cleanup };
-          const unmount = mount(src, ticket, retrying, (live) => {
+          let promoted = false;
+          const unmount = mount(src, ticket, retrying, (live, nextUnmount) => {
+            promoted = true;
             retired.unmount?.();
-            cleanup = unmount;
+            cleanup = nextUnmount;
             replacement = null;
             shownIframe = live;
             if (retired.iframe) announcePreviewPromoted({ retired: retired.iframe, live });
           });
-          replacement = unmount;
+          if (!promoted) replacement = unmount;
         };
         const mount = (
           src: string,
           ticket: DocumentTicket | null,
           retrying: boolean,
-          takeOver?: (live: HTMLIFrameElement) => void,
+          takeOver?: (live: HTMLIFrameElement, unmount: () => void) => void,
         ): (() => void) => {
           // Create the web component imperatively to avoid JSX custom-element typing.
           const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
@@ -282,16 +280,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             setPreviewError(message);
             setCompositionLoading(false);
           };
-          let takeOverOnLoad =
-            takeOver &&
-            (() => {
-              hideWhileLoading(player, false);
-              handFrameToRef(ref, iframe);
-              takeOver(iframe);
-            });
+          let connecting = false;
+          const isPreNavigationBlankLoad = () =>
+            connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
+          let takeOverOnLoad: (() => void) | undefined;
           const handleLoad = () => {
-            takeOverOnLoad?.();
+            if (isPreNavigationBlankLoad()) return;
+            const promote = takeOverOnLoad;
             takeOverOnLoad = undefined;
+            promote?.();
             const doc = iframe.contentDocument;
             if (doc && doc === loadedDocument) return;
             loadedDocument = doc;
@@ -339,6 +336,35 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             });
           };
 
+          const unmount = () => {
+            iframe.removeEventListener("load", handleLoad);
+            player.removeEventListener("click", preventToggle, { capture: true });
+            player.removeEventListener("shadertransitionstate", handleShaderTransitionState);
+            player.removeEventListener("ready", handleReady);
+            player.removeEventListener("painted", handlePainted);
+            player.removeEventListener("error", handleError);
+            if (assetPollRef.current) clearInterval(assetPollRef.current);
+            assetPollRef.current = null;
+            retirePreviewEditingClient(iframe);
+            stopWatchingLoads();
+            // `remove()` rather than `container.removeChild(player)`: by the time
+            // this cleanup runs the element may already be detached — React can
+            // re-render the container, a crossfade refresh can swap it, or a
+            // translation/extension can reparent it. `removeChild` then throws
+            // NotFoundError, which the error boundary turns into a full-screen
+            // "Something went wrong". `remove()` is a no-op when already detached.
+            player.remove();
+            if (retryPreviewRef.current === retryPreview) retryPreviewRef.current = null;
+            clearFrameRef(ref, iframe);
+          };
+          takeOverOnLoad =
+            takeOver &&
+            (() => {
+              hideWhileLoading(player, false);
+              handFrameToRef(ref, iframe);
+              takeOver(iframe, unmount);
+            });
+
           // Attach lifecycle listeners before assigning src or connecting the
           // custom element. A warm local iframe can otherwise finish before
           // Studio observes its load and never initialize the timeline.
@@ -371,46 +397,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           loadIdRef.current += 1;
           player.setAttribute("src", underDocumentTicket(src, ticket));
           hideWhileLoading(player, !!takeOver);
-          container.appendChild(player);
+          connecting = true;
+          try {
+            container.appendChild(player);
+          } finally {
+            connecting = false;
+          }
           watchPreviewFrame(iframe);
 
           enableInteractiveIframe(player);
-
-          const unmount = () => {
-            iframe.removeEventListener("load", handleLoad);
-            player.removeEventListener("click", preventToggle, { capture: true });
-            player.removeEventListener("shadertransitionstate", handleShaderTransitionState);
-            player.removeEventListener("ready", handleReady);
-            player.removeEventListener("painted", handlePainted);
-            player.removeEventListener("error", handleError);
-            if (assetPollRef.current) clearInterval(assetPollRef.current);
-            assetPollRef.current = null;
-            retirePreviewEditingClient(iframe);
-            stopWatchingLoads();
-            // `remove()` rather than `container.removeChild(player)`: by the time
-            // this cleanup runs the element may already be detached — React can
-            // re-render the container, a crossfade refresh can swap it, or a
-            // translation/extension can reparent it. `removeChild` then throws
-            // NotFoundError, which the error boundary turns into a full-screen
-            // "Something went wrong". `remove()` is a no-op when already detached.
-            player.remove();
-            if (retryPreviewRef.current === retryPreview) retryPreviewRef.current = null;
-            // Clear the forwarded ref only if it still points to THIS iframe.
-            // During crossfade refreshes the retiring Player unmounts after the
-            // new Player has already assigned its iframe to the same ref — blindly
-            // nulling it would break seeking in the new Player.
-            // Callback refs are left alone: a shadow reload's promotion repoints
-            // the live frame without calling them, so a null here would wipe it.
-            // Their owners check `isConnected` instead (useShadowPreviewReload).
-            if (typeof ref === "function") {
-              // no-op
-            } else if (ref) {
-              const mutableRef = ref as React.MutableRefObject<HTMLIFrameElement | null>;
-              if (mutableRef.current === iframe) {
-                mutableRef.current = null;
-              }
-            }
-          };
           return unmount;
         };
         cleanup = mount(swap.src(primed), firstTicket, false);
@@ -420,7 +415,9 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       return () => {
         canceled = true;
         replacement?.();
+        replacement = null;
         cleanup?.();
+        cleanup = undefined;
       };
     });
 

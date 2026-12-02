@@ -48,6 +48,10 @@ export function isPublicRegistry(registry: string): boolean {
   return href === DEFAULT_REGISTRY_URL || href.startsWith(`${DEFAULT_REGISTRY_URL}/`);
 }
 
+// A hosted asset named by its full SHA-256 says what its bytes are; older, shorter names say nothing.
+const HOSTED_BY_DIGEST =
+  /^https:\/\/static\.heygen\.ai\/hyperframes-oss\/registry-assets\/([0-9a-f]{64})\.[a-z0-9]+$/;
+
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_MANIFEST_BYTES = 10 * 1024 * 1024;
 
@@ -309,5 +313,9 @@ export async function fetchItemFile(
   }
   const bytes = await readBoundedResponse(res, 128 * 1024 * 1024, budget);
   if (!bytes) throw new Error("Registry file exceeds download budget");
+  const named = HOSTED_BY_DIGEST.exec(url)?.[1];
+  if (named && createHash("sha256").update(bytes).digest("hex") !== named) {
+    throw new Error(`File fetch failed: ${url} — the bytes do not match the digest in its name`);
+  }
   return bytes;
 }

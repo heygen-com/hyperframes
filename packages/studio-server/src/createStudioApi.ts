@@ -1,7 +1,6 @@
 import { Hono, type Context, type Next } from "hono";
 import { routePath } from "hono/route";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
-import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
+import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -43,6 +42,7 @@ import {
   createFrameTokens,
   loadedThroughFrameToken,
   serveTokenPreviewPaths,
+  relativeTokenPath,
 } from "./helpers/opaqueFrameLoads.js";
 import { isFetchedAgain } from "./helpers/fetchAgain.js";
 
@@ -74,10 +74,7 @@ async function markPreviewForAnotherSite(c: Context) {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
-    await c.res.text(),
-    `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
-  );
+  const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
 }
@@ -117,6 +114,19 @@ const sandboxPreviewForAnotherSiteOrCapture =
       c.header("Content-Security-Policy", "sandbox allow-scripts");
     if (asker.openedDirectly) c.header("X-Content-Type-Options", "nosniff");
     if (asker.anotherSite) await markPreviewForAnotherSite(c);
+  };
+
+const sendSandboxedPagesWhereTheirLoadsAreGranted =
+  (sandboxing: PreviewSandboxing, tokenFor: (id: string) => Promise<string | undefined>) =>
+  async (c: Context, next: Next) => {
+    const navigates = FRAMED_DESTS.has(c.req.header("sec-fetch-dest") ?? "");
+    if (c.req.method !== "GET" || loadedThroughFrameToken(c.req.raw) || !navigates) return next();
+    if (!previewAsker(c, sandboxing).anotherSite) return next();
+    const token = await tokenFor(c.req.param("id") ?? "");
+    if (!token) return next();
+    c.header("Vary", "Sec-Fetch-Site, Referer");
+    c.header("Cache-Control", "no-store");
+    return c.redirect(relativeTokenPath(new URL(c.req.url), token), 302);
   };
 
 async function refuseProxyWorkForAnotherSite(c: Context, next: Next) {
@@ -202,14 +212,17 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
         () => undefined,
       );
   api.use("/projects/:id/preview/*", serveTokenPreviewPaths(api, frameTokens, resolveProjectId));
+  const sandboxing = { captures: sandboxThumbnailCaptures, directOpens: sandboxDirectOpens };
+  const tokenForProject = async (id: string) => {
+    const projectId = await resolveProjectId(id);
+    return projectId === undefined ? undefined : frameTokens.tokenFor(projectId);
+  };
   api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use(
     "/projects/:id/preview/*",
-    sandboxPreviewForAnotherSiteOrCapture({
-      captures: sandboxThumbnailCaptures,
-      directOpens: sandboxDirectOpens,
-    }),
+    sendSandboxedPagesWhereTheirLoadsAreGranted(sandboxing, tokenForProject),
   );
+  api.use("/projects/:id/preview/*", sandboxPreviewForAnotherSiteOrCapture(sandboxing));
   api.get("/projects/:id/frame-token", async (c) => {
     if (fromAnotherSite(c))
       return c.json({ error: "forbidden: requested by another site", why: "another_site" }, 403);

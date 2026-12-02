@@ -50,6 +50,15 @@ async function get(path: string, site?: string) {
   });
 }
 
+const TOKEN_PATH = /^\/projects\/demo\/preview\/~[\w-]{43}(\/|$)/;
+
+// What a browser does with the answer: a navigation follows a redirect and sends the same headers again.
+async function followed(app: typeof api, url: string, headers: Record<string, string>) {
+  const res = await app.request(url, { headers });
+  const location = res.status === 302 ? res.headers.get("location") : null;
+  return location === null ? res : app.request(new URL(location, url), { headers });
+}
+
 describe.each(routes)("%s", (_name, path, type) => {
   it.each(["cross-site", "same-site"])("is sandboxed when the request is %s", async (site) => {
     const res = await get(path, site);
@@ -92,14 +101,48 @@ describe("a preview document answered to another site", () => {
     const res = await get("/projects/demo/preview/icon.svg", "cross-site");
     expect(await res.text()).not.toContain(MARK);
   });
+
+  it("carries the mark ahead of the runtime and the Studio mark when the main file has a body and no head", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-preview-headless-"));
+    writeFileSync(
+      join(dir, "index.html"),
+      '<link rel="stylesheet" href="a.css"><body><div data-composition-id="main" data-width="320" data-height="180"></div></body>',
+    );
+    try {
+      const headless = createStudioApi({ ...adapter, resolveProject: async (id) => ({ id, dir }) });
+      const res = await headless.request("http://localhost/projects/demo/preview", {
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      const body = await res.text();
+      const at = (text: string) => body.indexOf(text);
+      expect(at(MARK)).toBeGreaterThanOrEqual(0);
+      expect(at("/api/runtime.js")).toBeGreaterThan(at(MARK));
+      expect(at('name="hyperframes-studio-preview"')).toBeGreaterThan(at(MARK));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.each(routes)("%s opened by direct navigation", (_name, path, type) => {
   const guarded = createStudioApi(adapter, { sandboxDirectOpens: true });
   const open = (app: typeof api, headers: Record<string, string> = {}) =>
-    app.request(`http://localhost${path}`, {
-      headers: { "sec-fetch-site": "none", "sec-fetch-dest": "document", ...headers },
+    followed(app, `http://localhost${path}`, {
+      "sec-fetch-site": "none",
+      "sec-fetch-dest": "document",
+      ...headers,
     });
+
+  it("is sent to the token path, where the files it loads are granted", async () => {
+    const res = await guarded.request(`http://localhost${path}`, {
+      headers: { "sec-fetch-site": "none", "sec-fetch-dest": "document" },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const { pathname } = new URL(res.headers.get("location")!, `http://localhost${path}`);
+    expect(pathname).toMatch(TOKEN_PATH);
+    expect(pathname.replace(/~[\w-]{43}\/?/, "").replace(/\/$/, "")).toBe(path);
+  });
 
   it("is sandboxed, marked and never sniffed when the host asks for it", async () => {
     const res = await open(guarded);
@@ -145,13 +188,11 @@ describe("a revalidated preview", () => {
       const first = await get("/projects/demo/preview", "same-origin");
       const etag = first.headers.get("etag");
       expect(etag).toBeTruthy();
-      const res = await api.request("http://localhost/projects/demo/preview", {
-        headers: {
-          "sec-fetch-site": site,
-          "sec-fetch-dest": "iframe",
-          "if-none-match": etag!,
-          "if-modified-since": new Date(Date.now() + 60_000).toUTCString(),
-        },
+      const res = await followed(api, "http://localhost/projects/demo/preview", {
+        "sec-fetch-site": site,
+        "sec-fetch-dest": "iframe",
+        "if-none-match": etag!,
+        "if-modified-since": new Date(Date.now() + 60_000).toUTCString(),
       });
       expect(res.status).toBe(200);
       expect(await res.text()).toContain('<meta name="hyperframes-preview-for-another-site">');
@@ -159,6 +200,83 @@ describe("a revalidated preview", () => {
       expect(res.headers.get("content-security-policy")).toBe(SANDBOX);
     },
   );
+});
+
+describe("a preview page another site frames", () => {
+  const frame = (path: string, site: string) =>
+    api.request(`http://localhost${path}`, {
+      headers: { "sec-fetch-site": site, "sec-fetch-dest": "iframe" },
+    });
+
+  it.each(["cross-site", "same-site"])("is sent to the token path when %s", async (site) => {
+    const res = await frame("/projects/demo/preview/comp/page.html?t=2", site);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toMatch(/^\.\.\/~[\w-]{43}\/comp\/page\.html\?t=2$/);
+  });
+
+  it("plays there: the page it gets names its files under the token", async () => {
+    const res = await followed(api, "http://localhost/projects/demo/preview", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "iframe",
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOX);
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(await res.text()).toContain('<meta name="hyperframes-preview-for-another-site">');
+  });
+
+  // fails without the fix: the frame was sent on to the token path, where the conversion ran for it.
+  it.each(["cross-site", "same-site"])(
+    "gets no video conversion started for it when %s",
+    async (site) => {
+      const res = await frame("/projects/demo/preview/clip.mp4?hf-proxy=h264", site);
+      expect(res.status).toBe(403);
+      expect(res.headers.get("location")).toBeNull();
+    },
+  );
+
+  // fails without the fix: the address was cut at the project's name, so the page was not found.
+  it("plays for a project that is itself named preview", async () => {
+    const res = await followed(api, "http://localhost/projects/preview/preview/page.html", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "iframe",
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('data-composition-id="page"');
+  });
+
+  it("leaves the Studio's own frame and a file load where they are", async () => {
+    expect((await frame("/projects/demo/preview/page.html", "same-origin")).status).toBe(200);
+    const image = await api.request("http://localhost/projects/demo/preview/icon.svg", {
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" },
+    });
+    expect(image.status).toBe(200);
+  });
+});
+
+describe("a token path whose token this server did not issue", () => {
+  const stale = `/projects/demo/preview/~${"a".repeat(43)}`;
+  const ask = (path: string, headers: Record<string, string>) =>
+    api.request(`http://localhost${path}`, { headers });
+
+  it.each(["/comp/page.html?t=2", "/page.html", ""])(
+    "sends a tab opened on it at '%s' to the plain address",
+    async (rest) => {
+      const res = await ask(`${stale}${rest}`, {
+        "sec-fetch-site": "none",
+        "sec-fetch-dest": "document",
+      });
+      expect(res.status).toBe(302);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("vary")).toBe("Sec-Fetch-Site");
+      const to = new URL(res.headers.get("location")!, `http://localhost${stale}${rest}`);
+      expect(`${to.pathname}${to.search}`).toBe(`/projects/demo/preview${rest}`);
+    },
+  );
+
+  it.each(["same-origin", "cross-site"])("is not found for a %s load", async (site) => {
+    expect((await ask(`${stale}/page.html`, { "sec-fetch-site": site })).status).toBe(404);
+  });
 });
 
 describe("a thumbnail capture document", () => {

@@ -3247,24 +3247,29 @@
       });
   }
 
-  function isPaintedBox(element, rootRect) {
+  function boxOpacity(element, rootRect) {
     if (typeof element.checkVisibility === "function" && !element.checkVisibility(PAINT_OPTIONS)) {
-      return false;
+      return 0;
     }
     const style = getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    if (opacityChain(element) < CRAFT_PAINTED_OPACITY) return false;
+    if (style.display === "none" || style.visibility === "hidden") return 0;
     const rect = element.getBoundingClientRect();
-    return rect.width >= 4 && rect.height >= 4 && intersectsRect(rect, rootRect);
+    if (rect.width < 4 || rect.height < 4 || !intersectsRect(rect, rootRect)) return 0;
+    return opacityChain(element);
   }
 
-  function paintsContent(root, rootRect, parts) {
-    if (parts.some((part) => part.opacity >= CRAFT_PAINTED_OPACITY)) return true;
+  function isPaintedBox(element, rootRect) {
+    return boxOpacity(element, rootRect) >= CRAFT_PAINTED_OPACITY;
+  }
+
+  // Opacity of the most opaque text or media on screen; content paints from CRAFT_PAINTED_OPACITY up.
+  function contentPresence(root, rootRect, parts) {
+    let presence = Math.max(0, ...parts.map((part) => part.opacity));
     for (const element of Array.from(root.querySelectorAll("img, video, canvas, svg"))) {
       if (element.parentElement?.closest("svg")) continue;
-      if (isPaintedBox(element, rootRect)) return true;
+      presence = Math.max(presence, boxOpacity(element, rootRect));
     }
-    return false;
+    return presence;
   }
 
   window.__hyperframesCraftSample = function collectCraftSample(options) {
@@ -3279,10 +3284,12 @@
       element.hasAttribute("data-hold"),
     );
     const shared = window.__hyperframesMotionSignature;
+    const presence = contentPresence(root, rootRect, parts);
     return {
       parts,
       held: holds.some((element) => isPaintedBox(element, rootRect)),
-      painted: paintsContent(root, rootRect, parts),
+      painted: presence >= CRAFT_PAINTED_OPACITY,
+      presence,
       coveredBy: cover ? cover.selector : null,
       signature: shared
         ? shared.compositionSignature(shared.compositionRoot(), { quantize: true })
@@ -3301,7 +3308,7 @@
         media.tagName.toUpperCase() === "AUDIO" || declared === null || declared === "true";
       if (audible) soundSources += 1;
     }
-    return { soundSources };
+    return { soundSources, blankAllowed: !!document.querySelector("[data-layout-allow-blank]") };
   };
 
   // The frozen-sweep fingerprint (window.__hyperframesLayoutGeometry, #U10 in
