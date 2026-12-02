@@ -1,4 +1,5 @@
 import { oneProcessOverPipe, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "./captureTimeout.js";
 import {
   rethrowAfterBrowserCleanup,
@@ -271,9 +272,8 @@ async function waitForCompositionSettle(
   await waitForLateSubresources(page, options.lateSubresourceTimeoutMs ?? CAPTURE_SETTLE_MS);
   const { resolveConfig, waitForImagesReady } = await import("@hyperframes/engine");
   const imageTimeoutMs = resolveConfig().playerReadyTimeout;
-  await waitForImagesReady(page, imageTimeoutMs, (sources) =>
-    console.warn(unloadedImagesWarning(imageTimeoutMs, sources)),
-  );
+  const warn = (sources: string) => console.warn(unloadedImagesWarning(imageTimeoutMs, sources));
+  await waitForImagesReady(page, imageTimeoutMs, warn, (sources) => warn(sources.join(", ")));
   return runtimeReady;
 }
 
@@ -881,7 +881,7 @@ export async function runFfmpegOnce(
   timeoutMs: number,
 ): Promise<FfmpegRunResult> {
   return await new Promise((resolvePromise) => {
-    const ff = spawn(ffmpegPath, args, { windowsHide: true });
+    const ff = spawn(ffmpegPath, args, { windowsHide: true, cwd: ffmpegCwd() });
     let stderr = "";
     let timedOut = false;
     const timer = setTimeout(() => {

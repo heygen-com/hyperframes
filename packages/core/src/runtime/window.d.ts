@@ -1,17 +1,13 @@
 import type {
-  RuntimeSeekOptions,
   RuntimeTimelineChildLike,
   RuntimeTimelineMessage,
   RuntimeTimelineLike,
   SceneAnimation,
 } from "./types";
-import type { RuntimeColorGradingApi } from "./colorGrading";
 import type { HyperframePickerApi } from "../inline-scripts/pickerApi";
 import type { PlayerAPI } from "../core.types";
 import type { ClipTree } from "./clipTree";
-import type { CompositionLengthSource } from "./compositionLength";
 import type { SvgSelectorAliases } from "../compiler/svgSelectorAliases";
-import type { PausedVideoFrameProvider } from "./pausedVideoFrames";
 
 type ThreeClockLike = {
   elapsedTime: number;
@@ -56,50 +52,6 @@ declare global {
     __clipManifest?: RuntimeTimelineMessage;
     __clipTree?: ClipTree;
     __hfSvgSelectorAliases?: SvgSelectorAliases;
-    __hf?: {
-      colorGrading?: RuntimeColorGradingApi;
-      onSwallowed?: (label: string, err: unknown) => void;
-      seek?: (timeSeconds: number, options?: RuntimeSeekOptions) => void;
-      duration?: number;
-      /** Which input set the length; the producer reports it with the render. */
-      lengthSource?: CompositionLengthSource;
-      /** How a length that no timeline supplied was found: the render telemetry reads this. */
-      durationSource?: {
-        source: "authored" | "derived" | "unresolved";
-        seconds: number | null;
-        pendingClips: number;
-      };
-      /** Where each animation's FIRST cycle ends, latest wins, in seconds (root timeline, CSS and
-       *  Lottie; never script-created WAAPI, media or the declared length); repeats may run past it.
-       *  Null when unknown. Studio reads it. */
-      animationEnd?: () => number | null;
-      /** The window a clip occupies on the composition clock, its start references resolved as the renderer does;
-       *  end is Infinity for the root. Null for an element with no timing. */
-      clipWindow?: (el: Element) => { start: number; end: number } | null;
-      /** Borrow an element's playback while the transport clock is paused, so the
-       *  runtime's paused-side enforcement leaves it alone. Always release. */
-      leasePausedMedia?: (el: HTMLMediaElement) => void;
-      releasePausedMedia?: (el: HTMLMediaElement) => void;
-      setPausedVideoFrameProvider?: (provider: PausedVideoFrameProvider | null) => void;
-      /** Where Studio's loop wraps to while it plays, or null: the clips due there stay loaded. */
-      setLoopStart?: (seconds: number | null) => void;
-      /** Completed redraws of the page, a redraw at the same time included. */
-      redraws?: number;
-      /** Read-only level taps for the Studio meters: nothing exists until
-       *  `start()`, and `stop()` removes every tap. Peaks are linear per channel. */
-      audioMeter?: {
-        start(): void;
-        stop(): void;
-        read(): {
-          master: { l: number; r: number };
-          groups: Record<string, { l: number; r: number }>;
-        };
-      };
-      /** Declared-compute hold for setup no adapter can see (mesh building,
-       * shader compiles). Runtime and player hold until every promise
-       * registered here, under any key unique to your piece, resolves. */
-      buildReady?: Record<string, PromiseLike<unknown>>;
-    };
     __playerReady?: boolean;
     __renderReady?: boolean;
     /** Set when start-up or the render-ready publish threw; readiness waits fail with it instead of seeking. */

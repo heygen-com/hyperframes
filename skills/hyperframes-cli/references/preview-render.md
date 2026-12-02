@@ -5,15 +5,15 @@ Serve, render, and share commands.
 ## preview
 
 ```bash
-npx hyperframes preview                   # foreground on a TTY; persistent in agent shells
-npx hyperframes preview --background      # explicit persistent session
-npx hyperframes preview --foreground --json # ready JSON, then remain attached
-npx hyperframes preview --background --port 4567 # agent-safe custom port (default 3002)
+npx hyperframes preview --background      # persistent session; opens Studio the first time for this folder
+npx hyperframes preview --background --no-open # keep the browser closed
+npx hyperframes preview --background --open    # open Studio again, when the person asks to see it
+npx hyperframes preview --background --port 4567 # custom port (default 3002)
 npx hyperframes preview --selection --json # print the current Studio selection and exit
 npx hyperframes preview --context --json  # print compact agent context from Studio
 ```
 
-Hot-reloads on file changes. Opens Studio in the browser automatically — the full timeline editor, where the user can play the video and edit anything by hand before rendering. This is the review surface, not just a viewer.
+Hot-reloads on file changes. A background preview opens Studio in the default browser the first time for a project folder on this machine, so the person finds the editor, then leaves the browser alone on every later start: hand over the link and say the changes are live there (`browserOpened` in the `--json` result says which happened). Pass `--no-open` when the person or `npx hyperframes memory` says not to open their browser, and `--open` only when they ask to see it. Studio is the full timeline editor, where the user can play the video and edit anything by hand before rendering. This is the review surface, not just a viewer.
 
 When handing a project back to the user, use the Studio project URL, not the source `index.html` path:
 
@@ -88,7 +88,7 @@ Both `preview` and `play` can open inside an explicit Chromium-compatible browse
 | `--remote-debugging-port` | integer 1-65535 | Open a Chromium CDP endpoint on the given port. **Requires both** `--browser-path` and `--user-data-dir` — refused otherwise, so a CDP endpoint cannot leak into your main profile by accident. |
 
 ```bash
-# Open preview in an isolated Chromium profile
+# Open preview in an isolated Chromium profile, when the person asks for a window
 npx hyperframes preview --background --browser-path /usr/bin/chromium --user-data-dir /tmp/hf-profile
 
 # Same plus a CDP endpoint on :9222 (attach DevTools / Playwright / etc.)

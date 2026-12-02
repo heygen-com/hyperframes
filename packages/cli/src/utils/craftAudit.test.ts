@@ -58,6 +58,7 @@ function frameAt(
     parts: shown.filter((entry) => time >= entry.from && time < entry.to).map(part),
     held: false,
     painted: true,
+    presence: 1,
     signature: `moving-${time}`,
     ...extra,
   };
@@ -303,6 +304,7 @@ describe("dead_stretch", () => {
       duration: 20,
       canvas: CANVAS,
       soundSources: 1,
+      blankAllowed: true,
       stillnessJudgedElsewhere: true,
     });
     expect(result.findings.map((finding) => finding.code)).not.toContain("dead_stretch");
@@ -388,7 +390,14 @@ describe("auditCraft", () => {
       (time >= 1 && time <= 2.5) || time >= 17 ? "still" : `moving-${time}`;
     const frames = grid(20).map((time) => frameAt(time, shown, { signature: signature(time) }));
     const result = await auditCraft(
-      { frames, duration: 20, canvas: CANVAS, soundSources: 2, stillnessJudgedElsewhere: false },
+      {
+        frames,
+        duration: 20,
+        canvas: CANVAS,
+        soundSources: 2,
+        blankAllowed: true,
+        stillnessJudgedElsewhere: false,
+      },
       probeFor(shown),
     );
     expect(result).toMatchObject({ enabled: true, step: STEP, samples: 160, findings: [] });

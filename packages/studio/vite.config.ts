@@ -15,11 +15,18 @@ import { readNodeRequestBody } from "./vite.request-body.js";
 import { bindNodeRequestSignal } from "./vite.request-signal.js";
 import { type FSWatcher, watch } from "chokidar";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
+import { closeSharedBrowser } from "./vite.browser";
 import { previewConfigPayload } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
-import type { openProjectHistory } from "@hyperframes/studio-server";
+import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
 import { previewChangeOwner } from "./vite.preview-watch";
-import { carriesOAuthReturn, refuseOAuthReturn } from "../studio-server/src/helpers/inertRefusal";
+import {
+  carriesOAuthReturn,
+  inertRefusal,
+  refuseOAuthReturn,
+} from "../studio-server/src/helpers/inertRefusal";
+import { devServesUrl } from "./vite.private-files";
+import { SAME_ORIGIN_FRAMING_HEADERS } from "../engine/src/utils/loopbackOnly";
 import {
   hostHeaderAllowed,
   PREVIEW_ALLOWED_HOSTS_ENV,
@@ -165,7 +172,7 @@ export function devProjectApi(): Plugin {
       let _studioServerModule: {
         createStudioApi: (
           adapter: ReturnType<typeof createViteAdapter>,
-          options?: { allowedHosts?: readonly string[] },
+          options?: StudioApiOptions,
         ) => {
           fetch: (req: Request) => Promise<Response>;
         };
@@ -214,6 +221,7 @@ export function devProjectApi(): Plugin {
             allowedHosts: mod.previewAllowedHostsFromEnv(),
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,
+            refuseOtherSitesPlainFileLoads: true,
           });
         }
         return _api;
@@ -228,6 +236,14 @@ export function devProjectApi(): Plugin {
       server.middlewares.use((req, res, next) => {
         if (!carriesOAuthReturn(req.url ?? "/")) return next();
         void bridgeHonoResponse(refuseOAuthReturn(), res);
+      });
+      // Plugin middlewares run before Vite's file serving; project files reach the page only through /api, as built.
+      const servedRoots = { studio: __dirname, checkout: resolve(__dirname, "../..") };
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? "/";
+        if (url === "/__hyperframes_config" || url.startsWith("/api/")) return next();
+        if (devServesUrl(url, servedRoots)) return next();
+        void bridgeHonoResponse(inertRefusal(404, "Not found."), res);
       });
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? "";
@@ -290,7 +306,7 @@ export function devProjectApi(): Plugin {
           const api = await getApi();
           const url = new URL(req.url, `http://${req.headers.host}`);
           url.pathname = url.pathname.slice(4);
-          let body: Buffer | undefined;
+          let body: Buffer<ArrayBuffer> | undefined;
           if (req.method !== "GET" && req.method !== "HEAD") {
             const bytes = await readNodeRequestBody(req);
             body = bytes.byteLength > 0 ? bytes : undefined;
@@ -359,7 +375,10 @@ export function devProjectApi(): Plugin {
         });
       });
     },
-    closeBundle: () => watching?.close(),
+    async closeBundle() {
+      watching?.close();
+      await closeSharedBrowser();
+    },
   };
 }
 
@@ -402,6 +421,10 @@ export default defineConfig({
   },
   server: {
     port: 5190,
+    // The built Studio answers no other origin; Vite's default would let any loopback page read what it serves.
+    cors: false,
+    // The same framing rule as the CLI Studio's shell, so another site cannot frame this one.
+    headers: { ...SAME_ORIGIN_FRAMING_HEADERS },
     // Vite's defaults (localhost, IP literals) still apply on top of this list.
     allowedHosts: previewAllowedHostsFromEnv(),
     watch: {

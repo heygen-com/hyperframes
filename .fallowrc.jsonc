@@ -9,8 +9,8 @@
     "packages/producer/src/**/*.test.ts",
     // Studio's browser-journey helpers are plain .mjs under tests/e2e; their unit tests live beside them.
     "packages/studio/tests/e2e/**/*.test.mjs",
-    // Mounted by inlineTextGenerated.browser.test.ts through buildStudioBundle, which imports it by path in a string.
-    "packages/studio/tests/inlineTextMount.ts",
+    // Mounted by browser tests through buildStudioBundle, which imports them by path in a string.
+    "packages/studio/tests/*Mount.ts",
     "packages/aws-lambda/src/**/*.test.ts",
     "packages/gcp-cloud-run/src/**/*.test.ts",
     "packages/gcp-cloud-run/terraform/*.test.ts",
@@ -35,10 +35,14 @@
     "packages/cli/scripts/generate-font-data.ts",
     // Run by CI before the CLI tests (.github/actions/opencv-test-cache).
     "packages/cli/scripts/prepare-test-opencv.mjs",
+    // auto's offline steps as one file, run without the CLI, and the script that bundles it.
+    "packages/cli/src/autoSteps.ts",
+    "packages/cli/scripts/build-auto-steps.mjs",
     "packages/engine/scripts/test-fitTextFontSize-browser.ts",
     "packages/aws-lambda/scripts/*.ts",
     // Run inside the arm64 video image by the lambda-arm64-image workflow.
     "packages/aws-lambda/image/smoke-video.mjs",
+    "packages/studio/tests/e2e/edit-accuracy/frames-selftest.mjs",
     // Built as standalone IIFE for the browser-side sandbox runtime;
     // referenced by file path (not import) in build-hyperframes-runtime-artifact.ts.
     "packages/core/src/runtime/entry.ts",
@@ -59,6 +63,7 @@
     "packages/cli/src/commands/contrast-audit.browser.js",
     "packages/cli/src/commands/motion-sample.browser.js",
     "packages/cli/src/commands/motion-signature.browser.js",
+    "packages/cli/src/commands/blank-span.browser.js",
     // Worker entry points loaded dynamically by their *Pool.ts companions.
     "packages/producer/src/services/pngDecodeBlitWorker.ts",
     "packages/producer/src/services/shaderTransitionWorker.ts",
@@ -81,6 +86,7 @@
     "packages/cli/src/warmCheckClient.fixture.ts",
     "packages/cli/src/browser/chromeOrphans.fixture.ts",
     "packages/cli/src/capture/publicNetwork.fixture.ts",
+    "packages/cli/src/registry/envProxy.fixture.ts",
     "packages/cli/src/utils/commandResult.fixture.ts",
     "packages/studio-server/src/routes/recoveryDrafts.fixture.ts",
     // Test fixture worker, spawned by path via the pools' workerEntryPath

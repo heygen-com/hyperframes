@@ -49,8 +49,8 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -78,8 +78,13 @@ import { runSequentialLayeredFrameLoop } from "./captureHdrSequentialLoop.js";
 import { runHybridLayeredFrameLoop } from "./captureHdrHybridLoop.js";
 import { wrapCaptureStageError } from "../captureStageError.js";
 import { encoderFailureError } from "../encoderInterruption.js";
+import {
+  createSessionInitBudget,
+  openCaptureSessionWithinBudget,
+} from "./captureStreamingStage.js";
 import type { HdrLayeredCapturePlan } from "../capturePlan.js";
 import type { DeliveryEncoderOptions } from "../deliveryEncoder.js";
+import { windowStartFrame } from "../frameWindow.js";
 
 export interface CaptureHdrStageInput {
   job: RenderJob;
@@ -211,12 +216,17 @@ export async function runCaptureHdrStage(
     compiledDir,
   });
 
-  const domSession = await createCaptureSession(
-    fileServer.url,
-    framesDir,
-    buildCaptureOptions(),
-    createRenderVideoFrameInjector(),
-    hdrCfg,
+  assertNotAborted();
+  const withinInitBudget = createSessionInitBudget({ frameIndex: 0, totalFrames, abortSignal });
+  const domSession = await openCaptureSessionWithinBudget(
+    withinInitBudget,
+    createCaptureSession(
+      fileServer.url,
+      framesDir,
+      buildCaptureOptions(),
+      createRenderVideoFrameInjector(),
+      { ...hdrCfg, signal: abortSignal },
+    ),
   );
 
   let hdrEncoder: StreamingEncoder | null = null;
@@ -226,7 +236,7 @@ export async function runCaptureHdrStage(
   let releaseHdrImageReservation: (() => void) | null = null;
   const hdrVideoFrameSources = new Map<string, HdrVideoFrameSource>();
   try {
-    await initializeSession(domSession);
+    await withinInitBudget(initializeSession(domSession), domSession);
     assertNotAborted();
     lastBrowserConsole = domSession.browserConsoleBuffer;
     await initTransparentBackground(domSession.page, { clearCompositionRoot: true });
@@ -271,7 +281,7 @@ export async function runCaptureHdrStage(
       });
     }
 
-    hdrEncoder = await spawnStreamingEncoder(
+    hdrEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       {
         fps: job.config.fps,
@@ -369,7 +379,11 @@ export async function runCaptureHdrStage(
 
       // ── Dispatch to sequential or hybrid frame loop ────────────────────
       const effectiveWorkerCount = Math.max(1, workerCount);
-      const transitionFrameCount = partitionTransitionFrames(transitionRanges, totalFrames).size;
+      const transitionFrameCount = partitionTransitionFrames(
+        transitionRanges,
+        totalFrames,
+        windowStartFrame(job.frameWindow),
+      ).size;
       const useHybrid = shouldUseHybridLayeredPath({
         hasHdrContent,
         transitionFramesCount: transitionFrameCount,
