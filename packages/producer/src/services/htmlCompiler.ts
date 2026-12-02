@@ -2270,8 +2270,15 @@ function matchingBraces(css: string): Map<number, number> {
 }
 
 /** The address of a stylesheet link this compile inlines the font rules of, if it is one. */
-function remoteFontStylesheetHref(tag: string): string | undefined {
-  const href = /\bhref=["']([^"']+)["']/i.exec(tag)?.[1];
+const attributeInAnyCase = (el: Element, name: string) =>
+  [...el.attributes].find((attribute) => attribute.name.toLowerCase() === name)?.value;
+
+const WHERE_A_BROWSER_LOADS_NO_LINK = "noscript, iframe, noembed, noframes, plaintext, svg, math";
+
+function remoteFontStylesheetHref(link: Element): string | undefined {
+  if (attributeInAnyCase(link, "rel")?.toLowerCase() !== "stylesheet") return undefined;
+  if (link.closest(WHERE_A_BROWSER_LOADS_NO_LINK)) return undefined;
+  const href = attributeInAnyCase(link, "href");
   if (!href || !/^https?:\/\//i.test(href) || isGoogleFontsUrl(href)) return undefined;
   return href;
 }
@@ -2291,9 +2298,12 @@ async function inlineExternalFontStylesheets(
   budget = new CompositionExpansionBudget(),
   signal?: FetchSignal,
 ): Promise<string> {
+  if (!/<link\b/i.test(html)) return html;
+  const { document } = parseHTML(html);
+  const linkElements = [...document.querySelectorAll("link")];
   const hrefs = new Set<string>();
-  for (const { parts } of stylesheetLinkMatches(html)) {
-    const href = remoteFontStylesheetHref(parts[0]);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     if (href) hrefs.add(href);
   }
   if (hrefs.size === 0) return html;
@@ -2310,7 +2320,7 @@ async function inlineExternalFontStylesheets(
     const fontFaceBlocks = css ? extractFontFaceBlocks(css) : [];
     if (fontFaceBlocks.length === 0) return;
     const fontCssWithLtAsCssEscape = fontFaceBlocks.join("\n").replace(/</g, "\\3c ");
-    const inlineStyle = `<style>/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n</style>`;
+    const inlineStyle = `/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n`;
     try {
       budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     } catch (error) {
@@ -2329,15 +2339,18 @@ async function inlineExternalFontStylesheets(
   if (stop.signal.aborted) throw stop.signal.reason;
 
   const placed = new Set<string>();
-  return replaceMatches(html, stylesheetLinkMatches(html), (tag) => {
-    const href = remoteFontStylesheetHref(tag);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     const inlineStyle = href ? inlineByHref.get(href) : undefined;
-    if (!href || !inlineStyle) return tag;
+    if (!href || !inlineStyle) continue;
     // The first copy was charged when it arrived; each repeat adds the whole sheet again.
     if (placed.has(href)) budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     placed.add(href);
-    return inlineStyle;
-  });
+    const style = document.createElement("style");
+    style.textContent = inlineStyle;
+    link.replaceWith(style);
+  }
+  return placed.size === 0 ? html : document.toString();
 }
 
 // Families a linked project stylesheet declares with an @font-face file the project ships.
