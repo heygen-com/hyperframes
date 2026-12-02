@@ -6,6 +6,8 @@ import { type Page } from "puppeteer-core";
 import { installMediaRenderIdBridge } from "./mediaRenderIdBridge.js";
 import {
   pageScreenshotCapture,
+  captureAlphaPng,
+  captureScreenshotWithAlpha,
   pageContentExceedsCaptureHeight,
   cdpSessionCache,
   ensureRenderFrameSiblings,
@@ -137,6 +139,128 @@ describe("pageScreenshotCapture supersample plumbing", () => {
 
     const params = send.mock.calls[0]?.[1] as { clip?: { scale: number } };
     expect(params.clip?.scale).toBe(3);
+  });
+});
+
+describe("Page.captureScreenshot transient refusal retries", () => {
+  const ONE_PIXEL_PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=";
+  const TRANSIENT_REFUSAL = () =>
+    new Error("Protocol error (Page.captureScreenshot): Unable to capture screenshot");
+
+  it("retries pageScreenshotCapture on a transient refusal and succeeds with every frame intact", async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce(TRANSIENT_REFUSAL())
+        .mockResolvedValueOnce({ data: ONE_PIXEL_PNG_B64 });
+      const onScreenshotRetry = vi.fn();
+      const page = makeFakePageWithCdp(send);
+
+      const pending = pageScreenshotCapture(page, {
+        width: 1920,
+        height: 1080,
+        fps: { num: 30, den: 1 },
+        format: "jpeg",
+        onScreenshotRetry,
+      });
+      await vi.runAllTimersAsync();
+      const buf = await pending;
+
+      expect(buf).toEqual(Buffer.from(ONE_PIXEL_PNG_B64, "base64"));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(onScreenshotRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops after two retries when Chrome keeps refusing and rethrows the last error", async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn().mockRejectedValue(TRANSIENT_REFUSAL());
+      const onScreenshotRetry = vi.fn();
+      const page = makeFakePageWithCdp(send);
+
+      const assertion = expect(
+        pageScreenshotCapture(page, {
+          width: 1920,
+          height: 1080,
+          fps: { num: 30, den: 1 },
+          format: "jpeg",
+          onScreenshotRetry,
+        }),
+      ).rejects.toThrow("Unable to capture screenshot");
+      await vi.runAllTimersAsync();
+      await assertion;
+
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(onScreenshotRetry).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry deterministic screenshot errors or target loss in place", async () => {
+    for (const message of [
+      "Protocol error (Page.captureScreenshot): Cannot take screenshot with 0 width.",
+      "Protocol error (Page.captureScreenshot): Target closed",
+      "Page.captureScreenshot timed out.",
+    ]) {
+      const send = vi.fn().mockRejectedValue(new Error(message));
+      const onScreenshotRetry = vi.fn();
+      const page = makeFakePageWithCdp(send);
+
+      await expect(
+        pageScreenshotCapture(page, {
+          width: 1920,
+          height: 1080,
+          fps: { num: 30, den: 1 },
+          format: "jpeg",
+          onScreenshotRetry,
+        }),
+      ).rejects.toThrow(message);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(onScreenshotRetry).not.toHaveBeenCalled();
+    }
+  });
+
+  it("retries captureAlphaPng and captureScreenshotWithAlpha while restoring background override once", async () => {
+    vi.useFakeTimers();
+    try {
+      const alphaSend = vi
+        .fn()
+        .mockRejectedValueOnce(TRANSIENT_REFUSAL())
+        .mockResolvedValueOnce({ data: ONE_PIXEL_PNG_B64 });
+      const alphaPage = makeFakePageWithCdp(alphaSend);
+      const alphaPending = captureAlphaPng(alphaPage, 640, 360);
+      await vi.runAllTimersAsync();
+      expect(await alphaPending).toEqual(Buffer.from(ONE_PIXEL_PNG_B64, "base64"));
+      expect(alphaSend).toHaveBeenCalledTimes(2);
+
+      let captureCalls = 0;
+      const withAlphaSend = vi.fn(async (method: string) => {
+        if (method === "Page.captureScreenshot") {
+          captureCalls += 1;
+          if (captureCalls === 1) throw TRANSIENT_REFUSAL();
+          return { data: ONE_PIXEL_PNG_B64 };
+        }
+        return { data: "" };
+      });
+      const withAlphaPage = makeFakePageWithCdp(withAlphaSend);
+      const withAlphaPending = captureScreenshotWithAlpha(withAlphaPage, 640, 360);
+      await vi.runAllTimersAsync();
+      expect(await withAlphaPending).toEqual(Buffer.from(ONE_PIXEL_PNG_B64, "base64"));
+      expect(withAlphaSend.mock.calls.map(([method]) => method)).toEqual([
+        "Emulation.setDefaultBackgroundColorOverride",
+        "Page.captureScreenshot",
+        "Page.captureScreenshot",
+        "Emulation.setDefaultBackgroundColorOverride",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

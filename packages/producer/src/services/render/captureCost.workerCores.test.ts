@@ -41,7 +41,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
     closeCaptureSession: async () => {},
     captureFrameToBuffer: async () => {
       vi.advanceTimersByTime(2_000);
-      return { captureTimeMs: 2_000 };
+      return { buffer: Buffer.alloc(1), captureTimeMs: 2_000 };
     },
     readChromeCpuSeconds: async () => {
       state.reads += 1;

@@ -190,6 +190,43 @@ describe("keyframes shot output", () => {
   });
 });
 
+describe("keyframes with several timelines in one file", () => {
+  // fails without the fix: only the first (empty) timeline was read, so nothing surfaced.
+  it("surfaces the tweens of every timeline, not just the first", () => {
+    const html = wrap(`
+      const grainTl = gsap.timeline({ paused: true });
+      window.__timelines["grain"] = grainTl;
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#dot", { x: 100, duration: 1 }, 0);
+      tl.to("#dot", { x: 200, duration: 1 }, 2);
+      window.__timelines["main"] = tl;
+    `);
+    const { tweens } = surfaceComposition(html, "index.html", "index.html");
+    expect(tweens.map((t) => [t.target, t.start])).toEqual([
+      ["#dot", 0],
+      ["#dot", 2],
+    ]);
+  });
+
+  it("places a nested timeline at its add() position and leaves an unknown one unplaced", () => {
+    const html = wrap(`
+      const tl = gsap.timeline({ paused: true });
+      const scene = gsap.timeline();
+      scene.to("#dot", { x: 100, duration: 1 }, 0.5);
+      const later = gsap.timeline();
+      later.to("#box", { y: 50, duration: 1 }, 0);
+      tl.add(scene, 3);
+      tl.add(later, "outro");
+      window.__timelines["main"] = tl;
+    `);
+    const { tweens } = surfaceComposition(html, "index.html", "index.html");
+    expect(tweens.map((t) => [t.target, t.start])).toEqual([
+      ["#dot", 3.5],
+      ["#box", null],
+    ]);
+  });
+});
+
 describe("keyframes multi-stroke traces", () => {
   it("composites ≥2 position strokes on one element into a single trace", () => {
     const html = wrap(`

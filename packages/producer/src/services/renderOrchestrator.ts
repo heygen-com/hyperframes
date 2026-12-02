@@ -108,6 +108,7 @@ import {
   explainDrawElementDisabled,
   chromeMajorCeiling,
   scaleProtocolTimeoutForComposition,
+  captureMemoryRetryWorkers,
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
@@ -226,7 +227,7 @@ import {
   roundDb,
   worstSubTimelineWaitOutcome,
 } from "./render/perfSummary.js";
-import { getCaptureStageBrowserConsole } from "./render/captureStageError.js";
+import { CaptureStageError, getCaptureStageBrowserConsole } from "./render/captureStageError.js";
 import { resolveVideoCaptureBeyondViewport } from "./render/captureBeyondViewport.js";
 import {
   type CaptureCalibrationSample,
@@ -280,7 +281,12 @@ import {
   type VideoLayerPlan,
 } from "./render/videoLayerPassthroughPlan.js";
 import { runAudioStage } from "./render/stages/audioStage.js";
-import { inspectDiskCaptureHeadroom, runCaptureStage } from "./render/stages/captureStage.js";
+import {
+  calibratedDiskCaptureFits,
+  freeDiskBytesAt,
+  inspectDiskCaptureHeadroom,
+  runCaptureStage,
+} from "./render/stages/captureStage.js";
 import {
   type CaptureStreamingStageResult,
   resolveCaptureStallTimeoutMs,
@@ -869,6 +875,9 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
 export class RenderQualityError extends Error {
+  /** Set only when the composition's own script threw: rendering it again fails the same way. */
+  readonly code?: "COMPOSITION_SCRIPT_FAILED";
+
   constructor(readonly warnings: readonly RenderWarning[]) {
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
@@ -877,6 +886,10 @@ export class RenderQualityError extends Error {
           .join("\n"),
     );
     this.name = "RenderQualityError";
+    const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
+    if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
+      this.code = "COMPOSITION_SCRIPT_FAILED";
+    }
   }
 }
 
@@ -1405,6 +1418,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
+  let memoryRetriesUsed = 0;
   // Set when the *previous* iteration retried after a transient browser death,
   // so the attempt it spawns is tagged `"transient-retry"` (vs the worker-halving
   // `"retry"`) for telemetry. Reset after each attempt is recorded.
@@ -1607,6 +1621,30 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         missingRanges = remaining;
         attempt++;
         pendingTransientRetry = true;
+        continue;
+      }
+
+      // The pool stopped itself before memory ran out: capture the missing frames once more with the browsers
+      // that fit. A second stop fails below.
+      const fitWorkers =
+        memoryRetriesUsed === 0 && failure.kind === "memory_exhaustion"
+          ? captureMemoryRetryWorkers(error)
+          : undefined;
+      if (options.allowRetry && currentWorkers > 1 && fitWorkers !== undefined) {
+        memoryRetriesUsed++;
+        const nextWorkers = Math.min(fitWorkers, currentWorkers - 1);
+        options.log.warn(
+          "[Render] Capture stopped before memory ran out; retrying missing frames with fewer workers.",
+          {
+            fromWorkers: currentWorkers,
+            toWorkers: nextWorkers,
+            missingFrames: remainingCount,
+            error: failure.message,
+          },
+        );
+        currentWorkers = nextWorkers;
+        missingRanges = remaining;
+        attempt++;
         continue;
       }
 
@@ -4022,6 +4060,7 @@ async function executeRenderPipeline(input: {
     // all, while the renderer composites their extracted frames separately.
     // Set once the route is known (HDR just below, layered after page-side compositing is decided).
     let routePageMotionBlur: CaptureOptions["pageMotionBlur"];
+    let screenshotRetries = 0;
     const buildCaptureOptions = (): CaptureOptions => ({
       ...captureOptions,
       recordReferenceBackground,
@@ -4062,6 +4101,10 @@ async function executeRenderPipeline(input: {
           chromeGpuProcessSeenLastSample: stats.gpuProcessSeenLastSample,
           chromeMemorySamples: stats.samples,
         });
+      },
+      onScreenshotRetry: () => {
+        screenshotRetries += 1;
+        updateCaptureObservability({ screenshotRetries });
       },
     });
     const buildPrepCaptureOptions = () => stopPrepSessionOnScriptFailure(buildCaptureOptions());
@@ -4843,6 +4886,33 @@ async function executeRenderPipeline(input: {
       updateCaptureObservability({ captureParallelStream: "eligible_off" });
     }
 
+    // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
+    // once: past this point a disk shortfall can only fail the render.
+    const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    if (
+      workerCount > 1 &&
+      captureCalibration !== undefined &&
+      !captureParallelStreamArgs.layeredOrEffectRoute &&
+      !explainStreamingEncodeGate(
+        cfg,
+        outputFormat,
+        workerCount,
+        job.duration,
+        forcedParallelStream,
+      ).enabled &&
+      explainStreamingEncodeGate(cfg, outputFormat, 1, job.duration).enabled &&
+      !calibratedDiskCaptureFits(captureCalibration.samples, totalFrames, freeDiskBytesAt(workDir))
+    ) {
+      log.info(
+        `[Render] ${workerCount}-worker capture would store more frames than the disk has room for; ` +
+          "streaming them into the encoder on one worker instead.",
+      );
+      observability.checkpoint("worker_resolution", "disk lacks room; streaming on one worker", {
+        workerCount,
+      });
+      workerCount = 1;
+    }
+
     if (workerCount > 1 && probeSession) {
       lastBrowserConsole = probeSession.browserConsoleBuffer;
       await closeCaptureSession(probeSession);
@@ -5575,6 +5645,7 @@ async function executeRenderPipeline(input: {
           const isEncoderDeath = isRetryableEncoderDeath(err);
           const isCancellation =
             err instanceof RenderCancelledError || executionSignal.aborted === true;
+          if (err instanceof CaptureStageError && err.memoryRetryUsed) throw err;
           if (
             !shouldRetryViaPinnedFallback({
               isVerifyError,
@@ -5793,10 +5864,7 @@ async function executeRenderPipeline(input: {
           !cfg.useDrawElement &&
           workerSizing !== undefined &&
           canEncodeWhileCapturing(encodeInput, capturePlan.workerCount, cpuBudget())
-            ? encodeWhileCapturing(encodeInput, totalFrames, {
-                workerCount: capturePlan.workerCount,
-                cpuCount: cpuBudget(),
-              })
+            ? encodeWhileCapturing(encodeInput, totalFrames)
             : null;
         const captureFrameStart = Date.now();
         const invokeDiskCapture = (diskPlan: SdrDiskCapturePlan) =>
@@ -6005,6 +6073,10 @@ async function executeRenderPipeline(input: {
         height: outputHeight,
       }),
     );
+    await commitArtifactTransaction(artifactTransaction, () => {
+      assertRenderActive?.();
+      assertNotAborted();
+    });
 
     const totalElapsed = Date.now() - pipelineStart;
 
@@ -6098,16 +6170,12 @@ async function executeRenderPipeline(input: {
       // directory, not a single file — the captured frames already live in
       // `framesDir` under workDir during a debug run anyway, and an HLS
       // render's pre-segmentation `video-only.mp4` is already in workDir.
-      if (!isPngSequence && !isHls && existsSync(stagedOutputPath)) {
+      if (!isPngSequence && !isHls && existsSync(outputPath)) {
         const debugOutput = join(workDir, `output${videoExt}`);
-        copyFileSync(stagedOutputPath, debugOutput);
+        copyFileSync(outputPath, debugOutput);
       }
     }
 
-    await commitArtifactTransaction(artifactTransaction, () => {
-      assertRenderActive?.();
-      assertNotAborted();
-    });
     job.outputPath = outputPath;
     updateJobStatus(job, "complete", "Render complete", 100, onProgress);
     await eventPublisher.flush();

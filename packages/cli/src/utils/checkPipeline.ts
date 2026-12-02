@@ -72,6 +72,7 @@ import {
   suggestCompliantForegroundColor,
   type Rgb,
 } from "../commands/contrast-bg.js";
+import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
 import type {
   AnchoredLayoutIssue,
@@ -2134,29 +2135,13 @@ export function checkExitCode(report: CheckReport): 0 | 1 {
 // shape), so it demotes to warning. A failure HELD at 2+ samples for the same
 // element is a real, gating defect. Single-sample sweeps can't distinguish,
 // so they keep full severity.
-function contrastFailureHeld(
-  entries: ContrastAuditEntry[],
-): (entry: ContrastAuditEntry) => boolean {
-  const sampledTimes = new Set(entries.map((entry) => entry.time)).size;
-  const failureSamples = new Map<string, Set<number>>();
-  for (const entry of entries) {
-    if (entry.wcagAA) continue;
-    const key = findingElementKey(entry);
-    const times = failureSamples.get(key) ?? new Set<number>();
-    times.add(entry.time);
-    failureSamples.set(key, times);
-  }
-  return (entry) =>
-    sampledTimes < 2 || (failureSamples.get(findingElementKey(entry))?.size ?? 0) >= 2;
-}
-
 function buildContrastResults(entries: ContrastAuditEntry[]): {
   findings: CheckContrastFinding[];
   passed: number;
 } {
   const findings: CheckContrastFinding[] = [];
   let passed = 0;
-  const isHeld = contrastFailureHeld(entries);
+  const isHeld = contrastFailureHeld(entries, findingElementKey);
   for (const entry of entries) {
     if (entry.wcagAA) {
       passed += 1;

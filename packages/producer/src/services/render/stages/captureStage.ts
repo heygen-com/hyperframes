@@ -180,7 +180,17 @@ export function estimateDiskCaptureBytes(
     : rawBytes;
 }
 
-function freeDiskBytesAt(path: string): number | null {
+export function calibratedDiskCaptureFits(
+  samples: readonly { bytes?: number }[],
+  totalFrames: number,
+  freeBytes: number | null,
+): boolean {
+  const sizes = samples.flatMap((sample) => (sample.bytes ? [sample.bytes] : []));
+  if (freeBytes === null || sizes.length === 0) return true;
+  return Math.max(...sizes) * totalFrames <= freeBytes * 0.9;
+}
+
+export function freeDiskBytesAt(path: string): number | null {
   try {
     const stat = statfsSync(path);
     return stat.bavail * stat.bsize;
@@ -213,7 +223,7 @@ export function inspectDiskCaptureHeadroom(
 }
 
 /**
- * Why this render stores frames and what would take it off disk. `--workers 1`
+ * Why this render stores frames and what would take it off disk. One worker
  * is offered only when a one-worker run of the same render would stream.
  */
 export function diskCaptureRemedy(
@@ -226,7 +236,7 @@ export function diskCaptureRemedy(
   if (workerCount > 1 && oneWorker.enabled) {
     return (
       `This render stores frames because it captures with ${workerCount} workers. ` +
-      "Free up disk space, or re-run this render with --workers 1 to stream frames into the encoder instead. " +
+      "Free up disk space, or render it on one worker, which streams frames into the encoder instead of storing them. " +
       "One worker is slower, so keep the default worker count for renders that fit on disk."
     );
   }

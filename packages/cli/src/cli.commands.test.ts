@@ -26,6 +26,7 @@ const LIST_COMMANDS: Record<string, () => Promise<{ default: unknown }>> = {
   figma: () => import("./commands/figma.js"),
   skills: () => import("./commands/skills.js"),
   timeline: () => import("./commands/timeline.js"),
+  memory: () => import("./commands/memory.js"),
   tts: () => import("./commands/tts.js"),
 };
 

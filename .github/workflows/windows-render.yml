@@ -511,6 +511,10 @@ jobs:
       - if: contains(matrix.packages, '@hyperframes/cli')
         uses: ./.github/actions/opencv-test-cache
 
+      - if: contains(matrix.packages, '@hyperframes/cli')
+        shell: pwsh
+        run: bun run --filter @hyperframes/inspector build
+
       - name: Prepare browser for process tests
         if: matrix.process_tests
         shell: pwsh
@@ -536,6 +540,11 @@ jobs:
         if: matrix.once_checks
         shell: pwsh
         run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
+
+      - name: Verify proxy verified input binding on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks

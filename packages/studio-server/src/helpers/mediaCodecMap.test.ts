@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { FfprobeRunner } from "./mediaMetadata.js";
@@ -624,6 +632,45 @@ describe("scanProjectMediaCodecMap", () => {
     });
     expect(third["/clip.mp4"]?.codecName).toBe("hevc");
     expect(probe.calls()).toBe(3);
+  });
+
+  it("probes another file of the same size and modified time instead of answering from the cache", async () => {
+    const project = tmpProject();
+    const videoPath = join(project, "clip.mp4");
+    const otherPath = join(project, "other.mp4");
+    const pinned = new Date(Date.now() - 60_000);
+    for (const path of [videoPath, otherPath]) {
+      writeFileSync(path, "fake video bytes");
+      utimesSync(path, pinned, pinned);
+    }
+    const cache = createMediaCodecProbeCache();
+    await probeAssetCodec(videoPath, makeRunner({ [videoPath]: "hevc" }), cache);
+    renameSync(otherPath, videoPath);
+    const facts = await probeAssetCodec(videoPath, makeRunner({ [videoPath]: "vp9" }), cache);
+    expect(facts?.codecName).toBe("vp9");
+  });
+
+  it("gives no facts, and keeps none, when the file probed is not the one the caller checked", async () => {
+    const project = tmpProject();
+    const videoPath = join(project, "clip.mp4");
+    writeFileSync(videoPath, "fake video bytes");
+    const checked = statSync(videoPath, { bigint: true });
+    const cache = createMediaCodecProbeCache();
+    const hevc = makeRunner({ [videoPath]: "hevc" });
+    const probe = (runner: typeof hevc) => probeAssetCodec(videoPath, runner, cache, checked);
+    expect((await probe(hevc))?.codecName).toBe("hevc");
+    cache.clear();
+
+    const replacing = countingRunner(hevc);
+    const facts = await probe(async (...args: Parameters<typeof hevc>) => {
+      writeFileSync(join(project, "other.mp4"), "another file");
+      renameSync(join(project, "other.mp4"), videoPath);
+      return replacing.runner(...args);
+    });
+    expect(replacing.calls()).toBeGreaterThan(0);
+    expect(facts).toBeNull();
+    expect(cache.size).toBe(0);
+    expect(await probe(hevc)).toBeNull();
   });
 
   it("bounds the long-lived probe cache while retaining the newest assets", async () => {

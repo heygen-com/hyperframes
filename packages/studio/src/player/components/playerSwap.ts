@@ -5,6 +5,17 @@ export function handFrameToRef(ref: ForwardedRef<HTMLIFrameElement>, iframe: HTM
   else if (ref) ref.current = iframe;
 }
 
+export function clearFrameRef(ref: ForwardedRef<HTMLIFrameElement>, iframe: HTMLIFrameElement) {
+  if (typeof ref !== "function" && ref && ref.current === iframe) ref.current = null;
+}
+
+export function enableInteractiveIframe(player: HTMLElement): void {
+  const root = player.shadowRoot;
+  if (!root) return;
+  root.querySelector<HTMLElement>(".hfp-container")?.style.setProperty("pointer-events", "auto");
+  root.querySelector<HTMLIFrameElement>(".hfp-iframe")?.style.setProperty("pointer-events", "auto");
+}
+
 export function hideWhileLoading(player: HTMLElement, hidden: boolean) {
   player.style.visibility = hidden ? "hidden" : "";
   player.style.position = hidden ? "absolute" : "";

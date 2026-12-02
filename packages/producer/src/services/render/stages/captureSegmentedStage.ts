@@ -26,7 +26,6 @@ import {
   prepareCaptureSessionForReuse,
   resolveDeVerifyMinDb,
   shouldDisableBrowserPoolForParallelWorker,
-  spawnStreamingEncoder,
   type BeforeCaptureHook,
   type CaptureOptions,
   type CapturePerfSummary,
@@ -56,9 +55,10 @@ import {
   verifyDrawElementSample,
   type StreamingEncoderOptions,
 } from "./captureStreamingStage.js";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 
 export interface SegmentedStageDeps {
-  spawnEncoder: typeof spawnStreamingEncoder;
+  spawnEncoder: typeof spawnCaptureEncoder;
   captureFrame: typeof captureFrameToBuffer;
   concat: typeof concatVideoFiles;
   closeSession: typeof closeCaptureSession;
@@ -321,7 +321,7 @@ async function captureSegmentToEncoder(
 }
 
 const DEFAULT_DEPS: SegmentedStageDeps = {
-  spawnEncoder: spawnStreamingEncoder,
+  spawnEncoder: spawnCaptureEncoder,
   captureFrame: captureFrameToBuffer,
   concat: concatVideoFiles,
   // Through the import binding, not captured: a value captured at module load

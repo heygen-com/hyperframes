@@ -43,7 +43,8 @@ import { generatePkcePair, generateState } from "./pkce.js";
 import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
-import { ACCOUNT_REQUEST_TIMEOUT_MS } from "./client.js";
+import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
+import { userDisplayName } from "./user.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
@@ -90,12 +91,14 @@ export interface AuthorizeFlowOptions {
   signal?: AbortSignal;
   /** false: return the tokens unstored, for a caller that stores them with `persistFreshOAuth`. */
   persist?: boolean;
+  /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
+  confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
 }
 
 export interface AuthorizeFlowResult {
   tokens: OAuthTokens;
-  /** Returned identity info for friendly post-login UX. */
-  userInfo?: Record<string, unknown>;
+  /** The account these tokens belong to, read before anything was stored. */
+  user: UserInfo;
 }
 
 export interface RefreshOptions {
@@ -166,7 +169,7 @@ export async function startAuthorizationCodeFlow(
     // Print the host+path only (no state / code_challenge) so live
     // values can't leak into scrollback / CI logs during the wait.
     console.log(`Opening browser to ${c.dim(authorizeHost(authorizeUrl))} ...`);
-    const { opened } = await openBrowser(authorizeUrl);
+    const { opened } = await openBrowser(loopback.startUrl(authorizeUrl));
     if (!opened) {
       // openBrowser already printed the manual URL; surface it as the
       // last on-screen instruction so it isn't buried above "Waiting…".
@@ -189,10 +192,76 @@ export async function startAuthorizationCodeFlow(
     fetchImpl: opts.fetchImpl,
   });
 
-  opts.signal?.throwIfAborted();
-  // Fresh login → clean OAuth block (no inherited refresh_token).
-  if (opts.persist !== false) await persistOAuth(tokens);
-  return { tokens };
+  try {
+    opts.signal?.throwIfAborted();
+    const user = await accountToStore(tokens, opts);
+    opts.signal?.throwIfAborted();
+    // Fresh login → clean OAuth block (no inherited refresh_token).
+    if (opts.persist !== false) await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
+    return { tokens, user };
+  } catch (err) {
+    // A login that was issued but not stored or returned is handed back.
+    const { fetchImpl } = opts;
+    await revokeTokens(tokens.access_token, { fetchImpl, token_type_hint: "access_token" });
+    if (tokens.refresh_token) {
+      await revokeTokens(tokens.refresh_token, { fetchImpl, token_type_hint: "refresh_token" });
+    }
+    throw err;
+  }
+}
+
+/**
+ * Reads whose login the browser returned, before it is stored. A login for a
+ * different account than the stored one needs the person's yes. Without it,
+ * or when the account cannot be read, this throws and the caller revokes the new login.
+ */
+async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): Promise<UserInfo> {
+  let user: UserInfo;
+  try {
+    user = await new AuthClient({ fetchImpl: opts.fetchImpl }).getCurrentUser({
+      type: "oauth",
+      access_token: tokens.access_token,
+      source: "file_json",
+      refreshable: false,
+    });
+  } catch (err) {
+    throw new Error(
+      `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
+    );
+  }
+  const stored = await storedAccount();
+  if (!stored || sameAccount(stored, user)) return user;
+  const from = userDisplayName(stored) ?? "(unknown user)";
+  const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  if (await opts.confirmAccountSwitch?.(from, to)) return user;
+  throw new Error(
+    `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
+  );
+}
+
+/** The stored account, when its record names one to compare against. */
+async function storedAccount(): Promise<StoredUserInfo | undefined> {
+  const user = await readStore().then(
+    ({ credentials }) => credentials.user,
+    () => undefined,
+  );
+  return user?.username || user?.email ? user : undefined;
+}
+
+function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {
+  if (stored.username && fresh.username) return stored.username === fresh.username;
+  if (stored.email && fresh.email) return stored.email.toLowerCase() === fresh.email.toLowerCase();
+  return false;
+}
+
+/** Project the API `/v3/users/me` view onto the on-disk identity block. */
+export function toStoredUserInfo(user: UserInfo): StoredUserInfo {
+  const out: StoredUserInfo = {};
+  if (user.email) out.email = user.email;
+  if (user.first_name) out.first_name = user.first_name;
+  if (user.last_name) out.last_name = user.last_name;
+  if (user.username) out.username = user.username;
+  return out;
 }
 
 function untilStopped<T>(result: Promise<T>, signal?: AbortSignal): Promise<T> {

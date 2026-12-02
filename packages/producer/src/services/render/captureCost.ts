@@ -20,6 +20,7 @@ import {
   type WorkerSizingConfig,
   calculateOptimalWorkers,
   captureFrameToBuffer,
+  clearStaticDedupAnchor,
   closeCaptureSession,
   computeWorkerSizing,
   createCaptureSession,
@@ -46,6 +47,7 @@ export interface CaptureCostEstimate {
 export interface CaptureCalibrationSample {
   frameIndex: number;
   captureTimeMs: number;
+  bytes?: number;
 }
 
 /**
@@ -348,7 +350,11 @@ export async function measureCaptureCostFromSession(
   const sample = async (frameIndex: number): Promise<CaptureCalibrationSample> => {
     const startedAt = Date.now();
     const result = await captureFrameToBuffer(session, frameIndex, frameIndex / fps);
-    return { frameIndex, captureTimeMs: result.captureTimeMs || Date.now() - startedAt };
+    return {
+      frameIndex,
+      captureTimeMs: result.captureTimeMs || Date.now() - startedAt,
+      bytes: result.buffer.length,
+    };
   };
   try {
     for (let i = 0; i < sampledFrames.length; i++) {
@@ -373,7 +379,7 @@ export async function measureCaptureCostFromSession(
     }
   } finally {
     session.staticFrames = savedStaticFrames;
-    session.lastFrameBuffer = undefined;
+    clearStaticDedupAnchor(session);
   }
 
   const estimate = estimateMeasuredCaptureCostMultiplier(samples);

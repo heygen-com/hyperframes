@@ -27,7 +27,7 @@ export {
 // HTML compiler (Node.js — requires fs)
 export { compileHtml, type MediaDurationProber } from "./htmlCompiler";
 
-// HTML bundler (Node.js — requires fs, linkedom, esbuild)
+// HTML bundler (Node.js — requires fs, linkedom, acorn)
 export {
   assignBundledRuntimeCompositionIds,
   type BundledHostCompositionIdentity,

@@ -13,6 +13,9 @@ const lateUndo = (r) => Math.max(r.undo.ms ?? 0, r.undo.redoMs ?? 0) > UNDO_WRIT
 const DROPPED_FRAME_MS = 25;
 /** Smooth means no main-thread frame over this, and no more dropped frames than the blank-page control. */
 const WORK_MS = 8;
+/** A case the harness could not measure is no result: a run with one exits this, after writing its report. */
+export const HARNESS_ERROR_EXIT = 3;
+export const exitCodeFor = (results) => (results.some((r) => r.error) ? HARNESS_ERROR_EXIT : 0);
 /** A runner whose first cases take a median of over 3x their usual seconds is too slow to measure on. */
 export const SLOW_RUNNER = { cases: 4, multiple: 3 };
 /** First cases' median multiple of `expected` seconds if it marks a slow runner, else null; the control misses it. */
@@ -36,6 +39,7 @@ export const METRICS = [
   "renderKey",
   "smooth",
   "crop",
+  "escape",
 ];
 
 /** Worst-first value per metric; undo ranks by box distance, and its byte failures are counted apart. */
@@ -53,6 +57,7 @@ const worstValue = {
   undo: (r) => Math.max(r.undo.box, r.undo.redoBox ?? 0),
   smooth: (r) => r.smooth.dropped - r.smooth.control.dropped,
   crop: (r) => r.crop ?? 0,
+  escape: (r) => (r.leftSelected ? 1 : 0),
 };
 
 /** Dropped frames and the worst frame's main-thread ms, from the raw intervals and trace work a case stores. */
@@ -96,6 +101,8 @@ export function score(spec, r) {
     renderKey: r.renderKey === undefined || (r.renderKey !== null && r.renderKey <= LIMIT_PX),
     // Cropped-target cases only: the saved crop is the first one scaled with the box.
     crop: r.crop === undefined || r.crop <= CROP_LIMIT_PX,
+    // The Escape after the gesture leaves nothing selected; a miss names itself here, not as crop or reload px.
+    escape: !r.leftSelected,
     drop: r.drop <= LIMIT_PX,
     reload: r.reload <= LIMIT_PX,
     render: r.render !== null && r.render <= LIMIT_PX,
@@ -227,6 +234,7 @@ export function entry(r) {
     drop: roundUp(r.drop),
     reload: roundUp(r.reload),
     ...(r.crop !== undefined && { crop: roundUp(r.crop) }),
+    ...(r.leftSelected && { leftSelected: true }),
     render: roundUp(r.render),
     undo: r.checks.undo,
     dropped: r.smooth.dropped,

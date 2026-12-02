@@ -15,6 +15,7 @@ import { readNodeRequestBody } from "./vite.request-body.js";
 import { bindNodeRequestSignal } from "./vite.request-signal.js";
 import { type FSWatcher, watch } from "chokidar";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
+import { closeSharedBrowser } from "./vite.browser";
 import { previewConfigPayload } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
 import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
@@ -220,6 +221,7 @@ export function devProjectApi(): Plugin {
             allowedHosts: mod.previewAllowedHostsFromEnv(),
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,
+            refuseOtherSitesPlainFileLoads: true,
           });
         }
         return _api;
@@ -373,7 +375,10 @@ export function devProjectApi(): Plugin {
         });
       });
     },
-    closeBundle: () => watching?.close(),
+    async closeBundle() {
+      watching?.close();
+      await closeSharedBrowser();
+    },
   };
 }
 

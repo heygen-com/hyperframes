@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as realFs from "node:fs";
 import * as realFsPromises from "node:fs/promises";
@@ -57,6 +58,18 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     const mocked = { spawn: ffmpegThatWrites(projectDir) };
     return { ...mocked, default: mocked };
   });
+  vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+    acquireWindowsReadLock: async (filePath: string) => {
+      const bytes = realFs.readFileSync(filePath);
+      return {
+        bytesHash: createHash("sha256").update(bytes).digest("hex"),
+        head: bytes.subarray(0, 64),
+        isHeld: () => true,
+        release: async () => {},
+      };
+    },
+  }));
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
   vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -91,7 +104,8 @@ async function longestPause(work: () => Promise<unknown>): Promise<number> {
 }
 
 function project() {
-  const dir = mkdtempSync(join(tmpdir(), "held-file-"));
+  // The module resolves projects to their long native form; a Windows runner's temp folder is 8.3 short.
+  const dir = realFs.realpathSync.native(mkdtempSync(join(tmpdir(), "held-file-")));
   const source = join(dir, "clip.mov");
   writeFileSync(source, "source-bytes");
   return { dir, source };
@@ -100,6 +114,8 @@ function project() {
 afterEach(() => {
   vi.doUnmock("node:fs");
   vi.doUnmock("node:fs/promises");
+  vi.doUnmock("node:child_process");
+  vi.doUnmock("./windowsReadLock.js");
   vi.resetModules();
 });
 
