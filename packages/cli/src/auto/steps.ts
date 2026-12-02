@@ -13,7 +13,7 @@ import {
   sampleTexts,
 } from "./fit.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
-import { APPS, handbook, WITHOUT } from "./library.js";
+import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
 import {
@@ -31,7 +31,7 @@ import {
 } from "./plan.js";
 import { check, chosenRows, placements } from "./placements.js";
 import { lightSaid } from "./clip.js";
-import { faceIn, faceSaid, handsSaid, noFingers } from "./said.js";
+import { faceIn, faceSaid, handsSaid, noFingers, ridesFingers } from "./said.js";
 import { type Ask, imagePart } from "./read.js";
 import { fitStyleText } from "./preset.js";
 import type { Work } from "./work.js";
@@ -117,10 +117,28 @@ function cutAhead(made: Placed[], clip: Clip, dir: string): void {
   for (let k = 0; k < 3; k += 1) void next();
 }
 
+const needsOf = (effect: Effect): string[] =>
+  listOf(objectOf(effect.meta.footage).needs).map(String);
+
+/** The hands of every row that counts on them, begun at once: the finger checks first, then the fits' hand text. */
+async function handsAhead(given: JsonObject, work: Work): Promise<void> {
+  const rows = chosenRows(
+    [...listOf(given.placements), ...listOf(given.spares)],
+    await work.effects(),
+  );
+  const fingers = rows.filter((row) => ridesFingers(row.effect));
+  const moving = rows.filter(
+    (row) => !fingers.includes(row) && wantsHands(row.effect.meta, needsOf(row.effect)),
+  );
+  for (const row of [...fingers, ...moving])
+    work.handsIn(row.start, row.end).catch(() => undefined);
+}
+
 /** Step parts: the plan model's answer checked; on ok, the fit calls' inputs. */
 export async function partsStep(work: Work, planFile: string): Promise<{ asks: string[] }> {
   const answer = await answerIn(planFile);
   if (!isObject(answer)) throw new Refused("The plan is one JSON object.");
+  await handsAhead(answer, work);
   // A style's plan is taken as written: its rules are its own.
   const right = work.preset ? answer : await mend(answer, work);
   await work.write("auto-plan.json", right);
@@ -147,32 +165,34 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
     ),
   );
   const books = new Map<string, string>();
-  for (const p of made) {
-    const inside = words.filter((w) => w.end > p.start && w.start < p.end);
-    books.set(
-      p.id,
-      [
-        `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
-        `words, as word@seconds from the effect's start: ${inside.map((w) => `${w.text}@${Math.max(0, w.start - p.start).toFixed(2)}`).join(" ")}`,
-        `stills of these seconds: at clip seconds ${(stills.get(p.id) ?? []).join(", ")}`,
-        faceSaid(faceIn(motion, clip, p.start, p.end)),
-        wantsHands(p.effect.meta, listOf(objectOf(p.effect.meta.footage).needs).map(String)) &&
-          handsSaid(await work.handsIn(p.start, p.end), p),
-        WITHOUT[p.effect.id],
-        lights.get(p.id),
-        !inside.length &&
-          `Nothing is said in these seconds; the words that come next: ${words
-            .filter((w) => w.start >= p.start)
-            .slice(0, 14)
-            .map((w) => w.text)
-            .join(" ")}`,
-        ownTexts(p.effect.template),
-        handbook(p.effect).replace(NOT_READ, ""),
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    );
-  }
+  await Promise.all(
+    made.map(async (p) => {
+      const inside = words.filter((w) => w.end > p.start && w.start < p.end);
+      books.set(
+        p.id,
+        [
+          `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
+          `words, as word@seconds from the effect's start: ${inside.map((w) => `${w.text}@${Math.max(0, w.start - p.start).toFixed(2)}`).join(" ")}`,
+          `stills of these seconds: at clip seconds ${(stills.get(p.id) ?? []).join(", ")}`,
+          faceSaid(faceIn(motion, clip, p.start, p.end)),
+          wantsHands(p.effect.meta, needsOf(p.effect)) &&
+            handsSaid(await work.handsIn(p.start, p.end), p),
+          WITHOUT[p.effect.id],
+          lights.get(p.id),
+          !inside.length &&
+            `Nothing is said in these seconds; the words that come next: ${words
+              .filter((w) => w.start >= p.start)
+              .slice(0, 14)
+              .map((w) => w.text)
+              .join(" ")}`,
+          ownTexts(p.effect.template),
+          handbook(p.effect).replace(NOT_READ, ""),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      );
+    }),
+  );
   const style = await work.style();
   const preset = work.preset;
   const wears = preset

@@ -19,6 +19,7 @@ import { inPlace, livePage } from "./fit.js";
 import { answerIn } from "./steps.js";
 import { g, isObject, type Json, jsonIn, objectOf } from "./json.js";
 import { Work } from "./work.js";
+import { BodyReader } from "./body.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
 import type { Motion } from "./motion.js";
@@ -519,5 +520,22 @@ describe("Work.checked", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("BodyReader.read", () => {
+  it("reads two stretches at a time, never more", async () => {
+    const reader = new BodyReader();
+    let open = 0;
+    let most = 0;
+    (reader as unknown as { readNow: () => Promise<unknown> }).readNow = async () => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((done) => setTimeout(done, 10));
+      open -= 1;
+      return { hands: [], pose: [] };
+    };
+    await Promise.all(Array.from({ length: 5 }, (_, k) => reader.read("c.mp4", k, k + 1, 5)));
+    expect(most).toBe(2);
   });
 });

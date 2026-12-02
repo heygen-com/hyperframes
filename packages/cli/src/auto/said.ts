@@ -69,7 +69,7 @@ export function fingersSaid(motion: Motion): string {
     : "No fingers are held up to count anywhere in the clip: an effect that labels raised fingers has nothing to ride.";
 }
 
-const ridesFingers = (effect: Effect): boolean =>
+export const ridesFingers = (effect: Effect): boolean =>
   Object.values(objectOf(effect.meta.follows)).some((rule) =>
     FINGER_NAMES.has(String(objectOf(rule).of)),
   );

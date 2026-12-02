@@ -152,6 +152,7 @@ export class Work {
       ),
     );
     this.handsKept.set(key, reading);
+    reading.catch(() => this.handsKept.delete(key));
     return reading;
   }
 
