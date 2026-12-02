@@ -12,22 +12,12 @@ import { readProjectConfig } from "../utils/projectConfig.js";
 export interface Plan {
   plan: string;
   credits: number;
-  mock?: boolean;
 }
 
 const UNPAID = new Set(["incomplete", "incomplete_expired"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-
-// ponytail: HYPERFRAMES_MOCK_PLAN="pro:25000" | "none" stands in when the server will not answer the CLI client
-// (EF admits only the Desktop client today); drop it once the CLI client is registered.
-function mockPlan(): Plan | null {
-  const raw = process.env["HYPERFRAMES_MOCK_PLAN"]?.trim();
-  if (!raw) return null;
-  const [plan = "none", credits = "0"] = raw.split(":");
-  return { plan, credits: Number(credits) || 0, mock: true };
-}
 
 // Payment routes live on api2, beside the OAuth ones; the v3 generation routes stay on api.
 export const billingBaseUrl = () => resolveCloudBaseUrl().replace("://api.", "://api2.");
@@ -61,7 +51,7 @@ async function getBilling(route: string, stop?: AbortSignal) {
 export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
   try {
     const { res, data } = await getBilling("subscription", stop);
-    if (!res.ok || !isRecord(data)) return mockPlan();
+    if (!res.ok || !isRecord(data)) return null;
     const usage = isRecord(data.usage) ? data.usage : {};
     // studio-contracts' BillingSubscription: `subscription` is null on Free; an unpaid placeholder still names a plan.
     const sub = isRecord(data.subscription) ? data.subscription : null;
@@ -71,7 +61,7 @@ export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
       credits: Number(usage.remaining_units ?? 0) || 0,
     };
   } catch {
-    return mockPlan();
+    return null;
   }
 }
 

@@ -47,8 +47,11 @@ const TYPE_ONLY = /^\s*(?:import|export) type\b[^;]*;/gm;
 const SPECIFIER = /(?:\bfrom|\bimport\(?|\brequire\(|new URL\(|\bsrc=)\s*["'`]([^"'`]+)["'`]/g;
 const PATH_LITERAL = /["'`]((?:\.{1,2}\/)*[\w@-][\w.@-]*(?:\/[\w.@-]+)+)["'`]/g;
 const TOOL_INPUTS = { tsup: ["tsup.config.ts"], vite: ["vite.config.ts", "index.html"] };
-// cli.ts lazy-loads every command; only the commands the bench runs are followed.
-const LAZY_COMMANDS = { file: "packages/cli/src/cli.ts", specifier: /^\.\/commands\// };
+// cli.ts and the help's examples table lazy-load every command; only the commands the bench runs are followed.
+const LAZY_COMMANDS = {
+  files: ["packages/cli/src/cli.ts", "packages/cli/src/helpExamples.ts"],
+  specifier: /^\.\/commands\//,
+};
 
 const RUN_SCRIPT = /^bun run (?:--cwd (\S+) )?(?:--filter '?([^' ]+)'? )?([\w:-]+)$/;
 const INSTALL = /bun (?:install|run)\b|install-workspace-dependencies/;
@@ -98,7 +101,7 @@ function resolveSpecifier(from, specifier) {
 
 function imports(path) {
   const text = read(path).replace(COMMENT, "$1").replace(TYPE_ONLY, "");
-  const lazy = path === LAZY_COMMANDS.file ? LAZY_COMMANDS.specifier : null;
+  const lazy = LAZY_COMMANDS.files.includes(path) ? LAZY_COMMANDS.specifier : null;
   return [...text.matchAll(SPECIFIER)]
     .map((m) => m[1])
     .filter((specifier) => !lazy?.test(specifier))

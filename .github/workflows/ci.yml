@@ -249,7 +249,7 @@ jobs:
               - "packages/player/src/**"
               - "packages/sdk/src/**"
               - "packages/lint/src/**"
-              - "packages/cli/src/{cli,help,version}.ts"
+              - "packages/cli/src/{cli,help,helpExamples,version}.ts"
               - "packages/cli/src/renderSetupWorker*.ts"
               - "packages/cli/src/commands/{preview*,add,browser,batchRender,render}.ts"
               - "packages/cli/src/commands/render/**"
@@ -686,6 +686,9 @@ jobs:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
+      - run: bun run --filter @hyperframes/inspector build
+      - name: Prepare browser for process tests
+        run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
       - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
 
   test-support:
