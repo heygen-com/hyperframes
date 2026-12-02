@@ -1,4 +1,3 @@
-import { lookStep } from "../../auto/look.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
@@ -18,17 +17,6 @@ export default defineCommand({
   },
   args: { work: workArg, project: projectArg, json: jsonArg },
   async run({ args }) {
-    await runStep(
-      String(args.work),
-      async (work) => {
-        const looking = await lookStep(work!);
-        return {
-          ask: looking.ask,
-          effects: looking.asks.map((one) => one.id),
-          faults: looking.faults,
-        };
-      },
-      args.project,
-    );
+    await runStep("look", args);
   },
 });

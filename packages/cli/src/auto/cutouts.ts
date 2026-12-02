@@ -36,11 +36,18 @@ export function cutOutQueue(now = Date.now) {
   };
 }
 
-/** The CLI itself, as a child: the same runtime and loader this process runs on. */
-export const selfCommand = (args: string[]): [string, string[]] => [
-  process.execPath,
-  [...process.execArgv, process.argv[1] ?? "", ...args],
-];
+let cli: [string, string[]] | null = null;
+
+/** The CLI the steps call for snapshots and transcripts, when this process is not the CLI itself. */
+export const useCli = (command: string, args: string[] = []): void => {
+  cli = [command, args];
+};
+
+/** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. */
+export const selfCommand = (args: string[]): [string, string[]] =>
+  cli
+    ? [cli[0], [...cli[1], ...args]]
+    : [process.execPath, [...process.execArgv, process.argv[1] ?? "", ...args]];
 
 const TAKEN_MS = 25_000;
 const TAKEN_MB_MS = 1_000;

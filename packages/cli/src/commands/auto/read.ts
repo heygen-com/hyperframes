@@ -1,10 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { readStep } from "../../auto/read.js";
-import { Work } from "../../auto/work.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, runStep, status } from "./shared.js";
+import { jsonArg, runStep } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -43,29 +39,6 @@ export default defineCommand({
     json: jsonArg,
   },
   async run({ args }) {
-    const project = resolve(String(args.project ?? "."));
-    const dir = resolve(String(args.out ?? resolve(project, ".hyperframes", "auto")));
-    await runStep(null, async () => {
-      const work = await Work.create(
-        dir,
-        {
-          project,
-          library: resolve(String(args.library)),
-          clip: String(args.clip),
-          run_id: String(args["run-id"] ?? randomUUID()),
-          ...(args.style ? { style: String(args.style) } : {}),
-        },
-        status,
-      );
-      try {
-        return {
-          run_id: work.state.run_id,
-          work: dir,
-          ...(await readStep(work, String(args.note ?? ""))),
-        };
-      } finally {
-        await work.close();
-      }
-    });
+    await runStep("read", args);
   },
 });

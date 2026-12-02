@@ -1,10 +1,14 @@
 // What every `hyperframes auto` step shares: one JSON object on stdout, ok or refused with the reason a model is told, and
 // progress on stderr.
-import { resolve } from "node:path";
 import { terminalText } from "@hyperframes/core";
-import { Refused } from "../../auto/refused.js";
-import { Work } from "../../auto/work.js";
-import { failCommand } from "../../utils/commandResult.js";
+import {
+  failureOf,
+  type StepArgs,
+  type StepName,
+  StepUsageError,
+  stepOutput,
+} from "../../auto/stepCommands.js";
+import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 
 export const workArg = {
@@ -26,30 +30,13 @@ export const jsonArg = {
 
 const status = (message: string) => console.error(terminalText(message));
 
-/** Runs one step on a work folder; a refusal is an answer the model is asked again with. */
-export async function runStep(
-  dir: string | null,
-  step: (work: Work | null) => Promise<object>,
-  project?: unknown,
-): Promise<void> {
-  const at = typeof project === "string" && project ? resolve(project) : undefined;
-  const work = dir ? await Work.open(dir, status, at).catch((err: unknown) => err) : null;
+/** Runs one step and prints its one JSON object; a refusal is an answer the model is asked again with. */
+export async function runStep(name: StepName, args: StepArgs): Promise<void> {
   try {
-    if (work instanceof Error) throw work;
-    console.log(JSON.stringify({ ok: true, ...(await step(work instanceof Work ? work : null)) }));
+    console.log(JSON.stringify({ ok: true, ...(await stepOutput(name, args, status)) }));
   } catch (err) {
-    const message = normalizeErrorMessage(err);
-    console.log(
-      JSON.stringify(
-        err instanceof Refused
-          ? { ok: false, refused: message, error: { code: "refused", message } }
-          : { ok: false, error: { code: "runtime_error", message } },
-      ),
-    );
+    if (err instanceof StepUsageError) throw new CliUsageError(err.message);
+    console.log(JSON.stringify(failureOf(err, normalizeErrorMessage(err))));
     failCommand(1, err);
-  } finally {
-    if (work instanceof Work) await work.close();
   }
 }
-
-export { status };

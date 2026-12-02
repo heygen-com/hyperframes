@@ -1,4 +1,3 @@
-import { faultsStep } from "../../auto/look.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
@@ -18,6 +17,6 @@ export default defineCommand({
   },
   args: { work: workArg, project: projectArg, json: jsonArg },
   async run({ args }) {
-    await runStep(String(args.work), async (work) => faultsStep(work!), args.project);
+    await runStep("faults", args);
   },
 });
