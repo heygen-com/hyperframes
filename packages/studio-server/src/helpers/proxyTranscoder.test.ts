@@ -723,7 +723,9 @@ describe("resolveProxy on a source that changes", () => {
               file.write = (async (...rest: []) => (
                 await wait(), was.write.apply(file, rest)
               )) as never;
-            if (phase === "close") file.close = async () => (await wait(), was.close.call(file));
+            const isFinalClose = process.platform === "win32" ? args[1] === "r" : args[1] !== "r";
+            if (phase === "close" && isFinalClose)
+              file.close = async () => (await wait(), was.close.call(file));
             if (phase === "createReadStream")
               file.createReadStream = ((options: object) =>
                 Readable.from(
@@ -2481,6 +2483,90 @@ describe("resolveProxy", () => {
         const [, exitSignal] = child!.exitCode === null ? await once(child!, "exit") : [];
         expect(exitSignal).toBe("SIGKILL");
       },
+    );
+
+    // fails without the fix: HDR probes had no abort signal and held the child, lock, and slot.
+    it.skipIf(process.platform === "win32")(
+      "kills an in-flight HDR colour probe and cleans up the staged input when its last caller leaves",
+      async () => {
+        let probeChild: ChildProcess | undefined;
+        let probeStarted = () => {};
+        const started = new Promise<void>((resolve) => (probeStarted = resolve));
+        const spawnStub = (_command: string, args: string[], options?: SpawnOptions) => {
+          if (args.includes("-filters")) {
+            const proc = Object.assign(new EventEmitter(), {
+              stdout: new EventEmitter(),
+              stderr: new EventEmitter(),
+              kill: vi.fn(),
+            }) as FakeProc;
+            queueMicrotask(() => {
+              proc.stdout.emit("data", Buffer.from(" ... zscale\n ... tonemap\n"));
+              proc.emit("close", 0);
+            });
+            return proc;
+          }
+          probeChild = realSpawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options);
+          probeStarted();
+          return probeChild as unknown as FakeProc;
+        };
+        vi.resetModules();
+        vi.doMock("@hyperframes/core/preview-proof", () => ({
+          previewToken: () => "a".repeat(64),
+        }));
+        vi.doMock("node:child_process", () => ({
+          spawn: spawnStub,
+          default: { spawn: spawnStub },
+        }));
+        vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
+          findFfBinary: () => FFMPEG_PATH,
+        }));
+        vi.doMock("./mediaMetadata.js", async (importOriginal) => {
+          const actual = await importOriginal<typeof import("./mediaMetadata.js")>();
+          return {
+            ...actual,
+            probeMediaMetadata: async () => ({
+              kind: "video",
+              color: {
+                dynamicRange: "hdr",
+                hdrTransfer: "pq",
+                label: "HDR PQ",
+                isHdr: true,
+                codecName: "hevc",
+              },
+              durationSeconds: 4,
+              streams: ["video:hevc"],
+            }),
+          };
+        });
+        const { resolveProxy } = await import("./proxyTranscoder.js");
+        const projectDir = tmpProject();
+        const clip = clips(projectDir, ["hdr"]);
+        const leaving = new AbortController();
+        try {
+          const pending = resolveProxy(projectDir, clip.hdr!, "h264", undefined, {
+            signal: leaving.signal,
+          });
+          await started;
+          leaving.abort();
+          await expect(pending).rejects.toBe(leaving.signal.reason);
+          const [, exitSignal] =
+            probeChild!.exitCode === null && probeChild!.signalCode === null
+              ? await once(probeChild!, "exit")
+              : [probeChild!.exitCode, probeChild!.signalCode];
+          expect(exitSignal).toBe("SIGKILL");
+          await vi.waitFor(() =>
+            expect(
+              readdirSync(join(projectDir, ".transcode-cache")).filter((n) => n.startsWith(".in-")),
+            ).toEqual([]),
+          );
+        } finally {
+          if (probeChild && probeChild.exitCode === null && probeChild.signalCode === null) {
+            probeChild.kill("SIGKILL");
+          }
+        }
+      },
+      10_000,
     );
   });
 

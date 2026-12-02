@@ -57,6 +57,9 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     const mocked = { spawn: ffmpegThatWrites(projectDir) };
     return { ...mocked, default: mocked };
   });
+  vi.doMock("./windowsReadLock.js", () => ({
+    acquireWindowsReadLock: async () => ({ isHeld: () => true, release: async () => {} }),
+  }));
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
   vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -100,6 +103,8 @@ function project() {
 afterEach(() => {
   vi.doUnmock("node:fs");
   vi.doUnmock("node:fs/promises");
+  vi.doUnmock("node:child_process");
+  vi.doUnmock("./windowsReadLock.js");
   vi.resetModules();
 });
 

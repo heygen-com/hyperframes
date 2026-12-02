@@ -854,12 +854,13 @@ async function buildVideoFilter(
   keepsAlpha: boolean,
   box: PreviewProxyBox | undefined,
   probeRunner?: FfprobeRunner,
+  signal?: AbortSignal,
 ): Promise<string> {
   const { hdrTransfer } = metadata.color;
   const toneMap = (hdrTransfer === "pq" || hdrTransfer === "hlg") && !keepsAlpha;
   if (toneMap) await ensureHdrFilters(ffmpegPath);
   const firstFrame = toneMap
-    ? await probeFirstFrameColour(sourcePath, metadata.color.codecName, probeRunner)
+    ? await probeFirstFrameColour(sourcePath, metadata.color.codecName, probeRunner, signal)
     : {};
   const evenScale = proxyScaleFilter(box);
   const pixelFormat = keepsAlpha ? "yuva420p" : "yuv420p";
@@ -900,13 +901,15 @@ async function withBoundInput<T>(
 function boundProbeRunner(source: CheckedInput): FfprobeRunner {
   return (command, args, options) =>
     withBoundInput(source, (inputPath, extraFd) => {
+      options?.signal?.throwIfAborted();
       const boundArgs = args.map((arg) => (arg === source.path ? inputPath : arg));
-      return new Promise((resolvePromise) => {
+      return new Promise((resolvePromise, rejectPromise) => {
         const proc = spawn(command, boundArgs, {
           stdio:
             extraFd !== undefined
               ? ["ignore", "pipe", "pipe", extraFd]
               : ["ignore", "pipe", "pipe"],
+          killSignal: "SIGKILL",
           signal: options?.signal,
           windowsHide: true,
         });
@@ -914,31 +917,43 @@ function boundProbeRunner(source: CheckedInput): FfprobeRunner {
         let stdout = "";
         let stderr = "";
         let overflowed = false;
+        let settled = false;
         let timer: NodeJS.Timeout | undefined;
         if (options?.timeout) {
           timer = setTimeout(() => proc.kill("SIGKILL"), options.timeout);
           timer.unref();
         }
-        proc.stdout?.on("data", (chunk: Buffer) => {
-          stdout += chunk.toString();
-          if (stdout.length > maxBuffer) {
+        const append = (chunk: Buffer, target: "out" | "err") => {
+          if (target === "out") stdout += chunk.toString();
+          else stderr += chunk.toString();
+          if (stdout.length > maxBuffer || stderr.length > maxBuffer) {
             overflowed = true;
             proc.kill("SIGKILL");
           }
-        });
-        proc.stderr?.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString();
-          if (stderr.length > maxBuffer) {
-            overflowed = true;
-            proc.kill("SIGKILL");
-          }
-        });
+        };
+        proc.stdout?.on("data", (chunk: Buffer) => append(chunk, "out"));
+        proc.stderr?.on("data", (chunk: Buffer) => append(chunk, "err"));
         proc.on("error", (error: NodeJS.ErrnoException) => {
+          if (settled) return;
+          if (options?.signal?.aborted || error.name === "AbortError") {
+            if (proc.exitCode === null && proc.signalCode === null) return;
+            settled = true;
+            clearTimeout(timer);
+            rejectPromise(options?.signal?.reason ?? error);
+            return;
+          }
+          settled = true;
           clearTimeout(timer);
           resolvePromise({ status: null, stdout: "", stderr: "", error });
         });
         proc.on("close", (code) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
+          if (options?.signal?.aborted) {
+            rejectPromise(options.signal.reason);
+            return;
+          }
           resolvePromise({ status: overflowed ? 1 : (code ?? 1), stdout, stderr });
         });
       });
@@ -976,6 +991,7 @@ async function runFfmpeg(
     keepsAlpha,
     box,
     boundProbeRunner(source),
+    signal,
   );
   const alphaDecoder = keepsAlpha ? alphaDecoderFor(metadata.color.codecName) : null;
   const decoderArgs = alphaDecoder ? ["-c:v", alphaDecoder] : [];
@@ -1637,7 +1653,7 @@ async function makeStill(
     throw new StillPastEndError();
   }
   const toJpegMatrix = `colorspace=all=bt709:iall=bt709:ispace=${browserMatrixOf(metadata.color.colorSpace)}:space=bt470bg`;
-  const filter = `${await buildVideoFilter(ffmpegPath, source.sourcePath, metadata, false, box)},${toJpegMatrix}`;
+  const filter = `${await buildVideoFilter(ffmpegPath, source.sourcePath, metadata, false, box, undefined, signal)},${toJpegMatrix}`;
   mkdirWithinProject(source.projectDir, dirname(cachePath));
   const tempPath = join(dirname(cachePath), `.tmp-${randomUUID()}-${basename(cachePath)}`);
   try {

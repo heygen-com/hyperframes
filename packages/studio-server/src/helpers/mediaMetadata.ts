@@ -206,6 +206,7 @@ export async function probeFirstFrameColour(
   filePath: string,
   codec?: string,
   runner: FfprobeRunner = execFileRunner,
+  signal?: AbortSignal,
 ): Promise<ToneMapFrameColour> {
   const ffmpegPath =
     findFfBinary("ffmpeg", { configuredMustExist: true }) ??
@@ -217,16 +218,18 @@ export async function probeFirstFrameColour(
     {
       timeout: 15_000,
       maxBuffer: 1024 * 1024,
+      signal,
     },
   );
   const first = result.status === 0 ? parseFirstFrameColour(String(result.stderr)) : {};
-  if (result.status !== 0 || !readsKeyframeTransfers(first)) return first;
+  if (result.status !== 0 || !readsKeyframeTransfers(first) || signal?.aborted) return first;
   const keyframes = await runner(
     ffmpegPath,
     [...mediaInputArgs(filePath), ...keyframeTransferArgs(filePath, codec)],
     {
       timeout: 30_000,
       maxBuffer: 8 * 1024 * 1024,
+      signal,
     },
   );
   const keyframeTransfers =
