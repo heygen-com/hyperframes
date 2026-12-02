@@ -29,7 +29,7 @@ import {
   type Placed,
   sheetText,
 } from "./plan.js";
-import { check, placements } from "./placements.js";
+import { check, chosenRows, placements } from "./placements.js";
 import { lightSaid } from "./clip.js";
 import { faceIn, faceSaid, handsSaid, noFingers } from "./said.js";
 import { type Ask, imagePart } from "./read.js";
@@ -72,7 +72,10 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     seconds: clip.seconds,
     most: mostFor(clip.seconds),
     again: AGAIN_SECONDS,
-    fingers: noFingers(await work.motion()),
+    fingers: await noFingers(
+      chosenRows([...listOf(given.placements), ...spares], await work.effects()),
+      (a, b) => work.handsIn(a, b),
+    ),
     shots: await work.shots(),
   };
   let { given: right, said } = mended(given, rules);
@@ -143,7 +146,7 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
         `stills of these seconds: at clip seconds ${(stills.get(p.id) ?? []).join(", ")}`,
         faceSaid(faceIn(motion, clip, p.start, p.end)),
         wantsHands(p.effect.meta, listOf(objectOf(p.effect.meta.footage).needs).map(String)) &&
-          handsSaid(motion, p),
+          handsSaid(await work.handsIn(p.start, p.end), p),
         WITHOUT[p.effect.id],
         lights.get(p.id),
         !inside.length &&

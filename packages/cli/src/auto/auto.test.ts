@@ -19,8 +19,10 @@ import { answerIn } from "./steps.js";
 import { g, isObject, jsonIn } from "./json.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
+import type { Motion } from "./motion.js";
 import { emptied, partsOf, type Placed } from "./plan.js";
 import { captionLayers, type CaptionPick, type Preset, styleWrong } from "./preset.js";
+import { faceIn, fingersSaid, noFingers } from "./said.js";
 import type { Word } from "./words.js";
 
 const effect = (id: string, slots: string[] = ["main"]): Effect => ({
@@ -380,5 +382,61 @@ describe("autoBaseUrl", () => {
     expect(autoBaseUrl("https://elsewhere.test/", "https://api.heygen.com")).toBe(
       "https://elsewhere.test",
     );
+  });
+});
+
+describe("hands read only where a chosen effect follows them", () => {
+  const motion = (extra: Partial<Motion>): Motion => ({
+    said: "",
+    hands: true,
+    heads: [],
+    moves: [],
+    fingers: [],
+    ...extra,
+  });
+  const counting = { ...effect("count"), meta: { follows: { a: { of: "index" } } } };
+
+  it("reads the hands in a finger effect's own seconds and no others", async () => {
+    const asked: number[][] = [];
+    const fingers = await noFingers(
+      [
+        { effect: counting, start: 4, end: 6 },
+        { effect: effect("title"), start: 10, end: 12 },
+      ],
+      async (from, to) => {
+        asked.push([from, to]);
+        return motion({
+          fingers: [
+            [4.2, 2],
+            [4.6, 2],
+            [5, 2],
+          ],
+        });
+      },
+    );
+    expect(asked).toEqual([[4, 6]]);
+    expect(fingers(counting, 4, 6)).toBe(false);
+    expect(fingers(effect("title"), 10, 12)).toBe(false);
+  });
+
+  it("refuses a finger effect where its seconds were read and none is up, and leaves seconds not read alone", async () => {
+    const fingers = await noFingers([{ effect: counting, start: 4, end: 6 }], async () =>
+      motion({}),
+    );
+    expect(fingers(counting, 4, 6)).toBe(true);
+    expect(fingers(counting, 20, 22)).toBe(false);
+  });
+
+  it("finds the head from a sample a second apart, and says nothing of fingers before they are read", () => {
+    const heads = motion({
+      hands: false,
+      heads: [
+        [3, 0.5, 0.3, 0.2],
+        [4, 0.5, 0.3, 0.2],
+      ],
+    });
+    expect(faceIn(heads, { width: 1080, height: 1920 }, 3.4, 3.6)).not.toBeNull();
+    expect(faceIn(heads, { width: 1080, height: 1920 }, 6, 7)).toBeNull();
+    expect(fingersSaid(heads)).toBe("");
   });
 });

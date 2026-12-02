@@ -1,9 +1,9 @@
-// Where the clip's hands and head are across the whole of it, read window by window at a few frames a second: what the plan
-// is told of the hands, the head box every text keeps clear of, and where fingers are held up to count.
+// Where the person is: the head across the whole clip, read about once a second before the plan, for the box every text
+// keeps clear of; the hands and raised fingers only in the seconds of an effect chosen to follow them.
 import { faceBoxes, faceSummary } from "../measure/face.js";
 import { probeVideo } from "../measure/media.js";
 import type { BodyReader } from "./body.js";
-import { MAX_SECONDS } from "./body.js";
+import { longestRead } from "./body.js";
 import { g, isObject, type Json, type JsonObject, listOf, objectOf, round } from "./json.js";
 import {
   boxes,
@@ -22,11 +22,13 @@ import {
 
 // Enough frames a second to see that a hand is up or moving; the seconds an effect plays on are measured closely later.
 const FPS = 5;
+const HEAD_FPS = 1;
 const GAP_SECONDS = 0.5;
 const MOVES = 40;
 
 export interface Motion extends JsonObject {
   said: string;
+  hands: boolean;
   /** [t, x, y, width] of the head where the skeleton saw it. */
   heads: number[][];
   moves: Move[];
@@ -37,6 +39,7 @@ export interface Motion extends JsonObject {
 export const isMotion = (value: Json): value is Motion =>
   isObject(value) &&
   typeof value.said === "string" &&
+  typeof value.hands === "boolean" &&
   Array.isArray(value.heads) &&
   Array.isArray(value.moves) &&
   Array.isArray(value.fingers);
@@ -90,40 +93,69 @@ function stretches(tracked: Tracked, at: number, before: number[][]): number[][]
   return out;
 }
 
-function said(read: number, hands: number[][], moves: Move[], duration: number): string {
-  if (!read)
-    return "Where the hands are could not be read across the clip: judge it by the stills, and by what step plan says of the seconds.";
+const NOT_READ =
+  "The hands are not read before the plan: see in the stills where a hand is up, moving or counting on its fingers. An effect that follows a hand or labels raised fingers is checked against the hands in its own seconds once it is chosen.";
+
+function said(hands: number[][], moves: Move[]): string {
   const shown = hands.map(([a = 0, b = 0]) => `${g(a)}-${g(b)}`).join(", ") || "none";
   const fast =
     moves
       .map((m) => `${m.hand === "L" ? "left" : "right"} ${g(m.from_s)}-${g(m.to_s)}`)
       .join("; ") || "none";
-  const part = read >= duration - 0.2 ? "" : ` Only the first ${g(read)} s are read so far.`;
-  return `Hands seen, in seconds of the clip: ${shown}. Fast hand moves: ${fast}.${part}`;
+  return `Hands seen, in seconds of the clip: ${shown}. Fast hand moves: ${fast}.`;
 }
 
-/** The hands, heads and raised fingers across the whole clip. */
-export async function readMotion(
+function windows(from: number, to: number, fps: number): [number, number][] {
+  const span = longestRead(fps);
+  const out: [number, number][] = [];
+  for (let at = from; at === from || at < to - 0.2; at += span)
+    out.push([at, Math.min(to, at + span)]);
+  return out;
+}
+
+function headsOf(pose: Tracked["pose"], at: number, fps: number): number[][] {
+  const out: number[][] = [];
+  (pose ?? []).forEach((frame, k) => {
+    const head = frame.head;
+    if (head && head.length >= 7 && (head[6] ?? 0) >= SEEN)
+      out.push([
+        round(at + k / fps, 2),
+        head[0] ?? 0,
+        head[1] ?? 0,
+        round(Math.abs((head[2] ?? 0) - (head[4] ?? 0)), 4),
+      ]);
+  });
+  return out;
+}
+
+export async function readHeads(
   reader: BodyReader,
   clip: string,
   seconds: number,
+): Promise<Motion> {
+  const spans = windows(0, seconds, HEAD_FPS);
+  const read = await Promise.all(spans.map(([a, b]) => reader.read(clip, a, b, HEAD_FPS, false)));
+  const heads = spans.flatMap(([at], n) => headsOf(read[n]!.pose, at, HEAD_FPS));
+  return { said: NOT_READ, hands: false, heads, moves: [], fingers: [] };
+}
+
+/** The hands, heads and raised fingers from `from` to `to` s of the clip, a few frames a second. */
+export async function readMotion(
+  reader: BodyReader,
+  clip: string,
+  from: number,
+  to: number,
   width: number,
   height: number,
 ): Promise<Motion> {
-  const starts: number[] = [];
-  for (let k = 0; k <= Math.floor((seconds - 0.2) / MAX_SECONDS); k += 1)
-    starts.push(k * MAX_SECONDS);
-  const windows = await Promise.all(
-    starts.map((at) => reader.read(clip, at, Math.min(seconds, at + MAX_SECONDS), FPS)),
-  );
-  let read = 0;
+  const spans = windows(from, to, FPS);
+  const read = await Promise.all(spans.map(([a, b]) => reader.read(clip, a, b, FPS)));
   let hands: number[][] = [];
   let moves: Move[] = [];
   const heads: number[][] = [];
   const held: number[][] = [];
-  starts.forEach((at, n) => {
-    const body = windows[n]!;
-    const end = Math.min(seconds, at + MAX_SECONDS);
+  spans.forEach(([at, end], n) => {
+    const body = read[n]!;
     const tracked: Tracked = {
       seconds: end - at,
       fps: FPS,
@@ -141,21 +173,11 @@ export async function readMotion(
       const count = Math.max(0, ...frame.map((hand) => raised(hand, height / width).size));
       if (count) held.push([round(at + k / FPS, 2), count]);
     });
-    body.pose.forEach((pose, k) => {
-      const head = pose.head;
-      if (head && head.length >= 7 && (head[6] ?? 0) >= SEEN)
-        heads.push([
-          round(at + k / FPS, 2),
-          head[0] ?? 0,
-          head[1] ?? 0,
-          round(Math.abs((head[2] ?? 0) - (head[4] ?? 0)), 4),
-        ]);
-    });
-    read = round(end, 2);
+    heads.push(...headsOf(body.pose, at, FPS));
     hands = stretches(tracked, at, hands);
     moves = [...moves, ...shifted].slice(0, MOVES);
   });
-  return { said: said(read, hands, moves, seconds), heads, moves, fingers: held };
+  return { said: said(hands, moves), hands: true, heads, moves, fingers: held };
 }
 
 /** Whether the effect rides or answers a hand. */

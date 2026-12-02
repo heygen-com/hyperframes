@@ -11,7 +11,7 @@ import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
-import { isMotion, type Motion, readMotion } from "./motion.js";
+import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
 import { type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
@@ -29,6 +29,7 @@ export class Work {
   private clipKept: Clip | null = null;
   private wordsKept: Word[] | null = null;
   private motionKept: Motion | null = null;
+  private readonly handsKept = new Map<string, Promise<Motion>>();
   private readerKept: BodyReader | null = null;
   private presetKept: Preset | null | undefined = undefined;
 
@@ -124,12 +125,30 @@ export class Work {
       }
     }
     const clip = await this.clip();
-    const made = await this.timed("hands", () =>
-      readMotion(this.reader, clip.path, clip.seconds, clip.width, clip.height),
-    );
+    const made = await this.timed("heads", () => readHeads(this.reader, clip.path, clip.seconds));
     await this.write("motion.json", made);
     this.motionKept = made;
     return made;
+  }
+
+  handsIn(from: number, to: number): Promise<Motion> {
+    const key = `${from}-${to}`;
+    const kept = this.handsKept.get(key);
+    if (kept) return kept;
+    const reading = this.clip().then((clip) =>
+      this.timed("hands", () =>
+        readMotion(
+          this.reader,
+          clip.path,
+          from,
+          Math.min(to, clip.seconds),
+          clip.width,
+          clip.height,
+        ),
+      ),
+    );
+    this.handsKept.set(key, reading);
+    return reading;
   }
 
   async shots(): Promise<number[]> {
