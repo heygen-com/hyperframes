@@ -29,7 +29,8 @@ const pause = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
   });
 
-/** `post` through the gate, sent again after the wait the service names while it answers 429, for up to five minutes. */
+/** `post` through the gate, sent again after the wait the service names while it answers 429, for up to five minutes; the
+ * slot is held through the wait, so the run never opens more than the gate allows. */
 export async function whenFree(
   gate: Gate,
   post: () => Promise<Response>,

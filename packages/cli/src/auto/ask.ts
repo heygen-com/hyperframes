@@ -34,7 +34,7 @@ export interface Answer {
 
 /** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
 export interface Asker {
-  ask(request: AskRequest, tried?: (failed: JsonObject) => Promise<void>): Promise<Answer>;
+  ask(request: AskRequest): Promise<Answer>;
 }
 
 /** A failure the person has to act on: the run stops with it. */
@@ -162,7 +162,7 @@ export async function asked<T>(
         `${JSON.stringify({ job: label, attempt, ...line, ok: false })}\n`,
       );
     const answer: Answer = await asker
-      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused }, failed)
+      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused })
       .catch(async (err: unknown) => {
         await failed({
           error: err instanceof AskError ? err.code : "error",

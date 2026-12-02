@@ -2092,10 +2092,11 @@ npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt 
 
 `--library` is a folder of effects (each with `effect.json`, `SKILL.md` and
 `template/`), with `looks/`, `styles/` and, for `--style <id>`, a preset at
-`presets/<id>/`. `run` reads the clip on your machine (words, stills, hands and
-head, shots), asks HeyGen's Auto service to choose and fit the effects, sends
-the seconds that need you cut out to HeyGen, and looks at each effect as it
-plays to put right what is broken. It uses your HeyGen login, like the other
+`presets/<id>/`. `run` reads the clip on your machine (words, stills, the
+head, shots, and the hands only where a chosen effect follows them), asks
+HeyGen's Auto service to choose and fit the effects, and sends the seconds that
+need you cut out to HeyGen. With `--look` it also looks at each effect as it
+plays and puts right what is broken; without it, that round is skipped. It uses your HeyGen login, like the other
 cloud commands, and spends credits on your plan.
 
 With `--json`, `run` prints one event per line:
@@ -2106,6 +2107,7 @@ With `--json`, `run` prints one event per line:
 | `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
 | `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
 | `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
+| `{"type":"beat","seconds":N}` | every 10 s while the run goes on |
 
 The same run in steps, each offline, its input and output files in one work
 folder, for a server that makes the model calls itself:

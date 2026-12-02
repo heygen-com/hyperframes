@@ -79,9 +79,19 @@ export async function noFingers(
   rows: { effect: Effect; start: number; end: number }[],
   handsIn: (from: number, to: number) => Promise<Motion>,
 ): Promise<(effect: Effect, from: number, to: number) => boolean> {
-  const riding = rows.filter((row) => ridesFingers(row.effect));
-  const read = await Promise.all(riding.map((row) => handsIn(row.start, row.end)));
-  const up = read.flatMap(fingersUp);
+  const asked = rows.filter(
+    (row) => ridesFingers(row.effect) && row.start >= 0 && row.start < row.end,
+  );
+  const read = await Promise.all(
+    asked.map((row) =>
+      handsIn(row.start, row.end).then(
+        (motion) => ({ row, motion }),
+        () => null,
+      ),
+    ),
+  );
+  const riding = read.filter((one) => one !== null).map((one) => one.row);
+  const up = read.flatMap((one) => (one ? fingersUp(one.motion) : []));
   return (effect, from, to) =>
     ridesFingers(effect) &&
     riding.some((row) => row.start <= from + 1e-6 && row.end >= to - 1e-6) &&

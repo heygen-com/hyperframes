@@ -12,6 +12,7 @@ import {
   MOST_ASKS,
 } from "./ask.js";
 import { Refused } from "./refused.js";
+import { placements } from "./placements.js";
 import { type Clip, wordsOf } from "./clip.js";
 import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
@@ -549,5 +550,38 @@ describe("BodyReader.read", () => {
     };
     await Promise.all(Array.from({ length: 5 }, (_, k) => reader.read("c.mp4", k, k + 1, 5)));
     expect(most).toBe(1);
+  });
+});
+
+describe("placements with a finger effect on seconds the hands cannot be read on", () => {
+  it("refuses with the fault in the seconds, for the model to put right", async () => {
+    const count: Effect = {
+      id: "count",
+      name: "Count",
+      folder: "",
+      meta: { follows: { label: { of: "index" } } },
+      skill: "",
+      template: "",
+      slots: [],
+      needs: [],
+      min: 1,
+      usual: 2,
+      max: 5,
+    };
+    const work = {
+      clip: async () => ({ path: "c.mp4", seconds: 20, width: 1920, height: 1080 }),
+      words: async () => [],
+      effects: async () => new Map([["count", count]]),
+      shots: async () => [],
+      styles: async () => [],
+      preset: null,
+      handsIn: async () => {
+        throw new Error("the body is read 15 s at a time at 5 frames a second");
+      },
+    } as unknown as Work;
+    const given = { placements: [{ effect: "count", start: 12, end: 10 }] };
+    const thrown = await placements(given, work, true).catch((err: unknown) => err);
+    expect(thrown).toBeInstanceOf(Refused);
+    expect(String((thrown as Error).message)).toContain("outside the clip");
   });
 });
