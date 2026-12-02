@@ -1241,6 +1241,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     allowedHosts,
     sandboxThumbnailCaptures: true,
     sandboxDirectOpens: true,
+    refuseOtherSitesPlainFileLoads: true,
   });
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);
