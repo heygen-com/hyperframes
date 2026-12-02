@@ -172,6 +172,11 @@ function shownBox(el: HTMLMediaElement, scale: number): PreviewProxyBox | null {
   );
 }
 
+export function pausedFrameMaxWidth(el: HTMLVideoElement): number | undefined {
+  if (displayScale === null) return undefined;
+  return shownBox(el, displayScale)?.width;
+}
+
 /** The host reports how large it shows this document; copies too small for it are replaced. */
 export function setProxyDisplayScale(scale: number): void {
   if (!(scale > 0) || !Number.isFinite(scale)) return;

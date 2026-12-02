@@ -1021,6 +1021,20 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.getTime()).toBe(3.5);
     expect(adapter.isPlaying()).toBe(true);
   });
+
+  it("posts seekMode drag on unsettled seeks and commit on settled or plain seeks", () => {
+    const { iframe, posted } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.seek(1.5, { settled: false });
+    adapter.seek(2.5, { settled: true });
+    adapter.seek(3.5);
+    expect(posted).toEqual([
+      expect.objectContaining({ action: "seek", timeSeconds: 1.5, seekMode: "drag" }),
+      expect.objectContaining({ action: "seek", timeSeconds: 2.5, seekMode: "commit" }),
+      expect.objectContaining({ action: "seek", timeSeconds: 3.5 }),
+    ]);
+    expect(posted[2]).not.toHaveProperty("seekMode");
+  });
 });
 
 describe("a display read asked while a gesture is held", () => {
