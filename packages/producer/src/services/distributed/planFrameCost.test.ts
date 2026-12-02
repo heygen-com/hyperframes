@@ -13,7 +13,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
   createFrameLookupTable: () => null,
   captureFrameToBuffer: async (_session: unknown, frameIndex: number) => {
     state.captured.push(frameIndex);
-    return { captureTimeMs: state.frames.shift() ?? 300 };
+    return { buffer: Buffer.alloc(1), captureTimeMs: state.frames.shift() ?? 300 };
   },
 }));
 vi.mock("../fileServer.js", async (importOriginal) => ({
