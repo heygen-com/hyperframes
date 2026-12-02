@@ -1,7 +1,8 @@
 // The offline steps of `hyperframes auto` as one dispatch over plain flag values: the CLI's commands and the
 // stand-alone steps bundle both run a step through here, so they answer the same JSON.
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { faultsStep, finishStep, lookStep } from "./look.js";
 import { readStep } from "./read.js";
 import { Refused } from "./refused.js";
@@ -118,8 +119,13 @@ export async function stepOutput(
 ): Promise<object> {
   if (name === "read") return readOutput(args, status);
   if (name === "place") partOf(args);
+  const dir = resolve(needed(args, "work"));
+  if (!existsSync(join(dir, "state.json")))
+    throw new StepUsageError(
+      `${dir} is not an Auto work folder: run \`hyperframes auto read\` first`,
+    );
   const project = given(args, "project");
-  const work = await Work.open(resolve(needed(args, "work")), status, project && resolve(project));
+  const work = await Work.open(dir, status, project && resolve(project));
   try {
     return await onWork(name, args, work);
   } finally {

@@ -1,6 +1,7 @@
 // `hyperframes auto`'s offline steps on their own, for a sandbox that runs them as one bundled file without the
 // whole CLI: `node auto-steps.mjs <step> [flags]`. Each prints the same JSON object as `hyperframes auto <step>`.
-// Snapshots and transcripts still come from a HyperFrames CLI: HF_AUTO_CLI names it, else `hyperframes` on PATH.
+// Snapshots and transcripts still come from a HyperFrames CLI: HF_AUTO_CLI names it, else `hyperframes` on PATH, so pin
+// that CLI beside the bundle. `read` downloads hand and pose tracking into the cache on first use: ship it offline.
 import { parseArgs } from "node:util";
 import { useCli } from "./auto/cutouts.js";
 import {
@@ -63,4 +64,5 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-process.exitCode = await main(process.argv.slice(2));
+const code = await main(process.argv.slice(2));
+process.stdout.write("", () => process.exit(code));

@@ -39,15 +39,15 @@ describe.each([
 
 describe("every step after read takes --project <dir>", () => {
   it.each([
-    ["parts", partsCommand],
-    ["place", placeCommand],
-    ["cutout", cutoutCommand],
-    ["look", lookCommand],
-    ["faults", faultsCommand],
-    ["finish", finishCommand],
-  ])("auto %s", (path, command) => {
+    ["parts", partsCommand, ["--plan", "plan.json"]],
+    ["place", placeCommand, ["--fit", "fit-1.json"]],
+    ["cutout", cutoutCommand, ["--id", "e1", "--file", "e1.webm"]],
+    ["look", lookCommand, []],
+    ["faults", faultsCommand, []],
+    ["finish", finishCommand, []],
+  ])("auto %s", (path, command, needed) => {
     const cmd = command as unknown as CommandDef<ArgsDef>;
-    const raw = ["--work", "w", "--project", "/films/one"];
+    const raw = ["--work", "w", "--project", "/films/one", ...needed];
     expect(() => assertKnownFlags(cmd, raw, `auto ${path}`)).not.toThrow();
     expect(parseArgs(raw, cmd.args as ArgsDef).project).toBe("/films/one");
   });

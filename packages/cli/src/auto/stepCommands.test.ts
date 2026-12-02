@@ -14,6 +14,15 @@ describe("stepOutput", () => {
     );
     await expect(stepOutput("parts", {}, () => {})).rejects.toThrow("--work is needed");
   });
+
+  it("takes a --work that read did not make for the caller's mistake, not the model's", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      await expect(stepOutput("look", { work: dir }, () => {})).rejects.toThrow(StepUsageError);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("failureOf", () => {
