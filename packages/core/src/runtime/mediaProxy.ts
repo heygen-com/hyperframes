@@ -149,7 +149,6 @@ function shownBox(el: HTMLMediaElement, scale: number): PreviewProxyBox | null {
   );
 }
 
-/** Quantized display width in device pixels for paused video frame decodes, or undefined if unknown. */
 export function pausedFrameMaxWidth(el: HTMLVideoElement): number | undefined {
   if (displayScale === null) return undefined;
   return shownBox(el, displayScale)?.width;
