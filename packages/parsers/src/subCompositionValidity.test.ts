@@ -384,16 +384,33 @@ describe("holdsCompositionRoot post-delete reachability invariant", () => {
     expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), srcRefs)).toBe(true);
     expect(holdsCompositionRoot(document, findByIdDeep(document, "clip"), srcRefs)).toBe(false);
 
+    const sharedIndex = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="a" data-composition-src="compositions/a.html"></div><div data-composition-id="b" data-composition-src="compositions/b.html"></div></div></body></html>`;
+    const sharedSibling = `<!doctype html><html><body><div id="b" data-composition-id="b"><div data-composition-id="child"></div></div></body></html>`;
     const inlineRefs = collectExternalCompositionReferences(
       "compositions/a.html",
       new Map([
-        ["other.html", referrerInline],
+        ["index.html", sharedIndex],
+        ["compositions/b.html", sharedSibling],
         ["compositions/a.html", sceneHtml],
       ]),
       parseDoc,
     );
     expect(inlineRefs.externalMountIds?.has("child")).toBe(true);
     expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), inlineRefs)).toBe(true);
+
+    const unrelatedRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([
+        ["unrelated.html", referrerInline],
+        ["compositions/a.html", sceneHtml],
+      ]),
+      parseDoc,
+    );
+    expect(unrelatedRefs.externallyReferenced).toBe(false);
+    expect(unrelatedRefs.externalMountIds?.has("child")).toBe(false);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), unrelatedRefs)).toBe(
+      false,
+    );
 
     const standaloneRefs = collectExternalCompositionReferences(
       "compositions/a.html",

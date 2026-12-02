@@ -78,4 +78,28 @@ describe("cross-file template reachability on delete", () => {
     expect(after).not.toContain('id="nested"');
     expect(after).toContain('data-composition-id="a"');
   });
+
+  // fails without the fix: nested project-root-relative data-composition-src was resolved against compositions/.
+  it("refuses deleting a wrapper referenced via a nested project-root-relative path in a 3-file project", async () => {
+    const indexHtml = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="mid" data-composition-src="compositions/middle.html"></div></div></body></html>`;
+    const middleHtml = `<!doctype html><html><body><div id="mid" data-composition-id="mid"><div data-composition-id="child" data-composition-src="compositions/a.html"></div></div></body></html>`;
+    const { dir, removeElements } = createTwoFileProject(indexHtml);
+    writeFileSync(join(dir, "compositions", "middle.html"), middleHtml);
+
+    await removeElements("compositions/a.html", ["nested"]);
+    expect(readFileSync(join(dir, "compositions", "a.html"), "utf-8")).toBe(SCENE_WITH_LOCAL_MOUNT);
+  });
+
+  // fails without the fix: an unrelated file carrying an empty element with the same id blocked a valid delete.
+  it("does not let an unrelated file with the same composition id block deleting a local wrapper", async () => {
+    const indexHtml = `<!doctype html><html><body><div id="main" data-composition-id="main"><p>Standalone</p></div></body></html>`;
+    const unrelatedHtml = `<!doctype html><html><body><div id="other" data-composition-id="other"><div data-composition-id="child"></div></div></body></html>`;
+    const { dir, removeElements } = createTwoFileProject(indexHtml);
+    writeFileSync(join(dir, "unrelated.html"), unrelatedHtml);
+
+    await removeElements("compositions/a.html", ["nested"]);
+    const after = readFileSync(join(dir, "compositions", "a.html"), "utf-8");
+    expect(after).not.toContain('id="nested"');
+    expect(after).toContain('data-composition-id="a"');
+  });
 });

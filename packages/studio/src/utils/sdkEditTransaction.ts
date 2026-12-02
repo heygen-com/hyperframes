@@ -1,5 +1,5 @@
 import type { EditContextTarget } from "./studioFileHistory";
-import { openComposition, type Composition } from "@hyperframes/sdk";
+import { externalRefsOf, openComposition, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
 import { trackStudioEvent } from "./studioTelemetry";
 import { serializeStudioFileMutation } from "./studioFileMutationCoordinator";
@@ -173,9 +173,12 @@ function createCandidateSession(
   live: Composition,
   deps: CutoverDeps,
 ): Promise<Composition> {
-  return deps.createCandidateSession
-    ? deps.createCandidateSession(serializedBefore, live)
-    : openComposition(serializedBefore, { history: false });
+  if (deps.createCandidateSession) return deps.createCandidateSession(serializedBefore, live);
+  const externalRefs = externalRefsOf(live);
+  return openComposition(serializedBefore, {
+    history: false,
+    ...(externalRefs ? { externalRefs } : {}),
+  });
 }
 
 function candidatePublisherAvailable(
