@@ -39,20 +39,19 @@ export function ClipContentOnceShown({ hold, children }: { hold: boolean; childr
   return shown ? children : null;
 }
 
-/** A bare clip (narrower than a few pixels) keeps only the host's overlay: the anchors other UI is placed against. */
 export function renderClipChildren(
   element: TimelineElement,
   clipStyle: TrackVisualStyle,
   renderClipContent: TimelineProps["renderClipContent"],
   renderClipOverlay: TimelineProps["renderClipOverlay"],
   context: TimelineClipRenderContext = { priority: "visible", rich: false },
-  bare = false,
+  overlayOnly = false,
 ): ReactNode {
   return (
     <>
       {renderClipOverlay?.(element)}
-      {!renderClipContent && !bare && <ClipLintDot element={element} />}
-      {renderClipContent && !bare && (
+      {!renderClipContent && !overlayOnly && <ClipLintDot element={element} />}
+      {renderClipContent && !overlayOnly && (
         // The picture can paint above the trim handles, so it takes no input and presses reach them.
         // The content inherits the clip's rounded corners; the clip itself is
         // overflow-visible because keyframe diamonds hang outside its bounds.
