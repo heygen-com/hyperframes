@@ -223,6 +223,80 @@ describe("openComposition cross-file delete guard", () => {
     comp.dispose();
   });
 
+  const INDEX_REFERRING_LEAF = `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="compositions/leaf.html"></div></div></body></html>`;
+
+  /** A project whose file listing waits for `release()`, so a write can be held in validation. */
+  async function gatedProject() {
+    const inner = createMemoryAdapter();
+    await inner.write("compositions/leaf.html", LEAF_HTML);
+    let gate: Promise<void> = Promise.resolve();
+    let release = () => {};
+    const persist = {
+      read: (path: string) => inner.read(path),
+      write: (path: string, html: string) => inner.write(path, html),
+      flush: () => inner.flush(),
+      listVersions: (path: string) => inner.listVersions(path),
+      loadFrom: (path: string, key: string) => inner.loadFrom(path, key),
+      on: inner.on.bind(inner),
+      listFiles: async () => {
+        await gate;
+        return inner.listFiles!();
+      },
+    };
+    const comp = await openComposition(LEAF_HTML, {
+      persist,
+      persistPath: "compositions/leaf.html",
+    });
+    const hold = () => {
+      gate = new Promise<void>((resolve) => (release = resolve));
+    };
+    return { inner, comp, hold, release: () => release() };
+  }
+
+  const idOf = (comp: Awaited<ReturnType<typeof openComposition>>, htmlId: string) =>
+    comp.getElements().find((el) => el.attributes.id === htmlId)!.id;
+
+  // fails without the fix: refusing a held delete restored stale content over a newer edit that still reached disk.
+  it("keeps a newer edit made while a refused delete waited on validation, in memory and on disk", async () => {
+    const { inner, comp, hold, release } = await gatedProject();
+    await inner.write("index.html", INDEX_REFERRING_LEAF);
+    hold();
+    comp.removeElement(idOf(comp, "nested"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    comp.undo();
+    comp.setText(idOf(comp, "clip"), "Newer");
+    release();
+    await comp.flush();
+
+    expect(comp.serialize()).toContain("Newer");
+    expect((await inner.read("compositions/leaf.html")) ?? "").toContain("Newer");
+    comp.setText(idOf(comp, "clip"), "Later");
+    await comp.flush();
+    const saved = (await inner.read("compositions/leaf.html")) ?? "";
+    expect(saved).toContain("Later");
+    expect(saved).toContain('id="child-template"');
+    comp.dispose();
+  });
+
+  // fails without the fix: a refusal cleared the undo entry of an earlier saved edit and told no change subscriber.
+  it("keeps earlier undo entries and tells change subscribers when a refused delete is rolled back", async () => {
+    const { inner, comp } = await gatedProject();
+    comp.setText(idOf(comp, "clip"), "Saved");
+    await comp.flush();
+    await inner.write("index.html", INDEX_REFERRING_LEAF);
+    const seen: boolean[] = [];
+    comp.on("change", () => seen.push(comp.serialize().includes('id="child-template"')));
+    comp.removeElement(idOf(comp, "nested"));
+    await comp.flush();
+
+    expect(comp.serialize()).toContain('id="child-template"');
+    expect(seen.at(-1)).toBe(true);
+    expect(comp.canUndo()).toBe(true);
+    comp.undo();
+    expect(comp.serialize()).not.toContain("Saved");
+    comp.dispose();
+  });
+
   // Property check through the outermost SDK door: every can()=ok deletion keeps page root + project refs usable.
   it("preserves page root and referenced templates for every SDK-permitted deletion across placement table", async () => {
     const scenarios: Array<{

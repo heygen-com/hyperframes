@@ -30,6 +30,8 @@ export interface HistoryModule {
   canUndo(): boolean;
   canRedo(): boolean;
   clear?(): void;
+  /** Undoes only the newest undo entry `match` accepts, leaving the entries around it. */
+  revertLatest?(match: (entry: HistoryEntry) => boolean): boolean;
   dispose(): void;
 }
 
@@ -140,6 +142,17 @@ export function createHistory(session: Composition, opts: HistoryOptions = {}): 
     clear(): void {
       undoStack.length = 0;
       redoStack.length = 0;
+    },
+
+    revertLatest(match: (entry: HistoryEntry) => boolean): boolean {
+      for (let i = undoStack.length - 1; i >= 0; i--) {
+        if (!match(undoStack[i]!)) continue;
+        const [entry] = undoStack.splice(i, 1);
+        redoStack = [];
+        session.applyPatches(entry!.inversePatches, { origin: ORIGIN_APPLY_PATCHES });
+        return true;
+      }
+      return false;
     },
 
     dispose(): void {

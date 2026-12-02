@@ -68,7 +68,7 @@ import {
 } from "./engine/apply-patches.js";
 import { buildPatchEvent, pathToKey } from "./engine/patches.js";
 import { createHistory } from "./history.js";
-import type { HistoryModule } from "./history.js";
+import type { HistoryEntry, HistoryModule } from "./history.js";
 import { createPersistQueue, DEFAULT_PERSIST_PATH } from "./persist-queue.js";
 import type { PersistQueueModule } from "./persist-queue.js";
 
@@ -158,23 +158,27 @@ function createPersistWriteValidator(
   let lastPersistedHtml = initialHtml;
   return async (writePath, nextHtml) => {
     let baselineHtml = lastPersistedHtml;
+    let liveRefs: HoldsCompositionRootOptions;
     try {
       const liveFiles = await readPersistHtmlFiles(persist);
       baselineHtml = liveFiles.get(writePath) ?? lastPersistedHtml;
       liveFiles.set(writePath, baselineHtml);
-      const liveRefs = collectExternalCompositionReferences(writePath, liveFiles, parseHTMLContent);
-      session.updateExternalRefs(liveRefs);
-      sessionExternalRefs.set(session, liveRefs);
-      if (!preservesRequiredCompositionRoots(baselineHtml, nextHtml, liveRefs, parseHTMLContent)) {
-        throw new Error(
-          `Cannot save ${writePath}: deletion removes a composition root referenced by another file`,
-        );
-      }
-      lastPersistedHtml = nextHtml;
+      liveRefs = collectExternalCompositionReferences(writePath, liveFiles, parseHTMLContent);
     } catch (error) {
       session.restoreFromDurable(baselineHtml);
       throw error;
     }
+    session.updateExternalRefs(liveRefs);
+    sessionExternalRefs.set(session, liveRefs);
+    const keepsRoots = (html: string) =>
+      preservesRequiredCompositionRoots(baselineHtml, html, liveRefs, parseHTMLContent);
+    if (!keepsRoots(nextHtml)) {
+      session.rollBackRefused(keepsRoots, baselineHtml);
+      throw new Error(
+        `Cannot save ${writePath}: deletion removes a composition root referenced by another file`,
+      );
+    }
+    lastPersistedHtml = nextHtml;
   };
 }
 
@@ -272,6 +276,19 @@ class CompositionImpl implements Composition {
     this.elementsCache = null;
     this.rootsCache = null;
     this.historyModule?.clear?.();
+  }
+
+  /** After a refused write: undoes, newest first, only the removals the live document still makes, so later edits
+   * and earlier undo entries stay; restores the saved file only when history cannot. */
+  rollBackRefused(passes: (html: string) => boolean, durableHtml: string): void {
+    if (this.disposed) return;
+    const removes = (entry: HistoryEntry) => entry.inversePatches.some((p) => p.op === "add");
+    while (!passes(this.serialize())) {
+      if (this.historyModule?.revertLatest?.(removes)) continue;
+      this.restoreFromDurable(durableHtml);
+      this.changeHandlers.forEach((h) => h());
+      return;
+    }
   }
 
   _fireError(e: PersistErrorEvent): void {
