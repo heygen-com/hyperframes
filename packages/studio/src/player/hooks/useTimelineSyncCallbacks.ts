@@ -161,7 +161,6 @@ export function planShadowPromotion(
 export function resolveTimelineTotalDuration(input: {
   manifestDurationSeconds: number;
   authoredRootDurationSeconds: number;
-  /** The root's own `data-duration`, which the cap on computed lengths never applies to. */
   declaredRootSeconds?: number;
 }): number {
   return Math.max(
@@ -171,8 +170,6 @@ export function resolveTimelineTotalDuration(input: {
   );
 }
 
-/** The composition's own row length: the root's declared length first, then what the document and preview report
- *  under the loop cap; 0 when none gives one. */
 function compositionRowDuration(doc: Document | null, previewDuration: number): number {
   return (
     declaredDurationSeconds(readRootDeclaredDuration(doc)) ||
