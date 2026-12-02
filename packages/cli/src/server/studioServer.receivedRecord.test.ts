@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileContentVersion } from "@hyperframes/studio-server";
 import { historyDeps, withOwner } from "../utils/historyOwner.js";
-import { receivedFiles } from "../utils/privateProjectFile.js";
+import { receivedFiles, recordReceivedFiles } from "../utils/privateProjectFile.js";
 import { contentHash } from "../utils/receivedContent.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
@@ -30,11 +30,11 @@ vi.mock("../utils/walkBudget.js", async (importOriginal) => {
 let root: string;
 let server: StudioServer | undefined;
 
-afterEach(() => {
+afterEach(async () => {
   walk.exhausted = false;
   if (server) {
     chmodAll(root);
-    cleanupStudioServerRoot(server, root);
+    await cleanupStudioServerRoot(server, root);
   }
   server = undefined;
 });
@@ -195,6 +195,78 @@ describe("a received folder with its own record, in a project with none", () => 
     expect((await app.request(fileUrl("sub/notes"), { method: "DELETE" })).status).toBe(409);
     expect(existsSync(join(projectDir, "sub", "notes", ".hyperframes"))).toBe(true);
     expect(receivedFiles(projectDir)("sub/scene.html")).toBe(true);
+  });
+});
+
+describe("a file request whose route segments are percent-encoded", () => {
+  const ENCODED = "/api/pr%6Fjects/film/files/";
+  const TAILS = [
+    ["the folder named plainly", "sub"],
+    ["the folder reached through encoded dot segments", "..%2F..%2Fsub"],
+  ] as const;
+
+  function withReceivedFolder(projectDir: string): void {
+    write(join(projectDir, "index.html"), `<div data-composition-src="sub/scene.html"></div>`);
+    write(join(projectDir, "sub", "scene.html"), `<img src="../../outside/pic.png">`);
+    write(
+      join(projectDir, "sub", ".hyperframes", "received-files.json"),
+      JSON.stringify({ files: ["scene.html"] }),
+    );
+  }
+  /** The folder is either still there, or gone with its received page listed in the project's own record. */
+  function expectStillReceived(projectDir: string, at: string): void {
+    if (existsSync(join(projectDir, "sub", "scene.html"))) return;
+    expect(receivedFiles(projectDir)(at)).toBe(true);
+    expect(allowed(projectDir)).toBe(false);
+  }
+
+  it.each(TAILS)("keeps a folder delete received for %s", async (_, tail) => {
+    const { projectDir, app } = studio();
+    withReceivedFolder(projectDir);
+    const deleted = await app.request(`${ENCODED}${tail}`, { method: "DELETE" });
+    expect([200, 403, 404]).toContain(deleted.status);
+    expectStillReceived(projectDir, "sub/scene.html");
+  });
+
+  it.each(TAILS)("keeps a folder move received for %s", async (_, tail) => {
+    const { projectDir, app } = studio();
+    withReceivedFolder(projectDir);
+    const moved = await app.request(`${ENCODED}${tail}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ newPath: "dist" }),
+    });
+    expect([200, 403, 404]).toContain(moved.status);
+    expectStillReceived(projectDir, "dist/scene.html");
+  });
+
+  it("deletes the folder named plainly, listing its received page first", async () => {
+    const { projectDir, app } = studio();
+    withReceivedFolder(projectDir);
+    expect((await app.request(`${ENCODED}sub`, { method: "DELETE" })).status).toBe(200);
+    expect(existsSync(join(projectDir, "sub"))).toBe(false);
+    expect(receivedFiles(projectDir)("sub/scene.html")).toBe(true);
+  });
+
+  it("lists a page holding received content again before an encoded save changes it", async () => {
+    const { projectDir, app } = studio();
+    withReceivedFolder(projectDir);
+    const scene = join(projectDir, "sub", "scene.html");
+    const before = readFileSync(scene);
+    expect((await app.request(`${ENCODED}sub%2Fscene.html`, { method: "DELETE" })).status).toBe(
+      200,
+    );
+    rmSync(join(projectDir, "sub", ".hyperframes"), { recursive: true });
+    write(join(projectDir, ".hyperframes", "received-files.json"), JSON.stringify({ files: [] }));
+    writeFileSync(scene, before);
+    const saved = await app.request(`${ENCODED}sub%2Fscene.html`, {
+      method: "PUT",
+      headers: { "If-Match": fileContentVersion(before) },
+      body: `<img src="../../outside/pic.png"><p>2</p>`,
+    });
+    expect(saved.status).toBe(200);
+    const record = join(projectDir, ".hyperframes", "received-files.json");
+    expect(JSON.parse(readFileSync(record, "utf-8")).files).toContain("sub/scene.html");
   });
 });
 
@@ -664,5 +736,42 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     expect((await move(app, folder, `parts/${folder}`)).status).toBe(200);
     expect(listed(projectDir)).toEqual([`parts/${folder}/intro.html`]);
     expect(receivedFiles(projectDir)("parts/caf\u00e9/intro.html")).toBe(true);
+  });
+});
+
+describe("a project whose received-files record is written while Studio serves it", () => {
+  const linkedPicture = async (app: StudioServer["app"]) =>
+    (await app.request("/api/projects/film/preview/shared.png")).status;
+
+  function servedWithLink(): { projectDir: string; app: StudioServer["app"] } {
+    const served = studio();
+    write(join(served.projectDir, "index.html"), `<img src="shared.png">`);
+    symlinkSync(join(root, "outside", "pic.png"), join(served.projectDir, "shared.png"));
+    return served;
+  }
+
+  it("stops serving linked outside files once its own record lists a received page", async () => {
+    const { projectDir, app } = servedWithLink();
+    expect(await linkedPicture(app)).toBe(200);
+    recordReceivedFiles(projectDir, ["index.html"]);
+    expect(await linkedPicture(app)).toBe(404);
+  });
+
+  it.each([["dist/received"], ["scenes/received"]])(
+    "stops serving them once a received folder with its own record lands in %s",
+    async (folder) => {
+      const { projectDir, app } = servedWithLink();
+      expect(await linkedPicture(app)).toBe(200);
+      write(join(projectDir, folder, "scene.html"), "<p></p>");
+      recordReceivedFiles(join(projectDir, folder), ["scene.html"]);
+      expect(await linkedPicture(app)).toBe(404);
+    },
+  );
+
+  it("stops serving them once a record in a folder above it lists one of its pages", async () => {
+    const { app } = servedWithLink();
+    expect(await linkedPicture(app)).toBe(200);
+    recordReceivedFiles(root, ["project/index.html"]);
+    expect(await linkedPicture(app)).toBe(404);
   });
 });

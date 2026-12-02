@@ -61,6 +61,7 @@ import {
   PLAN_HASH_MISMATCH,
   renderChunk,
   RenderChunkValidationError,
+  chunkCaptureSizingLog,
   resolveChunkCaptureWorkers,
   resolveLockedVp9CpuUsed,
   resolvePresetForLockedEncoder,
@@ -1115,6 +1116,57 @@ describe("interleavesCapture", () => {
   it("is on only when the caller asks and the encoder overlaps", () => {
     expect(interleavesCapture(true, { interleaveCapture: true })).toBe(true);
     expect(interleavesCapture(false, { interleaveCapture: true })).toBe(false);
+  });
+});
+
+describe("chunkCaptureSizingLog", () => {
+  const machineSizing = {
+    workers: 3,
+    boundBy: "memory" as const,
+    cpuBasedWorkers: 6,
+    memoryBasedWorkers: 3,
+    frameBasedWorkers: 8,
+  };
+
+  it("names the worker count, what bound it, and the wall time per frame", () => {
+    expect(
+      chunkCaptureSizingLog({
+        chunkIndex: 2,
+        framesEncoded: 240,
+        workers: 5,
+        machineSizing,
+        maxCaptureWorkers: 5,
+        captureMode: "beginframe",
+        captureStageMs: 18_750,
+      }),
+    ).toEqual({
+      chunkIndex: 2,
+      frames: 240,
+      workers: 5,
+      machineSizedWorkers: 3,
+      boundBy: "memory",
+      cpuBasedWorkers: 6,
+      memoryBasedWorkers: 3,
+      frameBasedWorkers: 8,
+      maxCaptureWorkers: 5,
+      captureMode: "beginframe",
+      captureStageMs: 18_750,
+      captureMsPerFrame: 78.1,
+    });
+  });
+
+  it("reports no per-frame time for a chunk that encoded no frame", () => {
+    const line = chunkCaptureSizingLog({
+      chunkIndex: 0,
+      framesEncoded: 0,
+      workers: 1,
+      machineSizing,
+      maxCaptureWorkers: undefined,
+      captureMode: "screenshot",
+      captureStageMs: 12,
+    });
+    expect(line.captureMsPerFrame).toBeNull();
+    expect(line.maxCaptureWorkers).toBeNull();
   });
 });
 

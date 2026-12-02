@@ -55,7 +55,10 @@ interface UseTimelinePlayheadInput {
   pps: number;
   timelineReady: boolean;
   elementsLength: number;
-  onSeek?: (time: number) => void;
+  onSeek?: (
+    time: number,
+    options?: { keepPlaying?: boolean; follow?: boolean; settled?: boolean },
+  ) => void;
   contentOrigin: number;
 }
 
@@ -230,9 +233,9 @@ export function useTimelinePlayhead({
         duration: effectiveDuration,
       });
       liveTime.notify(time);
-      onSeek?.(time);
+      onSeek?.(time, { settled: !isDragging.current });
     },
-    [scrollRef, effectiveDuration, pps, onSeek, contentOrigin],
+    [scrollRef, effectiveDuration, pps, onSeek, contentOrigin, isDragging],
   );
 
   const autoScrollDuringDrag = useCallback(

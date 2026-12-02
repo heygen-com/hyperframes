@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Edit accuracy gate against the base branch's baseline.json; smoothness is reported, never gated.
-// `flipped <base> <results>` lists cases to re-run twice; `gate [--shards n] <base> <head> <out> <results...>`
-// judges 2 of 3. A case whose runs disagree is listed as unstable. A newly passing case is reported, never gated.
+// `flipped <base> <results>` lists cases to re-run twice; `gate [--shards n] [--base-run results]... <base> <head>
+// <out> <results...>` judges 2 of 3; a case the base build's runs also miss must miss at least twice more.
+// A case whose runs disagree is listed as unstable. A newly passing case is reported, never gated.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIMIT_PX, entry, writeReport } from "./report.mjs";
+import { CROP_LIMIT_PX, LIMIT_PX, entry, writeReport } from "./report.mjs";
 
 const GATED_PX = ["tracking", "pressJump", "drop", "reload", "render", "renderKey"];
 const LISTED = 30;
@@ -26,6 +27,8 @@ export const accurate = (e) =>
   e.keys !== false &&
   e.css !== false &&
   e.renderKey !== null &&
+  !(e.crop > CROP_LIMIT_PX) &&
+  !e.leftSelected &&
   GATED_PX.every((m) => !(e[m] > LIMIT_PX));
 
 /** Cases whose verdict here differs from the base branch, either way: each is re-run twice before the gate. */
@@ -37,8 +40,12 @@ const summary = (e) =>
     ? "error"
     : `${GATED_PX.map((m) => `${m} ${e[m] ?? "-"}`).join(", ")}, undo ${e.undo}, teleport ${e.teleport ?? "-"}`;
 
+const misses = (entries) => entries.filter((e) => !accurate(e)).length;
 /** The gate's verdict on one case's runs: it passes when fewer than half fail. */
-const passes = (entries) => entries.filter((e) => !accurate(e)).length * 2 < entries.length;
+const passes = (entries) => misses(entries) * 2 < entries.length;
+/** A case the base build also misses, measured as often, fails only when the head misses it at least twice more. */
+const missedOnBase = (entries, baseEntries) =>
+  Boolean(baseEntries) && misses(entries) - misses(baseEntries) < 2;
 /** Reported, never gated: most runs had no extra dropped frame and no frame over the work budget. */
 const mostlySmooth = (entries) => entries.filter((e) => e.smooth).length * 2 > entries.length;
 
@@ -63,15 +70,19 @@ export const QUARANTINED = {};
  * on purpose leaves the head's baseline.json in the same change: it is listed as retired and no longer counted.
  */
 // fallow-ignore-next-line complexity
-export function gate(base, head, runs, quarantine = QUARANTINED, scope = null) {
+export function gate(base, head, runs, quarantine = QUARANTINED, scope = null, baseRuns = []) {
   const counted = (id) => Object.hasOwn(head.cases, id) && (!scope || scope.has(id));
   const seen = new Map();
   for (const r of runs) seen.set(r.id, [...(seen.get(r.id) ?? []), entry(r)]);
+  const onBase = new Map();
+  for (const r of baseRuns) onBase.set(r.id, [...(onBase.get(r.id) ?? []), entry(r)]);
   const all = [...seen].map(([id, entries]) => {
+    const excused = !passes(entries) && missedOnBase(entries, onBase.get(id));
     return {
       id,
       entries,
-      passed: passes(entries),
+      passed: passes(entries) || excused,
+      excused,
       basePassed: accurate(base.cases[id]),
     };
   });
@@ -88,6 +99,8 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null) {
     headPassing: passing.length,
     headSmooth: passing.filter((c) => mostlySmooth(c.entries)).length,
     regressed: cases.filter((c) => c.basePassed && !c.passed).map((c) => c.id),
+    missedOnBase: cases.filter((c) => c.excused).map((c) => c.id),
+    results: Object.fromEntries(cases.map((c) => [c.id, c.passed])),
     unstable: cases
       .filter((c) => new Set(c.entries.map(accurate)).size > 1)
       .map((c) => ({ id: c.id, runs: c.entries.map(summary) })),
@@ -141,6 +154,10 @@ export function comment(g) {
         `- ${q.id} (fixed by ${q.fixer}): ${q.runs.map((ok) => (ok ? "pass" : "fail")).join(" / ") || "not run"}${q.passed === null ? "" : q.passed ? ", passes" : ", fails"}`,
     ),
     "",
+    ...list(
+      "Missed as often on the base build, measured as many times (not gated)",
+      g.missedOnBase ?? [],
+    ),
     ...(g.unstable.length
       ? [
           `**Unstable** (${g.unstable.length})`,
@@ -175,6 +192,9 @@ function report(out, markdown, g) {
 function main(argv) {
   const shardsAt = argv.indexOf("--shards");
   const shards = shardsAt === -1 ? null : Number(argv.splice(shardsAt, 2)[1]);
+  const baseRuns = [];
+  for (let at; (at = argv.indexOf("--base-run")) !== -1; )
+    baseRuns.push(...readJson(argv.splice(at, 2)[1]).cases);
   const [command, basePath, ...rest] = argv;
   const base = readJson(basePath);
   if (command === "flipped") {
@@ -197,18 +217,20 @@ function main(argv) {
   }
   const cases = runs.flatMap((r) => r.cases);
   const full = gridOf(runs) === "full";
+  // A shard that died uploads nothing, so the count of first runs is what shows it.
+  const firstRuns = runs.filter((r) => !r.meta.rerun).length;
+  const shortfall =
+    shards !== null && firstRuns !== shards && `${firstRuns} of ${shards} shards reported results`;
+  // A case that ran and fell is a drop; a shard that did not report is not one, so only the cases that ran count.
   const g = gate(
     base,
     readJson(headPath),
     cases,
     QUARANTINED,
-    full ? null : new Set(cases.map((c) => c.id)),
+    full && !shortfall ? null : new Set(cases.map((c) => c.id)),
+    baseRuns,
   );
-  // A shard that died uploads nothing, so the count of first runs is what shows it.
-  const firstRuns = runs.filter((r) => !r.meta.rerun).length;
-  const shortfall =
-    shards !== null && firstRuns !== shards && `${firstRuns} of ${shards} shards reported results`;
-  // A case that ran and fell is a drop; a shard that did not report is not one.
+  g.grid = gridOf(runs);
   const code = g.ok ? (shortfall ? 2 : 0) : 1;
   if (shortfall) g.reasons.push(shortfall);
   g.ok = code === 0;

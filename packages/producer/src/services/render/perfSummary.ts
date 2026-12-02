@@ -5,7 +5,7 @@
 
 import { arch, platform, totalmem } from "node:os";
 import { fpsToNumber, type HfVfxCapture } from "@hyperframes/core";
-import { hostCpuCount } from "@hyperframes/engine";
+import { hostCpuCount, retainCapturePerf } from "@hyperframes/engine";
 import type {
   CapturePerfSummary,
   StaticVerificationOutcome,
@@ -51,7 +51,7 @@ export function pushWorkerDedupPerfs(
   sink: CapturePerfSummary[],
 ): void {
   for (const r of results) {
-    if (r.perf) sink.push(r.perf);
+    if (r.perf) retainCapturePerf(sink, r.perf);
   }
 }
 
@@ -422,6 +422,9 @@ export function buildRenderPerfSummary(input: {
     captureCalibration: input.captureCalibration
       ? {
           sampledFrames: input.captureCalibration.samples.map((sample) => sample.frameIndex),
+          sampleMs: input.captureCalibration.samples.map((sample) =>
+            Math.round(sample.captureTimeMs),
+          ),
           p95Ms: input.captureCalibration.estimate.p95Ms,
           multiplier: input.captureCalibration.estimate.multiplier,
           reasons: input.captureCalibration.estimate.reasons,
