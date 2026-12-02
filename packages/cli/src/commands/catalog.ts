@@ -441,7 +441,13 @@ export default defineCommand({
         searched.missing > 0
           ? ` · ${searched.missing} ranked ${searched.missing === 1 ? "move" : "moves"} not in this registry`
           : "";
-      console.log(c.dim(`  ${matching.length} of ${tagged.length} moves · ${how}${unshowable}`));
+      // Meaning search ranks every move and shows the best few, so its count is
+      // a cut, not a match count; word matching shows every move that matched.
+      const shown =
+        searched.localMode === "local-model"
+          ? `top ${matching.length} of ${tagged.length} moves`
+          : `${matching.length} of ${tagged.length} moves match`;
+      console.log(c.dim(`  ${shown} · ${how}${unshowable}`));
       if (searched.unindexed > 0) {
         // The costly direction, so it gets a line of its own rather than a
         // suffix: these moves cannot come back from meaning search at any rank,
@@ -451,9 +457,15 @@ export default defineCommand({
           args["on-device"] === true
             ? "The published index is behind this registry."
             : "Re-run with --on-device to refresh it.";
+        // Counted against the whole registry, which a --type or --tag filter
+        // makes a different total from the line above, so say which.
+        const of =
+          tagged.length === registryNames.size
+            ? `${registryNames.size} moves`
+            : `all ${registryNames.size} moves in the registry`;
         console.log(
           c.warn(
-            `  ${searched.unindexed} of ${registryNames.size} moves are missing from the ` +
+            `  ${searched.unindexed} of ${of} are missing from the ` +
               `on-device index, so meaning search cannot return them. ${remedy}`,
           ),
         );
@@ -535,7 +547,8 @@ export default defineCommand({
     }
 
     console.log("");
-    console.log(c.dim(`${matching.length} items. Run "hyperframes add <name>" to install.`));
+    const listed = `${matching.length} ${matching.length === 1 ? "move" : "moves"}`;
+    console.log(c.dim(`${listed}. Run "hyperframes add <name>" to install.`));
   },
 });
 
@@ -653,7 +666,7 @@ async function applySearch<
         if (best) {
           const scoreByName = new Map(ranking.map((entry) => [entry.name, entry.score]));
           return {
-            items: ranked.slice(0, 25),
+            items: promoteNameMatches(query, ranked, items).slice(0, ON_DEVICE_SHOWN),
             localMode: "local-model",
             warnings,
             missing,
@@ -681,7 +694,52 @@ async function applySearch<
     weak: `${item.description} ${(item.tags ?? []).join(" ")}`,
   }));
   // Word matching ranks the items in hand, so nothing can go missing.
-  return { items: words, localMode: "words", warnings, missing: 0, unindexed: 0, topScore: null };
+  return {
+    items: promoteNameMatches(query, words, items),
+    localMode: "words",
+    warnings,
+    missing: 0,
+    unindexed: 0,
+    topScore: null,
+  };
+}
+
+/** How many results meaning search shows: it ranks every move, so the list is cut, not matched. */
+const ON_DEVICE_SHOWN = 25;
+
+/**
+ * Put moves whose NAME the query spells first, then names that start with it,
+ * then everything else in the ranker's order.
+ *
+ * Both rankers score descriptions too, so `catalog glitch` could list a move
+ * that merely mentions glitches above the move called `glitch`, and a name an
+ * author typed from memory could fall below the cut. A name typed exactly is
+ * the strongest signal there is, so it wins outright, and a name match the
+ * ranker left out is brought back from `pool`.
+ */
+export function promoteNameMatches<T extends { name: string }>(
+  query: string,
+  ranked: readonly T[],
+  pool: readonly T[],
+): T[] {
+  const spelled = query
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-");
+  if (spelled.length < 3) return [...ranked];
+  const exact = pool.filter((item) => item.name.toLowerCase() === spelled);
+  const prefix = pool
+    .filter((item) => item.name.toLowerCase().startsWith(`${spelled}-`))
+    .sort((a, b) => {
+      // Keep the ranker's order among prefix matches; unranked ones go last.
+      const ia = ranked.findIndex((item) => item.name === a.name);
+      const ib = ranked.findIndex((item) => item.name === b.name);
+      return (ia < 0 ? Infinity : ia) - (ib < 0 ? Infinity : ib) || a.name.localeCompare(b.name);
+    });
+  const first = [...exact, ...prefix];
+  if (first.length === 0) return [...ranked];
+  const promoted = new Set(first.map((item) => item.name));
+  return [...first, ...ranked.filter((item) => !promoted.has(item.name))];
 }
 
 /**

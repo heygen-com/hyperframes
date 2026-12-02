@@ -484,3 +484,45 @@ describe("templates pull output for people", () => {
     },
   );
 });
+
+describe("templates list", () => {
+  const list = (json: boolean) =>
+    templatesCmd.run!({ args: { action: "list", json }, rawArgs: [] } as never);
+
+  // fails without the fix: `list` was refused, so there was no way to see the slugs.
+  it("lists every pinned template as JSON without the network or a sign-in", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    signedIn.value = false;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await list(true);
+    const out = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    expect(out.ok).toBe(true);
+    expect(out.templates.map((t: { slug: string }) => t.slug)).toEqual(
+      Object.keys(TEMPLATES).sort((a, b) => a.localeCompare(b)),
+    );
+    expect(out.templates).toContainEqual({
+      slug: "finance-explainer",
+      bytes: TEMPLATES["finance-explainer"]!.bytes,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("prints one line per template for people, then how to pull one", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await list(false);
+    const printed = log.mock.calls.flat().join("\n");
+    for (const slug of Object.keys(TEMPLATES)) expect(printed).toContain(slug);
+    expect(printed).toContain("templates pull <slug>");
+  });
+
+  it("still asks for a slug to pull", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      templatesCmd.run!({ args: { action: "pull", json: false }, rawArgs: [] } as never),
+    ).rejects.toThrow();
+    expect(error.mock.calls.flat().join("\n")).toContain("templates list");
+  });
+});

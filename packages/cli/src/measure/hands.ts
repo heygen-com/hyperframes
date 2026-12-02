@@ -55,6 +55,10 @@ export const MEDIAPIPE_FILES: readonly Served[] = [
   },
 ];
 
+/** Where the landmarker and its runtime are cached, with their pinned sizes: what `models list` checks. */
+export const handModelFiles = (): { path: string; bytes: number }[] =>
+  FILES.map((file) => ({ path: join(MEDIAPIPE_DIR, file.name), bytes: file.bytes }));
+
 export const HAND_POINTS = ["palm", "index_tip", "pinch"] as const;
 export type HandPoint = (typeof HAND_POINTS)[number];
 export const HAND_CHOICES = ["largest", "left", "right"] as const;

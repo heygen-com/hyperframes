@@ -2924,14 +2924,18 @@ npx hyperframes billing add-credits --needed 180
 Pulls a style template into the project's `templates/<slug>/`, for a HyperFrames
 Pro account: `collage-explainer`, `finance-explainer`, `animated-science-explainer`,
 `3d-brand-explainer` or `3d-true-crime`. A pull costs no credits, and a template already there is left alone.
+`templates list` prints the templates this CLI can pull and their download sizes; it reads them from the CLI itself, so
+it works offline and without signing in.
 
 ```bash
+npx hyperframes templates list
 npx hyperframes templates pull collage-explainer
 ```
 
-| Flag    | Description                                     |
-| ------- | ----------------------------------------------- |
-| `--dir` | Project folder (default: the current folder)    |
+| Flag     | Description                                     |
+| -------- | ----------------------------------------------- |
+| `--dir`  | Project folder (default: the current folder)    |
+| `--json` | With `list`: print one JSON result              |
 
 ### `figma` and `events`
 

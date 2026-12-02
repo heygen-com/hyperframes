@@ -57,10 +57,16 @@ export function sumOf(terms: string[]): string {
 }
 
 /** Runs ffmpeg and returns its stdout; `input` is piped to stdin. */
+// stderr is piped, never inherited: execFileSync without `stdio` echoes the
+// child's stderr to the terminal, so a damaged frame's decoder chatter would
+// interleave with measure's JSON. A failure still carries it on `err.stderr`.
+const FFMPEG_STDIO: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
+
 export function runFfmpeg(args: string[], input?: Buffer, cwd?: string, timeout?: number): Buffer {
   return execFileSync(ffmpegBin(), [...FFMPEG_QUIET, ...args], {
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
+    stdio: FFMPEG_STDIO,
     ...(input ? { input } : {}),
     ...(cwd ? { cwd } : {}),
     ...(timeout ? { timeout } : {}),
@@ -151,7 +157,7 @@ export function probeSeconds(path: string): number {
       "--",
       path,
     ],
-    { maxBuffer: MAX_BUFFER, windowsHide: true },
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: FFMPEG_STDIO },
   ).toString();
   return Number(text) || 0;
 }

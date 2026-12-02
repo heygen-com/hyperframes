@@ -24,6 +24,7 @@ import { resolveCloudAuthHeaders } from "../cloud/auth.js";
 import { billingBaseUrl } from "../heygen/plan.js";
 import { terminalText } from "@hyperframes/core";
 import { c } from "../ui/colors.js";
+import { formatBytes } from "../ui/format.js";
 import { failCommand } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { fetchExplained, NetworkFailure } from "../utils/networkFailure.js";
@@ -35,6 +36,19 @@ import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
 import type { Example } from "./_examples.js";
 
 const STYLE_SAMPLING = "style-sampling";
+
+export const examples: Example[] = [
+  ["List the style templates this CLI can pull (works offline)", "hyperframes templates list"],
+  ["The same list as JSON", "hyperframes templates list --json"],
+  [
+    "Pull one into the current project (HyperFrames Pro)",
+    "hyperframes templates pull finance-explainer",
+  ],
+  [
+    "Pull one into another project folder",
+    "hyperframes templates pull 3d-true-crime --dir ./my-episode",
+  ],
+];
 
 export interface TemplatePack {
   /** The private bundle's id on the plan-gated route. */
@@ -391,50 +405,66 @@ export function tagStyleSamplingProject(dir: string, pulled: string): void {
   }
 }
 
-export const examples: Example[] = [
-  [
-    "Pull a style template into templates/<slug>/ here",
-    "hyperframes templates pull finance-explainer",
-  ],
-  [
-    "Pull one into another project folder",
-    "hyperframes templates pull 3d-true-crime --dir ./my-episode",
-  ],
-];
+/** The templates pinned in this CLI, slug order: read from the CLI itself, so listing needs no network or sign-in. */
+export function listTemplates(): { slug: string; bytes: number }[] {
+  return Object.entries(TEMPLATES)
+    .map(([slug, pack]) => ({ slug, bytes: pack.bytes }))
+    .sort((a, b) => a.slug.localeCompare(b.slug));
+}
 
-/** Downloads a style template for a HyperFrames Pro account. The server decides who may have it. */
+function printTemplates(json: boolean): void {
+  const templates = listTemplates();
+  if (json) {
+    console.log(JSON.stringify({ ok: true, templates }));
+    return;
+  }
+  for (const { slug, bytes } of templates)
+    console.log(`${slug.padEnd(30)}${c.dim(formatBytes(bytes))}`);
+  console.log(
+    c.dim('Pull one with "hyperframes templates pull <slug>" (HyperFrames Pro, signed in).'),
+  );
+}
+
+/** Pulls one template into `dir`, printing its path, or the refusal or network failure and failing the command. */
+async function runPull(slug: string, dir: string): Promise<void> {
+  try {
+    const path = await pullTemplate(slug, dir);
+    tagStyleSamplingProject(dir, path);
+    console.log(c.success(`✓ ${terminalText(path)}`));
+  } catch (error) {
+    if (!(error instanceof PullRefused || error instanceof NetworkFailure)) throw error;
+    printFailureLine((show) => c.error(show(error.message)));
+    if (error instanceof NetworkFailure) printFailureLine((show) => c.dim(show(error.hint)));
+    failCommand();
+  }
+}
+
+/** Lists the style templates, or downloads one for a HyperFrames Pro account. The server decides who may have it. */
 export default defineCommand({
   meta: {
     name: "templates",
-    description: "Pull a style template into this project (HyperFrames Pro)",
+    description: "List style templates, or pull one into this project (HyperFrames Pro)",
   },
   args: {
-    action: { type: "positional", description: "pull", required: true },
+    action: { type: "positional", description: "list or pull", required: true },
     slug: {
       type: "positional",
-      description: "The template's slug, from the style-sampling skill",
-      required: true,
+      description: "The template to pull, from `templates list`",
+      required: false,
     },
     dir: {
       type: "string",
       description: "Project folder (default: the current folder)",
     },
+    json: { type: "boolean", description: "list: print one JSON result", default: false },
   },
   async run({ args }) {
-    if (args.action !== "pull") {
-      console.error(c.error("Use `templates pull <slug>`."));
+    if (args.action === "list") return printTemplates(args.json === true);
+    if (args.action !== "pull" || !args.slug) {
+      console.error(c.error("Use `templates list` or `templates pull <slug>`."));
       failCommand();
       return;
     }
-    try {
-      const path = await pullTemplate(String(args.slug), args.dir ?? ".");
-      tagStyleSamplingProject(args.dir ?? ".", path);
-      console.log(c.success(`✓ ${terminalText(path)}`));
-    } catch (error) {
-      if (!(error instanceof PullRefused || error instanceof NetworkFailure)) throw error;
-      printFailureLine((show) => c.error(show(error.message)));
-      if (error instanceof NetworkFailure) printFailureLine((show) => c.dim(show(error.hint)));
-      failCommand();
-    }
+    await runPull(String(args.slug), args.dir ?? ".");
   },
 });

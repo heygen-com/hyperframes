@@ -60,13 +60,13 @@ const WITH_JSON = names(`
   media-use doctor, media-use from, media-use generate, media-use params, media-use resolve,
   media-use reuse, media-use stats, media-use voices, memory, models, normalize-audio, open, preview,
   remove-background, render, reverse start, share, skills check, skills update, snapshot,
-  telemetry, timeline apply, timeline delete, timeline duplicate, timeline ids, timeline move,
+  telemetry, templates, timeline apply, timeline delete, timeline duplicate, timeline ids, timeline move,
   timeline set, timeline split, timeline trim, timeline undo, transcribe, tts, update, upgrade,
   usage, validate
 `);
 const WITHOUT_JSON = names(`
   auth login, auth logout, auth refresh, billing, browser, docs, events, feedback, figma asset,
-  figma component, figma tokens, init, play, present, publish, templates
+  figma component, figma tokens, init, play, present, publish
 `);
 
 // Command words that take subcommands, run on their own. REFUSED answer `json_unsupported`.

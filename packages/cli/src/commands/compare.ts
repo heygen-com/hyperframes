@@ -276,13 +276,25 @@ function cleanupPreparedCompareVariants(variants: readonly PreparedCompareVarian
   }
 }
 
+/**
+ * Bundle a variant the way snapshot and render do: with its fonts localized,
+ * so the sheet shows each variant's own typefaces instead of a fallback sans
+ * that a remote font `<link>` loses to the capture.
+ */
+export async function bundleCompareVariantHtml(
+  projectDir: string,
+  localizeFonts?: (html: string) => Promise<string>,
+): Promise<string> {
+  const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
+  return bundleWithLocalizedFonts(projectDir, localizeFonts);
+}
+
 async function renderCompareVariant(
   variant: PreparedCompareVariant,
   opts: { atSeconds: number; framePath: string; timeoutMs: number },
 ): Promise<{ framePath: string; renderReadyTimedOut: boolean }> {
   try {
-    const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-    const html = await bundleToSingleHtml(variant.projectDir);
+    const html = await bundleCompareVariantHtml(variant.projectDir);
     const server = await serveStaticProjectHtml(variant.projectDir, html);
     try {
       const {

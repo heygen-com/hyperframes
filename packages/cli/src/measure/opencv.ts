@@ -34,6 +34,10 @@ const FILES: readonly PinnedFile[] = [
   },
 ];
 
+/** Where opencv.js and the face cascades are cached, with their pinned sizes: what `models list` checks. */
+export const openCvFiles = (): { path: string; bytes: number }[] =>
+  FILES.map((file) => ({ path: join(OPENCV_DIR, file.name), bytes: file.bytes }));
+
 /** The parts of the OpenCV API the measuring tools use. */
 export interface Mat {
   rows: number;
