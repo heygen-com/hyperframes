@@ -11,9 +11,13 @@ vi.mock("../cloud/auth.js", () => ({
 const { HttpAsker } = await import("./ask.js");
 
 describe("HttpAsker", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   it("asks the Auto service's ask route, with no setting needed", async () => {
+    vi.stubEnv("HF_AUTO_API_URL", undefined);
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       urls.push(String(url));
@@ -27,6 +31,6 @@ describe("HttpAsker", () => {
       refused: null,
     });
     expect(answer.text).toBe("{}");
-    expect(urls).toEqual(["https://api.example.com/v1/hyperframes/auto/ask"]);
+    expect(urls).toEqual(["https://cutroom-api.example.com/v1/hyperframes/auto/ask"]);
   });
 });
