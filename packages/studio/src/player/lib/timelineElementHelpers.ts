@@ -133,6 +133,10 @@ export function furthestClipEndFromDocument(doc: Document | null | undefined): n
   return maxEnd;
 }
 
+export function readRootDeclaredDuration(doc: Document | null | undefined): number {
+  return readDurationAttribute(doc?.querySelector("[data-composition-id]"));
+}
+
 export function readTimelineDurationFromDocument(doc: Document | null | undefined): number {
   if (!doc) return 0;
   const rootDuration = readDurationAttribute(doc.querySelector("[data-composition-id]"));

@@ -193,6 +193,20 @@ describe("buildMissingCompositionElements — nested master time", () => {
     const { missing } = buildMissingCompositionElements(doc, win, [], 20);
     expect(missing.find((e) => e.domId === "s2")?.start).toBe(9);
   });
+
+  it("skips a preserved mismatched-ID source root inside a mounted host", () => {
+    const doc = makeDoc(`
+      <div data-composition-id="main" data-start="0" data-duration="20">
+        <div id="slot" data-composition-id="slot" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+          <div id="scene-root" data-composition-id="scene-1" data-start="0" data-duration="5">
+            <div id="title" data-start="0" data-duration="4">Hi</div>
+          </div>
+        </div>
+      </div>
+    `);
+    const { missing } = buildMissingCompositionElements(doc, window as IframeWindow, [], 20);
+    expect(missing.map((e) => e.domId)).toEqual(["slot"]);
+  });
 });
 
 describe("setPreviewMediaVolume", () => {

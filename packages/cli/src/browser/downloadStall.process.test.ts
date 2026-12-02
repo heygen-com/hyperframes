@@ -34,7 +34,14 @@ async function runFixture(onConnection: (socket: Socket) => void, attempts?: num
       ...(attempts ? [String(attempts)] : []),
     ],
     {
-      env: { ...process.env, HOME: home, USERPROFILE: home, HYPERFRAMES_BROWSER_PATH: "" },
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        HYPERFRAMES_BROWSER_PATH: "",
+        PRODUCER_HEADLESS_SHELL_PATH: "",
+        PUPPETEER_EXECUTABLE_PATH: "",
+      },
       stdio: ["ignore", "ignore", "pipe"],
     },
   );

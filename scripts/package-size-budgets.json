@@ -13,23 +13,23 @@
   },
   "@hyperframes/engine": {
     "packed": 527892,
-    "unpacked": 1767535
+    "unpacked": 1790000
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,
     "unpacked": 170124
   },
   "@hyperframes/inspector": {
-    "packed": 952400,
-    "unpacked": 4010650
+    "packed": 976808,
+    "unpacked": 4060000
   },
   "@hyperframes/lint": {
     "packed": 203043,
     "unpacked": 784238
   },
   "@hyperframes/parsers": {
-    "packed": 229500,
-    "unpacked": 939306
+    "packed": 232000,
+    "unpacked": 985000
   },
   "@hyperframes/player": {
     "packed": 540044,
@@ -40,8 +40,8 @@
     "unpacked": 3900000
   },
   "@hyperframes/sdk": {
-    "packed": 90662,
-    "unpacked": 325069
+    "packed": 92000,
+    "unpacked": 328000
   },
   "@hyperframes/shader-transitions": {
     "packed": 212864,
@@ -56,7 +56,7 @@
     "unpacked": 26703858
   },
   "@hyperframes/studio-server": {
-    "packed": 207000,
-    "unpacked": 827708
+    "packed": 221697,
+    "unpacked": 843981
   }
 }

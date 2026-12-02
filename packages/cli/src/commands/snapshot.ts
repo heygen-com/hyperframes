@@ -885,18 +885,23 @@ export function extractVideoFrameOrWarn(
 }
 
 export const examples: Example[] = [
-  ["Capture 5 key frames from a composition", "snapshot capture"],
-  ["Capture 10 evenly-spaced frames", "snapshot capture --frames 10"],
-  ["View the 3D stage from an isometric angle", "snapshot capture --angle iso"],
-  ["Zoom into an element for a high-density crop", "snapshot --zoom '#headline'"],
+  ["Capture 5 key frames from the project in this directory", "hyperframes snapshot"],
+  [
+    "Capture 10 evenly-spaced frames from another project",
+    "hyperframes snapshot ./my-video --frames 10",
+  ],
+  ["Capture exact moments, in seconds", "hyperframes snapshot --at 1.5,4.3,8.1"],
+  ["View the 3D stage from an isometric angle", "hyperframes snapshot --angle iso"],
+  ["Zoom into an element for a high-density crop", "hyperframes snapshot --zoom '#headline'"],
   [
     "Zoom into an exact pixel region at 2x density",
-    "snapshot --zoom 100,50,400,300 --zoom-scale 2",
+    "hyperframes snapshot --zoom 100,50,400,300 --zoom-scale 2",
   ],
   [
     "Pair each frame with the reference footage at the same time",
-    "snapshot --at 1.5,4.3,8.1 --against ref.mp4",
+    "hyperframes snapshot --at 1.5,4.3,8.1 --against ref.mp4",
   ],
+  ["Capture the review set: each scene, each beat and every cut", "hyperframes snapshot --review"],
 ];
 
 const DEFAULT_DESCRIBE_PROMPT =

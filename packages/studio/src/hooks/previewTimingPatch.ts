@@ -1,4 +1,8 @@
-import { applyAuthoredTiming, RUNTIME_STAMPED_ATTR } from "@hyperframes/core/studio-preview-mark";
+import {
+  applyAuthoredTiming,
+  isRemovableNode,
+  RUNTIME_STAMPED_ATTR,
+} from "@hyperframes/core/studio-preview-mark";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
 import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
@@ -138,8 +142,9 @@ export function removeIframeTimelineElements(
   let removed = false;
   for (const element of elements) {
     const el = findTimelineElementInIframe(iframe, element, activeCompositionPath);
-    el?.remove();
-    removed ||= el !== null;
+    if (!isRemovableNode(el)) continue;
+    el.remove();
+    removed = true;
   }
   if (removed) void syncContentDuration(iframe, iframe?.contentDocument ?? null);
 }

@@ -5,6 +5,7 @@ import {
   avatarModel,
   GUIDE_MAX_S,
   VENDOR_PRICED_IMAGES,
+  videoSeconds,
   type AvatarModel,
   type GenerateRequest,
 } from "./generate.js";
@@ -119,7 +120,7 @@ export function priceOf(r: GenerateRequest): Price {
       );
     }
     case "video": {
-      const seconds = Math.min(15, Math.max(5, Math.round(r.seconds ?? 5)));
+      const seconds = videoSeconds(r);
       if (r.audio || r.references?.length || r.motion) {
         const guide = r.motion ? Math.min(GUIDE_MAX_S, probeVideo(r.motion).pictureDuration) : 0;
         const extra = Math.max(0, (r.references?.length ?? 0) - VIDEO_INCLUDED_IMAGES);
@@ -163,7 +164,8 @@ export function priceOf(r: GenerateRequest): Price {
         usd: null,
         list: null,
         credits: null,
-        basis: "background removal, not priced ahead",
+        basis:
+          "background removal is not priced ahead: HeyGen says what it charged only after the job, as charged_credits in the result",
       };
     case "music":
       return at(MUSIC_PER_TRACK, "lyria-3-pro, $0.08 a track");

@@ -1,9 +1,8 @@
 // Runtime-state reads over a preview frame's editing port; an opaque frame's window is out of reach.
 import {
   createEditingPortClient,
+  EDITING_REQUEST_TIMEOUT_MS,
   EditingPortError,
-  PAGE_LEFT,
-  PAGE_SHOWN,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
   type EditingParams,
@@ -18,70 +17,25 @@ import type { ClipManifest, IframeWindow } from "./playbackTypes";
 import { MAX_FRAME_CLIPS, wellFormedClips } from "./manifestClips";
 import { frameRequestSent } from "./frameFacts";
 import { cssValueCanLoad } from "../../utils/cssLoads";
+import { beforeOtherLoadHandlers, previewFrameOpaque, studioLoads } from "./studioLoads";
+
+export {
+  AGENT_PROBE_MS,
+  expectPreviewDocument,
+  previewFrameOpaque,
+  watchStudioNavigations,
+} from "./studioLoads";
 
 const clients = new WeakMap<HTMLIFrameElement, { client: EditingPortClient; retire: () => void }>();
 const loopStarts = new WeakMap<EditingPortClient, number | null>();
 
-/** A frame whose window refuses Studio's reads; one with no window has nothing to reach either way. */
-export function previewFrameOpaque(iframe: HTMLIFrameElement): boolean {
-  const win = iframe.contentWindow;
-  if (!win) return false;
-  try {
-    void win.document;
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-const beforeOtherLoadHandlers = { capture: true } as const;
-type StudioLoads = {
-  writes: number;
-  wrote: boolean;
-  shown: Set<unknown>;
-  shownPageLeft: boolean;
-  open: Promise<boolean>;
-};
-const studioLoads = new WeakMap<HTMLIFrameElement, StudioLoads>();
-
-export function watchStudioNavigations(iframe: HTMLIFrameElement): () => void {
-  if (studioLoads.has(iframe)) return () => {};
-  const state: StudioLoads = {
-    writes: 0,
-    wrote: false,
-    shown: new Set(),
-    shownPageLeft: false,
-    open: Promise.resolve(true),
-  };
-  studioLoads.set(iframe, state);
-  const writes = new MutationObserver(() => {
-    state.writes += 1;
-    state.wrote = true;
-    state.shown.clear();
-    state.shownPageLeft = false;
-  });
-  writes.observe(iframe, { attributeFilter: ["src", "srcdoc"] });
-  const onPageLife = (event: MessageEvent<unknown>) => {
-    const data = event.data as { source?: unknown; type?: unknown; page?: unknown } | null;
-    if (event.source !== iframe.contentWindow || data?.source !== "hf-preview") return;
-    if (data.type === PAGE_SHOWN) state.shown.add(data.page);
-    else if (data.type === PAGE_LEFT && state.shown.has(data.page)) state.shownPageLeft = true;
-  };
-  window.addEventListener("message", onPageLife);
-  const onLoad = () => {
-    const firstWriteLoaded = state.wrote && state.writes === 1;
-    state.wrote = false;
-    state.open = new Promise((resolve) =>
-      setTimeout(() => resolve(firstWriteLoaded && !state.shownPageLeft)),
-    );
-  };
-  iframe.addEventListener("load", onLoad, beforeOtherLoadHandlers);
-  return () => {
-    writes.disconnect();
-    window.removeEventListener("message", onPageLife);
-    iframe.removeEventListener("load", onLoad, beforeOtherLoadHandlers);
-    studioLoads.delete(iframe);
-  };
+const testPorts = new WeakMap<HTMLIFrameElement, () => MessagePort>();
+export function openPreviewPortsForTests(
+  iframe: HTMLIFrameElement,
+  open: () => MessagePort,
+): () => void {
+  testPorts.set(iframe, open);
+  return () => testPorts.delete(iframe);
 }
 
 export type PreviewRequestMiss = {
@@ -89,6 +43,7 @@ export type PreviewRequestMiss = {
   outcome: "timeout" | "rejected" | "frame-gone";
   elapsedMs: number;
 };
+let readAskedAt: number | null = null;
 const missListeners = new Set<(miss: PreviewRequestMiss) => void>();
 
 export function onPreviewRequestMiss(listener: (miss: PreviewRequestMiss) => void): () => void {
@@ -118,25 +73,42 @@ function reportMiss(kind: EditingRequestKind, outcome: PreviewRequestMiss["outco
 export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClient {
   const open = clients.get(iframe);
   if (open) return open.client;
-  const gate = studioLoads.get(iframe)?.open;
-  const client = createEditingPortClient(gate ? { iframe, gate } : { iframe });
+  const loads = studioLoads.get(iframe);
+  loads?.takeWrites();
+  const emptyFirstDocument = loads?.writes === 0;
+  const opened = emptyFirstDocument ? undefined : testPorts.get(iframe)?.();
+  const beforeLoad = !opened && !emptyFirstDocument && !!loads?.settle;
+  const port = opened
+    ? Promise.resolve(opened)
+    : (!emptyFirstDocument && loads?.port) || Promise.resolve(null);
+  if (loads && !emptyFirstDocument) {
+    loads.port = Promise.resolve(null);
+    loads.unclaimed = null;
+  }
+  const client = createEditingPortClient({ port });
   const onTextEditSelection = client.onTextEditSelection;
   client.onTextEditSelection = (listener) =>
     onTextEditSelection((event) => listener(frameColoursOnly(event)));
   const request = client.request;
   client.request = (kind, params, options) => {
-    const startedAt = missListeners.size ? performance.now() : null;
+    const startedAt = missListeners.size ? (readAskedAt ?? performance.now()) : null;
     const sent = request(kind, params, options);
     if (startedAt !== null) void sent.catch((err) => reportMiss(kind, missOutcome(err), startedAt));
     return sent;
   };
+  if (emptyFirstDocument) return client;
   const retire = () => {
     iframe.removeEventListener("load", retire, beforeOtherLoadHandlers);
     client.dispose();
     if (clients.get(iframe)?.client === client) clients.delete(iframe);
   };
   clients.set(iframe, { client, retire });
-  iframe.addEventListener("load", retire, { ...beforeOtherLoadHandlers, once: true });
+  const retireOnNextLoad = () => {
+    if (clients.get(iframe)?.client === client)
+      iframe.addEventListener("load", retire, { ...beforeOtherLoadHandlers, once: true });
+  };
+  if (beforeLoad) void port.then(retireOnNextLoad);
+  else retireOnNextLoad();
   return client;
 }
 
@@ -199,16 +171,17 @@ export function samePreviewLoad(iframe: HTMLIFrameElement): () => boolean {
   return () => clients.get(iframe)?.client === client;
 }
 
-const promotedTo = new WeakMap<HTMLIFrameElement, HTMLIFrameElement>();
+const sharedShownFrameCells = new WeakMap<HTMLIFrameElement, { frame: HTMLIFrameElement }>();
 
 export function notePreviewPromoted(retired: HTMLIFrameElement, live: HTMLIFrameElement): void {
-  promotedTo.set(retired, live);
+  const cell = sharedShownFrameCells.get(retired) ?? { frame: live };
+  cell.frame = live;
+  sharedShownFrameCells.set(retired, cell);
+  sharedShownFrameCells.set(live, cell);
 }
 
 export function shownPreviewFrame(iframe: HTMLIFrameElement): HTMLIFrameElement {
-  let shown = iframe;
-  for (let next = promotedTo.get(shown); next; next = promotedTo.get(shown)) shown = next;
-  return shown;
+  return sharedShownFrameCells.get(iframe)?.frame ?? iframe;
 }
 
 export function retirePreviewEditingClient(iframe: HTMLIFrameElement): void {
@@ -230,8 +203,6 @@ export function setFrameLoopStart(iframe: HTMLIFrameElement, seconds: number | n
   });
 }
 
-export const AGENT_PROBE_MS = 1_000;
-
 const agents = new WeakMap<EditingPortClient, boolean>();
 const pendingProbes = new WeakMap<EditingPortClient, Promise<boolean>>();
 const turnsWaiting = new WeakMap<EditingPortClient, Promise<boolean>>();
@@ -247,23 +218,11 @@ function agentConnectedInCallOrder(client: EditingPortClient): boolean | Promise
 }
 
 async function probeAgent(client: EditingPortClient): Promise<boolean> {
-  client.ready.then(
-    () => agents.set(client, true),
-    () => agents.set(client, false),
+  const connected = await client.ready.then(
+    () => true,
+    () => false,
   );
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const probe = new Promise<boolean>(
-    (resolve) => (timer = setTimeout(resolve, AGENT_PROBE_MS, false)),
-  );
-  const connected = await Promise.race([
-    client.ready.then(
-      () => true,
-      () => false,
-    ),
-    probe,
-  ]);
-  clearTimeout(timer);
-  if (!agents.has(client)) agents.set(client, connected);
+  agents.set(client, connected);
   return connected;
 }
 
@@ -280,20 +239,30 @@ export async function previewAnswer<K extends EditingRequestKind>(
   priority: ReadPriority = "now",
 ): Promise<EditingResult<K> | typeof PREVIEW_REJECTED | typeof PREVIEW_STALE | null> {
   frameRequestSent(kind);
-  const startedAt = missListeners.size ? performance.now() : null;
+  const askedAt = performance.now();
+  const startedAt = missListeners.size ? askedAt : null;
   const client = previewEditingClient(iframe);
   const connected = agentConnectedInCallOrder(client);
   const earlier = turnsWaiting.get(client);
   if (typeof connected === "boolean" && !earlier)
     return connected
-      ? sendInTurn(client, kind, params, timeoutMs, admit, priority)
+      ? sendInTurn(client, kind, params, timeoutMs, admit, priority, askedAt)
       : noRuntime(kind, startedAt);
   const turn = (earlier ?? Promise.resolve()).then(() => connected);
   turnsWaiting.set(client, turn);
-  const ready = await turn;
+  const budget = timeoutMs ?? EDITING_REQUEST_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<"late">((resolve) => (timer = setTimeout(resolve, budget, "late")));
+  const ready = await Promise.race([turn, outOfTime]);
+  clearTimeout(timer);
   if (turnsWaiting.get(client) === turn) turnsWaiting.delete(client);
+  if (ready === "late") {
+    if (startedAt !== null) reportMiss(kind, "timeout", startedAt);
+    return null;
+  }
+  const left = budget - (performance.now() - askedAt);
   return ready
-    ? sendInTurn(client, kind, params, timeoutMs, admit, priority)
+    ? sendInTurn(client, kind, params, left, admit, priority, askedAt)
     : noRuntime(kind, startedAt);
 }
 
@@ -342,9 +311,10 @@ function sendInTurn<K extends EditingRequestKind>(
   timeoutMs: number | undefined,
   admit: (() => boolean) | undefined,
   priority: ReadPriority,
+  askedAt: number,
 ): Answer<K> | Promise<Answer<K>> {
   if (priority === "now" || !gestureHeld()) {
-    const sent = sendForAnswer(client, kind, params, timeoutMs, admit);
+    const sent = sendForAnswer(client, kind, params, timeoutMs, admit, askedAt);
     if (kind === "draft") releaseHeldReads(client);
     return sent;
   }
@@ -356,7 +326,7 @@ function sendInTurn<K extends EditingRequestKind>(
   }
   const held = queue;
   return new Promise<Answer<K>>((resolve) =>
-    held.push(() => resolve(sendForAnswer(client, kind, params, timeoutMs, admit))),
+    held.push(() => resolve(sendForAnswer(client, kind, params, timeoutMs, admit, askedAt))),
   );
 }
 
@@ -364,11 +334,15 @@ function sendForAnswer<K extends EditingRequestKind>(
   client: EditingPortClient,
   kind: K,
   params: EditingParams<K>,
-  timeoutMs?: number,
-  admit?: () => boolean,
+  timeoutMs: number | undefined,
+  admit: (() => boolean) | undefined,
+  askedAt: number,
 ): typeof PREVIEW_STALE | Promise<EditingResult<K> | typeof PREVIEW_REJECTED | null> {
   if (admit && !admit()) return PREVIEW_STALE;
-  return client.request(kind, params, { timeoutMs }).catch((err: unknown) => {
+  readAskedAt = askedAt;
+  const sent = client.request(kind, params, { timeoutMs });
+  readAskedAt = null;
+  return sent.catch((err: unknown) => {
     const noReply =
       err instanceof EditingPortError && (err.code === "timeout" || err.code === "disposed");
     return noReply ? null : PREVIEW_REJECTED;

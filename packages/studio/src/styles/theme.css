@@ -454,8 +454,8 @@
   --color-brand-codex-eye: #ffffff;
 
   /* Desktop app card, glowing install pill, and Catalog upsell tokens (1:1 with design). */
-  --hf-dc-font-sans: "TT Norms Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --hf-dc-font-display: "ABC Solar Display", "TT Norms Pro", system-ui, sans-serif;
+  --hf-dc-font-sans: var(--font-sans);
+  --hf-dc-font-display: var(--font-sans);
   --hf-dc-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --hf-dc-paper: #f2f0ed;
   --hf-dc-ink: oklch(0.205 0.003 70);
@@ -545,51 +545,6 @@
   --hf-dc-up-tile-bg: #111111;
   --hf-dc-up-tile-shadow: 0 0 0 1px rgb(255 255 255 / 0.14), 0 10px 22px -8px rgb(0 0 0 / 0.6);
   --hf-dc-up-focus: #ffffff;
-}
-
-@font-face {
-  font-family: "TT Norms Pro";
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-  src: url("https://static.heygen.ai/hyperframes-oss/homepage/v3/banners/fonts/TT_Norms_Pro_Normal.woff2")
-    format("woff2");
-}
-
-@font-face {
-  font-family: "TT Norms Pro";
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-  src: url("https://static.heygen.ai/hyperframes-oss/homepage/v3/banners/fonts/TT_Norms_Pro_Normal.woff2")
-    format("woff2");
-}
-
-@font-face {
-  font-family: "TT Norms Pro";
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-  src: url("https://static.heygen.ai/hyperframes-oss/homepage/v3/banners/fonts/TT_Norms_Pro_DemiBold.woff2")
-    format("woff2");
-}
-
-@font-face {
-  font-family: "TT Norms Pro";
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-  src: url("https://static.heygen.ai/hyperframes-oss/homepage/v3/banners/fonts/TT_Norms_Pro_Bold.woff2")
-    format("woff2");
-}
-
-@font-face {
-  font-family: "ABC Solar Display";
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-  src: url("https://static.heygen.ai/hyperframes-oss/homepage/v3/banners/fonts/ABCSolarDisplay-Bold.woff2")
-    format("woff2");
 }
 
 /* The colour-scheme picks each token's light or dark half: dark unless the document element

@@ -37,6 +37,7 @@ import { readOptionalString } from "../utils/pathArgs.js";
 import { projectCompositionFiles } from "../utils/mountedCompositions.js";
 import { readJsonFileText, readJsonFlag } from "../utils/jsonFlag.js";
 import { resolveProject } from "../utils/project.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { analyzeMediaTreatment } from "./media-treatment-analysis.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
@@ -736,7 +737,10 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const lintResult = await lintHyperframeHtml(result.html);
   const findings = lintResult.findings.filter(({ code }) => code.startsWith("color_grading_"));
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
-  if (result.changed && !dryRun) replaceFileAtomically(filePath, result.html);
+  if (result.changed && !dryRun)
+    await withCliWrites(project.dir, "media-treatment", () =>
+      replaceFileAtomically(filePath, result.html),
+    );
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)
     ? "clear"

@@ -957,7 +957,8 @@ describe("renderLocal browser GPU config", () => {
     }
   });
 
-  it("logs only warnings and errors from the producer under --quiet", async () => {
+  it("logs info lines from the producer unless --quiet, and everything under --debug", async () => {
+    vi.stubEnv("HF_DEBUG_RENDER", "");
     const options = {
       fps: { num: 30, den: 1 },
       quality: "standard",
@@ -969,6 +970,7 @@ describe("renderLocal browser GPU config", () => {
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: false });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true, debug: true });
+    vi.unstubAllEnvs();
 
     expect(producerState.loggerLevels).toEqual(["warn", "info", "debug"]);
   });
@@ -2728,3 +2730,16 @@ describe("normalizeStageCode", () => {
 });
 
 // Variables-helper tests live in `../utils/variables.test.ts`.
+
+describe("renderedDurationSeconds", () => {
+  // fails without the fix: `render --end 1` on a 4 s film printed "4.0s video".
+  it("reports the rendered range, not the whole film", () => {
+    const { renderedDurationSeconds } = renderModule;
+    expect(
+      renderedDurationSeconds({ totalFrames: 30, fps: 30, compositionDurationSeconds: 4 }),
+    ).toBe(1);
+    expect(
+      renderedDurationSeconds({ totalFrames: 0, fps: 30, compositionDurationSeconds: 4 }),
+    ).toBe(4);
+  });
+});
