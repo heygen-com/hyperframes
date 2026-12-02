@@ -17,6 +17,7 @@ interface PlaybackMirror {
   stageSize: { width: number; height: number } | null;
   /** The paused time the runtime last said it shows. */
   shown: number | null;
+  playSeq: number;
   stopping: boolean;
   timelinePosted: boolean;
 }
@@ -42,6 +43,7 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       seekUntil: 0,
       stageSize: null,
       shown: null,
+      playSeq: 0,
       stopping: false,
       timelinePosted: false,
     };
@@ -131,12 +133,20 @@ function tellStopped(mirror: PlaybackMirror) {
   for (const listener of stoppedListeners) listener(mirror.iframe);
 }
 
+const NO_PLAY_SINCE_LOAD = 0;
+
+function fromAnEarlierPlay(mirror: PlaybackMirror, playSeq: unknown): boolean {
+  return typeof playSeq === "number" && playSeq !== NO_PLAY_SINCE_LOAD && playSeq < mirror.playSeq;
+}
+
 function mirrorState(
   mirror: PlaybackMirror,
   currentTime: number,
   playing: boolean,
   fps: number | null,
+  playSeq?: unknown,
 ) {
+  if (fromAnEarlierPlay(mirror, playSeq)) return;
   // A state posted before the runtime handled our seek would put the playhead back.
   const { seekTo } = mirror;
   const waiting = seekTo !== null && performance.now() < mirror.seekUntil;
@@ -170,7 +180,7 @@ function mirrorPost(mirror: PlaybackMirror, message: Record<string, unknown>, fp
     mirror.duration = message.durationSeconds;
     mirror.timelinePosted = true;
   } else if (message.type === "state" && finiteAtLeastZero(message.currentTime)) {
-    mirrorState(mirror, message.currentTime, message.isPlaying === true, fps);
+    mirrorState(mirror, message.currentTime, message.isPlaying === true, fps, message.playSeq);
   } else if (message.type === "stage-size") {
     const measured = message.measuredSize as Record<string, unknown> | undefined;
     const { width, height } = measured ?? message;
@@ -204,16 +214,17 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
     postRuntimeControlMessage(frame, action, payload);
   return {
     play: () => {
-      send("play");
+      send("play", { playSeq: ++mirror.playSeq });
       Object.assign(mirror, { playing: true, stopping: false });
     },
     pause: () => {
       send("pause");
       Object.assign(mirror, { playing: false, stopping: mirror.stopping || mirror.playing });
     },
-    // The bridge's seek takes no keepPlaying or settled option yet.
-    seek: (time) => {
-      send("seek", { timeSeconds: time });
+    seek: (time, options) => {
+      const seekMode =
+        options?.settled === false ? "drag" : options?.settled === true ? "commit" : undefined;
+      send("seek", seekMode ? { timeSeconds: time, seekMode } : { timeSeconds: time });
       const seekUntil = performance.now() + SEEK_CONFIRM_MS;
       Object.assign(mirror, { time, seekTo: time, seekUntil, stopping: false });
     },

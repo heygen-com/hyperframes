@@ -93,7 +93,12 @@ import {
 } from "../safePath.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
-import { isHtmlTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
+  templateContent,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
 import { terminalText } from "../terminalText.js";
@@ -1158,7 +1163,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   assertCompositionFileSize(indexPath, entryFile);
   const entryHtml = readTextFile(indexPath);
   const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
-  const sourceDir = mountedShell ? projectDir : dirname(indexPath);
+  const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
+  const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.
   const safePaths = new Map<string, boolean>();
   const isSafeProjectPath = (resolved: string): boolean => {
@@ -1264,8 +1270,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const sceneSources = new Map<string, string | null>();
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
     resolveHtml: (srcPath: string) => {
-      if (!isRelativeUrl(srcPath)) return null;
-      const compPath = resolveEntryPath(srcPath);
+      const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
+      const compPath = rel ? resolveProjectPath(rel) : null;
       if (!compPath) return null;
       let source = sceneSources.get(compPath);
       if (source === undefined) {

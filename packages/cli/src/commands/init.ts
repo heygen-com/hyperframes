@@ -451,7 +451,7 @@ function buildPackageScripts(): Record<string, string> {
     dev: hyperframesScript("preview"),
     check: hyperframesScript("check"),
     render: hyperframesScript("render"),
-    publish: hyperframesScript("publish"),
+    share: hyperframesScript("share"),
   };
 }
 
@@ -869,7 +869,7 @@ export default defineCommand({
     },
     video: {
       type: "string",
-      description: "Path to a video file (MP4, WebM, MOV)",
+      description: "Path to a video file (MP4, WebM, MOV). Not with --audio: pick one",
       alias: "v",
     },
     "video-legacy": {
@@ -880,7 +880,7 @@ export default defineCommand({
     },
     audio: {
       type: "string",
-      description: "Path to an audio file (MP3, WAV, M4A)",
+      description: "Path to an audio file (MP3, WAV, M4A). Not with --video: pick one",
       alias: "a",
     },
     "skip-transcribe": {
@@ -1210,6 +1210,11 @@ export default defineCommand({
     }
 
     // 2. Video/audio file handling (only via --video/--audio flags, no interactive prompt)
+    if (videoFlag && audioFlag) {
+      clack.log.error("Cannot use --video and --audio together");
+      clack.cancel("Setup cancelled.");
+      failUsage();
+    }
     let localVideoName: string | undefined;
     let videoHasAudio = true;
     let sourceFilePath: string | undefined;

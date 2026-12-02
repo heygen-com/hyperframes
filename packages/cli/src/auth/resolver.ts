@@ -6,7 +6,7 @@
  *   4. The API key saved in `~/.hyperframes/credentials`
  *   5. A key a project `.env` set, only when nothing is saved
  *
- * Only the shell's env key goes first for a host app's gateway, and once HeyGen refused to refresh the login.
+ * Only the shell's env key goes first for a host app's gateway (`heygenApiBase()`), and once HeyGen refused to refresh the login.
  * A broken store gives way to a shell key, else surfaces `ErrInvalidStore`.
  * Neither a saved API key nor a project `.env` key replaces an expired login (60s skew).
  */
@@ -21,7 +21,7 @@ import {
   isAuthError,
 } from "./errors.js";
 import { assertOAuthIdentity } from "./config.js";
-import { apiBaseUrl } from "./client.js";
+import { heygenApiBase } from "./client.js";
 import { join } from "node:path";
 import { projectEnvDir } from "../utils/dotEnv.js";
 
@@ -71,7 +71,7 @@ async function resolveFromSources(opts: ResolveOptions): Promise<ResolvedCredent
 
   const shellKey = envApiKey(false);
   const projectKey = envApiKey(true);
-  const gateway = !heygenApiHost();
+  const gateway = heygenApiBase().gateway;
   // A gateway takes the key its host app set and must never receive an OAuth token.
   if (shellKey && gateway) return shellKey;
 
@@ -164,19 +164,6 @@ function envApiKey(fromProject: boolean): ApiKeyCredential | undefined {
     }
   }
   return undefined;
-}
-
-/** False when `HEYGEN_API_URL` or `HEYGEN_API_BASE` names a host app's gateway, not HeyGen. */
-function heygenApiHost(): boolean {
-  const mediaBase = process.env["HEYGEN_API_BASE"]?.trim();
-  return [apiBaseUrl(), ...(mediaBase ? [mediaBase] : [])].every((base) => {
-    try {
-      const host = new URL(base).hostname;
-      return host === "heygen.com" || host.endsWith(".heygen.com");
-    } catch {
-      return false;
-    }
-  });
 }
 
 function boundToThisClient(tokens: Parameters<typeof assertOAuthIdentity>[0]): boolean {

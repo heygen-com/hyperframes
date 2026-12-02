@@ -57,6 +57,7 @@ import {
 } from "../utils/privateProjectFile.js";
 import { readJsonFlag } from "../utils/jsonFlag.js";
 import { trackRegistryItemAdded } from "../telemetry/events.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 
 // ── Target-path resolution ──────────────────────────────────────────────────
 // `registry-item.json` files specify `target` paths relative to the project
@@ -445,7 +446,8 @@ export function printSnippet(snippet: string): void {
 }
 
 export async function runAdd(opts: RunAddArgs): Promise<RunAddResult> {
-  return (await addToProject(opts)).result;
+  const install = () => addToProject(opts);
+  return (await withCliWrites(resolve(opts.projectDir), `add ${opts.name}`, install)).result;
 }
 
 /** The one install path for a catalog item, shared by `add` and Studio; `item` is the requested item as installed. */

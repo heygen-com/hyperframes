@@ -32,6 +32,7 @@ import { projectConfigPath, seedProjectAuthoringSkill } from "../utils/projectCo
 import { trackSkillCommandRan } from "../telemetry/events.js";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
+import type { Example } from "./_examples.js";
 
 const STYLE_SAMPLING = "style-sampling";
 
@@ -389,6 +390,17 @@ export function tagStyleSamplingProject(dir: string, pulled: string): void {
     if (existsSync(projectConfigPath(folder))) seedProjectAuthoringSkill(folder, STYLE_SAMPLING);
   }
 }
+
+export const examples: Example[] = [
+  [
+    "Pull a style template into templates/<slug>/ here",
+    "hyperframes templates pull finance-explainer",
+  ],
+  [
+    "Pull one into another project folder",
+    "hyperframes templates pull 3d-true-crime --dir ./my-episode",
+  ],
+];
 
 /** Downloads a style template for a HyperFrames Pro account. The server decides who may have it. */
 export default defineCommand({

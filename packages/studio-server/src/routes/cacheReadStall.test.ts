@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -17,8 +18,10 @@ import { buildWaveformCacheKey } from "../helpers/waveform.js";
 import { createPreviewDocumentStore } from "../helpers/previewDocumentStore.js";
 import {
   contentCopyKey,
+  copyCheckedSource,
   fastIndexPath,
   sourceSizeBytes,
+  sourceVersion,
   writeCopyIndex,
 } from "../helpers/proxyCacheKey.js";
 import { getProxyCachePath, resolveProxy } from "../helpers/proxyTranscoder.js";
@@ -171,7 +174,7 @@ it.each([
   ["small", 5],
   ["over 16 MB", 17 * 1024 * 1024],
 ])(
-  "a %s source's content key keeps the thread running while its disk waits",
+  "a %s source's copy and content key keep the thread running while its disk waits",
   async (_size, bytes) => {
     const dir = mkdtempSync(join(tmpdir(), "hf-cache-stall-"));
     roots.push(dir);
@@ -179,10 +182,15 @@ it.each([
     const content = Buffer.alloc(bytes, "v");
     writeFileSync(source, content);
     const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+    const checked = sourceVersion(statSync(source, { bigint: true }));
+    const copy = join(dir, "checked.mp4");
     let key: unknown;
     const { stalls, held } = await pingedThroughStalls(dir, async () => {
-      key = await contentCopyKey(source, "v1", "h264", undefined, new AbortController().signal);
+      const copied = await copyCheckedSource(source, checked, copy, new AbortController().signal);
+      key = contentCopyKey(copied!.bytesHash, "v1", "h264", undefined);
+      await copied!.close();
     });
+    expect(readFileSync(copy).equals(content)).toBe(true);
     // The key names copies already on disk: it must not change.
     expect(key).toBe(sha([sha(content), "v1", "h264", ""].join("\0")));
     expect(stalls).toBeGreaterThanOrEqual(1);

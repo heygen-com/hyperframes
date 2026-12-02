@@ -9,6 +9,112 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.10"
+  description="Released - 2026-12-02"
+  tags={["Release", "Parsers", "Studio", "Producer"]}
+>
+Studio keeps its preview copies working on Windows PCs where PowerShell is blocked, and keeps the length of films two hours or longer. Renders that will not fit on disk stream their frames instead.
+
+## Fixes
+
+- **Parsers:** Keep composition roots on delete and skip inner roots in timeline ([0940201e8](https://github.com/heygen-com/hyperframes/commit/0940201e8bdb33ffba70453a8a91de98d60be20d), [#9223](https://github.com/heygen-com/hyperframes/pull/9223)).
+- **Studio:** A film that declares two hours or more keeps its length in the player ([acaf57775](https://github.com/heygen-com/hyperframes/commit/acaf57775f42b9d7b28b0988107f4ed2c548d23f), [#9250](https://github.com/heygen-com/hyperframes/pull/9250)).
+- **Producer:** A render whose frames will not fit on disk streams them on one worker ([61e8dc9f4](https://github.com/heygen-com/hyperframes/commit/61e8dc9f4d28a15610aa81b9e3faec816cb04e0a), [#9259](https://github.com/heygen-com/hyperframes/pull/9259)).
+- **CLI:** The project server leaves out pictures the run itself saved ([8ced9b367](https://github.com/heygen-com/hyperframes/commit/8ced9b3677b8dbba356ce2207810b4c9ca9009b4), [#9086](https://github.com/heygen-com/hyperframes/pull/9086)).
+
+## Performance
+
+- **Studio:** Sealed timeline reads during a scrub run about once every 200 ms ([db90969ec](https://github.com/heygen-com/hyperframes/commit/db90969ec412e6f9eecd2742ce0182bf7d5248dc), [#9258](https://github.com/heygen-com/hyperframes/pull/9258)).
+
+## Internal
+
+- **Studio Server:** The waveform route tests pass in any order ([ba96ffb86](https://github.com/heygen-com/hyperframes/commit/ba96ffb864129e90697145d884924d984d7e9ec6), [#9254](https://github.com/heygen-com/hyperframes/pull/9254)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.9...v0.10.10).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.9"
+  description="Released - 2026-12-02"
+  tags={["Release", "CLI", "Studio", "Skills"]}
+>
+Studio no longer keeps every preview frame in memory during a long edit, and a quick pause stops the playhead where you paused. Cloud uploads carry files from dist and node_modules folders.
+
+## Features
+
+- **CLI:** Open Studio once per folder, and remember preferences across projects ([d57a2a53c](https://github.com/heygen-com/hyperframes/commit/d57a2a53c180dd140882d345de27fea1fc98a7f4), [#9174](https://github.com/heygen-com/hyperframes/pull/9174)).
+- **CLI:** Warn when a nested layer's visibility breaks a scrubbed preview ([ea2acd0eb](https://github.com/heygen-com/hyperframes/commit/ea2acd0ebbb2502b5de4f08c77934d29c8472299), [#9241](https://github.com/heygen-com/hyperframes/pull/9241)).
+- **Core:** Forward seekMode and display maxWidth on paused video frame asks ([dddf83ebb](https://github.com/heygen-com/hyperframes/commit/dddf83ebbf067d1180a737c3cd978936b7a91d94), [#9230](https://github.com/heygen-com/hyperframes/pull/9230)).
+
+## Fixes
+
+- **CLI:** Cloud uploads carry files a film loads from dist or node_modules folders ([3559702f5](https://github.com/heygen-com/hyperframes/commit/3559702f5ea99e41e8505b60c25ae1c06cfffac8), [#9249](https://github.com/heygen-com/hyperframes/pull/9249)).
+- **Studio:** A quick pause, play, pause stops the playhead at the second pause ([66f614f20](https://github.com/heygen-com/hyperframes/commit/66f614f2088968bef7eb0666d66c44ec8247025c), [#9169](https://github.com/heygen-com/hyperframes/pull/9169)).
+- **Studio:** A long editing session no longer keeps every preview frame it showed in memory ([319d76344](https://github.com/heygen-com/hyperframes/commit/319d76344a21041dd1633813ebebd9d399010254), [#9247](https://github.com/heygen-com/hyperframes/pull/9247)).
+- **Studio:** The thumbnail browser stops with the Studio server ([de909097b](https://github.com/heygen-com/hyperframes/commit/de909097b033dd75479cdcadd8488d81d849091c), [#9246](https://github.com/heygen-com/hyperframes/pull/9246)).
+- **Studio:** The edit accuracy bench exits non-zero when it could not measure a case ([c0ea65a40](https://github.com/heygen-com/hyperframes/commit/c0ea65a4084da283173a0e4fe913df5d753c26cb), [#9245](https://github.com/heygen-com/hyperframes/pull/9245)).
+
+## Performance
+
+- **Studio:** Stop the off-canvas poll and caption query while playing or scrubbing ([40a8c974f](https://github.com/heygen-com/hyperframes/commit/40a8c974f223aeff70a8cd5112b72c26f6083e1e), [#9239](https://github.com/heygen-com/hyperframes/pull/9239)).
+
+## Docs & Examples
+
+- **Skills:** The dev env setting moves only the credentials, not the hosts ([f8e7c3a5a](https://github.com/heygen-com/hyperframes/commit/f8e7c3a5a8d9ff0308b05c7bc618e57cf7bdc9f9), [#9240](https://github.com/heygen-com/hyperframes/pull/9240)).
+
+## Internal
+
+- Stop hung dependency installs after two minutes and reuse the lockfile cache ([e9e076212](https://github.com/heygen-com/hyperframes/commit/e9e0762123df729c20999060ffa85daa9e3999c3), [#9251](https://github.com/heygen-com/hyperframes/pull/9251)).
+- **Studio:** The A-roll backdrop walk waits for the asset loader to leave the preview ([1b433f3d8](https://github.com/heygen-com/hyperframes/commit/1b433f3d8351d7cb123dc8f9fcfae9b5bc96b6a5), [#9248](https://github.com/heygen-com/hyperframes/pull/9248)).
+- **Studio:** Sealed timeline reads during a scrub waited until it settled, later reverted by #9253 ([bcf2a2b88](https://github.com/heygen-com/hyperframes/commit/bcf2a2b882a7e8244603d6439808b48d679b964d), [#9244](https://github.com/heygen-com/hyperframes/pull/9244)).
+- **Studio:** Sealed timeline reads go back to one read per message, so #9244 ships no change ([feec2cdbb](https://github.com/heygen-com/hyperframes/commit/feec2cdbb8f34fc85e0f3cd9b3f07fd98bd79c17), [#9253](https://github.com/heygen-com/hyperframes/pull/9253)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.8...v0.10.9).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.8"
+  description="Released - 2026-12-02"
+  tags={["Release", "Producer", "Studio Server", "Studio"]}
+>
+Studio plays media reliably again when its disk cache holds a bad copy, and keeps project history inside its disk budget. Renders retry a refused screenshot in place. Editors and previews from different releases can edit together again.
+
+## Features
+
+- **Studio Server:** Cap total project history and drop gone histories under low disk ([898a01573](https://github.com/heygen-com/hyperframes/commit/898a01573a1f59f5da3c91c095be240b8ebd0d37), [#9229](https://github.com/heygen-com/hyperframes/pull/9229)).
+
+## Fixes
+
+- **Studio:** The Desktop card uses Studio's own fonts instead of fetching them from a CDN ([b2000dd9c](https://github.com/heygen-com/hyperframes/commit/b2000dd9c67b87de432ab555637013155fc97409), [#9238](https://github.com/heygen-com/hyperframes/pull/9238)).
+- **Studio Server:** Preview playback keeps its video transcoding to a bounded share of the CPU and clears copies it drops ([532b98c67](https://github.com/heygen-com/hyperframes/commit/532b98c67197f909e67049beba996f85b77e22ab), [#9225](https://github.com/heygen-com/hyperframes/pull/9225)).
+- **Producer:** Inline a remote font sheet only where the page has a link element ([205cabf41](https://github.com/heygen-com/hyperframes/commit/205cabf41a994a17db4d3acec3f7528d99803853), [#9215](https://github.com/heygen-com/hyperframes/pull/9215)).
+- **Core:** Editors and preview runtimes from different releases can edit together again ([6198d6d3b](https://github.com/heygen-com/hyperframes/commit/6198d6d3b4a892692b1d85cc314bd8c6c3baffac), [#9038](https://github.com/heygen-com/hyperframes/pull/9038)).
+- **Producer:** Fetch only compiler-named GSAP files from the mirror ([f23bb51a3](https://github.com/heygen-com/hyperframes/commit/f23bb51a336dcd2884397d99dd7055caf5da3d70), [#9233](https://github.com/heygen-com/hyperframes/pull/9233)).
+- **Studio:** Media reads skip the disk cache, so a bad cached copy no longer breaks playback, and a read that still fails is logged ([ee9752e58](https://github.com/heygen-com/hyperframes/commit/ee9752e583fa204244c8e2b0757c64d168777d5e), [#9228](https://github.com/heygen-com/hyperframes/pull/9228)).
+- **Studio:** A sealed preview keeps the size, place and turn a drag is drawing ([5b3f5daa4](https://github.com/heygen-com/hyperframes/commit/5b3f5daa4b58f1aa3d92f0731d312b1b61111eec), [#9146](https://github.com/heygen-com/hyperframes/pull/9146)).
+- **Studio Server:** Count set-aside undo copies inside project history budget ([260394ec3](https://github.com/heygen-com/hyperframes/commit/260394ec399e6cad597b1f1bb042aeee59836ea1), [#9227](https://github.com/heygen-com/hyperframes/pull/9227)).
+- **Studio Server:** A host can keep the plain preview path for its own pages ([6561fb8b4](https://github.com/heygen-com/hyperframes/commit/6561fb8b4dd0ee2b5a0c0f92e5d8ae9c024f3de4), [#9210](https://github.com/heygen-com/hyperframes/pull/9210)).
+- **Engine:** Retry transient screenshot refusals in place ([d1b98a94c](https://github.com/heygen-com/hyperframes/commit/d1b98a94cb4d40786cef14248b56dd6bc79ab1a3), [#9219](https://github.com/heygen-com/hyperframes/pull/9219)).
+- **Share:** Use forward-slash snapshot keys across platforms ([f4b7164f1](https://github.com/heygen-com/hyperframes/commit/f4b7164f1a7b56dfaf9661cad8931d5c39ac79e6), [#9203](https://github.com/heygen-com/hyperframes/pull/9203)).
+- **CLI:** Carry from=cli on every HyperFrames pricing and upgrade link ([45fd35dcc](https://github.com/heygen-com/hyperframes/commit/45fd35dcc40359b8006eb3f086759c5856314707), [#9202](https://github.com/heygen-com/hyperframes/pull/9202)).
+- **Studio Server:** Serve sandboxed preview pages on the token path ([7245de27f](https://github.com/heygen-com/hyperframes/commit/7245de27fb9eeffa2fc0c6e6d8050c441d008c5f), [#9208](https://github.com/heygen-com/hyperframes/pull/9208)).
+- **Engine:** Run a few system lookup helpers at a time and remember what they found ([c0c7e1672](https://github.com/heygen-com/hyperframes/commit/c0c7e16727532fcad533db467d54e85685f0fd33), [#9207](https://github.com/heygen-com/hyperframes/pull/9207)).
+- **Core:** Scope a selector with a long run of spaces or timing attributes in one read ([2d9d5f083](https://github.com/heygen-com/hyperframes/commit/2d9d5f08312a29b0392257cab8c1b412b5aae011), [#9204](https://github.com/heygen-com/hyperframes/pull/9204)).
+- **CLI:** Read the account before a browser sign-in is stored ([65e0c0344](https://github.com/heygen-com/hyperframes/commit/65e0c03445c27bde98edee4cd629d393b219845a), [#9198](https://github.com/heygen-com/hyperframes/pull/9198)).
+
+## Catalog
+
+- **Studio:** Add Desktop app showcase card, Catalog upsell, and Desktop header ([e1e37774e](https://github.com/heygen-com/hyperframes/commit/e1e37774e5fee4638a4390d2f98418eeceb8888b), [#9218](https://github.com/heygen-com/hyperframes/pull/9218)).
+
+## Internal
+
+- **Studio:** Edit-accuracy drags at 50% zoom stay inside the canvas ([0d34fd108](https://github.com/heygen-com/hyperframes/commit/0d34fd108256d54b917aa681e8fb759de7b49411), [#9231](https://github.com/heygen-com/hyperframes/pull/9231)).
+- **CLI:** List avatar looks through the generated client ([69e670991](https://github.com/heygen-com/hyperframes/commit/69e670991adcb888e880783b674351e81338f277), [#9224](https://github.com/heygen-com/hyperframes/pull/9224)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.7...v0.10.8).
+</Update>
+
+<Update
   label="HyperFrames v0.10.7"
   description="Released - 2026-12-01"
   tags={["CLI", "Registry", "Producer", "Skills", "Release", "Core", "Codegen"]}

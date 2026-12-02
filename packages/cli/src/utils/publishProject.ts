@@ -322,9 +322,9 @@ export function uploadTimeoutMs(byteLength: number): number {
   );
 }
 
-// Absolute, non-negotiable exclusions only — anything a `.hyperframesignore`
-// negation rule should be able to override (including dot-prefixed paths;
-// see projectIgnore) must go through the ignore matcher instead of
+// Folders the walk skips whole; a file the film names is judged by referencedFileLeftOut instead.
+// Anything a `.hyperframesignore` negation rule should be able to override (including dot-prefixed
+// paths; see projectIgnore) must go through the ignore matcher instead of
 // short-circuiting here.
 function shouldIgnoreSegment(segment: string): boolean {
   return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment);
@@ -544,12 +544,7 @@ function addExternalAsset(
 }
 
 function staysOut(ctx: ExternalAssetContext, rel: string): boolean {
-  return (
-    !rel ||
-    ctx.fileContents.has(rel) ||
-    ctx.walkedLeftOut.has(rel) ||
-    rel.split("/").some(shouldIgnoreSegment)
-  );
+  return !rel || ctx.fileContents.has(rel) || ctx.walkedLeftOut.has(rel);
 }
 
 const loadableReference = (absProjectDir: string, absPath: string): boolean =>
@@ -1004,7 +999,7 @@ export function localizeExternalAssets(
     filmPages: filmPagesOf(absProjectDir, fileContents, entry),
   };
 
-  for (const [entryPath, content] of [...fileContents.entries()]) {
+  for (const [entryPath, content] of fileContents) {
     if (entryPath.startsWith(EXT_ASSETS_PREFIX + "/") || !Buffer.isBuffer(content)) continue;
     if (entryPath.endsWith(".html") || entryPath.endsWith(".htm")) {
       localizeHtmlEntry(ctx, entryPath, content);

@@ -18,9 +18,23 @@ import {
 import { c } from "../ui/colors.js";
 import { trackBillingCheckoutFailed, trackBillingWaitTimeout } from "../telemetry/events.js";
 import { failCommand, setCommandExitCode } from "../utils/commandResult.js";
+import { recordFailure } from "../utils/jsonError.js";
+import { isAuthError } from "../auth/errors.js";
+import { resolveCloudAuthHeaders } from "../cloud/auth.js";
 import { isRemoteOrHeadless, isUnattended } from "../utils/attendedTerminal.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { defineCommand } from "../utils/defineCommand.js";
+import type { Example } from "./_examples.js";
+
+export const examples: Example[] = [
+  ["Show your plan and where to manage or cancel it", "hyperframes billing"],
+  ["Open the page to manage or cancel your plan", "hyperframes billing --manage"],
+  ["Open the plans page and wait until a plan is active", "hyperframes billing subscribe"],
+  [
+    "Buy add-on credits and wait until the balance covers 400",
+    'hyperframes billing add-credits --needed 400 --tool "media-use generate"',
+  ],
+];
 
 const describe = (p: Plan | null) =>
   p && p.plan !== "none" ? `${p.plan} plan, ${p.credits.toLocaleString("en-US")} credits` : "Free";
@@ -173,7 +187,25 @@ function reportCheckoutFailure(error: unknown): CheckoutError | null {
   return error;
 }
 
+async function signedOut(): Promise<string | null> {
+  try {
+    await resolveCloudAuthHeaders();
+    return null;
+  } catch (error) {
+    if (!isAuthError(error)) return null;
+    return error.code === "NOT_CONFIGURED" ? "Not signed in to HyperFrames." : error.message;
+  }
+}
+
 async function showPlan(open: boolean): Promise<void> {
+  const why = await signedOut();
+  if (why) {
+    const hint = "Run `hyperframes auth login`, then `hyperframes billing` again.";
+    console.error(c.error(terminalLines(why)));
+    console.error(hint);
+    recordFailure(why, hint);
+    failCommand(1, undefined, "not_signed_in");
+  }
   const plan = await readPlan();
   console.log(`HyperFrames: ${plan ? terminalText(describe(plan)) : "plan unavailable"}`);
   if (plan?.plan === "none" && !open) return;

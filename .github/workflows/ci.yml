@@ -249,7 +249,7 @@ jobs:
               - "packages/player/src/**"
               - "packages/sdk/src/**"
               - "packages/lint/src/**"
-              - "packages/cli/src/{cli,help,version}.ts"
+              - "packages/cli/src/{cli,help,helpExamples,version}.ts"
               - "packages/cli/src/renderSetupWorker*.ts"
               - "packages/cli/src/commands/{preview*,add,browser,batchRender,render}.ts"
               - "packages/cli/src/commands/render/**"
@@ -405,6 +405,42 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: edit-accuracy-cli${{ matrix.preview == 'sealed' && '-sealed' || '' }}
+          path: packages/cli/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # The merge queue's base, sealed: a sealed case that misses is measured on it as often as on the head.
+  # Outside the queue it does nothing; a failed build leaves the sealed gate judging the head alone, as before.
+  edit-accuracy-cli-base:
+    name: "Studio: edit accuracy CLI build (sealed, base)"
+    needs: changes
+    if: needs.changes.outputs.edit_accuracy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.event_name == 'merge_group'
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          lfs: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: github.event_name == 'merge_group'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: github.event_name == 'merge_group'
+        with:
+          node-version: 22
+      - uses: ./.github/actions/prepare-ffmpeg-bin
+        if: github.event_name == 'merge_group'
+      - id: build
+        if: github.event_name == 'merge_group'
+        continue-on-error: true
+        run: bash scripts/ci/install-workspace-dependencies.sh && bun run build
+        env:
+          VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: "1"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outcome == 'success'
+        with:
+          name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist
           if-no-files-found: error
           retention-days: 1
@@ -686,6 +722,9 @@ jobs:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
+      - run: bun run --filter @hyperframes/inspector build
+      - name: Prepare browser for process tests
+        run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
       - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
 
   test-support:
@@ -1358,7 +1397,7 @@ jobs:
   # The gate job below repeats both shard counts.
   studio-edit-accuracy:
     name: "Studio: edit accuracy (${{ matrix.shard }}/${{ github.event_name == 'merge_group' && 30 || 15 }})${{ matrix.preview == 'sealed' && ' sealed' || '' }}"
-    needs: [changes, edit-accuracy-cli]
+    needs: [changes, edit-accuracy-cli, edit-accuracy-cli-base]
     if: needs.changes.outputs.edit_accuracy == 'true'
     runs-on: ubuntu-latest
     # Healthy shards take 6-9 min; 25 leaves a cancelled shard's fresh re-run inside the queue's 60 min check wait.
@@ -1384,6 +1423,12 @@ jobs:
         with:
           name: edit-accuracy-cli${{ matrix.preview == 'sealed' && '-sealed' || '' }}
           path: packages/cli/dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: matrix.preview == 'sealed'
+        continue-on-error: true
+        with:
+          name: edit-accuracy-cli-sealed-base
+          path: packages/cli/dist-base
       # Studio and the producer both run in the engine's pinned headless shell.
       - run: node packages/cli/dist/cli.js browser ensure
       - name: Read the base branch's edit accuracy baseline
@@ -1392,6 +1437,8 @@ jobs:
           [ -f /tmp/base-edit-accuracy.json ] || echo '{"cases":{}}' > /tmp/base-edit-accuracy.json
       - name: Run this shard, then re-run twice each case whose verdict differs from the base branch
         run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${EDIT_ACCURACY_SHARDS}"
+        env:
+          EDIT_ACCURACY_BASE_CLI: ${{ github.workspace }}/packages/cli/dist-base/cli.js
       # A slow runner stops the bench (slow-runner.json) or runs into the timeout; either gets one fresh re-run.
       - name: Mark a slow or cancelled shard for a re-run
         if: always()
@@ -1441,7 +1488,7 @@ jobs:
   # Each marked shard runs once more on a fresh runner and replaces its evidence before the gate reads it.
   studio-edit-accuracy-retry:
     name: "Studio: edit accuracy retry (${{ matrix.shard }})${{ matrix.preview == 'sealed' && ' sealed' || '' }}"
-    needs: [changes, edit-accuracy-cli, studio-edit-accuracy-retry-plan]
+    needs: [changes, edit-accuracy-cli, edit-accuracy-cli-base, studio-edit-accuracy-retry-plan]
     if: ${{ !cancelled() && needs.studio-edit-accuracy-retry-plan.outputs.shards != '[]' && needs.studio-edit-accuracy-retry-plan.outputs.shards != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -1464,6 +1511,12 @@ jobs:
         with:
           name: edit-accuracy-cli${{ matrix.preview == 'sealed' && '-sealed' || '' }}
           path: packages/cli/dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: matrix.preview == 'sealed'
+        continue-on-error: true
+        with:
+          name: edit-accuracy-cli-sealed-base
+          path: packages/cli/dist-base
       - run: node packages/cli/dist/cli.js browser ensure
       - name: Read the base branch's edit accuracy baseline
         run: |
@@ -1471,6 +1524,8 @@ jobs:
           [ -f /tmp/base-edit-accuracy.json ] || echo '{"cases":{}}' > /tmp/base-edit-accuracy.json
       - name: Run the shard again
         run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${EDIT_ACCURACY_SHARDS}"
+        env:
+          EDIT_ACCURACY_BASE_CLI: ${{ github.workspace }}/packages/cli/dist-base/cli.js
       - name: Replace the shard's evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1523,8 +1578,9 @@ jobs:
         if: contains(fromJSON(needs.changes.outputs.edit_accuracy_previews), 'sealed')
         run: |
           set +e
-          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
-          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/base-edit-accuracy.json \
+          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json -not -path '*/base/*' | sort)
+          mapfile -t ON_BASE < <(find /tmp/edit-accuracy-sealed-shards -path '*/base/*' -name results.json -printf '--base-run\n%p\n')
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" "${ON_BASE[@]}" /tmp/base-edit-accuracy.json \
             packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/edit-accuracy-gate-sealed "${RESULTS[@]}"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           { echo "## Sealed preview"; cat /tmp/edit-accuracy-gate-sealed/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true
@@ -1536,8 +1592,9 @@ jobs:
         run: |
           set +e
           [ -f /tmp/edit-accuracy-gate/baseline.json ] || exit 0
-          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json | sort)
-          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" /tmp/edit-accuracy-gate/baseline.json \
+          mapfile -t RESULTS < <(find /tmp/edit-accuracy-sealed-shards -name results.json -not -path '*/base/*' | sort)
+          mapfile -t ON_BASE < <(find /tmp/edit-accuracy-sealed-shards -path '*/base/*' -name results.json -printf '--base-run\n%p\n')
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards "$EDIT_ACCURACY_SHARDS" "${ON_BASE[@]}" /tmp/edit-accuracy-gate/baseline.json \
             /tmp/edit-accuracy-gate/baseline.json /tmp/edit-accuracy-gate-sealed/cross "${RESULTS[@]}"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           { echo "## Sealed against this head's unsealed runs"; cat /tmp/edit-accuracy-gate-sealed/cross/comment.md; } >> "$GITHUB_STEP_SUMMARY" || true

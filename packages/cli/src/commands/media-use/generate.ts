@@ -5,6 +5,7 @@ import { jsonArg, num, runMeasure } from "../../measure/command.js";
 import { Fix } from "../../measure/media.js";
 import {
   GENERATE_TYPES,
+  checkOutInside,
   checkRequest,
   generate,
   isVendorPriced,
@@ -77,8 +78,8 @@ export default defineCommand({
     },
     out: {
       type: "string",
-      description: "The project file to write, e.g. assets/plate.png",
-      required: true,
+      description:
+        "The project file to write, inside the project, e.g. assets/plate.png (required)",
     },
     prompt: {
       type: "string",
@@ -124,15 +125,17 @@ export default defineCommand({
     voice: {
       type: "string",
       description:
-        "avatar, voice: a HeyGen voice id, or a language (English, Chinese, en, zh-CN) for its first voice in it",
+        "avatar, voice: a HeyGen voice id (checked with HeyGen first), or a language (English, Chinese, en, zh-CN) for its first voice in it, named in the output",
     },
     seconds: {
       type: "string",
-      description: "video 5–15 (default 5); music: 30, 60, 120 or 180 (default 30)",
+      description:
+        "video: whole seconds, 5–15 (default 5); music: 30, 60, 120 or 180 (default 30); anything else is refused",
     },
     aspect: {
       type: "string",
-      description: "Aspect ratio, e.g. 9:16 (image, video without a first frame, avatar)",
+      description:
+        "Aspect ratio, e.g. 9:16 (image, video without a first frame, avatar); refused with --first-frame",
     },
     model: {
       type: "string",
@@ -162,6 +165,8 @@ export default defineCommand({
       const type = String(args.type);
       if (!isType(type))
         throw new Fix(`unknown --type ${type}`, `--type ${GENERATE_TYPES.join("|")}`);
+      if (!args.out) throw new Fix("--out is required", "--out assets/<name>.<ext>");
+      checkOutInside(String(args.out));
       const request: GenerateRequest = {
         type,
         out: String(args.out),
@@ -186,7 +191,7 @@ export default defineCommand({
         bpm: num(args.bpm, "--bpm"),
         instrumental: !args.vocals,
       };
-      const voice = await voiceFor(request);
+      const voice = await voiceFor(request, { keep: !args.plan });
       if (voice) request.voice = voice.voice_id;
       checkRequest(request);
       const price = priceOf(request);
