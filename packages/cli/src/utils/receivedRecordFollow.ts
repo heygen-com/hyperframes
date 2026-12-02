@@ -7,6 +7,7 @@ import {
   changeReceivedRecordAsync,
   fileIdentity,
   filesListedInFolder,
+  keptHashesAroundAsync,
   mayHoldLoadedFiles,
   receivedLinesAtOrAbove,
 } from "./privateProjectFile.js";
@@ -278,7 +279,11 @@ export function dropReceivedArrivals(change: ReceivedChange): Promise<void> {
  * Lists in the project's own record each of `paths` that no record lists and that holds content kept as received, so
  * an undo, a redo, a restore or a save that brings such content back keeps it received through later edits.
  */
-export async function relistReceivedContent(projectDir: string, paths: string[]): Promise<void> {
+export async function relistReceivedContent(
+  projectDir: string,
+  paths: string[],
+  kept?: Set<string>,
+): Promise<void> {
   const root = registryRoot(projectDir);
   const lines: string[] = [];
   for (const path of paths) {
@@ -287,7 +292,7 @@ export async function relistReceivedContent(projectDir: string, paths: string[])
       listedLines.some((line) => line.normalize("NFC") === keyIn(folder, path)),
     );
     if (listed) continue;
-    const hashes = keptHashesAtOrAbove(dirname(path));
+    const hashes = kept ?? keptHashesAtOrAbove(dirname(path));
     if (hashes.size === 0) continue;
     const hash = await contentHashAsync(path);
     const line = keyIn(root, realFilePath(path));
@@ -328,11 +333,13 @@ async function loadableFilesIn(projectDir: string, target: string): Promise<stri
  */
 export async function relistReceivedContentIn(projectDir: string, target: string): Promise<void> {
   const isFolder = statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
-  if (keptHashesAtOrAbove(isFolder ? target : dirname(target)).size === 0) return;
-  const files = await loadableFilesIn(projectDir, target);
-  if (files === null)
-    throw new Error("Could not check every file in the folder for received content");
-  await relistReceivedContent(projectDir, files);
+  const hashes = isFolder
+    ? await keptHashesAroundAsync(target)
+    : keptHashesAtOrAbove(dirname(target));
+  if (hashes?.size === 0) return;
+  const files = hashes && (await loadableFilesIn(projectDir, target));
+  if (!files) throw new Error("Could not check every file in the folder for received content");
+  await relistReceivedContent(projectDir, files, hashes);
 }
 
 /** Lists again each file a history undo, redo or restore wrote that holds received content. */

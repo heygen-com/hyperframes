@@ -357,6 +357,25 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     expect(allowed(projectDir)).toBe(false);
   });
 
+  it("lists a page whose content a subfolder's record keeps before a move rewrites its references", async () => {
+    const { projectDir, app } = studio();
+    const kit = join(projectDir, "kit");
+    const page = join(kit, "page.html");
+    write(join(projectDir, "index.html"), `<div data-composition-src="kit/page.html"></div>`);
+    write(page, `<img src="kit/logo.png"><img src="../../outside/pic.png">`);
+    write(join(kit, "logo.png"), PNG);
+    write(record(kit), JSON.stringify({ files: ["logo.png"] }));
+    write(
+      join(kit, ".hyperframes", "received-content.json"),
+      JSON.stringify({ hashes: [contentHash(page)] }),
+    );
+    expect(allowed(projectDir)).toBe(false);
+    expect((await move(app, "kit/logo.png", "kit/brand.png")).status).toBe(200);
+    expect(readFileSync(page, "utf-8")).toContain("brand.png");
+    expect(listed(projectDir)).toContain("kit/page.html");
+    expect(allowed(projectDir)).toBe(false);
+  });
+
   it("keeps a page holding received content no record lists received when Studio moves it", async () => {
     const { projectDir, app } = studio();
     withRecord(projectDir);
