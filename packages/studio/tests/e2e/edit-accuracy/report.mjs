@@ -13,6 +13,9 @@ const lateUndo = (r) => Math.max(r.undo.ms ?? 0, r.undo.redoMs ?? 0) > UNDO_WRIT
 const DROPPED_FRAME_MS = 25;
 /** Smooth means no main-thread frame over this, and no more dropped frames than the blank-page control. */
 const WORK_MS = 8;
+/** A case the harness could not measure is no result: a run with one exits this, after writing its report. */
+export const HARNESS_ERROR_EXIT = 3;
+export const exitCodeFor = (results) => (results.some((r) => r.error) ? HARNESS_ERROR_EXIT : 0);
 /** A runner whose first cases take a median of over 3x their usual seconds is too slow to measure on. */
 export const SLOW_RUNNER = { cases: 4, multiple: 3 };
 /** First cases' median multiple of `expected` seconds if it marks a slow runner, else null; the control misses it. */
