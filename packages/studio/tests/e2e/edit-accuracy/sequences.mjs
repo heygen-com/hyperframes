@@ -51,8 +51,14 @@ const leg = (a, b) => legN(a, b, Math.max(1, Math.ceil(dist(a, b) / STEP_PX)));
 const legs = (start, points) => points.flatMap((p, i) => leg(i ? points[i - 1] : start, p));
 const at = (v, [fx, fy]) => [v.x0 + fx * (v.x1 - v.x0), v.y0 + fy * (v.y1 - v.y0)];
 
+// Keep fixed screen-px drags inside visibleCanvas at zoom 50 so #target stays within 1920x1080.
+const boundedDelta = (p, v, dx, dy) => [
+  Math.min(dx, Math.max(40, (v.x1 - p[0]) * 0.55)),
+  Math.min(dy, Math.max(20, (v.y1 - p[1]) * 0.55)),
+];
+
 /** Screen paths from the press point `p` inside `v`, the part of the canvas the preview shows. */
-const ROUTES = {
+export const ROUTES = {
   zigzag: (p, v) =>
     legs(
       p,
@@ -74,12 +80,16 @@ const ROUTES = {
     return [...ring, ...leg(p, [p[0] + 0.08 * (v.x1 - v.x0), p[1] + 0.08 * (v.y1 - v.y0)])];
   },
   flick: (p, v) => legN(p, at(v, [0.75, 0.7]), 4),
-  pause: (p) => {
-    const half = legN(p, [p[0] + 90, p[1] + 45], 20);
-    return [...half, { pause: 1000 }, ...legN(half.at(-1), [p[0] + 180, p[1] + 90], 20)];
+  pause: (p, v) => {
+    const [dx, dy] = boundedDelta(p, v, 180, 90);
+    const half = legN(p, [p[0] + dx / 2, p[1] + dy / 2], 20);
+    return [...half, { pause: 1000 }, ...legN(half.at(-1), [p[0] + dx, p[1] + dy], 20)];
   },
   // Just before the release, Chromium resends the press point with no button down; the drop must not take it.
-  stray: (p) => [...legN(p, [p[0] + 180, p[1] + 90], 20), { stray: p }],
+  stray: (p, v) => {
+    const [dx, dy] = boundedDelta(p, v, 180, 90);
+    return [...legN(p, [p[0] + dx, p[1] + dy], 20), { stray: p }];
+  },
   edge: (p, v) => {
     const out = [Math.min(v.edge + 60, VIEWPORT.width - 2), p[1]];
     return legs(p, [out, [p[0] + 60, p[1] + 30]]);
