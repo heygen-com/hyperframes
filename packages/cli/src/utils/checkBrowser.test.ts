@@ -280,7 +280,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   type Message = ReturnType<typeof fakeConsoleMessage>;
   const run = async (
     cores: number,
-    helper: "works" | "crashes" | "hangs after crashing" | "never opens" = "works",
+    helper: "works" | "crashes" | "hangs after crashing" | "hangs" | "never opens" = "works",
   ) => {
     vi.mocked(os.availableParallelism).mockReturnValue(cores);
     let helperSeeks = 0;
@@ -313,17 +313,23 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
         return { page, browser, renderReadyTimedOut: false };
       },
     );
-    vi.mocked(seekCompositionTimeline).mockImplementation(async (page, time) => {
-      if (helperPages.has(page) && helper === "crashes" && ++helperSeeks === 2) {
+    const secondHelperSeek: Partial<Record<typeof helper, (page: unknown) => Promise<never>>> = {
+      crashes: async (page) => {
         log(page, "renderer crashed");
         throw new Error("Target closed");
-      }
+      },
       // A crashed puppeteer page emits "error" and leaves the call pending for good.
-      if (helperPages.has(page) && helper === "hangs after crashing" && ++helperSeeks === 2) {
+      "hangs after crashing": (page) => {
         log(page, "renderer crashed");
         errorHandlers.get(page)?.forEach((handler) => handler(new Error("Page crashed!")));
         return new Promise<never>(() => undefined);
-      }
+      },
+      // A seek that waits on a video request which never completes: no error, no answer (#9280).
+      hangs: () => new Promise<never>(() => undefined),
+    };
+    vi.mocked(seekCompositionTimeline).mockImplementation(async (page, time) => {
+      const fail = secondHelperSeek[helper];
+      if (fail && helperPages.has(page) && ++helperSeeks === 2) return fail(page);
       log(page, `seeked to ${time}`);
     });
     const result = await runBrowserCheck(
@@ -361,6 +367,11 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   expect(hung.seekingPages).toBe(2);
   expect(loads(hung.messages)).toHaveLength(1);
   expect(sampled(hung.messages)).toEqual(sampled(serial.messages));
+  // fails without the fix: the first page finished its samples and then waited for good on the helper's.
+  const stuck = await run(4, "hangs");
+  expect(stuck.seekingPages).toBe(2);
+  expect(loads(stuck.messages)).toHaveLength(1);
+  expect(sampled(stuck.messages)).toEqual(sampled(serial.messages));
   const unopened = await run(4, "never opens");
   expect(unopened.pages).toHaveLength(2);
   expect(unopened.seekingPages).toBe(1);

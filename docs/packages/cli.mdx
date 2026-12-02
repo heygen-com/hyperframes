@@ -2243,7 +2243,12 @@ browser, packages and helpers each account runs. HyperFrames never
 runs a cached one that another account can write: it installs its own copy,
 under `~/.cache/hyperframes` when another account can write the cache folder
 itself (a shared folder such as `/tmp` included), and stops with an error rather
-than install into a folder inside it that another account owns. A render whose process died frees its slot on its own. `--workers` is
+than install into a folder inside it that another account owns. The same rule covers what it
+trusts from the cache: cached registry manifests, the on-device search model and catalog
+vectors, the file lists of pulled templates, cloud-render asset links and prepared GIF videos are
+only read from and written to folders no other account can change, so a shared cache folder is
+passed over for a per-user one. When no private folder exists, on-device search says which folder
+another account can change and stays off. A render whose process died frees its slot on its own. `--workers` is
 unaffected: it sets the parallelism inside the one render that runs.
 
 Low-memory detection reads **host** RAM, not cgroup or container limits, so
@@ -2823,6 +2828,11 @@ version (`v<version>`), and `check` compares against that same tag, so the skill
 match the CLI that runs them; a development build uses `main`. It links the global
 bundles into whichever compatible agents it finds. After scaffolding, `init`
 installs the core set if it is missing. It never refreshes or removes a skill you already have; run `skills update` for that.
+
+The install runs `npx` from your home directory, never from the project or the temp
+folder. On POSIX systems the home directory must belong to the effective user and allow
+writes only by its owner, as for CLI updates. When it is missing or another account can
+write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
 
 #### `fatal: active post-checkout hook found during git clone`
 

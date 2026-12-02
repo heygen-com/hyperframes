@@ -3,12 +3,11 @@ import { setCommandExitCode, CliResultSignal } from "../utils/commandResult.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
 import { execFileSync, spawn } from "node:child_process";
-import { homedir, tmpdir } from "node:os";
-import { existsSync } from "node:fs";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { diag } from "../ui/diagnostics.js";
 import { buildNpxCommand } from "../utils/npxCommand.js";
+import { privateHomeFolder } from "../utils/homeCliCommand.js";
 import { VERSION } from "../version.js";
 import { NO_UPDATE_NOTICE, withMeta } from "../utils/updateCheck.js";
 import {
@@ -46,15 +45,28 @@ export const examples: Example[] = [
 ];
 
 // The install is global, so npm never reads the project's node_modules or .npmrc.
-function npxCwd(): string {
-  const home = homedir();
-  return existsSync(home) ? home : tmpdir();
+// npm reads configuration and packages from the folder it starts in, so it only
+// starts in a home folder the effective user owns and no other account can write.
+function npxCwd(): string | undefined {
+  const home = privateHomeFolder("The skills install");
+  return "cwd" in home ? home.cwd : undefined;
+}
+
+function npxFolderProblem(): string {
+  const home = privateHomeFolder("The skills install");
+  return "reason" in home ? home.reason : "";
+}
+
+function hasPrivateNpxFolder(): boolean {
+  return npxCwd() !== undefined;
 }
 
 function hasNpx(): boolean {
+  const cwd = npxCwd();
+  if (!cwd) return false;
   const npx = buildNpxCommand(["--version"]);
   try {
-    execFileSync(npx.command, npx.args, { stdio: "ignore", timeout: 5000, cwd: npxCwd() });
+    execFileSync(npx.command, npx.args, { stdio: "ignore", timeout: 5000, cwd });
     return true;
   } catch {
     return false;
@@ -77,6 +89,8 @@ function hasGit(): boolean {
 }
 
 function spawnNpx(args: string[]): Promise<void> {
+  const cwd = npxCwd();
+  if (!cwd) return Promise.reject(new Error(npxFolderProblem()));
   const npx = buildNpxCommand(args);
   return new Promise((resolve, reject) => {
     const child = spawn(npx.command, npx.args, {
@@ -90,7 +104,7 @@ function spawnNpx(args: string[]): Promise<void> {
       // path that bypasses the laggy skills.sh blob — see GLOBAL_INSTALL_ARGS_TAIL),
       // which is heavier than the blob fetch, so allow more headroom.
       timeout: 300_000,
-      cwd: npxCwd(),
+      cwd,
       env: {
         ...process.env,
         // GH #316 — the upstream `skills` CLI shells out to `git clone`. When
@@ -218,6 +232,13 @@ const SKILLS_TOOLING: ReadonlyArray<{
   reason: string;
   report: () => void;
 }> = [
+  {
+    has: hasPrivateNpxFolder,
+    error: () => `Cannot install AI coding skills: ${npxFolderProblem()}`,
+    reason: "home_folder_not_private",
+    report: () =>
+      clack.log.warn(c.warn(terminalText(`Skipping AI coding skills: ${npxFolderProblem()}`))),
+  },
   {
     has: hasNpx,
     error: () => `npx not found. Install Node.js and retry.${projectCopyHint("npx")}`,
