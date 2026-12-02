@@ -277,18 +277,30 @@ export function useTimelineSyncCallbacks({
   );
 
   // A sealed frame's rows bind to its document copy and clip tree from the editing port.
+  // One copy per frame at a time; messages that arrive meanwhile collapse into the newest.
+  const sealedReads = useRef(new WeakMap<HTMLIFrameElement, { next: (() => void) | null }>());
   const readSealedTimeline = useCallback<SealedTimelineRead>(
-    (iframe, manifest, previewDuration) => {
+    function read(iframe, manifest, previewDuration) {
+      const reading = sealedReads.current.get(iframe);
+      if (reading) {
+        reading.next = () => read(iframe, manifest, previewDuration);
+        return;
+      }
+      const own = { next: null as (() => void) | null };
+      sealedReads.current.set(iframe, own);
       const revision = nextTimelineRevision();
       const sameLoad = samePreviewLoad(iframe);
-      void Promise.all([manifest, previewDocumentCopy(iframe), previewClipParents(iframe)]).then(
-        ([data, doc, parents]) => {
+      void Promise.all([manifest, previewDocumentCopy(iframe), previewClipParents(iframe)])
+        .then(([data, doc, parents]) => {
           // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
           if (!data || !iframe.isConnected || !sameLoad()) return;
           if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
             addMissingCompositions(doc, manifestTimelines(data.clips));
-        },
-      );
+        })
+        .finally(() => {
+          sealedReads.current.delete(iframe);
+          own.next?.();
+        });
     },
     [applyTimelineMessage, addMissingCompositions],
   );

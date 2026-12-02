@@ -510,3 +510,29 @@ it.each(["unsealed", "sealed"])(
     expect(rows).toEqual(["intro@2+10"]);
   },
 );
+
+it("reads the frame's document at most twice for a burst of timeline messages, and lands the last one", async () => {
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const kinds: unknown[] = [];
+  const wrapHandedOverPort = (port: MessagePort) => {
+    const end = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      postMessage(request: { kind?: unknown }) {
+        kinds.push(request.kind);
+        port.postMessage(request);
+      },
+      close: () => port.close(),
+    };
+    port.onmessage = (event) => end.onmessage?.(event);
+    return end as unknown as MessagePort;
+  };
+  const { sync, process } = processWith(sealedPreviewFrame({ wrapHandedOverPort }).iframe);
+
+  for (let duration = 1; duration <= 20; duration += 1)
+    process({ clips: [{ ...boxClip, duration }], durationInFrames: 600 });
+
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(20));
+  expect(kinds.filter((kind) => kind === "document-markup").length).toBeLessThanOrEqual(2);
+});
