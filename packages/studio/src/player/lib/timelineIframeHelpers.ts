@@ -25,7 +25,11 @@ import {
   type PreviewTarget,
 } from "./timelineElementHelpers";
 import { postRuntimeControlMessage } from "./runtimeProtocol";
-import { transitionLabelsForDocument } from "@hyperframes/core/studio-preview-mark";
+import {
+  findPageCompositionRoot,
+  isMountedCompositionRoot,
+  transitionLabelsForDocument,
+} from "@hyperframes/core/studio-preview-mark";
 
 // ---------------------------------------------------------------------------
 // Viewport / DOM normalisation
@@ -424,8 +428,7 @@ export function buildMissingCompositionElements(
   rootDuration: number,
 ): { missing: TimelineElement[]; updatedEls: TimelineElement[]; patched: boolean } {
   const existingIds = new Set(currentEls.map((e) => e.id));
-  const rootComp = doc.querySelector("[data-composition-id]");
-  const rootCompId = rootComp?.getAttribute("data-composition-id");
+  const rootComp = findPageCompositionRoot(doc);
   // Use [data-composition-id][data-start] — the composition loader strips
   // data-composition-src after loading, so we can't rely on it.
   const hosts = doc.querySelectorAll("[data-composition-id][data-start]");
@@ -441,8 +444,9 @@ export function buildMissingCompositionElements(
   for (const host of hosts) {
     const el = host as HTMLElement;
     const compId = el.getAttribute("data-composition-id");
-    if (!compId || compId === rootCompId) continue;
+    if (!compId || el === rootComp) continue;
     if (existingIds.has(el.id) || existingIds.has(compId)) continue;
+    if (isMountedCompositionRoot(el)) continue;
     resolveEnd ??= createReferenceEndResolver(createTimedElementLookup(doc), iframeWin);
     const entry = buildMissingCompositionEntry({
       doc,
