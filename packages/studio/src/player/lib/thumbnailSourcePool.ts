@@ -74,7 +74,9 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   };
   live();
   configureMediabunnyLogging(mediabunny);
-  const options = mediaUrlSourceOptions("thumbnail");
+  const options = mediaUrlSourceOptions("thumbnail", {
+    hasConsumer: () => !entry.disposed && entry.users > 0,
+  });
   const input = new mediabunny.Input({
     source: new mediabunny.UrlSource(source, options),
     formats: selfContainedFormats(mediabunny),

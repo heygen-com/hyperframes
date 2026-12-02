@@ -551,6 +551,66 @@ describe("decodeVideoThumbnail", () => {
     errorLog.mockRestore();
   });
 
+  it("stays quiet when the last job cancels during backoff, and still reports once if another job is waiting", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const idleKept = resolveTimelineViewportBudgets({
+      sharedFrameCacheBytes: 0,
+      thumbnailSourceIdleMs: 15_000,
+    });
+
+    // Sole consumer cancels during retry backoff while the pooled source stays in its idle window -> 0 errors.
+    sourceRetryHandlers.length = 0;
+    const failureOne = new MediaFetchError("thumbnail", null, "TypeError");
+    let rejectOne!: (error: unknown) => void;
+    input.getPrimaryVideoTrack.mockImplementationOnce(
+      () => new Promise((_, reject) => (rejectOne = reject)),
+    );
+    const controllerOne = new AbortController();
+    const sole = decodeVideoThumbnail(
+      { source: "/cancel-sole.mp4", frameCount: 1 },
+      controllerOne.signal,
+      idleKept,
+    );
+    await vi.waitFor(() => expect(sourceRetryHandlers).toHaveLength(1));
+    expect(sourceRetryHandlers[0]!(1, failureOne)).toBe(0.5);
+    controllerOne.abort(new DOMException("Cancelled", "AbortError"));
+    await expect(sole).rejects.toMatchObject({ name: "AbortError" });
+    expect(sourceRetryHandlers[0]!(2, failureOne)).toBe(1);
+    expect(sourceRetryHandlers[0]!(3, failureOne)).toBeNull();
+    rejectOne(failureOne);
+    await Promise.resolve();
+    expect(errorLog).not.toHaveBeenCalled();
+
+    // Two consumers share open; one cancels during backoff while the other still waits -> 1 error.
+    sourceRetryHandlers.length = 0;
+    const failureTwo = new MediaFetchError("thumbnail", null, "TypeError");
+    let rejectTwo!: (error: unknown) => void;
+    input.getPrimaryVideoTrack.mockImplementationOnce(
+      () => new Promise((_, reject) => (rejectTwo = reject)),
+    );
+    const controllerA = new AbortController();
+    const jobA = decodeVideoThumbnail(
+      { source: "/cancel-one-of-two.mp4", frameCount: 1 },
+      controllerA.signal,
+      idleKept,
+    );
+    const jobB = decodeVideoThumbnail(
+      { source: "/cancel-one-of-two.mp4", frameCount: 1 },
+      new AbortController().signal,
+      idleKept,
+    );
+    await vi.waitFor(() => expect(sourceRetryHandlers).toHaveLength(1));
+    expect(sourceRetryHandlers[0]!(1, failureTwo)).toBe(0.5);
+    controllerA.abort(new DOMException("Cancelled", "AbortError"));
+    await expect(jobA).rejects.toMatchObject({ name: "AbortError" });
+    expect(sourceRetryHandlers[0]!(2, failureTwo)).toBe(1);
+    expect(sourceRetryHandlers[0]!(3, failureTwo)).toBeNull();
+    rejectTwo(failureTwo);
+    await expect(jobB).rejects.toBe(failureTwo);
+    expect(errorLog.mock.calls).toEqual([[failureTwo]]);
+    errorLog.mockRestore();
+  });
+
   it("releases input and degrades when the source has no video track", async () => {
     input.getPrimaryVideoTrack.mockResolvedValue(null);
     await expect(

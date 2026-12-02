@@ -57,9 +57,13 @@ describe("mediaUrlSourceOptions", () => {
   });
 
   it("never retries a read that was cancelled, so a cancel is not logged as a failed fetch", () => {
-    const { getRetryDelay } = mediaUrlSourceOptions("probe");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { getRetryDelay, cancelReads } = mediaUrlSourceOptions("probe");
 
     expect(getRetryDelay(1, new DOMException("Media reads cancelled", "AbortError"))).toBeNull();
+    cancelReads();
+    expect(getRetryDelay(1, new MediaFetchError("probe", 404, null))).toBeNull();
+    expect(errorLog).not.toHaveBeenCalled();
   });
 
   it("retries a network failure twice, then gives up and records the retries", () => {
