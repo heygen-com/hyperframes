@@ -281,7 +281,12 @@ import {
   type VideoLayerPlan,
 } from "./render/videoLayerPassthroughPlan.js";
 import { runAudioStage } from "./render/stages/audioStage.js";
-import { inspectDiskCaptureHeadroom, runCaptureStage } from "./render/stages/captureStage.js";
+import {
+  calibratedDiskCaptureFits,
+  freeDiskBytesAt,
+  inspectDiskCaptureHeadroom,
+  runCaptureStage,
+} from "./render/stages/captureStage.js";
 import {
   type CaptureStreamingStageResult,
   resolveCaptureStallTimeoutMs,
@@ -4879,6 +4884,33 @@ async function executeRenderPipeline(input: {
       // set the kill switch — i.e. exactly the population the Phase 1b flip
       // would move. Observability-only, no log noise on the default path.
       updateCaptureObservability({ captureParallelStream: "eligible_off" });
+    }
+
+    // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
+    // once: past this point a disk shortfall can only fail the render.
+    const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    if (
+      workerCount > 1 &&
+      captureCalibration !== undefined &&
+      !captureParallelStreamArgs.layeredOrEffectRoute &&
+      !explainStreamingEncodeGate(
+        cfg,
+        outputFormat,
+        workerCount,
+        job.duration,
+        forcedParallelStream,
+      ).enabled &&
+      explainStreamingEncodeGate(cfg, outputFormat, 1, job.duration).enabled &&
+      !calibratedDiskCaptureFits(captureCalibration.samples, totalFrames, freeDiskBytesAt(workDir))
+    ) {
+      log.info(
+        `[Render] ${workerCount}-worker capture would store more frames than the disk has room for; ` +
+          "streaming them into the encoder on one worker instead.",
+      );
+      observability.checkpoint("worker_resolution", "disk lacks room; streaming on one worker", {
+        workerCount,
+      });
+      workerCount = 1;
     }
 
     if (workerCount > 1 && probeSession) {
