@@ -20,7 +20,7 @@
     "unpacked": 170124
   },
   "@hyperframes/inspector": {
-    "packed": 952400,
+    "packed": 962208,
     "unpacked": 4010650
   },
   "@hyperframes/lint": {
@@ -56,7 +56,7 @@
     "unpacked": 26703858
   },
   "@hyperframes/studio-server": {
-    "packed": 207000,
+    "packed": 219260,
     "unpacked": 827708
   }
 }

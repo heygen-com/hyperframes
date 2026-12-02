@@ -245,6 +245,7 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (!projectId) return c.json({ error: "not found" }, 404);
     return c.json({ token: frameTokens.tokenFor(projectId) }, 200, { "Cache-Control": "no-store" });
   });
+  api.use("/projects/:id/preview-ticket", refuseForAnotherSite("preview ticket"));
   api.use("/projects/:id/thumbnail/*", refuseForAnotherSite("thumbnail"));
   api.use("/projects/:id/waveform/*", refuseForAnotherSite("waveform"));
   api.use("/projects/:id/peaks/*", refuseForAnotherSite("peaks"));

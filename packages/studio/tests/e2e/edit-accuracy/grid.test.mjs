@@ -41,11 +41,19 @@ describe("grid fixtures", () => {
 });
 
 describe("grid size", () => {
-  it("holds 751 cases, 275 of them in the pull request slice, each id once", () => {
+  it("holds 751 cases, 286 of them in the pull request slice (including plain root zoom-50), each id once", () => {
     const full = buildGrid("full");
     expect(full).toHaveLength(751);
     expect(new Set(full.map((c) => c.id)).size).toBe(751);
-    expect(buildGrid("pr")).toHaveLength(275);
+    const pr = buildGrid("pr");
+    expect(pr).toHaveLength(286);
+    expect(pr.map((c) => c.id)).toEqual(
+      expect.arrayContaining([
+        "move-none-px-r0-root-z50",
+        "pathpause-none-px-r0-root-z50",
+        "pathstray-none-px-r0-root-z50",
+      ]),
+    );
   });
 });
 
