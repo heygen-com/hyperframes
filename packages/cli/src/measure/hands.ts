@@ -56,7 +56,7 @@ export const MEDIAPIPE_FILES: readonly Served[] = [
 ];
 
 export const handModelFiles = (): { path: string; bytes: number }[] =>
-  FILES.map((file) => ({ path: join(MEDIAPIPE_DIR, file.name), bytes: file.bytes }));
+  MEDIAPIPE_FILES.map((file) => ({ path: join(MEDIAPIPE_DIR, file.name), bytes: file.bytes }));
 
 export const HAND_POINTS = ["palm", "index_tip", "pinch"] as const;
 export type HandPoint = (typeof HAND_POINTS)[number];
