@@ -49,7 +49,8 @@ afterEach(async () => {
 // Every command that declares a `json` flag. A new command goes here or in WITHOUT_JSON.
 const names = (list: string): string[] => list.trim().split(/,\s*/);
 const WITH_JSON = names(`
-  add, audio, auth status, beats, benchmark, capture, catalog, catch-up, check, clean,
+  add, audio, auth status, auto cutout, auto faults, auto finish, auto look, auto parts,
+  auto place, auto read, auto run, beats, benchmark, capture, catalog, catch-up, check, clean,
   cloud delete, cloud get, cloud list, cloud render, cloudrun, compare, compositions, diff,
   doctor, grade-compare, history begin, history end, history peek, history pin,
   history restore, history show, history undo, info, inspect, keyframes, lambda, layout, lint,
@@ -59,18 +60,18 @@ const WITH_JSON = names(`
   media-use doctor, media-use from, media-use generate, media-use params, media-use resolve,
   media-use reuse, media-use stats, media-use voices, memory, models, normalize-audio, open, preview,
   remove-background, render, reverse start, share, skills check, skills update, snapshot,
-  telemetry, timeline apply, timeline delete, timeline duplicate, timeline ids, timeline move,
+  telemetry, templates, timeline apply, timeline delete, timeline duplicate, timeline ids, timeline move,
   timeline set, timeline split, timeline trim, timeline undo, transcribe, tts, update, upgrade,
   usage, validate
 `);
 const WITHOUT_JSON = names(`
   auth login, auth logout, auth refresh, billing, browser, docs, events, feedback, figma asset,
-  figma component, figma tokens, init, play, present, publish, templates
+  figma component, figma tokens, init, play, present, publish
 `);
 
 // Command words that take subcommands, run on their own. REFUSED answer `json_unsupported`.
 const REFUSED_PARENTS = names("auth, cloud, figma, media-use, skills");
-const OTHER_PARENTS = names("history, measure, reverse, timeline");
+const OTHER_PARENTS = names("auto, history, measure, reverse, timeline");
 
 interface Leaf {
   path: string[];

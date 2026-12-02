@@ -6073,6 +6073,10 @@ async function executeRenderPipeline(input: {
         height: outputHeight,
       }),
     );
+    await commitArtifactTransaction(artifactTransaction, () => {
+      assertRenderActive?.();
+      assertNotAborted();
+    });
 
     const totalElapsed = Date.now() - pipelineStart;
 
@@ -6166,16 +6170,12 @@ async function executeRenderPipeline(input: {
       // directory, not a single file — the captured frames already live in
       // `framesDir` under workDir during a debug run anyway, and an HLS
       // render's pre-segmentation `video-only.mp4` is already in workDir.
-      if (!isPngSequence && !isHls && existsSync(stagedOutputPath)) {
+      if (!isPngSequence && !isHls && existsSync(outputPath)) {
         const debugOutput = join(workDir, `output${videoExt}`);
-        copyFileSync(stagedOutputPath, debugOutput);
+        copyFileSync(outputPath, debugOutput);
       }
     }
 
-    await commitArtifactTransaction(artifactTransaction, () => {
-      assertRenderActive?.();
-      assertNotAborted();
-    });
     job.outputPath = outputPath;
     updateJobStatus(job, "complete", "Render complete", 100, onProgress);
     await eventPublisher.flush();

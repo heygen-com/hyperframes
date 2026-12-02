@@ -19,6 +19,7 @@ import type { RunAddResult } from "./add.js";
 import addCommand, {
   AddError,
   buildSnippet,
+  componentMount,
   compositionRootId,
   describeInstallFailure,
   parseVariableValues,
@@ -342,8 +343,36 @@ describe("add command pure helpers", () => {
 
     it("emits a paste hint for components", () => {
       const snip = buildSnippet(COMPONENT_ITEM, "src/fx/my-component/my-component.html");
-      expect(snip).toContain("paste from");
+      expect(snip).toContain("paste the markup, <style> and <script> from");
       expect(snip).toContain("my-component.html");
+    });
+
+    it("mounts a sub-composition component by its root id and length", () => {
+      const html = `<!doctype html><html data-composition-id="cursor" data-composition-duration="4.8"><body><template><div id="root" data-composition-id="cursor" data-duration="4.8"></div></template></body></html>`;
+      expect(componentMount(html)).toEqual({ id: "cursor", duration: "4.8" });
+      expect(
+        buildSnippet(COMPONENT_ITEM, "compositions/components/cursor.html", null, undefined, html),
+      ).toBe(
+        '<div id="cursor" data-composition-id="cursor" data-composition-src="compositions/components/cursor.html" data-duration="4.8"></div>',
+      );
+    });
+
+    it("gives a paste component's timeline recipe from its integration note", () => {
+      const html = `<div class="pop"></div><style>.pop{}</style>\n<!--\n  Timeline integration:\n  tl.from('.pop', { scale: 0 }, 0.2);\n  tl.to('.pop', { y: 4 }, 0.6);\n-->\n`;
+      expect(componentMount(html)).toBeNull();
+      const snip = buildSnippet(
+        COMPONENT_ITEM,
+        "compositions/components/pop.html",
+        null,
+        undefined,
+        html,
+      );
+      expect(snip.split("\n")).toEqual([
+        "<!-- paste the markup, <style> and <script> from compositions/components/pop.html into your composition, then add to your GSAP timeline:",
+        "  tl.from('.pop', { scale: 0 }, 0.2);",
+        "  tl.to('.pop', { y: 4 }, 0.6);",
+        "-->",
+      ]);
     });
 
     it("returns empty string for examples", () => {

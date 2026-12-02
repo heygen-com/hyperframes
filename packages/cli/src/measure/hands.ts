@@ -18,13 +18,13 @@ const VERSION = "1.0.0";
 const CODE_ROOT = trustedCacheRoot();
 export const MEDIAPIPE_DIR = join(CODE_ROOT, "mediapipe", VERSION);
 
-interface Served extends PinnedFile {
+export interface Served extends PinnedFile {
   type: string;
 }
 
 // The code is @mediapipe/tasks-vision 1.0.0 and the model is MediaPipe's float16 hand landmarker (both Apache-2.0).
 const TASKS_VISION = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`;
-const FILES: readonly Served[] = [
+export const MEDIAPIPE_FILES: readonly Served[] = [
   {
     name: "vision_bundle.mjs",
     bytes: 154_839,
@@ -54,6 +54,9 @@ const FILES: readonly Served[] = [
     type: "application/octet-stream",
   },
 ];
+
+export const handModelFiles = (): { path: string; bytes: number }[] =>
+  MEDIAPIPE_FILES.map((file) => ({ path: join(MEDIAPIPE_DIR, file.name), bytes: file.bytes }));
 
 export const HAND_POINTS = ["palm", "index_tip", "pinch"] as const;
 export type HandPoint = (typeof HAND_POINTS)[number];
@@ -204,13 +207,27 @@ window.handsIn = async (name, ms) => {
 };
 </script>`;
 
+export interface PageFile {
+  type: string;
+  file?: string;
+  text?: string;
+}
+
 /** The body and type for a path on the page's origin, or null for one it has no business asking for. */
-export function pageFile(
+export function pageFile(path: string, frames: string): PageFile | null {
+  return servedFile(path, frames, PAGE);
+}
+
+export function servedFile(
   path: string,
   frames: string,
-): { type: string; file?: string; text?: string } | null {
-  if (path === "/") return { type: "text/html", text: PAGE };
-  const served = FILES.find((f) => path === `/${f.name}`);
+  page: string,
+  more: (path: string) => PageFile | null = () => null,
+): PageFile | null {
+  if (path === "/") return { type: "text/html", text: page };
+  const extra = more(path);
+  if (extra) return extra;
+  const served = MEDIAPIPE_FILES.find((f) => path === `/${f.name}`);
   if (served) return { type: served.type, file: join(MEDIAPIPE_DIR, served.name) };
   const frame = path.startsWith("/frames/") ? path.slice("/frames/".length) : "";
   return FRAME_NAME.test(frame) ? { type: "image/jpeg", file: join(frames, frame) } : null;
@@ -218,7 +235,10 @@ export function pageFile(
 
 function answer(request: HTTPRequest, frames: string): void {
   const url = new URL(request.url());
-  const hit = url.origin === ORIGIN ? pageFile(url.pathname, frames) : null;
+  answerWith(request, url.origin === ORIGIN ? pageFile(url.pathname, frames) : null);
+}
+
+export function answerWith(request: HTTPRequest, hit: PageFile | null): void {
   const sent = hit
     ? request.respond({
         status: 200,
@@ -251,7 +271,7 @@ async function detectHands(
   fps: number,
   onStatus?: (message: string) => void,
 ): Promise<Hand[][]> {
-  await ensurePinnedFiles(MEDIAPIPE_DIR, CODE_ROOT, FILES, onStatus);
+  await ensurePinnedFiles(MEDIAPIPE_DIR, CODE_ROOT, MEDIAPIPE_FILES, onStatus);
   const { ensureBrowser } = await import("../browser/manager.js");
   const { closeManagedBrowser, launchManagedBrowser } = await import("../browser/launch.js");
   const { buildChromeArgs } = await import("@hyperframes/engine");

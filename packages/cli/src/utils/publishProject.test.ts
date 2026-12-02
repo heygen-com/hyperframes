@@ -357,6 +357,34 @@ describe("createPublishArchive", () => {
     }
   });
 
+  it("leaves the root's agent instruction files out of the upload", () => {
+    const dir = makeProjectDir();
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>", "utf-8");
+      writeFileSync(join(dir, "AGENTS.md"), "# agents", "utf-8");
+      writeFileSync(join(dir, "CLAUDE.md"), "# claude", "utf-8");
+      mkdirSync(join(dir, "notes"));
+      writeFileSync(join(dir, "notes", "CLAUDE.md"), "kept: not at the root", "utf-8");
+
+      const entries = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(entries).toContain("index.html");
+      expect(entries).toContain("notes/CLAUDE.md");
+      expect(entries).not.toContain("AGENTS.md");
+      expect(entries).not.toContain("CLAUDE.md");
+
+      writeFileSync(join(dir, ".hyperframesignore"), "!/AGENTS.md\n", "utf-8");
+      const reIncluded = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(reIncluded).toContain("AGENTS.md");
+      expect(reIncluded).not.toContain("CLAUDE.md");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("skips root render outputs but keeps same-named nested source directories", () => {
     const dir = makeProjectDir();
     try {

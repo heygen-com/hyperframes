@@ -29,7 +29,7 @@ npm install -g hyperframes
 | Look at it, or share it  | [`share`](#share), [`preview`](#preview), [`present`](#present-and-play), [`play`](#present-and-play), [`publish`](#publish), [`open`](#open-and-catch-up), [`catch-up`](#open-and-catch-up)                                                        |
 | Find problems            | [`lint`](#lint), [`check`](#check), [`snapshot`](#snapshot), [`keyframes`](#keyframes), [`compare`](#compare-and-grade-compare), [`grade-compare`](#compare-and-grade-compare)                                                   |
 | Rebuild a video          | [`reverse`](#reverse), [`measure`](#measure), [`diff`](#diff)                                                                                                                                                                     |
-| Edit from the terminal   | [`timeline`](#timeline), [`history`](#history)                                                                                                                                                                                   |
+| Edit from the terminal   | [`timeline`](#timeline), [`history`](#history), [`auto`](#auto)                                                                                                                                                                  |
 | Make a file              | [`render`](#render), [`benchmark`](#benchmark)                                                                                                                                                                                   |
 | Render somewhere else    | [`cloud`](#hyperframes-cloud), [`lambda`](#hyperframes-lambda), [`cloudrun`](#hyperframes-cloudrun)                                                                                                                              |
 | Fix your setup           | [`doctor`](#doctor), [`browser`](#browser), [`update`](#update), [`upgrade`](#upgrade), [`docs`](#docs), [`info`](#info-and-compositions), [`compositions`](#info-and-compositions), [`clean`](#clean)                                                                   |
@@ -582,20 +582,24 @@ cues with no internal spaces — single-word or CJK captions.
 
 ### `models`
 
-List or download on-device models. Only asked-for installs happen; nothing downloads
-on first use.
+List every on-device model, the command that uses it, and whether it is downloaded;
+or install Parakeet, which only downloads when asked.
 
 ```bash
-npx hyperframes models list                      # Parakeet and any downloaded whisper models
-npx hyperframes models list --json               # { ok, models: [{ engine, model, installed, runner, path }] }
+npx hyperframes models list                      # every on-device model, its command, and its state
+npx hyperframes models list --json               # { ok, models: [{ engine, model, usedBy, installed, runner, path, unsupported }] }
 npx hyperframes models install parakeet          # progress on stderr
 npx hyperframes models install parakeet --json   # one JSON result
 ```
 
-`list` reports Parakeet as installed only when `transcribe` would use it, through
-the CLI's own runtime or `parakeet-mlx` (`runner`), and gives the reason when this
-machine cannot run it. Whisper models appear once
-`transcribe` has downloaded them.
+`engine` is `parakeet` or `whisper` (`transcribe`), `kokoro` (`tts`), `u2net`
+(`remove-background`), `bge` (`catalog search`), `mediapipe` (`measure hands`) or
+`opencv` (`measure face`); `usedBy` names that command. `list` reports Parakeet as
+installed only when `transcribe` would use it, through the CLI's own runtime or
+`parakeet-mlx` (`runner`), and gives the reason when this machine cannot run it
+(`unsupported`). Whisper models appear once `transcribe` has downloaded them. The
+other models download on their command's first run; `list` counts one as installed
+when each of its cached files is present at its pinned size.
 
 `parakeet` installs the sherpa-onnx runtime from npm and NVIDIA's Parakeet TDT
 0.6B v3 speech model (int8, about 640 MB, CC-BY-4.0) into
@@ -2075,6 +2079,52 @@ Folders are not affected. A project from `hyperframes init` keeps its compositio
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
 
+### `auto`
+
+Puts effects and captions across a talking-head clip, chosen for what is said
+and shown. Every effect is written into `index.html` as a live composition over
+the clip; nothing is rendered. Render when you want a file.
+
+```bash
+npx hyperframes auto run clip.mp4 --library .hyperframes/effects --json
+npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt --note "keep it calm"
+```
+
+`--library` is a folder of effects (each with `effect.json`, `SKILL.md` and
+`template/`), with `looks/`, `styles/` and, for `--style <id>`, a preset at
+`presets/<id>/`. `run` reads the clip on your machine (words, stills, hands and
+head, shots), asks HeyGen's Auto service to choose and fit the effects, sends
+the seconds that need you cut out to HeyGen, and looks at each effect as it
+plays to put right what is broken. It uses your HeyGen login, like the other
+cloud commands, and spends credits on your plan.
+
+With `--json`, `run` prints one event per line:
+
+| Event | When |
+| --- | --- |
+| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "look","message":"…"}` | a stage begins |
+| `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
+| `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
+| `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
+
+The same run in steps, each offline, its input and output files in one work
+folder, for a server that makes the model calls itself:
+
+| Step | Reads | Writes |
+| --- | --- | --- |
+| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out work/` | the project | `plan-ask.json` |
+| `auto parts --plan work/plan.json --work work/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit work/fit-<k>.json --work work/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work work/` | a cut-out of `source` | that effect in `index.html` |
+| `auto look --work work/` | the project | `look-ask.json`: one look call per effect |
+| `auto faults --work work/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit work/again-<id>.json` |
+| `auto finish --work work/` | `look.json`, if any | the `done` event |
+
+Each step prints one JSON object: `{"ok":true,…}`, or
+`{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
+question should be told. `--last` takes an answer that would be refused, when
+it came from the last model there is.
+
 ## Render to a file
 
 ### `render`
@@ -2878,14 +2928,18 @@ npx hyperframes billing add-credits --needed 180
 Pulls a style template into the project's `templates/<slug>/`, for a HyperFrames
 Pro account: `collage-explainer`, `finance-explainer`, `animated-science-explainer`,
 `3d-brand-explainer` or `3d-true-crime`. A pull costs no credits, and a template already there is left alone.
+`templates list` prints the templates this CLI can pull and their download sizes; it reads them from the CLI itself, so
+it works offline and without signing in.
 
 ```bash
+npx hyperframes templates list
 npx hyperframes templates pull collage-explainer
 ```
 
-| Flag    | Description                                     |
-| ------- | ----------------------------------------------- |
-| `--dir` | Project folder (default: the current folder)    |
+| Flag     | Description                                     |
+| -------- | ----------------------------------------------- |
+| `--dir`  | Project folder (default: the current folder)    |
+| `--json` | With `list`: print one JSON result              |
 
 ### `figma` and `events`
 

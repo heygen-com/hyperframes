@@ -1,9 +1,9 @@
 import { defineCommand } from "../utils/defineCommand.js";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { finishCommand } from "../utils/commandResult.js";
+import { CliUsageError, finishCommand } from "../utils/commandResult.js";
 import { withMediaAuthEnvironment } from "../auth/media-environment.js";
 import {
   PROJECT_ENV_ORIGINS,
@@ -35,32 +35,96 @@ export const examples: Example[] = [
   ["Check the local tools and sign-in media-use relies on", "hyperframes media-use doctor"],
 ];
 
+export const MEDIA_USE_TYPES = [
+  "bgm",
+  "sfx",
+  "image",
+  "icon",
+  "logo",
+  "voice",
+  "video",
+  "brand",
+  "grade",
+  "lut",
+  "recipe",
+] as const;
+
 const MEDIA_USE_ARGS = {
-  type: { type: "string", description: "What to find: bgm, sfx, image, icon, logo, voice" },
-  intent: { type: "string", description: "What it should be, in plain words" },
-  entity: { type: "string", description: "The brand or thing a logo belongs to" },
+  type: {
+    type: "string",
+    alias: "t",
+    description: `What to resolve: ${MEDIA_USE_TYPES.join(", ")}`,
+  },
+  intent: {
+    type: "string",
+    alias: "i",
+    description: "What it should be, in plain words (voice: the words spoken; video: the script)",
+  },
+  entity: {
+    type: "string",
+    alias: "e",
+    description: "The brand or thing it belongs to, for reuse; logo: the brand to find",
+  },
+  variant: {
+    type: "string",
+    description:
+      "logo: the brand's other artwork, e.g. wordmark, mono, light, dark (default: the full-colour mark)",
+  },
   project: { type: "string", alias: "p", description: "The project folder (default: here)" },
-  adopt: { type: "boolean", description: "Keep a file you found yourself, with --from" },
-  candidates: { type: "boolean", description: "List reusable assets instead of resolving one" },
-  doctor: { type: "boolean" },
-  stats: { type: "boolean" },
-  days: { type: "string" },
-  "dry-run": { type: "boolean" },
+  adopt: {
+    type: "boolean",
+    description: "Record the files already under assets/ in the media manifest",
+  },
+  candidates: {
+    type: "boolean",
+    description: "List reusable assets of --type instead of resolving one; changes nothing",
+  },
+  "dry-run": { type: "boolean", description: "Same as --candidates" },
+  doctor: { type: "boolean", description: "Check what media-use needs on this machine" },
+  stats: { type: "boolean", description: "Print local usage stats; changes nothing" },
+  days: { type: "string", description: "stats: count only the last N days" },
   reuse: {
     type: "string",
-    description: "Import the global-cache asset with this sha, from --candidates",
+    description: "Bring in the global-library asset with this content sha, from candidates",
   },
-  from: { type: "string", description: "Bring in this file or URL instead of searching" },
-  params: { type: "string" },
-  for: { type: "string" },
-  analyze: { type: "boolean" },
-  "local-only": { type: "boolean" },
+  from: {
+    type: "string",
+    description: "Bring in this file or direct media URL instead of searching",
+  },
+  source: {
+    type: "string",
+    description:
+      "With --from: how the file was made (generated, search, bundled); a file inside the project is then recorded where it is",
+  },
+  params: {
+    type: "string",
+    description:
+      'grade, lut: build it from these parameters, as JSON, e.g. \'{"temperature":0.2,"contrast":0.1}\'',
+  },
+  for: {
+    type: "string",
+    description:
+      "grade: a picture or clip to measure, adding a measured exposure and colour adjust",
+  },
+  analyze: {
+    type: "boolean",
+    description: "With --type grade --for: print the measured adjust and record nothing",
+  },
+  "local-only": { type: "boolean", description: "Offline: skip every network provider" },
   provider: {
     type: "string",
-    description: "Skip the caches and use this provider only, e.g. heygen",
+    description:
+      "Skip the caches and use this provider only, e.g. heygen, kokoro, mflux, codex, ltx, openverse, bundled",
   },
-  "avatar-id": { type: "string" },
-  "voice-id": { type: "string" },
+  "avatar-id": {
+    type: "string",
+    description:
+      "video: your HeyGen avatar look id, from `hyperframes media-use avatars` (HeyGen avatar video needs one)",
+  },
+  "voice-id": {
+    type: "string",
+    description: "voice, video: a HeyGen voice id or a language (default: English)",
+  },
   json: { type: "boolean", description: "One JSON result on stdout" },
   help: { type: "boolean", alias: "h" },
 } as const;
@@ -77,6 +141,51 @@ export const MEDIA_USE_VERBS = [
   "analyze",
 ] as const;
 export type MediaUseVerb = (typeof MEDIA_USE_VERBS)[number];
+
+const VERB_DESCRIPTIONS: Record<MediaUseVerb, string> = {
+  resolve:
+    "Turn a media need into a project file: reuses, finds or makes the --type you name from --intent. Signed in, a voice is HeyGen speech and an --avatar-id video is Avatar 6 (3000 credits a minute), both paid from HyperFrames credits up to .hyperframes/credit-limit.json; --provider kokoro or --local-only stays free",
+  doctor:
+    "Check what media-use needs here: bundled sound effects, ffmpeg, ffprobe, Node, the heygen CLI for catalog search, and the optional local generators",
+  stats: "Print local usage stats from the project and the global media library; changes nothing",
+  adopt: "Record the files already under assets/ in the project's media manifest",
+  candidates:
+    "List reusable assets of --type from the project and the global library, without fetching; bring one in with `media-use reuse <sha>`",
+  reuse: "Bring a global-library asset into this project by its content sha, from candidates",
+  from: "Bring in your own file or direct media URL as a --type asset instead of searching",
+  params: "Build a colour grade or LUT from explicit parameters given as JSON",
+  analyze:
+    "Measure a picture or clip's exposure and colour and print the grade adjust it suggests; records nothing",
+};
+
+const VERB_VALUES: Partial<
+  Record<MediaUseVerb, { flag: string; name: string; what: string; usage: string }>
+> = {
+  from: {
+    flag: "from",
+    name: "input",
+    what: "the file or direct media URL to bring in",
+    usage: "hyperframes media-use from <path-or-url> --type <type>",
+  },
+  params: {
+    flag: "params",
+    name: "values",
+    what: "the parameters as JSON",
+    usage: `hyperframes media-use params '{"temperature":0.2}' --type grade`,
+  },
+  reuse: {
+    flag: "reuse",
+    name: "sha",
+    what: "the content sha from `media-use candidates`",
+    usage: "hyperframes media-use reuse <sha> --type <type>",
+  },
+  analyze: {
+    flag: "for",
+    name: "media",
+    what: "the picture or clip to measure",
+    usage: "hyperframes media-use analyze <picture-or-clip>",
+  },
+};
 
 export function resolveMediaUseEnginePath(
   here: string,
@@ -100,8 +209,81 @@ export function mediaUsePassthroughArgs(argv: readonly string[]): string[] {
   return argv.slice(commandIndex + 2);
 }
 
-export function mediaUseVerbFlags(verb: MediaUseVerb): string[] {
-  return verb === "resolve" ? [] : [`--${verb}`];
+const VALUE_FLAGS = new Set(
+  Object.entries(MEDIA_USE_ARGS).flatMap(([name, def]) =>
+    def.type === "string" ? [`--${name}`, ...("alias" in def ? [`-${def.alias}`] : [])] : [],
+  ),
+);
+
+const isFlag = (token: string) =>
+  token.startsWith("-") && token !== "-" && !/^-(\d+\.?\d*|\.\d+)$/.test(token);
+
+const gave = (tokens: readonly string[], flag: string) =>
+  tokens.some((token) => token === flag || token.startsWith(`${flag}=`));
+
+function splitFlags(passed: readonly string[]): { kept: string[]; loose: string[] } {
+  const kept: string[] = [];
+  const loose: string[] = [];
+  for (let i = 0; i < passed.length; i++) {
+    const token = passed[i] ?? "";
+    if (token === "--") {
+      loose.push(...passed.slice(i + 1));
+      break;
+    }
+    if (!isFlag(token)) {
+      loose.push(token);
+      continue;
+    }
+    kept.push(token);
+    const next = passed[i + 1];
+    if (VALUE_FLAGS.has(token) && next !== undefined) {
+      kept.push(next);
+      i++;
+    }
+  }
+  return { kept, loose };
+}
+
+function valueFlag(verb: MediaUseVerb, kept: readonly string[], loose: string[]): string[] {
+  const value = VERB_VALUES[verb];
+  if (!value || gave(kept, `--${value.flag}`)) return [];
+  const given = loose.shift();
+  if (given === undefined)
+    throw new CliUsageError(`media-use ${verb} needs ${value.what}`, {
+      hint: `Usage: ${value.usage}`,
+    });
+  return [`--${value.flag}=${given}`];
+}
+
+function verbFlags(verb: MediaUseVerb, kept: readonly string[], loose: string[]): string[] {
+  const flagless = verb === "resolve" || VERB_VALUES[verb]?.flag === verb;
+  const analyzeType = verb === "analyze" && !gave(kept, "--type") && !gave(kept, "-t");
+  return [
+    ...(flagless ? [] : [`--${verb}`]),
+    ...valueFlag(verb, kept, loose),
+    ...(analyzeType ? ["--type=grade"] : []),
+  ];
+}
+
+const JSON_SPELLINGS = new Map<string, string[]>([
+  ["--json=true", ["--json"]],
+  ["--json=false", []],
+]);
+
+export function mediaUseEngineArgs(verb: MediaUseVerb, passed: readonly string[]): string[] {
+  const split = splitFlags(passed);
+  const kept = split.kept.flatMap((token) => JSON_SPELLINGS.get(token) ?? [token]);
+  const loose = split.loose;
+  const engine = verbFlags(verb, kept, loose);
+  if (loose.length > 0) {
+    const value = VERB_VALUES[verb];
+    throw new CliUsageError(`media-use ${verb} does not take "${loose[0]}"`, {
+      hint: value
+        ? `It takes one argument, ${value.what}: ${value.usage}`
+        : 'Pass values with their flags, e.g. --type sfx --intent "door slam".',
+    });
+  }
+  return [...engine, ...kept];
 }
 
 export function mediaUseEngineEnv(
@@ -121,24 +303,55 @@ export function mediaUseEngineEnv(
 
 type InvokeMediaUse = (verb: MediaUseVerb) => never | Promise<never>;
 
+export function runMediaUseEngine(
+  command: string,
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+  json: boolean,
+): Promise<number> {
+  if (!json) {
+    const result = spawnSync(command, argv, { stdio: "inherit", env });
+    if (result.error) return Promise.reject(result.error);
+    return Promise.resolve(result.status ?? 1);
+  }
+  return new Promise((done, fail) => {
+    const child = spawn(command, argv, { stdio: ["inherit", "pipe", "pipe"], env });
+    child.stdout.on("data", (chunk: Buffer) => process.stdout.write(chunk));
+    child.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+    child.on("error", fail);
+    child.on("close", (code) => done(code ?? 1));
+  });
+}
+
 async function invokeEngine(verb: MediaUseVerb): Promise<never> {
   const here = dirname(fileURLToPath(import.meta.url));
-  const passed = mediaUsePassthroughArgs(process.argv);
-  const flag = mediaUseVerbFlags(verb);
-  const result = await withMediaAuthEnvironment((env) =>
-    spawnSync(process.execPath, [resolveMediaUseEnginePath(here), ...flag, ...passed], {
-      stdio: "inherit",
-      env: mediaUseEngineEnv(env),
-    }),
+  const argv = mediaUseEngineArgs(verb, mediaUsePassthroughArgs(process.argv));
+  const json = argv.includes("--json");
+  const status = await withMediaAuthEnvironment((env) =>
+    runMediaUseEngine(
+      process.execPath,
+      [resolveMediaUseEnginePath(here), ...argv],
+      mediaUseEngineEnv(env),
+      json,
+    ),
   );
-  if (result.error) throw result.error;
-  finishCommand(result.status ?? 1);
+  finishCommand(status);
 }
 
 function subcommand(name: MediaUseVerb, invoke: InvokeMediaUse) {
+  const value = VERB_VALUES[name];
   return defineCommand({
-    meta: { name, description: `media-use ${name}` },
-    args: MEDIA_USE_ARGS,
+    meta: { name, description: VERB_DESCRIPTIONS[name] },
+    args: value
+      ? {
+          ...MEDIA_USE_ARGS,
+          [value.name]: {
+            type: "positional",
+            required: false,
+            description: `${value.what[0]?.toUpperCase()}${value.what.slice(1)} (or --${value.flag})`,
+          },
+        }
+      : MEDIA_USE_ARGS,
     run: () => invoke(name),
   });
 }
@@ -155,7 +368,7 @@ export function createMediaUseCommand(invoke: InvokeMediaUse = invokeEngine) {
     subCommands,
     run: ({ args }) => {
       if (!args._?.[0])
-        console.log("Run `hyperframes media-use <resolve|generate|doctor|stats|...> --help`");
+        console.log("Run `hyperframes media-use <resolve|generate|from|doctor|...> --help`");
     },
   });
 }
