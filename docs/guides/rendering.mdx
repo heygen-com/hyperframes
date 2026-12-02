@@ -143,7 +143,9 @@ MOV is an editing intermediate. It uses ProRes 4444 with alpha unless
 `--prores-profile` picks a smaller 4:2:2 profile (`hq`, `422`, `lt` or `proxy`),
 which has no alpha: transparent areas render black. `--crf` and `--video-bitrate`
 do not map to ProRes and are rejected for MOV; choose MP4 or WebM when you need
-those controls.
+those controls. `--audio-bitrate` is separate and works for MOV too: `128k` or
+`256k` sets the encoded audio, and leaving it unset keeps AAC at 192k and Opus
+at 128k.
 
 ```bash
 npx hyperframes render --format mov --prores-profile hq --output edit.mov
