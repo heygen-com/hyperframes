@@ -1204,6 +1204,10 @@ async function measureCase(
   await blurPreview(page);
   await page.keyboard.press("Escape");
   const committed = await settled(ctx);
+  // Studio draws a selected element whole (uncropped): a selection the Escape left would skew every later read.
+  const leftSelected = (await overlayRect(page, "[data-dom-edit-selection-box]")).some(
+    (box) => box.w > 0 && box.h > 0,
+  );
   const frames = await stopFrames(page);
   await shoot("committed");
   const committedFiles = readFiles(dir, files);
@@ -1247,6 +1251,7 @@ async function measureCase(
       frames: drive.errors.length,
     },
     pressJump: drive.pressJump,
+    leftSelected,
     teleport:
       spec.gesture === "nudge"
         ? null
