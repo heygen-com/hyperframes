@@ -8,6 +8,7 @@ import { createTimelineRowGeometry, getTimelineRowTop } from "./timelineLayout";
 import { createTimelineClipIndex } from "../lib/timelineClipIndex";
 import { useTimelineRangeSelection } from "./useTimelineRangeSelection";
 import { configureTimelineTestViewport } from "./timelineTestViewport";
+import { cancelFromSealedCanvas, onSealedCanvasCancel } from "../../player/lib/sealedFrameKeyboard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -293,6 +294,35 @@ describe("useTimelineRangeSelection", () => {
 
     expect(usePlayerStore.getState().selectedElementId).toBe("base");
     expectSelectedIds("base");
+    unmountHarness(view);
+  });
+
+  it("clears the timeline selection on a no-press Escape from a sealed preview", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+
+    act(() => cancelFromSealedCanvas(document.createElement("iframe")));
+
+    expect(usePlayerStore.getState().selectedElementId).toBeNull();
+    expect(usePlayerStore.getState().selectedElementIds.size).toBe(0);
+    unmountHarness(view);
+  });
+
+  it("cancels an active marquee on a no-press Escape from a sealed preview without reaching host listeners", () => {
+    selectIds("base");
+    const hostCancel = vi.fn();
+    const stopHost = onSealedCanvasCancel(hostCancel);
+    const view = renderHarness();
+    dragMarquee(view);
+    expect(view.api.marqueeRect).not.toBeNull();
+
+    act(() => cancelFromSealedCanvas(document.createElement("iframe")));
+
+    expect(view.api.marqueeRect).toBeNull();
+    expect(hostCancel).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().selectedElementId).toBe("base");
+    expectSelectedIds("base");
+    stopHost();
     unmountHarness(view);
   });
 });

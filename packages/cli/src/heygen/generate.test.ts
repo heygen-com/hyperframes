@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, findFFmpeg } from "../browser/ffmpeg.js";
 import { loadSharp } from "../utils/optionalPackages.js";
-import { probeVideo } from "../measure/media.js";
+import { Fix, probeVideo, streamTypes } from "../measure/media.js";
 
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: async () => ({ "x-api-key": "k" }),
@@ -42,15 +51,21 @@ vi.mock("./v3.js", async (load) => ({
 }));
 
 const {
+  avatar6Refusal,
+  avatarModel,
+  checkOutInside,
   checkRequest,
+  dropStrayStreams,
   foldShort,
   generate,
   isVendorPriced,
   parseMask,
   pickVoice,
   ringChange,
+  strayStreamRemux,
   structureRatio,
   urlOf,
+  videoSeconds,
 } = await import("./generate.js");
 const { checkLimit, creditsOf, priceOf } = await import("./pricing.js");
 type GenerateRequest = import("./generate.js").GenerateRequest;
@@ -161,7 +176,7 @@ describe("generate", () => {
       type: "image",
       out: join(project, "assets/charged.png"),
       prompt: "a charged picture",
-      model: "gpt-image-2.5",
+      model: "gpt-image-2.6",
     });
     expect(r.charged_credits).toBe(41);
     expect(readFileSync(join(project, ".media/manifest.jsonl"), "utf8")).toContain(
@@ -182,7 +197,7 @@ describe("generate", () => {
         type: "image",
         out: join(dir, "assets/limited.png"),
         prompt: "a limited picture",
-        model: "gpt-image-2.5",
+        model: "gpt-image-2.6",
         aspect: "16:9",
       } as const;
       return generate(request, undefined, creditsOf(priceOf(request)) ?? undefined);
@@ -250,7 +265,7 @@ describe("generate", () => {
       type: "image",
       out: join(project, "assets/api-charged.png"),
       prompt: "an api-charged picture",
-      model: "gpt-image-2.5",
+      model: "gpt-image-2.6",
     });
     expect(r).not.toHaveProperty("charged_credits");
   });
@@ -434,11 +449,11 @@ describe("generate", () => {
   });
 
   /** A static sine texture (smooth fills cannot copy it), with a white bar sliding through x 30..150 when `bar`. */
-  function textured(name: string, size: string, bar: boolean): string {
+  function textured(name: string, size: string, bar: boolean, seconds = 3): string {
     const path = join(project, name);
     const slide = bar ? ",drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill" : "";
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=3`],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=${seconds}`],
       ...[
         "-vf",
         `geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128${slide}`,
@@ -644,7 +659,7 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)(
     "crops a 1344x768 answer to the requested 16:9, never stretches it",
     async () => {
-      answers(textured("wide.mp4", "1344x768", false));
+      answers(textured("wide.mp4", "1344x768", false, 0.5));
       const r = await generate({
         type: "video",
         out: join(project, "assets/wide-out.mp4"),
@@ -658,6 +673,82 @@ describe("generate", () => {
     },
   );
 
+  const canLink = (() => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-generate-link-"));
+    try {
+      symlinkSync(join(dir, "nowhere"), join(dir, "link"));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  })();
+
+  it.skipIf(!canLink)(
+    "replaces a live or dangling link at --out, never writing through it",
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), "hf-generate-outside-"));
+      try {
+        const kept = join(outside, "kept");
+        writeFileSync(kept, "keep me");
+        const live = join(project, "assets/linked-live.png");
+        const dangling = join(project, "assets/linked-dangling.png");
+        mkdirSync(join(project, "assets"), { recursive: true });
+        symlinkSync(kept, live);
+        symlinkSync(join(outside, "made"), dangling);
+        vi.stubGlobal("fetch", async (url: string) =>
+          url === "https://files.test/linked.png"
+            ? new Response(new Uint8Array([7]))
+            : json({
+                data: {
+                  id: "img-linked",
+                  status: "completed",
+                  images: [{ url: "https://files.test/linked.png" }],
+                },
+              }),
+        );
+        for (const out of [live, dangling]) {
+          await generate({ type: "image", out, prompt: "a linked picture" });
+          expect(lstatSync(out).isFile()).toBe(true);
+          expect(readFileSync(out)).toEqual(Buffer.from([7]));
+        }
+        expect(readFileSync(kept, "utf8")).toBe("keep me");
+        expect(existsSync(join(outside, "made"))).toBe(false);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!ffmpeg || !canLink)(
+    "crops past a live or dangling link at <out>.fit.mp4, never writing through it",
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), "hf-generate-outside-"));
+      try {
+        const kept = join(outside, "kept");
+        writeFileSync(kept, "keep me");
+        answers(textured("wide-linked.mp4", "1344x768", false, 0.5));
+        const cases = [
+          [join(project, "assets/fit-live.mp4"), kept],
+          [join(project, "assets/fit-dangling.mp4"), join(outside, "made")],
+        ] as const;
+        for (const [out, target] of cases) {
+          symlinkSync(target, `${out}.fit.mp4`);
+          const r = await generate({ type: "video", out, prompt: "p" });
+          expect(lstatSync(r.out).isFile()).toBe(true);
+          const { width, height } = probeVideo(r.out);
+          expect([width, height]).toEqual([1344, 756]);
+          expect(lstatSync(`${out}.fit.mp4`).isSymbolicLink()).toBe(true);
+        }
+        expect(readFileSync(kept, "utf8")).toBe("keep me");
+        expect(existsSync(join(outside, "made"))).toBe(false);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
   const still = (name: string, size: string) => {
     const path = join(project, name);
     execFileSync(ffmpeg!, [
@@ -668,7 +759,7 @@ describe("generate", () => {
   };
 
   it.skipIf(!ffmpeg)("crops to the first frame's shape when no --aspect is passed", async () => {
-    answers(textured("first-wide.mp4", "1344x768", false));
+    answers(textured("first-wide.mp4", "1344x768", false, 0.5));
     const r = await generate({
       type: "video",
       out: join(project, "assets/first-out.mp4"),
@@ -893,7 +984,7 @@ describe("generate", () => {
       priceOf({
         type: "image",
         out: "a.png",
-        model: "gpt-image-2.5",
+        model: "gpt-image-2.6",
         aspect: "1:1",
         references: ["a", "b"],
       }).usd,
@@ -905,7 +996,7 @@ describe("generate", () => {
   it("prices every reference picture of a GPT Image edit, on each GPT Image model", () => {
     const edit = (model: string, references: string[]) =>
       creditsOf(priceOf({ type: "image", out: "a.png", model, aspect: "16:9", references }));
-    for (const model of ["gpt-image-2.5", "gpt-image-2.6", "gpt-image-2.6-flare"]) {
+    for (const model of ["gpt-image-2.6", "gpt-image-2.6-flare"]) {
       expect(edit(model, [])).toBe(66);
       expect(edit(model, ["a"])).toBe(87);
       expect(
@@ -925,9 +1016,9 @@ describe("generate", () => {
 
   it("says a GPT Image price is an estimate charged on the vendor's bill, and a Nano Banana one is not", () => {
     expect(
-      priceOf({ type: "image", out: "a.png", model: "gpt-image-2.5", aspect: "16:9" }).basis,
+      priceOf({ type: "image", out: "a.png", model: "gpt-image-2.6", aspect: "16:9" }).basis,
     ).toBe(
-      "gpt-image-2.5 at 16:9, about 66 credits (charged on the vendor's bill), with about $0.0125 a reference; vendor price x1.5 on an API key, x1.6545 in HyperFrames credits",
+      "gpt-image-2.6 at 16:9, about 66 credits (charged on the vendor's bill), with about $0.0125 a reference; vendor price x1.5 on an API key, x1.6545 in HyperFrames credits",
     );
     expect(priceOf({ type: "image", out: "a.png" }).basis).toBe(
       "nano-banana-2.1, $0.0336 an image and $0.00168 a reference; vendor price x1.5 on an API key, x1.6545 in HyperFrames credits",
@@ -982,8 +1073,7 @@ describe("generate", () => {
     const rows: [string, string, number][] = [
       ["gpt-image-2.6", "1:1", 87.15906],
       ["gpt-image-2.6-flare", "16:9", 65.5182],
-      ["gpt-image-2.5", "4:3", 59.76054],
-      ["nano-banana-2", "21:9", 110.8515],
+      ["gpt-image-2.6", "4:3", 59.76054],
       ["nano-banana-2.1", "3:2", 55.5912],
     ];
     for (const [model, aspect, row] of rows)
@@ -994,9 +1084,6 @@ describe("generate", () => {
     expect(
       image("nano-banana-2.1", "1:1", 1).credits! - image("nano-banana-2.1", "1:1").credits!,
     ).toBeCloseTo(2.77956, 6);
-    expect(image("nano-banana-2", "1:1", 3).credits).toBe(image("nano-banana-2", "1:1").credits);
-    expect(image("nano-banana-2", "1:1").list).toBeCloseTo(0.1005, 9);
-    expect(image("nano-banana-2", "1:1").usd).toBe(0.12);
     expect(image("gpt-image-2.6", "16:9").list).toBeCloseTo(0.0594, 9);
     expect(image("gpt-image-2.6", "16:9").usd).toBe(0.07);
     expect(image("nano-banana-2.1", "16:9", 2).list).toBeCloseTo((0.0336 + 2 * 0.00168) * 1.5, 9);
@@ -1027,8 +1114,18 @@ describe("generate", () => {
     }
     expect(check("gpt-image-2.6", "21:9")).toThrow("gpt-image-2.6 does not make 21:9");
     expect(check("nano-banana-2.1", "21:9")).not.toThrow();
-    expect(check("nano-banana-2", undefined, 15)).toThrow("at most 14 --reference pictures");
-    expect(check("some-new-model", "7:5")).not.toThrow();
+    expect(check("nano-banana-2.1", undefined, 15)).toThrow("at most 14 --reference pictures");
+    expect(check("nano-banana-2")).toThrow("nano-banana-2 is no longer offered here");
+    expect(check("gpt-image-2.5", "16:9")).toThrow("gpt-image-2.5 is no longer offered here");
+    // An image model this build does not know is refused with the ones it does, before anything is sent.
+    const known =
+      "--model nano-banana-2.1|gpt-image-2.6|gpt-image-2.6-flare|minimax-h3-image|minimax-h3-image-4k";
+    for (const model of ["dall-e-9", "constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(check(model, "7:5")).toThrow(`--model ${model} is not an image model here`);
+      expect(() => checkRequest({ type: "image", out: "a.png", prompt: "p", model })).toThrow(
+        expect.objectContaining({ fix: known }),
+      );
+    }
   });
 
   it("prices only a request the real call would accept", () => {
@@ -1068,7 +1165,7 @@ describe("generate", () => {
     });
     const out = join(project, "lips-out.mp4");
     const request = { type: "lipsync" as const, video, audio, out };
-    const made = await generate(request);
+    const made = await settled(generate(request));
     expect(made.job).toBe("lip1");
     expect(sent[0]!.url).toBe("https://api.test/v3/lipsyncs");
     expect(sent[0]!.body).toMatchObject({
@@ -1081,6 +1178,57 @@ describe("generate", () => {
     expect(existsSync(out)).toBe(true);
     expect(creditsOf(priceOf(request))).toBe(14);
     expect(() => checkRequest({ type: "lipsync", audio, out })).toThrow("--video");
+  });
+
+  it.skipIf(!ffmpeg)("remuxes only a file with streams beyond picture and sound, by copy", () => {
+    expect(strayStreamRemux("in.mp4", ["video", "audio"])).toBeUndefined();
+    expect(strayStreamRemux("in.mp4", ["video"])).toBeUndefined();
+    for (const types of [
+      ["video", "audio", "subtitle"],
+      ["video", "data"],
+    ]) {
+      const args = strayStreamRemux("in.mp4", types)!;
+      expect(args.join(" ")).toMatch(/-i in\.mp4 -map 0:v -map 0:a\? -c copy$/);
+      expect(args).not.toContain("-c:v");
+      expect(args).not.toContain("-vf");
+    }
+  });
+
+  it.skipIf(!ffmpeg)("drops the empty subtitle stream HeyGen adds to a lipsync", async () => {
+    const srt = join(project, "empty.srt");
+    writeFileSync(srt, "1\n00:00:00,000 --> 00:00:00,001\n \n");
+    const served = join(project, "lips-served.mp4");
+    execFileSync(ffmpeg!, [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x64:r=25:d=2"],
+      ...["-f", "lavfi", "-i", "sine=d=2", "-i", srt],
+      ...["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac"],
+      ...["-c:s", "mov_text", "-pix_fmt", "yuv420p", served],
+    ]);
+    expect(streamTypes(served)).toEqual(["video", "audio", "subtitle"]);
+    const video = shots("lips-sub-shot.mp4", ["color=c=red:d=2"]);
+    const audio = join(project, "lips-sub-voice.mp3");
+    writeFileSync(audio, "voice");
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "https://files.test/lips-sub.mp4") return new Response(readFileSync(served));
+      if (init?.method === "POST") return json({ data: { lipsync_id: "lip2" } });
+      return json({
+        data: { id: "lip2", status: "completed", video_url: "https://files.test/lips-sub.mp4" },
+      });
+    });
+    const made = await settled(
+      generate({ type: "lipsync", video, audio, out: join(project, "assets/lips-sub-out.mp4") }),
+    );
+    expect(streamTypes(made.out)).toEqual(["video", "audio"]);
+    expect(made.notes).toEqual([
+      "dropped 1 subtitle stream HeyGen added; picture and sound copied as they were",
+    ]);
+    expect(probeVideo(made.out).duration).toBeCloseTo(probeVideo(served).duration, 2);
+    expect(probeVideo(made.out).codec).toBe("h264");
+    // Nothing to drop: the file is left alone; an unreadable download is not this step's to report.
+    expect(dropStrayStreams(made.out)).toBeUndefined();
+    const junk = join(project, "junk.mp4");
+    writeFileSync(junk, new Uint8Array([1, 2, 3]));
+    expect(dropStrayStreams(junk)).toBeUndefined();
   });
 
   it.skipIf(!ffmpeg)("cuts out a WebM or MOV shot as video, with its key in the body", async () => {
@@ -1148,6 +1296,11 @@ describe("generate", () => {
     const out = join(project, "avatar-out.mp4");
     await generate({ type: "avatar", photo, audio, prompt: "talks with both hands", out });
     await generate({ type: "avatar", avatar: "look1", audio, out });
+    await generate({ type: "avatar", photo, audio, model: "heygen-avatar-6-turbo", out });
+    await generate({ type: "avatar", photo, audio, model: "avatar_iv", out });
+    expect(sent[0]).toMatchObject({ engine: { type: "heygen-avatar-6" } });
+    expect(sent[3]).not.toHaveProperty("engine");
+    expect(sent[2]).toMatchObject({ type: "image", engine: { type: "heygen-avatar-6-turbo" } });
     expect(sent[0]).toMatchObject({
       type: "image",
       audio_asset_id: "asset-avatar-voice.wav",
@@ -1155,15 +1308,174 @@ describe("generate", () => {
     });
     expect(sent[0]).not.toHaveProperty("script");
     expect(sent[1]).toMatchObject({ type: "avatar", avatar_id: "look1" });
-    expect(creditsOf(priceOf({ type: "avatar", photo, audio, out }))).toBe(116);
+    expect(creditsOf(priceOf({ type: "avatar", photo, audio, out }))).toBe(300);
+    expect(creditsOf(priceOf({ type: "avatar", photo, audio, model: "avatar_iv", out }))).toBe(116);
     expect(() => checkRequest({ type: "avatar", photo, out })).toThrow("--script");
+  });
+
+  it("renders a look on Avatar 6 by default, with its motion prompt", async () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.body) sent.push(JSON.parse(String(init.body)));
+      if (url === "https://files.test/a6.mp4") return new Response(new Uint8Array([1]));
+      return json({
+        data: { id: "a6", status: "completed", video_url: "https://files.test/a6.mp4" },
+      });
+    });
+    const look = { type: "avatar", avatar: "look-6", script: "hi there", voice: "v1" } as const;
+    const prompt = "warm, small open-hand gestures";
+    await settled(
+      generate({
+        ...look,
+        prompt,
+        out: join(project, "assets/a6-pro.mp4"),
+      }),
+    );
+    await settled(
+      generate({
+        ...look,
+        model: "heygen-avatar-6-turbo",
+        out: join(project, "assets/a6-turbo.mp4"),
+      }),
+    );
+    await settled(
+      generate({ ...look, prompt, model: "avatar_iv", out: join(project, "assets/a6-iv.mp4") }),
+    );
+    expect(sent[0]).toMatchObject({
+      type: "avatar",
+      avatar_id: "look-6",
+      engine: { type: "heygen-avatar-6" },
+      motion_prompt: prompt,
+      resolution: "1080p",
+    });
+    expect(sent[1]).toMatchObject({ engine: { type: "heygen-avatar-6-turbo" } });
+    expect(sent[2]).toMatchObject({ type: "avatar", avatar_id: "look-6" });
+    expect(sent[2]).not.toHaveProperty("engine");
+    expect(sent[2]).not.toHaveProperty("motion_prompt");
+  });
+
+  it("sends an avatar to Avatar 6 unless --model names another engine, and names the engines it takes", () => {
+    expect(avatarModel({})).toBe("heygen-avatar-6");
+    expect(avatarModel({ model: "avatar_iv" })).toBe("avatar_iv");
+    expect(avatarModel({ model: "heygen-avatar-6" })).toBe("heygen-avatar-6");
+    expect(() => avatarModel({ model: "avatar_v" })).toThrow("not an avatar engine");
+  });
+
+  it("turns HeyGen's 404 on an Avatar 6 render into the Avatar IV rerun", () => {
+    const look: GenerateRequest = {
+      type: "avatar",
+      avatar: "look-6",
+      model: "heygen-avatar-6",
+      out: "a.mp4",
+    };
+    const notFound = Object.assign(new Fix("HeyGen 404", "fix the request"), { status: 404 });
+    expect(avatar6Refusal(look, notFound)?.fix).toBe("run the same command with --model avatar_iv");
+    const photo = {
+      type: "avatar",
+      photo: "p.png",
+      model: "heygen-avatar-6",
+      out: "a.mp4",
+    } as const;
+    expect(avatar6Refusal(photo, notFound)).toBeInstanceOf(Fix);
+    expect(avatar6Refusal({ ...look, model: "avatar_iv" }, notFound)).toBeUndefined();
+    const named = Object.assign(new Fix("HeyGen 404 avatar_not_found", "fix the request"), {
+      status: 404,
+      code: "avatar_not_found",
+    });
+    expect(avatar6Refusal(look, named)).toBeUndefined();
+    for (const code of ["voice_not_found", "asset_not_found"])
+      expect(avatar6Refusal(look, Object.assign(named, { code }))).toBeUndefined();
+    expect(avatar6Refusal(look, Object.assign(notFound, { status: 402 }))).toBeUndefined();
+  });
+
+  it("keeps HeyGen's own words for a look id it does not know, on Avatar 6 too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "avatar_not_found", message: "Avatar not found: typo" },
+          }),
+          { status: 404 },
+        ),
+    );
+    await expect(
+      generate({
+        type: "avatar",
+        avatar: "typo",
+        model: "heygen-avatar-6",
+        script: "hi",
+        voice: "v1",
+        out: join(project, "assets/typo.mp4"),
+      }),
+    ).rejects.toThrow("Avatar not found: typo");
+  });
+
+  describe("a 404 on an Avatar 6 render", () => {
+    const refused = () =>
+      new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), {
+        status: 404,
+      });
+    const render = (model: string, start: () => Response, keys: (string | null)[] = []) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return refused();
+        keys.push(new Headers(init.headers).get("idempotency-key"));
+        return start();
+      });
+      const look = { type: "avatar", avatar: "look-6", script: "hi", voice: "v1" } as const;
+      const out = join(project, "assets/a6-404.mp4");
+      return settled(generate({ ...look, model, out }).catch((err: unknown) => err));
+    };
+    beforeEach(() => {
+      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", mkdtempSync(join(tmpdir(), "hf-a6-404-test-")));
+    });
+
+    it.each(["heygen-avatar-6", "heygen-avatar-6-turbo"])(
+      "never says a started %s job was not charged, and a re-run resumes it",
+      async (model) => {
+        const keys: (string | null)[] = [];
+        const started = () => json({ data: { video_id: "v1", status: "pending" } });
+        const err = await render(model, started, keys);
+        expect(err).toBeInstanceOf(Fix);
+        expect(`${err}`).toContain("v1");
+        expect(`${err}`).not.toContain("nothing was charged");
+        expect((err as Fix).fix).toContain("run the same command again");
+        await render(model, started, keys);
+        expect(keys).toEqual([expect.any(String), keys[0]]);
+      },
+    );
+
+    it.each(["heygen-avatar-6", "heygen-avatar-6-turbo"])(
+      "says a %s job refused at its start was not charged, and to use Avatar IV",
+      async (model) => {
+        const err = await render(model, refused);
+        expect(`${err}`).toContain("nothing was charged");
+        expect((err as Fix).fix).toBe("run the same command with --model avatar_iv");
+      },
+    );
+  });
+
+  it("prices an avatar at the engine it sends", () => {
+    const script = Array.from({ length: 30 }, () => "word").join(" ");
+    const look = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
+    const pro = priceOf({ ...look, model: "heygen-avatar-6" });
+    expect(creditsOf(pro)).toBe(750);
+    expect(pro.list).toBeCloseTo(1.5);
+    expect(creditsOf(priceOf({ ...look, model: "heygen-avatar-6-turbo" }))).toBe(375);
+    const photo = { type: "avatar", photo: "p.png", out: "a.mp4", script } as const;
+    expect(priceOf({ ...photo, model: "heygen-avatar-6-turbo" }).list).toBeCloseTo(0.75);
+    expect(priceOf(photo).list).toBeCloseTo(1.5);
+    expect(creditsOf(priceOf(look))).toBe(750);
+    const older = priceOf({ ...look, model: "avatar_iv" });
+    expect(creditsOf(older)).toBe(604);
+    expect(older.list).toBeCloseTo(1.2075);
   });
 
   it("prices an avatar on the plan's avatar rows, not its API price", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
-    const avatar = priceOf({ type: "avatar", out: "a.mp4", script });
+    const avatar = priceOf({ type: "avatar", out: "a.mp4", script, model: "avatar_iv" });
     expect(creditsOf(avatar)).toBe(289);
-    expect(avatar.list).toBeCloseTo(1.2167);
+    expect(avatar.list).toBeCloseTo(0.5775);
     expect(() => checkLimit(creditsOf(avatar), 300)).not.toThrow();
   });
 
@@ -1194,16 +1506,16 @@ describe("generate", () => {
   it("keeps 10% headroom under the limit for an image charged on the vendor's bill", () => {
     const limited = (request: GenerateRequest, limit: number) => () =>
       checkLimit(creditsOf(priceOf(request)), limit, isVendorPriced(request));
-    const gpt = { type: "image", out: "a.png", model: "gpt-image-2.5", aspect: "16:9" } as const;
+    const gpt = { type: "image", out: "a.png", model: "gpt-image-2.6", aspect: "16:9" } as const;
     expect(creditsOf(priceOf(gpt))).toBe(66);
     expect(limited(gpt, 66)).toThrow(
       "about 66 credits, 73 with 10% headroom because it is charged on the vendor's bill, over --max-credits 66",
     );
     expect(limited(gpt, 72)).toThrow("73 with 10% headroom");
     expect(limited(gpt, 73)).not.toThrow();
-    const nano = { type: "image", out: "a.png", model: "nano-banana-2" } as const;
+    const nano = { type: "image", out: "a.png", model: "nano-banana-2.1" } as const;
     expect(isVendorPriced(nano)).toBe(false);
-    expect(limited(nano, 111)).not.toThrow();
+    expect(limited(nano, 56)).not.toThrow();
   });
 });
 
@@ -1308,15 +1620,33 @@ describe("pickVoice", () => {
   let catalog = [voice("a", "Lin"), voice("b", "Wei")];
   const asked: string[] = [];
   const posts: { key: string | null; body: Record<string, unknown> }[] = [];
+  /** Voices GET /v3/voices/{id} knows besides the catalog: a clone's id need not be 32 hex digits. */
+  const clones = [
+    { voice_id: "07OseBdM0E3mvMIZmrdV", name: "Expert Educator", language: "English" },
+  ];
+  /** GET /v3/voices/{id}: a catalog voice or a clone, else HeyGen's 404. */
+  const voiceById = (url: string, init?: RequestInit): Response | undefined => {
+    const one = /\/v3\/voices\/([^/?]+)$/.exec(url)?.[1];
+    if (!one || one === "speech" || init?.method) return undefined;
+    const id = decodeURIComponent(one);
+    const found = [...catalog, ...clones].find((v) => v.voice_id === id);
+    return found
+      ? json({ data: { name: found.name, language: found.language, gender: "female" } })
+      : new Response(JSON.stringify({ error: { code: "voice_not_found" } }), { status: 404 });
+  };
+  const recordPost = (init?: RequestInit) => {
+    if (init?.method !== "POST") return;
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    posts.push({ key, body: JSON.parse(String(init.body)) });
+  };
   const heygen = () =>
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       asked.push(url);
       if (url.includes("/v3/voices?")) return json({ data: catalog });
+      const byId = voiceById(url, init);
+      if (byId) return byId;
       if (url === "https://files.test/vo.mp3") return new Response(new Uint8Array([1]));
-      if (init?.method === "POST") {
-        const key = new Headers(init.headers).get("Idempotency-Key");
-        posts.push({ key, body: JSON.parse(String(init.body)) });
-      }
+      recordPost(init);
       // Speech answers in the request; a video is a job to poll.
       if (url.endsWith("/v3/voices/speech"))
         return json({ data: { audio_url: "https://files.test/vo.mp3", duration: 1 } });
@@ -1330,18 +1660,80 @@ describe("pickVoice", () => {
     posts.length = 0;
   });
 
-  it("takes a voice id as given, without asking HeyGen", async () => {
+  /** A project of its own, so no earlier test's pick is kept for it. */
+  const fresh = () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-voice-pick-"));
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    return dir;
+  };
+  const ledger = (dir: string) => join(dir, ".hyperframes", "heygen-jobs.jsonl");
+
+  it("looks a voice id up with HeyGen and takes it as given, whatever its shape", async () => {
     heygen();
+    catalog = [voice("c", "Cleo", "English")];
     const r = { type: "voice" as const, out: "vo.mp3", voice: "c".repeat(32) };
-    expect((await pickVoice(r)).voice_id).toBe("c".repeat(32));
-    expect(asked).toEqual([]);
+    expect(await pickVoice(r)).toMatchObject({ voice_id: "c".repeat(32), name: "Cleo" });
+    expect(asked).toEqual([`https://api.test/v3/voices/${"c".repeat(32)}`]);
+    // An id that is not 32 hex digits (a clone's, or an avatar's default voice) is still an id, never a language.
+    const clone = { type: "avatar" as const, out: "a.mp4", voice: "07OseBdM0E3mvMIZmrdV" };
+    expect(await pickVoice(clone)).toEqual({
+      voice_id: "07OseBdM0E3mvMIZmrdV",
+      name: "Expert Educator",
+      language: "English",
+      gender: "female",
+    });
+    expect(asked.some((u) => u.includes("/v3/voices?"))).toBe(false);
   });
 
-  it("picks HeyGen's first public voice for a language", async () => {
+  it("refuses a --voice that is neither a language nor a voice, instead of picking another one", async () => {
+    heygen();
+    for (const spelled of ["0123456789abcdef0123456789abcdef", "Annie - Lifelike", "Englsh"]) {
+      const r = { type: "voice" as const, out: join(fresh(), "vo.mp3"), voice: spelled };
+      await expect(pickVoice(r)).rejects.toMatchObject({
+        message: `--voice ${spelled} is neither a language nor a HeyGen voice this account can use; nothing was charged`,
+        fix: expect.stringContaining("npx hyperframes media-use voices"),
+      });
+    }
+    expect(asked.some((u) => u.includes("/v3/voices?"))).toBe(false);
+    expect(posts).toEqual([]);
+  });
+
+  it("picks HeyGen's first public voice for a language, and says it picked it", async () => {
     heygen();
     const r = { type: "voice" as const, out: join(project, "assets/a.mp3"), voice: "Chinese" };
-    expect((await pickVoice(r)).name).toBe("Lin");
+    const picked = await pickVoice(r);
+    expect(picked.name).toBe("Lin");
+    expect(picked.picked).toContain("the first public Chinese voice HeyGen listed");
     expect(asked[0]).toBe("https://api.test/v3/voices?type=public&language=Chinese&limit=1");
+  });
+
+  it("keeps one pick per language in a project, whatever else the request says", async () => {
+    heygen();
+    const dir = fresh();
+    const first = {
+      type: "voice" as const,
+      out: join(dir, "a.mp3"),
+      voice: "Chinese",
+      script: "一",
+    };
+    expect((await pickVoice(first)).name).toBe("Lin");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const other = { ...first, out: join(dir, "b.mp3"), voice: "zh", script: "二" };
+    expect((await pickVoice(other)).name).toBe("Lin");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
+  it("writes no pick with keep: false (--plan), and reads one already kept", async () => {
+    heygen();
+    const dir = fresh();
+    const r = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(r, { keep: false })).name).toBe("Lin");
+    expect(existsSync(ledger(dir))).toBe(false);
+    await pickVoice(r);
+    expect(readFileSync(ledger(dir), "utf8")).toContain("voice_pick");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    expect((await pickVoice(r, { keep: false })).name).toBe("Lin");
+    expect(readFileSync(ledger(dir), "utf8").trim().split("\n")).toHaveLength(1);
   });
 
   for (const [spelled, language] of [
@@ -1355,7 +1747,7 @@ describe("pickVoice", () => {
       catalog = [voice("a", "Lin", language)];
       const r = {
         type: "voice" as const,
-        out: join(project, `assets/${spelled}.mp3`),
+        out: join(fresh(), `${spelled}.mp3`),
         voice: spelled,
       };
       expect((await pickVoice(r)).name).toBe("Lin");
@@ -1366,9 +1758,9 @@ describe("pickVoice", () => {
   it("refuses the multilingual voice HeyGen offers for a language it does not list, instead of using it", async () => {
     heygen();
     catalog = [voice("g", "Gail in car", "Multilingual")];
-    const r = { type: "voice" as const, out: join(project, "assets/m.mp3"), voice: "Mandarin" };
+    const r = { type: "voice" as const, out: join(fresh(), "m.mp3"), voice: "Welsh" };
     await expect(pickVoice(r)).rejects.toMatchObject({
-      message: "HeyGen has no public voice for Mandarin (it offered a Multilingual one)",
+      message: "HeyGen has no public voice for Welsh (it offered a Multilingual one)",
       fix: expect.stringContaining("English or Chinese"),
     });
   });
@@ -1378,7 +1770,7 @@ describe("pickVoice", () => {
     catalog = [voice("g", "Gail in car", "Multilingual")];
     const r = {
       type: "voice" as const,
-      out: join(project, "assets/ml.mp3"),
+      out: join(fresh(), "ml.mp3"),
       voice: "Multilingual",
     };
     expect((await pickVoice(r)).name).toBe("Gail in car");
@@ -1502,5 +1894,80 @@ describe("pickVoice", () => {
     await runOnce(shot("who-lost"));
     expect(posts[1]!.key).toBe(posts[0]!.key);
     expect(posts[1]!.body).toEqual(posts[0]!.body);
+  });
+});
+
+describe("generate input checks", () => {
+  const face = join(project, "first-check.png");
+  writeFileSync(face, "");
+
+  it("refuses a shot length outside 5–15 whole seconds instead of clamping it", () => {
+    expect(videoSeconds({})).toBe(5);
+    expect(videoSeconds({ seconds: 15 })).toBe(15);
+    for (const seconds of [20, 4, 6.5])
+      expect(() => videoSeconds({ seconds })).toThrow(`--seconds ${seconds} is not a shot length`);
+    expect(() => checkRequest({ type: "video", out: "a.mp4", prompt: "p", seconds: 20 })).toThrow(
+      expect.objectContaining({ fix: expect.stringContaining("--seconds 15") }),
+    );
+    expect(() => priceOf({ type: "video", out: "a.mp4", seconds: 20 })).toThrow(
+      "not a shot length",
+    );
+  });
+
+  it("refuses a music length it would have to snap, naming the lengths it makes", () => {
+    const music = (seconds?: number, bpm?: number): GenerateRequest => ({
+      type: "music",
+      out: "m.mp3",
+      prompt: "lo-fi",
+      seconds,
+      bpm,
+    });
+    for (const seconds of [30, 60, 120, 180, undefined])
+      expect(() => checkRequest(music(seconds))).not.toThrow();
+    expect(() => checkRequest(music(45))).toThrow(
+      expect.objectContaining({
+        message: "--seconds 45 is not a music length: a track is 30, 60, 120, 180 seconds long",
+        fix: expect.stringContaining("--seconds 60"),
+      }),
+    );
+  });
+
+  it("refuses a tempo outside the 60–180 bpm --bpm documents", () => {
+    const music = (bpm: number): GenerateRequest => ({
+      type: "music",
+      out: "m.mp3",
+      prompt: "p",
+      bpm,
+    });
+    expect(() => checkRequest(music(90))).not.toThrow();
+    expect(() => checkRequest(music(60))).not.toThrow();
+    for (const bpm of [300, 59, 0, -5])
+      expect(() => checkRequest(music(bpm))).toThrow(`--bpm ${bpm} is outside 60–180`);
+  });
+
+  it("refuses --aspect with --first-frame, which takes the first frame's shape", () => {
+    const shot = { type: "video" as const, out: "a.mp4", prompt: "p", firstFrame: face };
+    expect(() => checkRequest(shot)).not.toThrow();
+    expect(() => checkRequest({ ...shot, aspect: "9:16" })).toThrow(
+      "--aspect 9:16 cannot be used with --first-frame",
+    );
+  });
+
+  it("refuses an --out that leaves the project", () => {
+    const inside = join(project, "assets");
+    mkdirSync(inside, { recursive: true });
+    expect(() => checkOutInside("assets/a.png", project)).not.toThrow();
+    expect(() => checkOutInside("a.png", inside)).not.toThrow();
+    expect(() => checkOutInside("../a.png", inside)).not.toThrow();
+    for (const out of ["../a.png", "/tmp/elsewhere.png", "assets/../../a.png"])
+      expect(() => checkOutInside(out, project)).toThrow(`--out ${out} is outside the project`);
+  });
+
+  it("says a cutout is priced only after the job", () => {
+    expect(priceOf({ type: "cutout", out: "c.webm" })).toMatchObject({
+      usd: null,
+      credits: null,
+      basis: expect.stringContaining("only after the job"),
+    });
   });
 });

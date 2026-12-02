@@ -458,7 +458,7 @@ Run before delivering. Check with actual code, not assumptions.
         overflow: hidden;
       }
     </style>
-    <script type="module" src="https://cdn.jsdelivr.net/npm/@hyperframes/player"></script>
+    <script type="module" src="https://cdn.jsdelivr.net/npm/@hyperframes/player/dist/hyperframes-player.js"></script>
   </head>
   <body>
     <hyperframes-player
@@ -484,7 +484,7 @@ A HyperFrames video composition. Plain HTML + GSAP; rendered to MP4 by the `hype
 
 ## Requirements
 
-- **Node.js 22+** -- [nodejs.org](https://nodejs.org/)
+- **Node.js 22.19+** -- [nodejs.org](https://nodejs.org/)
 - **FFmpeg** -- `brew install ffmpeg` (macOS) or `sudo apt install ffmpeg` (Debian/Ubuntu) or [ffmpeg.org/download](https://ffmpeg.org/download.html) (Windows)
 
 Verify: `npx hyperframes doctor`

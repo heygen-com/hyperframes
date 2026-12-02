@@ -89,6 +89,7 @@ export default defineConfig({
             "src/**/{chromeOrphans,launch,checkDeadline,warmCheck}.process.test.ts",
           ],
           fileParallelism: false,
+          globalSetup: ["./scripts/chrome-test-browser.ts"],
           sequence: { groupOrder: 2 },
         },
       },

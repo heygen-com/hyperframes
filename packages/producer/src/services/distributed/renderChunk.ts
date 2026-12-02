@@ -40,12 +40,13 @@ import { join } from "node:path";
 import {
   assertSwiftShader,
   BROWSER_GPU_NOT_SOFTWARE,
-  calculateOptimalWorkers,
   classifyCaptureFailure,
+  computeWorkerSizing,
   type CaptureOptions,
   type CaptureMode,
   type CapturePerfSummary,
   type CaptureSession,
+  type WorkerSizing,
   closeCaptureSession,
   createCaptureSession,
   createFrameLookupTable,
@@ -54,11 +55,15 @@ import {
   getEncoderPreset,
   initializeSession,
   measureVideoShownBoxes,
+  measureVideoShownBoxPart,
+  mergeVideoShownBoxParts,
+  type ParallelCaptureHooks,
+  type ShownBoxPart,
   probeBeginFrameLiveness,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
   type ShownBox,
-  usableCpuCount,
+  cpuBudget,
 } from "@hyperframes/engine";
 import { defaultLogger } from "../../logger.js";
 import {
@@ -132,7 +137,7 @@ export {
   rebuildExtractedFramesFromPlanDir,
   RenderChunkValidationError,
 } from "./chunkFrames.js";
-import { noteStaticDedupActivity } from "../render/shared.js";
+import { noteCaptureActivity } from "../render/shared.js";
 
 const LEGACY_DISTRIBUTED_VP9_CPU_USED = 2;
 
@@ -246,6 +251,39 @@ export function resolveChunkCaptureWorkers(
   if (maxCaptureWorkers === undefined) return machineSized;
   const byFrames = Math.floor(framesInChunk / MIN_FRAMES_PER_CHUNK_BROWSER);
   return Math.max(machineSized, Math.floor(Math.min(maxCaptureWorkers, byFrames)));
+}
+
+/** One chunk's capture in a line: how many browsers it ran and why, and what a frame cost in wall time. */
+export function chunkCaptureSizingLog(input: {
+  chunkIndex: number;
+  framesEncoded: number;
+  workers: number;
+  machineSizing: Pick<
+    WorkerSizing,
+    "workers" | "boundBy" | "cpuBasedWorkers" | "memoryBasedWorkers" | "frameBasedWorkers"
+  >;
+  maxCaptureWorkers: number | undefined;
+  captureMode: CaptureMode;
+  captureStageMs: number;
+}): Record<string, string | number | null> {
+  const { machineSizing } = input;
+  return {
+    chunkIndex: input.chunkIndex,
+    frames: input.framesEncoded,
+    workers: input.workers,
+    machineSizedWorkers: machineSizing.workers,
+    boundBy: machineSizing.boundBy,
+    cpuBasedWorkers: machineSizing.cpuBasedWorkers,
+    memoryBasedWorkers: machineSizing.memoryBasedWorkers,
+    frameBasedWorkers: machineSizing.frameBasedWorkers,
+    maxCaptureWorkers: input.maxCaptureWorkers ?? null,
+    captureMode: input.captureMode,
+    captureStageMs: input.captureStageMs,
+    captureMsPerFrame:
+      input.framesEncoded > 0
+        ? Math.round((input.captureStageMs / input.framesEncoded) * 10) / 10
+        : null,
+  };
 }
 
 /** The frames a chunk renders: its slice, or a validated sub-range of it. */
@@ -424,6 +462,55 @@ export async function beginFrameSessionNeedsScreenshotFallback(
     session.beginFrameIntervalMs,
   );
   return !(await probe(session.page, timeoutMs, probeTick, session.beginFrameIntervalMs));
+}
+
+/**
+ * Joins the shares of the box-measuring pass that a chunk's capture workers each run on their own page.
+ * `onDone` gets the merged boxes once every worker of one pool has reported, or none when the chunk extracts
+ * at full size. It runs once; later shares are dropped.
+ */
+export function createSharedBoxMeasure(
+  onDone: (
+    boxes: Map<string, ShownBox> | undefined,
+    pass?: { workers: number; frames: number; durationMs: number; slowestShareMs: number },
+  ) => void,
+): {
+  add: (
+    worker: { workerId: number; workerCount: number },
+    part: ShownBoxPart,
+    cost: { frames: number; durationMs: number },
+  ) => void;
+  fullSize: () => void;
+  settled: () => boolean;
+} {
+  const started = Date.now();
+  let done = false;
+  let workerCount = 0;
+  const shares = new Map<number, { part: ShownBoxPart; frames: number; durationMs: number }>();
+  return {
+    settled: () => done,
+    fullSize: () => {
+      if (done) return;
+      done = true;
+      onDone(undefined);
+    },
+    add: (worker, part, cost) => {
+      if (done) return;
+      // A retried pool may run fewer workers; its shares split the frames differently.
+      if (worker.workerCount !== workerCount) shares.clear();
+      workerCount = worker.workerCount;
+      shares.set(worker.workerId, { part, ...cost });
+      if (shares.size < workerCount) return;
+      done = true;
+      const all = [...shares.values()];
+      onDone(mergeVideoShownBoxParts(all.map((share) => share.part)), {
+        workers: workerCount,
+        frames: all.reduce((sum, share) => sum + share.frames, 0),
+        durationMs: Date.now() - started,
+        slowestShareMs: Math.max(...all.map((share) => share.durationMs)),
+      });
+    },
+  };
 }
 
 /** Plan-time JSON manifest written by `freezePlan`. */
@@ -750,7 +837,7 @@ export async function renderChunk(
         deferredVideos.filter((video) => remoteVideoIds.has(video.videoId)),
       ),
     });
-    captureOptions.onStaticDedupActivity = () => noteStaticDedupActivity(job);
+    captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
     // Resolve worker count up-front. Sequential capture reuses the initialized
     // session below. Parallel BeginFrame capture pays one bounded preflight
@@ -764,9 +851,10 @@ export async function renderChunk(
     // directly. The existing adaptive-retry path reduces workers if
     // compositor contention surfaces as CDP timeouts.
     const captureFrames = effectiveChunkFrames(framesInChunk, slice.captureCost);
+    const machineSizing = computeWorkerSizing(captureFrames, undefined, cfg);
     const chunkWorkerCount = resolveChunkCaptureWorkers(
       captureFrames,
-      calculateOptimalWorkers(captureFrames, undefined, cfg),
+      machineSizing.workers,
       options?.maxCaptureWorkers,
     );
 
@@ -799,14 +887,27 @@ export async function renderChunk(
         boxesFailed = reject;
       });
       boxesReady.catch(() => {});
+      const shownVideoIds = [...shownFrames.keys()];
+      const chunkFrameTimes = chunkFrameNumbers.map(
+        (frame) => (frame * chunkFps.den) / chunkFps.num,
+      );
       const measureBoxes = async (page: CaptureSession["page"]) => {
         // Measured before extraction so each video is extracted at the size it is drawn.
-        shownBoxes = await measureVideoShownBoxes(
-          page,
-          [...shownFrames.keys()],
-          chunkFrameNumbers.map((frame) => (frame * chunkFps.den) / chunkFps.num),
-        );
+        shownBoxes = await measureVideoShownBoxes(page, shownVideoIds, chunkFrameTimes);
         boxesMeasured();
+      };
+      // With several workers each measures its own share of the frames, so no worker waits on one long pass.
+      const sharedBoxes = createSharedBoxMeasure((boxes, pass) => {
+        shownBoxes = boxes;
+        boxesMeasured();
+        if (pass) log.info("[renderChunk] video boxes measured", { chunkIndex, ...pass });
+      });
+      const measureShare: ParallelCaptureHooks["prepareSession"] = async (session, worker) => {
+        if (sharedBoxes.settled()) return;
+        const started = Date.now();
+        const times = chunkFrameTimes.filter((_, i) => i % worker.workerCount === worker.workerId);
+        const part = await measureVideoShownBoxPart(session.page, shownVideoIds, times);
+        sharedBoxes.add(worker, part, { frames: times.length, durationMs: Date.now() - started });
       };
       if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
@@ -854,15 +955,14 @@ export async function renderChunk(
           );
           sessionBootMs += Date.now() - screenshotBootStarted;
         }
-      } else if (!verifyInWorker) {
-        boxesMeasured();
+      } else if (!verifyInWorker || shownVideoIds.length === 0) {
+        sharedBoxes.fullSize();
       }
       let verification: Promise<void> | undefined;
       const verifyFirstWorker = (first: CaptureSession): Promise<void> =>
         (verification ??= (async () => {
           sessionBootMs = Date.now() - verifyStarted;
           try {
-            await measureBoxes(first.page);
             const selectedScreenshot = first.launchCaptureMode === "screenshot";
             if (selectedScreenshot || (await beginFrameSessionNeedsScreenshotFallback(first))) {
               forceScreenshotForChunk = true;
@@ -901,6 +1001,7 @@ export async function renderChunk(
               cfg,
               remoteSources,
               shownBoxes,
+              onProgress: () => noteCaptureActivity(job),
             }).then((frames) => {
               videoExtractMs = Date.now() - extractStarted;
               return frames;
@@ -1043,11 +1144,8 @@ export async function renderChunk(
           const captureSession = session;
           session = null;
           verifyStarted = Date.now();
-          overlap.current = canEncodeWhileCapturing(encodeInput, chunkWorkerCount, usableCpuCount())
-            ? encodeWhileCapturing(encodeInput, framesInChunk, {
-                workerCount: chunkWorkerCount,
-                cpuCount: usableCpuCount(),
-              })
+          overlap.current = canEncodeWhileCapturing(encodeInput, chunkWorkerCount, cpuBudget())
+            ? encodeWhileCapturing(encodeInput, framesInChunk)
             : null;
           await observeRenderStage(
             new RenderObservabilityRecorder({ pipelineStartMs: start, log }),
@@ -1078,6 +1176,8 @@ export async function renderChunk(
                 openAttempt,
                 verifyFirstSession:
                   forceScreenshot || !verifyInWorker ? undefined : verifyFirstWorker,
+                prepareSession: forceScreenshot || !verifyInWorker ? undefined : measureShare,
+                onSessionUnprepared: () => sharedBoxes.fullSize(),
               }),
             { stall: frameStallRule(job, framesInChunk, undefined) },
           ).catch(async (captureError: unknown) => {
@@ -1093,8 +1193,8 @@ export async function renderChunk(
           // captured BeginFrame files or attempt telemetry to mix with the
           // screenshot result.
           rmSync(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-          // Worker 0 may have died before measuring; the screenshot attempt extracts at full size.
-          boxesMeasured();
+          // Shares still out will not land; without them the screenshot attempt extracts at full size.
+          sharedBoxes.fullSize();
           mkdirSync(framesDir, { recursive: true });
           capturePerfs.length = 0;
           captureAttempts.length = 0;
@@ -1199,6 +1299,18 @@ export async function renderChunk(
       ffmpegVersion,
     };
     writeFileSync(perfPath, `${JSON.stringify(perfPayload, null, 2)}\n`, "utf-8");
+    log.info(
+      "[renderChunk] capture sizing",
+      chunkCaptureSizingLog({
+        chunkIndex,
+        framesEncoded,
+        workers: chunkWorkerCount,
+        machineSizing,
+        maxCaptureWorkers: options?.maxCaptureWorkers,
+        captureMode,
+        captureStageMs,
+      }),
+    );
 
     // Clean up only after the hash + perf sidecar landed. Any failure above
     // leaves the framesDir in place for inspection.
