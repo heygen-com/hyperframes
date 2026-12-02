@@ -1,5 +1,5 @@
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
@@ -34,6 +34,7 @@ import {
   PREVIEW_PROXY_RETRY_PARAM,
   PREVIEW_PROXY_STILL_PARAM,
   parsePreviewProxyBox,
+  parseProxyPriorityHeader,
 } from "@hyperframes/core";
 import {
   GSAP_BASE_URL_META,
@@ -131,6 +132,12 @@ import {
 } from "../helpers/mediaProxyPreview.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import { previewRefusalPage, previewRuntimeTag } from "../helpers/previewErrorPage.js";
+import {
+  createPreviewDocumentTickets,
+  frameDocumentLoad,
+  PREVIEW_DOCUMENT_PARAM,
+  withDocumentSecret,
+} from "../helpers/previewDocumentTickets.js";
 import { isCompositionTooLargeError } from "@hyperframes/core/compiler/composition-size-limit";
 import { lazyPreviewImages } from "../helpers/lazyPreviewImages.js";
 import { corsProjectVideos } from "../helpers/captureVideos.js";
@@ -683,6 +690,19 @@ export function registerPreviewRoutes(
     "Cache-Control": "private, no-cache",
     ETag: etag,
   });
+  const tickets = createPreviewDocumentTickets();
+  api.get("/projects/:id/preview-ticket", (c) =>
+    c.json(tickets.mint(), 200, { "Cache-Control": "no-store" }),
+  );
+  const ticketed = (c: Context) => {
+    const ticket = c.req.query(PREVIEW_DOCUMENT_PARAM);
+    if (ticket === undefined || !frameDocumentLoad(c.req.raw.headers)) return null;
+    const secret = tickets.spend(ticket);
+    return (html: string) =>
+      c.html(secret ? withDocumentSecret(html, secret) : html, 200, {
+        "Cache-Control": "no-store",
+      });
+  };
 
   // One probe cache per server instance (this function runs once per
   // registered API), reused across every preview request so the mtime-cache
@@ -856,8 +876,11 @@ export function registerPreviewRoutes(
       stills ? injectTagsAtHeadStart(html, `<meta name="${CAPTURE_STILLS}">`) : html;
 
     const etag = `"preview:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}${stills ? ":stills" : ""}"`;
+    const once = ticketed(c);
+    const answer = (html: string) =>
+      once ? once(marked(html)) : c.html(marked(html), 200, previewCacheHeaders(etag));
     const ifNoneMatch = c.req.header("If-None-Match");
-    if (ifNoneMatch === etag) {
+    if (!once && ifNoneMatch === etag) {
       return new Response(null, {
         status: 304,
         headers: previewCacheHeaders(etag),
@@ -867,7 +890,7 @@ export function registerPreviewRoutes(
     const cached = builtPreviews.get(builtKey) ?? (await adapter.previewDocuments?.read(builtKey));
     if (cached) {
       rememberPreview(builtKey, cached);
-      return c.html(marked(cached), 200, previewCacheHeaders(etag));
+      return answer(cached);
     }
     let pending = previewBuilds.get(builtKey);
     if (!pending) {
@@ -878,7 +901,7 @@ export function registerPreviewRoutes(
     }
     const html = await pending;
     if (!html) return c.text("not found", 404);
-    return c.html(marked(html), 200, previewCacheHeaders(etag));
+    return answer(html);
   });
 
   // Sub-composition preview
@@ -908,8 +931,9 @@ export function registerPreviewRoutes(
     const compPathHash = createHash("sha1").update(compPath).digest("hex");
     const capture = c.req.query(PREVIEW_CAPTURE_PARAM) !== undefined;
     const etag = `"comp:v2:${compPathHash}:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}"`;
+    const once = ticketed(c);
     const ifNoneMatch = c.req.header("If-None-Match");
-    if (ifNoneMatch === etag) {
+    if (!once && ifNoneMatch === etag) {
       return new Response(null, {
         status: 304,
         headers: previewCacheHeaders(etag),
@@ -956,11 +980,8 @@ export function registerPreviewRoutes(
         compPath,
         mediaCodecProbeCache,
       );
-      return c.html(
-        await withinDeadline(probed, deadline, compPath),
-        200,
-        previewCacheHeaders(etag),
-      );
+      const page = await withinDeadline(probed, deadline, compPath);
+      return once ? once(page) : c.html(page, 200, previewCacheHeaders(etag));
     } catch (error) {
       if (error instanceof SubCompositionDeadlineError)
         return c.text(error.message, 503, error.queued ? { "Retry-After": "5" } : undefined);
@@ -1094,8 +1115,7 @@ export function registerPreviewRoutes(
         if (c.req.query(PREVIEW_PROXY_RETRY_PARAM) !== undefined) {
           await retryProxyCopy(project.dir, file, proxyVariant, proxyBox);
         }
-        const asked = c.req.header(PREVIEW_PROXY_PRIORITY_HEADER);
-        const urgency = asked === "0" ? { background: true } : { priority: asked === "1" };
+        const urgency = parseProxyPriorityHeader(c.req.header(PREVIEW_PROXY_PRIORITY_HEADER));
         servedPath = await resolveProxy(project.dir, file, proxyVariant, proxyBox, {
           ...urgency,
           waitMs: 0,

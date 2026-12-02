@@ -11,12 +11,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fs from "node:fs";
 import { get, Server } from "node:http";
+import { connect } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 import {
   inProcessAnswer,
   serveStaticProjectHtml,
   type StaticProjectServer,
 } from "./staticProjectServer.js";
+import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { injectMediaCodecMapIntoHtml } from "@hyperframes/studio-server/media-proxy-preview";
 import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server";
 
@@ -69,7 +71,7 @@ const mocks = vi.hoisted(() => {
         >
       >
     >(async () => ({})),
-    probeAssetCodec: vi.fn(async () => ({
+    probeAssetCodec: vi.fn(async (..._args: unknown[]) => ({
       codecName: "hevc",
       hasAlpha: false,
       browserHostile: true,
@@ -165,6 +167,19 @@ it("loads the dot-font referenced by the editable project", async () => {
   const response = await fetch(new URL(".Face.otf", server.url));
   expect(response.headers.get("content-type")).toBe("font/otf");
   expect(await response.text()).toBe("project font");
+});
+
+// fails without the fix: close waited, up to Node's header timeout, on a socket a browser had opened and not used.
+it("closes at once while a browser holds a connection it never sent a request on", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-"));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
 });
 
 describe("serveStaticProjectHtml colour-tagged PNGs", () => {
@@ -492,6 +507,61 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     expect(mocks.scanProjectMediaCodecMap).not.toHaveBeenCalled();
   });
 
+  it("copies only the file it checked, when another takes its name during the codec probe", async () => {
+    const projectDir = mk();
+    const clip = join(projectDir, "clip.mp4");
+    writeFileSync(clip, "original-hevc-bytes");
+    const { ino } = fs.statSync(clip, { bigint: true });
+    mocks.probeAssetCodec.mockImplementationOnce(async () => {
+      // Windows refuses to replace the file until the server has closed the handle it checked.
+      await Promise.resolve();
+      writeFileSync(join(projectDir, "other.mp4"), "other bytes");
+      fs.renameSync(join(projectDir, "other.mp4"), clip);
+      return {
+        codecName: "hevc",
+        hasAlpha: false,
+        browserHostile: true,
+        representativeMime: null,
+      };
+    });
+    mocks.resolveProxy.mockRejectedValue(new FakeProxyTranscodeError("changed"));
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
+    expect(mocks.probeAssetCodec.mock.calls[0]?.[3]).toMatchObject({ ino });
+    expect(mocks.resolveProxy.mock.calls[0]?.[4]).toMatchObject({ checkedSource: { ino } });
+  });
+
+  it.each([
+    ["a picture this run saved", (copy: string) => writeCaptureFileSync(copy, "frame")],
+    ["a folder", (copy: string) => fs.mkdirSync(copy)],
+  ])("answers a copy that is %s as a missing file", async (_what, put) => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+    const copy = join(projectDir, "proxy.mp4");
+    mocks.resolveProxy.mockImplementation(async () => {
+      put(copy);
+      return copy;
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    expect((await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE)).status).toBe(404);
+  });
+
+  it("leaves out a copy of what this run saved while the copy was made", async () => {
+    const projectDir = mk();
+    const clip = join(projectDir, "clip.mp4");
+    writeFileSync(clip, "original-hevc-bytes");
+    writeFileSync(join(projectDir, "proxy.mp4"), "transcoded-h264-bytes");
+    mocks.resolveProxy.mockImplementation(async () => {
+      writeCaptureFileSync(clip, "this run's own picture");
+      return join(projectDir, "proxy.mp4");
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    expect((await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE)).status).toBe(404);
+  });
+
   it("serves the resolved proxy's bytes for ?hf-proxy=h264 on a hostile video asset", async () => {
     const projectDir = mk();
     writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
@@ -508,7 +578,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mp4"),
       "h264",
       undefined,
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -548,7 +618,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mp4"),
       "h264",
       { width: 2048, height: 1448 },
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -579,6 +649,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       expect(res.status).toBe(200);
       expect(await res.text()).toBe("transcoded-h264-bytes");
       expect(mocks.resolveProxy).toHaveBeenCalledWith(projectDir, sourcePath, "h264", undefined, {
+        checkedSource: expect.any(Object),
         signal: expect.any(AbortSignal),
       });
     },
@@ -602,13 +673,13 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("video/webm");
-    expect(mocks.probeAssetCodec).toHaveBeenCalledWith(join(projectDir, "clip.mov"));
+    expect(mocks.probeAssetCodec.mock.calls[0]?.[0]).toBe(join(projectDir, "clip.mov"));
     expect(mocks.resolveProxy).toHaveBeenCalledWith(
       projectDir,
       join(projectDir, "clip.mov"),
       "vp8",
       undefined,
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 

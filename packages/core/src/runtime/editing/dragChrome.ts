@@ -105,6 +105,8 @@ let host: HTMLElement | null = null;
 let plane: HTMLElement | null = null;
 let placed: Array<HTMLElement | SVGElement> = [];
 let looks: Array<Record<string, string>> = [];
+let places: Array<Record<string, string>> = [];
+let planeAt = "";
 
 export const isDragChromeHost = (element: Element): boolean => element === host;
 
@@ -114,8 +116,11 @@ function build(node: EditingDragChromeNode, into: Node): void {
       ? document.createElementNS(SVG_NS, node.tag)
       : document.createElement(node.tag);
   for (const [name, value] of Object.entries(node.attrs ?? {})) element.setAttribute(name, value);
+  writeStyle(element, node.look);
+  element.style.setProperty("pointer-events", "none", "important");
   placed.push(element);
   looks.push(node.look);
+  places.push({});
   into.appendChild(element);
   for (const child of node.children ?? []) build(child, element);
 }
@@ -139,6 +144,50 @@ function writeStyle(element: HTMLElement | SVGElement, props: Record<string, str
   for (const [name, value] of Object.entries(props)) element.style.setProperty(name, value);
 }
 
+/** Place properties that overlap none of the others, so each can be rewritten alone after the look. */
+const WRITTEN_ALONE = new Set([
+  "left",
+  "top",
+  "right",
+  "bottom",
+  "width",
+  "height",
+  "transform",
+  "transform-origin",
+  "opacity",
+  "clip-path",
+  "cursor",
+  "touch-action",
+]);
+
+function writeNode(i: number, place: Record<string, string>): void {
+  const element = placed[i]!;
+  element.removeAttribute("style");
+  writeStyle(element, looks[i]!);
+  writeStyle(element, place);
+  element.style.setProperty("pointer-events", "none", "important");
+}
+
+/** Writes one property on its own; false when the browser took no value, which only a fresh draw resolves. */
+function writeAlone(i: number, name: string, value: string): boolean {
+  const { style } = placed[i]!;
+  style.removeProperty(name);
+  style.setProperty(name, value);
+  return style.getPropertyValue(name) !== "";
+}
+
+function writeMovedPlace(i: number, next: Record<string, string>): void {
+  const last = places[i]!;
+  places[i] = next;
+  const names = Object.keys(next);
+  const sameNames =
+    names.length === Object.keys(last).length && names.every((name) => name in last);
+  const moved = names.filter((name) => last[name] !== next[name]);
+  if (sameNames && !moved.length && names.join() === Object.keys(last).join()) return;
+  if (!sameNames || !names.every((name) => WRITTEN_ALONE.has(name))) return writeNode(i, next);
+  if (!moved.every((name) => writeAlone(i, name, next[name]!))) writeNode(i, next);
+}
+
 /** Mounts, places or clears the chrome in the drafts' turn; false when this place fits no mounted copy. */
 export function drawDragChrome(chrome: EditingDragChrome): boolean {
   if (chrome === null) {
@@ -148,13 +197,9 @@ export function drawDragChrome(chrome: EditingDragChrome): boolean {
   if (chrome.nodes) mount(chrome.nodes);
   if (!plane || chrome.place.length !== placed.length) return false;
   const { origin, scale } = chrome;
-  plane.style.transform = `scale(${1 / scale.x}, ${1 / scale.y}) translate(${-origin.x}px, ${-origin.y}px)`;
-  placed.forEach((element, i) => {
-    element.removeAttribute("style");
-    writeStyle(element, looks[i]!);
-    writeStyle(element, chrome.place[i]!);
-    element.style.setProperty("pointer-events", "none", "important");
-  });
+  const transform = `scale(${1 / scale.x}, ${1 / scale.y}) translate(${-origin.x}px, ${-origin.y}px)`;
+  if (planeAt !== transform) plane.style.setProperty("transform", (planeAt = transform));
+  chrome.place.forEach((next, i) => writeMovedPlace(i, next));
   return true;
 }
 
@@ -163,6 +208,8 @@ export function clearDragChrome(): void {
   host = plane = null;
   placed = [];
   looks = [];
+  places = [];
+  planeAt = "";
 }
 
 /** Runs `read` with the chrome host out of the document, so nothing it reads carries it. */

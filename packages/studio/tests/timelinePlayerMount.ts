@@ -13,6 +13,8 @@ export interface MountedTimeline {
   seek(time: number): void;
   /** Where the playhead is drawn. */
   playhead(): number;
+  /** The time an edit at the playhead, such as a split, is made at. */
+  editTime(): number;
 }
 
 export function mountTimelinePlayer(iframe: HTMLIFrameElement): MountedTimeline {
@@ -32,5 +34,6 @@ export function mountTimelinePlayer(iframe: HTMLIFrameElement): MountedTimeline 
     pause: () => api.pause(),
     seek: (time) => api.seek(time),
     playhead: () => liveTime.latest(),
+    editTime: () => usePlayerStore.getState().currentTime,
   };
 }

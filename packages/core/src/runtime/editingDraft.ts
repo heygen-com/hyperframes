@@ -17,6 +17,7 @@ import {
   SIZE_PROPERTIES,
   writeDrawnSize,
 } from "./drawnBox";
+import type { HfProtocol } from "./hfProtocol";
 import type { RuntimeTimelineLike } from "./types";
 
 interface Before {
@@ -215,9 +216,15 @@ function liveDraftOf(last: EditingDraft | undefined, draft: EditingDraft): Editi
   return { ...draft, ...carriedRotate(last, draft), ...mergedProps(last, draft) };
 }
 
+const draftDraws: NonNullable<HfProtocol["draftDraws"]> = (element, part) => {
+  const draft = liveDrafts.get(element as Styled);
+  return !!draft && !("end" in draft) && !!(draft.props || draft[part]);
+};
+
 function apply(element: Styled, draft: EditingDraft): boolean {
   if ("end" in draft) return end(element, draft);
   liveDrafts.set(element, liveDraftOf(liveDrafts.get(element), draft));
+  (window.__hf ??= {}).draftDraws = draftDraws;
   if ("rotate" in draft) drawRotate(element, draft.rotate ?? null);
   if (draft.translate) drawTranslate(element, draft.translate);
   else restore(element, ["translate"]);

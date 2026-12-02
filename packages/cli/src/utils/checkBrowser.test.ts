@@ -608,6 +608,39 @@ it("measures the contrast of the browser script's own candidates", async () => {
   ]);
 });
 
+it("keeps the time it sampled whatever time the page gives a contrast candidate", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100);
+  mountCanvasFixture(`<div id="headline" style="color: rgb(255,255,255)">Readable copy</div>`);
+  const headline = document.querySelector("#headline");
+  if (!headline) throw new Error("Contrast fixture failed to mount");
+  vi.spyOn(headline, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 50, 300, 40));
+  const page = fakePage();
+  const evaluate = page.evaluate;
+  page.evaluate = vi.fn(async (callback: unknown, ...args: unknown[]) => {
+    const value = await evaluate(callback, ...args);
+    const [first] = Array.isArray(value) ? value : [];
+    if (!first?.anchor) return value;
+    return Array.from({ length: 2000 }, (_, time) => ({
+      ...first,
+      anchor: { ...first.anchor, time },
+    }));
+  });
+  page.screenshot = vi.fn(async () => WHITE_PNG);
+  installSessionMock(page);
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { kind: "none" },
+    runAuditGrid,
+  );
+
+  expect(result.contrastCandidates).toHaveLength(2000);
+  expect(new Set(result.contrastCandidates.map(({ time }) => time))).toEqual(
+    new Set(result.contrastSamples),
+  );
+});
+
 it.each([
   { snapshots: true, shots: 2, saved: [GRAY_PNG] },
   { snapshots: false, shots: 1, saved: [] },
@@ -1256,6 +1289,51 @@ describe("keepBrokenImageAborts", () => {
       );
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("passes the check server URL when rechecking network-changed requests", async () => {
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "true");
+    mountCanvasFixture("");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const ok =
+        String(input) === "http://127.0.0.1:3000/assets/clip.mp4" &&
+        headers.get("referer") === "http://127.0.0.1:3000/";
+      return new Response("x", { status: ok ? 206 : 403 });
+    });
+    const page = fakePage();
+    page.on = vi.fn((event: string, handler: (request: unknown) => void) => {
+      if (event !== "requestfailed") return;
+      for (const url of [
+        "http://127.0.0.1:3000/assets/clip.mp4",
+        "http://127.0.0.1:49999/other.mp4",
+      ]) {
+        handler({
+          url: () => url,
+          failure: () => ({ errorText: "net::ERR_NETWORK_CHANGED" }),
+          resourceType: () => "media",
+        });
+      }
+    });
+    installSessionMock(page);
+    try {
+      const result = await runBrowserCheck(
+        PROJECT,
+        { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false },
+        { kind: "none" },
+        runAuditGrid,
+      );
+      const failed = result.runtimeFindings.filter((finding) => finding.code === "request_failed");
+      expect(failed.map((finding) => finding.message)).toEqual([
+        "Failed to load other.mp4: net::ERR_NETWORK_CHANGED",
+      ]);
+      expect(fetchSpy.mock.calls.map(([input]) => String(input))).toEqual([
+        "http://127.0.0.1:3000/assets/clip.mp4",
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 });

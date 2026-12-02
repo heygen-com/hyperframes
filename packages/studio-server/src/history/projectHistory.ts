@@ -1623,7 +1623,8 @@ class Engine {
           ...this.keptReplacedHashes(),
         ]),
       );
-      if (this.historyBytes() <= budget || !foldOldest(this.log)) break;
+      if (this.historyBytes() <= budget || this.log.entries.length <= 1 || !foldOldest(this.log))
+        break;
       folded = true;
     }
     if (folded) this.persistLog();
@@ -2234,14 +2235,14 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       await engine.start();
       engine.hearWrites();
     });
-    pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
+    const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
       onError: options.onError,
       budgetMs: options.pruneGoneProjectsBudgetMs,
     });
     const api = engine.api();
     return {
       ...api,
-      close: () => api.close().finally(release),
+      close: () => api.close().finally(endPrune).finally(release),
     };
   } catch (error) {
     await release();

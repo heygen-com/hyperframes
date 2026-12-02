@@ -56,6 +56,7 @@ export function idempotencyKey(route: string, parts: readonly (string | Buffer)[
 
 class Refused extends Fix {
   status = 0;
+  code = "";
 }
 
 /** Refusals that say nothing about the job: a lost answer may have started it, so a retry keeps its key. */
@@ -112,12 +113,32 @@ function liveKey(key: string, scope: string | null): string {
   return sent;
 }
 
+function errorOf(body: unknown): Record<string, unknown> {
+  if (!isRecord(body)) return {};
+  return isRecord(body.error) ? body.error : body;
+}
+
+function codeOf(body: unknown): string {
+  const err = errorOf(body);
+  return String(err.code ?? err.failure_code ?? "");
+}
+
+// Canonical refusal copy: skills/media-use/audio/scripts/lib/heygen.mjs billingRefusal repeats it; change both.
+const SUBSCRIPTION_REQUIRED = `this is a HyperFrames Pro feature; nothing was charged. Run \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`;
+const addCredits = (needed?: number) =>
+  `\`npx hyperframes billing add-credits${needed ? ` --needed ${needed}` : ""} --skill ${MEDIA_USE_SKILL}\``;
+const API_KEY_REQUIRED = {
+  problem:
+    "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged",
+  fix: "continue without this step, or, only if the person chooses to pay with their own HeyGen API key: npx hyperframes auth logout, then npx hyperframes auth login --api-key, and run the same command again",
+};
+
 /** A refused call says what to do: sign in, subscribe, add credits, or change the request. `estimate` is the
  *  caller's own price for the call (what `--plan` prints), named when HeyGen does not say what the step needs. */
 // fallow-ignore-next-line complexity
 async function refusal(status: number, body: unknown, estimate?: number): Promise<Refused> {
-  const err = isRecord(body) && isRecord(body.error) ? body.error : isRecord(body) ? body : {};
-  const code = String(err.code ?? err.failure_code ?? "");
+  const err = errorOf(body);
+  const code = codeOf(body);
   const message = String(err.message ?? err.failure_message ?? "").slice(0, 300);
   const url = typeof err.url === "string" ? err.url : undefined;
   const purchaseClosed = err.url === null;
@@ -135,11 +156,7 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
     const link = url
       ? cliCheckoutLink(url, MEDIA_USE_SKILL)
       : await pageUrl("plans", { needed, skill: MEDIA_USE_SKILL });
-    return new Refused(
-      `this is a HyperFrames Pro feature; nothing was charged. Run \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`,
-      `Subscribe: ${link}`,
-      link,
-    );
+    return new Refused(SUBSCRIPTION_REQUIRED, `Subscribe: ${link}`, link);
   }
   if (/hf_usage_exhausted/i.test(code)) {
     if (purchaseClosed)
@@ -151,16 +168,13 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
       ? cliCheckoutLink(url, MEDIA_USE_SKILL)
       : await pageUrl("credits", { needed, skill: MEDIA_USE_SKILL });
     return new Refused(
-      `out of HyperFrames credits (this step needs ${needs}${balance}); nothing was charged. Run \`npx hyperframes billing add-credits${needed ? ` --needed ${needed}` : ""} --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`,
+      `out of HyperFrames credits (this step needs ${needs}${balance}); nothing was charged. Run ${addCredits(needed)}: it opens the page and waits`,
       `Buy add-on credits: ${link}`,
       link,
     );
   }
   if (/api_key_required/i.test(code))
-    return new Refused(
-      "this HeyGen feature is not available with this sign-in yet; nothing was charged",
-      "continue without this step",
-    );
+    return new Refused(API_KEY_REQUIRED.problem, API_KEY_REQUIRED.fix);
   if (status === 401 || status === 403)
     return new Refused(
       `HeyGen refused the credential (${status}${message ? `: ${message}` : ""})`,
@@ -168,8 +182,8 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
     );
   if (status === 402 || /insufficient|credit|usage_exhausted|quota/i.test(code))
     return new Refused(
-      `HeyGen says there is not enough credit (${code || status})`,
-      "buy add-on credits at https://app.heygen.com/?utm_source=cli, or sign in with npx hyperframes auth login to use the plan's allowance",
+      `HeyGen says there is not enough credit (${code || status}); nothing was charged`,
+      `${addCredits(needed)}, or \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\` without a plan: each opens the page and waits`,
     );
   if (/content_policy/i.test(code))
     return new Refused(
@@ -182,11 +196,11 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
   );
 }
 
-export interface JobRoute {
+export interface JobRoute<Body = unknown> {
   path: string;
   start: (
     client: HyperframesCloudClient,
-    body: unknown,
+    body: Body,
     key: string,
     signal: AbortSignal,
   ) => Promise<unknown>;
@@ -220,6 +234,7 @@ async function call(
       throw new Fix(`HeyGen ${err.status} for ${route} with no readable answer`, resume);
     const refused = await refusal(err.status, err.raw, estimate);
     refused.status = err.status;
+    refused.code = codeOf(err.raw);
     throw refused;
   }
   if (data == null) throw new Fix(`HeyGen answered ${route} with no readable answer`, resume);
@@ -307,11 +322,17 @@ function withinLimit(
   return true;
 }
 
+const startedButUnreadable = (id: string, { status, code }: Refused) =>
+  new Fix(
+    `HeyGen job ${id} has started, but reading it was refused (${status}${code ? ` ${code}` : ""})`,
+    status === 401 || status === 403 ? `npx hyperframes auth login, then ${resume}` : resume,
+  );
+
 /** Starts a job (or picks up the one this key already started) and polls its status until it ends. */
 // fallow-ignore-next-line complexity
-export async function runJob(
-  jobRoute: JobRoute,
-  body: unknown,
+export async function runJob<Body>(
+  jobRoute: JobRoute<Body>,
+  body: Body,
   key: string,
   opts: RunOptions = {},
 ): Promise<Job> {
@@ -356,7 +377,9 @@ export async function runJob(
       `${route}/${encodeURIComponent(id)}`,
       (client, signal) => status(client, id, signal),
       30_000,
-    );
+    ).catch((err: unknown) => {
+      throw err instanceof Refused ? startedButUnreadable(id, err) : err;
+    });
   }
   if (opts.log)
     log(
@@ -389,7 +412,14 @@ export interface Voice {
 const isVoice = (v: unknown): v is Voice =>
   isRecord(v) && typeof v.voice_id === "string" && typeof v.name === "string";
 
+const VOICES_MAX_LIMIT = 100;
+
 async function listVoices(query: { type: "public" | "private"; language?: string }, limit: number) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > VOICES_MAX_LIMIT)
+    throw new Fix(
+      `--limit ${limit} is not a page HeyGen lists: it lists 1 to ${VOICES_MAX_LIMIT} voices at once`,
+      `--limit ${VOICES_MAX_LIMIT}`,
+    );
   const client = clientFor(await resolveCloudAuthHeaders().catch(noSignIn));
   const value = await client
     .listVoicesV3({ ...query, limit, signal: AbortSignal.timeout(30_000) })
@@ -411,6 +441,39 @@ async function listVoices(query: { type: "public" | "private"; language?: string
   return value.data
     .filter(isVoice)
     .map(({ voice_id, name, language, gender }) => ({ voice_id, name, language, gender }));
+}
+
+/** The voice with this id as this account sees it (a stock voice, or a clone it can use); null when HeyGen has none. */
+export async function voiceById(id: string): Promise<Voice | null> {
+  const headers = await resolveCloudAuthHeaders().catch(noSignIn);
+  const res = await fetch(`${resolveCloudBaseUrl()}/v3/voices/${encodeURIComponent(id)}`, {
+    headers: { ...headers, accept: "application/json" },
+    signal: AbortSignal.timeout(30_000),
+  }).catch((err: unknown) => {
+    throw new Fix(
+      `no answer from HeyGen for voice ${id} (${err instanceof Error ? err.message : String(err)})`,
+      "run the same command again",
+    );
+  });
+  if (res.status === 404 || res.status === 400) return null;
+  if (!res.ok)
+    throw new Fix(
+      `HeyGen ${res.status} reading voice ${id}`,
+      res.status === 401 || res.status === 403
+        ? "npx hyperframes auth login"
+        : "run the same command again",
+    );
+  const body: unknown = await res.json().catch(() => null);
+  const data = isRecord(body) && isRecord(body.data) ? body.data : body;
+  if (!isRecord(data))
+    throw new Fix(`HeyGen answered voice ${id} with nothing to read`, "run the same command again");
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return {
+    voice_id: id,
+    name: text(data.name) ?? id,
+    ...(text(data.language) ? { language: text(data.language) } : {}),
+    ...(text(data.gender) ? { gender: text(data.gender) } : {}),
+  };
 }
 
 /** HeyGen's public voices for a language, best first; a language it does not know gets multilingual ones. */

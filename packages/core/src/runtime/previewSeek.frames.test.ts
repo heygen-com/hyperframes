@@ -102,10 +102,41 @@ it("resumes provider decoding when a scrub interrupts a native play handoff", as
   expect(native).toHaveBeenCalledTimes(1);
   const scrub = job.seek(3);
   await play;
-  expect(prepare).toHaveBeenLastCalledWith(expect.any(Array), 3, expect.any(AbortSignal), false);
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    3,
+    expect.any(AbortSignal),
+    false,
+    "commit",
+  );
   pending[1]!.resolve(batch());
   await scrub;
   expect(commit.mock.calls.map(([time]) => time)).toEqual([1, 3]);
+});
+
+it("starts a fresh prepare when a commit seek replaces an in-flight drag seek", async () => {
+  const { job, prepare, pending, commit } = fixture();
+  const drag = job.seek(1, false, false, "drag");
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    1,
+    expect.any(AbortSignal),
+    false,
+    "drag",
+  );
+  const release = job.seek(1, false, false, "commit");
+  expect(pending[0]!.signal.aborted).toBe(true);
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    1,
+    expect.any(AbortSignal),
+    false,
+    "commit",
+  );
+  pending[0]!.resolve(batch());
+  pending[1]!.resolve(batch());
+  await Promise.all([drag, release]);
+  expect(commit.mock.calls.map(([time]) => time)).toEqual([1]);
 });
 
 it("releases a decode that arrives after cancellation without presenting it", async () => {
@@ -125,7 +156,13 @@ it("releases a decode that arrives after cancellation without presenting it", as
 it("lets a new gesture supersede a full-quality refinement without changing its destination", async () => {
   const { job, prepare, pending, commit } = fixture();
   const refining = job.refine(1);
-  expect(prepare).toHaveBeenLastCalledWith(expect.any(Array), 1, expect.any(AbortSignal), true);
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    1,
+    expect.any(AbortSignal),
+    true,
+    "commit",
+  );
   const next = job.seek(2);
   expect(pending[0]!.signal.aborted).toBe(true);
   pending[0]!.resolve(batch());

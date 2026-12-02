@@ -136,6 +136,7 @@ import {
   NotMediaPayloadError,
   parseMasterFxChain,
   probeMediaProfile,
+  resolveRestrictPageNetwork,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -1199,7 +1200,7 @@ async function parseSubCompositions(
  * Chromium's `load` event and `networkidle2` correctly track them, preventing
  * font-swap artifacts during frame capture.
  */
-function promoteCssImportsToLinkTags(html: string): string {
+function promoteCssImportsToLinkTags(html: string, budget: CompositionExpansionBudget): string {
   const { document } = parseHTML(html);
   const head = document.querySelector("head");
   if (!head) return html;
@@ -1210,18 +1211,16 @@ function promoteCssImportsToLinkTags(html: string): string {
 
   for (const styleEl of styleEls) {
     const original = styleEl.textContent || "";
-    let modified = original;
-    let match: RegExpExecArray | null;
-    importRe.lastIndex = 0;
-    while ((match = importRe.exec(original)) !== null) {
+    const rulesBetweenImports: string[] = [];
+    let keptTo = 0;
+    for (const match of original.matchAll(importRe)) {
       const url = match[1] ?? "";
       if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
-      if (seenUrls.has(url)) {
-        modified = modified.replace(match[0], "");
-        continue;
-      }
+      rulesBetweenImports.push(original.slice(keptTo, match.index));
+      keptTo = match.index + match[0].length;
+      if (seenUrls.has(url)) continue;
       seenUrls.add(url);
-      modified = modified.replace(match[0], "");
+      budget.chargeElements(ENTRY_PAGE, 2);
 
       const preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
@@ -1234,8 +1233,8 @@ function promoteCssImportsToLinkTags(html: string): string {
       link.setAttribute("href", url);
       head.appendChild(link);
     }
-    if (modified !== original) {
-      styleEl.textContent = modified;
+    if (keptTo > 0) {
+      styleEl.textContent = rulesBetweenImports.join("") + original.slice(keptTo);
     }
   }
 
@@ -1683,20 +1682,70 @@ function operatorGsapMirror(): string | undefined {
   }
 }
 
+/** The files `gsapCdnDist` names under a mirror: `gsap@<version>/dist/<file>.js`, nothing else. */
+const MIRROR_GSAP_FILE = /^gsap@\d+(?:\.\d+)*\/dist\/[A-Za-z0-9][\w-]*(?:\.[\w-]+)*\.js$/;
+
+/** Only a GSAP distribution file the compiler would itself name under the operator's mirror skips the address checks. */
+export function isOperatorMirrorGsapUrl(src: string, mirror: string | undefined): boolean {
+  if (!mirror || /[?#%\\]/.test(src) || !URL.canParse(src)) return false;
+  const url = new URL(src);
+  if (url.search || url.hash || !url.href.startsWith(mirror)) return false;
+  return MIRROR_GSAP_FILE.test(url.href.slice(mirror.length));
+}
+
+let warnedRestrictedMirror = false;
+
+/** On a restricted render network the mirror must pass the same public-address checks as any other script. */
+function mirrorExemptionAllowed(): boolean {
+  if (!resolveRestrictPageNetwork()) return true;
+  if (!warnedRestrictedMirror) {
+    warnedRestrictedMirror = true;
+    defaultLogger.warn(
+      "[Compiler] PRODUCER_RESTRICT_PAGE_NETWORK is on, so HYPERFRAMES_GSAP_BASE_URL is fetched only from a public HTTPS address.",
+    );
+  }
+  return false;
+}
+
+async function readCappedBody(response: Response, src: string): Promise<Uint8Array> {
+  const tooLarge = () => new Error(`Script over 16 MiB: ${src}`);
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_SCRIPT_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > MAX_SCRIPT_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function downloadScript(
   src: string,
   mirror: string | undefined,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
-  if (mirror && new URL(src).href.startsWith(mirror)) {
-    const response = await fetch(src, {
+  if (isOperatorMirrorGsapUrl(src, mirror) && mirrorExemptionAllowed()) {
+    const response = await fetch(new URL(src).href, {
       redirect: "error",
       signal: AbortSignal.any([AbortSignal.timeout(15_000), signal]),
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status} for ${src}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_SCRIPT_BYTES) throw new Error(`Script over 16 MiB: ${src}`);
-    return bytes;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${response.status} for ${src}`);
+    }
+    return readCappedBody(response, src);
   }
   return fetchPublicHttpsBytes(src, { maxBytes: MAX_SCRIPT_BYTES, timeoutMs: 15_000, signal });
 }
@@ -2221,8 +2270,15 @@ function matchingBraces(css: string): Map<number, number> {
 }
 
 /** The address of a stylesheet link this compile inlines the font rules of, if it is one. */
-function remoteFontStylesheetHref(tag: string): string | undefined {
-  const href = /\bhref=["']([^"']+)["']/i.exec(tag)?.[1];
+const attributeInAnyCase = (el: Element, name: string) =>
+  [...el.attributes].find((attribute) => attribute.name.toLowerCase() === name)?.value;
+
+const WHERE_A_BROWSER_LOADS_NO_LINK = "noscript, iframe, noembed, noframes, plaintext, svg, math";
+
+function remoteFontStylesheetHref(link: Element): string | undefined {
+  if (attributeInAnyCase(link, "rel")?.toLowerCase() !== "stylesheet") return undefined;
+  if (link.closest(WHERE_A_BROWSER_LOADS_NO_LINK)) return undefined;
+  const href = attributeInAnyCase(link, "href");
   if (!href || !/^https?:\/\//i.test(href) || isGoogleFontsUrl(href)) return undefined;
   return href;
 }
@@ -2242,9 +2298,12 @@ async function inlineExternalFontStylesheets(
   budget = new CompositionExpansionBudget(),
   signal?: FetchSignal,
 ): Promise<string> {
+  if (!/<link\b/i.test(html)) return html;
+  const { document } = parseHTML(html);
+  const linkElements = [...document.querySelectorAll("link")];
   const hrefs = new Set<string>();
-  for (const { parts } of stylesheetLinkMatches(html)) {
-    const href = remoteFontStylesheetHref(parts[0]);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     if (href) hrefs.add(href);
   }
   if (hrefs.size === 0) return html;
@@ -2261,7 +2320,7 @@ async function inlineExternalFontStylesheets(
     const fontFaceBlocks = css ? extractFontFaceBlocks(css) : [];
     if (fontFaceBlocks.length === 0) return;
     const fontCssWithLtAsCssEscape = fontFaceBlocks.join("\n").replace(/</g, "\\3c ");
-    const inlineStyle = `<style>/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n</style>`;
+    const inlineStyle = `/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n`;
     try {
       budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     } catch (error) {
@@ -2280,15 +2339,18 @@ async function inlineExternalFontStylesheets(
   if (stop.signal.aborted) throw stop.signal.reason;
 
   const placed = new Set<string>();
-  return replaceMatches(html, stylesheetLinkMatches(html), (tag) => {
-    const href = remoteFontStylesheetHref(tag);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     const inlineStyle = href ? inlineByHref.get(href) : undefined;
-    if (!href || !inlineStyle) return tag;
+    if (!href || !inlineStyle) continue;
     // The first copy was charged when it arrived; each repeat adds the whole sheet again.
     if (placed.has(href)) budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     placed.add(href);
-    return inlineStyle;
-  });
+    const style = document.createElement("style");
+    style.textContent = inlineStyle;
+    link.replaceWith(style);
+  }
+  return placed.size === 0 ? html : document.toString();
 }
 
 // Families a linked project stylesheet declares with an @font-face file the project ships.
@@ -2843,7 +2905,7 @@ async function compileWithAssets(
     ]));
   // Remote font stylesheets join the page first, or the font check below cannot see them.
   const fontSheetHtml = await inlineExternalFontStylesheets(
-    promoteCssImportsToLinkTags(sanitizedHtml),
+    promoteCssImportsToLinkTags(sanitizedHtml, budget),
     budget,
     remoteFetches,
   );
@@ -2853,7 +2915,7 @@ async function compileWithAssets(
   );
 
   const coalescedHtml = await injectDeterministicFontFaces(normalizedFontHtml, {
-    logger: defaultLogger,
+    logger: options.log ?? defaultLogger,
     failClosedFontFetch: options.failClosedFontFetch === true,
     allowSystemFontCapture: options.allowSystemFontCapture,
     projectFontFamilies: projectStylesheetFontFamilies(fontSheetHtml, projectDir),

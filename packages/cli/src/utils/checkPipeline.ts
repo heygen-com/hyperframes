@@ -20,6 +20,7 @@ import {
 import { findingAtRoot, findingElementKey, groupSampledFindings } from "./checkFindings.js";
 import { safeZoneEdgesCrossed, safeZoneLabel, safeZonesFor, type SafeZone } from "./safeZones.js";
 import {
+  MAX_CONTRAST_TIMES,
   MAX_FINDING_FRAME_TIMES,
   selectFindingFrames,
   withFindingFrameFields,
@@ -71,6 +72,7 @@ import {
   suggestCompliantForegroundColor,
   type Rgb,
 } from "../commands/contrast-bg.js";
+import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
 import type {
   AnchoredLayoutIssue,
@@ -144,9 +146,9 @@ export const DEFAULT_CHECK_OPTIONS: CheckOptions = {
 
 /** Pick at most five evenly-strided points from the already-merged layout grid. */
 export function selectContrastTimes(grid: number[]): number[] {
-  if (grid.length <= 5) return [...grid];
-  return Array.from({ length: 5 }, (_, index) => {
-    const selected = Math.floor((index * (grid.length - 1)) / 4);
+  if (grid.length <= MAX_CONTRAST_TIMES) return [...grid];
+  return Array.from({ length: MAX_CONTRAST_TIMES }, (_, index) => {
+    const selected = Math.floor((index * (grid.length - 1)) / (MAX_CONTRAST_TIMES - 1));
     return grid[selected] ?? grid[0] ?? 0;
   });
 }
@@ -2133,29 +2135,13 @@ export function checkExitCode(report: CheckReport): 0 | 1 {
 // shape), so it demotes to warning. A failure HELD at 2+ samples for the same
 // element is a real, gating defect. Single-sample sweeps can't distinguish,
 // so they keep full severity.
-function contrastFailureHeld(
-  entries: ContrastAuditEntry[],
-): (entry: ContrastAuditEntry) => boolean {
-  const sampledTimes = new Set(entries.map((entry) => entry.time)).size;
-  const failureSamples = new Map<string, Set<number>>();
-  for (const entry of entries) {
-    if (entry.wcagAA) continue;
-    const key = findingElementKey(entry);
-    const times = failureSamples.get(key) ?? new Set<number>();
-    times.add(entry.time);
-    failureSamples.set(key, times);
-  }
-  return (entry) =>
-    sampledTimes < 2 || (failureSamples.get(findingElementKey(entry))?.size ?? 0) >= 2;
-}
-
 function buildContrastResults(entries: ContrastAuditEntry[]): {
   findings: CheckContrastFinding[];
   passed: number;
 } {
   const findings: CheckContrastFinding[] = [];
   let passed = 0;
-  const isHeld = contrastFailureHeld(entries);
+  const isHeld = contrastFailureHeld(entries, findingElementKey);
   for (const entry of entries) {
     if (entry.wcagAA) {
       passed += 1;
