@@ -1,7 +1,7 @@
 // HeyGen's cut-outs of a run, one job per effect's seconds, all going at once: each made by the CLI's own
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Clip, cutOf, exec } from "./clip.js";
@@ -51,12 +51,21 @@ export class Cutouts {
   private readonly queue = cutOutQueue();
   private readonly sending = new Map<string, number>();
   private readonly going = new Map<string, Promise<string>>();
+  private readonly children = new Set<ChildProcess>();
+  private stopped = false;
 
   constructor(
     private readonly clip: Clip,
     private readonly workDir: string,
     private readonly onStatus: (message: string) => void,
   ) {}
+
+  /** Ends every job still going and sends no more: a run that has ended spends nothing further. */
+  stop(): void {
+    this.stopped = true;
+    for (const child of this.children) child.kill("SIGKILL");
+    this.children.clear();
+  }
 
   /** The cut-out of p's seconds: a WebM with alpha, asked once whoever asks. */
   of(p: Placed): Promise<string> {
@@ -94,6 +103,7 @@ export class Cutouts {
     let silent = false;
     const job = () =>
       new Promise<string>((done, fail) => {
+        if (this.stopped) return fail(new Error("the run ended first"));
         silent = false;
         let tooLong = false;
         const [command, args] = selfCommand([
@@ -109,6 +119,7 @@ export class Cutouts {
           args,
           { cwd: at, maxBuffer: 16 * 1024 * 1024 },
           (err, stdout, errText) => {
+            this.children.delete(child);
             clearTimeout(late);
             clearInterval(look);
             this.sending.delete(p.id);
@@ -132,6 +143,7 @@ export class Cutouts {
             else done(stdout);
           },
         );
+        this.children.add(child);
         this.sending.set(p.id, size);
         // HeyGen took it once it says anything; one that uploads and then says nothing never will.
         const late = setTimeout(

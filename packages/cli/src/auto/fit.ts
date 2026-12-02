@@ -1,6 +1,7 @@
 // A part's values and words: what the fit is asked, and its answer put right by code where code can (a value given at the
 // top that the template keeps inside an object, the template's own sample words left in).
 import { runInNewContext } from "node:vm";
+import { Refused } from "./refused.js";
 import { clone, isObject, type Json, type JsonObject } from "./json.js";
 
 export const fitAsk = (
@@ -110,6 +111,20 @@ export function sampleTexts(defaults: Json): [Path, string][] {
   return out;
 }
 
+/** A dotted name's keys, each one the template already has: a model's answer never makes a place of its own. */
+function placeOf(name: string, defaults: JsonObject): string[] {
+  const path = name.split(".");
+  let was: Json | undefined = defaults;
+  for (const key of path) {
+    const has = Array.isArray(was)
+      ? /^\d+$/.test(key) && Number(key) < was.length
+      : isObject(was) && Object.hasOwn(was, key);
+    if (!has) throw new Refused(`"${name}" is not a value this effect has`);
+    was = (was as Record<string, Json>)[key];
+  }
+  return path;
+}
+
 /** Values given at the top that the template keeps inside one of its objects, put inside it. */
 // fallow-ignore-next-line complexity
 export function inPlace(
@@ -125,11 +140,11 @@ export function inPlace(
   for (const [name, value] of given.filter(([each]) => each.includes("."))) {
     delete out[name];
     delete left[name];
-    const path = name.split(".");
+    const path = placeOf(name, defaults);
     let at: Json = out;
     let was: Json | undefined = defaults;
     for (const key of path.slice(0, -1)) {
-      was = isObject(was) || Array.isArray(was) ? (was as Record<string, Json>)[key] : undefined;
+      was = (was as Record<string, Json>)[key];
       if (!isObject(at) && !Array.isArray(at)) break;
       const holder = at as Record<string, Json>;
       if (holder[key] === undefined || holder[key] === null) holder[key] = clone(was ?? {});
@@ -140,10 +155,10 @@ export function inPlace(
       (at as Record<string, Json>)[path.at(-1) ?? ""] = value;
   }
   for (const [name, value] of given.filter(([each]) => !each.includes("."))) {
-    if (name in defaults) continue;
+    if (Object.hasOwn(defaults, name)) continue;
     const homes = Object.keys(defaults).filter((key) => {
       const home = defaults[key];
-      return isObject(home) && name in home;
+      return isObject(home) && Object.hasOwn(home, name);
     });
     if (homes.length !== 1) continue;
     const home = homes[0]!;
@@ -213,7 +228,7 @@ export function lightGrid(grey: Uint8Array, px: number, wide: number, high: numb
   );
 }
 
-const GSAP = /<script[^>]*\ssrc="[^"]*gsap(?:\.min)?\.js"[^>]*><\/script>/g;
+const GSAP = /<script[^>]*\ssrc="[^"]*gsap(?:\.min)?\.js"[^>]*><\/script\s*>/gi;
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
@@ -227,7 +242,7 @@ export function livePage(html: string, id: string, folder: string, names: string
   const scripts: string[] = [];
   // A comment goes whole: the templates' own holds a script as an example, which is not one.
   const taken = (text: string) =>
-    text.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>/gi, (one) => {
+    text.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, (one) => {
       if (!one.startsWith("<!--")) scripts.push(one);
       return "";
     });

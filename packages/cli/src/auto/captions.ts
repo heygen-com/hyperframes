@@ -178,9 +178,11 @@ export function captionPage(
   clip: { width: number; height: number; seconds: number },
   font: (name: string) => string,
 ): string {
-  const style = [...template.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n");
+  const style = [...template.matchAll(/<style>([\s\S]*?)<\/style\s*>/gi)]
+    .map((m) => m[1])
+    .join("\n");
   const script =
-    [...template.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "").at(-1) ?? "";
+    [...template.matchAll(/<script>([\s\S]*?)<\/script\s*>/gi)].map((m) => m[1] ?? "").at(-1) ?? "";
   const values = JSON.stringify(params).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html>

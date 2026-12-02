@@ -1,7 +1,7 @@
 // What every `hyperframes auto` step shares: one JSON object on stdout, ok or refused with the reason a model is told, and
 // progress on stderr.
 import { terminalText } from "@hyperframes/core";
-import { Refused } from "../../auto/clip.js";
+import { Refused } from "../../auto/refused.js";
 import { Work } from "../../auto/work.js";
 import { failCommand } from "../../utils/commandResult.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";

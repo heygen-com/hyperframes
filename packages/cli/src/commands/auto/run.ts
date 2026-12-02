@@ -2,7 +2,7 @@ import { terminalLines, terminalText } from "@hyperframes/core";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { AskError, HttpAsker } from "../../auto/ask.js";
-import { Refused } from "../../auto/clip.js";
+import { Refused } from "../../auto/refused.js";
 import { type Event, run } from "../../auto/run.js";
 import { Work } from "../../auto/work.js";
 import { failCommand } from "../../utils/commandResult.js";

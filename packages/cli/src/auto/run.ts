@@ -70,117 +70,121 @@ export async function run(
   );
   const all = await planned(work);
   const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus);
-  // The cut-outs go first: they take longest, and the values are written while they are made.
-  for (const p of cutOutOf(all)) cutouts.of(p).catch(() => undefined);
+  try {
+    // The cut-outs go first: they take longest, and the values are written while they are made.
+    for (const p of cutOutOf(all)) cutouts.of(p).catch(() => undefined);
 
-  emit({ type: "step", step: "place", message: "Adding captions and the first effects" });
-  await layers();
-  const waits: Promise<void>[] = [];
-  const placedIn = (placing: Placing) => {
-    for (const { id, reason } of placing.dropped) left.set(id, reason);
-    tellLayers(placing.layers);
-    for (const { id } of placing.cutouts) {
-      const p = all.find((one) => one.id === id);
-      if (!p) continue;
-      waits.push(
-        cutouts
-          .of(p)
-          .then((file) => cutoutStep(work, id, file))
-          .then((done) => {
-            for (const one of done.dropped) left.set(one.id, one.reason);
-            tellLayers(done.layers);
-          })
-          .catch((err: unknown) => {
-            left.set(id, `its cut-out did not come: ${reasonOf(err)}`);
-          }),
-      );
-    }
-  };
-  await Promise.all(
-    asks.map(async (file, n) => {
-      const k = n + 1;
-      try {
-        const placing = await work.timed(`fit ${k}`, async () =>
-          asked(asker, runId, work.dir, `fit ${k}`, await askIn(file), async (given, last) =>
-            placeStep(work, await write(`fit-${k}.json`, given), k, last),
-          ),
+    emit({ type: "step", step: "place", message: "Adding captions and the first effects" });
+    await layers();
+    const waits: Promise<void>[] = [];
+    const placedIn = (placing: Placing) => {
+      for (const { id, reason } of placing.dropped) left.set(id, reason);
+      tellLayers(placing.layers);
+      for (const { id } of placing.cutouts) {
+        const p = all.find((one) => one.id === id);
+        if (!p) continue;
+        waits.push(
+          cutouts
+            .of(p)
+            .then((file) => cutoutStep(work, id, file))
+            .then((done) => {
+              for (const one of done.dropped) left.set(one.id, one.reason);
+              tellLayers(done.layers);
+            })
+            .catch((err: unknown) => {
+              left.set(id, `its cut-out did not come: ${reasonOf(err)}`);
+            }),
         );
-        placedIn(placing);
-      } catch (err) {
-        unlessFatal(err);
-        const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
-          id: string;
-        }[][];
-        for (const row of rows[n] ?? [])
-          left.set(row.id, `its values could not be written: ${reasonOf(err)}`);
       }
-    }),
-  );
+    };
+    await Promise.all(
+      asks.map(async (file, n) => {
+        const k = n + 1;
+        try {
+          const placing = await work.timed(`fit ${k}`, async () =>
+            asked(asker, runId, work.dir, `fit ${k}`, await askIn(file), async (given, last) =>
+              placeStep(work, await write(`fit-${k}.json`, given), k, last),
+            ),
+          );
+          placedIn(placing);
+        } catch (err) {
+          unlessFatal(err);
+          const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
+            id: string;
+          }[][];
+          for (const row of rows[n] ?? [])
+            left.set(row.id, `its values could not be written: ${reasonOf(err)}`);
+        }
+      }),
+    );
 
-  if (waits.length)
-    emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
-  await Promise.all(waits);
+    if (waits.length)
+      emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
+    await Promise.all(waits);
 
-  if (options.look !== false) {
-    emit({ type: "step", step: "look", message: "Looking at each effect as it plays" });
-    // Looked at, put right once, and looked at again: finish takes off what is still broken.
-    for (const again of [false, true]) {
-      const looking = await work
-        .timed(`look ${again ? 2 : 1}`, () => lookStep(work))
-        .catch(async (err: unknown) => {
-          await work.noted({ job: "no look", fault: reasonOf(err) });
-          return null;
-        });
-      if (!looking) break;
-      const asks = listOf(objectOf(await work.json("look-ask.json")).asks).filter(isObject);
-      const answers: JsonObject = {};
-      await Promise.all(
-        asks.map(async (one) => {
-          const id = String(one.id);
-          const ask: Ask = { job: "look", parts: listOf(one.parts) as Ask["parts"] };
-          await asked(asker, runId, work.dir, `look ${id}`, ask, async (given) => {
-            answers[id] = given;
-          }).catch(unlessFatal);
-        }),
-      );
-      await work.write("look.json", answers);
-      if (again) break;
-      const fixing = await faultsStep(work);
-      const fixed: string[] = [];
-      await Promise.all(
-        fixing.again.map(async ({ id, part, ask }) => {
-          try {
-            await asked(
-              asker,
-              runId,
-              work.dir,
-              `fit ${part} again`,
-              await askIn(ask),
-              async (given, end) =>
-                placeStep(work, await write(`again-${id}.json`, given), part, end, id),
-            );
-            fixed.push(id);
-          } catch (err) {
-            unlessFatal(err);
-          }
-        }),
-      );
-      // Only what was put right is looked at again: what could not be stays as it was, and is not taken off.
-      await work.write("looked.json", { left: fixed });
-      if (fixed.length) await layers();
-      else {
-        await work.write("look.json", {});
-        await work.write("faces.json", []);
-        break;
+    if (options.look !== false) {
+      emit({ type: "step", step: "look", message: "Looking at each effect as it plays" });
+      // Looked at, put right once, and looked at again: finish takes off what is still broken.
+      for (const again of [false, true]) {
+        const looking = await work
+          .timed(`look ${again ? 2 : 1}`, () => lookStep(work))
+          .catch(async (err: unknown) => {
+            await work.noted({ job: "no look", fault: reasonOf(err) });
+            return null;
+          });
+        if (!looking) break;
+        const asks = listOf(objectOf(await work.json("look-ask.json")).asks).filter(isObject);
+        const answers: JsonObject = {};
+        await Promise.all(
+          asks.map(async (one) => {
+            const id = String(one.id);
+            const ask: Ask = { job: "look", parts: listOf(one.parts) as Ask["parts"] };
+            await asked(asker, runId, work.dir, `look ${id}`, ask, async (given) => {
+              answers[id] = given;
+            }).catch(unlessFatal);
+          }),
+        );
+        await work.write("look.json", answers);
+        if (again) break;
+        const fixing = await faultsStep(work);
+        const fixed: string[] = [];
+        await Promise.all(
+          fixing.again.map(async ({ id, part, ask }) => {
+            try {
+              await asked(
+                asker,
+                runId,
+                work.dir,
+                `fit ${part} again`,
+                await askIn(ask),
+                async (given, end) =>
+                  placeStep(work, await write(`again-${id}.json`, given), part, end, id),
+              );
+              fixed.push(id);
+            } catch (err) {
+              unlessFatal(err);
+            }
+          }),
+        );
+        // Only what was put right is looked at again: what could not be stays as it was, and is not taken off.
+        await work.write("looked.json", { left: fixed });
+        if (fixed.length) await layers();
+        else {
+          await work.write("look.json", {});
+          await work.write("faces.json", []);
+          break;
+        }
       }
     }
-  }
 
-  const done = await finishStep(
-    work,
-    [...left].map(([id, reason]) => ({ id, reason })),
-  );
-  await layers();
-  emit(done);
-  return done;
+    const done = await finishStep(
+      work,
+      [...left].map(([id, reason]) => ({ id, reason })),
+    );
+    await layers();
+    emit(done);
+    return done;
+  } finally {
+    cutouts.stop();
+  }
 }

@@ -1,5 +1,6 @@
 // The rows of a plan or a fit, read and checked against the library and the clip: what a model wrote is never trusted as is.
-import { type Clip, Refused } from "./clip.js";
+import { type Clip } from "./clip.js";
+import { Refused } from "./refused.js";
 import { compose, ComposeError } from "./compose.js";
 import { isObject, type Json, type JsonObject, listOf, numberText } from "./json.js";
 import { type Effect, holds, reads } from "./library.js";

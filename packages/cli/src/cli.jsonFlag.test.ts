@@ -71,7 +71,7 @@ const WITHOUT_JSON = names(`
 
 // Command words that take subcommands, run on their own. REFUSED answer `json_unsupported`.
 const REFUSED_PARENTS = names("auth, cloud, figma, media-use, skills");
-const OTHER_PARENTS = names("history, measure, reverse, timeline");
+const OTHER_PARENTS = names("auto, history, measure, reverse, timeline");
 
 interface Leaf {
   path: string[];

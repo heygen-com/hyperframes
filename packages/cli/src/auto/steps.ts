@@ -1,7 +1,8 @@
 // Steps parts, place and cutout: the plan checked and cut into the parts each fit takes; a fit checked and its effects put
 // live on the timeline; a cut-out put in place under its effect.
 import { copyFile, readFile } from "node:fs/promises";
-import { type Clip, cutOf, Refused, sheet, tiled, between } from "./clip.js";
+import { type Clip, cutOf, sheet, tiled, between } from "./clip.js";
+import { Refused } from "./refused.js";
 import {
   defaultsOf,
   emptied1,

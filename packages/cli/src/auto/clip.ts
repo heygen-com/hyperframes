@@ -5,15 +5,16 @@ import { copyFile, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
-import { isObject, listOf, objectOf, readJson, round } from "./json.js";
+import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
-import { type Word, wordsFrom } from "./words.js";
+import { loadTranscript } from "../whisper/normalize.js";
+import { Refused } from "./refused.js";
+import type { Word } from "./words.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_SECONDS = 300;
 const FPS = 30;
 
-export class Refused extends Error {}
 export const refuse = (text: string): never => {
   throw new Refused(text);
 };
@@ -105,6 +106,9 @@ async function probed(project: string, src: string): Promise<Omit<Clip, "tag">> 
   };
 }
 
+const wordsIn = (file: string): Word[] =>
+  loadTranscript(file).words.map(({ text, start, end }) => ({ text, start, end }));
+
 /** The clip's words: the transcript beside it (Desktop's own, or the CLI's transcript.json), else transcribed now. */
 export async function wordsOf(
   project: string,
@@ -113,7 +117,7 @@ export async function wordsOf(
   transcribe: (clip: string) => Promise<void>,
 ): Promise<Word[]> {
   if (!clip.sound) return [];
-  if (existsSync(kept)) return wordsFrom(await readJson(kept));
+  if (existsSync(kept)) return wordsIn(kept);
   const beside = `${clip.path.replace(/\.[^.]+$/, "")}.transcript.json`;
   const candidates = [beside, join(project, "transcript.json")];
   let found = candidates.find((file) => existsSync(file));
@@ -127,7 +131,7 @@ export async function wordsOf(
   }
   if (!found) return refuse("The clip could not be transcribed: no transcript was written.");
   await copyFile(found, kept);
-  return wordsFrom(await readJson(kept));
+  return wordsIn(kept);
 }
 
 /** `count` moments spread across from-to, each in the middle of its share. */

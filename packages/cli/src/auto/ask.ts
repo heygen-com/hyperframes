@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudBaseUrl } from "../cloud/auth.js";
-import { Refused } from "./clip.js";
+import { Refused } from "./refused.js";
 import { isNumber, isObject, type Json, jsonIn, objectOf } from "./json.js";
 import type { Ask, AskPart } from "./read.js";
 
@@ -59,6 +59,8 @@ const CODES: Record<number, AskError["code"]> = {
 };
 
 const TIMEOUT_MS = 300_000;
+/** A service that never says `last` still stops here: every ask is paid. */
+export const MOST_ASKS = 6;
 
 const textOr = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOr = <T extends number | null>(value: unknown, fallback: T): number | T =>
@@ -147,11 +149,12 @@ export async function asked<T>(
       parts: ask.parts,
       refused,
     });
+    const last = answer.last || attempt + 1 >= MOST_ASKS;
     const line = {
       job: label,
       attempt,
       model: answer.model,
-      last: answer.last,
+      last,
       usage: answer.usage,
       credits: answer.credits,
       asked_twice: answer.asked_twice,
@@ -159,7 +162,7 @@ export async function asked<T>(
       seconds: (Date.now() - from) / 1000,
     };
     try {
-      const got = await read(givenIn(answer), answer.last);
+      const got = await read(givenIn(answer), last);
       await appendFile(join(workDir, "asks.jsonl"), `${JSON.stringify({ ...line, ok: true })}\n`);
       return got;
     } catch (err) {
@@ -169,7 +172,7 @@ export async function asked<T>(
         `${JSON.stringify({ ...line, ok: false, wrong: reason })}\n`,
       );
       // Only a refusal is the model's to put right; anything else failed here, and asking again would not mend it.
-      if (!(err instanceof Refused) || answer.last) throw err;
+      if (!(err instanceof Refused) || last) throw err;
       refused = { answer: answer.text, reason };
     }
   }

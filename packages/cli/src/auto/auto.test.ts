@@ -2,9 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type Answer, type Asker, type AskRequest, AskError, asked } from "./ask.js";
-import { Refused } from "./clip.js";
+import { type Answer, type Asker, type AskRequest, AskError, asked, MOST_ASKS } from "./ask.js";
+import { Refused } from "./refused.js";
 import { cutOutQueue } from "./cutouts.js";
+import { inPlace } from "./fit.js";
 import { g, isObject, jsonIn } from "./json.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
@@ -243,6 +244,14 @@ describe("asked", () => {
     ).rejects.toThrow("cut off");
   });
 
+  it("stops at its own limit when the service never says an answer is the last", async () => {
+    const { asker, seen } = answering([], Number.POSITIVE_INFINITY);
+    await expect(
+      asked(asker, "run", dir, "fit", { job: "fit", parts: [] }, async (given) => given),
+    ).rejects.toBeInstanceOf(Refused);
+    expect(seen).toHaveLength(MOST_ASKS);
+  });
+
   it("does not ask again for a failure that is not the model's", async () => {
     const { asker, seen } = answering(['{"n": 1}'], 5);
     await expect(
@@ -262,5 +271,28 @@ describe("asked", () => {
     await expect(
       asked(asker, "run", dir, "plan", { job: "plan", parts: [] }, async (given) => given),
     ).rejects.toBeInstanceOf(AskError);
+  });
+});
+
+describe("inPlace", () => {
+  const defaults = { words: [{ text: "a" }, { text: "b" }], title: { text: "t", size: 2 } };
+
+  it("puts a dotted name and a name kept inside one object where the template keeps them", () => {
+    expect(inPlace({ "words.1.text": "B", size: 3 }, {}, defaults).params).toEqual({
+      words: [{ text: "a" }, { text: "B" }],
+      title: { size: 3 },
+    });
+  });
+
+  it.each([
+    ["__proto__.reached"],
+    ["constructor.prototype.reached"],
+    ["words.length"],
+    ["words.5.text"],
+    ["title.colour"],
+  ])("refuses %s, which the template does not have, and touches nothing", (name) => {
+    expect(() => inPlace({ [name]: 4294967295 }, {}, defaults)).toThrow(Refused);
+    expect(Object.keys(Object.prototype)).toEqual([]);
+    expect("reached" in {}).toBe(false);
   });
 });

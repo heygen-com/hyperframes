@@ -1,5 +1,4 @@
 // What the clip says: its words with times, in phrases, numbered for the plan.
-import { isObject, type Json, listOf } from "./json.js";
 
 export interface Word {
   text: string;
@@ -9,16 +8,6 @@ export interface Word {
 
 const PAUSE_SECONDS = 0.6;
 const PHRASE_WORDS = 14;
-
-/** A transcript file's words: a list of words, or `{words: [...]}`. */
-export function wordsFrom(given: Json): Word[] {
-  const list = Array.isArray(given) ? given : isObject(given) ? listOf(given.words) : [];
-  return list.filter(isObject).map((w) => ({
-    text: String(w.text ?? w.word ?? ""),
-    start: Number(w.start),
-    end: Number(w.end),
-  }));
-}
 
 export interface Phrase {
   start: number;
