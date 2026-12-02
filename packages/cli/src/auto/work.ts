@@ -111,6 +111,7 @@ export class Work {
       await this.clip(),
       this.file("transcript.json"),
       (clip) => transcribe(this.state.project, clip),
+      Number(process.env.HF_AUTO_TRANSCRIPT_WAIT) || 0,
     );
     return this.wordsKept;
   }

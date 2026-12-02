@@ -7,7 +7,7 @@ import { buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { Refused } from "./refused.js";
-import { isNumber, isObject, type Json, jsonIn, objectOf } from "./json.js";
+import { isNumber, isObject, type Json, jsonIn, type JsonObject, objectOf } from "./json.js";
 import type { Ask, AskPart } from "./read.js";
 
 export interface AskRequest {
@@ -33,7 +33,7 @@ export interface Answer {
 
 /** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
 export interface Asker {
-  ask(request: AskRequest): Promise<Answer>;
+  ask(request: AskRequest, tried?: (failed: JsonObject) => Promise<void>): Promise<Answer>;
 }
 
 /** A failure the person has to act on: the run stops with it. */
@@ -152,13 +152,21 @@ export async function asked<T>(
   let refused: AskRequest["refused"] = null;
   for (let attempt = 0; ; attempt += 1) {
     const from = Date.now();
-    const answer = await asker.ask({
-      run_id: runId,
-      job: ask.job,
-      attempt,
-      parts: ask.parts,
-      refused,
-    });
+    const failed = (line: JsonObject) =>
+      appendFile(
+        join(workDir, "asks.jsonl"),
+        `${JSON.stringify({ job: label, attempt, ...line, ok: false })}\n`,
+      );
+    const answer: Answer = await asker
+      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused }, failed)
+      .catch(async (err: unknown) => {
+        await failed({
+          error: err instanceof AskError ? err.code : "error",
+          said: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+          seconds: (Date.now() - from) / 1000,
+        });
+        throw err;
+      });
     const last = answer.last || attempt + 1 >= MOST_ASKS;
     const line = {
       job: label,

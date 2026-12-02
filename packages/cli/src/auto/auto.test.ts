@@ -12,6 +12,7 @@ import {
   MOST_ASKS,
 } from "./ask.js";
 import { Refused } from "./refused.js";
+import { type Clip, wordsOf } from "./clip.js";
 import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
 import { inPlace, livePage } from "./fit.js";
@@ -438,5 +439,55 @@ describe("hands read only where a chosen effect follows them", () => {
     expect(faceIn(heads, { width: 1080, height: 1920 }, 3.4, 3.6)).not.toBeNull();
     expect(faceIn(heads, { width: 1080, height: 1920 }, 6, 7)).toBeNull();
     expect(fingersSaid(heads)).toBe("");
+  });
+});
+
+describe("asks.jsonl", () => {
+  it("keeps a call that failed, with what was said", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const asker: Asker = {
+        ask: async () => {
+          throw new AskError("service_error", "the Auto service answered 404: not found");
+        },
+      };
+      await expect(
+        asked(asker, "run", dir, "plan", { job: "plan", parts: [] }, async (given) => given),
+      ).rejects.toBeInstanceOf(AskError);
+      const line = JSON.parse(readFileSync(join(dir, "asks.jsonl"), "utf8").trim());
+      expect(line).toMatchObject({ job: "plan", attempt: 0, ok: false, error: "service_error" });
+      expect(line.said).toContain("404");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wordsOf", () => {
+  it("waits for the app's own transcript before transcribing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const clip = { path: join(dir, "c.mp4"), sound: true } as Clip;
+      setTimeout(
+        () =>
+          writeFileSync(
+            join(dir, "c.transcript.json"),
+            JSON.stringify([{ text: "hi", start: 0.1, end: 0.4 }]),
+          ),
+        300,
+      );
+      const words = await wordsOf(
+        dir,
+        clip,
+        join(dir, "kept.json"),
+        async () => {
+          throw new Error("transcribed");
+        },
+        5,
+      );
+      expect(words.map((w) => w.text)).toEqual(["hi"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

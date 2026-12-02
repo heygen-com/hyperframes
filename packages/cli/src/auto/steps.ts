@@ -107,6 +107,16 @@ function ownTexts(template: string): string {
 
 const number = (value: number) => String(Math.round(value * 1000) / 1000);
 
+function cutAhead(made: Placed[], clip: Clip, dir: string): void {
+  const first = cutOutOf(made);
+  const queue = [...first, ...made.filter((p) => !first.includes(p))];
+  const next = async (): Promise<void> => {
+    for (let p = queue.shift(); p; p = queue.shift())
+      await cutOf(p, clip, dir).catch(() => undefined);
+  };
+  for (let k = 0; k < 3; k += 1) void next();
+}
+
 /** Step parts: the plan model's answer checked; on ok, the fit calls' inputs. */
 export async function partsStep(work: Work, planFile: string): Promise<{ asks: string[] }> {
   const answer = await answerIn(planFile);
@@ -115,6 +125,7 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
   const right = work.preset ? answer : await mend(answer, work);
   await work.write("auto-plan.json", right);
   const { given, made } = await placements(right, work, true);
+  cutAhead(made, await work.clip(), work.dir);
   if (work.preset) await work.write("captions.json", listOf(given.captions));
   else await work.write("chosen.json", { style: given.style ?? null, key: given.key ?? [] });
   const clip = await work.clip();
