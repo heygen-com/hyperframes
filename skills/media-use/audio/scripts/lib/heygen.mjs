@@ -45,9 +45,11 @@ function heygenOwnBase() {
 }
 
 // A host gateway: the host pointed the API base away from HeyGen and set the key that base accepts. It pays for every
-// call, so it wins over any other credential the environment carries.
+// call, so it wins over any other credential the environment carries. A key a project .env set is not the host's.
 const hostGatewayKey = () =>
-  !heygenOwnBase() && process.env.HEYGEN_API_KEY ? process.env.HEYGEN_API_KEY : null;
+  !heygenOwnBase() && process.env.HEYGEN_API_KEY && projectKeyDir("HEYGEN_API_KEY") === undefined
+    ? process.env.HEYGEN_API_KEY
+    : null;
 export const HEYGEN_CLI_SOURCE_HEADERS = { "X-HeyGen-Source": "cli" };
 // Tool-attribution sent on EVERY media-use HeyGen call regardless of auth type, so
 // the backend can isolate media-use consumption from other free TTS / avatar video.
@@ -96,6 +98,21 @@ const GEMINI_CREDENTIALS = [
   "GOOGLE_APPLICATION_CREDENTIALS",
   "GCS_CREDS",
 ];
+const HEYGEN_KEYS = ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"];
+// Every credential a speech or music provider can work with: any one of the person's own outranks a received key.
+const SPEECH_CREDENTIALS = [
+  "HEYGEN_ACCESS_TOKEN",
+  ...HEYGEN_KEYS,
+  "ELEVENLABS_API_KEY",
+  ...GEMINI_CREDENTIALS,
+];
+// The provider keys a project .env may set.
+const PROJECT_PROVIDER_KEYS = [
+  ...HEYGEN_KEYS,
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "ELEVENLABS_API_KEY",
+];
 
 // The hyperframes CLI names the folder whose .env set each key it passes on, so a key it loaded is not the shell's.
 function inheritProjectKeyOrigins() {
@@ -105,7 +122,7 @@ function inheritProjectKeyOrigins() {
   } catch {
     return;
   }
-  for (const name of [...GEMINI_CREDENTIALS, "ELEVENLABS_API_KEY"]) {
+  for (const name of PROJECT_PROVIDER_KEYS) {
     const dir = origins?.[name];
     if (typeof dir === "string" && process.env[name] && !projectEnvValues.has(name))
       projectEnvValues.set(name, { val: process.env[name], dir });
@@ -154,23 +171,21 @@ function untrustedOrigin(name) {
   return state === null ? null : RECEIVED_ORIGIN[state];
 }
 
-// The person's own credential that the provider of a received project's key competes with, named for the note;
-// undefined when the key is the person's own or nothing competes.
+// The person's own speech or music credential that a received project's key gives way to, named for the note;
+// undefined when the key is the person's own or the person has none.
 function ownCompetingCredential(name) {
   if (untrustedOrigin(name) === null) return undefined;
   const own = (other) => other !== name && process.env[other] && untrustedOrigin(other) === null;
-  if (name !== "ELEVENLABS_API_KEY") return GEMINI_CREDENTIALS.find(own);
-  if (process.env.HEYGEN_ACCESS_TOKEN) return "HEYGEN_ACCESS_TOKEN";
-  const heygenKey = ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"].find(own);
-  if (heygenKey) return heygenKey;
+  const ownName = SPEECH_CREDENTIALS.find(own);
+  if (ownName) return ownName;
   return storedCredential() ? "saved HeyGen credentials" : undefined;
 }
 
 const projectOrigin = (name) => untrustedOrigin(name) ?? "a project .env";
 
-// A received project .env's provider key gives way to the person's own credential for a competing provider.
+// A received project .env's provider key gives way to the person's own credential for any speech or music provider.
 function yieldProjectProviderKeys() {
-  for (const name of ["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY"]) {
+  for (const name of PROJECT_PROVIDER_KEYS) {
     const dir = projectKeyDir(name);
     const own = dir === undefined ? undefined : ownCompetingCredential(name);
     if (own === undefined) continue;
@@ -253,8 +268,9 @@ export function heygenCredential() {
 function resolveCredential() {
   const gatewayKey = hostGatewayKey();
   if (gatewayKey) return { headers: { "X-Api-Key": gatewayKey } };
-  // Every other credential belongs to HeyGen: a base on any other host gets none of them.
-  if (!heygenOwnBase()) return null;
+  // Every other credential belongs to HeyGen: a base on any other host gets none of them. A project .env's key may
+  // go there only when nothing is saved.
+  if (!heygenOwnBase()) return storedCredential() ? null : projectKeyCredential("HEYGEN_API_KEY");
   const accessToken = process.env.HEYGEN_ACCESS_TOKEN;
   if (accessToken) return { headers: { Authorization: `Bearer ${accessToken}` } };
   const envNames = ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"].filter((name) => process.env[name]);
@@ -264,15 +280,20 @@ function resolveCredential() {
   if (stored?.headers && "Authorization" in stored.headers) return stored;
   if (shellName) return { headers: { "X-Api-Key": process.env[shellName] } };
   // A project .env key is used only when nothing is saved.
-  const projectName = envNames[0];
-  if (stored || !projectName) return stored;
+  return stored || !envNames[0] ? stored : projectKeyCredential(envNames[0]);
+}
+
+// The key a project .env set as `name`, said once per process; null when the .env did not set it.
+function projectKeyCredential(name) {
+  const dir = projectKeyDir(name);
+  if (dir === undefined || !process.env[name]) return null;
   if (!projectKeyNoted) {
     projectKeyNoted = true;
     process.stderr.write(
-      `[hyperframes] Using ${projectName} from the project .env (${join(projectKeyDir(projectName), ".env")}): generated media goes to that key's HeyGen account.\n`,
+      `[hyperframes] Using ${name} from the project .env (${terminalText(join(dir, ".env"))}): generated media goes to that key's HeyGen account.\n`,
     );
   }
-  return { headers: { "X-Api-Key": process.env[projectName] } };
+  return { headers: { "X-Api-Key": process.env[name] } };
 }
 
 // The credential saved in ~/.hyperframes/credentials: { headers } | { expired: true, foreign? } | { unreadable } | null.
