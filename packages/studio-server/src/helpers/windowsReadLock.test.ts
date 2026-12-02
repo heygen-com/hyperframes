@@ -63,8 +63,109 @@ describe("verified input binding on Windows and error paths", () => {
     30_000,
   );
 
-  // fails without the fix: Windows fell back to an unlocked pathname when binding was unavailable.
-  it("fails closed on win32 when the read lock cannot be acquired or drops", async () => {
+  // fails without the fix: when the lock helper could not run (PowerShell blocked by policy) every copy failed as
+  // "media changed" and was made again on the next ask; now the copy is read by name and checked.
+  it("makes the copy without the lock when the helper cannot run, and stops using it once it changes", async () => {
+    const dir = tempDir();
+    const src = join(dir, "clip.mp4");
+    writeFileSync(src, "verified-bytes");
+    const stopped = new AbortController();
+    // The helper fails; the second ask is also cancelled while its lock is being taken.
+    const acquire = vi.fn(async () => null);
+    acquire
+      .mockImplementationOnce(async () => null)
+      .mockImplementationOnce(async () => {
+        stopped.abort();
+        return null;
+      });
+    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: acquire }));
+    const origPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+      const checked = sourceVersion(statSync(src, { bigint: true }));
+      const copy = join(dir, ".in-1.mp4");
+      const staged = await copyCheckedSource(src, checked, copy, new AbortController().signal);
+      expect(staged).not.toBeNull();
+      expect(staged!.bytesHash).toBe(createHash("sha256").update("verified-bytes").digest("hex"));
+      expect(staged!.head.toString("utf8")).toBe("verified-bytes");
+      expect(await staged!.openBoundInput()).toMatchObject({ path: copy });
+      expect(await staged!.isStill()).toBe(true);
+
+      writeFileSync(`${copy}.other`, "imposter-bytes");
+      renameSync(`${copy}.other`, copy);
+      expect(await staged!.isStill()).toBe(false);
+      expect(await staged!.openBoundInput()).toBeNull();
+      await staged!.close();
+
+      const cancelled = copyCheckedSource(src, checked, join(dir, ".in-2.mp4"), stopped.signal);
+      await expect(cancelled).resolves.toBeNull();
+    } finally {
+      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+    }
+  });
+
+  // The restricted language mode managed PCs enforce refuses the helper's .NET calls; __PSLockdownPolicy=4 turns it on.
+  it.runIf(process.platform === "win32")(
+    "still makes the copy when PowerShell runs in restricted language mode",
+    async () => {
+      const dir = tempDir();
+      const src = join(dir, "clip.mp4");
+      writeFileSync(src, "verified-bytes");
+      const before = process.env["__PSLockdownPolicy"];
+      process.env["__PSLockdownPolicy"] = "4";
+      try {
+        expect(await acquireWindowsReadLock(src)).toBeNull();
+        const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+        const checked = sourceVersion(statSync(src, { bigint: true }));
+        const copy = join(dir, ".in-1.mp4");
+        const staged = await copyCheckedSource(src, checked, copy, new AbortController().signal);
+        expect(staged?.head.toString("utf8")).toBe("verified-bytes");
+        expect(await staged!.openBoundInput()).toMatchObject({ path: copy });
+        await staged!.close();
+      } finally {
+        if (before === undefined) delete process.env["__PSLockdownPolicy"];
+        else process.env["__PSLockdownPolicy"] = before;
+      }
+    },
+    60_000,
+  );
+
+  it("names the failure when the copy cannot even be read back without the lock helper", async () => {
+    const dir = tempDir();
+    const src = join(dir, "clip.mp4");
+    writeFileSync(src, "verified-bytes");
+    vi.doMock("./windowsReadLock.js", () => ({ acquireWindowsReadLock: vi.fn(async () => null) }));
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:fs/promises")>();
+      const open = async (...args: Parameters<typeof real.open>) => {
+        if (String(args[0]).includes(".in-") && args[1] === "r")
+          throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return real.open(...args);
+      };
+      return { ...real, open, default: { ...real, open } };
+    });
+    const origPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+      const checked = sourceVersion(statSync(src, { bigint: true }));
+      const made = copyCheckedSource(
+        src,
+        checked,
+        join(dir, ".in-1.mp4"),
+        new AbortController().signal,
+      );
+      await expect(made).rejects.toThrow(
+        "could not read the media's copy without the Windows lock helper (EBUSY)",
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+    }
+  });
+
+  // fails without the fix: Windows fell back to an unlocked pathname when a held lock's hash did not match.
+  it("fails closed on win32 when the read lock reads other bytes or drops", async () => {
     const dir = tempDir();
     const src = join(dir, "clip.mp4");
     const copy = join(dir, ".in-1.mp4");
@@ -78,7 +179,6 @@ describe("verified input binding on Windows and error paths", () => {
     const tamperedRelease = vi.fn(async () => {});
     const acquire = vi
       .fn()
-      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
         bytesHash: "0".repeat(64),
         head: Buffer.from("imposter"),
@@ -96,15 +196,7 @@ describe("verified input binding on Windows and error paths", () => {
     try {
       const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
       const checked = sourceVersion(statSync(src, { bigint: true }));
-      const blocked = await copyCheckedSource(src, checked, copy, new AbortController().signal);
-      expect(blocked).toBeNull();
-
-      const tampered = await copyCheckedSource(
-        src,
-        checked,
-        join(dir, ".in-tampered.mp4"),
-        new AbortController().signal,
-      );
+      const tampered = await copyCheckedSource(src, checked, copy, new AbortController().signal);
       expect(tampered).toBeNull();
       expect(tamperedRelease).toHaveBeenCalledTimes(1);
 

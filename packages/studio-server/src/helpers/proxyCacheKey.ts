@@ -132,19 +132,13 @@ export async function copyCheckedSource(
       for (let at = 0; at < chunk.length; ) at += (await written.write(chunk, at)).bytesWritten;
     });
     if (process.platform === "win32") {
+      const writtenStats = await written.stat({ bigint: true });
       await written.close();
       copy = undefined;
       winLock = await acquireWindowsReadLock(copyPath, signal);
-      if (!winLock || winLock.bytesHash !== bytesHash || !(await isChecked())) return null;
-      const heldLock = winLock;
-      return {
-        bytesHash,
-        head: heldLock.head,
-        isStill: async () => heldLock.isHeld(),
-        openBoundInput: async () =>
-          heldLock.isHeld() ? { path: copyPath, close: async () => {} } : null,
-        close: () => heldLock.release(),
-      };
+      if (winLock) return lockedWindowsCopy(copyPath, bytesHash, winLock, isChecked);
+      if (signal.aborted) return null;
+      return unlockedWindowsCopy(copyPath, bytesHash, writtenStats, isChecked, signal);
     }
     const version = await openVersion(written);
     const { dev, ino } = await written.stat({ bigint: true });
@@ -175,6 +169,58 @@ export async function copyCheckedSource(
   if ("error" in closed) throw closed.error;
   return outcome.staged;
 }
+
+async function lockedWindowsCopy(
+  copyPath: string,
+  bytesHash: string,
+  lock: WindowsReadLock,
+  isChecked: () => Promise<boolean>,
+): Promise<StagedCopy | null> {
+  if (lock.bytesHash !== bytesHash || !(await isChecked())) return null;
+  return {
+    bytesHash,
+    head: lock.head,
+    isStill: async () => lock.isHeld(),
+    openBoundInput: async () => (lock.isHeld() ? { path: copyPath, close: async () => {} } : null),
+    close: () => lock.release(),
+  };
+}
+
+// No lock when the helper cannot run (PowerShell blocked by policy). The copy is read by name and checked by
+// its bytes once, then by identity and change time; a same-user program could swap it and back between checks.
+async function unlockedWindowsCopy(
+  copyPath: string,
+  bytesHash: string,
+  written: BigIntStats,
+  isChecked: () => Promise<boolean>,
+  signal: AbortSignal,
+): Promise<StagedCopy | null> {
+  const isStill = async () => {
+    const named = await lstat(copyPath, { bigint: true }).catch(missingAsUndefined);
+    return (
+      named?.dev === written.dev &&
+      named.ino === written.ino &&
+      sourceVersion(named) === sourceVersion(written)
+    );
+  };
+  const reread = await open(copyPath, "r").catch((error: unknown) => {
+    throw new Error(
+      `could not read the media's copy without the Windows lock helper (${errorCode(error)})`,
+    );
+  });
+  try {
+    if ((await hashOf(reread, signal)) !== bytesHash || !(await isStill())) return null;
+    if (!(await isChecked())) return null;
+    const head = await readOpenHead(reread);
+    const openBoundInput = async () =>
+      (await isStill()) ? { path: copyPath, close: async () => {} } : null;
+    return { bytesHash, head, isStill, openBoundInput, close: async () => {} };
+  } finally {
+    await reread.close();
+  }
+}
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code ?? String(error);
 
 async function openVersion(file: FileHandle): Promise<string> {
   return sourceVersion(await file.stat({ bigint: true }));
