@@ -328,6 +328,43 @@ describe("probeMediaMetadata", () => {
     }));
     expect(metadata).toMatchObject({ kind: "video", color: { codecName: "h264" } });
   });
+
+  // fails without the fix: probeMediaMetadata reopened filePath on disk instead of inspecting the verified header.
+  it("inspects a supplied verified header without reopening the pathname on disk", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-media-metadata-head-"));
+    try {
+      const playlistOnDisk = join(dir, "clip.mp4");
+      writeFileSync(playlistOnDisk, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n");
+      const runner = vi.fn(async () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name: "h264", pix_fmt: "yuv420p" }],
+        }),
+        stderr: "",
+      }));
+      const validFromHead = await probeMediaMetadata(
+        playlistOnDisk,
+        runner,
+        undefined,
+        Buffer.from("\x00\x00\x00\x18ftypisom", "latin1"),
+      );
+      expect(validFromHead).toMatchObject({ kind: "video", color: { codecName: "h264" } });
+      expect(runner).toHaveBeenCalledTimes(1);
+
+      const mp4OnDisk = join(dir, "valid.mp4");
+      writeFileSync(mp4OnDisk, "\x00\x00\x00\x18ftypisom", "latin1");
+      const refusedFromHead = await probeMediaMetadata(
+        mp4OnDisk,
+        runner,
+        undefined,
+        Buffer.from("#EXTM3U\n"),
+      );
+      expect(refusedFromHead).toMatchObject({ kind: "video", probeError: NOT_MEDIA });
+      expect(runner).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("startsAsMediaPlaylist", () => {

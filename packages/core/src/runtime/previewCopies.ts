@@ -85,6 +85,11 @@ export function noteCopy(
   scheduleReport();
 }
 
+export function dropCopy(el: HTMLMediaElement): void {
+  if (!copies.delete(el)) return;
+  scheduleReport();
+}
+
 export function failedCopyElements(): HTMLMediaElement[] {
   return [...copies].filter(([, copy]) => copy.state === "failed").map(([el]) => el);
 }

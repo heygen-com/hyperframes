@@ -1,23 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installEditingAgent } from "./editingAgent";
+import { installEditingAgent, offerEditingPort } from "./editingAgent";
+import { offeredPort, parentTaking } from "./editingAgent.test-helpers";
 import { handleFor } from "./editingHandles";
 import { PREVIEW_FOR_ANOTHER_SITE_META, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
-const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
 const H = "0123456789abcdef:1";
 const studioMark = document.createElement("meta");
 studioMark.name = STUDIO_PREVIEW_MARK_META;
 document.head.append(studioMark);
-
-function frameWindow(): Window {
-  const iframe = document.createElement("iframe");
-  document.body.appendChild(iframe);
-  return iframe.contentWindow!;
-}
-
-function post(source: Window | null, data: unknown) {
-  window.dispatchEvent(new MessageEvent("message", { source, data }));
-}
 
 function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
@@ -26,20 +16,25 @@ function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>>
   });
 }
 
+/** Whether the agent serves the port: a port it did not take never answers. */
+function served(port: MessagePort): Promise<boolean> {
+  return Promise.race([
+    ask(port, { v: 1, id: 9000, kind: "hello" }).then((reply) => reply.ok === true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+  ]);
+}
+
 describe("installEditingAgent", () => {
-  let parent: Window;
-  let handoff: ReturnType<typeof vi.fn>;
   let agent: { dispose: () => void };
+  let opened: MessagePort[];
 
   beforeEach(() => {
-    parent = frameWindow();
-    handoff = vi.fn();
-    parent.postMessage = handoff as unknown as Window["postMessage"];
-    agent = installEditingAgent(parent);
+    opened = [];
+    agent = installEditingAgent();
   });
   afterEach(() => {
     agent.dispose();
-    for (const call of handoff.mock.calls) (call[2] as MessagePort[])[0]?.close();
+    for (const port of opened) port.close();
     document.body.innerHTML = "";
     delete window.__clipManifest;
     delete window.__clipTree;
@@ -51,21 +46,21 @@ describe("installEditingAgent", () => {
   });
 
   const connectedPort = (): MessagePort => {
-    post(parent, CONNECT);
-    return (handoff.mock.calls[0][2] as MessagePort[])[0];
+    const port = offeredPort();
+    opened.push(port);
+    return port;
   };
 
-  it("hands a port to the parent on its connect", () => {
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
-    const [message, targetOrigin, transfer] = handoff.mock.calls[0];
-    expect(message).toEqual({ source: "hf-preview", type: "editing-port", v: 1 });
-    expect(targetOrigin).toBe("*");
-    expect(transfer).toHaveLength(1);
+  it("posts its parent one port per offer, keeps the other end and serves it", async () => {
+    const { parent, offers, ports } = parentTaking();
+    offerEditingPort(parent);
+    opened.push(...ports);
+    expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1 }]);
+    expect(ports).toHaveLength(1);
+    expect(await served(ports[0]!)).toBe(true);
   });
 
-  // fails without the fix: the plugin preload ran before the handoff, so a page it threw on never got a port.
-  it("hands the port over before the optional plugin preload", () => {
+  it("serves the port before the optional plugin preload", async () => {
     Object.defineProperty(window, "gsap", {
       configurable: true,
       get: () => {
@@ -75,96 +70,59 @@ describe("installEditingAgent", () => {
     const reported = (event: ErrorEvent) => event.preventDefault();
     window.addEventListener("error", reported);
     try {
-      post(parent, CONNECT);
-      expect(handoff).toHaveBeenCalledOnce();
+      expect(await served(connectedPort())).toBe(true);
     } finally {
       window.removeEventListener("error", reported);
       Reflect.deleteProperty(window, "gsap");
     }
   });
 
-  it("hands a fresh port to each later connect from the parent and keeps the earlier one working", async () => {
+  it("serves each later port from the parent and keeps the earlier one working", async () => {
     const old = connectedPort();
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledTimes(2);
-    const fresh = (handoff.mock.calls[1][2] as MessagePort[])[0];
-    expect(fresh).not.toBe(old);
+    const fresh = connectedPort();
     expect(await ask(old, { v: 1, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
     expect(await ask(fresh, { v: 1, id: 2, kind: "hello" })).toMatchObject({ id: 2, ok: true });
   });
 
-  it("closes every port it handed over when disposed", async () => {
-    const first = connectedPort();
-    post(parent, CONNECT);
-    const second = (handoff.mock.calls[1][2] as MessagePort[])[0];
-    const closed = [first, second].map(
+  it("closes every port it served when disposed", async () => {
+    const closed = [connectedPort(), connectedPort()].map(
       (port) => new Promise<void>((resolve) => port.addEventListener("close", () => resolve())),
     );
     agent.dispose();
     await Promise.all(closed);
   });
 
-  it("ignores a connect from the page itself or another frame, without using up the handoff", () => {
-    post(window, CONNECT);
-    post(frameWindow(), CONNECT);
-    post(null, CONNECT);
-    post(parent, { ...CONNECT, v: 2 });
-    post(parent, { ...CONNECT, source: "hf-preview" });
-    expect(handoff).not.toHaveBeenCalled();
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
+  it("offers no port on a top-level page, where the page is its own parent", () => {
+    const posted = vi.spyOn(window, "postMessage");
+    offerEditingPort(window);
+    expect(posted).not.toHaveBeenCalled();
   });
 
-  it("keeps the parent's port when another frame asks after it", async () => {
-    const port = connectedPort();
-    post(frameWindow(), CONNECT);
-    post(window, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
-    expect(await ask(port, { v: 1, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
-  });
-
-  it("never hands off on a top-level page, where the page is its own parent", () => {
-    const selfPost = vi.spyOn(window, "postMessage").mockImplementation(() => {});
-    const topLevel = installEditingAgent(window);
-    try {
-      post(window, CONNECT);
-      expect(selfPost).not.toHaveBeenCalled();
-    } finally {
-      topLevel.dispose();
-      selfPost.mockRestore();
-    }
-  });
-
-  it("never hands off in a document its server answered to another site", () => {
+  it("never serves in a document its server answered to another site", async () => {
     const mark = document.createElement("meta");
     mark.name = PREVIEW_FOR_ANOTHER_SITE_META;
     document.head.appendChild(mark);
     try {
-      post(parent, CONNECT);
-      expect(handoff).not.toHaveBeenCalled();
+      expect(await served(connectedPort())).toBe(false);
     } finally {
       mark.remove();
     }
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
+    expect(await served(connectedPort())).toBe(true);
   });
 
-  it("never hands off in a document Studio's preview server did not mark", () => {
+  it("never serves in a document Studio's preview server did not mark", async () => {
     studioMark.remove();
     try {
-      post(parent, CONNECT);
-      expect(handoff).not.toHaveBeenCalled();
+      expect(await served(connectedPort())).toBe(false);
     } finally {
       document.head.append(studioMark);
     }
-    post(parent, CONNECT);
-    expect(handoff).toHaveBeenCalledOnce();
+    expect(await served(connectedPort())).toBe(true);
   });
 
-  it("stops listening for a connect once disposed", () => {
+  it("serves no port offered once disposed", async () => {
     agent.dispose();
-    post(parent, CONNECT);
-    expect(handoff).not.toHaveBeenCalled();
+    expect(await served(connectedPort())).toBe(false);
   });
 
   it("answers each request kind from the runtime's state", async () => {
@@ -214,6 +172,7 @@ describe("installEditingAgent", () => {
           "color-grading-previews",
           "color-grading-playback",
           "watch-geometry",
+          "watch-pointer",
           "audio-meter",
           "document-markup",
           "set-audio-group-attribute",
@@ -236,7 +195,13 @@ describe("installEditingAgent", () => {
           "assets-unloaded",
           "text-edit",
           "serve-paused-frames",
+          "frame-presented",
+          "arm-canvas-keys",
+          "resolve-canvas-key-action",
+          "stage-measure",
+          "stage-act",
         ],
+        accepts: ["draft-chrome"],
       },
     });
     expect((await ask(port, { v: 1, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(
@@ -1043,6 +1008,169 @@ describe("installEditingAgent", () => {
       await watch(port, ["k"], 3);
       agent.dispose();
       expect(press("keydown", { key: "k", code: "KeyK" })).toBe(false);
+    });
+  });
+
+  // fails without the fix: frame-presented is an unknown request kind until editingPort + editingAgent implement it.
+  describe("frame-presented", () => {
+    function seekingVideo() {
+      const video = document.createElement("video");
+      let seeking = true;
+      Object.defineProperty(video, "seeking", { get: () => seeking, configurable: true });
+      document.body.append(video);
+      return {
+        video,
+        finish: (eventName: "seeked" | "error" | "abort" | "emptied") => {
+          seeking = false;
+          video.dispatchEvent(new Event(eventName));
+        },
+      };
+    }
+
+    it("waits for seeking videos to fire seeked and two animation frames", async () => {
+      const rafs: FrameRequestCallback[] = [];
+      const rafSpy = vi
+        .spyOn(window, "requestAnimationFrame")
+        .mockImplementation((cb) => (rafs.push(cb), rafs.length));
+      try {
+        const port = connectedPort();
+        const { finish } = seekingVideo();
+        let reply: Record<string, unknown> | null = null;
+        const pending = ask(port, { v: 1, id: 50, kind: "frame-presented" }).then((r) => {
+          reply = r;
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(reply).toBeNull();
+        expect(rafs).toHaveLength(0);
+
+        finish("seeked");
+        await vi.waitFor(() => expect(rafs).toHaveLength(1));
+        expect(reply).toBeNull();
+        rafs.shift()!(16);
+        await vi.waitFor(() => expect(rafs).toHaveLength(1));
+        expect(reply).toBeNull();
+        rafs.shift()!(32);
+        await pending;
+        expect(reply).toEqual({ v: 1, id: 50, ok: true, result: { presented: true } });
+      } finally {
+        rafSpy.mockRestore();
+      }
+    });
+
+    it.each(["error", "abort", "emptied"] as const)(
+      "settles and removes listeners when a seeking video emits %s",
+      async (eventName) => {
+        const rafSpy = vi
+          .spyOn(window, "requestAnimationFrame")
+          .mockImplementation((cb) => (queueMicrotask(() => cb(16)), 1));
+        try {
+          const port = connectedPort();
+          const { video, finish } = seekingVideo();
+          const addSpy = vi.spyOn(video, "addEventListener");
+          const removeSpy = vi.spyOn(video, "removeEventListener");
+          const pending = ask(port, { v: 1, id: 51, kind: "frame-presented" });
+          await vi.waitFor(() =>
+            expect(addSpy).toHaveBeenCalledWith("seeked", expect.any(Function), { once: true }),
+          );
+          finish(eventName);
+          expect(await pending).toEqual({ v: 1, id: 51, ok: true, result: { presented: true } });
+          expect(removeSpy).toHaveBeenCalledWith("seeked", expect.any(Function));
+          expect(removeSpy).toHaveBeenCalledWith("error", expect.any(Function));
+          expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+          expect(removeSpy).toHaveBeenCalledWith("emptied", expect.any(Function));
+        } finally {
+          rafSpy.mockRestore();
+        }
+      },
+    );
+
+    // fails without the fix: a seek that never settled kept its listeners and observer alive past the caller's timeout.
+    it("answers presented false and lets go of the video when its seek never settles", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+      try {
+        const port = connectedPort();
+        const { video } = seekingVideo();
+        const addSpy = vi.spyOn(video, "addEventListener");
+        const removeSpy = vi.spyOn(video, "removeEventListener");
+        const pending = ask(port, { v: 1, id: 53, kind: "frame-presented" });
+        while (addSpy.mock.calls.length === 0) await new Promise((r) => setImmediate(r));
+        vi.advanceTimersByTime(4_000);
+        expect(await pending).toEqual({ v: 1, id: 53, ok: true, result: { presented: false } });
+        for (const name of ["seeked", "error", "abort", "emptied"])
+          expect(removeSpy).toHaveBeenCalledWith(name, expect.any(Function));
+        expect(disconnect).toHaveBeenCalled();
+      } finally {
+        disconnect.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    // fails without the fix: the frame gave up at its fixed 4 s, so a 6 s seek counted as never shown.
+    it("waits as long as it is asked to, so a 6 s seek still presents", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const rafSpy = vi
+        .spyOn(window, "requestAnimationFrame")
+        .mockImplementation((cb) => (queueMicrotask(() => cb(16)), 1));
+      try {
+        const port = connectedPort();
+        const { video, finish } = seekingVideo();
+        const addSpy = vi.spyOn(video, "addEventListener");
+        const pending = ask(port, {
+          v: 1,
+          id: 55,
+          kind: "frame-presented",
+          params: { waitMs: 10_000 },
+        });
+        while (addSpy.mock.calls.length === 0) await new Promise((r) => setImmediate(r));
+        vi.advanceTimersByTime(6_000);
+        finish("seeked");
+        expect(await pending).toEqual({ v: 1, id: 55, ok: true, result: { presented: true } });
+      } finally {
+        rafSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    // fails without the fix: disposal let the two-frame stage's callbacks run on.
+    it("cancels a pending animation frame when the agent is disposed", async () => {
+      const rafs: FrameRequestCallback[] = [];
+      const rafSpy = vi
+        .spyOn(window, "requestAnimationFrame")
+        .mockImplementation((cb) => (rafs.push(cb), rafs.length));
+      const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      try {
+        const port = connectedPort();
+        void ask(port, { v: 1, id: 54, kind: "frame-presented" });
+        await vi.waitFor(() => expect(rafs).toHaveLength(1));
+        agent.dispose();
+        expect(cancelSpy).toHaveBeenCalledWith(1);
+      } finally {
+        rafSpy.mockRestore();
+        cancelSpy.mockRestore();
+      }
+    });
+
+    it("settles and removes listeners when a seeking video is disconnected from the document", async () => {
+      const rafSpy = vi
+        .spyOn(window, "requestAnimationFrame")
+        .mockImplementation((cb) => (queueMicrotask(() => cb(16)), 1));
+      try {
+        const port = connectedPort();
+        const { video } = seekingVideo();
+        const addSpy = vi.spyOn(video, "addEventListener");
+        const removeSpy = vi.spyOn(video, "removeEventListener");
+        const pending = ask(port, { v: 1, id: 52, kind: "frame-presented" });
+        await vi.waitFor(() =>
+          expect(addSpy).toHaveBeenCalledWith("seeked", expect.any(Function), { once: true }),
+        );
+        video.remove();
+        expect(await pending).toEqual({ v: 1, id: 52, ok: true, result: { presented: true } });
+        expect(removeSpy).toHaveBeenCalledWith("seeked", expect.any(Function));
+      } finally {
+        rafSpy.mockRestore();
+      }
     });
   });
 });

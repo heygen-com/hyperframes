@@ -381,16 +381,39 @@ function errorCode(body) {
   }
 }
 
+function errorBody(body) {
+  try {
+    const parsed = JSON.parse(body);
+    const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+    return err && typeof err === "object" ? err : {};
+  } catch {
+    return {};
+  }
+}
+
 // One line the agent relays as written when the HyperFrames plan can't pay: no plan, out of credits, or a
 // sign-in the plan doesn't cover yet. Null for every other failure.
+// The source of truth is refusal() in packages/cli/src/heygen/v3.ts: this file can't import it, so the problem and
+// fix strings below are copied from there word for word (problem, then the fix); change both together.
 export function billingRefusal(e) {
   const code = e?.body ? errorCode(e.body) : null;
+  if (!code) return null;
+  const err = errorBody(e.body);
+  const purchaseClosed = err.url === null;
+  const needed = Number(err.needed_credits) || undefined;
   if (code === "hf_subscription_required")
-    return "This needs a HyperFrames plan. Run `npx hyperframes billing subscribe --skill media-use`: it opens the page and waits.";
-  if (code === "hf_usage_exhausted")
-    return "Out of HyperFrames credits. Run `npx hyperframes billing add-credits --skill media-use`: it opens the page and waits.";
+    return purchaseClosed
+      ? "this is a HyperFrames Pro feature, and a plan can't be purchased right now; nothing was charged. Next: tell the person a plan can't be purchased right now, and give no link"
+      : "this is a HyperFrames Pro feature; nothing was charged. Run `npx hyperframes billing subscribe --skill media-use`: it opens the page and waits";
+  if (code === "hf_usage_exhausted") {
+    const needs = needed ? `${needed} in total` : "more";
+    const balance = err.balance === undefined ? "" : `, balance ${String(err.balance)}`;
+    return purchaseClosed
+      ? `out of HyperFrames credits (this step needs ${needs}${balance}), and credits can't be purchased right now; nothing was charged. Next: tell the person credits can't be purchased right now, and give no link`
+      : `out of HyperFrames credits (this step needs ${needs}${balance}); nothing was charged. Run \`npx hyperframes billing add-credits${needed ? ` --needed ${needed}` : ""} --skill media-use\`: it opens the page and waits`;
+  }
   if (code === "api_key_required")
-    return "This HeyGen feature isn't available with this sign-in yet. Nothing was charged. Use a HeyGen API key, or wait for HyperFrames billing in the CLI.";
+    return "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged. Next: continue without this step, or, only if the person chooses to pay with their own HeyGen API key: npx hyperframes auth logout, then npx hyperframes auth login --api-key, and run the same command again";
   return null;
 }
 

@@ -26,6 +26,7 @@ const FRAME_READS: ReadonlySet<EditingRequestKind> = new Set<EditingRequestKind>
   "hello",
   "runtime-snapshot",
   "wait-for-seek",
+  "frame-presented",
   "computed-styles",
   "authored-styles",
   "font-faces",
@@ -40,14 +41,19 @@ const FRAME_READS: ReadonlySet<EditingRequestKind> = new Set<EditingRequestKind>
   "gesture-base",
   "console-errors",
   "watch-keys",
+  "arm-canvas-keys",
   "caption-words",
   "color-grading-status",
   "watch-geometry",
+  "watch-pointer",
   "audio-meter",
   "document-markup",
   "gsap-snapshot",
   "max-z-index",
   "stacking-family",
+  "motion-path-home",
+  "stage-measure",
+  "assets-unloaded",
 ]);
 
 export function frameRequestSent(kind: EditingRequestKind): void {

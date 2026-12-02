@@ -96,6 +96,7 @@ export {
 // ── Browser management ─────────────────────────────────────────────────────────
 export { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 export {
+  absorbBrowserPipeErrors,
   acquireBrowser,
   setHostHandlesSigint,
   releaseBrowser,
@@ -139,6 +140,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
@@ -166,11 +168,13 @@ export {
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
   applyVideoMetadataHints,
+  readChromeCpuSeconds,
 } from "./services/frameCapture.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
@@ -306,10 +310,13 @@ export {
 export { qualifyVideoLayer } from "./services/videoLayerPassthrough.js";
 export { isSelfOrAncestorHidden } from "./services/mediaHidden.js";
 export {
+  createCacheLease,
   directorySizeBytes,
   gcExtractionCache,
   privateCacheRoot,
+  type CacheLease,
 } from "./services/extractionCache.js";
+export { ownerRecordState, processOwnerRecord, type OwnerRecord } from "./utils/processOwner.js";
 
 export {
   resolveReferencedStart,
@@ -344,6 +351,7 @@ export type {
 
 // ── Parallel rendering ─────────────────────────────────────────────────────────
 export {
+  captureMemoryRetryWorkers,
   calculateOptimalWorkers,
   computeWorkerSizing,
   selectVerifySampleIndicesForTask,
@@ -360,6 +368,7 @@ export {
   type WorkerSizingBound,
   type WorkerSizingConfig,
   type LandedFrame,
+  type ParallelCaptureHooks,
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
 } from "./services/parallelCoordinator.js";
@@ -549,6 +558,9 @@ export {
   queryElementStacking,
   measureVideoShownBoxes,
   measureVideoShownBoxRanges,
+  measureVideoShownBoxPart,
+  mergeVideoShownBoxParts,
+  type ShownBoxPart,
   type ShownBox,
   type ShownBoxRange,
   type VideoElementBounds,

@@ -17,13 +17,6 @@
  * the probe `timeoutSeconds` (5s in prod prior to the companion change)
  * triggers a SIGKILL even when the process is still alive — just busy.
  *
- * Today's incident (2026-06-26): an infinite GSAP timeline caused the
- * distributed planner to try to enumerate ~300_000_000_000 frames, and
- * the sidecar got killed mid-arithmetic. Miguel's upstream `plan()`
- * duration guard kills that input class at the source. This module is
- * defense-in-depth: future wedge classes (sync I/O on video-heavy comps,
- * runaway loops, GC pauses) shouldn't kill an otherwise-alive pod either.
- *
  * Contract
  * --------
  *
@@ -33,10 +26,10 @@
  *   which is a strict subset of process liveness. If the entire Node process
  *   is dead the OS tears down both threads' sockets simultaneously, so the
  *   worker_thread's listener stops answering and k8s correctly kills the pod.
- * - Listening on `0.0.0.0` is intentional: this is the probe entry point and
- *   the sidecar already exposes other ports for in-pod traffic only. The
- *   endpoint returns the same shape the main-thread `/health` always returned
- *   so existing observability keeps working.
+ * - The listener binds the address it is given (`startServer` passes the main
+ *   server's own), loopback when given none, and answers in the shape the
+ *   main-thread `/health` always returned. A connection with no whole request
+ *   within a few seconds, or idle after one, is closed; connections are capped.
  *
  * The main thread still serves `/health` on the main port (9847) for
  * backwards compatibility; k8s probe config in `heygen-com/app` can migrate
@@ -51,6 +44,10 @@ import { existsSync } from "node:fs";
 export interface HealthWorkerOptions {
   /** Port the worker_thread health endpoint listens on. Default 9848 / env. */
   port?: number;
+  /** Address the endpoint listens on. Default `127.0.0.1`. */
+  hostname?: string;
+  /** How long a connection may go without a whole request, or sit idle. Default 5000 ms. */
+  closeAfterMs?: number;
   /**
    * Optional logger; falls back to console. Note: the worker thread itself
    * cannot use the parent's logger directly (separate isolate), so it logs
@@ -98,7 +95,11 @@ export async function startHealthWorker(
   }
 
   const worker = new Worker(entry, {
-    workerData: { port },
+    workerData: {
+      port,
+      hostname: options.hostname || "127.0.0.1",
+      closeAfterMs: options.closeAfterMs,
+    },
     // Keep stdio inherited so the worker's console logs land in the pod logs
     // alongside the main thread's.
     stdout: false,

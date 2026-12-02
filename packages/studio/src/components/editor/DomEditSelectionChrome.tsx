@@ -1,16 +1,14 @@
 import type { RefObject } from "react";
 import { type DomEditSelection } from "./domEditing";
-import {
-  type GroupOverlayItem,
-  type OverlayRect,
-  RESIZE_HANDLE_HIT_PX,
-} from "./domEditOverlayGeometry";
+import { type GroupOverlayItem, type OverlayRect } from "./domEditOverlayGeometry";
+import { resizeHandleLayout, type CropInset } from "./resizeHandleLayout";
 import type { ResizeHandle } from "./domEditOverlayGestures";
 import type { createDomEditOverlayGestureHandlers } from "./useDomEditOverlayGestures";
 import { DomEditCropHandles } from "./DomEditCropHandles";
 import { DomEditRotateHandle } from "./DomEditRotateHandle";
 import { resolveRotatedResizeCursor } from "./domEditResizeLocal";
 import { usePreviewReadOnly } from "./previewReadOnlyContext";
+import { CHROME_PLANE_ATTR } from "./frameDragChrome";
 
 // Corner resize handles, Canva-style: one per corner, diagonal cursors.
 // Corners scale about the element center; the translate keeps the center
@@ -27,36 +25,9 @@ const RESIZE_HANDLE_DEFS: Array<{
   { handle: "se", cursor: "nwse-resize", x: "right", y: "bottom" },
 ];
 
-type CropInset = { top: number; right: number; bottom: number; left: number };
-const NO_CROP_INSET: CropInset = { top: 0, right: 0, bottom: 0, left: 0 };
-
-/** A handle's place in the handles' wrapper, which sits exactly over the box: each handle is pinned to the wrapper
- *  edges of its own corner, so a move that writes the wrapper's rect carries the handles with it. */
-function resizeHandleLayout(
-  def: (typeof RESIZE_HANDLE_DEFS)[number],
-  overlayRect: { width: number; height: number },
-  cropInset?: CropInset,
-): { style: React.CSSProperties; anchor: React.CSSProperties } {
-  const half = RESIZE_HANDLE_HIT_PX / 2;
-  const inset = cropInset ?? NO_CROP_INSET;
-  const slideOutToFreeMiddleX =
-    (def.x === "left" ? -1 : 1) *
-    Math.max(0, half - (overlayRect.width - inset.left - inset.right) / 4);
-  const slideOutToFreeMiddleY =
-    (def.y === "top" ? -1 : 1) *
-    Math.max(0, half - (overlayRect.height - inset.top - inset.bottom) / 4);
-  return {
-    style: {
-      cursor: def.cursor,
-      touchAction: "none",
-      [def.x]: inset[def.x] - half - Math.abs(slideOutToFreeMiddleX),
-      [def.y]: inset[def.y] - half - Math.abs(slideOutToFreeMiddleY),
-    },
-    anchor: { left: half - slideOutToFreeMiddleX, top: half - slideOutToFreeMiddleY },
-  };
-}
-
 type GestureHandlers = ReturnType<typeof createDomEditOverlayGestureHandlers>;
+
+const CHROME_PLANE = { [CHROME_PLANE_ATTR]: "", className: "pointer-events-none absolute inset-0" };
 
 interface DomEditGroupChromeProps {
   groupOverlayItems: GroupOverlayItem[];
@@ -81,10 +52,11 @@ export function DomEditGroupChrome({
 }: DomEditGroupChromeProps) {
   const canManipulate = allowCanvasMovement && !usePreviewReadOnly();
   return (
-    <>
+    <div {...CHROME_PLANE}>
       {groupOverlayItems.map((item) => (
         <div
           key={item.key}
+          data-dom-edit-group-member={item.key}
           aria-hidden="true"
           className="pointer-events-none absolute rounded-xl border border-studio-accent/70"
           style={{
@@ -97,6 +69,7 @@ export function DomEditGroupChrome({
       ))}
       <div
         data-dom-edit-selection-box="true"
+        data-dom-edit-group-box="true"
         className="pointer-events-auto absolute rounded-xl border border-studio-accent shadow-[0_0_0_1px_rgba(60,230,172,0.3)]"
         style={{
           left: groupBounds.left,
@@ -111,7 +84,7 @@ export function DomEditGroupChrome({
         }}
         onClick={onBoxClick}
       />
-    </>
+    </div>
   );
 }
 
@@ -130,12 +103,14 @@ function DomEditResizeHandles({
   overlayRect,
   cropInset,
   corners,
+  showRotate,
   gestures,
 }: {
   handlesRef: RefObject<HTMLDivElement | null>;
   overlayRect: OverlayRect;
   cropInset?: CropInset;
   corners: (typeof RESIZE_HANDLE_DEFS)[number][];
+  showRotate: boolean;
   gestures: GestureHandlers;
 }) {
   return (
@@ -150,6 +125,15 @@ function DomEditResizeHandles({
         height: overlayRect.height,
       }}
     >
+      {showRotate && (
+        <DomEditRotateHandle
+          cropOutlineInsetPx={cropInset}
+          onStartRotate={(e) => {
+            e.stopPropagation();
+            gestures.startGesture("rotate", e);
+          }}
+        />
+      )}
       {corners.map((def) => {
         const layout = resizeHandleLayout(def, overlayRect, cropInset);
         return (
@@ -243,7 +227,7 @@ export function DomEditSelectionChrome({
   const canManipulate = allowCanvasMovement && !readOnly;
 
   return (
-    <>
+    <div {...CHROME_PLANE}>
       <div
         data-dom-edit-chrome="true"
         className="pointer-events-none absolute inset-0"
@@ -252,16 +236,6 @@ export function DomEditSelectionChrome({
           transform: overlayRect.angle ? `rotate(${overlayRect.angle}deg)` : undefined,
         }}
       >
-        {canManipulate && !editing && selection.capabilities.canApplyManualRotation && (
-          <DomEditRotateHandle
-            overlayRect={overlayRect}
-            cropOutlineInsetPx={cropOutlineInsetPx}
-            onStartRotate={(e) => {
-              e.stopPropagation();
-              gestures.startGesture("rotate", e);
-            }}
-          />
-        )}
         <div
           key={selectionKey}
           ref={boxRef}
@@ -316,6 +290,7 @@ export function DomEditSelectionChrome({
           overlayRect={overlayRect}
           cropInset={cropOutlineInsetPx}
           corners={resizeCorners(selection, canManipulate, editing)}
+          showRotate={canManipulate && !editing && selection.capabilities.canApplyManualRotation}
           gestures={gestures}
         />
       </div>
@@ -328,6 +303,6 @@ export function DomEditSelectionChrome({
           onStyleCommit={onStyleCommit}
         />
       )}
-    </>
+    </div>
   );
 }

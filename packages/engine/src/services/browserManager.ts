@@ -19,6 +19,7 @@ import {
 import { scanHtmlOpeningTags } from "@hyperframes/parsers/html-attribute-spans";
 import type { Browser, LaunchOptions, Page, PuppeteerNode } from "puppeteer-core";
 import { openPage } from "./openPage.js";
+import { logRenderTrace } from "../utils/renderTrace.js";
 import { execFileSync } from "child_process";
 import { existsSync, readdirSync } from "fs";
 import { join } from "path";
@@ -147,6 +148,7 @@ async function probeHardwareWebGlInfo(
         ? options.probeLifecycle.launch(ppt, launchOptions)
         : ppt.launch(launchOptions);
     });
+    absorbBrowserPipeErrors(probeBrowser);
     const browser = probeBrowser;
     return await rejectAfter(
       readWebGlInfo(browser).then(async (info) => ({
@@ -625,7 +627,7 @@ async function probeAutoBrowserGpuMode(options: GpuProbeOptions): Promise<GpuPro
   const ppt = await getPuppeteerOrNull();
 
   if (ppt === null) {
-    logResolvedBrowserGpuMode("software", "puppeteer unavailable");
+    warnBrowserGpuProbeFailed("puppeteer unavailable");
     return { mode: "software", cause: "probe-error" };
   }
 
@@ -663,7 +665,7 @@ async function probeWebGlMode(
       ? { mode: "hardware", gpu: [info.renderer, info.driver].filter(Boolean).join(" | ") }
       : { mode: "software", cause: "no-gpu" };
   } catch (err) {
-    logResolvedBrowserGpuMode("software", label + formatProbeFailure(err));
+    warnBrowserGpuProbeFailed(label + formatProbeFailure(err));
     const aborted = err instanceof Error && err.name === "AbortError";
     return { mode: "software", cause: "probe-error", ...(aborted && { aborted }) };
   }
@@ -846,15 +848,18 @@ function buildUnverifiedHardwareGpuWarning(
 }
 
 /**
- * Single observability surface for the GPU probe outcome. Logged exactly
- * once per process (the probe runs once); without this line, a regression
- * to "always software even with a GPU present" would be invisible in
- * production. Goes to stderr to stay out of stdout pipelines. Says "probe"
- * rather than "auto" because explicit `browserGpuMode=hardware` runs the
- * same probe to verify itself.
+ * The GPU probe outcome, once per process, as a trace line under HF_DEBUG_RENDER=1, so a
+ * regression to "always software even with a GPU present" shows when debugging. A probe that
+ * could not run warns on every run instead: the render drops to software unasked. Stderr keeps
+ * it out of stdout pipelines. Says "probe" rather than "auto" because explicit
+ * `browserGpuMode=hardware` runs the same probe to verify itself.
  */
 function logResolvedBrowserGpuMode(resolved: "hardware" | "software", reason: string): void {
-  console.error(`[hyperframes] browserGpuMode probe → ${resolved} (${reason})`);
+  logRenderTrace(`[hyperframes] browserGpuMode probe → ${resolved} (${reason})`);
+}
+
+function warnBrowserGpuProbeFailed(reason: string): void {
+  console.error(`[hyperframes] browserGpuMode probe → software (${reason})`);
 }
 
 type BrowserLaunchConfig = Partial<
@@ -985,18 +990,25 @@ async function launchBrowser(
         protocolTimeout: fingerprint.protocolTimeoutMs,
         signal,
       });
-    }).catch(async (error: unknown) => {
-      throwIfAborted();
-      const remediation =
-        process.platform === "darwin" &&
-        sandboxDeniedRemediation(error instanceof Error ? error.message : "");
-      if (remediation) throw new Error(remediation, { cause: error });
-      const defaults = await ppt.defaultArgs({
-        headless: true,
-        args: withHyperframesBrowserMarker(attempted),
+    })
+      .then((launched) => {
+        absorbBrowserPipeErrors(launched);
+        return launched;
+      })
+      .catch(async (error: unknown) => {
+        throwIfAborted();
+        const remediation =
+          process.platform === "darwin" &&
+          sandboxDeniedRemediation(error instanceof Error ? error.message : "");
+        if (remediation) throw new Error(remediation, { cause: error });
+        const defaults = await ppt.defaultArgs({
+          headless: true,
+          args: withHyperframesBrowserMarker(attempted),
+        });
+        throw await explainChromeLaunchFailure(error, fingerprint.executablePath, defaults, {
+          env,
+        });
       });
-      throw await explainChromeLaunchFailure(error, fingerprint.executablePath, defaults, { env });
-    });
   };
   const probe = (target: Browser, timeoutMs?: number) =>
     probeBeginFrameSupport(target, timeoutMs).catch((error) => ({
@@ -1055,17 +1067,34 @@ async function launchBrowser(
   }
 }
 
+const guardedBrowserPipes = new WeakSet<NodeJS.EventEmitter>();
+
+// Puppeteer's PipeTransport.close() drops its pipe error listener; absorb late EPIPE/ECONNRESET on dying browsers.
+export function absorbBrowserPipeErrors(browser: Browser): void {
+  const proc = (
+    browser as unknown as {
+      process?: () => {
+        stdio?: ReadonlyArray<NodeJS.EventEmitter | null | undefined>;
+      } | null;
+    }
+  ).process?.();
+  for (const stream of proc?.stdio ?? []) {
+    if (!stream || guardedBrowserPipes.has(stream)) continue;
+    guardedBrowserPipes.add(stream);
+    stream.on("error", () => {});
+  }
+}
+
 function forceCloseBrowserProcess(browser: Browser): void {
+  absorbBrowserPipeErrors(browser);
   const proc = (
     browser as unknown as {
       process?: () => {
         kill: (signal?: NodeJS.Signals) => boolean;
         killed?: boolean;
-        stdio?: ReadonlyArray<NodeJS.EventEmitter | null | undefined>;
       } | null;
     }
   ).process?.();
-  for (const stream of proc?.stdio ?? []) stream?.on("error", () => {});
   if (proc && !proc.killed) {
     try {
       proc.kill("SIGKILL");

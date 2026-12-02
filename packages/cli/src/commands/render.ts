@@ -155,6 +155,7 @@ import {
   runPostRenderStepAsync,
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
+import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
 import { recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
@@ -1215,9 +1216,9 @@ async function executeLocalRender(
 
   const startTime = Date.now();
   const cpu = startRenderCpuSampler();
+  requestTraceLogs({ debug: options.debug });
   const logger = createRenderTelemetryLogger(
-    producer.createConsoleLogger?.(options.debug ? "debug" : options.quiet ? "warn" : "info") ??
-      createNoopProducerLogger(),
+    producer.createConsoleLogger?.(renderLogLevel(options)) ?? createNoopProducerLogger(),
   );
 
   const engineConfig = producer.resolveConfig({
@@ -1484,7 +1485,7 @@ function createRenderTelemetryLogger(base: ProducerLogger): ProducerLogger {
       trackRenderTraceFromLog(message, meta);
     },
     info(message, meta) {
-      base.info(message, meta);
+      if (renderInfoLineShown(message)) base.info(message, meta);
       trackRenderTraceFromLog(message, meta);
     },
     debug(message, meta) {
@@ -2140,6 +2141,15 @@ export function wantsDesktopHint(options: Pick<RenderOptions, "desktopHint">): b
   return options.desktopHint !== false;
 }
 
+/** Length of what was rendered: the --start/--end range when one was given, not the whole film. */
+export function renderedDurationSeconds(
+  perf: Pick<RenderPerfSummary, "totalFrames" | "fps" | "compositionDurationSeconds">,
+): number {
+  return perf.fps > 0 && perf.totalFrames > 0
+    ? perf.totalFrames / perf.fps
+    : perf.compositionDurationSeconds;
+}
+
 function printRenderComplete(input: {
   outputPath: string;
   projectDir: string;
@@ -2156,7 +2166,7 @@ function printRenderComplete(input: {
   const { fileSize, isDirectory } = readOutputFootprint(outputPath);
   const detail = formatRenderSummaryDetail({
     elapsedMs,
-    outputDurationSeconds: perf?.compositionDurationSeconds,
+    outputDurationSeconds: perf ? renderedDurationSeconds(perf) : undefined,
     isDirectory,
     frameCount: perf?.totalFrames,
     playlistDirectory: input.format === "hls",

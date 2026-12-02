@@ -20,6 +20,7 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
@@ -42,6 +43,7 @@ import {
   resolveWithinProject,
   resolveWritableWithinProject,
   walkDir,
+  walkDirAsync,
 } from "../helpers/safePath.js";
 import { backupPathForResponse, snapshotBeforeWrite } from "../helpers/backupJournal.js";
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
@@ -108,6 +110,10 @@ import {
 } from "../helpers/sourceMutation.js";
 import { ensureStudioFontFaceCss, isStudioFontFaceCss } from "../helpers/studioFontFace.js";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import {
+  collectExternalCompositionReferences,
+  type HoldsCompositionRootOptions,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
   CompositionInsertionError,
@@ -115,6 +121,7 @@ import {
 } from "../helpers/compositionInsertion.js";
 import { resolveGsapWriter } from "./gsapMutationCapabilities.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
+import { savesUnderItsOwnName, uploadedFileName } from "../helpers/uploadedFileName.js";
 import { canNameFiles, referenceRewriter, referenceSyntax } from "../helpers/fileReferences.js";
 import {
   hasCompositionOutsideTemplates,
@@ -2430,9 +2437,12 @@ async function processUploadedFiles(
   for (const [, value] of entries) {
     if (typeof value === "string") continue;
 
-    // Strip path separators — browsers may include directory components
-    const name = value.name.split("/").pop()?.split("\\").pop() ?? "";
-    if (!name || name.includes("\0") || name.includes("..")) continue;
+    const name = uploadedFileName(value.name);
+    if (!name) continue;
+    if (!savesUnderItsOwnName(name)) {
+      skipped.push(name);
+      continue;
+    }
 
     // Reject individual files that exceed the size limit
     if (value.size > MAX_UPLOAD_BYTES) {
@@ -2886,6 +2896,27 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     });
   });
 
+  async function readExternalCompositionReferences(
+    projectDir: string,
+    targetFilePath: string,
+  ): Promise<HoldsCompositionRootOptions> {
+    const siblings = new Map<string, string>();
+    const files = await walkDirAsync(projectDir);
+    for (const rel of files) {
+      if (!/\.html?$/i.test(rel)) continue;
+      try {
+        siblings.set(rel, await readFile(join(projectDir, rel), "utf-8"));
+      } catch {
+        // Skip unreadable or vanished sibling files during scan.
+      }
+    }
+    return collectExternalCompositionReferences(
+      targetFilePath,
+      siblings,
+      (html) => parseHTML(html).document,
+    );
+  }
+
   api.post("/projects/:id/file-mutations/remove-element/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "remove-element");
     if ("error" in ctx) return ctx.error;
@@ -2898,13 +2929,14 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if ("error" in parsed) return parsed.error;
 
     const originalContent = readFileSync(ctx.absPath, "utf-8");
+    const externalRefs = await readExternalCompositionReferences(ctx.project.dir, ctx.filePath);
     return writeIfChanged(
       c,
       ctx.project.dir,
       ctx.filePath,
       ctx.absPath,
       originalContent,
-      removeElementFromHtml(originalContent, parsed.target),
+      removeElementFromHtml(originalContent, parsed.target, externalRefs),
     );
   });
 
@@ -2928,6 +2960,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     }
 
     const originalContent = readFileSync(ctx.absPath, "utf-8");
+    const externalRefs = await readExternalCompositionReferences(ctx.project.dir, ctx.filePath);
     // The response says whether the file changed, not how many of the targets landed, so a
     // caller can tell a no-op from a write, but not a partial pass from a complete one.
     return writeIfChanged(
@@ -2936,7 +2969,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       ctx.filePath,
       ctx.absPath,
       originalContent,
-      removeElementsFromHtml(originalContent, targets),
+      removeElementsFromHtml(originalContent, targets, externalRefs),
     );
   });
 

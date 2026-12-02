@@ -258,6 +258,7 @@ export class CompositionProbe {
         hasRuntime,
         hasTimelines: isObjectRecord(timelines) && Object.keys(timelines).length > 0,
         hasNestedCompositions: !!doc?.querySelector("[data-composition-src]"),
+        hasTimedMedia: !!doc?.querySelector("audio[data-start], video[data-start]"),
         runtimeInjected: runtimeInjectedOrLinked,
         attempts,
       })
