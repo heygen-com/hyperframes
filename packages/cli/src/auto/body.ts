@@ -33,7 +33,8 @@ const POSE_MODEL: Served = {
   type: "application/octet-stream",
 };
 const WIDTH = 480;
-export const MAX_SECONDS = 15;
+const MAX_SECONDS = 15;
+const MAX_FRAMES = MAX_SECONDS * 5;
 const ORIGIN = "https://body.hyperframes.invalid";
 // The skeleton's points kept per frame (pose indices): the person's own left and right wrist, index knuckle and pinky
 // knuckle, the nose and the two ears, and the torso round. The visibility kept is the first point's.
@@ -62,11 +63,11 @@ window.loadBody = async () => {
     runningMode: "VIDEO",
   });
 };
-window.bodyIn = async (name, ms) => {
+window.bodyIn = async (name, ms, withHands) => {
   const file = await (await fetch("/frames/" + name)).blob();
   const picture = await createImageBitmap(file, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
   try {
-    const found = hands.detectForVideo(picture, ms);
+    const found = withHands ? hands.detectForVideo(picture, ms) : { landmarks: [], handedness: [] };
     const seen = pose.detectForVideo(picture, ms).landmarks[0];
     return {
       hands: found.landmarks.map((marks, i) => ({
@@ -100,6 +101,8 @@ function poseOf(answer: unknown): Pose {
   }
   return out;
 }
+
+export const longestRead = (fps: number): number => Math.max(MAX_SECONDS, MAX_FRAMES / fps);
 
 export interface Body {
   hands: HandSeen[][];
@@ -162,15 +165,21 @@ export class BodyReader {
   }
 
   /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second; one stretch at a time per reader. */
-  read(video: string, t0: number, t1: number, fps: number): Promise<Body> {
-    const run = this.queue.then(() => this.readNow(video, t0, t1, fps));
+  read(video: string, t0: number, t1: number, fps: number, hands = true): Promise<Body> {
+    const run = this.queue.then(() => this.readNow(video, t0, t1, fps, hands));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async readNow(video: string, t0: number, t1: number, fps: number): Promise<Body> {
-    if (t1 <= t0 || t1 - t0 > MAX_SECONDS + 1e-6)
-      throw new Error(`the body is read ${MAX_SECONDS} s at a time`);
+  private async readNow(
+    video: string,
+    t0: number,
+    t1: number,
+    fps: number,
+    hands: boolean,
+  ): Promise<Body> {
+    if (t1 <= t0 || t1 - t0 > longestRead(fps) + 1e-6)
+      throw new Error(`the body is read ${longestRead(fps)} s at a time at ${fps} frames a second`);
     const dir = mkdtempSync(join(tmpdir(), "hf-body-"));
     try {
       const names = handFrames(probeVideo(video), t0, t1, fps, dir);
@@ -180,7 +189,7 @@ export class BodyReader {
         const out: Body = { hands: [], pose: [] };
         for (const [k, name] of names.entries()) {
           const answer: unknown = await page.evaluate(
-            `bodyIn(${JSON.stringify(name)}, ${Math.trunc((k * 1000) / fps)})`,
+            `bodyIn(${JSON.stringify(name)}, ${Math.trunc((k * 1000) / fps)}, ${hands})`,
           );
           const frame = isObject(answer) ? answer : {};
           out.hands.push(readHands(frame.hands));
