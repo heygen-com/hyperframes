@@ -30,7 +30,7 @@ const STALE_SIGN_IN =
 const OTHER_BROWSER =
   "This page did not come from the browser window this sign-in was started in. Your terminal is still waiting: finish signing in from that window. If your browser blocks cookies for 127.0.0.1, allow them and run the login again.";
 const SECOND_BROWSER =
-  "This sign-in was opened in a second browser, so it was stopped. Run the login again from your terminal and finish it in one browser.";
+  "This sign-in is already open in another browser window. Your terminal is still waiting: finish signing in from that window, or run the login again from your terminal.";
 
 export interface LoopbackOptions {
   /** Expected `state` value — a callback without it is answered 400 and ignored. */
@@ -65,12 +65,14 @@ export interface LoopbackHandle {
 
 const CALLBACK_PATH = "/oauth/callback";
 const START_PATH = "/oauth/start";
+const START_KEY = "key";
 
 /** One sign-in: what the listener expects, and which browser it has marked. */
 interface SignIn {
   state: string;
   redirectUri: string;
   signInPage: string;
+  startKey: string;
   cookie: string;
   started: boolean;
 }
@@ -96,6 +98,7 @@ export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHand
     state: opts.state,
     redirectUri: "",
     signInPage: "",
+    startKey: randomBytes(32).toString("hex"),
     cookie: "",
     started: false,
   };
@@ -113,7 +116,7 @@ export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHand
   signIn.cookie = `hf_sign_in_${address.port}=${randomBytes(32).toString("hex")}`;
   const startUrl = (signInPage: string): string => {
     signIn.signInPage = signInPage;
-    return `${origin}${START_PATH}`;
+    return `${origin}${START_PATH}?${START_KEY}=${signIn.startKey}`;
   };
 
   let closed = false;
@@ -169,8 +172,10 @@ function handleRequest(
   }
 
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  if (url.pathname === START_PATH && signIn.signInPage) {
-    startSignIn(req, res, signIn, rejectResult);
+  const startKey = url.pathname === START_PATH ? url.searchParams.get(START_KEY) : null;
+  const opensStartPage = !!startKey && stateMatches(startKey, signIn.startKey);
+  if (opensStartPage && signIn.signInPage) {
+    startSignIn(req, res, signIn);
     return;
   }
   if (url.pathname !== CALLBACK_PATH) {
@@ -214,18 +219,11 @@ function handleRequest(
 }
 
 /**
- * The first browser to open the start page is marked and sent on to the sign-in page, and may open it
- * again. A second browser ends the sign-in: the listener cannot tell which of the two is the person.
+ * Marks the first browser to open the start page and sends it on; a second is sent back to it.
  */
-function startSignIn(
-  req: IncomingMessage,
-  res: ServerResponse,
-  signIn: SignIn,
-  rejectResult: (err: Error) => void,
-): void {
+function startSignIn(req: IncomingMessage, res: ServerResponse, signIn: SignIn): void {
   if (signIn.started && !fromSignInBrowser(req, signIn)) {
     respond(res, 400, failurePage("second_browser", SECOND_BROWSER));
-    rejectResult(new Error(SECOND_BROWSER));
     return;
   }
   signIn.started = true;

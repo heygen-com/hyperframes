@@ -129,18 +129,57 @@ describe("auth/loopback", () => {
     await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
   });
 
-  it("stops the sign-in when a second browser opens the start page", async () => {
+  // fails without the fix: the second browser's request ended the wait with "opened in a second browser".
+  it("tells a second browser to go back to the first and keeps waiting", async () => {
     const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
     active = handle;
-    const stopped = expect(handle.result).rejects.toThrow(/opened in a second browser/);
-    await signInTab(handle);
+    const settled = vi.fn();
+    handle.result.then(settled, settled);
+    const headers = await signInTab(handle);
 
     const second = await fetch(handle.startUrl(SIGN_IN_PAGE), { redirect: "manual" });
 
     expect(second.status).toBe(400);
     expect(second.headers.get("set-cookie")).toBeNull();
-    await stopped;
+    expect(await second.text()).toContain("Your terminal is still waiting");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).not.toHaveBeenCalled();
+
+    await fetch(`${handle.redirectUri}?code=the_code&state=s`, { headers });
+    await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
   });
+
+  // fails without the fix: the bare address was answered 302 with the sign-in page and the cookie,
+  // and asked for after the person's browser it ended the wait.
+  it.each([
+    ["no start value", (start: URL) => start.searchParams.delete("key")],
+    ["a guessed start value", (start: URL) => start.searchParams.set("key", "0".repeat(64))],
+  ])(
+    "does not serve the start page to a request with %s, before or after the person's browser",
+    async (_label, change) => {
+      const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+      active = handle;
+      const settled = vi.fn();
+      handle.result.then(settled, settled);
+      const other = new URL(handle.startUrl(SIGN_IN_PAGE));
+      change(other);
+
+      const before = await fetch(other, { redirect: "manual" });
+      expect(before.status).toBe(404);
+      expect(before.headers.get("location")).toBeNull();
+      expect(before.headers.get("set-cookie")).toBeNull();
+
+      const headers = await signInTab(handle);
+      expect(headers.cookie).toMatch(/^hf_sign_in_\d+=[0-9a-f]{64}$/);
+      const after = await fetch(other, { redirect: "manual" });
+      expect(after.status).toBe(404);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).not.toHaveBeenCalled();
+
+      await fetch(`${handle.redirectUri}?code=the_code&state=s`, { headers });
+      await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
+    },
+  );
 
   it("rejects when the IdP returns an error", async () => {
     await expectRejection({
