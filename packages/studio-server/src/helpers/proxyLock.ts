@@ -16,8 +16,18 @@ function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
 }
 
-export function aLiveProcessHoldsCopy(cachePath: string): boolean {
-  return ownerIsAlive(lockPathFor(cachePath));
+export function holdsACopyLock(cacheDir: string, pid: number): boolean {
+  const lockedBy = (name: string) => {
+    try {
+      return Number(readFileSync(join(cacheDir, name), "utf8"));
+    } catch {
+      return Number.NaN;
+    }
+  };
+  return (
+    processIsAlive(pid) &&
+    readdirSync(cacheDir).some((name) => name.startsWith(".lock-") && lockedBy(name) === pid)
+  );
 }
 
 export class CopyLockStalledError extends Error {

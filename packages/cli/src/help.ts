@@ -71,7 +71,7 @@ export const GROUPS: Group[] = [
         "Measure a video file: clock, cuts, events, frames, motion, crops, boxes, eases, look",
       ],
       ["reverse", "Open a reverse-any-video run: note it with HeyGen, then probe the video"],
-      ["templates", "Pull a style template into this project (HyperFrames Pro)"],
+      ["templates", "List style templates, or pull one into this project (HyperFrames Pro)"],
       ["info", "Print project metadata"],
       ["compositions", "List all compositions in a project"],
       ["timeline", "Print the project's tracks and clips"],
@@ -105,6 +105,7 @@ export const GROUPS: Group[] = [
     title: "AI & Integrations",
     commands: [
       ["skills", "Install, check, and update HyperFrames skills for AI coding tools"],
+      ["auto", "Effects and captions across a talking-head clip, chosen for what is said"],
       [
         "media-use",
         "Get or make media for a video: music, SFX, images, voiceover, avatars, grades",
@@ -114,7 +115,10 @@ export const GROUPS: Group[] = [
         "transcribe",
         "Transcribe audio/video to word-level timestamps, or import an existing transcript",
       ],
-      ["models", "List or download on-device models (models list, models install parakeet)"],
+      [
+        "models",
+        "List on-device models and whether each is downloaded (models list, models install parakeet)",
+      ],
       ["tts", "Generate speech audio from text using a local AI model (Kokoro-82M)"],
       ["remove-background", "Remove background from a video or image to produce transparent media"],
     ],
