@@ -969,6 +969,61 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.getTime()).toBe(3);
   });
 
+  // fails without the fix: a pause, play and pause inside one round trip took the first pause's stop for the second.
+  it("takes only the stop of the last play, when the runtime numbers its plays", () => {
+    const { iframe, frame, posted } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    const stops: number[] = [];
+    const off = onFrameStopped(() => stops.push(adapter.getTime()));
+    const state = (currentTime: number, isPlaying: boolean, playSeq: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying, playSeq });
+    adapter.play();
+    state(1, true, 1);
+    adapter.pause();
+    adapter.play();
+    adapter.pause();
+    state(1.3, false, 1);
+    state(1.31, true, 2);
+    state(1.9, false, 2);
+    state(1.9, false, 2);
+    off();
+    expect(stops).toEqual([1.9]);
+    const plays = posted.filter((m) => (m as { action?: string }).action === "play");
+    expect(plays.map((m) => (m as { playSeq?: number }).playSeq)).toEqual([1, 2]);
+  });
+
+  // fails without the fix: a first stop landing before the second pause meant that pause did not wait.
+  it("still waits on the second pause when the first stop lands between the play and that pause", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    const stops: number[] = [];
+    const off = onFrameStopped(() => stops.push(adapter.getTime()));
+    const state = (currentTime: number, isPlaying: boolean, playSeq: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying, playSeq });
+    adapter.play();
+    state(1, true, 1);
+    adapter.pause();
+    adapter.play();
+    state(1.3, false, 1);
+    expect(adapter.isPlaying()).toBe(true);
+    adapter.pause();
+    state(1.31, true, 2);
+    state(1.4, false, 2);
+    off();
+    expect(stops).toEqual([1.4]);
+  });
+
+  // A reloaded runtime numbers its plays from 0 again; its states are current, not out of date.
+  it("follows a reloaded runtime that has not been told to play yet", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.play();
+    adapter.pause();
+    fromFrame(frame, { type: "state", currentTime: 1, isPlaying: false, playSeq: 1 });
+    fromFrame(frame, { type: "state", currentTime: 0.5, isPlaying: false, playSeq: 0 });
+    expect(adapter.getTime()).toBe(0.5);
+  });
+
   // fails without the fix: the time a paused frame stopped at reached no one, so the playhead stayed behind it.
   it("says once where a pause stopped a playing frame, and not when it plays or seeks on first", () => {
     const { iframe, frame } = opaqueFrame();
