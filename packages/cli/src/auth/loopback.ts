@@ -30,7 +30,7 @@ const STALE_SIGN_IN =
 const OTHER_BROWSER =
   "This page did not come from the browser window this sign-in was started in. Your terminal is still waiting: finish signing in from that window. If your browser blocks cookies for 127.0.0.1, allow them and run the login again.";
 const SECOND_BROWSER =
-  "This sign-in is already open in another browser window. Your terminal is still waiting: finish signing in from that window, or run the login again from your terminal.";
+  "This sign-in was opened in a second browser, so it was stopped. Run the login again from your terminal and finish it in one browser.";
 
 export interface LoopbackOptions {
   /** Expected `state` value — a callback without it is answered 400 and ignored. */
@@ -175,7 +175,7 @@ function handleRequest(
   const startKey = url.pathname === START_PATH ? url.searchParams.get(START_KEY) : null;
   const opensStartPage = !!startKey && stateMatches(startKey, signIn.startKey);
   if (opensStartPage && signIn.signInPage) {
-    startSignIn(req, res, signIn);
+    startSignIn(req, res, signIn, rejectResult);
     return;
   }
   if (url.pathname !== CALLBACK_PATH) {
@@ -219,11 +219,17 @@ function handleRequest(
 }
 
 /**
- * Marks the first browser to open the start page and sends it on; a second is sent back to it.
+ * Marks the first browser to open the start page and sends it on; a second one ends the sign-in.
  */
-function startSignIn(req: IncomingMessage, res: ServerResponse, signIn: SignIn): void {
+function startSignIn(
+  req: IncomingMessage,
+  res: ServerResponse,
+  signIn: SignIn,
+  rejectResult: (err: Error) => void,
+): void {
   if (signIn.started && !fromSignInBrowser(req, signIn)) {
     respond(res, 400, failurePage("second_browser", SECOND_BROWSER));
+    rejectResult(new Error(SECOND_BROWSER));
     return;
   }
   signIn.started = true;
