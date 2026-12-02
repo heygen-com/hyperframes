@@ -1,7 +1,7 @@
 import { faultsStep } from "../../auto/look.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, runStep, workArg } from "./shared.js";
+import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -16,8 +16,8 @@ export default defineCommand({
     description:
       "Optional, between look and finish: for each effect look.json or the face check found broken, write again-ask-<id>.json (the fit asked again). Place the answer with `place --again <id>`, then look again. Offline",
   },
-  args: { work: workArg, json: jsonArg },
+  args: { work: workArg, project: projectArg, json: jsonArg },
   async run({ args }) {
-    await runStep(String(args.work), async (work) => faultsStep(work!));
+    await runStep(String(args.work), async (work) => faultsStep(work!), args.project);
   },
 });

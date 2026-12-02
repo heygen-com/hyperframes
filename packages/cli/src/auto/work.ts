@@ -48,7 +48,11 @@ export class Work {
     return new Work(resolve(dir), state, onStatus);
   }
 
-  static async open(dir: string, onStatus?: (message: string) => void): Promise<Work> {
+  static async open(
+    dir: string,
+    onStatus?: (message: string) => void,
+    project?: string,
+  ): Promise<Work> {
     const given = await readJson(join(dir, "state.json")).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
@@ -56,7 +60,7 @@ export class Work {
     return new Work(
       resolve(dir),
       {
-        project: String(state.project),
+        project: project ?? String(state.project),
         library: String(state.library),
         clip: String(state.clip),
         run_id: String(state.run_id ?? ""),

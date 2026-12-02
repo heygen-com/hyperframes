@@ -1,5 +1,6 @@
 // What every `hyperframes auto` step shares: one JSON object on stdout, ok or refused with the reason a model is told, and
 // progress on stderr.
+import { resolve } from "node:path";
 import { terminalText } from "@hyperframes/core";
 import { Refused } from "../../auto/refused.js";
 import { Work } from "../../auto/work.js";
@@ -10,6 +11,11 @@ export const workArg = {
   type: "string",
   description: "The run's work folder (written by `auto read`)",
   required: true,
+} as const;
+
+export const projectArg = {
+  type: "string",
+  description: "The project folder, where index.html is (default: the one `auto read` was given)",
 } as const;
 
 export const jsonArg = {
@@ -24,8 +30,10 @@ const status = (message: string) => console.error(terminalText(message));
 export async function runStep(
   dir: string | null,
   step: (work: Work | null) => Promise<object>,
+  project?: unknown,
 ): Promise<void> {
-  const work = dir ? await Work.open(dir, status).catch((err: unknown) => err) : null;
+  const at = typeof project === "string" && project ? resolve(project) : undefined;
+  const work = dir ? await Work.open(dir, status, at).catch((err: unknown) => err) : null;
   try {
     if (work instanceof Error) throw work;
     console.log(JSON.stringify({ ok: true, ...(await step(work instanceof Work ? work : null)) }));

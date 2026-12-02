@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { Refused } from "./refused.js";
 import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
 import { inPlace, livePage } from "./fit.js";
+import { answerIn } from "./steps.js";
 import { g, isObject, jsonIn } from "./json.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
@@ -275,6 +276,20 @@ describe("asked", () => {
   });
 });
 
+describe("answerIn", () => {
+  it("refuses an answer file with no JSON in it, so the model is asked again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      writeFileSync(join(dir, "fit-1.json"), "Sorry, I cannot help with that.");
+      await expect(answerIn(join(dir, "fit-1.json"))).rejects.toBeInstanceOf(Refused);
+      writeFileSync(join(dir, "fit-2.json"), 'Here:\n[{"params": {}}]');
+      expect(await answerIn(join(dir, "fit-2.json"))).toEqual([{ params: {} }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("inPlace", () => {
   const defaults = { words: [{ text: "a" }, { text: "b" }], title: { text: "t", size: 2 } };
 
@@ -287,6 +302,7 @@ describe("inPlace", () => {
 
   it.each([
     ["__proto__.reached"],
+    ["__proto__.toString"],
     ["constructor.prototype.reached"],
     ["words.length"],
     ["words.5.text"],

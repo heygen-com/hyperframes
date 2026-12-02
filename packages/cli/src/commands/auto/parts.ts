@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { partsStep } from "../../auto/steps.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, runStep, workArg } from "./shared.js";
+import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -24,9 +24,14 @@ export default defineCommand({
       required: true,
     },
     work: workArg,
+    project: projectArg,
     json: jsonArg,
   },
   async run({ args }) {
-    await runStep(String(args.work), async (work) => partsStep(work!, resolve(String(args.plan))));
+    await runStep(
+      String(args.work),
+      async (work) => partsStep(work!, resolve(String(args.plan))),
+      args.project,
+    );
   },
 });

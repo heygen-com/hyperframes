@@ -3,7 +3,7 @@ import { placeStep } from "../../auto/steps.js";
 import { CliUsageError } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, runStep, workArg } from "./shared.js";
+import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -43,6 +43,7 @@ export default defineCommand({
       default: false,
     },
     work: workArg,
+    project: projectArg,
     json: jsonArg,
   },
   async run({ args }) {
@@ -52,26 +53,30 @@ export default defineCommand({
       throw new CliUsageError(
         "--part is the part's number, or --fit is named fit-<k>.json, or --again names the effect",
       );
-    await runStep(String(args.work), async (work) => {
-      const done = await placeStep(
-        work!,
-        resolve(String(args.fit)),
-        k,
-        Boolean(args.last),
-        args.again ? String(args.again) : null,
-      );
-      return {
-        placed: done.placed.map(({ p, notes }) => ({
-          id: p.id,
-          effect: p.effect.id,
-          start: p.start,
-          end: p.end,
-          notes,
-        })),
-        cutouts: done.cutouts,
-        dropped: done.dropped,
-        layers: done.layers,
-      };
-    });
+    await runStep(
+      String(args.work),
+      async (work) => {
+        const done = await placeStep(
+          work!,
+          resolve(String(args.fit)),
+          k,
+          Boolean(args.last),
+          args.again ? String(args.again) : null,
+        );
+        return {
+          placed: done.placed.map(({ p, notes }) => ({
+            id: p.id,
+            effect: p.effect.id,
+            start: p.start,
+            end: p.end,
+            notes,
+          })),
+          cutouts: done.cutouts,
+          dropped: done.dropped,
+          layers: done.layers,
+        };
+      },
+      args.project,
+    );
   },
 });
