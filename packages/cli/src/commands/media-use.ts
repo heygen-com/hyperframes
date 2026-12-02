@@ -35,7 +35,6 @@ export const examples: Example[] = [
   ["Check the local tools and sign-in media-use relies on", "hyperframes media-use doctor"],
 ];
 
-// Every type `media-use resolve` takes: the engine registry's ten, plus a named recipe bundle.
 export const MEDIA_USE_TYPES = [
   "bgm",
   "sfx",
@@ -50,7 +49,6 @@ export const MEDIA_USE_TYPES = [
   "recipe",
 ] as const;
 
-// Every flag the engine (media-use/resolve.mjs) parses, so the CLI passes each one through.
 const MEDIA_USE_ARGS = {
   type: {
     type: "string",
@@ -160,7 +158,6 @@ const VERB_DESCRIPTIONS: Record<MediaUseVerb, string> = {
     "Measure a picture or clip's exposure and colour and print the grade adjust it suggests; records nothing",
 };
 
-// Verbs that take one value: as an argument (`media-use from <file>`) or as their flag (`--from=<file>`).
 const VERB_VALUES: Partial<
   Record<MediaUseVerb, { flag: string; name: string; what: string; usage: string }>
 > = {
@@ -212,7 +209,6 @@ export function mediaUsePassthroughArgs(argv: readonly string[]): string[] {
   return argv.slice(commandIndex + 2);
 }
 
-// Flags whose value is the next word when not written as --flag=value.
 const VALUE_FLAGS = new Set(
   Object.entries(MEDIA_USE_ARGS).flatMap(([name, def]) =>
     def.type === "string" ? [`--${name}`, ...("alias" in def ? [`-${def.alias}`] : [])] : [],
@@ -225,7 +221,6 @@ const isFlag = (token: string) =>
 const gave = (tokens: readonly string[], flag: string) =>
   tokens.some((token) => token === flag || token.startsWith(`${flag}=`));
 
-/** Splits a verb's words into flags (with the value each takes) and loose arguments. */
 function splitFlags(passed: readonly string[]): { kept: string[]; loose: string[] } {
   const kept: string[] = [];
   const loose: string[] = [];
@@ -249,7 +244,6 @@ function splitFlags(passed: readonly string[]): { kept: string[]; loose: string[
   return { kept, loose };
 }
 
-/** `from x.png` -> `--from=x.png`: a value verb's argument moved onto its flag, unless the flag was given. */
 function valueFlag(verb: MediaUseVerb, kept: readonly string[], loose: string[]): string[] {
   const value = VERB_VALUES[verb];
   if (!value || gave(kept, `--${value.flag}`)) return [];
@@ -261,9 +255,7 @@ function valueFlag(verb: MediaUseVerb, kept: readonly string[], loose: string[])
   return [`--${value.flag}=${given}`];
 }
 
-/** The engine flags that name a verb: its mode flag, its value flag, and analyze's default type. */
 function verbFlags(verb: MediaUseVerb, kept: readonly string[], loose: string[]): string[] {
-  // resolve is the engine's default; from, params and reuse are named by their value flag.
   const flagless = verb === "resolve" || VERB_VALUES[verb]?.flag === verb;
   const analyzeType = verb === "analyze" && !gave(kept, "--type") && !gave(kept, "-t");
   return [
@@ -273,11 +265,6 @@ function verbFlags(verb: MediaUseVerb, kept: readonly string[], loose: string[])
   ];
 }
 
-/**
- * The engine's argv for a verb: its mode flag, and the value a value verb was given as an
- * argument moved onto its flag (`from x.png` -> `--from=x.png`). The engine parses strictly,
- * so a stray argument is refused here with the usage rather than as a parser stack.
- */
 export function mediaUseEngineArgs(verb: MediaUseVerb, passed: readonly string[]): string[] {
   const { kept, loose } = splitFlags(passed);
   const engine = verbFlags(verb, kept, loose);
@@ -309,11 +296,6 @@ export function mediaUseEngineEnv(
 
 type InvokeMediaUse = (verb: MediaUseVerb) => never | Promise<never>;
 
-/**
- * Runs the engine. Under --json its stdout and stderr pass through this process, so the CLI
- * sees the engine's JSON answer and adds no second failure document of its own; when the
- * engine fails having printed no JSON, the CLI's one envelope carries what it said on stderr.
- */
 export function runMediaUseEngine(
   command: string,
   argv: readonly string[],

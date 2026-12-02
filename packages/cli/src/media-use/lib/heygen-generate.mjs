@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveSpawnCommand } from "../../audio/scripts/lib/tts.mjs";
-import { discardPrivateOutput, privateOutputPath } from "./private-output.mjs";
+import { discardPrivateOutput, privateOutputPathIn } from "./private-output.mjs";
 import { probe } from "./probe.mjs";
 import { terminalLines } from "./terminal-text.mjs";
 
@@ -93,7 +93,7 @@ export function runHyperframesGenerate(
 // generate refuses an --out outside the project, so its file is made in a private folder under
 // the project's .hyperframes/ (where generate keeps its job log) and moved into .media/ after.
 function projectOutputPath(provider, ext, ctx) {
-  return privateOutputPath(provider, ext, join(ctx?.projectDir ?? process.cwd(), ".hyperframes"));
+  return privateOutputPathIn(join(ctx?.projectDir ?? process.cwd(), ".hyperframes"), provider, ext);
 }
 
 function made(answer, out, provider, intent) {

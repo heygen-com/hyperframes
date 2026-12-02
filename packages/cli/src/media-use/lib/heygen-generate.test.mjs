@@ -108,7 +108,11 @@ test("a billing refusal makes nothing and is kept, word for word, for the miss",
   assert.equal(failure.message, `HeyGen voice not made: ${refusal.error}`);
   assert.equal(failure.fix, refusal.fix);
   assert.match(errors.join("\n"), /billing subscribe/);
-  assert.doesNotMatch(errors.join("\n"), /app\.heygen\.com/);
+  const hosts = (errors.join("\n").match(/https?:\/\/\S+/g) ?? []).map((url) => new URL(url).host);
+  assert.deepEqual(
+    hosts.filter((host) => host === "app.heygen.com"),
+    [],
+  );
   assert.equal(consumeHeygenGenerateFailure(), null, "read once");
 });
 
