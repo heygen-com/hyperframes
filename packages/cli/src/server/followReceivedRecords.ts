@@ -41,7 +41,7 @@ const notFound = (c: Context) => c.json({ error: "not found" }, 404);
 
 const settling = new Map<string, Promise<unknown>>();
 
-/** Settles record-changing requests for one project one at a time, so none relies on a line another may take back. */
+/** One record-changing request at a time per project in this process; other writers rely on the record lock. */
 function oneAtATime<T>(projectDir: string, work: () => Promise<T>): Promise<T> {
   const key = resolve(projectDir);
   const run = (settling.get(key) ?? Promise.resolve()).then(work, work);
@@ -86,7 +86,11 @@ async function startedChange(
   { from, to }: { from: string; to?: string },
 ): Promise<ReceivedChange | null> {
   if (!(await keepListedInFolder(projectDir, from))) return null;
-  const relisted = await relistReceivedContentIn(projectDir, from).then(
+  const moveRewritesReferencesAnywhere = to !== undefined;
+  const relisted = await relistReceivedContentIn(
+    projectDir,
+    moveRewritesReferencesAnywhere ? projectDir : from,
+  ).then(
     () => true,
     () => false,
   );
@@ -98,9 +102,9 @@ async function startedChange(
 
 /**
  * Follows a Studio rename, move or delete in the received-files records. Before the files move, every file listed in
- * a record inside a moved or deleted folder, and every unlisted file there holding received content, is listed; a renamed
- * file is listed where it moves to; when that fails, the request is refused. Afterwards an old line goes once its file
- * is listed where it sits; a non-media file deleted or made media stays.
+ * a moved or deleted folder's records, and every unlisted file holding received content there (anywhere, for a move), is
+ * listed; a renamed file is listed where it moves to; else the request is refused. Afterwards an old line goes once its
+ * file is listed where it sits; a non-media file deleted or made media stays.
  */
 function followMovesAndDeletes(app: Hono, projectDir: string): void {
   app.on(["PATCH", "DELETE"], "/api/projects/:id/files/*", async (c, next) => {

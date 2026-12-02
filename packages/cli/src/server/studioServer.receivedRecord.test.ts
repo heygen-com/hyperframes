@@ -341,6 +341,22 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     },
   );
 
+  it("lists a page holding received content before a move rewrites its references", async () => {
+    const { projectDir, app } = studio();
+    withRecord(projectDir);
+    write(
+      join(projectDir, "scenes", "intro.html"),
+      `<img src="scenes/logo.png"><img src="../../outside/pic.png">`,
+    );
+    unlistKeptPage(projectDir);
+    expect(allowed(projectDir)).toBe(false);
+    const res = await move(app, "scenes/logo.png", "scenes/brand.png");
+    expect(res.status).toBe(200);
+    expect(readFileSync(join(projectDir, "scenes", "intro.html"), "utf-8")).toContain("brand.png");
+    expect(listed(projectDir)).toContain("scenes/intro.html");
+    expect(allowed(projectDir)).toBe(false);
+  });
+
   it("keeps a page holding received content no record lists received when Studio moves it", async () => {
     const { projectDir, app } = studio();
     withRecord(projectDir);
