@@ -14,7 +14,11 @@ import { requestOverlayFrames, subscribeOverlayFrame } from "./overlayFrameLoop"
 
 const SCRUB_SETTLE_MS = 180;
 
-function createPlaybackScrubGate(onSettle: () => void, markDirtyOnly: () => void) {
+function createPlaybackScrubGate(
+  onSettle: () => void,
+  markDirtyOnly: () => void,
+  onPlay: () => void,
+) {
   let playing = usePlayerStore.getState().isPlaying;
   let scrubUntil = Number.NEGATIVE_INFINITY;
   let scrubTimer: ReturnType<typeof setTimeout> | null = null;
@@ -29,7 +33,7 @@ function createPlaybackScrubGate(onSettle: () => void, markDirtyOnly: () => void
     playing = state.isPlaying;
     clearTimer();
     if (playing) {
-      markDirtyOnly();
+      onPlay();
     } else {
       scrubUntil = Number.NEGATIVE_INFINITY;
       onSettle();
@@ -160,6 +164,7 @@ export function startOffCanvasIndicatorRefresh(
     void measurePreviewOffCanvas(iframe, overlayEl, comp, path, "behind-drafts")
       .then((read) => {
         if (!read || stopped || options.iframeRef.current !== iframe) return;
+        if (gate.isDeferred(performance.now())) return;
         publishOffCanvasRects(
           read.rects,
           read.elements,
@@ -214,6 +219,11 @@ export function startOffCanvasIndicatorRefresh(
       markDirty();
     },
     () => {
+      options.dirtyRef.current = true;
+    },
+    // Outlines drawn before Play would sit where the elements no longer are.
+    () => {
+      clearIndicators(options);
       options.dirtyRef.current = true;
     },
   );

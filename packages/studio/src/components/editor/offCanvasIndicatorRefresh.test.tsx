@@ -204,25 +204,25 @@ describe("off-canvas indicator refresh", () => {
     }
   });
 
-  it("defers off-canvas recomputes while playing and refreshes once playback pauses", async () => {
+  it("hides off-canvas indicators while playing, without recomputing, and draws them again once paused", async () => {
     const h = mountOverlayWithHeadline(760);
     try {
       await untilIndicator(h.host, (indicator) => expect(indicator).toBeTruthy());
 
       act(() => {
         usePlayerStore.setState({ isPlaying: true });
-        h.movedElement.style.left = "120px";
       });
       await act(async () => {
         await flushAnimationFrames();
         await flushAnimationFrames();
       });
-      expect(h.host.querySelector(INDICATOR)).toBeTruthy();
+      // Still off canvas: a recompute while playing would draw it again.
+      expect(h.host.querySelector(INDICATOR)).toBeNull();
 
       act(() => {
         usePlayerStore.setState({ isPlaying: false });
       });
-      await untilIndicator(h.host, (indicator) => expect(indicator).toBeNull());
+      await untilIndicator(h.host, (indicator) => expect(indicator).toBeTruthy());
     } finally {
       usePlayerStore.setState({ isPlaying: false });
       h.cleanup();
