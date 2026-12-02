@@ -2,8 +2,119 @@ import { Eye, Layers } from "../../icons/SystemIcons";
 import type { DomEditSelection } from "./domEditingTypes";
 import { canHideSelections } from "../../utils/timelineInspector";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
+import {
+  canShowDesktopUpsell,
+  openDesktopCard,
+  useDesktopCardStore,
+  type DesktopCardSceneIndex,
+} from "../desktop-card/desktopCardStore";
+
+type DesktopOptionId = "agent" | "draw" | "comment" | "library" | "remix";
+
+interface DesktopEmptyOption {
+  id: DesktopOptionId;
+  label: string;
+  iconClass: string;
+  shortcut?: (os: string) => string;
+  scene: DesktopCardSceneIndex;
+}
+
+const DESKTOP_EMPTY_OPTIONS: readonly DesktopEmptyOption[] = [
+  {
+    id: "agent",
+    label: "Describe a change to the agent",
+    iconClass: "text-accent-ink",
+    shortcut: (os) => (os === "darwin" ? "⌘K" : "Ctrl+K"),
+    scene: 0,
+  },
+  {
+    id: "draw",
+    label: "Draw on any frame",
+    iconClass: "text-accent-ink",
+    shortcut: () => "D",
+    scene: 1,
+  },
+  {
+    id: "comment",
+    label: "Comment on any frame",
+    iconClass: "text-accent-ink",
+    shortcut: () => "C",
+    scene: 1,
+  },
+  {
+    id: "library",
+    label: "Browse the motion library",
+    iconClass: "text-panel-media",
+    scene: 3,
+  },
+  {
+    id: "remix",
+    label: "Remix a reference video",
+    iconClass: "text-panel-container",
+    scene: 4,
+  },
+];
+
+function DesktopOptionIcon({ id, className }: { id: DesktopOptionId; className: string }) {
+  const shared = {
+    width: 13,
+    height: 13,
+    viewBox: "0 0 16 16",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.5,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    className: `shrink-0 ${className}`,
+    "aria-hidden": true as const,
+  };
+  switch (id) {
+    case "agent":
+      return (
+        <svg {...shared}>
+          <path
+            d="M8 1.6l1.55 4.25L13.8 7.4l-4.25 1.55L8 13.2l-1.55-4.25L2.2 7.4l4.25-1.55z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+      );
+    case "draw":
+      return (
+        <svg {...shared}>
+          <path d="M11.4 2.6l2 2-7.6 7.6-2.8.7.7-2.8z" />
+        </svg>
+      );
+    case "comment":
+      return (
+        <svg {...shared}>
+          <path d="M3.5 3h9A1.5 1.5 0 0 1 14 4.5v5a1.5 1.5 0 0 1-1.5 1.5H7.2L4 13.4V11h-.5A1.5 1.5 0 0 1 2 9.5v-5A1.5 1.5 0 0 1 3.5 3z" />
+        </svg>
+      );
+    case "library":
+      return (
+        <svg {...shared}>
+          <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
+          <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
+          <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
+          <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
+        </svg>
+      );
+    case "remix":
+      return (
+        <svg {...shared}>
+          <path d="M13 8a5 5 0 0 1-8.5 3.5M3 8a5 5 0 0 1 8.5-3.5" />
+          <path d="M11.5 2.1V5H8.6M4.5 13.9V11h2.9" />
+        </svg>
+      );
+  }
+}
 
 function FlatEmptyState() {
+  const { route } = useDesktopCardStore();
+  const showDesktopRows = canShowDesktopUpsell(route);
+  const os = route?.context.os ?? "darwin";
+
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2.5 px-8 py-10 text-center">
       <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-panel-border-input bg-panel-input text-panel-text-3">
@@ -22,6 +133,32 @@ function FlatEmptyState() {
       <div className="max-w-[250px] text-[11px] leading-normal text-panel-text-3">
         Click any element on the canvas to edit it, or drag to select several.
       </div>
+      {showDesktopRows && (
+        <div
+          className="mt-2 flex w-full flex-col gap-1.5"
+          data-testid="empty-inspector-desktop-options"
+        >
+          {DESKTOP_EMPTY_OPTIONS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-desktop-option={item.id}
+              onClick={() => openDesktopCard(item.scene, "empty_inspector")}
+              className="flex w-full items-center justify-between rounded-lg border border-panel-border bg-panel-bg px-3 py-2 text-left transition-colors hover:border-panel-border-input hover:bg-panel-hover"
+            >
+              <span className="flex items-center gap-2 text-[11px] text-panel-text-2">
+                <DesktopOptionIcon id={item.id} className={item.iconClass} />
+                {item.label}
+              </span>
+              {item.shortcut && (
+                <span className="rounded-sm border border-panel-border-input px-[5px] py-px font-mono text-[9px] text-panel-text-5">
+                  {item.shortcut(os)}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

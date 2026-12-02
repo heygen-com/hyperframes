@@ -322,14 +322,37 @@ describe("where a purchase came from", () => {
     );
   });
 
-  it("marks the server's own pricing link as the CLI's, keeping what it already says", () => {
+  it("marks any HyperFrames pricing link as the CLI's, keeping what it already says", () => {
     expect(cliCheckoutLink("https://hyperframes.studio/pricing?feature=reverse&rs=1", "x")).toBe(
       "https://hyperframes.studio/pricing?feature=reverse&rs=1&from=cli&skill=x&utm_source=cli",
+    );
+    expect(
+      cliCheckoutLink("https://dev.hyperframes.studio/pricing?feature=reverse&rs=1", "x"),
+    ).toBe(
+      "https://dev.hyperframes.studio/pricing?feature=reverse&rs=1&from=cli&skill=x&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.dev/pricing?entry=local_studio_share", "")).toBe(
+      "https://hyperframes.dev/pricing?entry=local_studio_share&from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://dev.hyperframes.dev/pricing", "")).toBe(
+      "https://dev.hyperframes.dev/pricing?from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.heygen.com/pricing", "")).toBe(
+      "https://hyperframes.heygen.com/pricing?from=cli&utm_source=cli",
     );
     expect(cliCheckoutLink("https://hyperframes.studio/pricing?from=desktop&skill=y", "x")).toBe(
       "https://hyperframes.studio/pricing?from=desktop&skill=y&utm_source=cli",
     );
     expect(cliCheckoutLink("https://pay.test/credits", "x")).toBe("https://pay.test/credits");
+    expect(cliCheckoutLink("https://evil-hyperframes.studio/pricing", "x")).toBe(
+      "https://evil-hyperframes.studio/pricing",
+    );
+    expect(cliCheckoutLink("https://hyperframes.dev.evil.test/pricing", "x")).toBe(
+      "https://hyperframes.dev.evil.test/pricing",
+    );
+    expect(cliCheckoutLink("http://hyperframes.studio/pricing", "x")).toBe(
+      "http://hyperframes.studio/pricing",
+    );
   });
 
   it("sends a terminal Pro checkout back to the plans page marked as the CLI's, with the skill", async () => {

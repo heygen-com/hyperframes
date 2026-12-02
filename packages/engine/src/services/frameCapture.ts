@@ -92,6 +92,7 @@ import {
   getCdpSession,
   pageContentExceedsCaptureHeight,
   pageScreenshotCapture,
+  sendCaptureScreenshot,
   initTransparentBackground,
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
@@ -3789,11 +3790,15 @@ async function prepareFrameForCapture(
       }
     });
     const cdp = await getCdpSession(page);
-    await cdp.send("Page.captureScreenshot", {
-      format: "jpeg",
-      quality: 1,
-      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-    });
+    await sendCaptureScreenshot(
+      cdp,
+      {
+        format: "jpeg",
+        quality: 1,
+        clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+      },
+      session.options.onScreenshotRetry,
+    );
     await page.evaluate(() => {
       const w = window as unknown as { __hf_page_composite_resolve?: () => boolean };
       if (typeof w.__hf_page_composite_resolve === "function") {
