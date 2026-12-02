@@ -6,6 +6,7 @@
   "capture/captureCompositionFrame.ts": 2,
   "cli.ts": 4,
   "commands/audio.ts": 2,
+  "commands/auth.ts": 1,
   "commands/auth/logout.ts": 1,
   "commands/auth/status.ts": 2,
   "commands/batchRender.ts": 4,

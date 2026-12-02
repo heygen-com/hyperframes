@@ -156,6 +156,30 @@ export function probeSeconds(path: string): number {
   return Number(text) || 0;
 }
 
+/** The kind of each stream in a file, in order: video, audio, subtitle, data, attachment. */
+export function streamTypes(path: string): string[] {
+  const bin = ffprobeBin();
+  return execFileSync(
+    bin,
+    [
+      "-v",
+      "error",
+      ...mediaInputArgs(bin, path),
+      "-show_entries",
+      "stream=codec_type",
+      "-of",
+      "csv=p=0",
+      "--",
+      path,
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  )
+    .toString()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 /**
  * What to do about a path that is not there. `D:video\clip.mp4` reaches us as `D:videoclip.mp4` (an unquoted
  * Windows path in bash).
