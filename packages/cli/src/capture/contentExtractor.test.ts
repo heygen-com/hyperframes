@@ -104,7 +104,7 @@ describe("captionImagesWithGemini — OpenRouter provider", () => {
     const dir = makeProjectWithImages();
     dirs.push(dir);
     vi.stubEnv("OPENROUTER_API_KEY", "or-test-key");
-    vi.stubEnv("HYPERFRAMES_OPENROUTER_MODEL", "google/gemini-3.1-flash-lite");
+    vi.stubEnv("HYPERFRAMES_OPENROUTER_MODEL", "google/gemini-3.5-flash-lite");
 
     // Capture the request inside the mock, where the args are well-typed —
     // avoids casting `mock.calls` (and the repo's ban on `as` assertions).
@@ -130,7 +130,7 @@ describe("captionImagesWithGemini — OpenRouter provider", () => {
     expect(capturedUrl).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer or-test-key");
     const body = JSON.parse(typeof capturedInit?.body === "string" ? capturedInit.body : "{}");
-    expect(body.model).toBe("google/gemini-3.1-flash-lite");
+    expect(body.model).toBe("google/gemini-3.5-flash-lite");
     const image = body.messages[0].content.find((p: { type: string }) => p.type === "image_url");
     expect(image?.image_url?.url).toMatch(/^data:image\/png;base64,/);
   });
@@ -481,11 +481,11 @@ describe("captionImagesWithGemini — Gemini provider", () => {
 
   it("defaults to the stable flash-lite model, not the retired preview id", async () => {
     // gemini-3.1-flash-lite-preview is past its listed shutdown date (#9162).
-    expect(await geminiCaptionModel(undefined)).toBe("gemini-3.1-flash-lite");
+    expect(await geminiCaptionModel(undefined)).toBe("gemini-3.5-flash-lite");
   });
 
   it("uses HYPERFRAMES_GEMINI_MODEL when it is set", async () => {
-    expect(await geminiCaptionModel("gemini-3.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+    expect(await geminiCaptionModel("custom-gemini-model")).toBe("custom-gemini-model");
   });
 
   it("captions with the shell's Gemini key, never a received project's OpenRouter key", async () => {
@@ -831,7 +831,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     expect(generateContentMock).toHaveBeenCalledTimes(1);
     expect(thinkingConfig).toEqual({ thinkingBudget: 0 });
     // Vertex publishes a different model set than the Gemini API, so the default differs.
-    expect(model).toBe("gemini-2.5-flash");
+    expect(model).toBe("gemini-3.5-flash-lite");
   });
 
   it("skips captioning when the service account is unparseable, without echoing it", async () => {
