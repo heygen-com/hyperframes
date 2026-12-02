@@ -161,7 +161,9 @@ describe("getFFmpegInstallCommand / getFFmpegInstallHint", () => {
     expect(hint.startsWith("brew install ffmpeg, ")).toBe(true);
     expect(hint).toContain("HYPERFRAMES_FFMPEG_PATH");
     expect(hint).toContain("HYPERFRAMES_FFPROBE_PATH");
-    expect(hint).toContain(".hyperframes/bin");
+    expect(hint).toContain("a folder outside the project that holds both to PATH");
+    // Discovery never runs a binary from inside the project, so the hint must not send people there.
+    expect(hint).not.toContain(".hyperframes/bin");
   });
 
   it("gives Windows a winget command and keeps the manual route in the hint", async () => {

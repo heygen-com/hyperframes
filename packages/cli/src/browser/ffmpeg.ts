@@ -127,7 +127,7 @@ function installHint(): string {
     return `${command}, or download the 64-bit build from ${FFMPEG_DOWNLOAD_URL}#build-windows and add its bin/ directory to PATH.`;
   }
   if (command && process.platform === "darwin") {
-    return `${command}, or without Homebrew point ${FFMPEG_PATH_ENV} and ${FFPROBE_PATH_ENV} at ffmpeg and ffprobe binaries, or copy both into the project's .hyperframes/bin`;
+    return `${command}, or without Homebrew point ${FFMPEG_PATH_ENV} and ${FFPROBE_PATH_ENV} at ffmpeg and ffprobe binaries, or add a folder outside the project that holds both to PATH`;
   }
   if (command) return command;
   if (process.platform === "linux") return ffmpegInstallCommand("unknown");

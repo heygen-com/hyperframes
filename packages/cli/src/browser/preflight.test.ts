@@ -202,7 +202,7 @@ describe("runEnvironmentChecks", () => {
       {
         platform: "darwin" as const,
         expectedHint:
-          "brew install ffmpeg, or without Homebrew point HYPERFRAMES_FFMPEG_PATH and HYPERFRAMES_FFPROBE_PATH at ffmpeg and ffprobe binaries, or copy both into the project's .hyperframes/bin",
+          "brew install ffmpeg, or without Homebrew point HYPERFRAMES_FFMPEG_PATH and HYPERFRAMES_FFPROBE_PATH at ffmpeg and ffprobe binaries, or add a folder outside the project that holds both to PATH",
       },
       { platform: "sunos" as const, expectedHint: "https://ffmpeg.org/download.html" },
       {
