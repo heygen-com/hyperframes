@@ -50,8 +50,10 @@ import {
   completeDeferredDrawElementInit,
   createCaptureSession,
   getCapturePerfSummary,
+  retainCapturePerf,
   initializeSession,
   prepareCaptureSessionForReuse,
+  type ParallelCaptureHooks,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -71,7 +73,10 @@ import { reportFrameProgress, reportWorkerStartup } from "../shared.js";
 import { withWorkerPageErrors } from "../perfSummary.js";
 import type { SdrDiskCapturePlan } from "../capturePlan.js";
 import type { OpenStallAttempt } from "../observability.js";
-import { createSessionInitBudget } from "./captureStreamingStage.js";
+import {
+  createSessionInitBudget,
+  openCaptureSessionWithinBudget,
+} from "./captureStreamingStage.js";
 
 export interface CaptureStageInput {
   fileServer: FileServerHandle;
@@ -123,6 +128,8 @@ export interface CaptureStageInput {
   /** Each capture attempt opens one, so a stalled attempt is retried by the ladders below. */
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  prepareSession?: ParallelCaptureHooks["prepareSession"];
+  onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
 }
 
 export interface CaptureStageResult {
@@ -173,7 +180,17 @@ export function estimateDiskCaptureBytes(
     : rawBytes;
 }
 
-function freeDiskBytesAt(path: string): number | null {
+export function calibratedDiskCaptureFits(
+  samples: readonly { bytes?: number }[],
+  totalFrames: number,
+  freeBytes: number | null,
+): boolean {
+  const sizes = samples.flatMap((sample) => (sample.bytes ? [sample.bytes] : []));
+  if (freeBytes === null || sizes.length === 0) return true;
+  return Math.max(...sizes) * totalFrames <= freeBytes * 0.9;
+}
+
+export function freeDiskBytesAt(path: string): number | null {
   try {
     const stat = statfsSync(path);
     return stat.bavail * stat.bsize;
@@ -206,7 +223,7 @@ export function inspectDiskCaptureHeadroom(
 }
 
 /**
- * Why this render stores frames and what would take it off disk. `--workers 1`
+ * Why this render stores frames and what would take it off disk. One worker
  * is offered only when a one-worker run of the same render would stream.
  */
 export function diskCaptureRemedy(
@@ -219,7 +236,7 @@ export function diskCaptureRemedy(
   if (workerCount > 1 && oneWorker.enabled) {
     return (
       `This render stores frames because it captures with ${workerCount} workers. ` +
-      "Free up disk space, or re-run this render with --workers 1 to stream frames into the encoder instead. " +
+      "Free up disk space, or render it on one worker, which streams frames into the encoder instead of storing them. " +
       "One worker is slower, so keep the default worker count for renders that fit on disk."
     );
   }
@@ -388,6 +405,8 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       pageErrorLines: workerPageErrors,
       openAttempt: input.openAttempt,
       verifyFirstSession: input.verifyFirstSession,
+      prepareSession: input.prepareSession,
+      onSessionUnprepared: input.onSessionUnprepared,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
@@ -483,16 +502,21 @@ async function runSequentialDiskCapture(
       assertNotAborted();
       attempt?.throwIfAborted();
     };
+    const attemptSignal = combineAbortSignals(abortSignal, attempt);
+    const initBudget = { frameIndex: resumeFrom, totalFrames, abortSignal: attemptSignal };
     const videoInjector = createRenderVideoFrameInjector();
     const session =
       probeSession ??
-      (await createCaptureSession(
-        fileServer.url,
+      (await openSequentialDiskSession({
+        assertAttemptActive,
+        initBudget,
+        fileServerUrl: fileServer.url,
         framesDir,
         captureOptions,
         videoInjector,
         captureCfg,
-      ));
+        attemptSignal,
+      }));
     captureBeyondViewport = session.options.captureBeyondViewport;
 
     try {
@@ -502,11 +526,7 @@ async function runSequentialDiskCapture(
         await prepareCaptureSessionForReuse(session, framesDir, videoInjector);
         probeSession = null;
       }
-      await ensureSessionReady(session, {
-        frameIndex: resumeFrom,
-        totalFrames,
-        abortSignal: input.abortSignal,
-      });
+      await ensureSessionReady(session, initBudget);
       assertAttemptActive();
       lastBrowserConsole = session.browserConsoleBuffer;
 
@@ -581,12 +601,40 @@ function planTransientResume(
     : null;
 }
 
+function combineAbortSignals(first?: AbortSignal, second?: AbortSignal): AbortSignal | undefined {
+  if (first && second) return AbortSignal.any([first, second]);
+  return second ?? first;
+}
+
+async function openSequentialDiskSession(args: {
+  assertAttemptActive: () => void;
+  initBudget: Parameters<typeof createSessionInitBudget>[0];
+  fileServerUrl: string;
+  framesDir: string;
+  captureOptions: CaptureOptions;
+  videoInjector: ReturnType<CaptureStageInput["createRenderVideoFrameInjector"]>;
+  captureCfg: EngineConfig;
+  attemptSignal?: AbortSignal;
+}): Promise<CaptureSession> {
+  args.assertAttemptActive();
+  return openCaptureSessionWithinBudget(
+    createSessionInitBudget(args.initBudget),
+    createCaptureSession(
+      args.fileServerUrl,
+      args.framesDir,
+      args.captureOptions,
+      args.videoInjector,
+      { ...args.captureCfg, signal: args.attemptSignal },
+    ),
+  );
+}
+
 async function ensureSessionReady(
   session: CaptureSession,
   budget: Parameters<typeof createSessionInitBudget>[0],
 ): Promise<void> {
   if (!session.isInitialized) {
-    await initializeSession(session);
+    await createSessionInitBudget(budget)(initializeSession(session), session);
     return;
   }
   // Deferred drawElement init (probe-initialized video comps). The disk path has no
@@ -641,7 +689,7 @@ async function captureSessionFrames(
       assertNotAborted();
       const absoluteIdx = rangeStart + i;
       const time = (absoluteIdx * job.config.fps.den) / job.config.fps.num;
-      const { encodeResult } = await captureFrameToBufferPipelined(session, i, time);
+      const { encodeResult } = await captureFrameToBufferPipelined(session, absoluteIdx, time);
       await drainPrev();
       prev = { fileIndex: i, encodeResult };
     }
@@ -651,7 +699,7 @@ async function captureSessionFrames(
       assertNotAborted();
       const absoluteIdx = rangeStart + i;
       const time = (absoluteIdx * job.config.fps.den) / job.config.fps.num;
-      await captureFrame(session, i, time);
+      await captureFrame(session, absoluteIdx, time, i);
       reportFrame(i);
     }
   }
@@ -670,5 +718,5 @@ async function captureSessionFrames(
   );
   // Capture the sequential session's static-dedup perf before close (the
   // counters are valid only while the session is live).
-  dedupPerfs.push(getCapturePerfSummary(session));
+  retainCapturePerf(dedupPerfs, getCapturePerfSummary(session));
 }

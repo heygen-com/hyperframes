@@ -11,33 +11,52 @@ import {
   type GestureKind,
   type ResizeHandle,
   type UseDomEditOverlayGesturesOptions,
+  pressStillHeld,
 } from "./domEditOverlayGestures";
 import {
   startGesture as _startGesture,
   startGroupDrag as _startGroupDrag,
 } from "./domEditOverlayStartGesture";
 import { giveUpOnPreviewChange, isPreviewChanging } from "../../player/previewReloading";
-import { setStudioWaitingPressCancel } from "../../utils/studioPendingEdits";
+import { isStudioEditSaving, setStudioWaitingPressCancel } from "../../utils/studioPendingEdits";
 import { playheadMoment } from "../../hooks/editMoment";
 import type { EditMoment } from "./manualEditsTypes";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
 import { pressOutlineOf } from "./pressOutline";
 import {
   askShownGestureStarts,
+  PRESS_WAIT_MAX_MS,
   UNANSWERED,
+  unansweredMoveReason,
+  shownFromRead,
   type OverChannel,
   type Shown,
 } from "./previewGestureStartRead";
+import { checkReadAheadWithFrame, gestureStartReadAhead } from "./gestureStartReadAhead";
 
 type ShownStart = (
   e: React.PointerEvent<HTMLElement>,
   at: EditMoment,
-  waited: boolean,
+  findAgain: boolean,
   overChannel?: OverChannel,
 ) => boolean;
 
 const MAX_SETTLED_WAIT_FRAMES = 60;
-export const PRESS_WAIT_MAX_MS = 10_000;
+export { PRESS_WAIT_MAX_MS };
+
+const pollFirst = (
+  channel: HTMLIFrameElement | null,
+  press: WaitingPressState,
+  poll: () => void,
+) => {
+  if (channel) poll();
+  else press.frame = requestAnimationFrame(poll);
+};
+
+const namesReplacedPage = (iframe: HTMLIFrameElement | null, targets: DomEditSelection[]) => {
+  const live = iframe?.contentDocument;
+  return !!live && targets.some((target) => target.element.ownerDocument !== live);
+};
 
 export function createPreviewGestureStarts(
   opts: UseDomEditOverlayGesturesOptions,
@@ -103,7 +122,7 @@ export function createPreviewGestureStarts(
   /** Ends the press still held, if any; presses already released are finished edits and still land. */
   const endHeldPress = () => {
     const held = opts.waitingPressRef.current;
-    if (held && !held.released) dropPress(held);
+    if (pressStillHeld(held)) dropPress(held);
   };
 
   const releaseWaitingPress = (press: WaitingPressState, e: React.PointerEvent<HTMLDivElement>) => {
@@ -143,6 +162,27 @@ export function createPreviewGestureStarts(
     };
   };
 
+  const startNow = (
+    e: React.PointerEvent<HTMLElement>,
+    at: EditMoment,
+    iframe: HTMLIFrameElement | null,
+    channel: HTMLIFrameElement | null,
+    start: ShownStart,
+    targets: () => DomEditSelection[],
+    routeFromSnapshot: boolean,
+  ): boolean | null => {
+    if (opts.waitingPressRef.current) return null;
+    if (!channel)
+      return isPreviewChanging() ? null : start(e, at, namesReplacedPage(iframe, targets()));
+    const overlay = opts.overlayRef.current;
+    const selections = targets();
+    const read = overlay && gestureStartReadAhead(opts, channel, selections, routeFromSnapshot);
+    const shown = read && shownFromRead(read, channel, overlay, selections);
+    if (!read || typeof shown !== "object" || !shown) return null;
+    checkReadAheadWithFrame(channel, read);
+    return start(e, at, true, shown);
+  };
+
   // A press on the page a reload is replacing would edit it by its old rules: it starts on the new page instead.
   const startOnShownPreview = (
     e: React.PointerEvent<HTMLElement>,
@@ -150,19 +190,20 @@ export function createPreviewGestureStarts(
     start: ShownStart,
     draw: WaitingPressState["draw"] = null,
     targets: () => DomEditSelection[] = () => [],
-    drawn: () => OverChannel | null = () => null,
+    routeFromSnapshot = false,
   ): boolean => {
     const at = playheadMoment();
     const iframe = opts.iframeRef.current;
     const channel = iframe && previewFrameOpaque(iframe) ? iframe : null;
-    if (!channel && !isPreviewChanging() && !opts.waitingPressRef.current)
-      return start(e, at, false);
+    const now = startNow(e, at, iframe, channel, start, targets, routeFromSnapshot);
+    if (now !== null) return now;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     // The press already holds the pointer, which may be up by the time the gesture starts.
     const held = { setPointerCapture() {} };
     const down = { ...e, currentTarget: held, preventDefault() {}, stopPropagation() {} };
+    const before = opts.waitingPressRef.current;
     const press: WaitingPressState = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -171,11 +212,17 @@ export function createPreviewGestureStarts(
       frame: 0,
       moved: null,
       released: null,
-      after: opts.waitingPressRef.current,
+      after: before,
       ended: false,
+      refused: false,
+      drawBack: () => {
+        if (before?.refused) before.drawBack();
+        else draw?.(0, 0);
+      },
     };
     opts.waitingPressRef.current = press;
-    outline.waitOnSave();
+    const onSave = !!press.after || isPreviewChanging() || isStudioEditSaving();
+    outline.waitOnSave(onSave ? "save" : "frame");
     let shownFrames = 0;
     let settledFrames = 0;
     const since = performance.now();
@@ -202,18 +249,23 @@ export function createPreviewGestureStarts(
         opts.overlayRef.current,
         opts.activeCompositionPathRef.current,
         targets(),
-      ).then((answer) => askedOf === frame && (overChannel = answer));
+        routeFromSnapshot,
+      ).then((answer) => {
+        if (askedOf !== frame) return;
+        overChannel = answer;
+        pollNow();
+      });
     };
-    const channelStep = (): "wait" | "lost" | "run" | "drawn" => {
+    const channelStep = (): "wait" | "lost" | "run" | "unanswered" => {
       const overdue = performance.now() - since > PRESS_WAIT_MAX_MS;
       if (overdue) giveUpOnPreviewChange();
       if (isPreviewChanging() && !overdue) return "wait";
       askShownFrame();
       if (overChannel === undefined) return "wait";
-      if (overChannel === UNANSWERED) return "drawn";
+      if (overChannel === UNANSWERED) return "unanswered";
       return overChannel ? "run" : "lost";
     };
-    const waitStep = (): "wait" | "lost" | "run" | "drawn" => {
+    const waitStep = (): "wait" | "lost" | "run" | "unanswered" => {
       if (press.after && !press.after.ended) return "wait";
       if (channel) return channelStep();
       const found = countFrame();
@@ -224,9 +276,8 @@ export function createPreviewGestureStarts(
       if (found === 0 || settledFrames > MAX_SETTLED_WAIT_FRAMES) return "lost";
       return overdue || shownFrames >= 2 ? "run" : "wait";
     };
-    const startsFrom = (step: "lost" | "run" | "drawn"): OverChannel | undefined | false => {
-      if (step === "lost") return false;
-      if (step === "drawn") return drawn() ?? false;
+    const startsFrom = (step: "lost" | "run" | "unanswered"): OverChannel | undefined | false => {
+      if (step !== "run") return false;
       return typeof overChannel === "object" && overChannel ? overChannel : undefined;
     };
     const poll = () => {
@@ -237,8 +288,13 @@ export function createPreviewGestureStarts(
         return;
       }
       endWaitingPress(press, !!channel);
-      const replayed = replay(startsFrom(step));
-      outline.replayEnded(replayed && channel ? opts.iframeRef.current : null);
+      const read = startsFrom(step);
+      if (read === false) sayWhyNotStarted(step);
+      outline.replayEnded(replay(read) && channel ? opts.iframeRef.current : null);
+    };
+    const pollNow = () => {
+      cancelAnimationFrame(press.frame);
+      poll();
     };
     const replay = (read: ReturnType<typeof startsFrom>): boolean => {
       const pointerDown = down as unknown as React.PointerEvent<HTMLElement>;
@@ -247,7 +303,14 @@ export function createPreviewGestureStarts(
       if (press.released) releaseActiveGesture(press.released);
       return true;
     };
-    press.frame = requestAnimationFrame(poll);
+    const sayWhyNotStarted = (step: "lost" | "run" | "unanswered") => {
+      if (step !== "unanswered" || !channel) return;
+      press.refused = true;
+      press.drawBack();
+      const pressed = opts.selectionRef.current;
+      if (pressed) opts.onBlockedMoveRef.current(pressed, unansweredMoveReason(channel));
+    };
+    pollFirst(channel, press, poll);
     return true;
   };
 
@@ -277,8 +340,8 @@ export function createPreviewGestureStarts(
           const selection = shownSelection(item.selection);
           return selection ? [selection.element] : [];
         }),
-      (pressed, at, waited, overChannel) => {
-        if (!waited) return _startGroupDrag(pressed, opts, at);
+      (pressed, at, findAgain, overChannel) => {
+        if (!findAgain) return _startGroupDrag(pressed, opts, at);
         if (overChannel) {
           const measured = items.map((item, i) => ({ ...item, ...overChannel.shown[i]! }));
           return _startGroupDrag(
@@ -312,7 +375,6 @@ export function createPreviewGestureStarts(
           items.map((item) => ({ ...item, rect: shiftedOverlayRect(item.rect, dx, dy) })),
         ),
       () => items.map((item) => item.selection),
-      () => ({ shown: items.map(({ selection, rect }) => ({ selection, rect })) }),
     );
   };
   const startGesture = (
@@ -338,8 +400,8 @@ export function createPreviewGestureStarts(
         const shown = target && shownSelection(target);
         return shown ? [shown.element] : [];
       },
-      (pressed, at, waited, overChannel) => {
-        if (!waited) return _startGesture(kind, pressed, opts, { ...options, at });
+      (pressed, at, findAgain, overChannel) => {
+        if (!findAgain) return _startGesture(kind, pressed, opts, { ...options, at });
         const shown = overChannel ? overChannel.shown[0] : shownOnPage(target);
         return (
           !!shown &&
@@ -356,7 +418,7 @@ export function createPreviewGestureStarts(
       },
       draw,
       () => (target ? [target] : []),
-      () => (target && pressedRect ? { shown: [{ selection: target, rect: pressedRect }] } : null),
+      kind === "resize",
     );
   };
 

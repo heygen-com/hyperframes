@@ -142,18 +142,16 @@ export function useInlineTextEditing(
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [enterFromWindow]);
 
-  // Both script the frame's element and selection, which a sealed session keeps in the frame.
-  const liveSession = inlineText.session?.sealed ? null : inlineText.session;
   return {
     editing: inlineText.session !== null,
     toolbar: (
       <>
         <InlineTextToolbar
-          session={liveSession}
+          session={inlineText.session}
           iframe={actions?.previewIframeRef?.current ?? null}
         />
         <InlineTextCaret
-          session={liveSession}
+          session={inlineText.session}
           iframe={actions?.previewIframeRef?.current ?? null}
         />
       </>

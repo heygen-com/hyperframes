@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { gsap } from "gsap";
+import { MAX_SNAPSHOT_TEXT } from "@hyperframes/core/runtime/editing-port";
 import { parseGsapScriptAcorn } from "@hyperframes/parsers/gsap-parser-acorn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeSelection } from "../../hooks/domSelectionTestHarness";
@@ -17,9 +18,11 @@ import {
   applyManualOffsetDragDraft,
   createManualOffsetDragMember,
   endManualOffsetDragMembers,
+  restoreManualOffsetDragMembers,
   type ManualOffsetDragMember,
 } from "./manualOffsetDrag";
 import { armPreviewDraftEnd, drawPreviewDraft, endPreviewDraft } from "./previewDrafts";
+import { manualOffsetMoveRevert } from "./gestureUndoRevert";
 import { patchSealedPreview } from "../../hooks/sealedTweenPatch";
 import { takePreviewTicket } from "../../utils/sealedPreviewLedger";
 import { previewAnswer, previewRequest } from "../../player/lib/previewChannel";
@@ -49,9 +52,9 @@ ${tweens}
 window.__timelines["main"] = tl;`;
 const MOVES_BOX = `tl.to("#box", { x: 200, y: 80, duration: 1, ease: "none" }, 0);`;
 const SCRIPT = timeline(MOVES_BOX);
-// Split-text output: more tween targets than the frame's GSAP snapshot carries, so Studio gets none.
-const SPLIT_TEXT = `tl.to(".c", { opacity: 0, stagger: 0.001 }, 0);`;
-const SPANS = '<span class="c"></span>'.repeat(600);
+// A value past the text bound the frame's GSAP snapshot carries, so Studio gets none.
+const SPLIT_TEXT = `tl.set(".c", { attr: { "data-t": "${"t".repeat(MAX_SNAPSHOT_TEXT + 1)}" } }, 0);`;
+const SPANS = '<span class="c"></span>';
 
 /** Frame px of a translate the draft drew, e.g. "calc(0px + 20px) calc(0px + 0px)". */
 const drawnTranslate = (box: HTMLElement) =>
@@ -152,14 +155,8 @@ const press = () =>
     currentTarget: { setPointerCapture() {} },
   }) as unknown as React.PointerEvent<HTMLElement>;
 
-/** Presses the box on a sealed frame, drags it 10 page px right and lets go, as the overlay does. */
-async function dragBoxOnSealedFrame(
-  script: string,
-  beforePress?: (iframe: HTMLIFrameElement) => void,
-  beforeEnd?: (standIn: Element, member: ManualOffsetDragMember) => void,
-  save?: (iframe: HTMLIFrameElement, standIn: Element) => Promise<unknown>,
-) {
-  const box = document.getElementById("box")!;
+/** Presses the box on a sealed frame, as the overlay does. */
+async function pressBoxOnSealedFrame(beforePress?: (iframe: HTMLIFrameElement) => void) {
   const iframe = opaqueFrame();
   beforePress?.(iframe);
   const handle = (await queryPreviewElements(iframe, "#box"))!.matches[0]!.handle;
@@ -171,10 +168,23 @@ async function dragBoxOnSealedFrame(
   const started = startGesture("drag", press(), opts, { selection, rect, start, snap: read!.snap });
   expect(opts.onBlockedMoveRef.current).not.toHaveBeenCalled();
   const member = opts.gestureRef.current!.pathOffsetMember!;
+  return { iframe, standIn, selection, start, started, member };
+}
+
+/** Presses the box on a sealed frame, drags it 10 page px right and lets go, as the overlay does. */
+async function dragBoxOnSealedFrame(
+  script: string,
+  beforePress?: (iframe: HTMLIFrameElement) => void,
+  beforeEnd?: (standIn: Element, member: ManualOffsetDragMember) => void,
+  save?: (iframe: HTMLIFrameElement, standIn: Element) => Promise<unknown>,
+) {
+  const box = document.getElementById("box")!;
+  const { iframe, standIn, selection, start, started, member } =
+    await pressBoxOnSealedFrame(beforePress);
 
   // A page px is two frame px: the frame shows 1920 px in 960.
   applyManualOffsetDragDraft(member, 10, 0);
-  await vi.waitFor(() => expect(drawnAt(box)).toEqual({ x: 120, y: 40 }));
+  await vi.waitFor(() => expect(drawnAt(box)).toEqual({ x: start.gsap!.x + 20, y: start.gsap!.y }));
 
   const offset = applyManualOffsetDragCommit(member, 10, 0);
   const commit = vi.fn(async () => undefined);
@@ -202,6 +212,82 @@ it("ends a sealed drag on GSAP's route without its drawn translate, so the saved
   await dragBoxOnSealedFrame(SCRIPT);
 
   await vi.waitFor(() => expect(document.getElementById("box")!.style.translate).toBe(""));
+});
+
+// fails without the fix: a sealed drag on GSAP's route left its offset on Studio's stand-in, the next gesture counted
+// from it, and a second scale resize of the layer saved its position that far off.
+it("leaves no Studio offset on the stand-in once a sealed drag ends on GSAP's route", async () => {
+  mount(SCRIPT);
+  const { standIn } = await dragBoxOnSealedFrame(SCRIPT);
+
+  expect((standIn as HTMLElement).style.getPropertyValue("--hf-studio-offset-x")).toBe("");
+});
+
+const writes = (box: HTMLElement) => [box.style.transform, box.style.translate];
+
+// fails without the fix: the sealed draft drew a CSS translate on top of GSAP's, at another precision than the x/y an
+// open preview's drag gives GSAP, so a sealed drop point and the x it saved came out 0.001 px off.
+it("draws a sealed drag of a GSAP-held layer with the writes an open preview's drag makes", async () => {
+  mount(SCRIPT);
+  let sealed: string[] = [];
+  await dragBoxOnSealedFrame(SCRIPT, undefined, () => (sealed = writes(box())));
+  mount(SCRIPT);
+  const rect = { left: 300, top: 200, width: 100, height: 50, editScaleX: 1, editScaleY: 1 };
+  const element = box();
+  const open = createManualOffsetDragMember({
+    key: "box",
+    selection: makeSelection("box", element),
+    element,
+    rect,
+    gesture: "drag",
+  });
+  if (!open.ok) throw new Error("no open member");
+  applyManualOffsetDragDraft(open.member, 20, 0);
+  expect(writes(element)).toEqual(sealed);
+});
+
+/** The frame's writes for a drag of `frameDx` frame px, sealed then open: a page px is two frame px sealed. */
+async function sealedAndOpenWrites(script: string, frameDx: number) {
+  mount(script);
+  const { member } = await pressBoxOnSealedFrame();
+  const from = drawnAt(box()).x;
+  applyManualOffsetDragDraft(member, frameDx / 2, 0);
+  await vi.waitFor(() => expect(drawnAt(box()).x).toBeGreaterThan(from + frameDx - 1));
+  const sealed = [writes(box()), drawnAt(box())];
+  mount(script);
+  const element = box();
+  const rect = { left: 300, top: 200, width: 100, height: 50, editScaleX: 1, editScaleY: 1 };
+  const selection = makeSelection("box", element);
+  const open = createManualOffsetDragMember({
+    key: "box",
+    selection,
+    element,
+    rect,
+    gesture: "drag",
+  });
+  if (!open.ok) throw new Error("no open member");
+  applyManualOffsetDragDraft(open.member, frameDx, 0);
+  return { sealed, open: [writes(element), drawnAt(element)] };
+}
+
+// fails without the fix: a sealed drag gave the frame the unrounded offset, where an open preview's drag rounds the
+// position it writes to 3 decimals, so the drawn box and the drop point measured from it came out up to 0.0005 px off.
+it.each([
+  ["a GSAP-held layer, on GSAP's route", SCRIPT],
+  ["a layer GSAP leaves alone, on its own translate", timeline("")],
+])("draws a sealed drag of %s at the position an open drag rounds to", async (_name, script) => {
+  const { sealed, open } = await sealedAndOpenWrites(script, 20.00074);
+  expect(sealed[1]).toEqual(open[1]);
+});
+
+it("puts a cancelled sealed drag of a GSAP-held layer back where GSAP had it", async () => {
+  mount(SCRIPT);
+  await dragBoxOnSealedFrame(SCRIPT, undefined, (_standIn, member) =>
+    restoreManualOffsetDragMembers([member]),
+  );
+  await vi.waitFor(() =>
+    expect([box().style.translate, drawnAt(box())]).toEqual(["", { x: 100, y: 40 }]),
+  );
 });
 
 // fails without the fix: ending the draft on GSAP's route took back the size a resize had drawn too.
@@ -232,7 +318,7 @@ it("drags a layer its tween moves in a sealed preview: it moves live and saves a
   mount(SCRIPT);
   const { started, start, anim, outcome, commit } = await dragBoxOnSealedFrame(SCRIPT);
 
-  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true });
+  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true, drawsTranslate: true });
   expect(started).toBe(true);
   expect(outcome).toEqual({ status: "persisted" });
   expect(commit).toHaveBeenCalledTimes(1);
@@ -278,7 +364,7 @@ it("saves nothing for a moving layer when the sealed preview's tweens can't be r
   mount(script, SPANS);
   const { start, outcome, commit } = await dragBoxOnSealedFrame(script);
 
-  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true });
+  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true, drawsTranslate: true });
   // Routed without the frame's tweens, the move would save a `set` that pins the layer.
   expect(outcome).toEqual({
     status: "blocked",
@@ -293,7 +379,7 @@ it("still saves a layer GSAP only holds when the sealed preview's tweens can't b
   mount(script, SPANS);
   const { start, outcome, commit } = await dragBoxOnSealedFrame(script);
 
-  expect(start.gsap).toEqual({ x: 100, y: 40, moving: false });
+  expect(start.gsap).toEqual({ x: 100, y: 40, moving: false, drawsTranslate: true });
   expect(outcome).toEqual({ status: "persisted" });
   expect(commit).toHaveBeenCalledTimes(1);
   // The hold's own `set` takes the new place, as when the frame's tweens are read.
@@ -323,7 +409,7 @@ it("a resize in a sealed preview keeps the anchor of a layer its tween moves on 
     start,
   });
 
-  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true });
+  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true, drawsTranslate: true });
   expect(result.ok && result.member.plainTranslate).toBe(false);
 });
 
@@ -451,7 +537,7 @@ it("keeps a sealed element's move start when GSAP's rotation is out of range, an
   const overlay = sized(document.createElement("div"), [20, 10, 1200, 800]);
   const { start } = (await measurePreviewGestureStart(iframe, overlay, [handle]))!.elements[0]!;
 
-  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true });
+  expect(start.gsap).toEqual({ x: 100, y: 40, moving: true, drawsTranslate: true });
   expect(start.gsapRotation).toBeUndefined();
 });
 
@@ -490,7 +576,7 @@ it("a sealed move's save ends its draft in the same frame message, and the teard
   const { iframe } = await dragBoxOnSealedFrame(SCRIPT, undefined, undefined, async (frame) => {
     await savePosition({ kind: "global-set", props: { x: 110, y: 40 } })(frame);
     const box = document.getElementById("box")!;
-    expect([box.style.translate, drawnAt(box)]).toEqual(["", { x: 110, y: 40 }]);
+    expect([box.style.translate, drawnAt(box)]).toEqual(["none", { x: 110, y: 40 }]);
   });
   const [[, , params]] = patchRequests() as unknown as [
     [unknown, unknown, { endsDrafts?: unknown[] }],
@@ -500,6 +586,31 @@ it("a sealed move's save ends its draft in the same frame message, and the teard
   expect(draftEnds()).toEqual([]);
   expect(iframe).toBeDefined();
 });
+
+// fails without the fix: the undo's redraw on GSAP's route sent the press position (the stand-in keeps no path offset
+// there), and skipped a draft of (0, 0) as a relative move of nothing; the layer stayed where the undo had put it.
+it.each([
+  [
+    "(0, 0)",
+    timeline(`tl.to("#box", { x: -40, y: 0, duration: 1, ease: "none" }, 0);`),
+    { x: -20, y: 0 },
+  ],
+  ["(120, 40)", SCRIPT, { x: 100, y: 40 }],
+])(
+  "puts a sealed GSAP move that ended at %s back there when its undo does not go through",
+  async (_name, script, start) => {
+    mount(script);
+    const { member } = await dragBoxOnSealedFrame(script);
+    const box = document.getElementById("box")!;
+    const end = { x: start.x + 20, y: start.y };
+    await vi.waitFor(() => expect(drawnAt(box)).toEqual(end));
+    const putBack = manualOffsetMoveRevert([member])();
+    // The undo's write reaching the frame, which the redraw must paint over.
+    gsap.set(box, start);
+    putBack();
+    await vi.waitFor(() => expect(drawnAt(box)).toEqual(end));
+  },
+);
 
 // fails without the fix: a gesture with no save ended its draft as {translate:null} then {end:keep}, two messages.
 it("a sealed move with no save ends its draft once, as one end", async () => {
@@ -545,12 +656,14 @@ describe("a newer gesture that takes the element before the older save lands", (
     });
   });
 
+  // The box's tween starts after the playhead, so the older save's base set is what the frame shows there.
   it("puts a cancelled regrab back where the older save left it, not where the older drag began", async () => {
-    mount(SCRIPT);
-    await dragBoxOnSealedFrame(SCRIPT, undefined, regrab(7), async (iframe, standIn) => {
+    const later = timeline(`tl.to("#box", { x: 200, y: 80, duration: 1, ease: "none" }, 5);`);
+    mount(later);
+    await dragBoxOnSealedFrame(later, undefined, regrab(7), async (iframe, standIn) => {
       await savePosition({ kind: "global-set", props: { x: 110, y: 40 } })(iframe);
       endPreviewDraft(standIn, "restore");
-      await vi.waitFor(() => expect(box().style.translate).toBe(""));
+      await vi.waitFor(() => expect(box().style.translate).toBe("none"));
       expect(drawnAt(box())).toEqual({ x: 110, y: 40 });
     });
   });
@@ -593,7 +706,7 @@ describe("a newer gesture that takes the element before the older save lands", (
       armPreviewDraftEnd(standIn, "#box");
       await savePosition({ kind: "global-set", props: { x: 110, y: 40 } })(iframe);
       expect(savedEnds()).toEqual([expect.objectContaining({ end: "keep-size" })]);
-      expect([box().style.translate, drawnAt(box())]).toEqual(["", { x: 110, y: 40 }]);
+      expect([box().style.translate, drawnAt(box())]).toEqual(["none", { x: 110, y: 40 }]);
     });
   });
 });

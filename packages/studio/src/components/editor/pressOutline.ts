@@ -7,16 +7,25 @@ import { previewDraftsSent } from "./previewDrafts";
 
 type OutlineRefs = Pick<
   UseDomEditOverlayGesturesOptions,
-  "boxRef" | "rafPausedRef" | "iframeRef" | "waitingPressRef"
+  "boxRef" | "rafPausedRef" | "iframeRef" | "waitingPressRef" | "gestureRef" | "groupGestureRef"
 >;
 type ReplayDrawWait = { frame: HTMLIFrameElement };
+type PressWait = "frame" | "save";
 
-function createPressOutline({ boxRef, rafPausedRef, iframeRef, waitingPressRef }: OutlineRefs) {
+function createPressOutline({
+  boxRef,
+  rafPausedRef,
+  iframeRef,
+  waitingPressRef,
+  gestureRef,
+  groupGestureRef,
+}: OutlineRefs) {
   let drawWait: ReplayDrawWait | null = null;
+  const heldDragDrawsBox = () => !!(gestureRef.current || groupGestureRef.current);
   const idle = () => {
     drawWait = null;
     boxRef.current?.removeAttribute(PRESS_WAITING_ATTR);
-    rafPausedRef.current = false;
+    rafPausedRef.current = heldDragDrawsBox();
   };
   const confirm = (wait: ReplayDrawWait): void =>
     void previewDraftsSent(wait.frame).then(() => {
@@ -30,9 +39,9 @@ function createPressOutline({ boxRef, rafPausedRef, iframeRef, waitingPressRef }
     });
   return {
     idle,
-    waitOnSave() {
+    waitOnSave(reason: PressWait) {
       drawWait = null;
-      boxRef.current?.setAttribute(PRESS_WAITING_ATTR, "true");
+      boxRef.current?.setAttribute(PRESS_WAITING_ATTR, reason);
       rafPausedRef.current = true;
     },
     /** A replay ended: `drewIn` is the sealed frame its draws went to, null if none. */

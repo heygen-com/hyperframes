@@ -11,7 +11,7 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import AdmZip from "adm-zip";
 import type { Ignore } from "ignore";
 import { projectIgnore } from "@hyperframes/lint";
@@ -322,9 +322,9 @@ export function uploadTimeoutMs(byteLength: number): number {
   );
 }
 
-// Absolute, non-negotiable exclusions only — anything a `.hyperframesignore`
-// negation rule should be able to override (including dot-prefixed paths;
-// see projectIgnore) must go through the ignore matcher instead of
+// Folders the walk skips whole; a file the film names is judged by referencedFileLeftOut instead.
+// Anything a `.hyperframesignore` negation rule should be able to override (including dot-prefixed
+// paths; see projectIgnore) must go through the ignore matcher instead of
 // short-circuiting here.
 function shouldIgnoreSegment(segment: string): boolean {
   return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment);
@@ -544,12 +544,7 @@ function addExternalAsset(
 }
 
 function staysOut(ctx: ExternalAssetContext, rel: string): boolean {
-  return (
-    !rel ||
-    ctx.fileContents.has(rel) ||
-    ctx.walkedLeftOut.has(rel) ||
-    rel.split("/").some(shouldIgnoreSegment)
-  );
+  return !rel || ctx.fileContents.has(rel) || ctx.walkedLeftOut.has(rel);
 }
 
 const loadableReference = (absProjectDir: string, absPath: string): boolean =>
@@ -581,30 +576,37 @@ function linkOutsideApproved(
   return onOutsideFile(outsideFileReference(absProjectDir, file, file, absPath)) !== false;
 }
 
-/** Ships a referenced in-project file the ignore rules skipped, resolved from its folder or the root. */
+function includeCandidateOnDisk(
+  ctx: ExternalAssetContext,
+  entryPath: string,
+  rawPath: string,
+  absPath: string,
+): boolean {
+  const rel = archiveKey(relative(ctx.absProjectDir, absPath).replaceAll("\\", "/"));
+  if (staysOutOrUnreadable(ctx, entryPath, rawPath, absPath, rel)) return true;
+  if (!existsSync(absPath)) return isPrivateCompositionFile(ctx.absProjectDir, absPath);
+  if (!statSync(absPath).isFile()) return true;
+  const reason = referencedFileLeftOut(ctx, entryPath, rel, absPath);
+  if (reason) leaveOut(ctx, entryPath, rawPath, absPath, reason);
+  else stageReferenced(ctx, entryPath, rawPath, absPath, rel);
+  return true;
+}
+
+/** Ships a referenced in-project file the ignore rules skipped, from its folder or the root; false if absent. */
 function includeReferencedProjectFile(
   ctx: ExternalAssetContext,
   resolvedPath: string,
+  name: string,
   rawPath: string,
   requireOnDisk: boolean,
   entryPath: string,
-): void {
-  const fromRoot = resolve(ctx.absProjectDir, rawPath);
-  for (const candidate of [resolvedPath, fromRoot]) {
-    const absPath = candidate.replace(/[?#].*$/, "");
-    if (!isPathInside(absPath, ctx.absProjectDir)) continue;
-    const rel = archiveKey(relative(ctx.absProjectDir, absPath).replaceAll("\\", "/"));
-    if (staysOutOrUnreadable(ctx, entryPath, rawPath, absPath, rel)) return;
-    if (!existsSync(absPath)) {
-      if (isPrivateCompositionFile(ctx.absProjectDir, absPath)) return;
-      continue;
-    }
-    if (!statSync(absPath).isFile()) return;
-    const reason = referencedFileLeftOut(ctx, entryPath, rel, absPath);
-    if (reason) return leaveOut(ctx, entryPath, rawPath, absPath, reason);
-    return stageReferenced(ctx, entryPath, rawPath, absPath, rel);
-  }
-  if (!requireOnDisk) return;
+): boolean {
+  const candidates = [resolvedPath, resolve(ctx.absProjectDir, name)].filter((absPath) =>
+    isPathInside(absPath, ctx.absProjectDir),
+  );
+  if (candidates.some((absPath) => includeCandidateOnDisk(ctx, entryPath, rawPath, absPath)))
+    return true;
+  if (!requireOnDisk) return false;
   throw new Error(`The composition references "${rawPath}", which is not in the project folder.`);
 }
 
@@ -705,17 +707,34 @@ function outsideFileLeftOutReason(
   return isUploadedOutsideFileType(absPath) ? null : "file_type";
 }
 
+type TargetOptions = {
+  name: string;
+  entryPath: string;
+  requireOnDisk: boolean;
+  filesystemPath: boolean;
+};
+
+/** An in-project path's target, or undefined when this spelling is not on disk and the next one should be tried. */
+function projectTargetOf(
+  ctx: ExternalAssetContext,
+  absPath: string,
+  rawPath: string,
+  { name, entryPath, requireOnDisk, filesystemPath }: TargetOptions,
+): string | null | undefined {
+  if (!includeReferencedProjectFile(ctx, absPath, name, rawPath, requireOnDisk, entryPath))
+    return undefined;
+  return filesystemPath ? relativeToProject(ctx, absPath) : null;
+}
+
 function archiveTargetOf(
   ctx: ExternalAssetContext,
   absPath: string,
   rawPath: string,
-  options: { entryPath: string; requireOnDisk: boolean; filesystemPath: boolean },
+  options: TargetOptions,
 ): string | null | undefined {
   if (leftOnAnotherNetworkRoot(ctx, options.entryPath, rawPath, absPath)) return null;
-  if (isPathInside(absPath, ctx.absProjectDir)) {
-    includeReferencedProjectFile(ctx, absPath, rawPath, options.requireOnDisk, options.entryPath);
-    return options.filesystemPath ? relativeToProject(ctx, absPath) : null;
-  }
+  if (isPathInside(absPath, ctx.absProjectDir))
+    return projectTargetOf(ctx, absPath, rawPath, options);
   if (ctx.received(options.entryPath)) {
     leaveOut(ctx, options.entryPath, rawPath, absPath, "received");
     return undefined;
@@ -758,14 +777,18 @@ function tryResolveExternal(
 ): string | null {
   const filesystemPath = isAbsolute(rawPath) && !rawPath.startsWith("//");
   if (isNonRelativeUrl(rawPath) && !filesystemPath) return null;
-  const [path, suffix] = filesystemPath ? splitPathSuffix(rawPath) : [rawPath, ""];
-  for (const variant of decodeUrlPathVariants(path)) {
-    const target = archiveTargetOf(ctx, resolve(referrerAbsDir, variant), rawPath, {
+  const [path, suffix] = splitPathSuffix(rawPath);
+  const spellings: [string, string][] = decodeUrlPathVariants(path).map((name) => [name, suffix]);
+  if (suffix)
+    spellings.push(...decodeUrlPathVariants(rawPath).map((name): [string, string] => [name, ""]));
+  for (const [i, [name, after]] of spellings.entries()) {
+    const target = archiveTargetOf(ctx, resolve(referrerAbsDir, name), rawPath, {
+      name,
       entryPath,
-      requireOnDisk,
+      requireOnDisk: requireOnDisk && i === spellings.length - 1,
       filesystemPath,
     });
-    if (target !== undefined) return target && target + suffix;
+    if (target !== undefined) return target && target + after;
   }
   return null;
 }
@@ -976,7 +999,7 @@ export function localizeExternalAssets(
     filmPages: filmPagesOf(absProjectDir, fileContents, entry),
   };
 
-  for (const [entryPath, content] of [...fileContents.entries()]) {
+  for (const [entryPath, content] of fileContents) {
     if (entryPath.startsWith(EXT_ASSETS_PREFIX + "/") || !Buffer.isBuffer(content)) continue;
     if (entryPath.endsWith(".html") || entryPath.endsWith(".htm")) {
       localizeHtmlEntry(ctx, entryPath, content);

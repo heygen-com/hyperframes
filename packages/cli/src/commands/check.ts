@@ -229,7 +229,7 @@ const CHECK_COMMAND_ARGS = {
   "max-transition-samples": {
     type: "string",
     description:
-      "Optional cap on transition-derived samples; when it truncates, the omitted count is reported (default: unlimited)",
+      "Cap on transition-derived samples; when it truncates, the omitted count is reported (default: 1000)",
   },
   "max-issues": {
     type: "string",
@@ -271,7 +271,7 @@ const CHECK_COMMAND_ARGS = {
   craft: {
     type: "boolean",
     description:
-      "Run the craft pass (dead stretches, unread lines, silent films; enabled by default). --no-craft skips it, e.g. for a render preflight",
+      "Run the craft pass (dead stretches, blank stretches, unread lines, silent films; enabled by default). --no-craft skips it, e.g. for a render preflight",
     default: true,
   },
   strict: {
@@ -795,7 +795,7 @@ function printHumanReport(report: CheckReport): void {
     console.log(
       `Scope: ${report.scope.range ? report.scope.range.join("–") + "s" : "full timeline"}; ${report.scope.hiddenFindings} findings hidden by component filter. Counts/status include hidden findings.`,
     );
-    for (const note of report.scope.notes) console.log(note);
+    for (const note of report.scope.notes) console.log(terminalLines(note));
   }
   printSection("Lint", report.lint);
   if (report.browserSkipped) {

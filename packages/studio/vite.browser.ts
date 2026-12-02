@@ -35,6 +35,8 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
     try {
       browser = await puppeteer.default.launch({
         headless: true,
+        // Over a pipe, Chrome exits with this process however it dies; over a websocket it outlived a killed server.
+        pipe: true,
         executablePath,
         args: [
           "--no-sandbox",
@@ -61,6 +63,16 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
   } finally {
     if (browserLaunch === launch) browserLaunch = null;
   }
+}
+
+/** Closes the shared Chrome, or the one still launching; the next thumbnail starts a new one. */
+export async function closeSharedBrowser(): Promise<void> {
+  const launching = browserLaunch;
+  const open = browser;
+  browser = null;
+  browserLaunch = null;
+  const started = open ?? (await launching?.catch(() => null));
+  await started?.close().catch(() => started.process()?.kill("SIGKILL"));
 }
 
 async function applyStudioRenderBodyScriptsToThumbnailPage(

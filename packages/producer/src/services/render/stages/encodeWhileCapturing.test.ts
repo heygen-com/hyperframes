@@ -1,16 +1,14 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getFfmpegBinary } from "@hyperframes/engine";
 import {
   canEncodeWhileCapturing,
   encodeWhileCapturing,
-  overlapEncoderThreads,
   runEncodeStage,
-  videoEncoderOptions,
   type EncodeStageInput,
 } from "./encodeStage.js";
 
@@ -85,6 +83,20 @@ function makeInput(root: string, framesDir: string, videoOnlyName: string): Enco
   };
 }
 
+/** Linux only: the pid of the ffmpeg whose command line names `outputPath`. */
+function ffmpegWriting(outputPath: string): number | undefined {
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const args = readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0");
+      if (args.includes(outputPath)) return Number(entry);
+    } catch {
+      // the process exited between readdir and read
+    }
+  }
+  return undefined;
+}
+
 async function until(condition: () => boolean) {
   const deadline = Date.now() + 20_000;
   while (!condition()) {
@@ -104,23 +116,6 @@ describe("encodeWhileCapturing", () => {
     expect(
       canEncodeWhileCapturing({ ...input, lockGopForChunkConcat: true, gopSize: FRAMES }, 4, 8),
     ).toBe(true);
-  });
-
-  it("caps the software encoder to the cores capture leaves free", () => {
-    expect(overlapEncoderThreads(4, 8)).toBe(4);
-    expect(overlapEncoderThreads(6, 8)).toBe(2);
-    expect(overlapEncoderThreads(7, 8)).toBe(1);
-    // Never zero, even when the caller passes every core to capture.
-    expect(overlapEncoderThreads(8, 8)).toBe(1);
-
-    const input = makeInput("/r", "/r/frames", "v.mp4");
-    expect(
-      videoEncoderOptions(input, { vp9CpuUsed: undefined }, overlapEncoderThreads(6, 8)),
-    ).toMatchObject({ softwareEncoderThreads: 2 });
-    // The post-capture encode keeps the encoder default (all usable cores).
-    expect(videoEncoderOptions(input, { vp9CpuUsed: undefined })).toMatchObject({
-      softwareEncoderThreads: undefined,
-    });
   });
 
   it("encodes a closed-GOP distributed chunk byte-identical to the encode after capture", async () => {
@@ -167,6 +162,24 @@ describe("encodeWhileCapturing", () => {
     await runEncodeStage(makeInput(root, framesDir, "after.mp4"));
     expect(sha(join(root, "overlap.mp4"))).toBe(sha(join(root, "after.mp4")));
   });
+
+  // Relative to this process, the capture's stand-in: a runner already below normal still checks the step.
+  it.runIf(process.platform === "linux" && getPriority() < 19)(
+    "runs its encoder below the capture's priority",
+    async () => {
+      const capture = getPriority();
+      const { root, framesDir, landed } = captureToWorkerDirs();
+      const input = makeInput(root, framesDir, "overlap.mp4");
+      const overlap = encodeWhileCapturing(input, FRAMES);
+      overlap.onFrameLanded(landed[0]!);
+      await until(() => overlap.framesFed === 1);
+      const pid = ffmpegWriting(input.videoOnlyPath);
+      const priority = pid === undefined ? undefined : getPriority(pid);
+      await overlap.abort();
+      expect(pid).toBeTypeOf("number");
+      expect(priority).toBeGreaterThan(capture);
+    },
+  );
 
   it("abort stops an encoder still waiting on frames", async () => {
     const { root, framesDir, landed } = captureToWorkerDirs();
