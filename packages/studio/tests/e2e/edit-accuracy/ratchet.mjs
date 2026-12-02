@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Edit accuracy gate against the base branch's baseline.json; smoothness is reported, never gated.
 // `flipped <base> <results>` lists cases to re-run twice; `gate [--shards n] [--base-run results]... <base> <head>
-// <out> <results...>` judges 2 of 3; a case the base build's runs also miss must miss at least twice more. A case whose runs disagree is listed as unstable. A newly passing case is reported, never gated.
+// <out> <results...>` judges 2 of 3; a case the base build's runs also miss must miss at least twice more.
+// A case whose runs disagree is listed as unstable. A newly passing case is reported, never gated.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
