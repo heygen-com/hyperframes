@@ -215,7 +215,6 @@ export function pageFile(path: string, frames: string): PageFile | null {
   return servedFile(path, frames, PAGE);
 }
 
-/** What a reading page asks its origin for: the page itself, MediaPipe's files, a frame, or what `more` serves. */
 export function servedFile(
   path: string,
   frames: string,
@@ -236,7 +235,6 @@ function answer(request: HTTPRequest, frames: string): void {
   answerWith(request, url.origin === ORIGIN ? pageFile(url.pathname, frames) : null);
 }
 
-/** Answers a reading page's request with `hit`, or refuses it. */
 export function answerWith(request: HTTPRequest, hit: PageFile | null): void {
   const sent = hit
     ? request.respond({

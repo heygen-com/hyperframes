@@ -79,6 +79,7 @@ async function probed(project: string, src: string): Promise<Omit<Clip, "tag">> 
     "-show_format",
     "-of",
     "json",
+    "--",
     path,
   ]);
   const told = objectOf(JSON.parse(stdout.toString()));
@@ -341,6 +342,7 @@ export async function ownStills(folder: string, clip: Clip): Promise<void> {
           "stream=width,height",
           "-of",
           "csv=p=0:s=x",
+          "--",
           file,
         ])
       ).stdout

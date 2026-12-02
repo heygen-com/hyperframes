@@ -1,3 +1,4 @@
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { AskError, HttpAsker } from "../../auto/ask.js";
@@ -53,19 +54,23 @@ export default defineCommand({
     const library = resolve(String(args.library));
     const tell = (event: Event | { type: "error"; code: string; message: string }) => {
       if (json) console.log(JSON.stringify(event));
-      else if (event.type === "step") console.error(event.message);
+      else if (event.type === "step") console.error(terminalText(event.message));
       else if (event.type === "done")
         console.log(
-          [
-            `Done: ${event.captions} captions and ${event.effects.length} effects are on the timeline.`,
-            ...event.effects.map((e) => `${e.start.toFixed(1)}-${e.end.toFixed(1)} s ${e.effect}`),
-            ...event.left_out.map(
-              (e) =>
-                `left out: ${e.start.toFixed(1)}-${e.end.toFixed(1)} s ${e.effect}: ${e.reason}`,
-            ),
-          ].join("\n"),
+          terminalLines(
+            [
+              `Done: ${event.captions} captions and ${event.effects.length} effects are on the timeline.`,
+              ...event.effects.map(
+                (e) => `${e.start.toFixed(1)}-${e.end.toFixed(1)} s ${e.effect}`,
+              ),
+              ...event.left_out.map(
+                (e) =>
+                  `left out: ${e.start.toFixed(1)}-${e.end.toFixed(1)} s ${e.effect}: ${e.reason}`,
+              ),
+            ].join("\n"),
+          ),
         );
-      else if (event.type === "error") console.error(event.message);
+      else if (event.type === "error") console.error(terminalText(event.message));
     };
     let work: Work | null = null;
     try {
@@ -78,7 +83,7 @@ export default defineCommand({
           run_id: randomUUID(),
           ...(args.style ? { style: String(args.style) } : {}),
         },
-        (message) => console.error(message),
+        (message) => console.error(terminalText(message)),
       );
       await run(work, new HttpAsker(), tell, {
         note: String(args.note ?? ""),

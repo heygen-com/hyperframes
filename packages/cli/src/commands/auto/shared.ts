@@ -1,5 +1,6 @@
 // What every `hyperframes auto` step shares: one JSON object on stdout, ok or refused with the reason a model is told, and
 // progress on stderr.
+import { terminalText } from "@hyperframes/core";
 import { Refused } from "../../auto/clip.js";
 import { Work } from "../../auto/work.js";
 import { failCommand } from "../../utils/commandResult.js";
@@ -17,7 +18,7 @@ export const jsonArg = {
   default: false,
 } as const;
 
-const status = (message: string) => console.error(message);
+const status = (message: string) => console.error(terminalText(message));
 
 /** Runs one step on a work folder; a refusal is an answer the model is asked again with. */
 export async function runStep(

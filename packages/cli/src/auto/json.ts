@@ -21,14 +21,13 @@ export const listOf = (value: unknown): Json[] => (Array.isArray(value) ? value 
 
 export const clone = <T extends Json>(value: T): T => structuredClone(value);
 
-/** Rounded to `digits` decimals, as the old code wrote numbers. */
 export const round = (value: number, digits = 3): number =>
   Math.round(value * 10 ** digits) / 10 ** digits;
 
-/** A number written as the old code wrote it: at most three decimals, no trailing zeros. */
+/** At most three decimals, no trailing zeros. */
 export const numberText = (value: number): string => String(round(value, 3));
 
-/** Python's `f"{x:g}"`, for the texts the plugin's own code wrote. */
+/** Python's `f"{x:g}"`. */
 export function g(value: number): string {
   if (value === 0) return "0";
   const exponent = Math.floor(Math.log10(Math.abs(value)));
@@ -50,7 +49,6 @@ export function jsonIn(text: string): Json {
   return JSON.parse(body.slice(at, last + 1));
 }
 
-/** The last item of `list` that `test` takes (Array#findLast, which ES2022 has not). */
 export function findLast<T>(list: readonly T[], test: (item: T) => boolean): T | undefined {
   for (let k = list.length - 1; k >= 0; k -= 1) if (test(list[k]!)) return list[k];
   return undefined;
