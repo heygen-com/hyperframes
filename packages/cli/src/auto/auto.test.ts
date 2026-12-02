@@ -118,15 +118,27 @@ describe("cutOutQueue", () => {
     const queue = cutOutQueue(() => now);
     queue.taken("a", 2);
     queue.taken("b", 2);
-    now = 50_000;
+    now = 140_000;
     expect(queue.stuck("a")).toBe(false);
-    now = 61_000;
+    now = 151_000;
     expect(queue.stuck("a")).toBe(true);
     queue.gone("a", true);
     expect(queue.stuck("a")).toBe(false);
     // b is measured from the moment a answered.
-    now = 100_000;
+    now = 290_000;
     expect(queue.stuck("b")).toBe(false);
+  });
+
+  it("does not let jobs HeyGen had already made cut short a new one", () => {
+    let now = 0;
+    const queue = cutOutQueue(() => now);
+    for (const id of ["old1", "old2", "old3", "new"]) queue.taken(id, 4);
+    now = 10_000;
+    for (const id of ["old1", "old2", "old3"]) queue.gone(id, true);
+    now = 90_000;
+    expect(queue.stuck("new")).toBe(false);
+    now = 140_000;
+    expect(queue.stuck("new")).toBe(false);
   });
 });
 
