@@ -27,6 +27,7 @@ import { c } from "../ui/colors.js";
 import { formatBytes } from "../ui/format.js";
 import { failCommand } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
+import { withMeta } from "../utils/updateCheck.js";
 import { fetchExplained, NetworkFailure } from "../utils/networkFailure.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import { projectConfigPath, seedProjectAuthoringSkill } from "../utils/projectConfig.js";
@@ -405,7 +406,6 @@ export function tagStyleSamplingProject(dir: string, pulled: string): void {
   }
 }
 
-/** The templates pinned in this CLI, slug order: read from the CLI itself, so listing needs no network or sign-in. */
 export function listTemplates(): { slug: string; bytes: number }[] {
   return Object.entries(TEMPLATES)
     .map(([slug, pack]) => ({ slug, bytes: pack.bytes }))
@@ -415,7 +415,7 @@ export function listTemplates(): { slug: string; bytes: number }[] {
 function printTemplates(json: boolean): void {
   const templates = listTemplates();
   if (json) {
-    console.log(JSON.stringify({ ok: true, templates }));
+    console.log(JSON.stringify(withMeta({ ok: true, templates })));
     return;
   }
   for (const { slug, bytes } of templates)
@@ -425,7 +425,6 @@ function printTemplates(json: boolean): void {
   );
 }
 
-/** Pulls one template into `dir`, printing its path, or the refusal or network failure and failing the command. */
 async function runPull(slug: string, dir: string): Promise<void> {
   try {
     const path = await pullTemplate(slug, dir);

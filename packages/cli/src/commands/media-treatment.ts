@@ -394,8 +394,6 @@ function assertKnownGradingShape(value: unknown): void {
   }
 }
 
-// The contract only checks that `preset` is a non-empty string; an unknown id
-// would be stored and then render as no preset at all. Refuse it up front.
 function assertKnownPreset(patch: unknown): void {
   const raw = typeof patch === "string" ? patch : isRecord(patch) ? patch.preset : undefined;
   if (typeof raw !== "string") return;
@@ -866,8 +864,6 @@ async function printMutation(args: MediaTreatmentCommandArgs): Promise<void> {
   }
 }
 
-// What each match's grading attribute was and is (or would be), so a dry run
-// shows the change instead of only saying one would happen.
 export function mutationDetailLines(
   targets: ReadonlyArray<{
     selectorIndex: number;

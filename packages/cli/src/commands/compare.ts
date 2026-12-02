@@ -276,11 +276,6 @@ function cleanupPreparedCompareVariants(variants: readonly PreparedCompareVarian
   }
 }
 
-/**
- * Bundle a variant the way snapshot and render do: with its fonts localized,
- * so the sheet shows each variant's own typefaces instead of a fallback sans
- * that a remote font `<link>` loses to the capture.
- */
 export async function bundleCompareVariantHtml(
   projectDir: string,
   localizeFonts?: (html: string) => Promise<string>,

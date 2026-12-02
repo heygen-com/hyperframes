@@ -223,9 +223,6 @@ export function parseGradesFile(filePath: string): GradeCompareCell[] {
   return parseGradesJson(readJsonFileText(filePath), "Grades file");
 }
 
-// `--grades` takes either a path to a JSON file or the JSON itself. A value
-// whose first non-space character opens a JSON array or object is read as
-// inline JSON; anything else is a path.
 export function isInlineGradesJson(value: string): boolean {
   const first = value.trimStart().charAt(0);
   return first === "[" || first === "{";
@@ -305,7 +302,7 @@ export function parseGradeCompareArgs(args: {
     projectDir,
     outPath,
     source: gradesArg
-      ? isInlineGradesJson(gradesArg)
+      ? isInlineGradesJson(gradesArg) && !existsSync(resolveFromBase(projectDir, gradesArg))
         ? { kind: "gradesInline", text: gradesArg }
         : { kind: "grades", path: resolveFromBase(projectDir, gradesArg) }
       : { kind: "luts", value: lutsArg ?? "" },

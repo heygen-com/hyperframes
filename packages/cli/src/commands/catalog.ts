@@ -441,8 +441,6 @@ export default defineCommand({
         searched.missing > 0
           ? ` · ${searched.missing} ranked ${searched.missing === 1 ? "move" : "moves"} not in this registry`
           : "";
-      // Meaning search ranks every move and shows the best few, so its count is
-      // a cut, not a match count; word matching shows every move that matched.
       const shown =
         searched.localMode === "local-model"
           ? `top ${matching.length} of ${tagged.length} moves`
@@ -457,8 +455,6 @@ export default defineCommand({
           args["on-device"] === true
             ? "The published index is behind this registry."
             : "Re-run with --on-device to refresh it.";
-        // Counted against the whole registry, which a --type or --tag filter
-        // makes a different total from the line above, so say which.
         const of =
           tagged.length === registryNames.size
             ? `${registryNames.size} moves`
@@ -704,19 +700,9 @@ async function applySearch<
   };
 }
 
-/** How many results meaning search shows: it ranks every move, so the list is cut, not matched. */
 const ON_DEVICE_SHOWN = 25;
 
-/**
- * Put moves whose NAME the query spells first, then names that start with it,
- * then everything else in the ranker's order.
- *
- * Both rankers score descriptions too, so `catalog glitch` could list a move
- * that merely mentions glitches above the move called `glitch`, and a name an
- * author typed from memory could fall below the cut. A name typed exactly is
- * the strongest signal there is, so it wins outright, and a name match the
- * ranker left out is brought back from `pool`.
- */
+/** Exact name first, then `name-` prefixes, then the ranker's order; name matches the ranker cut come back from `pool`. */
 export function promoteNameMatches<T extends { name: string }>(
   query: string,
   ranked: readonly T[],
@@ -731,7 +717,6 @@ export function promoteNameMatches<T extends { name: string }>(
   const prefix = pool
     .filter((item) => item.name.toLowerCase().startsWith(`${spelled}-`))
     .sort((a, b) => {
-      // Keep the ranker's order among prefix matches; unranked ones go last.
       const ia = ranked.findIndex((item) => item.name === a.name);
       const ib = ranked.findIndex((item) => item.name === b.name);
       return (ia < 0 ? Infinity : ia) - (ib < 0 ? Infinity : ib) || a.name.localeCompare(b.name);

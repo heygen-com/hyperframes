@@ -107,7 +107,6 @@ async function installParakeet(json: boolean): Promise<void> {
 type ModelRow = {
   engine: "parakeet" | "whisper" | "kokoro" | "u2net" | "bge" | "mediapipe" | "opencv";
   model: string;
-  /** The command that runs this model. */
   usedBy: string;
   installed: boolean;
   runner?: ParakeetRunner;
@@ -115,13 +114,11 @@ type ModelRow = {
   unsupported?: string;
 };
 
-/** A cached file and its pinned size. */
 interface CachedFile {
   path: string;
   bytes: number;
 }
 
-/** Present at its pinned size: a cheap check that hashes nothing; the command that uses the model verifies it. */
 const allCached = (files: readonly CachedFile[]): boolean =>
   files.every(({ path, bytes }) => statSync(path, { throwIfNoEntry: false })?.size === bytes);
 
@@ -143,7 +140,6 @@ function parakeetRow(
   return row;
 }
 
-/** A model the command that needs it downloads on its first run, cached at its pinned files. */
 function downloadedRow(
   engine: ModelRow["engine"],
   model: string,

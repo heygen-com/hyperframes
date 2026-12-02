@@ -368,10 +368,10 @@ describe("add command pure helpers", () => {
         html,
       );
       expect(snip.split("\n")).toEqual([
-        "<!-- paste the markup, <style> and <script> from compositions/components/pop.html into your composition -->",
-        "<!-- then add to your GSAP timeline: -->",
-        "tl.from('.pop', { scale: 0 }, 0.2);",
-        "tl.to('.pop', { y: 4 }, 0.6);",
+        "<!-- paste the markup, <style> and <script> from compositions/components/pop.html into your composition, then add to your GSAP timeline:",
+        "  tl.from('.pop', { scale: 0 }, 0.2);",
+        "  tl.to('.pop', { y: 4 }, 0.6);",
+        "-->",
       ]);
     });
 

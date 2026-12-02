@@ -200,8 +200,6 @@ function onsetCurves({ fps, bands }: BandFrames): OnsetCurves {
       if (b < lowBands) low[f]! += rise;
     }
   }
-  // The first frame already holds half of a hit at 0 s, so it rises from the silence before the signal; capped at
-  // the strongest later rise, so a track that opens on sustained sound gets one ordinary onset, not one that swamps the rest.
   const strongestAfterFirst = (curve: Float64Array) =>
     curve.subarray(1).reduce((a, b) => Math.max(a, b), 0);
   broad[0] = Math.min(broad[0]!, strongestAfterFirst(broad));
@@ -353,10 +351,8 @@ function interpolate(xs: number[], ys: number[], x: number): number {
   return ys[ys.length - 1]!;
 }
 
-/** How far off the beat period the gap after a beat on the first frames may be before that beat counts as the sound starting. */
 const START_GRID_TOLERANCE = 0.08;
 
-/** A beat on the first frames may be only the sound starting rather than a hit: keep it only when it sits on the grid. */
 function onGridStart(frames: number[], periodAt: (frame: number) => number): number[] {
   if (frames.length < 2 || frames[0]! > 1) return frames;
   const gap = frames[1]! - frames[0]!;
@@ -491,7 +487,6 @@ function* rhythmOf(frames: BandFrames): Steps<Rhythm> {
   const { frames: beatList, local } = yield* beatFrames(curves.broad, curves.fps, period);
   const confidence = beatConfidence(clarity, onsetLift(beatList, local));
   if (beatList.length < 4 || confidence < STEADY_BEAT_CONFIDENCE) return noRhythm(confidence);
-  // A hit peaks on the frame just before it, which a hit at 0 s does not have, so frame 0 stands in for that frame.
   const times = beatList.map((f) => round(Math.max(0, (f || -1) / curves.fps + ONSET_LAG_SECONDS)));
   return { beats: { times, confidence }, downbeats: downbeatsOf(beatList, times, curves, frames) };
 }

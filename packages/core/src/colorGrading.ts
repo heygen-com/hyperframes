@@ -644,7 +644,6 @@ const PRESETS_BY_ID = new Map<string, HfColorGradingPreset>(
   HF_COLOR_GRADING_PRESETS.map((preset) => [preset.id, preset]),
 );
 
-/** True when `value` names a built-in preset (surrounding whitespace ignored). */
 export function isHfColorGradingPresetId(value: unknown): value is HfColorGradingPresetId {
   return typeof value === "string" && PRESETS_BY_ID.has(value.trim());
 }

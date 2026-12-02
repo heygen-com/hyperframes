@@ -8,7 +8,6 @@ import type { KindFeatures, KindGuess } from "@hyperframes/core/audio-analysis";
 import type { AnalyzeOptions, Analysis } from "./analyze.js";
 import type { AudioTarget } from "./targets.js";
 
-// 2: a held tone no longer has syllable-rate modulation, so kinds cached before then may call one voice.
 const CACHE_VERSION = 2;
 const MAX_ENTRY_BYTES = 64 * 1024;
 

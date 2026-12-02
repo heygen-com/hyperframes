@@ -53,13 +53,8 @@ import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
-// Instructions for coding agents at the project root (`hyperframes init`
-// scaffolds AGENTS.md and CLAUDE.md). No render reads them, so they stay out
-// of every upload. Root only, and ahead of `.hyperframesignore`, so a
-// `!/AGENTS.md` rule there still brings one back.
 const AGENT_INSTRUCTION_FILES = ["/AGENTS.md", "/CLAUDE.md", "/GEMINI.md"];
 
-/** What an upload leaves out: agent instruction files, then the project's own ignore rules. */
 function publishIgnore(projectDir: string): Ignore {
   return ignore().add(AGENT_INSTRUCTION_FILES).add(projectIgnore(projectDir));
 }

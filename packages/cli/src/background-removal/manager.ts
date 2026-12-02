@@ -88,7 +88,6 @@ export function modelPath(model: ModelId = DEFAULT_MODEL): string {
   return join(MODELS_DIR, `${model}.onnx`);
 }
 
-/** Where the model is cached, with its pinned size: what `models list` checks. */
 export function modelFiles(model: ModelId = DEFAULT_MODEL): { path: string; bytes: number }[] {
   return [{ path: modelPath(model), bytes: MODEL_PINS[model].bytes }];
 }

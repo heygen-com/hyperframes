@@ -112,11 +112,6 @@ export function previewSessionPath(projectDir: string, stateHome = defaultStateH
   return join(sessionDirectory(stateHome), `${key}.json`);
 }
 
-// A foreground preview records the port it bound here, so `--context` and
-// `--selection` find a preview started on a port outside the default scan
-// range (e.g. `preview --port 8080`). Background previews keep theirs in the
-// session record. A stale hint is harmless: every port is probed and must
-// prove it serves this project before it is used.
 function previewPortHintPath(projectDir: string, stateHome = defaultStateHome()): string {
   return previewSessionPath(projectDir, stateHome).replace(/\.json$/, ".port");
 }
@@ -126,7 +121,6 @@ function validPort(value: unknown): number | null {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
 }
 
-/** Record a running foreground preview's port; returns a cleanup that removes it. */
 export function recordPreviewPort(
   projectDir: string,
   port: number,
@@ -142,13 +136,10 @@ export function recordPreviewPort(
   return () => {
     try {
       if (readFileSync(path, "utf8").trim() === String(port)) rmSync(path, { force: true });
-    } catch {
-      // Already gone, or replaced by a newer preview's record.
-    }
+    } catch {}
   };
 }
 
-/** Ports a preview of this project recorded: the background session's and the foreground hint. */
 export function recordedPreviewPorts(projectDir: string, stateHome = defaultStateHome()): number[] {
   const ports = new Set<number>();
   try {
@@ -160,15 +151,11 @@ export function recordedPreviewPorts(projectDir: string, stateHome = defaultStat
         ? validPort(session.port)
         : null;
     if (port !== null) ports.add(port);
-  } catch {
-    // No background session for this project.
-  }
+  } catch {}
   try {
     const port = validPort(readFileSync(previewPortHintPath(projectDir, stateHome), "utf8").trim());
     if (port !== null) ports.add(port);
-  } catch {
-    // No foreground preview recorded a port.
-  }
+  } catch {}
   return [...ports];
 }
 

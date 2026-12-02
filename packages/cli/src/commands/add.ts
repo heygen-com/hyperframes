@@ -166,19 +166,25 @@ export function timelineIntegrationLines(html: string): string[] {
     .filter(Boolean);
 }
 
+const quotedAttribute = (value: string): string => value.replace(/"/g, "&quot;");
+
 function componentSnippet(relativeTarget: string, installedHtml: string | undefined): string {
   const mount = installedHtml ? componentMount(installedHtml) : null;
   if (mount) {
-    const duration = mount.duration ? ` data-duration="${mount.duration}"` : "";
+    const duration = mount.duration ? ` data-duration="${quotedAttribute(mount.duration)}"` : "";
     // The id gives Studio a stable edit target; rename it when mounting twice.
-    const id = mount.id.replace(/"/g, "&quot;");
-    return `<div id="${id}" data-composition-id="${id}" data-composition-src="${relativeTarget}"${duration}></div>`;
+    const id = quotedAttribute(mount.id);
+    return `<div id="${id}" data-composition-id="${id}" data-composition-src="${quotedAttribute(relativeTarget)}"${duration}></div>`;
   }
-  const paste = `<!-- paste the markup, <style> and <script> from ${relativeTarget} into your composition -->`;
+  const paste = `<!-- paste the markup, <style> and <script> from ${relativeTarget} into your composition`;
   const timeline = installedHtml ? timelineIntegrationLines(installedHtml) : [];
   return timeline.length > 0
-    ? [paste, "<!-- then add to your GSAP timeline: -->", ...timeline].join("\n")
-    : paste;
+    ? [
+        `${paste}, then add to your GSAP timeline:`,
+        ...timeline.map((line) => `  ${line}`),
+        "-->",
+      ].join("\n")
+    : `${paste} -->`;
 }
 
 export function buildSnippet(

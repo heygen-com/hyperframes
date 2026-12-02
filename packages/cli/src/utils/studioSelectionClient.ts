@@ -23,11 +23,6 @@ interface StudioProjectsResponse {
 
 interface FindPreviewServerOptions {
   preferredPort?: number;
-  /**
-   * Ports a preview of this project recorded (background session, foreground
-   * hint). Probed in addition to the scan, which only covers a range from the
-   * start port, so a preview started with a non-default `--port` is found.
-   */
   recordedPorts?: readonly number[];
   probe?: (port: number) => Promise<ActiveServer | null>;
 }
@@ -103,7 +98,6 @@ export async function fetchLoopback(url: string, init?: RequestInit): Promise<Re
 
 type LoopbackFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** Add servers on recorded ports the scan missed, probing each one directly. */
 async function addRecordedPortServers(
   servers: ActiveServer[],
   recordedPorts: readonly number[],
@@ -116,7 +110,6 @@ async function addRecordedPortServers(
   }
 }
 
-/** The server on the preferred port, or null; throws when the project is served only on other ports. */
 async function findServerOnPreferredPort(
   preferredPort: number,
   embeddedServers: ActiveServer[],
