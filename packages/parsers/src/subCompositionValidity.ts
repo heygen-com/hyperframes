@@ -329,62 +329,6 @@ export function holdsCompositionRoot(
   return holdsProtectedTemplate(document, el, liveRoot, options);
 }
 
-function templateHasCompositionRoot(document: Document, template: Element): boolean {
-  const sub = template.children.length > 0 ? template : templateContent(template);
-  return Boolean(sub && firstCompositionRootIn(sub, document));
-}
-
-function keepsExternallyMountedTemplates(
-  beforeDoc: Document,
-  afterDoc: Document,
-  beforeTemplates: readonly Element[],
-  afterTemplates: readonly Element[],
-  externalMountIds: ReadonlySet<string>,
-): boolean {
-  for (const tpl of beforeTemplates) {
-    const targetId = mountedTargetId(tpl);
-    if (!targetId || !externalMountIds.has(targetId)) continue;
-    if (!templateHasCompositionRoot(beforeDoc, tpl)) continue;
-    const kept = afterTemplates.some(
-      (cand) => cand.id === tpl.id && templateHasCompositionRoot(afterDoc, cand),
-    );
-    if (!kept) return false;
-  }
-  return true;
-}
-
-/** Whether `afterHtml` preserves every composition root and externally required template from `beforeHtml`. */
-export function preservesRequiredCompositionRoots(
-  beforeHtml: string,
-  afterHtml: string,
-  options: HoldsCompositionRootOptions,
-  parseHtml: (html: string) => Document,
-): boolean {
-  const beforeDoc = parseHtml(beforeHtml);
-  const afterDoc = parseHtml(afterHtml);
-  if (findPageCompositionRoot(beforeDoc) && !findPageCompositionRoot(afterDoc)) return false;
-
-  const beforeTemplates = findHtmlTemplates(beforeDoc);
-  const afterTemplates = findHtmlTemplates(afterDoc);
-  if (options.externallyReferenced) {
-    const beforeScene = findSceneTemplate(beforeTemplates);
-    if (beforeScene) {
-      const afterScene = findSceneTemplate(afterTemplates);
-      if (!afterScene || (beforeScene.id && afterScene.id !== beforeScene.id)) return false;
-    }
-  }
-  if (options.externalMountIds && options.externalMountIds.size > 0) {
-    return keepsExternallyMountedTemplates(
-      beforeDoc,
-      afterDoc,
-      beforeTemplates,
-      afterTemplates,
-      options.externalMountIds,
-    );
-  }
-  return true;
-}
-
 /** Resolve authored content without invoking linkedom's synthetic body getter. */
 export function resolveSubCompositionContent(html: string, document: ParsableDocumentLike) {
   const templates = Array.from(document.querySelectorAll("template"));

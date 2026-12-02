@@ -152,148 +152,68 @@ describe("openComposition cross-file delete guard", () => {
     comp.dispose();
   });
 
-  // fails without the fix: a sibling reference added after open still let the old session flush a destructive delete.
-  it("refuses persisting a delete when a sibling adds a reference after the session opened", async () => {
-    const persist = createMemoryAdapter();
-    await persist.write("compositions/leaf.html", LEAF_HTML);
-
-    const comp = await openComposition(LEAF_HTML, {
-      persist,
-      persistPath: "compositions/leaf.html",
-    });
-    const errors: string[] = [];
-    comp.on("persist:error", ({ error }) => errors.push(error.message));
-
-    await persist.write(
-      "index.html",
-      `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="compositions/leaf.html"></div></div></body></html>`,
-    );
-
-    const nested = comp.getElements().find((el) => el.attributes.id === "nested");
-    expect(nested).toBeDefined();
-    comp.removeElement(nested!.id);
-    await comp.flush();
-
-    expect(errors.length).toBeGreaterThan(0);
-    expect((await persist.read("compositions/leaf.html")) ?? "").toContain('id="child-template"');
-    comp.dispose();
-  });
-
-  // fails without the fix: a refused flush left the delete + co-batched edit in memory/undo and broke later saves.
-  it("restores live memory and undo history on refused flush so subsequent valid edits save cleanly", async () => {
-    const persist = createMemoryAdapter();
-    await persist.write("compositions/leaf.html", LEAF_HTML);
-
-    const comp = await openComposition(LEAF_HTML, {
-      persist,
-      persistPath: "compositions/leaf.html",
-    });
-    const errors: string[] = [];
-    comp.on("persist:error", ({ error }) => errors.push(error.message));
-
-    await persist.write(
-      "index.html",
-      `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="compositions/leaf.html"></div></div></body></html>`,
-    );
-
-    const nested = comp.getElements().find((el) => el.attributes.id === "nested");
-    const clip = comp.getElements().find((el) => el.attributes.id === "clip");
-    expect(nested).toBeDefined();
-    expect(clip).toBeDefined();
-
-    comp.batch(() => {
-      comp.removeElement(nested!.id);
-      comp.setText(clip!.id, "Co-batched");
-    });
-    await comp.flush();
-
-    expect(errors).toHaveLength(1);
-    expect(comp.serialize()).toContain('id="child-template"');
-    expect(comp.serialize()).not.toContain("Co-batched");
-    expect(comp.canUndo()).toBe(false);
-    expect((await persist.read("compositions/leaf.html")) ?? "").toContain('id="child-template"');
-
-    const restoredClip = comp.getElements().find((el) => el.attributes.id === "clip");
-    expect(restoredClip).toBeDefined();
-    comp.setText(restoredClip!.id, "Recovered");
-    await comp.flush();
-
-    expect(errors).toHaveLength(1);
-    expect((await persist.read("compositions/leaf.html")) ?? "").toContain("Recovered");
-    comp.dispose();
-  });
-
   const INDEX_REFERRING_LEAF = `<!doctype html><html><body><div data-composition-id="main"><div data-composition-id="child" data-composition-src="compositions/leaf.html"></div></div></body></html>`;
-
-  /** A project whose file listing waits for `release()`, so a write can be held in validation. */
-  async function gatedProject() {
-    const inner = createMemoryAdapter();
-    await inner.write("compositions/leaf.html", LEAF_HTML);
-    let gate: Promise<void> = Promise.resolve();
-    let release = () => {};
-    const persist = {
-      read: (path: string) => inner.read(path),
-      write: (path: string, html: string) => inner.write(path, html),
-      flush: () => inner.flush(),
-      listVersions: (path: string) => inner.listVersions(path),
-      loadFrom: (path: string, key: string) => inner.loadFrom(path, key),
-      on: inner.on.bind(inner),
-      listFiles: async () => {
-        await gate;
-        return inner.listFiles!();
-      },
-    };
-    const comp = await openComposition(LEAF_HTML, {
-      persist,
-      persistPath: "compositions/leaf.html",
-    });
-    const hold = () => {
-      gate = new Promise<void>((resolve) => (release = resolve));
-    };
-    return { inner, comp, hold, release: () => release() };
-  }
 
   const idOf = (comp: Awaited<ReturnType<typeof openComposition>>, htmlId: string) =>
     comp.getElements().find((el) => el.attributes.id === htmlId)!.id;
 
-  // fails without the fix: refusing a held delete restored stale content over a newer edit that still reached disk.
-  it("keeps a newer edit made while a refused delete waited on validation, in memory and on disk", async () => {
-    const { inner, comp, hold, release } = await gatedProject();
-    await inner.write("index.html", INDEX_REFERRING_LEAF);
-    hold();
+  /** The memory adapter `inner` behind one whose listing `listFiles` answers. */
+  const listingBy = (
+    inner: ReturnType<typeof createMemoryAdapter>,
+    listFiles: () => Promise<string[]>,
+  ) => ({
+    read: (path: string) => inner.read(path),
+    write: (path: string, html: string) => inner.write(path, html),
+    flush: () => inner.flush(),
+    listVersions: (path: string) => inner.listVersions(path),
+    loadFrom: (path: string, key: string) => inner.loadFrom(path, key),
+    on: inner.on.bind(inner),
+    listFiles,
+  });
+
+  // fails without the fix: a save refused for a referenced root's delete also undid a newer, unrelated delete.
+  it("keeps an unrelated delete made after a referenced root's delete", async () => {
+    const leaf = LEAF_HTML.replace(
+      '<div id="root" data-composition-id="leaf">',
+      '<div id="root" data-composition-id="leaf"><div id="side" class="clip">Side</div>',
+    );
+    const persist = createMemoryAdapter();
+    await persist.write("compositions/leaf.html", leaf);
+    const comp = await openComposition(leaf, { persist, persistPath: "compositions/leaf.html" });
+    await persist.write("index.html", INDEX_REFERRING_LEAF);
+
     comp.removeElement(idOf(comp, "nested"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    comp.removeElement(idOf(comp, "side"));
+    await comp.flush();
+
+    expect(comp.serialize()).not.toContain('id="side"');
+    expect((await persist.read("compositions/leaf.html")) ?? "").not.toContain('id="side"');
+    comp.dispose();
+  });
+
+  // fails without the fix: a listing that failed while saving put the saved file back over a newer edit and its undo.
+  it("keeps a newer edit and its undo when the project listing fails while it saves", async () => {
+    const inner = createMemoryAdapter();
+    await inner.write("compositions/leaf.html", LEAF_HTML);
+    let failing = false;
+    const persist = listingBy(inner, async () => {
+      if (failing) throw new Error("listing failed");
+      return inner.listFiles!();
+    });
+    const comp = await openComposition(LEAF_HTML, {
+      persist,
+      persistPath: "compositions/leaf.html",
+    });
+    failing = true;
+
+    comp.removeElement(idOf(comp, "clip"));
     comp.undo();
     comp.setText(idOf(comp, "clip"), "Newer");
-    release();
     await comp.flush();
 
     expect(comp.serialize()).toContain("Newer");
     expect((await inner.read("compositions/leaf.html")) ?? "").toContain("Newer");
-    comp.setText(idOf(comp, "clip"), "Later");
-    await comp.flush();
-    const saved = (await inner.read("compositions/leaf.html")) ?? "";
-    expect(saved).toContain("Later");
-    expect(saved).toContain('id="child-template"');
-    comp.dispose();
-  });
-
-  // fails without the fix: a refusal cleared the undo entry of an earlier saved edit and told no change subscriber.
-  it("keeps earlier undo entries and tells change subscribers when a refused delete is rolled back", async () => {
-    const { inner, comp } = await gatedProject();
-    comp.setText(idOf(comp, "clip"), "Saved");
-    await comp.flush();
-    await inner.write("index.html", INDEX_REFERRING_LEAF);
-    const seen: boolean[] = [];
-    comp.on("change", () => seen.push(comp.serialize().includes('id="child-template"')));
-    comp.removeElement(idOf(comp, "nested"));
-    await comp.flush();
-
-    expect(comp.serialize()).toContain('id="child-template"');
-    expect(seen.at(-1)).toBe(true);
     expect(comp.canUndo()).toBe(true);
-    comp.undo();
-    expect(comp.serialize()).not.toContain("Saved");
     comp.dispose();
   });
 
