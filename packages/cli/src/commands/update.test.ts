@@ -4,6 +4,7 @@
 // only spawn, the config file, the manifest fetch/disk and the registry are stubbed.
 
 import { homeCliCommand } from "../utils/homeCliCommand.js";
+import { EXTRA_GLOBAL_SKILL_DIRS } from "../utils/skillsMirror.js";
 import { homedir } from "node:os";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,9 +85,13 @@ vi.mock("../utils/skillsManifest.js", async (importOriginal) => ({
   hyperframesSkillNames: vi.fn(() => ["hyperframes"]),
   presentSkills: vi.fn((names: readonly string[]) => [...names]),
 }));
-vi.mock("../utils/skillsMirror.js", () => ({
-  mirrorGlobalSkills: vi.fn(() => ({ source: null, mirrored: [], skipped: [] })),
-}));
+vi.mock("../utils/skillsMirror.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/skillsMirror.js")>();
+  return {
+    ...actual,
+    mirrorGlobalSkills: vi.fn(() => ({ source: null, mirrored: [], skipped: [] })),
+  };
+});
 
 const ENTRIES = {
   npm: "/usr/local/lib/node_modules/hyperframes/dist/cli.js",
@@ -188,7 +193,11 @@ describe("hyperframes update --check", () => {
   it("reads the skills manifest at this CLI's release tag", async () => {
     const { checkSkills } = await import("../utils/skillsManifest.js");
     await runUpdate(ENTRIES.npm, { check: true, json: true });
-    expect(checkSkills).toHaveBeenCalledWith({ canonical: true, cliVersion: "0.9.5" });
+    expect(checkSkills).toHaveBeenCalledWith({
+      canonical: true,
+      cliVersion: "0.9.5",
+      extraGlobalDirs: EXTRA_GLOBAL_SKILL_DIRS,
+    });
   });
 
   it("says when npm was not reached instead of passing the cache off as fresh", async () => {
@@ -357,5 +366,53 @@ describe("hyperframes update (install)", () => {
     expect(installs()).toEqual([]);
     expect(skillsAdds()).toEqual([]);
     expect(json().updated).toEqual({ cli: { status: "current" }, skills: { status: "current" } });
+  });
+});
+
+describe("hyperframes update lines for people", () => {
+  const ESC = String.fromCharCode(27);
+  const ODD = `od${ESC}[2Jd\x07`;
+  const SHOWN = "od\\x1b[2Jd\\x07";
+  const text = () => stdout.join("\n").replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
+
+  // fails without the fix: the install path and the skills folder are printed as they are on disk.
+  it("shows control characters in the install path and the skills folder as text", async () => {
+    const { checkSkills } = await import("../utils/skillsManifest.js");
+    vi.mocked(checkSkills).mockResolvedValueOnce({
+      ...OUTDATED_CHECK,
+      location: `/home/${ODD}/.claude/skills`,
+    } as never);
+    await runUpdate(`/usr/local/${ODD}/lib/node_modules/hyperframes/dist/cli.js`, { check: true });
+    expect(text()).toContain(`/usr/local/${SHOWN}/lib/node_modules/hyperframes/dist/cli.js`);
+    expect(text()).toContain(
+      `2 outdated, 0 core missing at v0.9.5 · /home/${SHOWN}/.claude/skills`,
+    );
+    expect(text()).not.toContain(ESC);
+    expect(text()).not.toContain("\x07");
+  });
+
+  // fails without the fix: the reason the skills check failed is printed as it arrived.
+  it("shows control characters in a failed skills check as text", async () => {
+    const { checkSkills } = await import("../utils/skillsManifest.js");
+    vi.mocked(checkSkills).mockRejectedValueOnce(new Error(`no list ${ODD}`));
+    await runUpdate(ENTRIES.npm, { check: true });
+    expect(text()).toContain(`Could not check: no list ${SHOWN}`);
+    expect(text()).not.toContain(ESC);
+    expect(text()).not.toContain("\x07");
+  });
+
+  // fails without the fix: the reason the skills install failed is printed as it arrived.
+  it("shows control characters in a failed skills install as text", async () => {
+    state.registryLatest = "0.9.5";
+    const { spawn } = await import("node:child_process");
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      const child = new EventEmitter();
+      setImmediate(() => child.emit("error", new Error(`no install ${ODD}`)));
+      return child as never;
+    });
+    expect(await runUpdate(ENTRIES.npm, { yes: true })).toBe(1);
+    expect(text()).toContain(`Skills update failed: no install ${SHOWN}`);
+    expect(text()).not.toContain(ESC);
+    expect(text()).not.toContain("\x07");
   });
 });

@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { discardPrivateOutput, privateOutputPath } from "./private-output.mjs";
+import { terminalLines } from "./terminal-text.mjs";
 
 // Image generation via the OpenAI Codex CLI's built-in image tool (gpt-image-2)
 // on the user's ChatGPT subscription: the codex CLI owns auth, media-use holds
@@ -72,8 +73,8 @@ export function imageGenFlag(feats) {
 // Fail-fast host check (mirrors illo): don't burn a minutes-long exec when Codex
 // isn't usable. Returns { flag } when ready, else { reason }. The flag ships
 // default-disabled, so we check the ROW is present (the capability signal) — the
-// exec enables it per-render with --enable.
-function codexUnavailableReason() {
+// exec enables it per-render with --enable. `media-use doctor` reports the same answer.
+export function codexUnavailableReason() {
   try {
     const which = process.platform === "win32" ? "where" : "which";
     execFileSync(which, ["codex"], { stdio: ["ignore", "ignore", "ignore"], timeout: 5000 });
@@ -144,7 +145,9 @@ function generateIn(outPath, intent, flag) {
     );
   } catch (err) {
     console.error(
-      `media-use: \`codex exec\` image generation failed: ${err.stderr?.toString().trim().slice(-200) || err.message}`,
+      terminalLines(
+        `media-use: \`codex exec\` image generation failed: ${err.stderr?.toString().trim().slice(-200) || err.message}`,
+      ),
     );
     return null;
   }

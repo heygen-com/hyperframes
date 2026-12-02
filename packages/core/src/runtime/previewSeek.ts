@@ -64,6 +64,7 @@ type SeekHost = {
       time: number,
       signal: AbortSignal,
       settled?: boolean,
+      seekMode?: "drag" | "commit",
     ): Promise<PreparedPausedVideoFrames | null>;
     suspend?(): Promise<void> | undefined;
     prepareNative(): void;
@@ -77,6 +78,7 @@ export function createPreviewSeek(host: SeekHost) {
     time: number;
     native: boolean;
     settled: boolean;
+    seekMode: "drag" | "commit";
     deadline?: ReturnType<typeof wallSetTimeout>;
     decoderRelease?: Promise<void> | null;
     force: () => void;
@@ -311,7 +313,7 @@ export function createPreviewSeek(host: SeekHost) {
     if (request.native) afterDecoderRelease(request, native);
     else if (recovery !== request && host.frames && needsPreparation(request.native)) {
       void host.frames
-        .prepare(clips, time, controller.signal, request.settled)
+        .prepare(clips, time, controller.signal, request.settled, request.seekMode)
         .then((decoded) => {
           if (!live() || controller.signal.aborted) {
             decoded?.release();
@@ -339,9 +341,18 @@ export function createPreviewSeek(host: SeekHost) {
     }
     return request.done;
   };
-  const seek = (time: number, native = false, settled = false): Promise<void> | void => {
-    if (recovery) cancel(true);
-    if (pending && (pending.native !== native || pending.settled !== settled)) cancel(true);
+  const matchesPending = (native: boolean, settled: boolean, seekMode: "drag" | "commit") =>
+    pending !== null &&
+    pending.native === native &&
+    pending.settled === settled &&
+    pending.seekMode === seekMode;
+  const seek = (
+    time: number,
+    native = false,
+    settled = false,
+    seekMode: "drag" | "commit" = "commit",
+  ): Promise<void> | void => {
+    if (recovery || (pending && !matchesPending(native, settled, seekMode))) cancel(true);
     if (pending) return retarget(time);
     if (!needsPreparation(native) && ready(host.clipsAt(time), time)) {
       releaseHeldPicture();
@@ -353,7 +364,7 @@ export function createPreviewSeek(host: SeekHost) {
     const done = new Promise<void>((settle) => {
       resolve = settle;
     });
-    const request = { time, native, settled, done, resolve, force: () => {} };
+    const request = { time, native, settled, seekMode, done, resolve, force: () => {} };
     pending = request;
     // Refreshing a run must not restart the wall-clock budget for Play.
     if (native) pending.deadline = wallSetTimeout(() => request.force(), SEEK_CAP_MS * 2);

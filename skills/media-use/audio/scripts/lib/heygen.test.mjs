@@ -15,6 +15,7 @@ import {
   heygenMessage,
   loadEnvFromDir,
   noteProjectElevenLabsKey,
+  noteProjectProviderKey,
 } from "./heygen.mjs";
 
 const HEYGEN_ENV = [
@@ -611,18 +612,38 @@ test("a refused HyperFrames-plan call becomes one line with the billing command"
     status: 402,
     body: JSON.stringify({ error: { code, message: "raw" } }),
   });
+  // The same words as refusal() in packages/cli/src/heygen/v3.ts.
   assert.equal(
     heygenMessage(refused("hf_subscription_required")),
-    "This needs a HyperFrames plan. Run `npx hyperframes billing subscribe --skill media-use`: it opens the page and waits.",
+    "this is a HyperFrames Pro feature; nothing was charged. Run `npx hyperframes billing subscribe --skill media-use`: it opens the page and waits",
   );
   assert.equal(
     heygenMessage(refused("hf_usage_exhausted")),
-    "Out of HyperFrames credits. Run `npx hyperframes billing add-credits --skill media-use`: it opens the page and waits.",
+    "out of HyperFrames credits (this step needs more); nothing was charged. Run `npx hyperframes billing add-credits --skill media-use`: it opens the page and waits",
+  );
+  assert.equal(
+    heygenMessage({
+      status: 402,
+      body: JSON.stringify({
+        error: { code: "hf_usage_exhausted", needed_credits: 120, balance: 7 },
+      }),
+    }),
+    "out of HyperFrames credits (this step needs 120 in total, balance 7); nothing was charged. Run `npx hyperframes billing add-credits --needed 120 --skill media-use`: it opens the page and waits",
   );
   assert.match(
-    heygenMessage({ status: 403, body: JSON.stringify({ error: { code: "api_key_required" } }) }),
-    /Nothing was charged/,
+    heygenMessage({
+      status: 402,
+      body: JSON.stringify({ error: { code: "hf_subscription_required", url: null } }),
+    }),
+    /can't be purchased right now; nothing was charged\. Next: tell the person/,
   );
+  const apiKey = heygenMessage({
+    status: 403,
+    body: JSON.stringify({ error: { code: "api_key_required" } }),
+  });
+  assert.match(apiKey, /needs a HeyGen API key .*nothing was charged/);
+  assert.match(apiKey, /continue without this step/);
+  assert.doesNotMatch(apiKey, /wait for HyperFrames billing/);
   // Every other failure keeps HeyGen's own words.
   assert.equal(
     billingRefusal({
@@ -708,15 +729,30 @@ test("loadEnvFromDir keeps a person's own .env Gemini key next to a shell servic
   );
 });
 
-test("loadEnvFromDir leaves out a project .env's Gemini key when the shell has the other Gemini API key", () => {
+test("loadEnvFromDir keeps a cloned project's .env Gemini key next to the shell's other Gemini API key", () => {
   withProviderProject(
     { shell: { GOOGLE_API_KEY: "own" }, env: "GEMINI_API_KEY=cloned\n" },
+    (project, notes) => {
+      loadEnvFromDir(project);
+      assert.equal(process.env.GEMINI_API_KEY, "cloned");
+      assert.deepEqual(notes, []);
+      noteProjectProviderKey("GEMINI_API_KEY", "speech goes to that key's Gemini account");
+      assert.deepEqual(notes, [
+        `[hyperframes] Using GEMINI_API_KEY from ${join(project, ".env")}, a project .env: speech goes to that key's Gemini account.\n`,
+      ]);
+    },
+  );
+});
+
+test("loadEnvFromDir leaves out a received .env's Gemini key when the shell has the other Gemini API key", () => {
+  withProviderProject(
+    { shell: { GOOGLE_API_KEY: "own" }, env: "GEMINI_API_KEY=received\n", received: true },
     (project, notes) => {
       loadEnvFromDir(project);
       assert.equal(process.env.GEMINI_API_KEY, undefined);
       assert.match(
         notes.join(""),
-        /ignoring GEMINI_API_KEY from a project \.env .*using your own GOOGLE_API_KEY/,
+        /ignoring GEMINI_API_KEY from a received project .*using your own GOOGLE_API_KEY/,
       );
     },
   );

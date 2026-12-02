@@ -109,6 +109,8 @@ export interface CheckFinding extends CheckAnchor {
   line?: number;
 }
 
+export type ComponentFinding = Pick<CheckAnchor, "selector"> & { containerSelector?: string };
+
 export interface AnchoredLayoutIssue extends LayoutIssue, CheckAnchor {}
 
 export interface ContrastAuditEntry extends CheckAnchor {
@@ -131,7 +133,9 @@ export interface CheckContrastFinding extends CheckFinding {
 
 export interface ContrastCapture {
   entries: ContrastAuditEntry[];
+  candidates?: CheckAnchor[];
   pngBase64?: string;
+  plainBase64?: string;
 }
 
 export interface GeometryCandidateRequest {
@@ -155,12 +159,15 @@ export interface CheckFindingCropRequest {
   filename: string;
   time: number;
   bbox: CheckBbox;
+  fromOverview?: true;
+  frame?: string;
 }
 
 export interface CheckFindingFrameRequest {
   time: number;
   filename: string;
   inspect?: CheckInspectTarget[];
+  unused?: true;
 }
 
 export interface CheckFindingFrames {
@@ -200,7 +207,7 @@ export interface TextOverVideoCandidate extends CheckAnchor {
 
 /** `candidates`: text-over-video samples examined. `faces`: distinct video frames a face was found in. */
 export type FaceCheck =
-  | { ran: true; candidates: number; faces: number; unreadVideos?: number }
+  | { ran: true; candidates: number; faces: number; unreadVideos?: number; unreadTimes?: number }
   | { ran: false; reason: string };
 
 /** One rotatable element's geometry at a single seeked sample, produced by
@@ -266,12 +273,14 @@ export interface CraftFrame {
   /** A data-hold element is on screen: stillness here is deliberate. */
   held: boolean;
   painted: boolean;
+  presence: number;
   coveredBy?: string;
   signature: string;
 }
 
 export interface CraftFilm {
   soundSources: number;
+  blankAllowed: boolean;
 }
 
 export type MotionSpecResolution =
@@ -282,7 +291,7 @@ export type MotionSpecResolution =
 export interface CheckAuditDriver {
   initialize(contrast: boolean): Promise<void>;
   markSamples?(phase: "start" | "end" | "drop"): void;
-  matchComponents?(components: string[], findings: CheckFinding[]): Promise<boolean[]>;
+  matchComponents?(components: string[], findings: ComponentFinding[]): Promise<boolean[]>;
   getDuration(): Promise<number>;
   /** True when the root composition explicitly declares that it is intentionally timeline-free. */
   hasNoTimelineDeclaration(): Promise<boolean>;
@@ -333,11 +342,13 @@ export interface CheckAuditDriver {
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
+  stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
 }
 
 export interface CheckScreenshot {
   time: number;
   pngBase64: string;
+  plainBase64?: string;
 }
 
 export interface CheckTimings {
@@ -368,6 +379,7 @@ export interface CheckBrowserResult {
   motionSampleCount: number;
   contrastSamples: number[];
   contrastFindings: CheckContrastFinding[];
+  contrastCandidates: CheckAnchor[];
   contrastChecked: number;
   contrastPassed: number;
   craft: CraftResult;

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
+import { buildElementLabel } from "./elementLabel";
 import { createPickerModule } from "./picker";
 
 // jsdom does not implement CSS.escape — polyfill a compact spec-adjacent
@@ -153,6 +154,46 @@ describe("createPickerModule", () => {
       expect(candidatesUnder(() => [title], "label")).toEqual(["Launch day"]);
       expect(candidatesUnder(() => [empty], "label")).toEqual(["Heading"]);
       expect(candidatesUnder(() => [long], "label")).toEqual([`${"x".repeat(54)}😀…`]);
+    });
+
+    it("cuts a long text's label at a word, not inside one", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const para = document.createElement("p");
+      para.textContent =
+        "Every frame of this film was made by hand over three long winters in a small studio by the sea.";
+      const word = document.createElement("p");
+      word.textContent = "x".repeat(70);
+      document.body.append(para, word);
+
+      expect(candidatesUnder(() => [para], "label")).toEqual([
+        "Every frame of this film was made by hand over three…",
+      ]);
+      expect(candidatesUnder(() => [word], "label")).toEqual([`${"x".repeat(55)}…`]);
+    });
+
+    it("labels a very long text from its start, without splitting the whole text", () => {
+      const para = document.createElement("p");
+      para.textContent = "x".repeat(1_000_000);
+      const split = vi.spyOn(Array, "from");
+      const label = buildElementLabel(para);
+      const longest = Math.max(
+        0,
+        ...split.mock.calls.map(([value]) => (typeof value === "string" ? value.length : 0)),
+      );
+      split.mockRestore();
+
+      expect(label).toBe(`${"x".repeat(55)}…`);
+      expect(longest).toBeGreaterThan(0);
+      expect(longest).toBeLessThan(1000);
+    });
+
+    it("counts a label's characters, not their code units", () => {
+      const para = document.createElement("p");
+      para.textContent = "😀".repeat(56);
+      expect(buildElementLabel(para)).toBe("😀".repeat(56));
+      para.textContent = "😀".repeat(57);
+      expect(buildElementLabel(para)).toBe(`${"😀".repeat(55)}…`);
     });
 
     it("includes the element classes needed by host hover identifiers", () => {

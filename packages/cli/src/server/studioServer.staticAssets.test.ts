@@ -54,9 +54,7 @@ beforeEach(() => {
   server = createStudioServer({ projectDir: fixture.projectDir });
 });
 
-afterEach(() => {
-  cleanupStudioServerRoot(server, root, () => (hooks.studioDir = ""));
-});
+afterEach(() => cleanupStudioServerRoot(server, root, () => (hooks.studioDir = "")));
 
 describe("studio bundle cache policy", () => {
   it("serves everything under /assets/ as immutable", async () => {
@@ -100,8 +98,8 @@ describe("studio bundle cache policy", () => {
 });
 
 describe("studio shell framing", () => {
-  it("lets only its own origin frame the shell, on any SPA route", async () => {
-    for (const route of ["/", "/projects/demo"]) {
+  it("lets only its own origin frame the shell, on each entry route", async () => {
+    for (const route of ["/", "/index.html"]) {
       const response = await server.app.request(route);
 
       expect(response.status).toBe(200);
@@ -118,5 +116,28 @@ describe("studio shell framing", () => {
     expect(response.status).toBe(500);
     expect(response.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'self'");
     expect(response.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+  });
+});
+
+describe("a project page opened by direct navigation", () => {
+  it("is answered sandboxed by this server", async () => {
+    const project = path.join(root, "project");
+    fs.writeFileSync(path.join(project, "index.html"), '<div data-composition-id="main"></div>');
+    fs.writeFileSync(
+      path.join(project, "page.html"),
+      '<div data-composition-id="page"></div><script>document.title = 1</script>',
+    );
+    const id = encodeURIComponent(path.basename(project));
+    for (const file of ["page.html", "comp/page.html"]) {
+      const headers = { "sec-fetch-site": "none", "sec-fetch-dest": "document" };
+      const address = `http://localhost/api/projects/${id}/preview/${file}`;
+      const sent = await server.app.request(address, { headers });
+      expect(sent.status).toBe(302);
+      const tokenAddress = new URL(sent.headers.get("location") ?? "", address);
+      expect(tokenAddress.pathname).toMatch(/\/preview\/~[\w-]{43}\//);
+      const response = await server.app.request(tokenAddress, { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts");
+    }
   });
 });

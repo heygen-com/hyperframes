@@ -1,0 +1,209 @@
+// A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
+// them one at a time, with the model calls in between), so what they share is written here, never held in memory.
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { BodyReader } from "./body.js";
+import { selfCommand } from "./cutouts.js";
+import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
+import { Refused } from "./refused.js";
+import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
+import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
+import { isMotion, type Motion, readMotion } from "./motion.js";
+import { type Style, stylesFrom } from "./plan.js";
+import { isCaption, type Preset, presetAt } from "./preset.js";
+import type { Word } from "./words.js";
+
+export interface State extends Partial<LibraryVersion> {
+  project: string;
+  library: string;
+  clip: string;
+  run_id: string;
+  /** A style preset of the library: <library>/presets/<style>. */
+  style?: string;
+}
+
+export class Work {
+  private clipKept: Clip | null = null;
+  private wordsKept: Word[] | null = null;
+  private motionKept: Motion | null = null;
+  private readerKept: BodyReader | null = null;
+  private presetKept: Preset | null | undefined = undefined;
+
+  constructor(
+    readonly dir: string,
+    readonly state: State,
+    readonly onStatus: (message: string) => void = () => {},
+  ) {}
+
+  static async create(
+    dir: string,
+    state: State,
+    onStatus?: (message: string) => void,
+  ): Promise<Work> {
+    const kept = { ...state, ...libraryVersion(state.library) };
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "state.json"), JSON.stringify(kept, null, 1));
+    return new Work(resolve(dir), kept, onStatus);
+  }
+
+  static async open(
+    dir: string,
+    onStatus?: (message: string) => void,
+    project?: string,
+  ): Promise<Work> {
+    const given = await readJson(join(dir, "state.json")).catch(() =>
+      refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
+    );
+    const state = objectOf(given);
+    return new Work(
+      resolve(dir),
+      {
+        project: project ?? String(state.project),
+        library: String(state.library),
+        clip: String(state.clip),
+        run_id: String(state.run_id ?? ""),
+        ...(typeof state.style === "string" ? { style: state.style } : {}),
+        library_version: typeof state.library_version === "string" ? state.library_version : null,
+        library_serial: typeof state.library_serial === "number" ? state.library_serial : null,
+      },
+      onStatus,
+    );
+  }
+
+  file(name: string): string {
+    return join(this.dir, name);
+  }
+
+  async json(name: string): Promise<Json> {
+    return readJson(this.file(name));
+  }
+
+  async write(name: string, value: Json | string): Promise<void> {
+    await writeFile(this.file(name), typeof value === "string" ? value : JSON.stringify(value));
+  }
+
+  has(name: string): boolean {
+    return existsSync(this.file(name));
+  }
+
+  get reader(): BodyReader {
+    this.readerKept ??= new BodyReader(this.onStatus);
+    return this.readerKept;
+  }
+
+  async close(): Promise<void> {
+    await this.readerKept?.close();
+    this.readerKept = null;
+  }
+
+  async clip(): Promise<Clip> {
+    this.clipKept ??= await clipOf(this.state.project, this.state.clip);
+    return this.clipKept;
+  }
+
+  async words(): Promise<Word[]> {
+    this.wordsKept ??= await wordsOf(
+      this.state.project,
+      await this.clip(),
+      this.file("transcript.json"),
+      (clip) => transcribe(this.state.project, clip),
+    );
+    return this.wordsKept;
+  }
+
+  async motion(): Promise<Motion> {
+    if (this.motionKept) return this.motionKept;
+    if (this.has("motion.json")) {
+      const kept = await this.json("motion.json");
+      if (isMotion(kept)) {
+        this.motionKept = kept;
+        return kept;
+      }
+    }
+    const clip = await this.clip();
+    const made = await this.timed("hands", () =>
+      readMotion(this.reader, clip.path, clip.seconds, clip.width, clip.height),
+    );
+    await this.write("motion.json", made);
+    this.motionKept = made;
+    return made;
+  }
+
+  async shots(): Promise<number[]> {
+    if (this.has("cuts.json")) return listOf(await this.json("cuts.json")).map(Number);
+    const found = await this.timed("shots", async () => cutsIn(await this.clip()));
+    await this.write("cuts.json", found);
+    return found;
+  }
+
+  async small(): Promise<string> {
+    return smallOf(await this.clip(), this.dir);
+  }
+
+  /** The style preset this run is in, or null. */
+  get preset(): Preset | null {
+    if (this.presetKept === undefined) {
+      const style = this.state.style;
+      this.presetKept = style ? presetAt(join(this.state.library, "presets", style)) : null;
+      if (style && !this.presetKept)
+        throw new Refused(
+          `There is no style ${style} in the library: ${join(this.state.library, "presets", style, "preset.json")} is not there.`,
+        );
+    }
+    return this.presetKept;
+  }
+
+  /** The graphics to choose from: the preset's own (not its caption treatments), or the library's. */
+  async effects(): Promise<Map<string, Effect>> {
+    const clip = await this.clip();
+    const preset = this.preset;
+    const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
+    return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
+  }
+
+  async styles(): Promise<Style[]> {
+    return stylesFrom(await readJson(join(this.state.library, "styles", "styles.json")));
+  }
+
+  /** The style the plan chose for this video. */
+  async style(): Promise<Style | null> {
+    const chosen = this.has("chosen.json") ? objectOf(await this.json("chosen.json")) : {};
+    return (await this.styles()).find((s) => s.id === chosen.style) ?? null;
+  }
+
+  async key(): Promise<number[][]> {
+    const chosen = this.has("chosen.json") ? objectOf(await this.json("chosen.json")) : {};
+    return listOf(chosen.key).map((k) => listOf(k).map(Number));
+  }
+
+  async timed<T>(stage: string, work: () => Promise<T>): Promise<T> {
+    const from = Date.now();
+    try {
+      return await work();
+    } finally {
+      await appendFile(
+        this.file("times.jsonl"),
+        `${JSON.stringify({ stage, seconds: round((Date.now() - from) / 1000, 1), at: new Date().toISOString() })}\n`,
+      );
+    }
+  }
+
+  async noted(line: JsonObject): Promise<void> {
+    await appendFile(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
+  }
+}
+
+const execFileAsync = promisify(execFile);
+
+/** The CLI's own transcribe, run as a command so its model and progress stay its own. */
+async function transcribe(project: string, clip: string): Promise<void> {
+  const [command, args] = selfCommand(["transcribe", clip]);
+  await execFileAsync(command, args, {
+    cwd: project,
+    timeout: 600_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
