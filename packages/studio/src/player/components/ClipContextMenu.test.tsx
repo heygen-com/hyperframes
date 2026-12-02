@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../store/playerStore";
 import { ClipContextMenu } from "./ClipContextMenu";
 import { pointAnchor } from "../../components/ui/menuPosition";
@@ -12,6 +12,7 @@ import { TimelineEditProvider } from "../../contexts/TimelineEditContext";
 
 afterEach(() => {
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
 });
 
 const element = {
@@ -46,6 +47,7 @@ function renderMenu(hostItems: readonly TimelineClipMenuItem[], onClose = vi.fn(
 }
 
 describe("ClipContextMenu host items", () => {
+  beforeEach(() => void vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel"));
   it("lists the host's items first, with their icon and shortcut, and closes on a pick", () => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
@@ -109,6 +111,13 @@ describe("ClipContextMenu host items", () => {
     expect(items()[0]!.disabled).toBe(true);
     act(() => items()[0]!.click());
     expect(onSelect).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("names the keys a person on Linux has", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const { items, unmount } = renderMenu([]);
+    expect(items().map((item) => item.textContent)).toEqual(["CopyCtrl+C", "DeleteBackspace"]);
     unmount();
   });
 

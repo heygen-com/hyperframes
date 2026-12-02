@@ -76,6 +76,7 @@ describe("stored thumbnails", () => {
     await rememberVersion(v1);
     expect(await storedVersion(v1.source)).toEqual(v1);
     expect(fetch).toHaveBeenCalledWith(v1.source, {
+      cache: "no-store",
       headers: { Range: "bytes=0-0", "If-None-Match": '"one"' },
     });
     fetch.mockResolvedValueOnce(new Response("x", { status: 206 }));

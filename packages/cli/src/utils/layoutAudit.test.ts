@@ -3,6 +3,7 @@ import {
   buildLayoutSampleTimes,
   buildTransitionSampleTimes,
   computeOverflow,
+  MAX_TRANSITION_SAMPLES,
   overflowValueClips,
   collapseStaticLayoutIssues,
   limitLayoutIssues,
@@ -41,7 +42,7 @@ describe("buildTransitionSampleTimes (#1380)", () => {
     });
   });
 
-  it("samples every collected boundary when no cap is given", () => {
+  it("samples every boundary of an ordinary film when no cap is given", () => {
     const boundaries = Array.from({ length: 200 }, (_, i) => i * 0.05);
     const result = buildTransitionSampleTimes({ duration: 10, boundaries });
     // 200 boundaries + 199 segment midpoints, all distinct after rounding.
@@ -49,7 +50,18 @@ describe("buildTransitionSampleTimes (#1380)", () => {
     expect(result.dropped).toBe(0);
   });
 
-  it("caps only on explicit request, reporting the omitted count and keeping the extremes", () => {
+  it("keeps at most 1000 samples when no cap is given, and more only when asked", () => {
+    const boundaries = Array.from({ length: 5000 }, (_, i) => i * 0.002);
+    const { times, dropped } = buildTransitionSampleTimes({ duration: 10, boundaries });
+    expect(MAX_TRANSITION_SAMPLES).toBe(1000);
+    expect(times).toHaveLength(1000);
+    expect(dropped).toBe(9999 - 1000);
+    expect([times[0], times.at(-1)]).toEqual([0, 9.998]);
+    const asked = buildTransitionSampleTimes({ duration: 10, boundaries, cap: 2000 });
+    expect(asked.times).toHaveLength(2000);
+  });
+
+  it("caps on explicit request, reporting the omitted count and keeping the extremes", () => {
     const boundaries = Array.from({ length: 200 }, (_, i) => i * 0.05);
     const result = buildTransitionSampleTimes({ duration: 10, boundaries, cap: 40 });
     expect(result.times.length).toBeLessThanOrEqual(40);

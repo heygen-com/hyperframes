@@ -1,5 +1,5 @@
 import { failCommand, failUsage, requestCliExit } from "../../utils/commandResult.js";
-import { isCI, isRemoteOrHeadless } from "../../utils/attendedTerminal.js";
+import { isCI, isRemoteOrHeadless, isUnattended } from "../../utils/attendedTerminal.js";
 /**
  * `hyperframes auth login` — sign in to HeyGen.
  *
@@ -35,16 +35,15 @@ import {
   isHeaderSafe,
   isUserInfoEmpty,
   readStore,
-  refreshTokens,
   revokeTokens,
   saveUserInfo,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
+  toStoredUserInfo,
   userDisplayName,
   writeStore,
   type Credentials,
-  type StoredUserInfo,
   type UserInfo,
 } from "../../auth/index.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
@@ -198,7 +197,8 @@ async function revokeDeviceTokens(tokens: {
 async function runOAuthLogin(): Promise<void> {
   assertOAuthConfiguredOrExit();
 
-  const { trackAuthLoginStarted, trackAuthLoginFailed } = await import("../../telemetry/index.js");
+  const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
+    await import("../../telemetry/index.js");
   trackAuthLoginStarted("oauth");
 
   const recordCancel = (): void => {
@@ -207,9 +207,11 @@ async function runOAuthLogin(): Promise<void> {
   };
   process.once("SIGINT", recordCancel);
 
-  let tokens;
+  let user: UserInfo;
   try {
-    ({ tokens } = await startAuthorizationCodeFlow());
+    ({ user } = await startAuthorizationCodeFlow({
+      confirmAccountSwitch: isUnattended() ? undefined : confirmAccountSwitch,
+    }));
   } catch (err) {
     const message = (err as Error).message ?? "";
     // The loopback server rejects with "OAuth callback timed out after …" when
@@ -227,56 +229,38 @@ async function runOAuthLogin(): Promise<void> {
     process.off("SIGINT", recordCancel);
   }
 
-  await reportIdentity(issuedCredential(tokens));
+  // The flow stored the login together with this account, so there is no second read to fail.
+  // Attribute this install to the signed-in account (and stitch its prior
+  // anonymous usage) before recording completion, so the completed event
+  // carries the identity. Both no-op under the telemetry opt-out.
+  const who = telemetryIdentity(user);
+  if (who) identifyUser(who.distinctId, who.traits);
+  trackAuthLoginCompleted("oauth", who?.distinctId);
+  const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
 }
 
-async function reportIdentity(credential: ReturnType<typeof issuedCredential>): Promise<void> {
-  const { trackAuthLoginCompleted, identifyUser } = await import("../../telemetry/index.js");
-  // Wire the refresh hook here too — a freshly-minted token shouldn't
-  // need it, but a fast IdP-side rotation (or a misconfigured short
-  // TTL) shouldn't punish the user with a hard failure when the
-  // refresh_token would have transparently fixed it.
-  const client = new AuthClient({
-    onUnauthenticatedRefresh: async (rt) => await refreshTokens(rt),
-  });
+async function confirmAccountSwitch(
+  from: string,
+  to: string,
+  io: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream } = {
+    input: process.stdin,
+    output: process.stdout,
+  },
+): Promise<boolean> {
+  const { createInterface } = await import("node:readline");
+  const rl = createInterface(io);
+  const question = `You are signed in as ${terminalText(from)}. Switch to ${terminalText(to)}? [y/N] `;
   try {
-    const user = await client.getCurrentUser(credential);
-    // Persist the friendly-display block alongside the OAuth tokens so
-    // `auth status` can show "Logged in as ..." without re-hitting
-    // /v3/users/me. Best-effort — a persist failure never fails the login.
-    await persistUserInfo(user);
-    // Attribute this install to the signed-in account (and stitch its prior
-    // anonymous usage) before recording completion, so the completed event
-    // carries the identity. Both no-op under the telemetry opt-out.
-    const who = telemetryIdentity(user);
-    if (who) identifyUser(who.distinctId, who.traits);
-    trackAuthLoginCompleted("oauth", who?.distinctId);
-    const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-    console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
-  } catch (err) {
-    // Don't roll back — the OAuth tokens are valid on disk; this is a
-    // transient verify-side issue. The credential is persisted and usable, so
-    // the sign-in still COMPLETED; we just have no resolved identity to
-    // attribute it to. The stale user block from a prior login (possibly a
-    // DIFFERENT account) is cleared so `auth status` can't surface it.
-    await clearUserInfoBestEffort();
-    trackAuthLoginCompleted("oauth");
-    console.error(
-      c.warn(
-        `Signed in. Identity check failed (transient): ${terminalLines((err as Error).message)}`,
-      ),
-    );
+    // Input that ends never answers the question, so its end counts as "no".
+    const answer = await new Promise<string>((resolve) => {
+      rl.once("close", () => resolve(""));
+      rl.question(question, resolve);
+    });
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    rl.close();
   }
-}
-
-/** Project the API `/v3/users/me` view onto the on-disk identity block. */
-function toStoredUserInfo(user: UserInfo): StoredUserInfo {
-  const out: StoredUserInfo = {};
-  if (user.email) out.email = user.email;
-  if (user.first_name) out.first_name = user.first_name;
-  if (user.last_name) out.last_name = user.last_name;
-  if (user.username) out.username = user.username;
-  return out;
 }
 
 /**
@@ -297,17 +281,6 @@ async function persistUserInfo(user: UserInfo): Promise<void> {
   } catch (err) {
     console.error(
       c.dim(`(warning: could not persist user info: ${terminalLines((err as Error).message)})`),
-    );
-  }
-}
-
-/** Drop any stale user block; best-effort, never fatal. */
-async function clearUserInfoBestEffort(): Promise<void> {
-  try {
-    await clearUserInfo();
-  } catch (err) {
-    console.error(
-      c.dim(`(warning: could not clear stale user info: ${terminalLines((err as Error).message)})`),
     );
   }
 }

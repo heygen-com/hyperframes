@@ -9,6 +9,130 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.7"
+  description="Released - 2026-12-01"
+  tags={["CLI", "Registry", "Producer", "Skills", "Release", "Core", "Codegen"]}
+>
+Bundling inline scripts now runs in-process without spawning esbuild, removing startup stalls on Windows. Browser check rechecks honor page-network rules, and global skills discovery now covers Antigravity's config directory.
+
+## Fixes
+
+- **CLI:** Init replaces a link at a scaffold file's name ([e02366432](https://github.com/heygen-com/hyperframes/commit/e023664321483be50540828a5fe0ac72e32301c9), [#9193](https://github.com/heygen-com/hyperframes/pull/9193)).
+- **Registry:** Name hosted assets by their full digest and check the bytes ([7290329ae](https://github.com/heygen-com/hyperframes/commit/7290329ae7f90e6d2bd5f925db75984f3c8c5d97), [#9206](https://github.com/heygen-com/hyperframes/pull/9206)).
+- **Producer:** Move a style block's remote imports to links in one pass ([76cf06425](https://github.com/heygen-com/hyperframes/commit/76cf064254258a465bf59d5b42eb1c164cd7e16e), [#9205](https://github.com/heygen-com/hyperframes/pull/9205)).
+- **CLI:** Finish browser sign-in only in the browser that started it ([840af8863](https://github.com/heygen-com/hyperframes/commit/840af88636d0e32d404b1c5710ee4d7793fbc7b4), [#9200](https://github.com/heygen-com/hyperframes/pull/9200)).
+- **Producer:** The health port listens where the server does and closes stalled connections ([5d05e16c4](https://github.com/heygen-com/hyperframes/commit/5d05e16c4c0a7e946fb50ce3de59a14b44f82e57), [#9191](https://github.com/heygen-com/hyperframes/pull/9191)).
+- **Skills:** Measure seam-gate speed-match on the frame grid ([afdc85d3a](https://github.com/heygen-com/hyperframes/commit/afdc85d3a71e3b830ed5c36e92a751ca7d552920), [#7396](https://github.com/heygen-com/hyperframes/pull/7396)).
+- **CLI:** Avoid quadratic tween tail scan on long compositions ([b76818c5f](https://github.com/heygen-com/hyperframes/commit/b76818c5f1250ce5e7e32cd70a953f443a9727bb), [#9201](https://github.com/heygen-com/hyperframes/pull/9201)).
+- **Release:** Draft the next notes after a merged release that is not tagged yet ([f298d2363](https://github.com/heygen-com/hyperframes/commit/f298d2363e1b58ad09bed8b329c1256382dc6daf), [#9196](https://github.com/heygen-com/hyperframes/pull/9196)).
+- **Core:** Strip inline script comments in-process instead of spawning esbuild, avoiding bundling stalls on Windows ([49d76ab73](https://github.com/heygen-com/hyperframes/commit/49d76ab739b937c0f7c9e22b25fddfa84a66d29e), [#9197](https://github.com/heygen-com/hyperframes/pull/9197)).
+- **CLI:** Support Antigravity global config skills discovery and mirroring ([fa6dff03f](https://github.com/heygen-com/hyperframes/commit/fa6dff03f8be4d90a9bd667832ed581de6778ff3), [#7023](https://github.com/heygen-com/hyperframes/pull/7023)).
+- **CLI:** Honor page-network policy and own-server Referer on check rechecks ([33d489557](https://github.com/heygen-com/hyperframes/commit/33d489557f812c82452bb5bd6fe924384e03d93f), [#9194](https://github.com/heygen-com/hyperframes/pull/9194)).
+
+## Internal
+
+- **Codegen:** Regenerate the typed cloud-render client from the latest OpenAPI schema ([9bb8b4757](https://github.com/heygen-com/hyperframes/commit/9bb8b47571cae186e3ad4d3c24497d9d87dbf73a), [#9153](https://github.com/heygen-com/hyperframes/pull/9153)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.6...v0.10.7).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.6"
+  description="Released - 2026-12-01"
+  tags={["Release", "Engine", "Studio", "Producer"]}
+>
+Renders no longer freeze on an earlier scene after a clip-path reveal, and retrying a Studio preview no longer crashes it. A failed composition script now has its own error code.
+
+## Features
+
+- **Studio:** Tooltips show their shortcut as key chips ([b77323908](https://github.com/heygen-com/hyperframes/commit/b7732390817871e6391ef80023fabe11fc22451c), [#9184](https://github.com/heygen-com/hyperframes/pull/9184)).
+
+## Fixes
+
+- **Engine:** A render no longer repeats an earlier scene's frame through a still stretch after a clip-path reveal ([9292cfb86](https://github.com/heygen-com/hyperframes/commit/9292cfb86624269835ee4ed1ebcb9e64dbcfda1c), [#9190](https://github.com/heygen-com/hyperframes/pull/9190)).
+- **Studio:** Retrying or reopening a preview no longer crashes it before the composition loads ([3b865147a](https://github.com/heygen-com/hyperframes/commit/3b865147aa39e9e99a2eb8a323cfaf71fbc16526), [#9188](https://github.com/heygen-com/hyperframes/pull/9188)).
+- **Producer:** Give a failed composition script its own error code ([dee838948](https://github.com/heygen-com/hyperframes/commit/dee838948d148b4f4265b6c643bcf4fb5ec33e2e), [#9178](https://github.com/heygen-com/hyperframes/pull/9178)).
+- **CLI:** Check bounds its transition samples, face lookups and network rechecks ([14d9001fb](https://github.com/heygen-com/hyperframes/commit/14d9001fb2bf482e46e598266f8108c7002860e2), [#9183](https://github.com/heygen-com/hyperframes/pull/9183)).
+- **Producer:** Log failedPhase and errorCode on render failure ([b36851301](https://github.com/heygen-com/hyperframes/commit/b36851301c7f82a8584d1162582eadae6df1f5bf), [#9186](https://github.com/heygen-com/hyperframes/pull/9186)).
+- **Studio:** Keep sealed preview Escape deselects across re-arm and resync ([4f6d0cd28](https://github.com/heygen-com/hyperframes/commit/4f6d0cd28b63450f0e8044f48b4a15adfed314e2), [#9185](https://github.com/heygen-com/hyperframes/pull/9185)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.5...v0.10.6).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.5"
+  description="Released - 2026-12-01"
+  tags={["Release", "CLI", "Core", "Changelog"]}
+>
+Avatars now speak on Avatar 6 by default, which costs more per minute. Renders that run short of memory retry with fewer browsers instead of failing, and video exports use every core again. Studio's sealed preview drags and stops more cleanly.
+
+## Features
+
+- **Media Use:** An avatar speaks on Avatar 6 unless `--model` names another engine. A default render now costs $6.00 a minute at 1080p, up from $2.31 for a photo and $4.83 for a look. Pass `--model avatar_iv` to keep the old engine and price ([1fe6def0b](https://github.com/heygen-com/hyperframes/commit/1fe6def0b8cda259841a87d3d9263724ccdbe054), [#9154](https://github.com/heygen-com/hyperframes/pull/9154)).
+
+## Fixes
+
+- **Engine:** Stop a parallel capture before its browsers run out of memory ([77fd07c41](https://github.com/heygen-com/hyperframes/commit/77fd07c41b571ca21a0a92a3ca7c65715d36a211), [#9157](https://github.com/heygen-com/hyperframes/pull/9157)).
+- **Core:** Keep the video on screen while playback waits for another clip ([1cdb4f64b](https://github.com/heygen-com/hyperframes/commit/1cdb4f64bd4ab289ba91c96ed82c96c165c27cdf), [#9175](https://github.com/heygen-com/hyperframes/pull/9175)).
+- **Producer:** Retry a capture stopped for memory once, with the browsers that fit ([571d5c164](https://github.com/heygen-com/hyperframes/commit/571d5c164bc85cdd5fe360cfcc74f2de0e509af1), [#9160](https://github.com/heygen-com/hyperframes/pull/9160)).
+- **Producer:** Retry a streamed screenshot capture once with fewer workers when stopped for memory ([ebf83caf9](https://github.com/heygen-com/hyperframes/commit/ebf83caf90ad2c94cdae77102d88ae02ab58d68b), [#9176](https://github.com/heygen-com/hyperframes/pull/9176)).
+- **Producer:** Video exports use all cores again, with the encoder at lower priority during capture ([5c942fec8](https://github.com/heygen-com/hyperframes/commit/5c942fec8eee1c34f4870014b3b46448d12bcf2e), [#9177](https://github.com/heygen-com/hyperframes/pull/9177)).
+- **Studio Server:** Closing a history ends its daily prune before it lets go of the folder ([f3aad750f](https://github.com/heygen-com/hyperframes/commit/f3aad750f96436be8c35e9419951ea3cd3929981), [#9172](https://github.com/heygen-com/hyperframes/pull/9172)).
+- **CLI:** Default Gemini vision to the stable gemini-3.1-flash-lite ([a2b2cce5d](https://github.com/heygen-com/hyperframes/commit/a2b2cce5d86e393b75130342909650af948b92f3), [#9165](https://github.com/heygen-com/hyperframes/pull/9165)).
+- **Studio Server:** Signing a project with a large folder keeps no record per file ([2a76b02a0](https://github.com/heygen-com/hyperframes/commit/2a76b02a01f1780922c925687a1886867f6b1851), [#9129](https://github.com/heygen-com/hyperframes/pull/9129)).
+- **Engine:** Count a heavy page's browsers by their memory once drawn ([2a546ed8c](https://github.com/heygen-com/hyperframes/commit/2a546ed8cde0e7046e89c712365ad6a00a4145a2), [#9167](https://github.com/heygen-com/hyperframes/pull/9167)).
+- **Studio:** A sealed drag's first move draws without waiting for its outline ([740b389c6](https://github.com/heygen-com/hyperframes/commit/740b389c62de414cd5fdf184979910a6f63bd9dd), [#9155](https://github.com/heygen-com/hyperframes/pull/9155)).
+- **Studio:** Shortcut labels name the keys Linux and Windows keyboards have ([57f99e882](https://github.com/heygen-com/hyperframes/commit/57f99e882959cc09d3e42d0cea094f4c794d0a62), [#9164](https://github.com/heygen-com/hyperframes/pull/9164)).
+- **Studio:** The empty Design panel no longer offers actions that do nothing there ([323a157c2](https://github.com/heygen-com/hyperframes/commit/323a157c2b9e17ed45e18573cff6e720bf9df01b), [#9163](https://github.com/heygen-com/hyperframes/pull/9163)).
+- **Studio:** A sealed preview's playhead stops where the preview stops ([568dac6ae](https://github.com/heygen-com/hyperframes/commit/568dac6ae51caba4aef521e8f5aae598a3bb410f), [#9161](https://github.com/heygen-com/hyperframes/pull/9161)).
+
+## Performance
+
+- **Engine:** Size auto workers by the CPU a slow page uses ([c33999100](https://github.com/heygen-com/hyperframes/commit/c33999100a1c7545589cb53bc86cce5498e1dcc1), [#9147](https://github.com/heygen-com/hyperframes/pull/9147)).
+- **Core:** A sealed drag restyles only the selection outline pieces that moved ([19ff42795](https://github.com/heygen-com/hyperframes/commit/19ff42795a922ed803172ef5858f91866808f731), [#9092](https://github.com/heygen-com/hyperframes/pull/9092)).
+
+## Docs & Examples
+
+- **Changelog:** Weekly digest 2026-11-23-2026-11-30 ([c99686171](https://github.com/heygen-com/hyperframes/commit/c99686171cfa903ba3c8912c0ed7802da8c6be10), [#9149](https://github.com/heygen-com/hyperframes/pull/9149)).
+
+## Internal
+
+- **CLI:** Type the media-use request bodies with the generated client types ([edfc18086](https://github.com/heygen-com/hyperframes/commit/edfc180867aa0e4d411fc047fd450651d258005e), [#9150](https://github.com/heygen-com/hyperframes/pull/9150)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.4...v0.10.5).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.4"
+  description="Released - 2026-11-30"
+  tags={["Release", "CLI", "Media Use", "Producer"]}
+>
+Avatar videos can now render on Avatar 6 with `--model`, and Avatar IV stays the default. Render logs also show how long the warm-up frames took, and naming an element with very long text is faster.
+
+## Features
+
+- **Media Use:** Avatar videos can render on Avatar 6 or Avatar 6 Turbo with `--model`. Avatar IV stays the default ([ef8726bc3](https://github.com/heygen-com/hyperframes/commit/ef8726bc39a62f735b013b8f8b935f0ce6261990), [#7403](https://github.com/heygen-com/hyperframes/pull/7403)).
+
+## Fixes
+
+- **CLI:** Check bounds finding frames and inspections whatever the page returns ([ff9781d0b](https://github.com/heygen-com/hyperframes/commit/ff9781d0ba1e28754f6b725cc1478b128e9eab99), [#9158](https://github.com/heygen-com/hyperframes/pull/9158)).
+- **CLI:** A refused read of a started HeyGen job never says nothing was charged ([60f0bbe39](https://github.com/heygen-com/hyperframes/commit/60f0bbe395f8628d5f1a265cfc81f1d708908d36), [#9156](https://github.com/heygen-com/hyperframes/pull/9156)).
+- **CLI:** Check keeps its page requests independent of measured contrast ([3dea0cddc](https://github.com/heygen-com/hyperframes/commit/3dea0cddce46aed4e36621ce09832b3ea4c4c8e5), [#9142](https://github.com/heygen-com/hyperframes/pull/9142)).
+- **Core:** Naming an element with a very long text reads only its start ([fbf985217](https://github.com/heygen-com/hyperframes/commit/fbf985217be09946d88089e26954ae200c223c07), [#9138](https://github.com/heygen-com/hyperframes/pull/9138)).
+
+## Performance
+
+- **Producer:** Report each calibration sample's capture time ([bdb01eb4e](https://github.com/heygen-com/hyperframes/commit/bdb01eb4eec944f39ad3bac3350a7d6477d9d8da), [#9140](https://github.com/heygen-com/hyperframes/pull/9140)).
+
+## Docs & Examples
+
+- List the homepage's sitemap in robots.txt ([938c28786](https://github.com/heygen-com/hyperframes/commit/938c2878676c7f139e0fc6e6e2c3e0084c50ecd6), [#8621](https://github.com/heygen-com/hyperframes/pull/8621)).
+- The free-agents videos load from static.heygen.ai ([29b84deed](https://github.com/heygen-com/hyperframes/commit/29b84deed0e89808beb34b0ddf26e2eb1967d55a), [#9141](https://github.com/heygen-com/hyperframes/pull/9141)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.2...v0.10.4).
+</Update>
+
+<Update
   label="HyperFrames v0.10.2"
   description="Released - 2026-11-30"
   tags={["Release", "Studio", "CLI", "Core"]}
