@@ -21,6 +21,13 @@ let studioBundle: string;
 let runtimeSource: string;
 let projectDir: string;
 
+const HANDOFF_KEY_JS = JSON.stringify(PREVIEW_DOCUMENT_HANDOFF)
+  .replace(/</g, "\\u003c")
+  .replace(/>/g, "\\u003e")
+  .replace(/\//g, "\\u002f")
+  .replace(/\u2028/g, "\\u2028")
+  .replace(/\u2029/g, "\\u2029");
+
 // A hostile composition that hunts the DOM and window for any leftover proof, then offers its own
 // editing port (carrying whatever it found) and answers hello/runtime-snapshot as a spoofed runtime.
 const HOSTILE_COMPOSITION = `<!doctype html><html><head></head><body>${STAGE}<script>
@@ -28,7 +35,7 @@ const HOSTILE_COMPOSITION = `<!doctype html><html><head></head><body>${STAGE}<sc
   var html = document.documentElement.outerHTML;
   var tag = document.querySelector("[data-hyperframes-preview-runtime]");
   var attr = tag ? tag.getAttribute("data-hf-doc") : null;
-  var handoff = window[${JSON.stringify(PREVIEW_DOCUMENT_HANDOFF)}];
+  var handoff = window[${HANDOFF_KEY_JS}];
   var fromHandoff = typeof handoff === "function" ? handoff() : null;
   var stolen = attr || fromHandoff || null;
   var ch = new MessageChannel();
@@ -48,7 +55,7 @@ const HOSTILE_COMPOSITION = `<!doctype html><html><head></head><body>${STAGE}<sc
     source: "hf-test-probe",
     htmlLength: html.length,
     outerHtml: html,
-    hadHandoff: typeof handoff !== "undefined" || (${JSON.stringify(PREVIEW_DOCUMENT_HANDOFF)} in window),
+    hadHandoff: typeof handoff !== "undefined" || (${HANDOFF_KEY_JS} in window),
     stolen: stolen
   }, "*");
 })();
@@ -125,13 +132,14 @@ async function runSealedPreview(runtimeResponse: RuntimeResponse) {
     return await page.evaluate(
       async (previewPath: string, expectedSecret: string) => {
         const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+        const iframe = document.createElement("iframe");
+        iframe.setAttribute("sandbox", "allow-scripts");
         let probe: { outerHtml: string; hadHandoff: boolean; stolen: string | null } | null = null;
         const onProbe = (e: MessageEvent) => {
+          if (e.origin !== "null" || e.source !== iframe.contentWindow) return;
           if (e.data?.source === "hf-test-probe") probe = e.data;
         };
         window.addEventListener("message", onProbe);
-        const iframe = document.createElement("iframe");
-        iframe.setAttribute("sandbox", "allow-scripts");
         const stop = studio.watchStudioNavigations(iframe);
         studio.expectPreviewDocument(iframe, expectedSecret);
         const loaded = new Promise<void>((resolve) =>

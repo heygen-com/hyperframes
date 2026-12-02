@@ -48,16 +48,18 @@ const CLOSING_SCRIPT = /^\s*<\/script\s*>/i;
 const jsString = (value: string) =>
   JSON.stringify(value)
     .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\//g, "\\u002f")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
 
 function handoffScript(secret: string): string {
-  const key = JSON.stringify(PREVIEW_DOCUMENT_HANDOFF);
+  const key = jsString(PREVIEW_DOCUMENT_HANDOFF);
   return `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${key};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
 }
 
 function wipeScript(): string {
-  const key = JSON.stringify(PREVIEW_DOCUMENT_HANDOFF);
+  const key = jsString(PREVIEW_DOCUMENT_HANDOFF);
   return `<script>(function(){var c=document.currentScript;if(c)c.remove();var k=${key},t=window[k];if(typeof t==="function")t();delete window[k]})()</script>`;
 }
 

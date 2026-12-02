@@ -201,7 +201,14 @@ export async function openPreview(
         // The preview server hands each write's secret off just ahead of the runtime tag.
         const secret = "the harness page";
         if (frame.hasAttribute("sandbox")) studio.expectPreviewDocument(frame, secret);
-        const handoff = `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${JSON.stringify(handoffKey)};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${JSON.stringify(secret)})</script>`;
+        const jsString = (value: string) =>
+          JSON.stringify(value)
+            .replace(/</g, "\\u003c")
+            .replace(/>/g, "\\u003e")
+            .replace(/\//g, "\\u002f")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029");
+        const handoff = `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${jsString(handoffKey)};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
         frame.srcdoc = page.replace(runtimeTag, () => `${handoff}${runtimeTag}`);
       };
       (window as unknown as { __studioLoads: typeof loads }).__studioLoads = loads;
