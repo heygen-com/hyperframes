@@ -513,6 +513,13 @@ export async function serveStaticProjectHtml(
     res.end();
   });
 
+  const neverAsked = new Set<Duplex>();
+  server.on("connection", (socket) => {
+    neverAsked.add(socket);
+    socket.once("close", () => neverAsked.delete(socket));
+  });
+  server.on("request", (req) => neverAsked.delete(req.socket));
+
   // Bind loopback only (SECURITY F-001): a bare listen(0) binds 0.0.0.0/::,
   // which an IDE's port auto-forward surfaces as a transient "preview". The
   // snapshot browser is co-located (url below is already 127.0.0.1).
@@ -550,6 +557,7 @@ export async function serveStaticProjectHtml(
       new Promise<void>((resolveClose) => {
         copies.abort();
         server.close(() => resolveClose());
+        for (const socket of neverAsked) socket.destroy();
       }),
   };
 }
