@@ -12,7 +12,7 @@ import { useCallback, useRef } from "react";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
-import { readTimelineDurationFromDocument } from "../lib/timelineDOM";
+import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../lib/timelineDOM";
 import { buildMissingCompositionElements, manifestTimelines } from "../lib/timelineIframeHelpers";
 import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
@@ -161,10 +161,23 @@ export function planShadowPromotion(
 export function resolveTimelineTotalDuration(input: {
   manifestDurationSeconds: number;
   authoredRootDurationSeconds: number;
+  /** The root's own `data-duration`, which the cap on computed lengths never applies to. */
+  declaredRootSeconds?: number;
 }): number {
   return Math.max(
     sanitizeDurationSeconds(input.manifestDurationSeconds),
-    declaredDurationSeconds(input.authoredRootDurationSeconds),
+    sanitizeDurationSeconds(input.authoredRootDurationSeconds),
+    declaredDurationSeconds(input.declaredRootSeconds ?? 0),
+  );
+}
+
+/** The composition's own row length: the root's declared length first, then what the document and preview report
+ *  under the loop cap; 0 when none gives one. */
+function compositionRowDuration(doc: Document | null, previewDuration: number): number {
+  return (
+    declaredDurationSeconds(readRootDeclaredDuration(doc)) ||
+    sanitizeDurationSeconds(readTimelineDurationFromDocument(doc)) ||
+    sanitizeDurationSeconds(previewDuration)
   );
 }
 
@@ -240,12 +253,10 @@ export function useTimelineSyncCallbacks({
       const newDuration = resolveTimelineTotalDuration({
         manifestDurationSeconds: data.durationInFrames / fps,
         authoredRootDurationSeconds: readTimelineDurationFromDocument(iframeDoc),
+        declaredRootSeconds: readRootDeclaredDuration(iframeDoc),
       });
       // The composition's own row keeps its exact length; the transport total is frame-rounded.
-      const ownDuration =
-        declaredDurationSeconds(readTimelineDurationFromDocument(iframeDoc)) ||
-        sanitizeDurationSeconds(previewDuration) ||
-        newDuration;
+      const ownDuration = compositionRowDuration(iframeDoc, previewDuration) || newDuration;
       const fallback = data.clips.length === 0 && iframeDoc !== null;
       const els = fallback
         ? fallbackTimelineFromDom(iframeDoc, iframe, ownDuration)
@@ -339,7 +350,7 @@ export function useTimelineSyncCallbacks({
         syncAdapterDuration(
           adapter,
           setDuration,
-          readTimelineDurationFromDocument(safeContentDocument(iframeRef.current)),
+          readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
         );
         setCurrentTime(startTime);
         if (!isRefreshingRef.current) {

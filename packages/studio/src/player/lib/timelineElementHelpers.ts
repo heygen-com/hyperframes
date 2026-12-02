@@ -133,6 +133,12 @@ export function furthestClipEndFromDocument(doc: Document | null | undefined): n
   return maxEnd;
 }
 
+/** The length the composition root itself declares, 0 when it declares none: unlike the whole-document read below,
+ *  never a clip end, which the runtime stamps on elements and a looping scene can inflate. */
+export function readRootDeclaredDuration(doc: Document | null | undefined): number {
+  return readDurationAttribute(doc?.querySelector("[data-composition-id]"));
+}
+
 export function readTimelineDurationFromDocument(doc: Document | null | undefined): number {
   if (!doc) return 0;
   const rootDuration = readDurationAttribute(doc.querySelector("[data-composition-id]"));

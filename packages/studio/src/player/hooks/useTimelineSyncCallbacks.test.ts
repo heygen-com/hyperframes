@@ -196,9 +196,20 @@ describe("resolveTimelineTotalDuration", () => {
         resolveTimelineTotalDuration({
           manifestDurationSeconds: declared,
           authoredRootDurationSeconds: declared,
+          declaredRootSeconds: declared,
         }),
       ).toBe(declared);
     }
+  });
+
+  it("does not take a clip end for a declared length: a stamped child at 9000 s with no root length is 0", () => {
+    expect(
+      resolveTimelineTotalDuration({
+        manifestDurationSeconds: 0,
+        authoredRootDurationSeconds: 9000, // furthest clip end, not the root's own
+        declaredRootSeconds: 0,
+      }),
+    ).toBe(0);
   });
 
   it("still ignores a loop-inflated manifest when the root declares no length", () => {
