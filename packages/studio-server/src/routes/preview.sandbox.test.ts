@@ -254,6 +254,71 @@ describe("a preview page another site frames", () => {
   });
 });
 
+describe("a project file asked for on the plain path by another site", () => {
+  const refusing = createStudioApi(adapter, { refuseOtherSitesPlainFileLoads: true });
+  const file = "http://localhost/projects/demo/preview/icon.svg";
+  const load = (app: typeof api, headers: Record<string, string>, url = file) =>
+    app.request(url, { headers });
+
+  it.each([
+    ["cross-site", "image"],
+    ["same-site", "image"],
+    ["cross-site", "video"],
+    ["cross-site", "script"],
+    ["cross-site", "empty"],
+  ])("is refused when the host asks for it: %s, as %s", async (site, dest) => {
+    const res = await load(refusing, { "sec-fetch-site": site, "sec-fetch-dest": dest });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ why: "another_site" });
+    expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Referer");
+  });
+
+  it("is refused with another site's Referer too", async () => {
+    const res = await load(refusing, {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "image",
+      referer: "https://elsewhere.example/page.html",
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("is served to a page this server answered, which names it in Referer", async () => {
+    const res = await load(refusing, {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "image",
+      referer: "http://localhost/projects/demo/preview/page.html",
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("is served under the project's token, whoever asks", async () => {
+    const framed = await refusing.request("http://localhost/projects/demo/preview/page.html", {
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "iframe" },
+    });
+    const page = new URL(framed.headers.get("location")!, file);
+    const res = await load(
+      refusing,
+      { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" },
+      new URL("icon.svg", page).href,
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ["the Studio's own page", { "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" }],
+    ["a tab opened on the file", { "sec-fetch-site": "none", "sec-fetch-dest": "document" }],
+    ["a client that says nothing about itself", {}],
+    ["a client that names no destination", { "sec-fetch-site": "cross-site" }],
+  ])("is served to %s", async (_who, headers) => {
+    expect((await load(refusing, headers)).status).toBe(200);
+  });
+
+  it("is served as before by a host that does not ask", async () => {
+    const res = await load(api, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe("a token path whose token this server did not issue", () => {
   const stale = `/projects/demo/preview/~${"a".repeat(43)}`;
   const ask = (path: string, headers: Record<string, string>) =>
