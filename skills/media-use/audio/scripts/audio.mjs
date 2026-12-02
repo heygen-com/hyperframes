@@ -140,6 +140,9 @@ const anomalies = [];
 let voices = prev.voices ?? [];
 let ttsProvider = prev.tts_provider ?? null;
 let voiceId = prev.voice_id ?? null;
+// Lines that asked for a voice (text or a recording) and how many of them came out empty-handed.
+let voiceAsked = 0;
+let voiceFailed = 0;
 if (only.has("tts") && lines.length) {
   // Every voice file and recording path is checked before any TTS runs.
   let paths;
@@ -204,9 +207,9 @@ if (only.has("tts") && lines.length) {
           hyperframesDir,
         });
     if (!ok) {
-      anomalies.push(
-        `line ${id}: ${line.audio ? "recording" : "TTS"} failed — omitted${error ? ` (${error})` : ""}`,
-      );
+      const why = `line ${id}: ${line.audio ? "recording" : "TTS"} failed — omitted${error ? ` (${error})` : ""}`;
+      anomalies.push(why);
+      console.error(terminalText(`⚠ ${why}`));
       return null;
     }
     let wordArr = words; // heygen: native; else transcribe
@@ -214,6 +217,7 @@ if (only.has("tts") && lines.length) {
     const dur = ffprobeDuration(abs);
     if (!isFinite(dur) || dur <= 0) {
       anomalies.push(`line ${id}: bad voice duration — omitted`);
+      console.error(terminalText(`⚠ line ${id}: bad voice duration — omitted`));
       return null;
     }
     return {
@@ -226,12 +230,23 @@ if (only.has("tts") && lines.length) {
   };
   const results = await mapWithConcurrency(lines, ttsConcurrency, synthLine);
   voices = results.filter(Boolean);
+  voiceAsked = lines.filter((l) => l.audio || String(l.text ?? "").trim()).length;
+  voiceFailed = voiceAsked - voices.length;
+  if (voiceFailed > 0 && voices.length > 0)
+    console.error(`⚠ tts: ${voiceFailed} of ${voiceAsked} voice line(s) failed — see anomalies`);
   for (const v of voices)
     console.error(
       terminalText(`  voice ${v.id}: ${v.path} (${v.duration_s}s, ${v.words.length} words)`),
     );
 }
 const hasVoice = voices.length > 0;
+// Every line failed: music sized to a voice that isn't there, or cues for it, would be wasted work
+// (and a paid generate). BGM and SFX keep what an earlier run left; the run ends non-zero below.
+const noVoiceMade = voiceAsked > 0 && voices.length === 0;
+if (noVoiceMade) {
+  for (const part of ["bgm", "sfx"])
+    if (only.delete(part)) anomalies.push(`${part}: not run — no voice line was made`);
+}
 const totalDuration = r3(voices.reduce((a, v) => a + (v.duration_s || 0), 0));
 
 // ── BGM ─────────────────────────────────────────────────────────────────────
@@ -357,15 +372,23 @@ audioMeta.write(meta);
 const written = writtenAssets({ only, lines, voices, ttsProvider, bgm, bgmFields, sfx });
 anomalies.push(...recordInManifest(hyperframesDir, written));
 
-console.log(terminalText(`✓ audio engine → ${outPath}`));
-console.log(`  heygen: ${heygenOK ? "yes" : "no"}  ·  ran: ${[...only].join(",")}`);
+console.log(terminalText(`${noVoiceMade ? "✗" : "✓"} audio engine → ${outPath}`));
 console.log(
   terminalText(
-    `  voices: ${voices.length}  ·  bgm: ${bgm ? `${bgmFields.bgm_provider}${bgmFields.bgm_pending ? " (pending)" : ""}` : "none"}  ·  sfx: ${sfx.length}`,
+    `  tts: ${ttsProvider ?? "none"}  ·  heygen credential: ${heygenOK ? "yes" : "no"}  ·  ran: ${[...only].join(",")}`,
+  ),
+);
+console.log(
+  terminalText(
+    `  voices: ${voiceFailed > 0 ? `${voices.length} of ${voiceAsked}` : voices.length}  ·  bgm: ${bgm ? `${bgmFields.bgm_provider}${bgmFields.bgm_pending ? " (pending)" : ""}` : "none"}  ·  sfx: ${sfx.length}`,
   ),
 );
 console.log(`  total voice duration: ${totalDuration}s`);
 if (anomalies.length) {
-  console.log(`\nanomalies (non-fatal):`);
+  console.log(noVoiceMade ? `\nanomalies:` : `\nanomalies (non-fatal):`);
   for (const a of anomalies) console.log(terminalText(`  - ${a}`));
 }
+if (noVoiceMade)
+  die(
+    `no voice line was made: all ${voiceAsked} failed${ttsProvider && ttsProvider !== "recording" ? ` with ${ttsProvider}` : ""} (reasons above). Fix the cause and run again.`,
+  );
