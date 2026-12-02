@@ -19,6 +19,10 @@ import type {
 } from "../types.js";
 import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
+import {
+  holdsCompositionRoot,
+  type HoldsCompositionRootOptions,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
@@ -56,7 +60,7 @@ import {
   patchRemove,
 } from "./patches.js";
 import { upsertCssRule } from "./cssWriter.js";
-import { mintHfId, EXCLUDED_TAGS } from "@hyperframes/core/hf-ids";
+import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import { parseGsapScriptAcornForWrite } from "@hyperframes/core/gsap-parser-acorn";
@@ -169,6 +173,11 @@ export class UnsupportedOpError extends Error {
 
 function targets(target: HfId | HfId[]): HfId[] {
   return Array.isArray(target) ? target : [target];
+}
+
+function resolveEditable(document: Document, id: HfId): Element | null {
+  const el = resolveScoped(document, id);
+  return el && !isNonContentElement(el) ? el : null;
 }
 
 // ─── Op dispatch ────────────────────────────────────────────────────────────
@@ -391,7 +400,11 @@ function partnerDuration(
   return (edit.start ?? grabbedStart) + edit.duration - partnerStart;
 }
 
-export function applyOp(parsed: ParsedDocument, op: EditOp): MutationResult {
+export function applyOp(
+  parsed: ParsedDocument,
+  op: EditOp,
+  externalRefs?: HoldsCompositionRootOptions,
+): MutationResult {
   const gsap = applyGsapOp(parsed, op);
   if (gsap !== undefined) return gsap;
   switch (op.type) {
@@ -408,7 +421,7 @@ export function applyOp(parsed: ParsedDocument, op: EditOp): MutationResult {
     case "moveElement":
       return handleMoveElement(parsed, targets(op.target), op.x, op.y);
     case "removeElement":
-      return handleRemoveElement(parsed, targets(op.target));
+      return handleRemoveElement(parsed, targets(op.target), externalRefs);
     case "addElement":
       return handleAddElement(parsed, op.parent, op.index, op.html);
     case "reorderElements":
@@ -447,7 +460,7 @@ function handleSetStyle(
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const old = getElementStyles(el);
     setElementStyles(el, styles);
@@ -489,7 +502,7 @@ function handleMoveElement(
   // GSAP-animated transforms instead of being overwritten per-axis.
   const parts: MutationResult[] = [];
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     if (el.getAttribute(EDIT_BASE_X_ATTR) === null) {
       parts.push(
@@ -516,10 +529,10 @@ function handleMoveElement(
 function handleSetText(parsed: ParsedDocument, ids: HfId[], value: string): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const oldText = getOwnText(el);
-    setOwnText(el, value);
+    if (!setOwnText(el, value)) continue;
     const path = textPath(id);
     // getOwnText always returns string ("" for empty) — use it directly so
     // the forward patch is always op:'replace', not op:'add'. An op:'add' on
@@ -541,7 +554,7 @@ function handleSetAttribute(
   validateSetAttribute(name, value);
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const oldValue = el.getAttribute(name);
     const path = attrPath(id, name);
@@ -585,7 +598,7 @@ function handleSetTiming(
   let currentScript = origScript;
 
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveEditable(parsed.document, id);
     if (!el) continue;
 
     const beforeAttributes = {
@@ -740,7 +753,7 @@ function handleSetHold(
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveEditable(parsed.document, id);
     if (!el) continue;
 
     const fields: Array<["start" | "end" | "fill", string]> = [
@@ -762,13 +775,26 @@ function handleSetHold(
   return result;
 }
 
-function handleRemoveElement(parsed: ParsedDocument, ids: HfId[]): MutationResult {
+function resolveRemovable(
+  document: Document,
+  id: HfId,
+  externalRefs?: HoldsCompositionRootOptions,
+): Element | null {
+  const el = resolveScoped(document, id);
+  return el && !holdsCompositionRoot(document, el, externalRefs) ? el : null;
+}
+
+function handleRemoveElement(
+  parsed: ParsedDocument,
+  ids: HfId[],
+  externalRefs?: HoldsCompositionRootOptions,
+): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   const origScript = getGsapScript(parsed.document);
   let currentScript = origScript;
 
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveRemovable(parsed.document, id, externalRefs);
     if (!el) continue;
     const parentEl = el.parentElement;
     const parentId = parentEl?.getAttribute("data-hf-id") ?? null;
@@ -871,7 +897,7 @@ function handleAddElement(
   const parentEl =
     parent === null
       ? ((parsed.document as Document & { body?: Element | null }).body ?? null)
-      : resolveScoped(parsed.document, parent);
+      : resolveEditable(parsed.document, parent);
   if (!parentEl) return EMPTY;
 
   const node = parseInsertableFragment(parsed.document, html);
@@ -1737,7 +1763,11 @@ function validateArcSegment(
 
 /** Dry-run validation — returns CanResult for the given op against current document state. */
 // fallow-ignore-next-line complexity
-export function validateOp(parsed: ParsedDocument, op: EditOp): CanResult {
+export function validateOp(
+  parsed: ParsedDocument,
+  op: EditOp,
+  externalRefs?: HoldsCompositionRootOptions,
+): CanResult {
   switch (op.type) {
     case "setStyle":
     case "setText":
@@ -1756,6 +1786,16 @@ export function validateOp(parsed: ParsedDocument, op: EditOp): CanResult {
           `Element(s) not found: ${missing.join(", ")}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
+      if (op.type === "removeElement") {
+        const protectedIds = ids.filter(
+          (id) => resolveRemovable(parsed.document, id, externalRefs) === null,
+        );
+        if (protectedIds.length > 0)
+          return canErr(
+            "E_INVALID_ARGS",
+            `Cannot remove composition root: ${protectedIds.join(", ")}.`,
+          );
+      }
       const refusal =
         op.type === "setTiming" && op.linked !== false
           ? planLinkedTiming(parsed, ids, op).refusal

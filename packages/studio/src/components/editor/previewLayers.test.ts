@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installReactActEnvironment } from "../../hooks/domSelectionTestHarness";
 import { watchPreviewFrame } from "../../player/lib/bridgePlayback";
 import { getElementZIndex } from "../../player/lib/layerOrdering";
-import { detachedFakeIframe } from "../../player/hooks/timelinePlayerTestHarness";
+import {
+  detachedFakeIframe,
+  serveEditingRequests,
+} from "../../player/hooks/timelinePlayerTestHarness";
 import { previewLayers } from "../../player/lib/previewElements";
 import type { TimelineElement } from "../../player";
 import { findMatchingTimelineElementId } from "../../utils/studioHelpers";
@@ -20,6 +23,7 @@ import { collectPreviewLayerItems, layerDataAttribute } from "./previewLayers";
 import { findPreviewElementForSelection, resolvePreviewSelection } from "./previewSelection";
 import { isLayerDraggable } from "./useLayerDrag";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
+import { agentPreview } from "../../webmcp/agentPreview";
 
 installReactActEnvironment();
 HTMLElement.prototype.setPointerCapture ??= () => {};
@@ -135,6 +139,7 @@ describe("Layers rows on an opaque frame match same-origin ones", () => {
     expect(await collectPreviewLayerItems(opaque, scoped)).toEqual({
       items: [],
       missingGroup: true,
+      incomplete: false,
     });
   });
 
@@ -195,15 +200,17 @@ describe("a marquee on an opaque frame matches a same-origin one", () => {
     return { picked, pointer };
   }
 
+  // Past the cap the frame describes over 2,048 elements, 1 to 3 s in happy-dom: longer than waitFor's 1 s default.
+  const settled = { timeout: 15_000 };
   const ids = async (iframe: HTMLIFrameElement) => {
     const { picked, pointer } = band(iframe);
     pointer("pointerdown", 130, 70);
     pointer("pointermove", 500, 200);
     pointer("pointermove", 520, 220);
-    await vi.waitFor(() => expect(picked.candidates).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(picked.candidates).toBeGreaterThan(0), settled);
     const candidates = picked.candidates;
     pointer("pointerup", 520, 220);
-    await vi.waitFor(() => expect(picked.selections).not.toBeNull());
+    await vi.waitFor(() => expect(picked.selections).not.toBeNull(), settled);
     return { candidates, ids: picked.selections!.map((s) => s.id ?? s.hfId), picked };
   };
 
@@ -288,4 +295,34 @@ it("refuses a layers reply that names an unknown kind", async () => {
       }),
     );
   expect(await previewLayers(iframe)).toBeNull();
+});
+
+// fails without the fix: a read that hit its page limit reported the layers it had as all there are.
+it("says a layers read stopped at its page limit while the frame still had layers", async () => {
+  const frame: Record<string, unknown> = {};
+  const iframe = detachedFakeIframe(frame);
+  Object.defineProperty(iframe, "contentDocument", { value: null });
+  Object.defineProperty(frame, "document", {
+    get: () => {
+      throw new DOMException("blocked", "SecurityError");
+    },
+  });
+  closers.push(
+    serveEditingRequests(frame, (kind, params) => {
+      const { offset = 0, handles = [] } = params as { offset?: number; handles?: string[] };
+      if (kind === "describe") return { elements: handles.map(() => null) };
+      if (kind !== "layers") return null;
+      const handle = `0123456789abcdef:${offset + 1}`;
+      const layer = { handle, depth: 0, childCount: 0, zIndex: 0, kind: "shape" };
+      return { layers: [layer], truncated: true, missingGroup: false };
+    }),
+  );
+
+  const options = { activeCompositionPath: "index.html", activeGroupElement: null };
+  expect((await collectPreviewLayerItems(iframe, options))?.incomplete).toBe(true);
+  expect((await collectPreviewLayerItems(iframe, options, 3))?.incomplete).toBe(false);
+  expect(await agentPreview(() => iframe, "index.html").scene(null)).toMatchObject({
+    status: "ready",
+    incomplete: true,
+  });
 });

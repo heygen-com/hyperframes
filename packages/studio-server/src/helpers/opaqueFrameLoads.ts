@@ -3,10 +3,7 @@ import type { Context, Hono, Next } from "hono";
 import { getMimeType } from "./mime.js";
 import { fetchAgain } from "./fetchAgain.js";
 import { insertBeforeCloseTag } from "@hyperframes/core/compiler";
-import {
-  createSealedPreviewSeekReapplyScript,
-  htmlHasStudioPositionEdits,
-} from "./manualEditsRenderScript.js";
+import { createSealedPreviewSeekReapplyScript } from "./manualEditsRenderScript.js";
 import {
   isProxyWait,
   PREVIEW_EXPOSED_HEADERS,
@@ -85,8 +82,7 @@ const PROXY_PREFLIGHT_ANSWER = {
   Vary: "Origin",
 };
 
-function withStudioEditsReappliedAfterSeeks(html: string): string {
-  if (!htmlHasStudioPositionEdits(html)) return html;
+function withSeekReapplyArmedForAnyEdit(html: string): string {
   const tag = `<script>${createSealedPreviewSeekReapplyScript()}\n//# sourceURL=hyperframes://position-seek-reapply</script>`;
   return insertBeforeCloseTag(html, "body", tag) ?? `${html}${tag}`;
 }
@@ -97,9 +93,24 @@ async function underToken(res: Response, headers: Headers, projectId: string, to
   const base = previewBase(projectId);
   headers.delete("content-length");
   const rebased = (await res.text()).replaceAll(base, `${base}~${token}/`);
-  const html = withStudioEditsReappliedAfterSeeks(rebased);
+  const html = withSeekReapplyArmedForAnyEdit(rebased);
   return new Response(html, { status: res.status, headers });
 }
+
+export function relativeTokenPath(url: URL, token: string): string {
+  const rest = url.pathname.split("/").slice(4);
+  if (rest.length === 0) return `preview/~${token}${url.search}`;
+  return `${"../".repeat(rest.length - 1)}~${token}/${rest.join("/")}${url.search}`;
+}
+
+function relativePlainPath(segments: readonly string[], search: string): string {
+  const rest = segments.slice(5);
+  if (rest.length === 0) return `../preview${search}`;
+  return `${"../".repeat(rest.length)}${rest.join("/")}${search}`;
+}
+
+const tabOutlivedItsToken = (c: Context) =>
+  c.req.method === "GET" && c.req.header("sec-fetch-site") === "none";
 
 const frameTokenLoads = new WeakSet<Request>();
 
@@ -118,7 +129,12 @@ export function serveTokenPreviewPaths(
     const token = TOKEN_SEGMENT.exec(segments[4] ?? "")?.[1];
     if (!token) return next();
     const projectId = await resolveProjectId(c.req.param("id") ?? "");
-    if (!projectId || !tokens.matches(projectId, token)) return c.text("not found", 404);
+    if (!projectId || !tokens.matches(projectId, token)) {
+      if (!tabOutlivedItsToken(c)) return c.text("not found", 404);
+      c.header("Vary", "Sec-Fetch-Site");
+      c.header("Cache-Control", "no-store");
+      return c.redirect(relativePlainPath(segments, url.search), 302);
+    }
     segments.splice(4, 1);
     url.pathname = segments.join("/");
     if (answersProxyPreflight(c, url))

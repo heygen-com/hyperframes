@@ -5,17 +5,12 @@ import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TranscriptionCreateRequest } from "../cloud/_gen/types.js";
-import { projectOf, runFfmpeg } from "../measure/media.js";
+import { ffmpegInput, projectOf, runFfmpeg } from "../measure/media.js";
 import { idempotencyKey, runJob, type JobRoute } from "./v3.js";
 
-const ROUTE: JobRoute = {
+const ROUTE: JobRoute<TranscriptionCreateRequest> = {
   path: "/v3/audio/transcriptions",
-  start: (c, body, key, signal) =>
-    c.createTranscription({
-      body: body as TranscriptionCreateRequest,
-      idempotencyKey: key,
-      signal,
-    }),
+  start: (c, body, key, signal) => c.createTranscription({ body, idempotencyKey: key, signal }),
   status: (c, id, signal) => c.getTranscription({ transcription_id: id, signal }),
 };
 const MODEL = "scribe-v2";
@@ -62,8 +57,7 @@ export async function transcribeWithHeygen(
     const mp3 = join(work, "audio.mp3");
     runFfmpeg([
       "-y",
-      "-i",
-      inputPath,
+      ...ffmpegInput(inputPath),
       "-vn",
       "-ac",
       "1",
