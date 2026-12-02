@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fs from "node:fs";
 import { get, Server } from "node:http";
+import { connect } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 import {
   inProcessAnswer,
@@ -165,6 +166,19 @@ it("loads the dot-font referenced by the editable project", async () => {
   const response = await fetch(new URL(".Face.otf", server.url));
   expect(response.headers.get("content-type")).toBe("font/otf");
   expect(await response.text()).toBe("project font");
+});
+
+// fails without the fix: close waited, up to Node's header timeout, on a socket a browser had opened and not used.
+it("closes at once while a browser holds a connection it never sent a request on", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-"));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
 });
 
 describe("serveStaticProjectHtml colour-tagged PNGs", () => {
