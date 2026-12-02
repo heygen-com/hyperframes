@@ -123,12 +123,10 @@ function codeOf(body: unknown): string {
   return String(err.code ?? err.failure_code ?? "");
 }
 
-// The canonical refusal copy. skills/media-use/audio/scripts/lib/heygen.mjs (billingRefusal) cannot import this file
-// and repeats these strings word for word; change both together.
+// Canonical refusal copy: skills/media-use/audio/scripts/lib/heygen.mjs billingRefusal repeats it; change both.
 const SUBSCRIPTION_REQUIRED = `this is a HyperFrames Pro feature; nothing was charged. Run \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`;
 const addCredits = (needed?: number) =>
   `\`npx hyperframes billing add-credits${needed ? ` --needed ${needed}` : ""} --skill ${MEDIA_USE_SKILL}\``;
-// A HyperFrames sign-in (OAuth) cannot use these routes yet; a HeyGen API key can, and a login wins over a saved key.
 const API_KEY_REQUIRED = {
   problem:
     "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged",
@@ -414,7 +412,6 @@ export interface Voice {
 const isVoice = (v: unknown): v is Voice =>
   isRecord(v) && typeof v.voice_id === "string" && typeof v.name === "string";
 
-/** The most voices HeyGen's GET /v3/voices answers at once (its `limit` is 1-100; 101 answers 400). */
 const VOICES_MAX_LIMIT = 100;
 
 async function listVoices(query: { type: "public" | "private"; language?: string }, limit: number) {
@@ -458,7 +455,6 @@ export async function voiceById(id: string): Promise<Voice | null> {
       "run the same command again",
     );
   });
-  // GET /v3/voices/{voice_id} answers 404 voice_not_found for an id it does not know, 400 for one it cannot read.
   if (res.status === 404 || res.status === 400) return null;
   if (!res.ok)
     throw new Fix(

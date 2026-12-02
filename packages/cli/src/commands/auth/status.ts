@@ -259,7 +259,6 @@ function printJsonStatus(s: VerifiedStatus): void {
       payload["billing_notice"] =
         "`hyperframes` is the HyperFrames plan and credits. user.subscription is the HeyGen app's plan and does not unlock HyperFrames features.";
     payload["expires_at"] = s.credential.expires_at?.toISOString() ?? null;
-    // A refresh token on hand, not "expired and due one": status refreshes an expired login before it prints.
     payload["refreshable"] = s.credential.refresh_token !== undefined;
     payload["scope"] = s.credential.scope ?? null;
   }
@@ -289,7 +288,6 @@ async function printHumanStatus(s: VerifiedStatus): Promise<void> {
     ...s,
     ...(s.plan ? { planUrl: await pageUrl(s.plan.plan === "none" ? "plans" : "manage") } : {}),
   });
-  // One column for every value, whatever each label's length.
   const labels = rows.map(([label]) => label.trimEnd());
   const width = Math.max(...labels.map((label) => stripVTControlCharacters(label).length));
   rows.forEach(([, value], i) => {

@@ -6,8 +6,7 @@
  *   4. The API key saved in `~/.hyperframes/credentials`
  *   5. A key a project `.env` set, only when nothing is saved
  *
- * The env key goes first for a host app's gateway (`heygenApiBase()`, which every client sends to, so the host's key
- * only reaches the host's gateway), and once HeyGen refused to refresh the login.
+ * The env key goes first for a host app's gateway (`heygenApiBase()`), and once HeyGen refused to refresh the login.
  * A broken store gives way to a shell key, else surfaces `ErrInvalidStore`.
  * Neither a saved API key nor a project `.env` key replaces an expired login (60s skew).
  */

@@ -176,7 +176,6 @@ function reportCheckoutFailure(error: unknown): CheckoutError | null {
   return error;
 }
 
-/** The reason no plan can be read for lack of a sign-in, or null when there is one (or the check itself failed). */
 async function signedOut(): Promise<string | null> {
   try {
     await resolveCloudAuthHeaders();

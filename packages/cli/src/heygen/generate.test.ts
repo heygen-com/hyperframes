@@ -449,11 +449,11 @@ describe("generate", () => {
   });
 
   /** A static sine texture (smooth fills cannot copy it), with a white bar sliding through x 30..150 when `bar`. */
-  function textured(name: string, size: string, bar: boolean): string {
+  function textured(name: string, size: string, bar: boolean, seconds = 3): string {
     const path = join(project, name);
     const slide = bar ? ",drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill" : "";
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=3`],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=${seconds}`],
       ...[
         "-vf",
         `geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128${slide}`,
@@ -659,7 +659,7 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)(
     "crops a 1344x768 answer to the requested 16:9, never stretches it",
     async () => {
-      answers(textured("wide.mp4", "1344x768", false));
+      answers(textured("wide.mp4", "1344x768", false, 0.5));
       const r = await generate({
         type: "video",
         out: join(project, "assets/wide-out.mp4"),
@@ -728,7 +728,7 @@ describe("generate", () => {
       try {
         const kept = join(outside, "kept");
         writeFileSync(kept, "keep me");
-        answers(textured("wide-linked.mp4", "1344x768", false));
+        answers(textured("wide-linked.mp4", "1344x768", false, 0.5));
         const cases = [
           [join(project, "assets/fit-live.mp4"), kept],
           [join(project, "assets/fit-dangling.mp4"), join(outside, "made")],
@@ -759,7 +759,7 @@ describe("generate", () => {
   };
 
   it.skipIf(!ffmpeg)("crops to the first frame's shape when no --aspect is passed", async () => {
-    answers(textured("first-wide.mp4", "1344x768", false));
+    answers(textured("first-wide.mp4", "1344x768", false, 0.5));
     const r = await generate({
       type: "video",
       out: join(project, "assets/first-out.mp4"),
@@ -1165,7 +1165,7 @@ describe("generate", () => {
     });
     const out = join(project, "lips-out.mp4");
     const request = { type: "lipsync" as const, video, audio, out };
-    const made = await generate(request);
+    const made = await settled(generate(request));
     expect(made.job).toBe("lip1");
     expect(sent[0]!.url).toBe("https://api.test/v3/lipsyncs");
     expect(sent[0]!.body).toMatchObject({
@@ -1215,12 +1215,9 @@ describe("generate", () => {
         data: { id: "lip2", status: "completed", video_url: "https://files.test/lips-sub.mp4" },
       });
     });
-    const made = await generate({
-      type: "lipsync",
-      video,
-      audio,
-      out: join(project, "assets/lips-sub-out.mp4"),
-    });
+    const made = await settled(
+      generate({ type: "lipsync", video, audio, out: join(project, "assets/lips-sub-out.mp4") }),
+    );
     expect(streamTypes(made.out)).toEqual(["video", "audio"]);
     expect(made.notes).toEqual([
       "dropped 1 subtitle stream HeyGen added; picture and sound copied as they were",

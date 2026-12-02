@@ -76,7 +76,6 @@ export default defineCommand({
       description: `What to make: ${GENERATE_TYPES.join(", ")}`,
       required: true,
     },
-    // Checked in run, not by citty, so a missing --out answers in the same JSON as every other refusal.
     out: {
       type: "string",
       description:
@@ -192,7 +191,6 @@ export default defineCommand({
         bpm: num(args.bpm, "--bpm"),
         instrumental: !args.vocals,
       };
-      // --plan reads an earlier pick but records none: it writes nothing.
       const voice = await voiceFor(request, { keep: !args.plan });
       if (voice) request.voice = voice.voice_id;
       checkRequest(request);

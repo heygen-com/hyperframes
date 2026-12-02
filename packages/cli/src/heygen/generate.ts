@@ -272,7 +272,6 @@ const MUSIC_LENGTHS = [30, 60, 120, 180];
 const MUSIC_BPM = [60, 180] as const;
 const VIDEO_SECONDS = [5, 15] as const;
 
-/** A shot's whole seconds, 5–15 (default 5): refused outside, never clamped to a length nobody asked for. */
 export function videoSeconds(r: Pick<GenerateRequest, "seconds">): number {
   const seconds = r.seconds ?? VIDEO_SECONDS[0];
   const [min, max] = VIDEO_SECONDS;
@@ -708,20 +707,13 @@ function fitAspect(out: string, aspect: string): string | undefined {
   return `HeyGen returned ${width}x${height} for ${aspect}; cropped to ${w}x${h} (centre), not stretched`;
 }
 
-/**
- * The ffmpeg argv that keeps a file's picture and sound and drops every other stream, copied as they are; nothing
- * when the file holds only picture and sound. `types` are its streams' kinds, as {@link streamTypes} lists them.
- */
+/** ffmpeg args copying picture and sound and dropping every other stream of `types`; none when there is no other. */
 export function strayStreamRemux(input: string, types: readonly string[]): string[] | undefined {
   if (types.every((t) => t === "video" || t === "audio")) return;
   return ["-y", ...ffmpegInput(input), "-map", "0:v", "-map", "0:a?", "-c", "copy"];
 }
 
-/**
- * HeyGen's lipsync MP4 carries an empty mov_text subtitle stream, which players and the render pipeline trip on.
- * Drops subtitle and data streams from a downloaded video in place, without re-encoding; returns a note on what was
- * dropped, or nothing when there was nothing to drop or the file could not be read.
- */
+/** Drops, in place by copy, the empty mov_text subtitle HeyGen's lipsync MP4 carries, which players trip on. */
 export function dropStrayStreams(out: string): string | undefined {
   let types: string[];
   try {
@@ -781,7 +773,6 @@ function checkGuide(r: Pick<GenerateRequest, "motion" | "allowCuts">): void {
   );
 }
 
-/** The voice a request speaks in and how it was chosen: as named (an id), or picked for a language. */
 export type PickedVoice = Voice & { picked?: string };
 
 export interface PickOptions {
@@ -799,11 +790,8 @@ export async function voiceFor(
 const VOICES_FIX =
   "run `npx hyperframes media-use voices` for the voice ids this account can use, or pass a language: --voice English";
 
-/**
- * `--voice` as a language (an English language name or a code: English, Chinese, en, zh-CN) picks HeyGen's first
- * public voice in it, once per account, type and language in a project; anything else is a voice id, looked up with
- * HeyGen before any paid call. A value that is neither is refused, never swapped for another voice.
- */
+/** A language `--voice` (English, zh-CN) picks HeyGen's first public voice in it, kept per account, type and language
+ *  in a project; anything else is a voice id looked up before any paid call, and refused, never swapped, if unknown. */
 export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Promise<PickedVoice> {
   if (!r.voice) {
     const listed = (await publicVoices("English", 6))
@@ -831,7 +819,6 @@ export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Pro
       "run the same command again in a minute; pass --voice <voice id> to skip the pick",
     );
   const project = projectOf(dirname(resolve(r.out)));
-  // One pick per account, type and language: a later request here naming the language, whatever it says, gets it.
   const request = idempotencyKey("voice-pick", [r.type, language.toLowerCase(), scope]);
   const picked = `the first public ${language} voice HeyGen listed, kept for --voice ${language} in this project; pass --voice <voice id> to choose another`;
   const kept = keptVoice(project, request);
@@ -849,26 +836,23 @@ export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Pro
 
 const LANGUAGE_TAG = /^([a-z]{2,3})(?:[-_][a-z0-9]{2,8})*$/i;
 const LANGUAGE_NAMES = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
-// HeyGen lists Multilingual as a language; these three-letter codes name languages with no two-letter one.
-const EXTRA_LANGUAGES = ["Multilingual"];
-const THREE_LETTER = ["fil", "yue", "haw", "ceb", "hmn", "nan", "wuu"];
+const HEYGEN_ONLY_LANGUAGES = ["Multilingual"];
+const CODES_WITHOUT_TWO_LETTER_FORM = ["fil", "yue", "haw", "ceb", "hmn", "nan", "wuu"];
 let languageNames: Map<string, string> | undefined;
 
-/** Every language name `Intl` gives a two-letter code (and the codes above), by its lowercase spelling. */
 function namesOfLanguages(): Map<string, string> {
   if (languageNames) return languageNames;
   const names = new Map<string, string>();
   const letters = [..."abcdefghijklmnopqrstuvwxyz"];
   const codes = letters.flatMap((a) => letters.map((b) => a + b));
-  for (const code of [...codes, ...THREE_LETTER]) {
+  for (const code of [...codes, ...CODES_WITHOUT_TWO_LETTER_FORM]) {
     const name = LANGUAGE_NAMES.of(code);
     if (name) names.set(name.toLowerCase(), name);
   }
-  for (const name of EXTRA_LANGUAGES) names.set(name.toLowerCase(), name);
+  for (const name of HEYGEN_ONLY_LANGUAGES) names.set(name.toLowerCase(), name);
   return (languageNames = names);
 }
 
-/** The English name of the language `spelled` names (a name or a code), or undefined when it names none. */
 function knownLanguage(spelled: string): string | undefined {
   const text = spelled.trim();
   const tag = LANGUAGE_TAG.exec(text);
@@ -876,9 +860,6 @@ function knownLanguage(spelled: string): string | undefined {
   return coded ?? namesOfLanguages().get(text.toLowerCase());
 }
 
-/** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
- *  The route's body runs with a stand-in for the media, so its required flags and conflicts are checked as sent. */
-/** Refuses an --out that leaves the project the command runs in (or, outside any project, its folder). */
 export function checkOutInside(out: string, cwd = process.cwd()): void {
   const root = projectOf(cwd) ?? resolve(cwd);
   const rel = relative(root, resolve(cwd, out));
@@ -889,6 +870,8 @@ export function checkOutInside(out: string, cwd = process.cwd()): void {
     );
 }
 
+/** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
+ *  The route's body runs with a stand-in for the media, so its required flags and conflicts are checked as sent. */
 export function checkRequest(r: GenerateRequest): void {
   const route = routeOf(r.type);
   if (!route.ext.includes(extname(r.out).toLowerCase()))
