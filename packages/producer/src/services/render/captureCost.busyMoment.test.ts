@@ -49,7 +49,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
       if (next instanceof Error) throw next;
       state.captured.push(frameIndex);
       vi.advanceTimersByTime(next);
-      return { captureTimeMs: next };
+      return { buffer: Buffer.alloc(1), captureTimeMs: next };
     },
     // Chrome's CPU, read before and after the samples: `chromeCpuSeconds` used in between.
     readChromeCpuSeconds: async () =>
