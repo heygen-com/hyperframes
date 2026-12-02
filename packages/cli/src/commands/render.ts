@@ -155,7 +155,7 @@ import {
   runPostRenderStepAsync,
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
-import { producerLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
+import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
 import { recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
@@ -1218,8 +1218,7 @@ async function executeLocalRender(
   const cpu = startRenderCpuSampler();
   requestTraceLogs({ debug: options.debug });
   const logger = createRenderTelemetryLogger(
-    producer.createConsoleLogger?.(producerLogLevel({ debug: options.debug })) ??
-      createNoopProducerLogger(),
+    producer.createConsoleLogger?.(renderLogLevel(options)) ?? createNoopProducerLogger(),
   );
 
   const engineConfig = producer.resolveConfig({
@@ -1486,7 +1485,7 @@ function createRenderTelemetryLogger(base: ProducerLogger): ProducerLogger {
       trackRenderTraceFromLog(message, meta);
     },
     info(message, meta) {
-      base.info(message, meta);
+      if (renderInfoLineShown(message)) base.info(message, meta);
       trackRenderTraceFromLog(message, meta);
     },
     debug(message, meta) {

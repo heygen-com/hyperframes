@@ -388,14 +388,11 @@ export function surfaceComposition(
   const script = inlineScriptText(html);
   let timelines: GsapTimelineGroup[] = [];
   try {
-    // Every timeline in the file, not only the first: a file often declares an
-    // empty overlay timeline before the one that carries its motion.
     timelines = parseGsapTimelines(script);
   } catch {
     timelines = [];
   }
   const tweens = timelines.flatMap((timeline) => {
-    // Each timeline keeps its own cursor.
     let cursorChanged = false;
     return timeline.animations
       .filter((a) => !isHoldMarker(a))

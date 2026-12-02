@@ -34,6 +34,7 @@ import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { framePixels } from "../utils/framePixels.js";
 import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 import { contrastFailureHeld } from "../utils/contrastSeverity.js";
+import { findingElementKey } from "../utils/checkFindings.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -48,6 +49,7 @@ interface ConsoleEntry {
 interface ContrastEntry {
   time: number;
   selector: string;
+  sourceFile: string;
   text: string;
   ratio: number;
   wcagAA: boolean;
@@ -311,21 +313,33 @@ export async function runContrastAudit(
       // First inside the try: if it throws partway through hiding text, the finally still restores it.
       const prepared = await page.evaluate(() => {
         const prepare = Reflect.get(window, "__contrastAuditPrepare");
-        return typeof prepare === "function" ? Reflect.apply(prepare, window, []) : [];
+        const values: unknown =
+          typeof prepare === "function" ? Reflect.apply(prepare, window, []) : [];
+        const restores: unknown = Reflect.get(window, "__contrastAuditRestores");
+        return (Array.isArray(values) ? values : []).map((value: unknown, index: number) => {
+          const restore: unknown = Array.isArray(restores) ? restores[index] : null;
+          const el = typeof restore === "object" && restore ? Reflect.get(restore, "el") : null;
+          const source =
+            el instanceof Element
+              ? el.closest("[data-composition-file]")?.getAttribute("data-composition-file")
+              : null;
+          return { value, sourceFile: source || "index.html" };
+        });
       });
-      const candidates = (Array.isArray(prepared) ? prepared : []).flatMap(
-        (value) => parseContrastCandidate(value) ?? [],
-      );
+      const candidates = prepared.flatMap(({ value, sourceFile }) => {
+        const candidate = parseContrastCandidate(value);
+        return candidate ? [{ candidate, sourceFile }] : [];
+      });
       const screenshot = await page.screenshot({
         encoding: "base64",
         type: "png",
         omitBackground: true,
       });
       const pixels = framePixels(screenshot);
-      for (const candidate of candidates) {
+      for (const { candidate, sourceFile } of candidates) {
         const measured = measureContrast(candidate, pixels);
         const { selector, text } = candidate;
-        if (measured) results.push({ time: t, selector, text, ...measured });
+        if (measured) results.push({ time: t, selector, sourceFile, text, ...measured });
       }
     } finally {
       await page.evaluate(() => {
@@ -545,7 +559,7 @@ async function validateInBrowser(
 type GradedContrastEntry = ContrastEntry & { severity: "error" | "warning" };
 
 export function gradeContrastFailures(contrast: readonly ContrastEntry[]): GradedContrastEntry[] {
-  const held = contrastFailureHeld(contrast, (entry) => entry.selector);
+  const held = contrastFailureHeld(contrast, findingElementKey);
   return contrast
     .filter((entry) => !entry.wcagAA)
     .map((entry) => ({ ...entry, severity: held(entry) ? "error" : "warning" }));
@@ -674,7 +688,8 @@ Examples:
     json: { type: "boolean", description: "Output as JSON", default: false },
     contrast: {
       type: "boolean",
-      description: "WCAG contrast audit (enabled by default)",
+      description:
+        "WCAG contrast audit (enabled by default). Text failing at two or more samples exits 1, as in check; --no-contrast skips it",
       default: true,
     },
     timeout: {

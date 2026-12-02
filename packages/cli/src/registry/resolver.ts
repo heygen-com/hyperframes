@@ -25,7 +25,6 @@ export interface ResolveOptions {
   skipCache?: boolean;
   /** Reach the registry only on public addresses (`fetchRegistryHttps`). */
   publicOnly?: boolean;
-  /** The kinds of item the caller can use; a not-found error suggests and lists only these. */
   types?: readonly ItemType[];
   /**
    * Called once with a summary when items fail to load inside `loadAllItems`.

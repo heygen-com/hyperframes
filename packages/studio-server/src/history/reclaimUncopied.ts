@@ -56,7 +56,6 @@ async function reclaimOne(home: string, dryRun: boolean): Promise<number> {
 interface ReclaimOptions {
   dryRun?: boolean;
   onError?: (error: unknown) => void;
-  /** Only these histories; every history under the root when left out. */
   ids?: readonly string[];
 }
 

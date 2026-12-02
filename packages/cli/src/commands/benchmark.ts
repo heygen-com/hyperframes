@@ -12,7 +12,7 @@ export const examples: Example[] = [
 import { join } from "node:path";
 import { resolveProject } from "../utils/project.js";
 import { loadProducer } from "../utils/producer.js";
-import { producerLogLevel } from "../utils/traceLogs.js";
+import { producerLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
 import { c } from "../ui/colors.js";
 import { formatBytes, formatDuration, errorBox } from "../ui/format.js";
@@ -263,6 +263,7 @@ export default defineCommand({
     );
     const results: ConfigResult[] = [];
     // Each run's producer trace is noise in a benchmark table; --debug brings it back.
+    requestTraceLogs({ debug: args.debug });
     const logger = producer.createConsoleLogger?.(producerLogLevel({ debug: args.debug }));
     const ctx: BenchmarkRunContext = {
       producer,

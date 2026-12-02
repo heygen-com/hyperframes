@@ -12,14 +12,8 @@ async function settle<T>(write: () => Promise<T> | T): Promise<Outcome<T>> {
   }
 }
 
-/**
- * Runs a CLI command's project writes inside a history window, so they are one entry
- * labelled with the command (`hyperframes add …`) rather than "Changed outside the app".
- * Edits made before it stay outside ones. An open agent turn already takes every write,
- * so it is left to the turn. Best effort: a history that is busy or cannot be opened
- * leaves the writes unrecorded and never fails the command; the write's own error is
- * the command's.
- */
+// One history entry labelled with the command; an open agent turn already takes the writes.
+// Best effort: a busy or unreadable history never fails the command.
 export async function withCliWrites<T>(
   projectDir: string,
   command: string,

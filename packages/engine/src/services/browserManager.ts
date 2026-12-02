@@ -848,19 +848,16 @@ function buildUnverifiedHardwareGpuWarning(
 }
 
 /**
- * Single observability surface for the GPU probe outcome. Logged exactly
- * once per process (the probe runs once) under HF_DEBUG_RENDER=1; without
- * this line, a regression to "always software even with a GPU present" would
- * be invisible when debugging. A trace line, not a warning: a normal run says
- * nothing. Goes to stderr to stay out of stdout pipelines. Says "probe"
- * rather than "auto" because explicit `browserGpuMode=hardware` runs the
- * same probe to verify itself.
+ * The GPU probe outcome, once per process, as a trace line under HF_DEBUG_RENDER=1, so a
+ * regression to "always software even with a GPU present" shows when debugging. A probe that
+ * could not run warns on every run instead: the render drops to software unasked. Stderr keeps
+ * it out of stdout pipelines. Says "probe" rather than "auto" because explicit
+ * `browserGpuMode=hardware` runs the same probe to verify itself.
  */
 function logResolvedBrowserGpuMode(resolved: "hardware" | "software", reason: string): void {
   logRenderTrace(`[hyperframes] browserGpuMode probe → ${resolved} (${reason})`);
 }
 
-/** A probe that could not run is worth seeing on every run: the render drops to software unasked. */
 function warnBrowserGpuProbeFailed(reason: string): void {
   console.error(`[hyperframes] browserGpuMode probe → software (${reason})`);
 }

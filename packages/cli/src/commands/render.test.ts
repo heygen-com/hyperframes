@@ -957,8 +957,8 @@ describe("renderLocal browser GPU config", () => {
     }
   });
 
-  // fails without the fix: a plain render printed the producer's [INFO] and [Render:trace] lines.
-  it("logs only warnings and errors from the producer unless --debug asks for more", async () => {
+  it("logs info lines from the producer unless --quiet, and everything under --debug", async () => {
+    vi.stubEnv("HF_DEBUG_RENDER", "");
     const options = {
       fps: { num: 30, den: 1 },
       quality: "standard",
@@ -970,8 +970,9 @@ describe("renderLocal browser GPU config", () => {
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: false });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true, debug: true });
+    vi.unstubAllEnvs();
 
-    expect(producerState.loggerLevels).toEqual(["warn", "warn", "debug"]);
+    expect(producerState.loggerLevels).toEqual(["warn", "info", "debug"]);
   });
 
   it("prints an output path with control characters as visible escapes", async () => {

@@ -410,9 +410,10 @@ describe("projectPathOfUrl", () => {
 });
 
 describe("validate contrast severity", () => {
-  const entry = (time: number, selector: string, wcagAA = false) => ({
+  const entry = (time: number, selector: string, wcagAA = false, sourceFile = "index.html") => ({
     time,
     selector,
+    sourceFile,
     text: selector,
     ratio: wcagAA ? 7 : 2.7,
     wcagAA,
@@ -435,6 +436,15 @@ describe("validate contrast severity", () => {
       ["#stat", 3, "error"],
       ["#fading", 1, "warning"],
     ]);
+  });
+
+  // fails without the fix: the same selector failing once in each of two scenes merged into one held error.
+  it("keeps the same selector in two compositions apart", () => {
+    const graded = gradeContrastFailures([
+      entry(1, "h1.title", false, "compositions/a.html"),
+      entry(3, "h1.title", false, "compositions/b.html"),
+    ]);
+    expect(graded.map((e) => e.severity)).toEqual(["warning", "warning"]);
   });
 
   it("exits 1 on a held contrast failure and 0 on a passing one", () => {
@@ -469,6 +479,7 @@ describe("validate text report", () => {
             {
               time: 1,
               selector: `#title${planted}`,
+              sourceFile: "index.html",
               text: `Hello${planted}`,
               ratio: 1.2,
               wcagAA: false,

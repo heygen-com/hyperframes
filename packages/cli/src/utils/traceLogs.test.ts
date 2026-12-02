@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fontTraceLogger,
   producerLogLevel,
+  renderInfoLineShown,
+  renderLogLevel,
   requestTraceLogs,
   traceLogsRequested,
 } from "./traceLogs.js";
@@ -17,6 +19,23 @@ describe("producerLogLevel", () => {
   it("reads HF_DEBUG_RENDER only when it is exactly 1", () => {
     expect(traceLogsRequested({ HF_DEBUG_RENDER: "true" })).toBe(false);
     expect(traceLogsRequested({ HF_DEBUG_RENDER: "1" })).toBe(true);
+  });
+});
+
+describe("render info lines", () => {
+  it("keeps info unless --quiet, and goes to debug under --debug", () => {
+    expect(renderLogLevel({}, {})).toBe("info");
+    expect(renderLogLevel({ quiet: true }, {})).toBe("warn");
+    expect(renderLogLevel({ quiet: true, debug: true }, {})).toBe("debug");
+  });
+
+  // fails without the fix: the gate, per-video extract and failure summary lines tools parse were dropped.
+  it("drops trace info lines on a normal run but keeps the ones tools parse", () => {
+    expect(renderInfoLineShown('streaming-encode gate {"enabled":true}', {})).toBe(true);
+    expect(renderInfoLineShown("Extracting frames from video 1/2", {})).toBe(true);
+    expect(renderInfoLineShown("[Render] Failure summary", {})).toBe(true);
+    expect(renderInfoLineShown("[Render:trace] capture", {})).toBe(false);
+    expect(renderInfoLineShown("[Render:trace] capture", { HF_DEBUG_RENDER: "1" })).toBe(true);
   });
 });
 

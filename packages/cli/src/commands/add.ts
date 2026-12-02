@@ -446,7 +446,6 @@ export function printSnippet(snippet: string): void {
 }
 
 export async function runAdd(opts: RunAddArgs): Promise<RunAddResult> {
-  // Studio records its own installs; the CLI's would otherwise read as changed outside the app.
   const install = () => addToProject(opts);
   return (await withCliWrites(resolve(opts.projectDir), `add ${opts.name}`, install)).result;
 }

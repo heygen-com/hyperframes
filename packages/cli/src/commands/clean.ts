@@ -25,6 +25,7 @@ import { setCommandExitCode } from "../utils/commandResult.js";
 import { loadProducer } from "../utils/producer.js";
 import { redactHome } from "./doctor.js";
 import { withMeta } from "../utils/updateCheck.js";
+import { resolveProject } from "../utils/project.js";
 
 export const examples: Example[] = [
   ["See what this project left on disk, remove nothing", "hyperframes clean --dry-run"],
@@ -42,7 +43,6 @@ const OWNERLESS_IDLE_MS = 6 * 60 * 60 * 1000;
 /** A video proxy nobody has used for this long is regenerable; a Studio still using one keeps touching it. */
 const PROXY_IDLE_MS = 60 * 60 * 1000;
 
-/** `project`: inside the project folder or its own history. `global`: shared by every project on the machine. */
 export type CleanScope = "project" | "global";
 
 export interface Leftover {
@@ -56,7 +56,6 @@ export interface CleanOptions {
   projectDir: string;
   dryRun: boolean;
   snapshots: boolean;
-  /** Also sweep machine-wide caches: other projects, temp and debug renders, the frame cache, gone projects' history. */
   global?: boolean;
   /** Where to look; each defaults to the real location (tests point them at scratch dirs). */
   historyRoot?: string;
@@ -174,7 +173,6 @@ function sweepSnapshots(sweep: Sweep, project: string, remove: boolean): void {
   }
 }
 
-/** Gone projects' histories: only under `--global`, since none of them belongs to this project. */
 async function sweepGoneHistories(
   sweep: Sweep,
   historyRoot: string,
@@ -195,7 +193,6 @@ async function sweepGoneHistories(
   }
 }
 
-/** Media copies older versions left in history: this project's own, or every project's under `--global`. */
 async function sweepHistoryCopies(
   sweep: Sweep,
   historyRoot: string,
@@ -235,11 +232,7 @@ function sweepExtractCache(sweep: Sweep): void {
   });
 }
 
-/**
- * What HyperFrames left behind that no running render or preview uses; removed unless `dryRun`.
- * By default only the project folder and its own history; `global` adds what other projects and
- * the machine-wide caches hold. Snapshots are only ever this project's.
- */
+/** What HyperFrames left in the project, or machine-wide with `global`, that nothing running uses. */
 export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult> {
   const historyRoot = options.historyRoot ?? DEFAULT_HISTORY_ROOT;
   const tempDir = options.tempDir ?? tmpdir();
@@ -341,7 +334,8 @@ export default defineCommand({
   args: {
     dir: {
       type: "positional",
-      description: "Project directory (default: current); its subfolders are not searched",
+      description:
+        "Project directory (default: the project holding the current folder); its subfolders are not searched",
       required: false,
     },
     global: {
@@ -365,7 +359,7 @@ export default defineCommand({
   async run({ args }) {
     const dryRun = args["dry-run"];
     const result = await cleanLeftovers({
-      projectDir: args.dir ?? process.cwd(),
+      projectDir: resolveProject(args.dir, { requireIndex: false, searchParents: true }).dir,
       dryRun,
       snapshots: args.snapshots,
       global: args.global,

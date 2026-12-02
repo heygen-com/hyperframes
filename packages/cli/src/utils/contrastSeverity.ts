@@ -1,9 +1,4 @@
-/**
- * How `check` grades a WCAG AA contrast failure, shared so `validate` grades the
- * same text the same way: an error when the failure holds — the element fails
- * at two or more sampled times, or the run sampled only one time — and a warning
- * when it fails at a single moment, such as a fade passing through.
- */
+// Held (failing at 2+ sampled times, or a single-sample run) is an error; one moment, like a fade, is a warning.
 export function contrastFailureHeld<T extends { time: number; wcagAA: boolean }>(
   entries: readonly T[],
   elementKey: (entry: T) => string,

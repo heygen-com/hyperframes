@@ -301,7 +301,6 @@ export async function runApply(args: Record<string, unknown>): Promise<void> {
     );
 }
 
-/** A timeline command's writes are its own history entry, not a change made outside the app. */
 function applyAsCommand(
   projectDir: string,
   verb: string,
