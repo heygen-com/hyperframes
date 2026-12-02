@@ -196,7 +196,7 @@ export function useCaptionDetection({
       const captionState = useCaptionStore.getState();
       // `dismissed` = user explicitly exited caption editing; don't re-trap them.
       if (captionState.isEditMode || captionState.dismissed || activating) {
-        return;
+        return false;
       }
 
       const iframe = previewIframeRef.current;
@@ -211,7 +211,7 @@ export function useCaptionDetection({
           .finally(() => {
             activating = false;
           });
-        return;
+        return true;
       }
       let doc: Document | null = null;
       let win: Window | null = null;
@@ -219,12 +219,12 @@ export function useCaptionDetection({
         doc = iframe?.contentDocument ?? null;
         win = iframe?.contentWindow ?? null;
       } catch {
-        return;
+        return true;
       }
-      if (!doc || !win) return;
+      if (!doc || !win) return true;
 
       const groups = doc.querySelectorAll(".caption-group");
-      if (groups.length === 0) return;
+      if (groups.length === 0) return true;
 
       const hostSrcs = [
         ...doc.querySelectorAll("[data-composition-src], [data-composition-file]"),
@@ -237,7 +237,7 @@ export function useCaptionDetection({
         ? captionComp.getAttribute("data-composition-id") || ""
         : null;
       const captionSrcPath = pickCaptionSource(hostSrcs, captionCompId);
-      if (!captionSrcPath) return;
+      if (!captionSrcPath) return true;
 
       activating = true;
       const frameDoc = doc;
@@ -251,6 +251,7 @@ export function useCaptionDetection({
       }).finally(() => {
         activating = false;
       });
+      return true;
     };
 
     let checkedOnState = false;
@@ -264,8 +265,8 @@ export function useCaptionDetection({
         tryActivateCaptions();
       } else if (data?.type === "state" && !checkedOnState) {
         if (!acceptStudioRuntimeMessage(data)) return;
-        checkedOnState = true;
-        tryActivateCaptions();
+        // A check skipped because another is loading does not count as this load's check.
+        checkedOnState = tryActivateCaptions();
       }
     };
 

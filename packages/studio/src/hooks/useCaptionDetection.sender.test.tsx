@@ -144,3 +144,56 @@ it("does not re-query captions on every 30 Hz state message, only once per load 
     preview.remove();
   }
 });
+
+it("checks captions again on the next state frame when the first one arrived while a check was still loading", async () => {
+  const host = document.createElement("div");
+  const preview = document.createElement("iframe");
+  document.body.append(host, preview);
+  preview.contentDocument!.body.innerHTML =
+    '<div data-composition-src="captions.html"></div><div class="caption-group"></div>';
+  let answer: (value: Response) => void = () => {};
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)));
+  const root = createRoot(host);
+  const querySpy = vi.spyOn(preview.contentDocument!, "querySelectorAll");
+  const params = {
+    projectId: "demo",
+    activeCompPath: "index.html",
+    compIdToSrc: new Map<string, string>(),
+    captionEditMode: false,
+    captionHasSelection: false,
+    previewIframeRef: { current: preview },
+    captionSync: { save: vi.fn(), loadOverrides: vi.fn(async () => {}) },
+    setRightCollapsed: vi.fn(),
+  };
+  function Harness() {
+    useCaptionDetection(params);
+    return null;
+  }
+  const state = () =>
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: preview.contentWindow,
+          data: { source: "hf-preview", type: "state" },
+        }),
+      );
+    });
+  const checks = () => querySpy.mock.calls.filter(([s]) => s === ".caption-group").length;
+  try {
+    act(() => root.render(<Harness />));
+    expect(checks()).toBe(1);
+    state();
+    expect(checks()).toBe(1);
+    await act(async () => answer(new Response("{}")));
+    state();
+    expect(checks()).toBe(2);
+  } finally {
+    fetchSpy.mockRestore();
+    querySpy.mockRestore();
+    act(() => root.unmount());
+    host.remove();
+    preview.remove();
+  }
+});
