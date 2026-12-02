@@ -2739,6 +2739,11 @@ match the CLI that runs them; a development build uses `main`. It links the glob
 bundles into whichever compatible agents it finds. After scaffolding, `init`
 installs the core set if it is missing. It never refreshes or removes a skill you already have; run `skills update` for that.
 
+The install runs `npx` from your home directory, never from the project or the temp
+folder. On POSIX systems the home directory must belong to the effective user and allow
+writes only by its owner, as for CLI updates. When it is missing or another account can
+write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
+
 #### `fatal: active post-checkout hook found during git clone`
 
 If Git LFS is installed globally, Git 2.45+ refuses to run the LFS
