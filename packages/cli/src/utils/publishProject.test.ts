@@ -1585,19 +1585,21 @@ describe("createPublishArchive referenced dot-paths", () => {
   it("carries a script and stylesheet the film loads from a vendored dist or node_modules folder", () => {
     const katex = "assets/vendor/katex/dist/katex.min.js";
     const css = "assets/vendor/katex/dist/katex.min.css";
+    const font = "assets/vendor/katex/dist/fonts/KaTeX_Main-Regular.woff2";
     const gsap = "node_modules/gsap/dist/gsap.min.js";
     const dir = projectWith(
       `<link rel="stylesheet" href="${css}"><script src="${katex}"></script><script src="${gsap}"></script>`,
       {
         [katex]: "k",
-        [css]: ".k{}",
+        [css]: "@font-face{font-family:K;src:url(fonts/KaTeX_Main-Regular.woff2)}",
+        [font]: "w",
         [gsap]: "g",
         "dist/unused.js": "u",
         "node_modules/x/y.js": "y",
       },
     );
     const shipped = names(dir);
-    expect(shipped).toEqual(expect.arrayContaining([katex, css, gsap]));
+    expect(shipped).toEqual(expect.arrayContaining([katex, css, font, gsap]));
     expect(shipped).not.toContain("dist/unused.js");
     expect(shipped).not.toContain("node_modules/x/y.js");
   });
