@@ -32,6 +32,7 @@ import {
   hydrateTimelineFromPreview,
   isPreviewReadinessMessage,
   safeContentDocument,
+  declaredDurationSeconds,
   sanitizeDurationSeconds,
   seekAdapterToRestorePoint,
   syncAdapterDuration,
@@ -163,7 +164,7 @@ export function resolveTimelineTotalDuration(input: {
 }): number {
   return Math.max(
     sanitizeDurationSeconds(input.manifestDurationSeconds),
-    sanitizeDurationSeconds(input.authoredRootDurationSeconds),
+    declaredDurationSeconds(input.authoredRootDurationSeconds),
   );
 }
 
@@ -242,7 +243,7 @@ export function useTimelineSyncCallbacks({
       });
       // The composition's own row keeps its exact length; the transport total is frame-rounded.
       const ownDuration =
-        sanitizeDurationSeconds(readTimelineDurationFromDocument(iframeDoc)) ||
+        declaredDurationSeconds(readTimelineDurationFromDocument(iframeDoc)) ||
         sanitizeDurationSeconds(previewDuration) ||
         newDuration;
       const fallback = data.clips.length === 0 && iframeDoc !== null;
@@ -335,7 +336,11 @@ export function useTimelineSyncCallbacks({
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
-        syncAdapterDuration(adapter, setDuration);
+        syncAdapterDuration(
+          adapter,
+          setDuration,
+          readTimelineDurationFromDocument(safeContentDocument(iframeRef.current)),
+        );
         setCurrentTime(startTime);
         if (!isRefreshingRef.current) {
           // Enables Play from actual play-readiness, not just a known duration —

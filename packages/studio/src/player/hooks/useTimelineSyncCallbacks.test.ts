@@ -189,6 +189,27 @@ describe("resolveTimelineTotalDuration", () => {
     ).toBe(44.5);
   });
 
+  it("keeps a film that declares two hours or more at its declared length", () => {
+    // The 7200 s cap guards loop-inflated computed lengths; a declared root length is never one.
+    for (const declared of [7199, 7200, 9000]) {
+      expect(
+        resolveTimelineTotalDuration({
+          manifestDurationSeconds: declared,
+          authoredRootDurationSeconds: declared,
+        }),
+      ).toBe(declared);
+    }
+  });
+
+  it("still ignores a loop-inflated manifest when the root declares no length", () => {
+    expect(
+      resolveTimelineTotalDuration({
+        manifestDurationSeconds: 9000,
+        authoredRootDurationSeconds: 0,
+      }),
+    ).toBe(0);
+  });
+
   it("returns 0 when neither source yields a usable duration", () => {
     expect(
       resolveTimelineTotalDuration({
