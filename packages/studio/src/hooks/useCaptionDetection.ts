@@ -265,7 +265,6 @@ export function useCaptionDetection({
         tryActivateCaptions();
       } else if (data?.type === "state" && !checkedOnState) {
         if (!acceptStudioRuntimeMessage(data)) return;
-        // A check skipped because another is loading does not count as this load's check.
         checkedOnState = tryActivateCaptions();
       }
     };
