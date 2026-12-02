@@ -4,16 +4,16 @@
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { ownFolder, replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
 /** Folder `dir` under `root`, made if missing; refused when a folder on the way is a link. */
 export function folderIn(root: string, dir: string): string {
-  const rel = relative(root, dir);
-  if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`${dir} is not inside ${root}`);
+  if (!isWithinProjectRoot(root, dir)) throw new Error(`${dir} is not inside ${root}`);
   try {
-    return ownFolder(root, rel);
+    return ownFolder(root, relative(root, dir));
   } catch (error) {
     throw new Refused(
       `${error instanceof Error ? error.message : String(error)}. Remove the link and run again.`,
@@ -85,8 +85,13 @@ export async function writeProjectFile(project: string, file: string, text: stri
   await writeOver(file, text);
 }
 
-/** The work folder before a step uses it: when it is under the project, no folder on the way is a link. */
+/** The work folder before a step uses it: under the project, no folder on the way from it is a link; anywhere else,
+ * the folder itself is not a link. */
 export function workFolder(project: string, dir: string): string {
-  const rel = relative(project, dir);
-  return rel.startsWith("..") || isAbsolute(rel) ? dir : folderIn(project, dir);
+  if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new Refused(
+      `${dir} is a link; Auto works only in a real folder. Remove the link and run again.`,
+    );
+  return dir;
 }

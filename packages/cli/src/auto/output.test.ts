@@ -94,6 +94,25 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await expect(Work.open(work, undefined, project)).rejects.toThrow(/is a link/);
   });
 
+  it("a work folder whose folder name starts with two dots is still checked as inside the project", async () => {
+    mkdirSync(join(outside, "auto"));
+    writeFileSync(join(outside, "auto", "state.json"), "not state");
+    symlinkSync(outside, join(project, "..hidden"));
+    await expect(Work.open(join(project, "..hidden", "auto"), undefined, project)).rejects.toThrow(
+      /is a link/,
+    );
+  });
+
+  it("a work folder outside the project that is itself a link is refused before its state is read", async () => {
+    mkdirSync(join(outside, "auto"));
+    writeFileSync(join(outside, "auto", "state.json"), "not state");
+    symlinkSync(join(outside, "auto"), join(dir, "elsewhere"));
+    await expect(Work.open(join(dir, "elsewhere"), undefined, project)).rejects.toThrow(
+      /is a link/,
+    );
+    await expect(Work.create(join(dir, "elsewhere"), state())).rejects.toThrow(/is a link/);
+  });
+
   it("the effect published into the project refuses a staged folder holding a link", async () => {
     const staged = join(work, "made", "p1");
     mkdirSync(staged, { recursive: true });
