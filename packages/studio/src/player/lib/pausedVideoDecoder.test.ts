@@ -814,3 +814,19 @@ it("reports a later exhausted fetch failure in a batch while preserving the firs
   expect(errorLog.mock.calls).toEqual([[failure]]);
   errorLog.mockRestore();
 });
+
+it("logs no terminal error when a paused preview batch cancels or disposes before failure delivery", async () => {
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failure = new MediaFetchError("thumbnail", null, "TypeError");
+  const controller = new AbortController();
+  let rejectTrack!: (error: unknown) => void;
+  getTrack.mockImplementationOnce(() => new Promise((_, reject) => (rejectTrack = reject)));
+  const owner = createPausedVideoDecoder();
+  const pending = owner.decode([request("cancelled.mp4")], controller.signal);
+  await vi.waitFor(() => expect(rejectTrack).toBeTypeOf("function"));
+  controller.abort(new DOMException("Cancelled", "AbortError"));
+  rejectTrack(failure);
+  await expect(pending).rejects.toBe(failure);
+  expect(errorLog).not.toHaveBeenCalled();
+  errorLog.mockRestore();
+});

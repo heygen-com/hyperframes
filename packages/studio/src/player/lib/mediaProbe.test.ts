@@ -92,9 +92,7 @@ describe("media probe registry", () => {
     );
 
     const probes = Array.from({ length: 5 }, (_, index) => probeMediaUrl(`/queued-${index}.mp4`));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(getDurationFromMetadata).toHaveBeenCalledTimes(4);
+    await vi.waitFor(() => expect(getDurationFromMetadata).toHaveBeenCalledTimes(4));
 
     resolvers[0]?.(5);
     await vi.waitFor(() => expect(getDurationFromMetadata).toHaveBeenCalledTimes(5));

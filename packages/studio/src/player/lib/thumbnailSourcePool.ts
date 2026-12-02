@@ -2,6 +2,7 @@ import type { Input, InputVideoTrack } from "mediabunny";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
+  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 
@@ -74,9 +75,7 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   };
   live();
   configureMediabunnyLogging(mediabunny);
-  const options = mediaUrlSourceOptions("thumbnail", {
-    hasConsumer: () => !entry.disposed && entry.users > 0,
-  });
+  const options = mediaUrlSourceOptions("thumbnail");
   const input = new mediabunny.Input({
     source: new mediabunny.UrlSource(source, options),
     formats: selfContainedFormats(mediabunny),
@@ -167,6 +166,7 @@ export async function acquireThumbnailSource(
   } catch (error) {
     // Timed out still waiting: the open made no progress in the job's whole run.
     release(!isAbortError(error) || timedOut(signal));
+    if (!signal.aborted) reportMediaFetchFailure(error);
     throw error;
   }
 }

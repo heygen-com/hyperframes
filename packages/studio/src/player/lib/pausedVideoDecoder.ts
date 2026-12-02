@@ -15,6 +15,7 @@ import { untaggedVideoMatrix } from "@hyperframes/parsers/media-streams";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
+  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 import {
@@ -174,7 +175,11 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
       source: new UrlSource(source, options),
       formats: selfContainedFormats({ ALL_FORMATS, HLS }),
     });
-    opening.set(input, options.cancelReads);
+    let openCancelled = false;
+    opening.set(input, () => {
+      openCancelled = true;
+      options.cancelReads();
+    });
     try {
       const track = await input.getPrimaryVideoTrack();
       if (!track || disposed) throw new Error("Preview video unavailable");
@@ -225,6 +230,7 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
     } catch (error) {
       input.dispose();
       options.cancelReads();
+      if (openCancelled) throw new DOMException("Preview suspended", "AbortError");
       throw error;
     } finally {
       opening.delete(input);
@@ -403,7 +409,13 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
     signal.throwIfAborted();
     const source = request.source;
     if (!source) throw new Error("Preview source unavailable");
-    const reader = await readerFor(source);
+    let reader: Reader;
+    try {
+      reader = await readerFor(source);
+    } catch (error) {
+      if (!signal.aborted && !disposed) reportMediaFetchFailure(error);
+      throw error;
+    }
     try {
       const timing = sourceTiming(request, reader);
       const job = reader.tail.then(() => readFrame(reader, request.time, timing, signal));
@@ -428,6 +440,9 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
           scheduleIdle(reader);
         },
       };
+    } catch (error) {
+      if (!signal.aborted && !disposed && !reader.disposed) reportMediaFetchFailure(error);
+      throw error;
     } finally {
       reader.users--;
       scheduleIdle(reader);

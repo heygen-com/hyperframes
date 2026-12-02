@@ -3,6 +3,7 @@ import { TIMELINE_VIEWPORT_BUDGETS } from "./timelineViewportBudgets";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
+  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 
@@ -47,7 +48,7 @@ function normalizeUrl(url: string): string {
   }
 }
 
-async function probeOne(url: string): Promise<MediaProbeResult | null> {
+async function probeOne(url: string, isLive: () => boolean): Promise<MediaProbeResult | null> {
   const mb = await loadMediabunny();
   if (!mb) return null;
 
@@ -71,7 +72,8 @@ async function probeOne(url: string): Promise<MediaProbeResult | null> {
       hasAudio: audioTracks.length > 0,
     };
     return result;
-  } catch {
+  } catch (error) {
+    if (isLive()) reportMediaFetchFailure(error);
     return null;
   } finally {
     input.dispose();
@@ -194,7 +196,7 @@ function pumpProbeQueue(): void {
       continue;
     }
     activeProbes++;
-    void probeOne(queued.key)
+    void probeOne(queued.key, () => queued.epoch === registryEpoch)
       .then((result) => {
         if (queued.epoch !== registryEpoch) return null;
         inflight.delete(queued.key);
@@ -205,7 +207,7 @@ function pumpProbeQueue(): void {
       })
       .then(queued.resolve)
       .finally(() => {
-        activeProbes--;
+        if (queued.epoch === registryEpoch) activeProbes--;
         pumpProbeQueue();
       });
   }
@@ -217,6 +219,7 @@ export function getMediaProbeDiagnostics() {
 
 export function resetMediaProbeRegistry(): void {
   registryEpoch++;
+  activeProbes = 0;
   for (const queued of probeQueue.splice(0)) queued.resolve(null);
   cache.clear();
   failed.clear();

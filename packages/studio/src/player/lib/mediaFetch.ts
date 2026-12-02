@@ -182,9 +182,18 @@ function oneAddress(reader: MediaReader) {
 }
 
 const EMPTY_RANGE_MESSAGE = "Range response ended without delivering any data.";
+const exhaustedFailures = new WeakMap<object, MediaFetchError>();
+const reportedFailures = new WeakSet<MediaFetchError>();
 
 const startOf = (error: unknown): number | null =>
   error instanceof MediaFetchError ? error.start : null;
+
+const rememberExhausted = (reader: MediaReader, error: unknown, failed: number): void => {
+  if (error instanceof MediaFetchError) error.setRetries(failed);
+  else if (error && typeof error === "object") {
+    exhaustedFailures.set(error, exhaustedError(reader, error, failed));
+  }
+};
 
 const exhaustedError = (reader: MediaReader, error: unknown, retries: number): MediaFetchError => {
   if (error instanceof MediaFetchError) {
@@ -216,10 +225,7 @@ export function selfContainedFormats<Format>(mediabunny: {
  * Options for one mediabunny `UrlSource`. Its default retries a same-origin network failure
  * forever and logs a bare `TypeError` each time; these retry twice and fail with a MediaFetchError.
  */
-export function mediaUrlSourceOptions(
-  reader: MediaReader,
-  config?: { hasConsumer?: () => boolean },
-) {
+export function mediaUrlSourceOptions(reader: MediaReader) {
   const only = oneAddress(reader);
   // Per start byte: a resume asks for a new start, while asking for one again uses its budget up.
   const failuresByStart = new Map<number | null, number>();
@@ -242,19 +248,15 @@ export function mediaUrlSourceOptions(
     noteEtag(response);
     return typedResponse(response, asked, request);
   };
-  const hasConsumer = config?.hasConsumer ?? (() => true);
-  const reportExhausted = (error: unknown, failed: number) => {
-    if (hasConsumer()) reportMediaFetchFailure(exhaustedError(reader, error, failed));
-  };
   const getRetryDelay = (_previousAttempts: number, error: unknown): number | null => {
     if (isAbort(error) || inFlightReads.signal.aborted) return null;
     const start = startOf(error);
     const failed = failuresByStart.get(start) ?? 0;
-    if (error instanceof MediaFetchError) error.setRetries(failed);
     if (neverRetried(error) || failed >= MAX_RETRIES) {
-      reportExhausted(error, failed);
+      rememberExhausted(reader, error, failed);
       return null;
     }
+    if (error instanceof MediaFetchError) error.setRetries(failed);
     failuresByStart.set(start, failed + 1);
     return 0.5 * (failed + 1);
   };
@@ -295,7 +297,19 @@ export function configureMediabunnyLogging(mediabunny: {
   Logging.on("info", (args) => console.info(...args));
 }
 
-export function reportMediaFetchFailure(error: unknown): void {
-  if (!(error instanceof MediaFetchError)) return;
-  console.error(error);
+const mediaFailureOf = (error: unknown): MediaFetchError | null => {
+  if (error instanceof MediaFetchError) return error;
+  if (error && typeof error === "object") return exhaustedFailures.get(error) ?? null;
+  return null;
+};
+
+/** Logs an exhausted media fetch once per failure object; call only when delivered to a live waiter. */
+export function reportMediaFetchFailure(error: unknown): boolean {
+  const failure = mediaFailureOf(error);
+  if (!failure) return false;
+  if (!reportedFailures.has(failure)) {
+    reportedFailures.add(failure);
+    console.error(failure);
+  }
+  return true;
 }

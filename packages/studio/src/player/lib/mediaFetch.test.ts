@@ -3,6 +3,7 @@ import {
   configureMediabunnyLogging,
   MediaFetchError,
   mediaUrlSourceOptions,
+  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 
@@ -800,7 +801,7 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     expect(warn.mock.calls.some((args) => args[0] === "Retrying failed fetch. Error:")).toBe(true);
     expect(errorLog).not.toHaveBeenCalled();
 
-    // Exhausted retries: 2 retries warn, then getRetryDelay emits one console.error with MediaFetchError.
+    // Exhausted retries: 2 retries warn, getRetryDelay stays quiet, and delivery reports once even if shared.
     warn.mockClear();
     errorLog.mockClear();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
@@ -818,6 +819,9 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     expect(
       warn.mock.calls.filter((args) => args[0] === "Retrying failed fetch. Error:"),
     ).toHaveLength(2);
+    expect(errorLog).not.toHaveBeenCalled();
+    reportMediaFetchFailure(failure);
+    reportMediaFetchFailure(failure);
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(errorLog.mock.calls[0]?.[0]).toBe(failure);
     expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
@@ -834,7 +838,7 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     expect(errorLog.mock.calls).toEqual([["Unexpected demuxer failure"]]);
   });
 
-  it("classifies an empty 206 that exhausts retries as one closed MediaFetchError", async () => {
+  it("classifies an empty 206 that exhausts retries as one closed MediaFetchError on delivery", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const mb = await import("mediabunny");
@@ -854,7 +858,7 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     });
     const settled = input.getPrimaryVideoTrack().catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(5_000);
-    await settled;
+    const failure = await settled;
     input.dispose();
     vi.useRealTimers();
 
@@ -864,6 +868,9 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
         (args) => args[0] === "Retrying range request that ended without delivering any data.",
       ),
     ).toHaveLength(2);
+    expect(errorLog).not.toHaveBeenCalled();
+    reportMediaFetchFailure(failure);
+    reportMediaFetchFailure(failure);
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(errorLog.mock.calls[0]?.[0]).toBeInstanceOf(MediaFetchError);
     expect(errorLog.mock.calls[0]?.[0]).toMatchObject({

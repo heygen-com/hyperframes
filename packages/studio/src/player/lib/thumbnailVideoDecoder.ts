@@ -361,7 +361,7 @@ async function decodeMissingFrames(
       budgets.thumbnailSourceIdleMs,
     );
   } catch (error) {
-    if (timedOut(signal) && !(error instanceof MediaFetchError)) {
+    if (timedOut(signal) && !reportMediaFetchFailure(error)) {
       reportMediaFetchFailure(timeoutWithoutProgress());
     }
     throw error;
@@ -411,6 +411,7 @@ async function decodeMissingFrames(
     return result;
   } catch (error) {
     source.release(isSourceFailure(error));
+    if (!signal.aborted) reportMediaFetchFailure(error);
     throw error;
   } finally {
     signal.removeEventListener("abort", releaseOnAbort);
