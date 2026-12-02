@@ -119,6 +119,7 @@ const GROUPS: Group[] = [
     commands: [
       ["feedback", "Submit feedback about your experience"],
       ["telemetry", "Manage usage telemetry"],
+      ["memory", "Remember your preferences for agents across every project on this machine"],
     ],
   },
 ];

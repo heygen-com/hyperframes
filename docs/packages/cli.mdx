@@ -33,7 +33,7 @@ npm install -g hyperframes
 | Make a file              | [`render`](#render), [`benchmark`](#benchmark)                                                                                                                                                                                   |
 | Render somewhere else    | [`cloud`](#hyperframes-cloud), [`lambda`](#hyperframes-lambda), [`cloudrun`](#hyperframes-cloudrun)                                                                                                                              |
 | Fix your setup           | [`doctor`](#doctor), [`browser`](#browser), [`update`](#update), [`upgrade`](#upgrade), [`docs`](#docs), [`info`](#info-and-compositions), [`compositions`](#info-and-compositions), [`clean`](#clean)                                                                   |
-| Connect other tools      | [`auth`](#hyperframes-auth), [`billing`](#billing), [`templates`](#templates), [`skills`](#skills), [`usage`](#usage), [`figma`](#figma-and-events), [`events`](#figma-and-events), [`telemetry`](#telemetry), [`feedback`](#feedback)                                                                            |
+| Connect other tools      | [`auth`](#hyperframes-auth), [`billing`](#billing), [`templates`](#templates), [`skills`](#skills), [`usage`](#usage), [`figma`](#figma-and-events), [`events`](#figma-and-events), [`telemetry`](#telemetry), [`memory`](#memory), [`feedback`](#feedback)                                                                            |
 
 `validate`, `inspect`, and `layout` still work but are
 [deprecated](#deprecated-validate-inspect-and-layout). Use `check` instead.
@@ -1167,7 +1167,7 @@ npx hyperframes preview --list           # every running preview
 | Flag                                 | Description                                                                                               |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `--port`                             | Server port (default 3002)                                                                                |
-| `--open` / `--no-open`               | Open a browser, or leave it closed                                                                        |
+| `--open` / `--no-open`               | Open Studio in the browser, or leave it closed (default: see below)                                      |
 | `--background`                       | Keep an embedded preview running after the command exits                                                  |
 | `--foreground`                       | Keep the preview attached even when the shell is non-interactive                                          |
 | `--json`                             | Emit one versioned JSON result for managed start, status, stop, list, and kill-all operations              |
@@ -1183,7 +1183,14 @@ exits straight after.
 Bare `preview` chooses the safest lifecycle for its caller: it stays in the
 foreground in a human interactive terminal, while a non-interactive or agent
 shell starts a managed background preview. Re-running the command for the same
-project reuses the healthy preview. Every start or status result includes the
+project reuses the healthy preview.
+
+A terminal preview opens Studio in your browser every time. A background
+preview opens it only the first time for a project folder on this machine, so
+an agent restarting the preview does not keep pulling a window to the front;
+after that it prints the link. `--open` or `--browser-path` opens it anyway,
+`--no-open` never does, and the `--json` start result reports `browserOpened`.
+The folders already opened are kept in `~/.hyperframes/studio-opened.json`. Every start or status result includes the
 exact Studio project URL as well as the underlying server URL, so agents can
 hand off the intended project without guessing from the port.
 
@@ -2701,6 +2708,25 @@ installs, and an install that reports nothing cannot be compared against
 anything. Every route counts — `telemetry disable`,
 `HYPERFRAMES_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, and dev builds. See
 [Canary rollouts](/contributing/canary-rollouts).
+
+### `memory`
+
+```bash
+npx hyperframes memory                                    # list what is remembered
+npx hyperframes memory add "Never open Studio in my browser"
+npx hyperframes memory remove 2
+npx hyperframes memory --json
+```
+
+Preferences you want every agent to keep, on every project on this machine, in
+your own words. The HyperFrames skills read the list before they start and add
+to it when you state a lasting preference ("always 9:16", "captions in
+Chinese", "don't open my browser"), so you say it once rather than once per
+project or chat. Items are numbered; `remove <n>` forgets one. The list is kept
+in `~/.hyperframes/memory.json` (or under `HYPERFRAMES_CONFIG_DIR`), never sent
+anywhere, and each item is at most 500 characters. `--json` returns `{ ok,
+path, items }` for `list`, `{ ok, added, item }` for `add` (`added: false` when
+the same words are already there), and `{ ok, removed }` for `remove`.
 
 ### `skills`
 
