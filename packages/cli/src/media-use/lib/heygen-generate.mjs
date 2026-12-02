@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { resolveSpawnCommand } from "../../audio/scripts/lib/tts.mjs";
 import { regenerateIndex } from "./index-gen.mjs";
-import { dropRecordsAt } from "./manifest.mjs";
+import { manifestPath, replaceFile, withMediaLock } from "./manifest.mjs";
 import { discardPrivateOutput, privateOutputPathIn } from "./private-output.mjs";
 import { probe } from "./probe.mjs";
 import { terminalLines } from "./terminal-text.mjs";
@@ -115,6 +115,26 @@ export function runHyperframesGenerate(
 // the project's .hyperframes/ (where generate keeps its job log) and moved into .media/ after.
 function projectOutputPath(provider, ext, ctx) {
   return privateOutputPathIn(join(ctx?.projectDir ?? process.cwd(), ".hyperframes"), provider, ext);
+}
+
+function dropRecordsAt(projectDir, path) {
+  const p = manifestPath(projectDir);
+  if (!existsSync(p)) return 0;
+  return withMediaLock(projectDir, () => {
+    const lines = readFileSync(p, "utf8").split(/\r?\n/);
+    const kept = lines.filter((line) => recordPathOf(line) !== path);
+    const dropped = lines.length - kept.length;
+    if (dropped > 0) replaceFile(p, kept.join("\n"));
+    return dropped;
+  });
+}
+
+function recordPathOf(line) {
+  try {
+    return JSON.parse(line)?.path;
+  } catch {
+    return undefined;
+  }
 }
 
 /** generate records its --out in the project manifest; resolve moves the file, so that record goes. */
