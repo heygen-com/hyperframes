@@ -22,7 +22,6 @@ export const DEFAULT_PERSIST_PATH = "composition.html";
 export interface PersistQueueOptions {
   /** Adapter path to write to. Default: "composition.html" */
   path?: string;
-  /** Optional save-time guard invoked before each adapter write. */
   validateWrite?: (path: string, content: string) => Promise<void> | void;
   /** Called when adapter.write() or adapter.flush() rejects. */
   onError?: (e: PersistErrorEvent) => void;
