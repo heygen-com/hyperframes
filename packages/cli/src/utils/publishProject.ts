@@ -543,13 +543,10 @@ function addExternalAsset(
   return archivePath;
 }
 
+// The folder walk skips build and Git folders whole; a file the film names still goes through referencedFileLeftOut,
+// which ships it or says why it stays out.
 function staysOut(ctx: ExternalAssetContext, rel: string): boolean {
-  return (
-    !rel ||
-    ctx.fileContents.has(rel) ||
-    ctx.walkedLeftOut.has(rel) ||
-    rel.split("/").some(shouldIgnoreSegment)
-  );
+  return !rel || ctx.fileContents.has(rel) || ctx.walkedLeftOut.has(rel);
 }
 
 const loadableReference = (absProjectDir: string, absPath: string): boolean =>
