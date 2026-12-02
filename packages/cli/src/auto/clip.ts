@@ -114,7 +114,7 @@ export async function wordsOf(
   project: string,
   clip: Clip,
   kept: string,
-  transcribe: (clip: string) => Promise<void>,
+  transcribe: (clip: string, into: string) => Promise<void>,
   waitSeconds = 0,
 ): Promise<Word[]> {
   if (!clip.sound) return [];
@@ -125,12 +125,16 @@ export async function wordsOf(
     await new Promise((done) => setTimeout(done, 500));
   let found = candidates.find((file) => existsSync(file));
   if (!found) {
-    await transcribe(clip.path).catch((error: unknown) =>
+    // transcribe patches caption scripts in every .html under its --dir, so it gets a folder of its own.
+    const into = join(dirname(kept), "transcribed");
+    await mkdir(into, { recursive: true });
+    await transcribe(clip.path, into).catch((error: unknown) =>
       refuse(
         `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
       ),
     );
-    found = candidates.find((file) => existsSync(file));
+    const written = join(into, "transcript.json");
+    found = existsSync(written) ? written : undefined;
   }
   if (!found) return refuse("The clip could not be transcribed: no transcript was written.");
   await copyFile(found, kept);
