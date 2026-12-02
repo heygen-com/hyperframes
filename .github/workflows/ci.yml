@@ -686,6 +686,9 @@ jobs:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
+      - run: bun run --filter @hyperframes/inspector build
+      - name: Prepare browser for process tests
+        run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
       - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
 
   test-support:

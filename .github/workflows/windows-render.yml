@@ -511,6 +511,10 @@ jobs:
       - if: contains(matrix.packages, '@hyperframes/cli')
         uses: ./.github/actions/opencv-test-cache
 
+      - if: contains(matrix.packages, '@hyperframes/cli')
+        shell: pwsh
+        run: bun run --filter @hyperframes/inspector build
+
       - name: Prepare browser for process tests
         if: matrix.process_tests
         shell: pwsh

@@ -447,14 +447,12 @@ export async function serveStaticProjectHtml(
     res.end();
   });
 
-  // close() ends idle sockets and waits for answers in flight, but also for a spare socket a browser opened and never
-  // sent a request on, about 20 s. Those it can drop.
-  const unused = new Set<Duplex>();
+  const neverAsked = new Set<Duplex>();
   server.on("connection", (socket) => {
-    unused.add(socket);
-    socket.once("close", () => unused.delete(socket));
+    neverAsked.add(socket);
+    socket.once("close", () => neverAsked.delete(socket));
   });
-  server.on("request", (req) => unused.delete(req.socket));
+  server.on("request", (req) => neverAsked.delete(req.socket));
 
   // Bind loopback only (SECURITY F-001): a bare listen(0) binds 0.0.0.0/::,
   // which an IDE's port auto-forward surfaces as a transient "preview". The
@@ -493,7 +491,7 @@ export async function serveStaticProjectHtml(
       new Promise<void>((resolveClose) => {
         copies.abort();
         server.close(() => resolveClose());
-        for (const socket of unused) socket.destroy();
+        for (const socket of neverAsked) socket.destroy();
       }),
   };
 }
