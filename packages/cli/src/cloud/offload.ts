@@ -14,7 +14,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -55,7 +54,12 @@ import {
   stagedSize,
   TEXT_FILE_EXTS,
 } from "../utils/publishProject.js";
-import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
+import {
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { runWithConcurrencyLimit } from "../utils/concurrency.js";
 
 const execFileAsync = promisify(execFile);
@@ -197,17 +201,36 @@ export type GifPrep = (
   },
 ) => Promise<{ html: string; preparedGifs: Array<{ sourceSrc: string; outputPath: string }> }>;
 
+const CLOUD_ASSET_CACHE = "cloud-assets.json";
+
 interface CacheEntry {
   asset_id: string;
   url: string;
   size_bytes: number;
 }
 
-function defaultOffloadCachePath(): string {
-  return hyperframesCacheDir("cloud-assets.json");
+function privateCacheEntry(
+  name: string,
+  { file = false, create = false } = {},
+): string | undefined {
+  const root = trustedCacheRoot();
+  const path = join(root, name);
+  try {
+    if (create) ensurePrivateCacheDir(file ? root : path, root);
+  } catch {
+    return undefined;
+  }
+  return foreignWritablePath(path, root) ? undefined : path;
 }
 
-function readCache(path: string): Record<string, CacheEntry> {
+const offloadCachePath = (opts: OffloadOptions, create: boolean) =>
+  opts.cachePath ?? privateCacheEntry(CLOUD_ASSET_CACHE, { file: true, create });
+
+const gifCacheDir = (fallback: string) =>
+  privateCacheEntry("animated-gif", { create: true }) ?? fallback;
+
+function readCache(path: string | undefined): Record<string, CacheEntry> {
+  if (path === undefined) return {};
   try {
     return (JSON.parse(readFileSync(path, "utf-8")) as Record<string, CacheEntry> | null) ?? {};
   } catch {
@@ -215,11 +238,10 @@ function readCache(path: string): Record<string, CacheEntry> {
   }
 }
 
-function writeCache(path: string, cache: Record<string, CacheEntry>): void {
+function writeCache(path: string | undefined, cache: Record<string, CacheEntry>): void {
+  if (path === undefined) return;
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(cache, null, 2));
-  renameSync(tmp, path);
+  replaceFileAtomically(path, JSON.stringify(cache, null, 2), 0o600);
 }
 
 // Asset URLs are public and unsigned, so HEAD needs no auth; a deleted or replaced asset fails it.
@@ -648,7 +670,6 @@ function assertFitsAsset(path: string, filename: string, size: number): void {
 interface OffloadContext {
   absDir: string;
   opts: OffloadOptions;
-  cachePath: string;
   cache: Record<string, CacheEntry>;
   cachedSizes: Set<number>;
   fetchImpl: typeof fetch;
@@ -831,7 +852,7 @@ async function uploadOnce(
   if (!Buffer.isBuffer(staged)) assertUnchanged(staged);
   if (plan.key !== undefined) {
     ctx.cache[plan.key] = { asset_id: asset.asset_id, url: asset.url, size_bytes: size };
-    writeCache(ctx.cachePath, ctx.cache);
+    writeCache(offloadCachePath(ctx.opts, true), ctx.cache);
   }
   return { url: asset.url, asset_id: asset.asset_id };
 }
@@ -857,7 +878,7 @@ async function prepareEntryGifs(
     downloadDir: outputDir,
     outputDir,
     outputSrcPrefix: posix.relative(posix.dirname(entryPath), GIF_PREFIX),
-    cacheDir: hyperframesCacheDir("animated-gif"),
+    cacheDir: gifCacheDir(outputDir),
     sourceAssets,
     assetRoot: outputDir,
   });
@@ -901,13 +922,11 @@ export async function offloadHeavyMedia(
   fileMap: Map<string, StagedFile>,
   opts: OffloadOptions,
 ): Promise<OffloadedMedia[]> {
-  const cachePath = opts.cachePath ?? defaultOffloadCachePath();
-  const cache = readCache(cachePath);
+  const cache = readCache(offloadCachePath(opts, false));
   const apiPrefix = `${opts.apiBaseUrl} `;
   const ctx: OffloadContext = {
     absDir: resolve(projectDir),
     opts,
-    cachePath,
     cache,
     cachedSizes: new Set(
       Object.entries(cache).flatMap(([key, entry]) =>

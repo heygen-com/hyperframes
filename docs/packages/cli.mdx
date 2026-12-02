@@ -2185,9 +2185,10 @@ under `~/.cache/hyperframes` when another account can write the cache folder
 itself (a shared folder such as `/tmp` included), and stops with an error rather
 than install into a folder inside it that another account owns. The same rule covers what it
 trusts from the cache: cached registry manifests, the on-device search model and catalog
-vectors, and the file lists of pulled templates are only read from and written to folders no
-other account can change, so a shared cache folder is passed over for the per-user one under
-`~/.hyperframes` (or `~/.cache/hyperframes` for template file lists). A render whose process died frees its slot on its own. `--workers` is
+vectors, the file lists of pulled templates, cloud-render asset links and prepared GIF videos are
+only read from and written to folders no other account can change, so a shared cache folder is
+passed over for a per-user one. When no private folder exists, on-device search says which folder
+another account can change and stays off. A render whose process died frees its slot on its own. `--workers` is
 unaffected: it sets the parallelism inside the one render that runs.
 
 Low-memory detection reads **host** RAM, not cgroup or container limits, so

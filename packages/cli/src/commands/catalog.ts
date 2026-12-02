@@ -26,6 +26,7 @@ import { relative, resolve } from "node:path";
 import { CliUsageError, finishCommand } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { isUnattended } from "../utils/attendedTerminal.js";
+import { privateCacheProblem } from "../utils/privateCacheFolder.js";
 import { fromReceivedRegistry, printInstalledHeader, printSnippet, runAdd } from "./add.js";
 import { hasNoSearchableTokens, searchByWords } from "../registry/localSearch.js";
 import {
@@ -136,6 +137,11 @@ async function prepareOnDeviceTier(opts: {
     warn(
       `on-device search is off until its runtime is installed: run \`${ON_DEVICE_SETUP_COMMAND}\` once.`,
     );
+    return warnings;
+  }
+  const folderProblem = privateCacheProblem("models") ?? privateCacheProblem("catalog");
+  if (folderProblem) {
+    warn(`on-device search is off: ${folderProblem}`);
     return warnings;
   }
   // Before the model download: fetching 32 MB and then finding the runtime missing wastes it.

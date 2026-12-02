@@ -205,6 +205,29 @@ describe("status", () => {
     expect(localModelStatus()).toEqual({ status: "ready" });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "is unavailable, saying why, when the model folder can be changed by another account",
+    () => {
+      const home = realFs.mkdtempSync(join(tmpdir(), "hf-model-home-"));
+      realFs.mkdirSync(join(home, ".hyperframes", "models"), { recursive: true });
+      realFs.chmodSync(join(home, ".hyperframes"), 0o775);
+      vi.stubEnv("HOME", home);
+      try {
+        readConfig.mockReturnValue({ localEmbeddingEnabled: true });
+        existsSync.mockReturnValue(true);
+        returnMatchingDigests();
+        expect(isLocalModelReady()).toBe(false);
+        expect(localModelStatus()).toEqual({
+          status: "unavailable",
+          reason: expect.stringContaining("can be changed by another user account"),
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        realFs.rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("is not-asked when never answered and nothing downloaded", () => {
     expect(localModelStatus()).toEqual({ status: "not-asked" });
   });

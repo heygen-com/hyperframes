@@ -652,6 +652,27 @@ describe("resuming across runs", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "replaces a link planted at the partial file while the request is in flight",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const dest = join(dir, "model.onnx");
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "keep");
+      mockGet.mockImplementation(
+        httpsResponse(200, { "content-length": "5" }, "hello", () =>
+          symlinkSync(victim, `${dest}.part`),
+        ),
+      );
+
+      await downloadFile(url, dest);
+
+      expect(readFileSync(dest, "utf8")).toBe("hello");
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+    },
+  );
+
   it("finishes the one partial file a run stopped mid-download left behind", async () => {
     const { dir, dest } = stoppedRun("hel", '"v1"');
     const seen: Headers[] = [];

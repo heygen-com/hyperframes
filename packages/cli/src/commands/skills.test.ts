@@ -467,6 +467,27 @@ describe("hyperframes skills", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "refuses a private home folder inside a folder other accounts can write",
+    async () => {
+      setPlatform("linux");
+      const shared = mkdtempSync(join(tmpdir(), "hf-shared-parent-"));
+      const home = join(shared, "person");
+      mkdirSync(home, { mode: 0o700 });
+      chmodSync(shared, 0o777);
+      vi.stubEnv("HOME", home);
+      try {
+        await runSkillsUpdate();
+
+        expect(state.spawnCalls).toHaveLength(0);
+        expect(await commandExitCode()).toBe(1);
+      } finally {
+        chmodSync(shared, 0o700);
+        rmSync(shared, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("checks freshness against the canonical manifest, never a possibly-stale local one", async () => {
     setPlatform("linux");
     const { checkSkills } = await import("../utils/skillsManifest.js");

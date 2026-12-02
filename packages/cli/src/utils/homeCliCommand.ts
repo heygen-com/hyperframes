@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
+import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 
 type GlobalInstallLocation = { cwd: string } | { reason: string };
 
@@ -21,6 +22,11 @@ export function privateHomeFolder(purpose = "npm"): GlobalInstallLocation {
       if ((stat.mode & 0o022) !== 0) {
         return { reason: "The home directory allows writes by the group or other users." };
       }
+      const foreign = foreignWritablePath(home, home);
+      if (foreign)
+        return {
+          reason: `${foreign}, above the home directory, can be changed by another user account.`,
+        };
     }
     accessSync(home, constants.X_OK);
     return { cwd: home };
