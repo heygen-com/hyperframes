@@ -34,6 +34,7 @@ import {
   PREVIEW_PROXY_RETRY_PARAM,
   PREVIEW_PROXY_STILL_PARAM,
   parsePreviewProxyBox,
+  parseProxyPriorityHeader,
 } from "@hyperframes/core";
 import {
   GSAP_BASE_URL_META,
@@ -1114,8 +1115,7 @@ export function registerPreviewRoutes(
         if (c.req.query(PREVIEW_PROXY_RETRY_PARAM) !== undefined) {
           await retryProxyCopy(project.dir, file, proxyVariant, proxyBox);
         }
-        const asked = c.req.header(PREVIEW_PROXY_PRIORITY_HEADER);
-        const urgency = asked === "0" ? { background: true } : { priority: asked === "1" };
+        const urgency = parseProxyPriorityHeader(c.req.header(PREVIEW_PROXY_PRIORITY_HEADER));
         servedPath = await resolveProxy(project.dir, file, proxyVariant, proxyBox, {
           ...urgency,
           waitMs: 0,
