@@ -167,6 +167,15 @@ fragment. Use HTTPS. Plain `http://` is accepted only for this machine:
 slashes are removed. An invalid nonempty value stops API startup with a
 configuration error.
 
+When a render inlines scripts, it fetches from the mirror directly only for
+URLs in exactly the layout above: `<mirror-root>/gsap@<version>/dist/<file>.js`,
+with a numeric version and no query, fragment or percent-encoding. Any other
+script URL, including other paths on the mirror, gets the same public-HTTPS
+address checks as every composition URL. Mirror downloads stop at 16 MiB.
+With `PRODUCER_RESTRICT_PAGE_NETWORK` on, the mirror gets those checks too, so
+a loopback or private mirror is refused and the host's bundled GSAP is used
+where it has one. Use a public HTTPS mirror on a restricted render service.
+
 The server reads this setting once at startup. Restart it after changing the
 value. For a managed CLI preview, run `npx hyperframes preview ./my-video --stop`
 before starting it again with the new setting. Cached preview HTML is keyed

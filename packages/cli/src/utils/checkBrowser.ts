@@ -52,6 +52,7 @@ import type { LayoutIssue, LayoutIssueCode, LayoutRect } from "./layoutAudit.js"
 import { serveStaticProjectHtml, type StaticProjectServer } from "./staticProjectServer.js";
 import { prepareFindingInspector } from "./checkFindingInspect.js";
 import { collectTweenRecords, findTweenTails, tweenTailMessage } from "./gsapTweenTails.js";
+import { collectNestedVisibilityDrafts } from "./gsapNestedVisibility.js";
 import {
   measuredInMotion,
   readContrastMotion,
@@ -521,6 +522,7 @@ export async function runBrowserCheck(
       const message = tweenTailMessage(tail);
       drafts.push({ code: "gsap_tween_tail", severity: "warning", message, time: tail.later.end });
     }
+    drafts.push(...(await collectNestedVisibilityDrafts(page)));
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
     const sampleLog = sampleWindow(drafts);

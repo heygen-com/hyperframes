@@ -408,8 +408,8 @@ export function useTimelineRangeSelection({
       cancelAnimationFrame(seekRafRef.current);
       seekRafRef.current = 0;
     }
-    seekFromX(pendingClientXRef.current);
     isDragging.current = false;
+    seekFromX(pendingClientXRef.current);
     setIsScrubbing(false);
     cancelAnimationFrame(dragScrollRaf.current);
   }, [dragScrollRaf, isDragging, seekFromX]);

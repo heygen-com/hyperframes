@@ -18,7 +18,7 @@ import { resolveHeadlessShellPath } from "../../../../engine/src/index.ts";
 import { buildGrid, expectedSeconds, shardCases, writeFixture } from "./grid.mjs";
 import { killServers, runCase, startServer, stopServer } from "./case.mjs";
 import { runSequence } from "./sequences.mjs";
-import { METRICS, SLOW_RUNNER, score, slowRunner, writeReport } from "./report.mjs";
+import { METRICS, SLOW_RUNNER, exitCodeFor, score, slowRunner, writeReport } from "./report.mjs";
 import { holdProducerBrowser, renderBox } from "./render.mjs";
 import { aabb, boxDistance, visibleQuad } from "./geometry.mjs";
 
@@ -300,4 +300,9 @@ console.log(writeReport(out, meta, results, (Date.now() - started) / 1000));
 if (frames === "isolated" && results.length && !results.some((r) => r.previewProcess === "own"))
   console.warn(
     "--frames isolated, yet every preview shared Studio's process: pass --chrome <full Chrome>",
+  );
+process.exitCode = exitCodeFor(results);
+if (process.exitCode)
+  console.error(
+    `${results.filter((r) => r.error).length} harness errors: those cases were not measured`,
   );
