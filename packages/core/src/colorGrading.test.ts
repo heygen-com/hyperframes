@@ -13,7 +13,6 @@ import {
   getHfColorGradingCapabilities,
   hasHfColorGradingAuthoredValues,
   isHfColorGradingActive,
-  isHfColorGradingPresetId,
   normalizeHfColorGrading,
   normalizeHfColorGradingWithVariables,
   serializeHfColorGrading,
@@ -21,16 +20,6 @@ import {
 import { lintHyperframeHtml } from "./lint";
 
 describe("color grading", () => {
-  it("recognizes only built-in preset ids", () => {
-    for (const preset of HF_COLOR_GRADING_PRESETS) {
-      expect(isHfColorGradingPresetId(preset.id)).toBe(true);
-    }
-    expect(isHfColorGradingPresetId(" warm-daylight ")).toBe(true);
-    expect(isHfColorGradingPresetId("warm-sunset-glow")).toBe(false);
-    expect(isHfColorGradingPresetId("")).toBe(false);
-    expect(isHfColorGradingPresetId(null)).toBe(false);
-  });
-
   it("derives grade and effect preset views from their actual payloads", () => {
     expect(HF_COLOR_GRADING_GRADE_PRESETS.map(({ id }) => id)).toContain("bright-pop");
     expect(HF_COLOR_GRADING_GRADE_PRESETS.map(({ id }) => id)).not.toContain("vhs-playback");

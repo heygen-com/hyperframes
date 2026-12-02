@@ -231,7 +231,6 @@ export {
   getHfColorGradingCapabilities,
   hasHfColorGradingAuthoredValues,
   isHfColorGradingActive,
-  isHfColorGradingPresetId,
   normalizeHfColorGrading,
   normalizeHfColorGradingWithVariables,
   resolveHfColorGradingVariables,

@@ -644,10 +644,6 @@ const PRESETS_BY_ID = new Map<string, HfColorGradingPreset>(
   HF_COLOR_GRADING_PRESETS.map((preset) => [preset.id, preset]),
 );
 
-export function isHfColorGradingPresetId(value: unknown): value is HfColorGradingPresetId {
-  return typeof value === "string" && PRESETS_BY_ID.has(value.trim());
-}
-
 const VARIABLE_REF_RE = /^\$(?:\{([A-Za-z0-9_.:-]+)\}|([A-Za-z0-9_.:-]+))$/;
 
 export function isHfColorGradingVariableRef(value: unknown): boolean {

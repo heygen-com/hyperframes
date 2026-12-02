@@ -7,7 +7,6 @@ import {
   HF_COLOR_GRADING_PRESETS,
   getHfColorGradingCapabilities,
   hasHfColorGradingAuthoredValues,
-  isHfColorGradingPresetId,
   isPathInside,
   normalizeHfColorGrading,
   serializeHfColorGrading,
@@ -394,11 +393,14 @@ function assertKnownGradingShape(value: unknown): void {
   }
 }
 
+const isBuiltInPreset = (id: string): boolean =>
+  HF_COLOR_GRADING_PRESETS.some((preset) => preset.id === id);
+
 function assertKnownPreset(patch: unknown): void {
   const raw = typeof patch === "string" ? patch : isRecord(patch) ? patch.preset : undefined;
   if (typeof raw !== "string") return;
   const id = raw.trim();
-  if (!id || id.startsWith("{") || isColorGradingVariableRef(id) || isHfColorGradingPresetId(id)) {
+  if (!id || id.startsWith("{") || isColorGradingVariableRef(id) || isBuiltInPreset(id)) {
     return;
   }
   throw new CliUsageError(
