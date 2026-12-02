@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, win32 } from "node:path";
-import { isHyperframesProject } from "@hyperframes/core";
+import { isHyperframesProject, terminalText } from "@hyperframes/core";
 import { addCatchUpNote, noteHandoff, seenPath } from "./appHistory.js";
 import { createProjectConfig } from "./projectConfig.js";
 import { isCI } from "./attendedTerminal.js";
@@ -10,6 +10,7 @@ import { isAgentDriven } from "../telemetry/agent_runtime.js";
 import { readRecord, removeRecord, writeRecord } from "./projectRecords.js";
 import { shellArg } from "./shellArg.js";
 import { projectEnvDir } from "./dotEnv.js";
+import { detectLinuxDistro } from "../browser/linuxDeps.js";
 
 // The HyperFrames desktop app, then builds named in HYPERFRAMES_DESKTOP_BUNDLE_IDS / _APP_NAMES (comma-separated).
 const list = (name: string): string[] =>
@@ -26,9 +27,10 @@ const DEFAULT_APP = "the HyperFrames desktop app";
 const STUDIO_PAGE = "https://hyperframes.studio/studio";
 const DOWNLOADS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: `${STUDIO_PAGE}/download`,
-  linux: `${STUDIO_PAGE}/download?os=linux`,
   win32: `${STUDIO_PAGE}/download?os=windows`,
 };
+const debOnDebianFamilyElseAppImage = () =>
+  `${STUDIO_PAGE}/download?os=${detectLinuxDistro().family === "debian" ? "deb" : "linux"}`;
 
 export type DownloadSource = "cli" | "browser-editor";
 
@@ -40,7 +42,7 @@ export const desktopDownloadUrl = (
   platform = process.platform,
   src: DownloadSource = "cli",
 ): string | null => {
-  const url = DOWNLOADS[platform];
+  const url = platform === "linux" ? debOnDebianFamilyElseAppImage() : DOWNLOADS[platform];
   return url ? tagged(url, src) : null;
 };
 
@@ -161,7 +163,7 @@ function leaveHandoff(dir: string, session: AgentSession | null): AgentSession |
   if (!session || !writeRecord(dir, "agent-handoff.json", JSON.stringify(session))) return null;
   if (!noteHandoff(dir))
     console.warn(
-      `◇  Couldn't note the hand-off in ${seenPath(dir)}, so \`catch-up\` won't see it.`,
+      `◇  Couldn't note the hand-off in ${terminalText(seenPath(dir))}, so \`catch-up\` won't see it.`,
     );
   addCatchUpNote(dir);
   return session;
@@ -173,7 +175,7 @@ function markBareIndexAsProject(dir: string): void {
       createProjectConfig(dir);
   } catch (error) {
     console.warn(
-      `◇  Couldn't add hyperframes.json to ${dir}, so the app may not open it: ${error}`,
+      `◇  Couldn't add hyperframes.json to ${terminalText(dir)}, so the app may not open it: ${terminalText(String(error))}`,
     );
   }
 }

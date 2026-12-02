@@ -34,6 +34,7 @@ for (const stream of [process.stdout, process.stderr]) {
 // We emit the worker entry next to cli.js (see tsup.config.ts) and tell
 // the pool where to find it via the published env-var override.
 import "./utils/hideChildConsoles.js";
+import "./utils/envProxyFetch.js";
 import "./utils/windowsExeSearch.js";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +53,7 @@ import { existsSync } from "node:fs";
 // `hyperframes --version` near-instant (~10ms vs ~80ms).
 import { VERSION } from "./version.js";
 
+process.argv = [...process.argv.slice(0, 2), ...jsonFlagAfterCommand(process.argv.slice(2))];
 let argv = process.argv.slice(2);
 if (argv[0] === "help") {
   process.argv = [...process.argv.slice(0, 2), ...argv.slice(1), "--help"];
@@ -73,8 +75,9 @@ if (rootVersionRequested) {
 const { loadProjectDotEnv, yieldReceivedProviderKeys } = await import("./utils/dotEnv.js");
 const captureEnv = argv[commandWordIndex(argv)] === "capture";
 if (!captureEnv || process.env.HYPERFRAMES_NO_CAPTURE_DOTENV !== "1") {
-  loadProjectDotEnv(process.cwd(), process.env, (line) => console.error(line));
-  await yieldReceivedProviderKeys((line) => console.error(line));
+  const say = (line: string) => console.error(terminalText(line));
+  loadProjectDotEnv(process.cwd(), process.env, say);
+  await yieldReceivedProviderKeys(say);
 }
 
 // ── Lazy imports ────────────────────────────────────────────────────────────
@@ -94,6 +97,7 @@ import {
 import { resolveCommandUsage, type ResolvedCommandUsage } from "./utils/commandUsageResolution.js";
 import { closestMatch, closestNames, commandRedirect, fileHint } from "./utils/didYouMean.js";
 import { errorBox } from "./ui/format.js";
+import { renderExitDiagnostic } from "./ui/renderDiagnostic.js";
 import { failureShown, jsonErrorBody, watchOutput, writeJsonFailure } from "./utils/jsonError.js";
 import { isDevMode } from "./utils/env.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
@@ -112,7 +116,9 @@ import {
 } from "./utils/commandResult.js";
 import { registerRunningCli } from "./utils/runningCli.js";
 import {
+  jsonFlagBeforeSeparator,
   commandWordIndex,
+  jsonFlagAfterCommand,
   measureProbeShortcutArgv,
   openShortcutArgv,
   registryAliasArgv,
@@ -131,7 +137,7 @@ async function assertStudioWorkspaceBuilt(): Promise<void> {
     await import("./utils/workspaceBuildCheck.js");
   const problems = checkStudioWorkspaceBuild(repoRoot);
   if (problems.length === 0) return;
-  console.error(formatWorkspaceBuildProblems(problems));
+  console.error(terminalLines(formatWorkspaceBuildProblems(problems)));
   throw new CliRuntimeError("Studio workspace build check failed", {
     exitCode: 1,
     presented: true,
@@ -183,6 +189,7 @@ const commandLoaders = {
   skills: () => import("./commands/skills.js").then((m) => m.default),
   feedback: () => import("./commands/feedback.js").then((m) => m.default),
   telemetry: () => import("./commands/telemetry.js").then((m) => m.default),
+  memory: () => import("./commands/memory.js").then((m) => m.default),
   events: () => import("./commands/events.js").then((m) => m.default),
   validate: () => import("./commands/validate.js").then((m) => m.default),
   snapshot: () => import("./commands/snapshot.js").then((m) => m.default),
@@ -192,6 +199,7 @@ const commandLoaders = {
   compare: () => import("./commands/compare.js").then((m) => m.default),
   diff: () => import("./commands/diff.js").then((m) => m.default),
   measure: () => import("./commands/measure.js").then((m) => m.default),
+  auto: () => import("./commands/auto.js").then((m) => m.default),
   reverse: () => import("./commands/reverse.js").then((m) => m.default),
   billing: () => import("./commands/billing.js").then((m) => m.default),
   templates: () => import("./commands/templates.js").then((m) => m.default),
@@ -217,7 +225,7 @@ if (argv[commandWordIndex(argv)] === "measure") {
   if (rewritten !== argv) {
     const file = rewritten[rewritten.indexOf("probe") + 1];
     console.error(
-      `No measure op named: running 'probe ${JSON.stringify(file)}'. Ops: ${MEASURE_OPS.join(", ")}.`,
+      `No measure op named: running 'probe ${terminalText(JSON.stringify(file))}'. Ops: ${MEASURE_OPS.join(", ")}.`,
     );
     process.argv = [...process.argv.slice(0, 2), ...rewritten];
     argv = process.argv.slice(2);
@@ -246,7 +254,7 @@ const cliCommandArg = process.argv[2];
 // (in the failure reporter) and `command` references `subCommands` (the `in`
 // check), so its type can't be inferred from its own initializer.
 const command: string = cliCommandArg && cliCommandArg in subCommands ? cliCommandArg : "unknown";
-const hasJsonFlag = process.argv.includes("--json");
+const hasJsonFlag = jsonFlagBeforeSeparator(argv);
 // Under --json a failure always answers on stdout with the shared envelope (see executeCli).
 const jsonOutput = hasJsonFlag ? watchOutput() : undefined;
 
@@ -523,6 +531,11 @@ function sayCrash(error: Error): void {
   errorBox("The command stopped on an unexpected error", words.filter(Boolean).join("\n"));
 }
 
+const quietRun = argv.includes("--quiet");
+function sayRenderCode(error: unknown, fallback: string): void {
+  if (command === "render" && !quietRun && !hasJsonFlag) renderExitDiagnostic(error, fallback);
+}
+
 /** The first caller line of a stack, past the Error's own line and the result bookkeeping that recorded it. */
 const firstFrameOf = (stack: string | undefined) =>
   stack
@@ -551,14 +564,12 @@ function exitAfterCliFailure(
   commandFailed = true;
   sayCrash(error);
   emitCliErrorEvent(kind, error);
+  sayRenderCode(error, kind.toUpperCase());
   _flushSync?.();
   process.exit(1);
 }
 
 process.on("uncaughtException", (error) => {
-  if ((error as NodeJS.ErrnoException).code === "EPIPE") {
-    handleStreamEpipe();
-  }
   // Post-artifact-validated shutdown throws must not turn a valid render
   // into an exit-1 "no final error message" failure. The render command
   // sets `renderSucceeded` right after the producer resolves and the
@@ -586,6 +597,7 @@ process.on("unhandledRejection", (reason) => {
   process.exitCode = 1;
   sayCrash(error);
   emitCliErrorEvent("unhandled_rejection", error);
+  sayRenderCode(error, "UNHANDLED_REJECTION");
 });
 
 // Lazy-load help renderer — avoids allocating help data on non-help invocations
@@ -606,8 +618,8 @@ async function unknownCommandError(requested: ResolvedCommandUsage): Promise<Cli
   const subCommands = typeof declared === "function" ? await declared() : await declared;
   const names = Object.keys(subCommands ?? {});
   const hint = unknownCommandHint(word, requested.path, names);
-  console.error(`Unknown command: ${word}`);
-  if (hint) console.error(hint);
+  console.error(`Unknown command: ${terminalText(word)}`);
+  if (hint) console.error(terminalText(hint));
   console.error(`Run '${group} --help' to list every command.`);
   return new CliUsageError(`Unknown command: ${word}`, {
     presented: true,
@@ -702,13 +714,16 @@ async function executeCli(): Promise<void> {
       commandFailed = true;
       errorReported = true;
       await reportCommandFailure(command, error);
+      if (result.kind !== "usage_error") sayRenderCode(error, "RENDER_FAILED");
       const typed = error instanceof CliUsageError || error instanceof CliRuntimeError;
       const usage = error instanceof CliUsageError && !error.result.presented;
       if (usage && !error.hint) await showRequestedUsage(console.error);
       if (!typed || !error.result.presented) {
-        console.error(terminalLines(error instanceof Error ? error.message : String(error)));
+        const message = error instanceof Error ? error.message : String(error);
+        const oneLine = error instanceof CliUsageError || isCittyUsageError(error);
+        console.error(oneLine ? terminalText(message) : terminalLines(message));
       }
-      if (usage && error.hint) console.error(error.hint);
+      if (usage && error.hint) console.error(terminalText(error.hint));
     }
   } finally {
     const pending = consumeCommandResult();

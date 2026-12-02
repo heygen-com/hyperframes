@@ -16,6 +16,7 @@ import { parseOutputResolutionFlag } from "../utils/parseOutputResolution.js";
 import type { Example } from "./_examples.js";
 import type { VideoArch } from "./lambda/videoImage.js";
 import { c } from "../ui/colors.js";
+import { printFailureLine } from "../utils/jsonError.js";
 import { deliveryFlagArgs, parseDeliveryFlags } from "../utils/deliveryFlags.js";
 import { defaultCloudFps } from "../utils/compositionFps.js";
 import { isMissingPackageError, missingPackageMessage } from "../utils/missingPackage.js";
@@ -80,8 +81,27 @@ ${c.bold("FIRST RUN:")}
 ${c.bold("REQUIREMENTS:")}
   • AWS CLI configured (env vars, ~/.aws/credentials, or SSO)
   • AWS SAM CLI installed (https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
-  • bun on PATH (used to build the handler ZIP)
+  • @hyperframes/aws-lambda installed for sites, render, render-batch and progress
+    (npm install -g @hyperframes/aws-lambda)
+  • bun on PATH only when deploying from a HyperFrames source checkout, which builds the
+    handler ZIP; an installed CLI deploys the prebuilt one
 `;
+
+/** The Lambda SDK for `subcommand`, loaded once its own checks passed, so a usage error never waits on it. It is a
+ * workspace devDependency (the published CLI stays small), so a missing one gets an install hint. */
+async function requireLambdaSdk(subcommand: string): Promise<void> {
+  try {
+    await import("@hyperframes/aws-lambda/sdk");
+  } catch (err) {
+    if (isMissingPackageError(err, "@hyperframes/aws-lambda")) {
+      console.error(
+        missingPackageMessage("@hyperframes/aws-lambda", `hyperframes lambda ${subcommand}`),
+      );
+      failCommand();
+    }
+    throw err;
+  }
+}
 
 export default defineCommand({
   meta: { name: "lambda", description: "Deploy and drive renders on AWS Lambda" },
@@ -89,7 +109,7 @@ export default defineCommand({
     subcommand: {
       type: "positional",
       required: false,
-      description: "deploy | sites | render | progress | destroy | policies",
+      description: "deploy | sites | render | render-batch | progress | destroy | policies",
     },
     target: {
       type: "positional",
@@ -145,11 +165,12 @@ export default defineCommand({
     width: {
       type: "string",
       description:
-        "Output width in pixels: the composition's width, or a whole-number multiple of it (3840 on a 1920x1080 composition renders at scale 2)",
+        "Required for render and render-batch. Output width in pixels: the composition's width, or a whole-number multiple of it (3840 on a 1920x1080 composition renders at scale 2)",
     },
     height: {
       type: "string",
-      description: "Output height in pixels, at the same multiple as --width",
+      description:
+        "Required for render and render-batch. Output height in pixels, at the same multiple as --width",
     },
     "output-resolution": {
       type: "string",
@@ -207,7 +228,7 @@ export default defineCommand({
     batch: {
       type: "string",
       description:
-        'Path to a JSONL batch file for `render-batch`. Each line: {"outputKey":"...","variables":{...}}',
+        'Required for render-batch. Path to a JSONL batch file. Each line: {"outputKey":"...","variables":{...}}',
     },
     "max-concurrent": {
       type: "string",
@@ -217,7 +238,7 @@ export default defineCommand({
     "dry-run": {
       type: "boolean",
       description:
-        "For `render-batch`: parse the batch file and print the manifest without invoking AWS. Every entry's status becomes `would-invoke`.",
+        "For `render-batch`: parse the batch file and print the manifest without invoking AWS. Every entry's status becomes `would-invoke`. Still needs @hyperframes/aws-lambda installed.",
       default: false,
     },
     wait: { type: "boolean", description: "Block until the render finishes" },
@@ -253,26 +274,6 @@ export default defineCommand({
     const regionFlag = args.region as string | undefined;
     if (regionFlag) process.env.AWS_REGION = regionFlag;
 
-    // The lambda subverbs dynamic-import `@hyperframes/aws-lambda` at call
-    // time. We keep aws-lambda as a workspace devDependency (not a runtime
-    // dep) so the published CLI install stays small for users who don't
-    // deploy to Lambda. These subverbs need it and get a friendly hint when it
-    // is missing; `deploy` reports that itself and `destroy` needs only SAM.
-    const verbsNeedingSDK = new Set(["sites", "render", "render-batch", "progress"]);
-    if (verbsNeedingSDK.has(subcommand)) {
-      try {
-        await import("@hyperframes/aws-lambda/sdk");
-      } catch (err) {
-        if (isMissingPackageError(err, "@hyperframes/aws-lambda")) {
-          console.error(
-            missingPackageMessage("@hyperframes/aws-lambda", `hyperframes lambda ${subcommand}`),
-          );
-          failCommand();
-        }
-        throw err;
-      }
-    }
-
     switch (subcommand) {
       case "deploy": {
         const { runDeploy } = await import("./lambda/deploy.js");
@@ -292,8 +293,9 @@ export default defineCommand({
       }
       case "sites": {
         if (args.target !== "create") {
-          console.error(
-            `[lambda sites] unknown verb "${String(args.target)}". Only "create" is supported.`,
+          printFailureLine(
+            (show) =>
+              `[lambda sites] unknown verb "${show(String(args.target))}". Only "create" is supported.`,
           );
           failUsage();
         }
@@ -304,6 +306,7 @@ export default defineCommand({
           );
           failUsage();
         }
+        await requireLambdaSdk("sites");
         const { runSitesCreate } = await import("./lambda/sites.js");
         await runSitesCreate({
           projectDir,
@@ -335,6 +338,7 @@ export default defineCommand({
           );
           failUsage();
         }
+        await requireLambdaSdk("render");
         const { runRender } = await import("./lambda/render.js");
         const renderResolution = parseOutputResolution(args["output-resolution"]);
         await runRender({
@@ -393,6 +397,7 @@ export default defineCommand({
           );
           failUsage();
         }
+        await requireLambdaSdk("render-batch");
         const { runRenderBatch } = await import("./lambda/render-batch.js");
         const batchResolution = parseOutputResolution(args["output-resolution"]);
         await runRenderBatch({
@@ -428,6 +433,7 @@ export default defineCommand({
           );
           failUsage();
         }
+        await requireLambdaSdk("progress");
         const { runProgress } = await import("./lambda/progress.js");
         await runProgress({ target, stackName, json: Boolean(args.json) });
         return;
@@ -454,7 +460,9 @@ export default defineCommand({
         return;
       }
       default:
-        console.error(`${c.error("Unknown subcommand:")} ${subcommand}\n${HELP}`);
+        printFailureLine(
+          (show) => `${c.error("Unknown subcommand:")} ${show(subcommand)}\n${HELP}`,
+        );
         failUsage();
     }
   },

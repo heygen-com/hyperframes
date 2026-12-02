@@ -41,11 +41,14 @@ export interface TimelineLike {
 }
 
 export interface ClipManifestClip extends RuntimeTimelineClipIdentity {
+  text?: unknown;
   zIndex?: number;
   stackingContextId?: string | null;
   compositionAncestors?: string[];
   playbackStart?: number;
   playbackRate?: number;
+  transitionLabel?: string;
+  timelineDuration?: number | null;
 }
 
 export interface ClipManifest {

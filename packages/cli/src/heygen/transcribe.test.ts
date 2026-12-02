@@ -145,7 +145,7 @@ describe("HeyGen transcription", () => {
         new Response(JSON.stringify({ error: { code: "api_key_required" } }), { status: 403 }),
     );
     await expect(transcribeWithHeygen(audio, join(dir, "c.json"))).rejects.toMatchObject({
-      fix: "continue without this step",
+      fix: expect.stringContaining("continue without this step"),
     });
   });
 });

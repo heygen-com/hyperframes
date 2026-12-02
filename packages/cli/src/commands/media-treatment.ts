@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { relative, resolve } from "node:path";
 import {
   HF_COLOR_GRADING_ATTR,
@@ -9,6 +10,7 @@ import {
   normalizeHfColorGrading,
   serializeHfColorGrading,
   terminalLines,
+  terminalText,
 } from "@hyperframes/core";
 import {
   COLOR_GRADING_SOURCE_TAGS,
@@ -27,7 +29,7 @@ import {
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { defineCommand } from "../utils/defineCommand.js";
 import { lintHyperframeHtml } from "@hyperframes/lint";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { CliUsageError, failCommand, failUsage } from "../utils/commandResult.js";
@@ -35,6 +37,7 @@ import { readOptionalString } from "../utils/pathArgs.js";
 import { projectCompositionFiles } from "../utils/mountedCompositions.js";
 import { readJsonFileText, readJsonFlag } from "../utils/jsonFlag.js";
 import { resolveProject } from "../utils/project.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { analyzeMediaTreatment } from "./media-treatment-analysis.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
@@ -734,7 +737,10 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const lintResult = await lintHyperframeHtml(result.html);
   const findings = lintResult.findings.filter(({ code }) => code.startsWith("color_grading_"));
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
-  if (result.changed && !dryRun) writeFileSync(filePath, result.html);
+  if (result.changed && !dryRun)
+    await withCliWrites(project.dir, "media-treatment", () =>
+      replaceFileAtomically(filePath, result.html),
+    );
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)
     ? "clear"
@@ -778,10 +784,10 @@ function printAnalysis(args: MediaTreatmentCommandArgs): void {
     console.log(JSON.stringify(withMeta(result), null, 2));
     return;
   }
-  console.log(`${c.success("◇")}  Analyzed ${c.accent(result.selector)}`);
-  for (const diagnosis of result.diagnosis) console.log(`   ${diagnosis}`);
-  for (const warning of result.warnings) console.log(`   ${c.warn(warning)}`);
-  console.log(`   suggested patch: ${JSON.stringify(result.suggestedPatch)}`);
+  console.log(`${c.success("◇")}  Analyzed ${c.accent(terminalText(result.selector))}`);
+  for (const diagnosis of result.diagnosis) console.log(`   ${terminalLines(diagnosis)}`);
+  for (const warning of result.warnings) console.log(`   ${c.warn(terminalLines(warning))}`);
+  console.log(`   suggested patch: ${terminalText(JSON.stringify(result.suggestedPatch))}`);
 }
 
 async function printMutation(args: MediaTreatmentCommandArgs): Promise<void> {
@@ -796,7 +802,9 @@ async function printMutation(args: MediaTreatmentCommandArgs): Promise<void> {
     result.targets.length > 1
       ? ` (${changedCount} of ${result.targets.length} elements ${payload.dryRun ? "would change" : "changed"})`
       : "";
-  console.log(`${c.success("◇")}  ${verb} media treatment on ${c.accent(selector)}${count}`);
+  console.log(
+    `${c.success("◇")}  ${verb} media treatment on ${c.accent(terminalText(selector))}${count}`,
+  );
 }
 
 function printFailure(error: unknown, json: boolean): void {

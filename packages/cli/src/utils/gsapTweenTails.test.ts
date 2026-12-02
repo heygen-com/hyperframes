@@ -41,6 +41,20 @@ describe("findTweenTails", () => {
   it("leaves a later tween that ends after the earlier one", () => {
     expect(findTweenTails([record(0, 1), record(0.5, 1.2)])).toEqual([]);
   });
+
+  it("keeps the original order when records from different targets are interleaved", () => {
+    const tails = findTweenTails([
+      record(0.5, 0.9, { target: 0, label: "#first" }),
+      record(0, 1, { target: 1, label: "#second" }),
+      record(0, 1, { target: 0, label: "#first" }),
+      record(0.5, 0.9, { target: 1, label: "#second" }),
+    ]);
+
+    expect(tails.map(({ label, earlier, later }) => [label, earlier.start, later.start])).toEqual([
+      ["#second", 0, 0.5],
+      ["#first", 0, 0.5],
+    ]);
+  });
 });
 
 type FakeAnimation = {

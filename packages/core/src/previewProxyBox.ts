@@ -9,6 +9,36 @@ export const PREVIEW_PROXY_STILL_PARAM = "hf-proxy-still";
 export const PREVIEW_PROXY_PROGRESS_HEADER = "X-HF-Proxy-Progress";
 export const PREVIEW_PROXY_PRIORITY_HEADER = "X-HF-Proxy-Priority";
 
+export type ProxyPriorityHint = {
+  priority?: boolean;
+  background?: boolean;
+  playing?: boolean;
+};
+
+export function formatProxyPriorityHeader({
+  priority,
+  background,
+  playing,
+}: ProxyPriorityHint): string | undefined {
+  const rank = priority ? "1" : background ? "0" : "";
+  if (rank && playing) return `${rank};playing`;
+  if (rank) return rank;
+  return playing ? "playing" : undefined;
+}
+
+export function parseProxyPriorityHeader(raw: string | undefined): ProxyPriorityHint {
+  if (!raw) return { priority: false };
+  const parts = raw
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const playing = parts.includes("playing");
+  const rank = parts[0];
+  if (rank === "0") return playing ? { background: true, playing: true } : { background: true };
+  if (rank === "1") return playing ? { priority: true, playing: true } : { priority: true };
+  return playing ? { priority: false, playing: true } : { priority: false };
+}
+
 export type PreviewProxyBox = { width: number; height: number };
 
 // 256 * 2^(k/4), even: nearby boxes share one cached copy, and a rung overshoots by at most ~19%.
@@ -57,6 +87,9 @@ export type PreviewSourceFacts = {
   codec?: string;
   frameRate?: number;
   variableFrameRate?: boolean;
+  sampleAspectRatio?: number;
+  rotation?: number;
+  hasAlpha?: boolean;
 };
 
 export const HEAVY_PIXEL_SHARE = 0.5;

@@ -1,6 +1,8 @@
 import type { BundleOptions } from "@hyperframes/core/compiler";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { c } from "../ui/colors.js";
+import { fontTraceLogger, type FontTraceLogger } from "./traceLogs.js";
 
 /**
  * Bundle a project to a single HTML string AND localize its fonts — fetch and
@@ -28,7 +30,7 @@ export async function bundleWithLocalizedFonts(
   return localizeFonts(html);
 }
 
-type FontInjector = (html: string) => Promise<string>;
+type FontInjector = (html: string, options?: { logger?: FontTraceLogger }) => Promise<string>;
 
 /**
  * Load the render pipeline's `injectDeterministicFontFaces` through the CLI's
@@ -78,12 +80,12 @@ export function __resetFontLocalizationWarningsForTests(): void {
 export async function localizeWithProducer(
   html: string,
   loadInjector: () => Promise<FontInjector | null> = loadFontInjector,
-  warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${m}`),
+  warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${terminalLines(m)}`),
 ): Promise<string> {
   const inject = await loadInjector();
   if (!inject) return html;
   try {
-    return await inject(html);
+    return await inject(html, { logger: fontTraceLogger() });
   } catch (err) {
     const message = `Font localization failed; capturing with remote/fallback fonts instead: ${normalizeErrorMessage(err)}`;
     if (!warnedFontLocalizationFailures.has(message)) {

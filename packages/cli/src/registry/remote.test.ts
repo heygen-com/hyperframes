@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import type { MockInstance } from "vitest";
 import { mkdtempSync, rmSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 // The cache lives under homedir(), so the whole suite runs against a scratch
@@ -509,10 +510,43 @@ describe("isPublicRegistry", () => {
     `${DEFAULT_REGISTRY_URL}-mirror`,
     `${DEFAULT_REGISTRY_URL}/../../../../someone/else/main/registry`,
     `${DEFAULT_REGISTRY_URL}/%2e%2e/%2e%2e/%2e%2e/%2e%2e/someone/else/main/registry`,
+    `${DEFAULT_REGISTRY_URL}/..%2f..%2fpackages`,
     `${DEFAULT_REGISTRY_URL}?from=elsewhere`,
     DEFAULT_REGISTRY_URL.replace("https://", "https://user@"),
     "not a url",
   ])("does not count %s as the public registry", (registry) =>
     expect(isPublicRegistry(registry)).toBe(false),
   );
+});
+
+describe("fetchItemFile on a hosted file named by its digest", () => {
+  const item = { name: "carousel", type: "hyperframes:block" } as never;
+  const digest = createHash("sha256").update("pixels").digest("hex");
+  const hosted = (name: string) =>
+    ({
+      path: "a.png",
+      target: "assets/a.png",
+      url: `https://static.heygen.ai/hyperframes-oss/registry-assets/${name}`,
+    }) as never;
+
+  it("returns bytes that match the name", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("pixels"));
+    await expect(fetchItemFile(item, hosted(`${digest}.png`))).resolves.toEqual(
+      Buffer.from("pixels"),
+    );
+  });
+
+  it("refuses bytes that do not match the name", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("other pixels"));
+    await expect(fetchItemFile(item, hosted(`${digest}.png`))).rejects.toThrow(
+      /do not match the digest in its name/,
+    );
+  });
+
+  it("leaves a file with a short name as it was", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("other pixels"));
+    await expect(fetchItemFile(item, hosted(`${digest.slice(0, 16)}.png`))).resolves.toEqual(
+      Buffer.from("other pixels"),
+    );
+  });
 });

@@ -13,9 +13,11 @@
  *      exposes an async `writeFrame(buffer)` + `close()` API.
  */
 
+import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { jpegInputError } from "../utils/jpegInput.js";
 import { spawn, type ChildProcess } from "child_process";
 import { once } from "events";
+import { constants, getPriority, setPriority } from "os";
 import { trackChildProcess } from "../utils/processTracker.js";
 import {
   ManagedChildProcess,
@@ -187,6 +189,7 @@ export interface StreamingEncoderOptions {
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
   softwareEncoderThreads?: number;
+  belowNormalPriority?: boolean;
 }
 
 export interface StreamingEncoderResult {
@@ -527,6 +530,7 @@ export async function spawnStreamingEncoder(
   return spawnFfmpegStream(outputPath, args, {
     signal,
     config,
+    belowNormalPriority: options.belowNormalPriority,
     checkFrame: checksJpeg
       ? (frame, index) => {
           const error = jpegInputError(frame);
@@ -536,16 +540,23 @@ export async function spawnStreamingEncoder(
   });
 }
 
+export function lowerPriority(current: number): number {
+  const { PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = constants.priority;
+  return current < PRIORITY_BELOW_NORMAL ? PRIORITY_BELOW_NORMAL : PRIORITY_LOW;
+}
+
 export function spawnFfmpegStream(
   outputPath: string,
   args: string[],
   {
     signal,
     config,
+    belowNormalPriority,
     checkFrame,
   }: {
     signal?: AbortSignal;
     config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>;
+    belowNormalPriority?: boolean;
     checkFrame?: (frame: Buffer, index: number) => void;
   },
 ): StreamingEncoder {
@@ -554,10 +565,18 @@ export function spawnFfmpegStream(
 
   const ffmpeg: ChildProcess = spawn(getFfmpegBinary(), args, {
     stdio: ["pipe", "pipe", "pipe"],
+    cwd: ffmpegCwd(),
     // See runFfmpeg.ts: keeps a console window off the user's desktop on Windows.
     windowsHide: true,
   });
   trackChildProcess(ffmpeg);
+  if (belowNormalPriority && ffmpeg.pid !== undefined) {
+    try {
+      setPriority(ffmpeg.pid, lowerPriority(getPriority(ffmpeg.pid)));
+    } catch {
+      // expected: a system that refuses keeps the inherited priority; the encode runs either way
+    }
+  }
 
   let exitStatus: "running" | "success" | "error" = "running";
   let stderr = "";
