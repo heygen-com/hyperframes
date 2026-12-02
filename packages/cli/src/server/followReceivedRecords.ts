@@ -41,11 +41,7 @@ const notFound = (c: Context) => c.json({ error: "not found" }, 404);
 
 const settling = new Map<string, Promise<unknown>>();
 
-/**
- * Runs `work` once every earlier record-changing request for the project in `projectDir` has settled, so each request
- * plans, runs its route and updates the received-files records before the next one plans. One request never relies on
- * a line another request has listed only for now and may still take back.
- */
+/** Settles record-changing requests for one project one at a time, so none relies on a line another may take back. */
 function oneAtATime<T>(projectDir: string, work: () => Promise<T>): Promise<T> {
   const key = resolve(projectDir);
   const run = (settling.get(key) ?? Promise.resolve()).then(work, work);
@@ -102,10 +98,9 @@ async function startedChange(
 
 /**
  * Follows a Studio rename, move or delete in the received-files records. Before the files move, every file listed in
- * a record inside a moved or deleted folder is listed in the project's own record, every file there that holds
- * received content no record lists is listed, the received content leaving a listed path is kept, and a renamed file
- * is listed under the path it moves to; when that fails, the request is refused. Afterwards an old line goes once its
- * file is listed where it sits; a non-media file deleted or made media stays.
+ * a record inside a moved or deleted folder, and every unlisted file there holding received content, is listed; a renamed
+ * file is listed where it moves to; when that fails, the request is refused. Afterwards an old line goes once its file
+ * is listed where it sits; a non-media file deleted or made media stays.
  */
 function followMovesAndDeletes(app: Hono, projectDir: string): void {
   app.on(["PATCH", "DELETE"], "/api/projects/:id/files/*", async (c, next) => {

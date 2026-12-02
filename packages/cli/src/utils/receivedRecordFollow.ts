@@ -242,13 +242,11 @@ export const dropReceivedLeavers = (change: ReceivedChange): Promise<void> =>
     ),
   );
 
-/** The content hashes that the records at or above `folder` keep as received. */
 const keptHashesAtOrAbove = (folder: string): Set<string> =>
   new Set(
     receivedLinesAtOrAbove(folder).flatMap(({ folder: at }) => [...readReceivedContent(at).hashes]),
   );
 
-/** Whether `path` is a non-media file whose content a record keeps as received. */
 function holdsKeptContent(path: string): boolean {
   if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true || isMediaName(path))
     return false;
@@ -258,10 +256,7 @@ function holdsKeptContent(path: string): boolean {
   return hash !== null && hashes.has(hash);
 }
 
-/**
- * A refused move's new lines go, but for a path that now holds a received file: one this move put there after all, or
- * one whose content a record keeps as received, whichever request moved it there.
- */
+/** A refused move's new lines go, but for a path now holding received content, whichever request moved it there. */
 export function dropReceivedArrivals(change: ReceivedChange): Promise<void> {
   const landed = new Set(
     [...change.leaving].flatMap(([folder, lines]) =>
@@ -304,7 +299,6 @@ export async function relistReceivedContent(projectDir: string, paths: string[])
 const isLoadableFile = (entry: { isFile(): boolean }, path: string) =>
   entry.isFile() && !isMediaName(path);
 
-/** The non-media files inside the folder `target` that a render could load; null when the walk passes its limits. */
 async function loadableFilesInFolder(projectDir: string, target: string): Promise<string[] | null> {
   const withinBudget = walkBudget();
   const files: string[] = [];
@@ -329,9 +323,8 @@ async function loadableFilesIn(projectDir: string, target: string): Promise<stri
 }
 
 /**
- * Before a Studio move or delete of `target`, lists in the project's own record each file at or inside it that holds
- * content kept as received and that no record lists, so the request cannot take that content off the project without
- * a trace. Throws when that cannot be done; the request must then be refused.
+ * Before a Studio move or delete, lists each unlisted file at or inside `target` holding received content, so the
+ * request leaves a trace. Throws when that cannot be done; the request must then be refused.
  */
 export async function relistReceivedContentIn(projectDir: string, target: string): Promise<void> {
   const isFolder = statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
