@@ -209,7 +209,7 @@ describe("packed manifest verifier", () => {
       },
     );
   });
-  // fails without the fix: a packed stylesheet could load fonts from a CDN, which hosts with a strict font policy refuse.
+  // fails without the fix: a packed stylesheet could load fonts from a CDN that strict hosts refuse.
   it("reports packed CSS that loads a file from another server", () => {
     withPackedFiles(
       {
