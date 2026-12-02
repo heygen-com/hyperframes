@@ -1,5 +1,4 @@
 import { buildProjectApiPath } from "./projectRouting";
-import { isMacPlatform } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import type { TimelineElement } from "../player/store/playerStore";
 import type { DomEditSelection } from "../components/editor/domEditing";
@@ -114,19 +113,13 @@ export function shouldIgnoreHistoryShortcut(target: EventTarget | null): boolean
   return isTypingTarget(target);
 }
 
-function getHistoryShortcutLabel(action: "undo" | "redo"): string {
-  const modifier = isMacPlatform() ? "Cmd" : "Ctrl";
-  return action === "undo" ? `${modifier}+Z` : `${modifier}+Shift+Z`;
-}
-
-/** The Undo / Redo tooltip: the shortcut always, the last action's name when there is one. */
+/** The Undo / Redo tooltip label: the verb, and the last action's name when there is one. */
 export function historyTooltipLabel(
   action: "undo" | "redo",
   lastAction: string | null | undefined,
 ): string {
-  const shortcut = getHistoryShortcutLabel(action);
   const verb = action === "undo" ? "Undo" : "Redo";
-  return lastAction ? `${verb} ${lastAction} (${shortcut})` : `${verb} (${shortcut})`;
+  return lastAction ? `${verb} ${lastAction}` : verb;
 }
 
 export type ElementMatchSelection = Pick<

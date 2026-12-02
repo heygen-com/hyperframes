@@ -24,16 +24,19 @@ export const examples: Example[] = [
   ["Skip installing AI skills", "hyperframes init my-video --skip-skills"],
 ];
 import {
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   copyFileSync,
+  rmSync,
   statSync,
   writeFileSync,
   readFileSync,
   readdirSync,
 } from "node:fs";
-import { copyDirSync } from "../utils/copyDir.js";
+import { atomicTempPath, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { resolve, basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
@@ -359,9 +362,49 @@ function freeTranscodeName(destDir: string, localVideoName: string): string {
   }
 }
 
+/** Made beside `dest` and moved onto it: a link at that name is replaced, its target untouched. */
+function placeOntoName(dest: string, make: (beside: string) => void): void {
+  const beside = atomicTempPath(dest);
+  try {
+    make(beside);
+    renameWithRetry(beside, dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") rmSync(beside, { force: true });
+    throw error;
+  }
+}
+
+function copyOntoName(src: string, dest: string): void {
+  placeOntoName(dest, (beside) => copyFileSync(src, beside, constants.COPYFILE_EXCL));
+}
+
+function replaceHtmlWhenChanged(file: string, rewrite: (html: string) => string): void {
+  const html = readFileSync(file, "utf-8");
+  const next = rewrite(html);
+  if (next !== html) replaceFileAtomically(file, next);
+}
+
+export function copyTemplateInto(templateDir: string, destDir: string, inside = ""): void {
+  for (const entry of readdirSync(join(templateDir, inside), { withFileTypes: true })) {
+    const name = join(inside, entry.name);
+    const dest = join(destDir, name);
+    if (!entry.isDirectory()) {
+      copyOntoName(join(templateDir, name), dest);
+      continue;
+    }
+    if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(
+        `${name} in this folder is a link to another folder; remove it or pick another folder.`,
+      );
+    }
+    mkdirSync(dest, { recursive: true });
+    copyTemplateInto(templateDir, destDir, name);
+  }
+}
+
 function copyIntoProjectUnlessAlreadyThere(src: string, dest: string): void {
   const same = resolve(src) === resolve(dest) || fileOnDisk(src) === (fileOnDisk(dest) ?? "");
-  if (!same) copyFileSync(src, dest);
+  if (!same) copyOntoName(src, dest);
 }
 
 /** The longest folder name the common disks hold: 255 UTF-8 bytes on Linux, 255 UTF-16 units on macOS and Windows. */
@@ -480,8 +523,7 @@ export function injectTailwindBrowserScript(html: string): string {
 
 function writeTailwindSupport(destDir: string): void {
   for (const file of listHtmlFiles(destDir)) {
-    const html = readFileSync(file, "utf-8");
-    writeFileSync(file, injectTailwindBrowserScript(html), "utf-8");
+    replaceHtmlWhenChanged(file, injectTailwindBrowserScript);
   }
 }
 
@@ -490,7 +532,7 @@ function patchVideoSrc(dir: string, media: InitMediaOptions): void {
     .filter((e) => e.isFile() && e.name.endsWith(".html"))
     .map((e) => join(e.parentPath, e.name));
   for (const file of htmlFiles) {
-    writeFileSync(file, patchMediaPlaceholders(readFileSync(file, "utf-8"), media), "utf-8");
+    replaceHtmlWhenChanged(file, (html) => patchMediaPlaceholders(html, media));
   }
 }
 
@@ -646,7 +688,8 @@ function applyCanvasSize(
   resolution?: CanvasResolution,
 ): void {
   for (const file of listHtmlFiles(destDir)) {
-    let html = readFileSync(file, "utf-8");
+    const original = readFileSync(file, "utf-8");
+    let html = original;
     let changed = false;
 
     const dataWidthRe = /(data-width=)["'](\d+)["']/g;
@@ -692,7 +735,7 @@ function applyCanvasSize(
       changed = true;
     }
 
-    if (changed) writeFileSync(file, html, "utf-8");
+    if (changed && html !== original) replaceFileAtomically(file, html);
   }
 }
 
@@ -716,7 +759,7 @@ async function scaffoldProject(
   // build toolchain should not prevent the remote fetch fallback.
   const templateDir = getStaticTemplateDir(templateId);
   if (existsSync(join(templateDir, "index.html"))) {
-    copyDirSync(templateDir, destDir);
+    copyTemplateInto(templateDir, destDir);
   } else {
     await fetchRemoteTemplate(templateId, destDir);
   }
@@ -725,18 +768,9 @@ async function scaffoldProject(
   if (typeof canvas === "string") applyResolutionPreset(destDir, canvas);
   else if (canvas) applyCanvasSize(destDir, canvas);
 
-  writeFileSync(
-    resolve(destDir, "meta.json"),
-    JSON.stringify(
-      {
-        id: name,
-        name,
-        createdAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    ),
-    "utf-8",
+  const meta = JSON.stringify({ id: name, name, createdAt: new Date().toISOString() }, null, 2);
+  placeOntoName(resolve(destDir, "meta.json"), (beside) =>
+    writeFileSync(beside, meta, { encoding: "utf-8", flag: "wx" }),
   );
 
   // Write hyperframes.json so `hyperframes add` knows which registry to use
@@ -763,7 +797,7 @@ async function scaffoldProject(
       const src = join(sharedDir, entry.name);
       const dest = resolve(destDir, entry.name);
       if (entry.isFile() || entry.isSymbolicLink()) {
-        copyFileSync(src, dest);
+        copyOntoName(src, dest);
       }
     }
   }

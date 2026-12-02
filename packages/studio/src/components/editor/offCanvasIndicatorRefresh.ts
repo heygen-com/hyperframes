@@ -7,9 +7,57 @@ import {
   drainPendingLayerMutations,
 } from "./domEditLayerWalkCache";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
+import { liveTime, usePlayerStore } from "../../player/store/playerStore";
 import { publishOffCanvasRects, recomputeOffCanvasIndicators } from "./offCanvasIndicatorGeometry";
 import { measurePreviewOffCanvas } from "./previewOffCanvas";
 import { requestOverlayFrames, subscribeOverlayFrame } from "./overlayFrameLoop";
+
+const SCRUB_SETTLE_MS = 180;
+
+function createPlaybackScrubGate(
+  onSettle: () => void,
+  markDirtyOnly: () => void,
+  onPlay: () => void,
+) {
+  let playing = usePlayerStore.getState().isPlaying;
+  let scrubUntil = Number.NEGATIVE_INFINITY;
+  let scrubTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearTimer = () => {
+    if (scrubTimer !== null) {
+      clearTimeout(scrubTimer);
+      scrubTimer = null;
+    }
+  };
+  const unsubscribePlayer = usePlayerStore.subscribe((state) => {
+    if (state.isPlaying === playing) return;
+    playing = state.isPlaying;
+    clearTimer();
+    if (playing) {
+      onPlay();
+    } else {
+      scrubUntil = Number.NEGATIVE_INFINITY;
+      onSettle();
+    }
+  });
+  const unsubscribeLiveTime = liveTime.subscribe(() => {
+    if (playing) return;
+    scrubUntil = performance.now() + SCRUB_SETTLE_MS;
+    markDirtyOnly();
+    clearTimer();
+    scrubTimer = setTimeout(() => {
+      scrubTimer = null;
+      onSettle();
+    }, SCRUB_SETTLE_MS);
+  });
+  return {
+    isDeferred: (now: number) => playing || now < scrubUntil,
+    dispose: () => {
+      clearTimer();
+      unsubscribePlayer();
+      unsubscribeLiveTime();
+    },
+  };
+}
 
 interface OffCanvasIndicatorRefreshOptions {
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
@@ -116,6 +164,7 @@ export function startOffCanvasIndicatorRefresh(
     void measurePreviewOffCanvas(iframe, overlayEl, comp, path, "behind-drafts")
       .then((read) => {
         if (!read || stopped || options.iframeRef.current !== iframe) return;
+        if (gate.isDeferred(performance.now())) return;
         publishOffCanvasRects(
           read.rects,
           read.elements,
@@ -164,7 +213,25 @@ export function startOffCanvasIndicatorRefresh(
       walkCache,
     );
   };
+  const gate = createPlaybackScrubGate(
+    () => {
+      lastRecomputeAt = Number.NEGATIVE_INFINITY;
+      markDirty();
+    },
+    () => {
+      options.dirtyRef.current = true;
+    },
+    // Outlines drawn before Play would sit where the elements no longer are.
+    () => {
+      clearIndicators(options);
+      options.dirtyRef.current = true;
+    },
+  );
   const update = () => {
+    if (gate.isDeferred(performance.now())) {
+      options.dirtyRef.current = true;
+      return;
+    }
     const iframe = options.iframeRef.current;
     const overlayEl = options.overlayRef.current;
     if (iframe && overlayEl && previewFrameOpaque(iframe)) updateOverChannel(iframe, overlayEl);
@@ -173,6 +240,7 @@ export function startOffCanvasIndicatorRefresh(
   const unsubscribe = subscribeOverlayFrame(update);
   return () => {
     stopped = true;
+    gate.dispose();
     unsubscribe();
     options.observerRef.current?.disconnect();
     options.observerRef.current = null;

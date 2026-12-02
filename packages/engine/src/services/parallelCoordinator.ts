@@ -27,6 +27,7 @@ import {
   type CapturePerfSummary,
   type BeforeCaptureHook,
 } from "./frameCapture.js";
+import type { ChromeMemoryStats } from "./chromeMemorySampler.js";
 import { retainCapturePerf } from "./pageTextBounds.js";
 import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
@@ -161,6 +162,8 @@ type WorkerBrowserPoolDecision = {
 const MEMORY_PER_WORKER_MB = 1536;
 /** Share of the machine's (or container's) memory the capture browsers may take together. */
 const WORKER_MEMORY_SHARE = 0.5;
+/** Share of total memory the capture browsers may reach together before the pool stops itself. */
+const CAPTURE_MEMORY_STOP_SHARE = 0.75;
 // Parent-process V8 heap the coordinator itself needs regardless of worker
 // count (compile artifacts, puppeteer sessions, encoder state).
 const HEAP_RESERVED_MB = 1024;
@@ -973,6 +976,7 @@ async function executeWorkerTask(
   gate?: FirstSessionGate,
   onLoaded?: (session: CaptureSession) => Promise<void>,
   preparation?: SessionPreparation,
+  onCaptureEnded?: () => void,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -1110,6 +1114,7 @@ async function executeWorkerTask(
       failure,
     };
   } finally {
+    onCaptureEnded?.();
     if (session) await closeCaptureSession(session).catch(() => {});
   }
 }
@@ -1241,6 +1246,74 @@ export function createPoolFailureHandler(args: {
       }
     },
   };
+}
+
+/**
+ * Adds up each worker's latest browser memory sample. The worker count is sized from one browser after load, and a
+ * page can keep growing while it is captured; past the stop share the pool fails as memory exhaustion, which the
+ * caller can retry with fewer workers, instead of the container being killed with everything else in it. A worker that
+ * has captured its frames is released, so a closing browser's last sample is not counted against the ones still
+ * running. `workerCount` is the browsers started so far: while one worker is left running there is no smaller pool
+ * to retry with, and the watch never stops it.
+ */
+export function createCaptureMemoryWatch(
+  onExceeded: (failure: CaptureFailure) => void,
+  workerCount: () => number,
+  totalMemoryMb: number = getSystemTotalMb(),
+): {
+  record: (workerId: number, stats: ChromeMemoryStats) => void;
+  release: (workerId: number) => void;
+} {
+  const latestMb = new Map<number, number>();
+  const stopAtMb = totalMemoryMb * CAPTURE_MEMORY_STOP_SHARE;
+  const released = new Set<number>();
+  let exceeded = false;
+  const record = (workerId: number, stats: ChromeMemoryStats) => {
+    // A session takes one last sample as it closes, after its worker was released.
+    if (exceeded || stats.rssLastMb === undefined || released.has(workerId)) return;
+    latestMb.set(workerId, stats.rssLastMb);
+    if (workerCount() - released.size <= 1) return;
+    const browsersMb = Math.round([...latestMb.values()].reduce((sum, mb) => sum + mb, 0));
+    if (browsersMb <= stopAtMb) return;
+    exceeded = true;
+    console.warn("[Parallel] capture stopped before memory ran out", {
+      browsersMb,
+      totalMemoryMb,
+      perWorkerMb: Object.fromEntries(latestMb),
+    });
+    const running = workerCount() - released.size;
+    const largestMb = Math.round(Math.max(...latestMb.values()));
+    onExceeded(
+      new CaptureFailure({
+        kind: "memory_exhaustion",
+        message: `[Parallel] capture memory limit reached: ${running} browsers at ${browsersMb} MB of ${totalMemoryMb} MB, largest ${largestMb} MB`,
+      }),
+    );
+  };
+  const release = (workerId: number) => {
+    released.add(workerId);
+    latestMb.delete(workerId);
+  };
+  return { record, release };
+}
+
+// Each number is bounded so that reading a message costs time in step with its length.
+const CAPTURE_MEMORY_STOP_SIZES =
+  /\b(\d{1,9}) browsers at \d{1,9} MB of (\d{1,9}) MB, largest (\d{1,9}) MB/;
+
+/** Workers to retry with after the pool's own memory stop; one when its message carries no sizes. */
+export function captureMemoryRetryWorkers(error: unknown): number | undefined {
+  const message = error instanceof Error ? error.message : "";
+  if (!/capture memory limit reached/i.test(message)) return undefined;
+  const sizes = CAPTURE_MEMORY_STOP_SIZES.exec(message);
+  if (!sizes) return MIN_WORKERS;
+  const [running, totalMemoryMb, largestMb] = sizes.slice(1).map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const fit = workersWithinMemory(running, largestMb, totalMemoryMb);
+  return Math.max(MIN_WORKERS, Math.min(running - 1, fit));
 }
 
 /**
@@ -1409,11 +1482,21 @@ export async function executeParallelCapture(
     missed: (workerId) => hooks?.onSessionUnprepared?.(workerId),
   };
   const collected: CapturePerfSummary[] = [];
-  const runTask = (task: WorkerTask, onLoaded?: (session: CaptureSession) => Promise<void>) =>
-    executeWorkerTask(
+  // Worker 0 samples its memory before the pool is fitted, so the watch counts the browsers started, not asked for.
+  let started = 0;
+  const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
+  const runTask = (task: WorkerTask, onLoaded?: (session: CaptureSession) => Promise<void>) => {
+    started++;
+    return executeWorkerTask(
       task,
       serverUrl,
-      workerCaptureOptions,
+      {
+        ...workerCaptureOptions,
+        onMemorySample: (stats) => {
+          watchMemory.record(task.workerId, stats);
+          workerCaptureOptions.onMemorySample?.(stats);
+        },
+      },
       createBeforeCaptureHook,
       workerSignal,
       onFrameCaptured,
@@ -1426,9 +1509,11 @@ export async function executeParallelCapture(
       gate,
       onLoaded,
       preparation,
+      () => watchMemory.release(task.workerId),
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );
+  };
   const firstFrame = Math.min(...tasks.map((task) => task.startFrame));
   const endFrame = Math.max(...tasks.map((task) => task.endFrame));
   const middle =
@@ -1459,9 +1544,14 @@ export async function executeParallelCapture(
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
+    // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
+    const poolReason =
+      representative && !errors.some((result) => result.failure === representative)
+        ? `${representative.message}; `
+        : "";
     throw new CaptureFailure({
       kind: representative?.kind ?? "io",
-      message: `[Parallel] Capture failed: ${errorMessages}`,
+      message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
