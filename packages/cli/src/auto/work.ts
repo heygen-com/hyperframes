@@ -1,14 +1,13 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
 import { selfCommand } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
-import { checkWorkFolder, refuseLinksIn } from "./output.js";
+import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
@@ -45,9 +44,8 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
-    checkWorkFolder(state.project, dir);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "state.json"), JSON.stringify(kept, null, 1));
+    await mkdir(workFolder(state.project, dir), { recursive: true });
+    await writeOver(join(dir, "state.json"), JSON.stringify(kept, null, 1));
     return new Work(resolve(dir), kept, onStatus);
   }
 
@@ -56,12 +54,12 @@ export class Work {
     onStatus?: (message: string) => void,
     project?: string,
   ): Promise<Work> {
-    refuseLinksIn(dir);
-    const given = await readJson(join(dir, "state.json")).catch(() =>
+    const stateFile = ownOrMissing(join(dir, "state.json"));
+    const given = await readJson(stateFile).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
-    checkWorkFolder(project ?? String(state.project), dir);
+    workFolder(project ?? String(state.project), dir);
     return new Work(
       resolve(dir),
       {
@@ -82,15 +80,15 @@ export class Work {
   }
 
   async json(name: string): Promise<Json> {
-    return readJson(this.file(name));
+    return readJson(ownOrMissing(this.file(name)));
   }
 
   async write(name: string, value: Json | string): Promise<void> {
-    await writeFile(this.file(name), typeof value === "string" ? value : JSON.stringify(value));
+    await writeOver(this.file(name), typeof value === "string" ? value : JSON.stringify(value));
   }
 
   has(name: string): boolean {
-    return existsSync(this.file(name));
+    return isOwnFile(this.file(name));
   }
 
   get reader(): BodyReader {
@@ -188,7 +186,7 @@ export class Work {
     try {
       return await work();
     } finally {
-      await appendFile(
+      await appendTo(
         this.file("times.jsonl"),
         `${JSON.stringify({ stage, seconds: round((Date.now() - from) / 1000, 1), at: new Date().toISOString() })}\n`,
       );
@@ -196,7 +194,7 @@ export class Work {
   }
 
   async noted(line: JsonObject): Promise<void> {
-    await appendFile(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
+    await appendTo(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
   }
 }
 

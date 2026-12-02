@@ -1,11 +1,11 @@
 // The model calls of a run, through the Auto service: one question per job, asked again with the reason when the answer is
 // refused, until the service says its list of models is spent. Which model answers, and when a slow one is asked beside a
 // second, is the service's to choose.
-import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudBaseUrl } from "../cloud/auth.js";
+import { appendTo } from "./output.js";
 import { Refused } from "./refused.js";
 import { isNumber, isObject, type Json, jsonIn, objectOf } from "./json.js";
 import type { Ask, AskPart } from "./read.js";
@@ -173,11 +173,11 @@ export async function asked<T>(
     };
     try {
       const got = await read(givenIn(answer), last);
-      await appendFile(join(workDir, "asks.jsonl"), `${JSON.stringify({ ...line, ok: true })}\n`);
+      await appendTo(join(workDir, "asks.jsonl"), `${JSON.stringify({ ...line, ok: true })}\n`);
       return got;
     } catch (err) {
       const reason = (err instanceof Error ? err.message : String(err)).slice(0, 1500);
-      await appendFile(
+      await appendTo(
         join(workDir, "asks.jsonl"),
         `${JSON.stringify({ ...line, ok: false, wrong: reason })}\n`,
       );

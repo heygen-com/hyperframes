@@ -1,52 +1,88 @@
-// Every file Auto writes, in its work folder and in the project, is written here: a folder that comes from someone else
-// may hold links at the names Auto writes, and a write must never follow one out of the folder it belongs to.
-import { lstatSync, readdirSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
-import { isSafePath } from "@hyperframes/core/safe-path";
+// Every file Auto writes, reads back or adds to, in its work folder and in the project, goes through here. A folder that
+// came from someone else may hold links (or files that share their data with another name) at the names Auto uses: a
+// write replaces what is at its name, never writes through it, and a folder on the way that is a link is refused.
+import { randomBytes } from "node:crypto";
+import { constants, lstatSync } from "node:fs";
+import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { ownFolder, replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
-/** Refuses `path` (a file or folder Auto writes) when a link on its way, or at the name itself, leads out of `root`. */
-export function insideOrRefuse(root: string, path: string): string {
-  if (!isSafePath(root, path))
+/** Folder `dir` under `root`, made if missing; refused when a folder on the way is a link. */
+export function folderIn(root: string, dir: string): string {
+  const rel = relative(root, dir);
+  if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`${dir} is not inside ${root}`);
+  try {
+    return ownFolder(root, rel);
+  } catch (error) {
     throw new Refused(
-      `${path} is reached through a link that leads out of ${root}; Auto writes only inside it. Remove the link and run again.`,
+      `${error instanceof Error ? error.message : String(error)}. Remove the link and run again.`,
     );
-  return path;
-}
-
-/** A file Auto writes into the project: its folder refused through a link out of the project, the file written beside
- * its name and renamed over it, so a link at the name is replaced, never followed. */
-export async function writeProjectFile(project: string, file: string, text: string): Promise<void> {
-  insideOrRefuse(project, dirname(file));
-  await replaceFileAtomicallyAsync(file, text);
-}
-
-/** The work folder before a step uses it: inside the project when it is under it, and holding no link at all. Auto
- * makes none, so one there came with the folder. */
-export function checkWorkFolder(project: string, dir: string): void {
-  const under = relative(resolve(project), resolve(dir));
-  if (!under.startsWith("..") && !isAbsolute(under)) insideOrRefuse(project, dir);
-  refuseLinksIn(dir);
-}
-
-/** Refuses a work folder that is, or holds, a link. */
-export function refuseLinksIn(dir: string): void {
-  const link = firstLink(dir);
-  if (link)
-    throw new Refused(
-      `${link} is a link; an Auto work folder holds only what Auto writes. Remove it and run again.`,
-    );
-}
-
-function firstLink(dir: string): string | null {
-  const kind = lstatSync(dir, { throwIfNoEntry: false });
-  if (!kind) return null;
-  if (kind.isSymbolicLink()) return dir;
-  if (!kind.isDirectory()) return null;
-  for (const name of readdirSync(dir)) {
-    const found = firstLink(join(dir, name));
-    if (found) return found;
   }
-  return null;
+}
+
+/** Whether `file` is a real file with no other name: a link, or a file sharing its data with another name, may lead
+ * anywhere, so Auto neither reads it back nor adds to it. */
+export function isOwnFile(file: string): boolean {
+  const kind = lstatSync(file, { throwIfNoEntry: false });
+  return !!kind && kind.isFile() && kind.nlink === 1;
+}
+
+/** `file` when it is missing or Auto's own; refused when it is a link or shares its data. */
+export function ownOrMissing(file: string): string {
+  if (lstatSync(file, { throwIfNoEntry: false }) && !isOwnFile(file))
+    throw new Refused(
+      `${file} is a link or shares its data with another file; Auto reads and adds only to its own files. Remove it and run again.`,
+    );
+  return file;
+}
+
+/** `file` made by `make` under a fresh name beside it (same extension, which ffmpeg reads the format from) and renamed
+ * over it, so whatever was at the name is replaced, never written through. A throw leaves `file` as it was. */
+export async function makeFile(
+  file: string,
+  make: (fresh: string) => Promise<unknown>,
+): Promise<void> {
+  const fresh = join(dirname(file), `.hf${randomBytes(6).toString("hex")}.${basename(file)}`);
+  try {
+    await make(fresh);
+    await rename(fresh, file);
+  } catch (error) {
+    await rm(fresh, { force: true });
+    throw error;
+  }
+}
+
+export const writeOver = async (file: string, text: string): Promise<void> =>
+  replaceFile(file, text);
+
+export const copyOver = (from: string, file: string): Promise<void> =>
+  makeFile(file, (fresh) => copyFile(from, fresh, constants.COPYFILE_EXCL));
+
+export async function appendTo(file: string, text: string): Promise<void> {
+  await appendFile(ownOrMissing(file), text);
+}
+
+/** A library template copied in whole; a link in it is refused, so the copy holds only real files. */
+export async function copyTemplate(from: string, to: string): Promise<void> {
+  await cp(from, to, {
+    recursive: true,
+    filter: (src) => {
+      if (lstatSync(src).isSymbolicLink())
+        throw new Refused(`${src} is a link; an effect template is copied only as real files.`);
+      return true;
+    },
+  });
+}
+
+/** A file Auto writes into the project: its folder made inside the project, the file renamed over its name. */
+export async function writeProjectFile(project: string, file: string, text: string): Promise<void> {
+  folderIn(project, dirname(file));
+  await writeOver(file, text);
+}
+
+/** The work folder before a step uses it: when it is under the project, no folder on the way is a link. */
+export function workFolder(project: string, dir: string): string {
+  const rel = relative(project, dir);
+  return rel.startsWith("..") || isAbsolute(rel) ? dir : folderIn(project, dir);
 }

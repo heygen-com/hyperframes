@@ -1,9 +1,16 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
 import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { insideOrRefuse, writeProjectFile } from "./output.js";
+import {
+  copyOver,
+  copyTemplate,
+  folderIn,
+  makeFile,
+  writeOver,
+  writeProjectFile,
+} from "./output.js";
 import {
   bandOf,
   captionGroups,
@@ -39,12 +46,12 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 
 /** The effect's folder: its template, this clip's seconds, its cut-out where it has one. */
 async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
-  const at = join(work.dir, "made", p.id);
+  const at = join(folderIn(work.dir, join(work.dir, "made")), p.id);
   await rm(at, { recursive: true, force: true });
-  await cp(join(p.effect.folder, "template"), at, { recursive: true });
+  await copyTemplate(join(p.effect.folder, "template"), at);
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
-  await cp(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
-  if (p.effect.slots.includes("main_matte")) await cp(cutoutAt(work, p), join(at, MATTE));
+  await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
+  if (p.effect.slots.includes("main_matte")) await copyOver(cutoutAt(work, p), join(at, MATTE));
   return at;
 }
 
@@ -64,23 +71,25 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
     if (cut) {
       const [x, y, w, h] = cut[1].split(",");
       const picture = join(folder, AVATAR);
-      await mkdir(join(folder, "assets"), { recursive: true });
-      const ok = await exec("ffmpeg", [
-        "-v",
-        "error",
-        "-y",
-        "-ss",
-        String(round(p.start + cut[0])),
-        "-i",
-        clip.path,
-        "-frames:v",
-        "1",
-        "-vf",
-        `crop=${w}:${h}:${x}:${y}`,
-        "-q:v",
-        "3",
-        picture,
-      ]).then(
+      folderIn(folder, join(folder, "assets"));
+      const ok = await makeFile(picture, (fresh) =>
+        exec("ffmpeg", [
+          "-v",
+          "error",
+          "-y",
+          "-ss",
+          String(round(p.start + cut[0])),
+          "-i",
+          clip.path,
+          "-frames:v",
+          "1",
+          "-vf",
+          `crop=${w}:${h}:${x}:${y}`,
+          "-q:v",
+          "3",
+          fresh,
+        ]),
+      ).then(
         () => true,
         () => false,
       );
@@ -101,7 +110,7 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
     p.slots,
     params,
   );
-  await writeFile(join(folder, "index.html"), made.html);
+  await writeOver(join(folder, "index.html"), made.html);
   return [...ridden, ...followed, ...told(effect, made.notes)];
 }
 
@@ -127,8 +136,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   );
   if (!page) throw new Error(`${p.effect.id}'s page is not the shape a live composition takes`);
   const project = work.state.project;
-  await mkdir(join(project, "compositions"), { recursive: true });
-  const folder = insideOrRefuse(project, join(project, FOLDER, p.id));
+  const folder = join(folderIn(project, join(project, FOLDER)), p.id);
   await rm(folder, { recursive: true, force: true });
   await cp(at, folder, { recursive: true, filter: (src) => src !== join(at, "index.html") });
   await writeProjectFile(project, join(project, "compositions", `auto-${p.id}.html`), page);
@@ -172,7 +180,6 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
   );
   const template = facesIn(await readFile(join(from, "index.html"), "utf8"), style);
   const src = "compositions/auto-captions.html";
-  await mkdir(join(work.state.project, "compositions"), { recursive: true });
   await writeProjectFile(
     work.state.project,
     join(work.state.project, src),
@@ -215,7 +222,6 @@ async function laidCaptions(
         chin: faceIn(motion, clip, (edges[k] ?? 0) + 0.25, to - 0.25)?.[3] ?? place.chin,
       }))
     : [];
-  await mkdir(join(work.state.project, "compositions"), { recursive: true });
   const rows: string[] = [];
   let count = 0;
   for (const { id } of preset.effects.filter((row) => layers[row.id])) {

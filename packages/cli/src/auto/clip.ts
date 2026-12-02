@@ -1,13 +1,15 @@
 // The person's clip as the project has it: its size and length, its words, its shots, and stills of it.
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
+import { copyOver, isOwnFile, makeFile } from "./output.js";
 import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
@@ -117,7 +119,7 @@ export async function wordsOf(
   transcribe: (clip: string) => Promise<void>,
 ): Promise<Word[]> {
   if (!clip.sound) return [];
-  if (existsSync(kept)) return wordsIn(kept);
+  if (isOwnFile(kept)) return wordsIn(kept);
   const beside = `${clip.path.replace(/\.[^.]+$/, "")}.transcript.json`;
   const candidates = [beside, join(project, "transcript.json")];
   let found = candidates.find((file) => existsSync(file));
@@ -130,7 +132,7 @@ export async function wordsOf(
     found = candidates.find((file) => existsSync(file));
   }
   if (!found) return refuse("The clip could not be transcribed: no transcript was written.");
-  await copyFile(found, kept);
+  await copyOver(found, kept);
   return wordsIn(kept);
 }
 
@@ -141,29 +143,28 @@ export const between = (from: number, to: number, count: number): number[] =>
 /** The clip small, for stills: made once. */
 export async function smallOf(clip: Clip, work: string): Promise<string> {
   const kept = join(work, "small.mp4");
-  if (existsSync(kept)) return kept;
-  const part = join(work, `small.${process.pid}.part.mp4`);
-  await exec("ffmpeg", [
-    "-v",
-    "error",
-    "-y",
-    "-i",
-    clip.path,
-    "-an",
-    "-vf",
-    "scale=-2:360",
-    "-c:v",
-    "libx264",
-    "-preset",
-    "ultrafast",
-    "-crf",
-    "18",
-    "-g",
-    "8",
-    part,
-  ]);
-  const { rename } = await import("node:fs/promises");
-  await rename(part, kept);
+  if (isOwnFile(kept)) return kept;
+  await makeFile(kept, (part) =>
+    exec("ffmpeg", [
+      "-v",
+      "error",
+      "-y",
+      "-i",
+      clip.path,
+      "-an",
+      "-vf",
+      "scale=-2:360",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "18",
+      "-g",
+      "8",
+      part,
+    ]),
+  );
   return kept;
 }
 
@@ -174,18 +175,20 @@ export async function tiled(files: string[], file: string, columns: number): Pro
   const cells = files.map(
     (_, k) => `${sum("w", k % columns)}_${sum("h", Math.floor(k / columns))}`,
   );
-  await exec("ffmpeg", [
-    ...["-v", "error", "-y", ...files.flatMap((each) => ["-i", each])],
-    ...(files.length > 1
-      ? [
-          "-filter_complex",
-          rows > 1
-            ? `xstack=inputs=${files.length}:layout=${cells.join("|")}:fill=white`
-            : `hstack=inputs=${files.length}`,
-        ]
-      : []),
-    ...["-frames:v", "1", "-q:v", "4", file],
-  ]);
+  await makeFile(file, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", ...files.flatMap((each) => ["-i", each])],
+      ...(files.length > 1
+        ? [
+            "-filter_complex",
+            rows > 1
+              ? `xstack=inputs=${files.length}:layout=${cells.join("|")}:fill=white`
+              : `hstack=inputs=${files.length}`,
+          ]
+        : []),
+      ...["-frames:v", "1", "-q:v", "4", fresh],
+    ]),
+  );
 }
 
 /** One picture of the clip at each of `at`, side by side, `columns` to a row. Returns the moments as written. */
@@ -196,7 +199,9 @@ export async function sheet(
   columns: number,
 ): Promise<string[]> {
   await mkdir(dirname(file), { recursive: true });
-  const part = (k: number) => file.replace(/\.jpg$/, `.${k}.jpg`);
+  // Each still under a fresh name, so a link planted at a still's name is never written through.
+  const token = randomBytes(6).toString("hex");
+  const part = (k: number) => join(dirname(file), `.hf${token}.${k}.jpg`);
   await Promise.all(
     at.map((t, k) =>
       exec("ffmpeg", [
@@ -305,24 +310,24 @@ async function cutNow(
   clip: Clip,
   kept: string,
 ): Promise<string> {
-  if (existsSync(kept) && (await stat(kept)).size > 0) return kept;
-  const part = `${kept.slice(0, -".mp4".length)}.${process.pid}.part.mp4`;
-  await exec("ffmpeg", [
-    ...[
-      "-v",
-      "error",
-      "-y",
-      "-ss",
-      String(round(p.start)),
-      "-t",
-      String(round(p.end - p.start)),
-      "-i",
-      clip.path,
-    ],
-    ...["-r", String(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16"],
-    ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
-  ]);
-  await rename(part, kept);
+  if (isOwnFile(kept) && (await stat(kept)).size > 0) return kept;
+  await makeFile(kept, (part) =>
+    exec("ffmpeg", [
+      ...[
+        "-v",
+        "error",
+        "-y",
+        "-ss",
+        String(round(p.start)),
+        "-t",
+        String(round(p.end - p.start)),
+        "-i",
+        clip.path,
+      ],
+      ...["-r", String(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16"],
+      ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
+    ]),
+  );
   return kept;
 }
 
@@ -353,26 +358,28 @@ export async function ownStills(folder: string, clip: Clip): Promise<void> {
         .toString()
         .trim();
       const [wide, high] = size.split("x");
-      await exec("ffmpeg", [
-        ...[
-          "-v",
-          "error",
-          "-y",
-          "-ss",
-          String(round(times[k] ?? 0)),
-          "-i",
-          clip.path,
-          "-frames:v",
-          "1",
-          "-q:v",
-          "3",
-        ],
-        ...[
-          "-vf",
-          `scale=${wide}:${high}:force_original_aspect_ratio=increase,crop=${wide}:${high}:(iw-ow)/2:(ih-oh)/4`,
-          file,
-        ],
-      ]);
+      await makeFile(file, (fresh) =>
+        exec("ffmpeg", [
+          ...[
+            "-v",
+            "error",
+            "-y",
+            "-ss",
+            String(round(times[k] ?? 0)),
+            "-i",
+            clip.path,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+          ],
+          ...[
+            "-vf",
+            `scale=${wide}:${high}:force_original_aspect_ratio=increase,crop=${wide}:${high}:(iw-ow)/2:(ih-oh)/4`,
+            fresh,
+          ],
+        ]),
+      );
     }),
   );
 }

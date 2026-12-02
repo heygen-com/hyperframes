@@ -1,5 +1,6 @@
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -11,29 +12,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { insideOrRefuse, writeProjectFile } from "./output.js";
+import { type Clip, wordsOf } from "./clip.js";
+import { copyTemplate, folderIn, makeFile, writeProjectFile } from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
-// What Auto writes in its work folder: a link planted at any of these names came with the folder.
-const WORK_NAMES = [
-  "transcript.json",
-  "state.json",
-  "clip.jpg",
-  "clip.1.jpg",
-  "plan-1.jpg",
-  "small.mp4",
-  "notes.jsonl",
-  "asks.jsonl",
-  "motion.json",
-  "cut-out-p1",
-];
+// Files Auto writes in its work folder; a link planted at any of them came with the folder.
+const WORK_NAMES = ["state.json", "plan-ask.json", "motion.json", "looked.json", "here.json"];
 
 describe.skipIf(process.platform === "win32")("Auto never writes through a link", () => {
   let dir: string;
   let project: string;
   let outside: string;
   let work: string;
+  const kept = () => readFileSync(join(outside, "kept.txt"), "utf8");
   const state = () => ({ project, library: join(dir, "library"), clip: "clip.mp4", run_id: "r" });
 
   beforeEach(() => {
@@ -48,23 +40,49 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it.each(WORK_NAMES)(
-    "a link at %s in the work folder is refused, its target untouched",
+    "a link at %s is replaced by Auto's own file, its target untouched",
     async (name) => {
-      symlinkSync(
-        name.startsWith("cut-out") ? outside : join(outside, "kept.txt"),
-        join(work, name),
-      );
-      await expect(Work.create(work, state())).rejects.toBeInstanceOf(Refused);
-      expect(readFileSync(join(outside, "kept.txt"), "utf8")).toBe("kept");
-      expect(existsSync(join(outside, "state.json"))).toBe(false);
+      symlinkSync(join(outside, "kept.txt"), join(work, name));
+      const made = await Work.create(work, state());
+      await made.write(name, "{}");
+      expect(kept()).toBe("kept");
+      expect(lstatSync(join(work, name)).isSymbolicLink()).toBe(false);
     },
   );
 
-  it("a dangling link at the kept transcript is refused before anything is copied through it", async () => {
-    writeFileSync(join(project, "transcript.json"), '{"words":[]}');
+  it("a file sharing its data with one outside is replaced on write and refused for a log", async () => {
+    linkSync(join(outside, "kept.txt"), join(work, "motion.json"));
+    linkSync(join(outside, "kept.txt"), join(work, "notes.jsonl"));
+    const made = await Work.create(work, state());
+    expect(made.has("motion.json")).toBe(false);
+    await made.write("motion.json", "{}");
+    await expect(made.noted({ k: "note" })).rejects.toBeInstanceOf(Refused);
+    expect(kept()).toBe("kept");
+  });
+
+  it("a dangling link at the kept transcript is replaced, nothing is made at its target", async () => {
+    writeFileSync(join(project, "transcript.json"), '{"words":[{"text":"hi","start":0,"end":1}]}');
     symlinkSync(join(outside, "made.txt"), join(work, "transcript.json"));
-    await expect(Work.create(work, state())).rejects.toThrow(/transcript\.json is a link/);
+    const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
+    const words = await wordsOf(project, clip, join(work, "transcript.json"), async () => {});
+    expect(words.map((w) => w.text)).toEqual(["hi"]);
     expect(existsSync(join(outside, "made.txt"))).toBe(false);
+    expect(lstatSync(join(work, "transcript.json")).isSymbolicLink()).toBe(false);
+  });
+
+  it("a live link at the kept transcript is never read as it", async () => {
+    writeFileSync(join(outside, "words.json"), '{"words":[{"text":"outside","start":0,"end":1}]}');
+    writeFileSync(join(project, "transcript.json"), '{"words":[{"text":"own","start":0,"end":1}]}');
+    symlinkSync(join(outside, "words.json"), join(work, "transcript.json"));
+    const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
+    const words = await wordsOf(project, clip, join(work, "transcript.json"), async () => {});
+    expect(words.map((w) => w.text)).toEqual(["own"]);
+  });
+
+  it("a later step refuses a link at the folder's state before reading it", async () => {
+    writeFileSync(join(outside, "state.json"), JSON.stringify(state()));
+    symlinkSync(join(outside, "state.json"), join(work, "state.json"));
+    await expect(Work.open(work)).rejects.toBeInstanceOf(Refused);
   });
 
   it("a work folder that is itself a link out of the project is refused", async () => {
@@ -74,34 +92,43 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(existsSync(join(outside, "state.json"))).toBe(false);
   });
 
-  it("a later step refuses a link before reading the folder's state", async () => {
-    writeFileSync(join(outside, "state.json"), JSON.stringify(state()));
-    symlinkSync(join(outside, "state.json"), join(work, "state.json"));
-    await expect(Work.open(work)).rejects.toThrow(/state\.json is a link/);
+  it("a folder Auto writes into or clears is refused when it is a link", () => {
+    symlinkSync(outside, join(work, "made"));
+    expect(() => folderIn(work, join(work, "made"))).toThrow(Refused);
+  });
+
+  it("an effect template holding a link is refused, so its copy holds only real files", async () => {
+    const template = join(dir, "template");
+    mkdirSync(join(template, "assets"), { recursive: true });
+    writeFileSync(join(template, "index.html"), "<p></p>");
+    symlinkSync(join(outside, "kept.txt"), join(template, "assets", "still.jpg"));
+    await expect(copyTemplate(template, join(work, "made", "p1"))).rejects.toBeInstanceOf(Refused);
+  });
+
+  it("a made file (an ffmpeg output) replaces a link at its name", async () => {
+    symlinkSync(join(outside, "kept.txt"), join(work, "clip.jpg"));
+    await makeFile(join(work, "clip.jpg"), async (fresh) => writeFileSync(fresh, "jpeg"));
+    expect(kept()).toBe("kept");
+    expect(readFileSync(join(work, "clip.jpg"), "utf8")).toBe("jpeg");
+  });
+
+  it("a project file replaces a link at its name and is refused under a linked folder", async () => {
+    mkdirSync(join(project, "compositions"));
+    const page = join(project, "compositions", "auto-p1.html");
+    symlinkSync(join(outside, "kept.txt"), page);
+    await writeProjectFile(project, page, "<p>made</p>");
+    expect(kept()).toBe("kept");
+    expect(readFileSync(page, "utf8")).toBe("<p>made</p>");
+    rmSync(join(project, "compositions"), { recursive: true });
+    symlinkSync(outside, join(project, "compositions"));
+    await expect(writeProjectFile(project, page, "<p>made</p>")).rejects.toBeInstanceOf(Refused);
+    expect(existsSync(join(outside, "auto-p1.html"))).toBe(false);
   });
 
   it("a work folder of real files opens as before", async () => {
     const made = await Work.create(work, state());
     await made.write("plan-ask.json", "{}");
+    await made.noted({ k: "note" });
     expect((await Work.open(work)).state.project).toBe(project);
-  });
-
-  it("a project file is written over a link at its name, never through it", async () => {
-    mkdirSync(join(project, "compositions"));
-    const page = join(project, "compositions", "auto-p1.html");
-    symlinkSync(join(outside, "kept.txt"), page);
-    await writeProjectFile(project, page, "<p>made</p>");
-    expect(readFileSync(join(outside, "kept.txt"), "utf8")).toBe("kept");
-    expect(lstatSync(page).isSymbolicLink()).toBe(false);
-    expect(readFileSync(page, "utf8")).toBe("<p>made</p>");
-  });
-
-  it("a project folder that is a link out of the project is refused, for a file or a folder", async () => {
-    symlinkSync(outside, join(project, "compositions"));
-    await expect(
-      writeProjectFile(project, join(project, "compositions", "auto-p1.html"), "<p>made</p>"),
-    ).rejects.toBeInstanceOf(Refused);
-    expect(existsSync(join(outside, "auto-p1.html"))).toBe(false);
-    expect(() => insideOrRefuse(project, join(project, "compositions", "p1"))).toThrow(Refused);
   });
 });

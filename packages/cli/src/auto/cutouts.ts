@@ -2,10 +2,11 @@
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
-import { mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { type Clip, cutOf, exec } from "./clip.js";
 import { span } from "./clip.js";
+import { folderIn, makeFile, writeOver } from "./output.js";
 import type { Placed } from "./plan.js";
 
 /** How long a job waits after HeyGen took it, from how long the others took: never less than a minute, never more than
@@ -92,13 +93,17 @@ export class Cutouts {
       )
     )
       return kept;
+    // The job writes into this folder from another process: it starts empty and real, inside the work folder.
     const at = join(this.workDir, `cut-out-${p.id}`);
-    await mkdir(at, { recursive: true });
+    await rm(at, { recursive: true, force: true });
+    folderIn(this.workDir, at);
     const cut = await cutOf(p, this.clip, this.workDir);
     // A file that does not play holds HeyGen up for a minute before it is refused.
     const { stderr } = await exec("ffmpeg", ["-v", "error", "-i", cut, "-f", "null", "-"]);
     if (stderr) throw new Error(`the seconds of ${p.id} do not play: ${stderr.slice(0, 200)}`);
-    await exec("ffmpeg", ["-v", "error", "-y", "-i", cut, "-c", "copy", join(at, "clip.mp4")]);
+    await makeFile(join(at, "clip.mp4"), (fresh) =>
+      exec("ffmpeg", ["-v", "error", "-y", "-i", cut, "-c", "copy", fresh]),
+    );
     const size = (await stat(cut)).size / 1e6;
     const from = Date.now();
     const minutes = (t: number) =>
@@ -178,7 +183,7 @@ export class Cutouts {
       await new Promise((go) => setTimeout(go, 4_000));
       return job();
     });
-    await writeFile(join(at, "job.json"), stdout);
+    await writeOver(join(at, "job.json"), stdout);
     await rename(join(at, MATTE), kept);
     return kept;
   }
