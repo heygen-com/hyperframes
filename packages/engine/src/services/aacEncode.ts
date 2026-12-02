@@ -10,6 +10,7 @@ import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { dirname, join } from "node:path";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
+import { resolveAacAudioBitrate } from "./audioBitrate.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 
 const SAMPLE_RATE = 48_000;
@@ -21,7 +22,9 @@ const MAX_SEGMENTS = 8;
 // quiet sound codes the first loud frame up to 4.5 dB hot, so the first segment opens in silence.
 const PRE_ROLL_FRAMES = 469;
 const POST_ROLL_FRAMES = 8;
-const AAC_ARGS = ["-acodec", "aac", "-b:a", "192k"];
+function aacArgs(audioBitrate?: string): string[] {
+  return ["-acodec", "aac", "-b:a", resolveAacAudioBitrate(audioBitrate)];
+}
 
 export function aacSegmentCount(totalDuration: number): number {
   return Math.max(1, Math.min(MAX_SEGMENTS, Math.floor(totalDuration / MIN_SEGMENT_SECONDS)));
@@ -86,13 +89,21 @@ function encodeInOnePass(
   input: string,
   outputPath: string,
   inputArgs: string[],
-  { signal, timeout, filter }: { signal?: AbortSignal; timeout: number; filter?: string },
-): Promise<RunFfmpegResult> {
-  const filters = [filter, `aresample=${SAMPLE_RATE}`].filter(Boolean).join(",");
-  return runFfmpeg([...inputArgs, "-i", input, "-af", filters, ...AAC_ARGS, "-y", outputPath], {
+  {
     signal,
     timeout,
-  });
+    filter,
+    audioBitrate,
+  }: { signal?: AbortSignal; timeout: number; filter?: string; audioBitrate?: string },
+): Promise<RunFfmpegResult> {
+  const filters = [filter, `aresample=${SAMPLE_RATE}`].filter(Boolean).join(",");
+  return runFfmpeg(
+    [...inputArgs, "-i", input, "-af", filters, ...aacArgs(audioBitrate), "-y", outputPath],
+    {
+      signal,
+      timeout,
+    },
+  );
 }
 
 /** `input`, after `filter`, is audio of exactly `totalDuration`. */
@@ -106,18 +117,21 @@ export async function encodeAac(
     filter,
     inputContainer,
     segments: count = aacSegmentCount(totalDuration),
+    audioBitrate,
   }: {
     signal?: AbortSignal;
     timeout: number;
     filter?: string;
     segments?: number;
     inputContainer?: "mov";
+    audioBitrate?: string;
   },
 ): Promise<RunFfmpegResult> {
   const inputArgs = localContainerInputArgs(inputContainer);
   if (!(await supportsSettsDuration())) {
-    return encodeInOnePass(input, outputPath, inputArgs, { signal, timeout, filter });
+    return encodeInOnePass(input, outputPath, inputArgs, { signal, timeout, filter, audioBitrate });
   }
+  const codecArgs = aacArgs(audioBitrate);
   const dir = createStagingDir(dirname(outputPath), ".aac-segments-");
   try {
     const segments = planSegments(totalDuration, count).map((segment, k) => ({
@@ -135,7 +149,7 @@ export async function encodeAac(
             input,
             "-af",
             [filter, `aresample=${SAMPLE_RATE}`, trim].filter(Boolean).join(","),
-            ...AAC_ARGS,
+            ...codecArgs,
             "-f",
             "adts",
             "-y",

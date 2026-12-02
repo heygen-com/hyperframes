@@ -472,6 +472,100 @@ describe("processCompositionAudio", () => {
     expect(filter).not.toContain("weights=");
   });
 
+  it("leaves the AAC encode at its default bitrate unless audioBitrate is set", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "voice.wav"), "stub");
+    const element = {
+      id: "voice",
+      src: "voice.wav",
+      start: 0,
+      end: 2,
+      mediaStart: 0,
+      layer: 0,
+      volume: 1,
+      type: "audio" as const,
+    };
+
+    const encodedBitrate = () => vi.mocked(encodeAac).mock.calls.at(-1)?.[3].audioBitrate;
+    await processCompositionAudio([element], baseDir, workDir, join(baseDir, "out.m4a"), 2);
+    expect(encodedBitrate()).toBeUndefined();
+
+    await processCompositionAudio(
+      [element],
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      2,
+      undefined,
+      { audioBitrate: "256k" },
+    );
+    expect(encodedBitrate()).toBe("256k");
+  });
+
+  it("encodes the master-bus AAC at the requested audio bitrate", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "voice.wav"), "stub");
+
+    await processCompositionAudio(
+      [
+        {
+          id: "voice",
+          src: "voice.wav",
+          start: 0,
+          end: 2,
+          mediaStart: 0,
+          layer: 0,
+          volume: 1,
+          type: "audio",
+        },
+      ],
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      2,
+      undefined,
+      { audioBitrate: "128k", masterFxChain: gainChain },
+    );
+
+    expect(vi.mocked(encodeAac).mock.calls.at(-1)?.[3].audioBitrate).toBe("128k");
+  });
+
+  it("encodes a mix of 120s or more at the requested audio bitrate", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "voice.wav"), "stub");
+
+    await processCompositionAudio(
+      [
+        {
+          id: "voice",
+          src: "voice.wav",
+          start: 0,
+          end: 120,
+          mediaStart: 0,
+          layer: 0,
+          volume: 1,
+          type: "audio",
+        },
+      ],
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      120,
+      undefined,
+      { audioBitrate: "96k" },
+    );
+
+    const [, , duration, options] = vi.mocked(encodeAac).mock.calls.at(-1)!;
+    expect(duration).toBe(120);
+    expect(options.audioBitrate).toBe("96k");
+  });
+
   it("trims the consumed source span and applies pitch-preserving tempo at 2x", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));

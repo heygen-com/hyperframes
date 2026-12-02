@@ -95,6 +95,8 @@ export interface PadTrimAudioInput {
   probeAudioTruePeakDbfs?: (audioPath: string, signal?: AbortSignal) => Promise<number>;
   runFfmpeg?: (args: string[]) => Promise<StepResult>;
   encodeAac?: AacEncoder;
+  /** AAC bitrate for every re-encode; defaults to the engine's AAC default. */
+  audioBitrate?: string;
 }
 
 interface StepResult {
@@ -109,6 +111,7 @@ type AacEncoder = (
   outputPath: string,
   durationSeconds: number,
   filter: string,
+  options: { audioBitrate?: string },
 ) => Promise<StepResult>;
 
 export type PadTrimOperation = "pad" | "trim" | "copy";
@@ -326,6 +329,9 @@ export async function padOrTrimAudioToVideoFrameCount(
               input.outputPath,
               targetDurationSeconds,
               step.filter,
+              {
+                audioBitrate: input.audioBitrate,
+              },
             );
       if (!ffmpegResult.success) {
         return {
@@ -363,6 +369,7 @@ export async function padOrTrimAudioToVideoFrameCount(
       signal: input.signal,
       probeTruePeak,
       encode,
+      audioBitrate: input.audioBitrate,
     });
     if (!correction.success) {
       return {
@@ -400,6 +407,7 @@ export async function constrainAacTruePeak(input: {
   timeoutMs?: number;
   probeTruePeakDbfs?: (audioPath: string, signal?: AbortSignal) => Promise<number>;
   encodeAac?: AacEncoder;
+  audioBitrate?: string;
   rewriteSource?: SourceRewriter;
 }): Promise<{
   success: boolean;
@@ -418,6 +426,7 @@ export async function constrainAacTruePeak(input: {
       input.probeTruePeakDbfs ??
       ((audioPath, signal) => measureTruePeakDbfs(audioPath, { timeoutMs, signal })),
     encode: input.encodeAac ?? defaultAacEncoder(timeoutMs, input.signal, input.sourcePath),
+    audioBitrate: input.audioBitrate,
     rewriteSource:
       input.rewriteSource ??
       ((sourcePath, outputPath, filter) =>
@@ -443,6 +452,7 @@ interface EnforceAacTruePeakInput {
   signal?: AbortSignal;
   probeTruePeak: (audioPath: string, signal?: AbortSignal) => Promise<number>;
   encode: AacEncoder;
+  audioBitrate?: string;
   /** Given with `sourcePath`, a cut is also applied to the PCM so it still encodes to `audioPath`. */
   rewriteSource?: SourceRewriter;
 }
@@ -515,6 +525,7 @@ async function enforceAacTruePeak(input: EnforceAacTruePeakInput): Promise<{
         correctedPath,
         input.targetDurationSeconds,
         aacTruePeakCorrectionFilter(input.targetDurationSeconds, attenuationDb),
+        { audioBitrate: input.audioBitrate },
       );
       if (!result.success) {
         return {
@@ -670,13 +681,20 @@ function defaultAacEncoder(
   pcmSourcePath?: string,
   inputContainer?: "mov",
 ): AacEncoder {
-  return async (inputPath, outputPath, durationSeconds, filter) => {
+  return async (inputPath, outputPath, durationSeconds, filter, options) => {
     // Each segment decodes its input from the start: cheap from PCM, a second lossy pass from AAC.
-    const options = pcmSourcePath
-      ? { signal, timeout: timeoutMs, filter }
-      : { signal, timeout: timeoutMs, filter, segments: 1, inputContainer };
+    const encodeOptions = pcmSourcePath
+      ? { signal, timeout: timeoutMs, filter, audioBitrate: options?.audioBitrate }
+      : {
+          signal,
+          timeout: timeoutMs,
+          filter,
+          segments: 1,
+          inputContainer,
+          audioBitrate: options?.audioBitrate,
+        };
     return toStepResult(
-      await encodeAac(pcmSourcePath ?? inputPath, outputPath, durationSeconds, options),
+      await encodeAac(pcmSourcePath ?? inputPath, outputPath, durationSeconds, encodeOptions),
       timeoutMs,
     );
   };

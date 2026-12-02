@@ -923,12 +923,16 @@ async function generateSilence(
   };
 }
 
+type AudioMixConfig = Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
+  audioBitrate?: string;
+};
+
 async function mixAudioTracksFlat(
   tracks: AudioTrack[],
   outputPath: string,
   totalDuration: number,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">>,
+  config?: AudioMixConfig,
 ): Promise<MixResult> {
   const ffmpegProcessTimeout = config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
   const masterOutputGain = config?.audioGain ?? DEFAULT_CONFIG.audioGain;
@@ -1369,7 +1373,7 @@ async function mixThroughFloatSum(
   workDir: string,
   totalDuration: number,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
+  config?: AudioMixConfig & {
     keepEncoderInputAt?: string;
     window?: { startSeconds: number; durationSeconds: number };
   },
@@ -1428,6 +1432,7 @@ async function mixThroughFloatSum(
     {
       signal,
       timeout,
+      audioBitrate: config?.audioBitrate,
     },
   );
   if (!encoded.success) {
@@ -1466,7 +1471,7 @@ export async function processCompositionAudio(
   outputPath: string,
   totalDuration: number,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
+  config?: AudioMixConfig & {
     /** Serialised master bus chain, from `parseMasterFxChain`. */
     masterFxChain?: string;
     urlByAbsentLocalPath?: ReadonlyMap<string, string>;
