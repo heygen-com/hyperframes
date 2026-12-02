@@ -38,7 +38,6 @@ export function cutOutQueue(now = Date.now) {
 
 let cli: [string, string[]] | null = null;
 
-/** The CLI the steps call for snapshots and transcripts, when this process is not the CLI itself. */
 export const useCli = (command: string, args: string[] = []): void => {
   cli = [command, args];
 };
