@@ -8,12 +8,10 @@ const SAME_TIME = 0.001;
 
 export interface VisibilityTween {
   timeline: string;
-  /** Render order within the timeline at the same time. */
   order: number;
   target: number;
   label: string;
   start: number;
-  /** Targets of other visibility tweens that contain this one. */
   inside: number[];
   /** The target had a visibility of its own at load, so no tween of its records an inherited one. */
   own: boolean;
@@ -24,11 +22,9 @@ export interface NestedVisibility {
   outer: string;
   /** The elements inside `outer` that read their visibility from it, first one first. */
   inners: string[];
-  /** When the first of them changes. */
   time: number;
 }
 
-/** Whether `a` runs before `b` when the timeline plays forward. */
 const runsBefore = (a: VisibilityTween, b: VisibilityTween) =>
   a.start < b.start - SAME_TIME || (Math.abs(a.start - b.start) < SAME_TIME && a.order < b.order);
 
@@ -46,7 +42,6 @@ export function findNestedVisibility(tweens: VisibilityTween[]): NestedVisibilit
       (o) =>
         o.timeline === inner.timeline && inner.inside.includes(o.target) && runsBefore(o, inner),
     );
-    // The nearest: an outer that no other outer sits inside.
     const outer = outers.find((o) => !outers.some((other) => other.inside.includes(o.target)));
     if (!outer) continue;
     const key = `${inner.timeline}|${outer.target}`;
@@ -75,10 +70,7 @@ export function nestedVisibilityMessage(found: NestedVisibility): string {
   );
 }
 
-/**
- * Runs in the page (serialized by puppeteer, so it is self-contained): every tween that writes visibility on a
- * registered timeline, timed on that timeline, with which of their targets contain which.
- */
+/** Runs in the page (serialized by puppeteer, so self-contained): every visibility tween on a registered timeline. */
 export function collectVisibilityTweens(): VisibilityTween[] {
   type Tween = {
     vars: Record<string, unknown>;
@@ -108,7 +100,8 @@ export function collectVisibilityTweens(): VisibilityTween[] {
     const origin = timeline.globalTime(0);
     (timeline.getChildren?.(true, true, false) ?? []).forEach((tween, order) => {
       if (typeof tween.vars?.visibility !== "string") return;
-      const start = tween.globalTime(0) - origin;
+      // Rounded: the root clock under both times leaves float noise (2 reads 1.9999999999999998).
+      const start = Math.round((tween.globalTime(0) - origin) * 1e6) / 1e6;
       for (const el of tween.targets())
         if (el instanceof Element) found.push({ timeline: name, order, el, start });
     });
