@@ -1993,18 +1993,28 @@ test("a local generator's private output folder is gone once the file is in the 
 
 // A stand-in for the CLI the engine was started by: records its argv and folder, then answers like
 // `media-use generate --json` (writing the file at --out= when it succeeds).
-function fakeGenerateCli(answer, exitCode = 0) {
+function fakeGenerateCli(answer, exitCode = 0, { printed } = {}) {
   const entry = join(tmp, "fake-hyperframes.mjs");
   const log = join(tmp, "generate-call.json");
   writeFileSync(
     entry,
-    'import { writeFileSync } from "node:fs";\n' +
+    'import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";\n' +
+      'import { relative } from "node:path";\n' +
       "const args = process.argv.slice(2);\n" +
       `writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd() }));\n` +
       `const answer = ${JSON.stringify(answer)};\n` +
       'const out = args.find((a) => a.startsWith("--out="))?.slice(6);\n' +
-      'if (answer.ok) writeFileSync(out, "ID3 heygen bytes");\n' +
-      "console.log(JSON.stringify({ ...answer, out }, null, 1));\n" +
+      "if (answer.ok) {\n" +
+      '  writeFileSync(out, "ID3 heygen bytes");\n' +
+      "  const project = realpathSync(process.cwd());\n" +
+      '  const path = relative(project, realpathSync(out)).split("\\\\").join("/");\n' +
+      "  mkdirSync(`${project}/.media`, { recursive: true });\n" +
+      '  const row = { id: "voice_001", type: "voice", path, source: "generated", description: "x" };\n' +
+      '  appendFileSync(`${project}/.media/manifest.jsonl`, JSON.stringify(row) + "\\n");\n' +
+      "}\n" +
+      (printed === undefined
+        ? 'console.log(JSON.stringify({ ...answer, out, ledger: "voice_001" }, null, 1));\n'
+        : `console.log(${JSON.stringify(printed)});\n`) +
       `process.exit(${exitCode});\n`,
   );
   return { entry, log };
@@ -2049,6 +2059,37 @@ test("a HeyGen voice in resolve is made by the CLI's media-use generate, run in 
   ]);
   assert.equal(call.args.at(-1), "--json");
   assert.equal(realpathSync(call.cwd), realpathSync(tmp));
+  cleanup();
+});
+
+test("a HeyGen voice in resolve leaves one manifest record, for the file it put in the project", () => {
+  setup();
+  const { entry } = fakeGenerateCli({ ok: true, type: "voice", job: "job-8" });
+  const result = spawnResolve(
+    ["--type", "voice", "--intent", "Hi", "--provider", "heygen", "--project", tmp, "--json"],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const records = readManifest(tmp);
+  assert.equal(records.length, 1, JSON.stringify(records));
+  assert.equal(records[0].path, JSON.parse(result.stdout).path);
+  assert.equal(existsSync(join(tmp, records[0].path)), true);
+  assert.doesNotMatch(readFileSync(join(tmp, ".media", "index.md"), "utf8"), /\.hyperframes/);
+  cleanup();
+});
+
+test("an unreadable generate answer is a HeyGen failure, not a free voice from the next provider", () => {
+  setup();
+  const { entry, log } = fakeGenerateCli({ ok: true }, 0, { printed: "garbled" });
+  const result = spawnResolve(["--type", "voice", "--intent", "Hi", "--project", tmp, "--json"], {
+    env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.code, "heygen_generate_failed");
+  assert.match(parsed.error, /could not be read/);
+  assert.equal(JSON.parse(readFileSync(log, "utf8")).args[1], "generate", "no Kokoro run after it");
+  assert.deepEqual(readManifest(tmp), []);
   cleanup();
 });
 

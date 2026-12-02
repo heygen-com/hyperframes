@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { resolveSpawnCommand } from "../../audio/scripts/lib/tts.mjs";
+import { regenerateIndex } from "./index-gen.mjs";
+import { dropRecordsAt } from "./manifest.mjs";
 import { discardPrivateOutput, privateOutputPathIn } from "./private-output.mjs";
 import { probe } from "./probe.mjs";
 import { terminalLines } from "./terminal-text.mjs";
@@ -39,6 +41,15 @@ function failed(message, fix) {
   console.error(terminalLines(`media-use: ${message}${fix ? ` — ${fix}` : ""}`));
   return null;
 }
+
+// After a possible charge resolve must not fall through to a free provider and report that instead.
+function failedAfterCharge(message) {
+  failed(message, RERUN_FIX);
+  throw lastFailure;
+}
+
+const RERUN_FIX =
+  "run the same resolve again: generate picks the finished HeyGen job back up instead of paying for it twice";
 
 /** `media-use generate` flags for a resolve request. Values ride on `=` so a script starting with dashes stays text. */
 export function generateArgv(kind, intent, ctx, out) {
@@ -85,9 +96,19 @@ export function runHyperframesGenerate(
     const answer = parseAnswer(err?.stdout?.toString());
     return answer?.ok === false
       ? answer
-      : { ok: false, error: `media-use generate failed: ${err?.message ?? String(err)}` };
+      : {
+          ok: false,
+          error: `media-use generate failed: ${err?.message ?? String(err)}`,
+          unread: err?.code !== "ENOENT",
+        };
   }
-  return parseAnswer(stdout) ?? { ok: false, error: "media-use generate printed no JSON answer" };
+  return (
+    parseAnswer(stdout) ?? {
+      ok: false,
+      error: "media-use generate printed no JSON answer",
+      unread: true,
+    }
+  );
 }
 
 // generate refuses an --out outside the project, so its file is made in a private folder under
@@ -96,17 +117,32 @@ function projectOutputPath(provider, ext, ctx) {
   return privateOutputPathIn(join(ctx?.projectDir ?? process.cwd(), ".hyperframes"), provider, ext);
 }
 
-function made(answer, out, provider, intent) {
+/** generate records its --out in the project manifest; resolve moves the file, so that record goes. */
+export function forgetGenerateRecord(projectDir, out) {
+  return dropRecordsAt(projectDir, `.hyperframes/${basename(dirname(out))}/${basename(out)}`) > 0;
+}
+
+function discard(out, ctx) {
+  const projectDir = ctx?.projectDir ?? process.cwd();
+  if (forgetGenerateRecord(projectDir, out)) regenerateIndex(projectDir);
+  discardPrivateOutput(out);
+}
+
+function made(answer, out, provider, intent, ctx) {
+  const what = provider === "heygen.tts" ? "voice" : "avatar video";
   if (!answer?.ok) {
-    discardPrivateOutput(out);
-    return failed(
-      `HeyGen ${provider === "heygen.tts" ? "voice" : "avatar video"} not made: ${answer?.error ?? "no answer"}`,
-      answer?.fix,
-    );
+    discard(out, ctx);
+    if (answer?.unread)
+      return failedAfterCharge(
+        `HeyGen ${what}: generate's answer could not be read (${answer.error})`,
+      );
+    return failed(`HeyGen ${what} not made: ${answer?.error ?? "no answer"}`, answer?.fix);
   }
   if (!existsSync(out) || statSync(out).size === 0) {
-    discardPrivateOutput(out);
-    return failed(`HeyGen job${answer.job ? ` ${answer.job}` : ""} finished without a file`);
+    discard(out, ctx);
+    return failedAfterCharge(
+      `HeyGen job${answer.job ? ` ${answer.job}` : ""} finished without a file`,
+    );
   }
   const { duration } = probe(out);
   return {
@@ -133,7 +169,7 @@ function made(answer, out, provider, intent) {
 export async function heygenTtsGenerate(intent, ctx, run = runHyperframesGenerate) {
   const out = projectOutputPath("heygen-tts", ".mp3", ctx);
   const answer = run(generateArgv("voice", intent, ctx, out), { cwd: ctx?.projectDir });
-  return made(answer, out, "heygen.tts", intent);
+  return made(answer, out, "heygen.tts", intent, ctx);
 }
 
 /** heygen.video: the intent is the script, said by the person's own avatar look (--avatar-id). */
@@ -145,5 +181,5 @@ export async function heygenVideoGenerate(intent, ctx, run = runHyperframesGener
     );
   const out = projectOutputPath("heygen-video", ".mp4", ctx);
   const answer = run(generateArgv("avatar", intent, ctx, out), { cwd: ctx?.projectDir });
-  return made(answer, out, "heygen.video", intent);
+  return made(answer, out, "heygen.video", intent, ctx);
 }

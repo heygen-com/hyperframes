@@ -127,6 +127,27 @@ export function latestRecordFor(projectDir, path) {
   return readManifest(projectDir).findLast((record) => record.path === path);
 }
 
+/** Removes every record for `path` (a file another tool recorded and this run moved); returns how many went. */
+export function dropRecordsAt(projectDir, path) {
+  const p = manifestPath(projectDir);
+  if (!existsSync(p)) return 0;
+  return withMediaLock(projectDir, () => {
+    const lines = readFileSync(p, "utf8").split(/\r?\n/);
+    const kept = lines.filter((line) => recordPathOf(line) !== path);
+    const dropped = lines.length - kept.length;
+    if (dropped > 0) replaceFile(p, kept.join("\n"));
+    return dropped;
+  });
+}
+
+function recordPathOf(line) {
+  try {
+    return JSON.parse(line)?.path;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Records with every older record for the same path dropped, since the last one for a path is its record. */
 export function currentRecords(projectDir) {
   const records = readManifest(projectDir);

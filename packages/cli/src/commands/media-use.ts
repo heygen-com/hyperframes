@@ -144,7 +144,7 @@ export type MediaUseVerb = (typeof MEDIA_USE_VERBS)[number];
 
 const VERB_DESCRIPTIONS: Record<MediaUseVerb, string> = {
   resolve:
-    "Turn a media need into a project file: reuses, finds or makes the --type you name from --intent",
+    "Turn a media need into a project file: reuses, finds or makes the --type you name from --intent. Signed in, a voice is HeyGen speech and an --avatar-id video is Avatar 6 (3000 credits a minute), both paid from HyperFrames credits up to .hyperframes/credit-limit.json; --provider kokoro or --local-only stays free",
   doctor:
     "Check what media-use needs here: bundled sound effects, ffmpeg, ffprobe, Node, the heygen CLI for catalog search, and the optional local generators",
   stats: "Print local usage stats from the project and the global media library; changes nothing",
@@ -265,8 +265,15 @@ function verbFlags(verb: MediaUseVerb, kept: readonly string[], loose: string[])
   ];
 }
 
+const JSON_SPELLINGS = new Map<string, string[]>([
+  ["--json=true", ["--json"]],
+  ["--json=false", []],
+]);
+
 export function mediaUseEngineArgs(verb: MediaUseVerb, passed: readonly string[]): string[] {
-  const { kept, loose } = splitFlags(passed);
+  const split = splitFlags(passed);
+  const kept = split.kept.flatMap((token) => JSON_SPELLINGS.get(token) ?? [token]);
+  const loose = split.loose;
   const engine = verbFlags(verb, kept, loose);
   if (loose.length > 0) {
     const value = VERB_VALUES[verb];

@@ -170,6 +170,18 @@ describe("media-use command wiring", () => {
       expect(mediaUseEngineArgs(verb, passed)).toEqual([`--${verb}`, ...passed]);
   });
 
+  it("passes --json=true to the engine as --json and drops --json=false", () => {
+    expect(mediaUseEngineArgs("resolve", ["--type", "sfx", "--json=true"])).toEqual([
+      "--type",
+      "sfx",
+      "--json",
+    ]);
+    expect(mediaUseEngineArgs("resolve", ["--type", "sfx", "--json=false"])).toEqual([
+      "--type",
+      "sfx",
+    ]);
+  });
+
   // fails without the fix: a bare --from/--params/--reuse went in ahead of the person's own value.
   it.each([
     ["from", "inputs/test.png", "--from"],

@@ -71,7 +71,7 @@ import {
   scoreMatch,
 } from "./lib/sfx-provider.mjs";
 import { writeSfxCredit } from "./lib/openverse.mjs";
-import { consumeHeygenGenerateFailure } from "./lib/heygen-generate.mjs";
+import { consumeHeygenGenerateFailure, forgetGenerateRecord } from "./lib/heygen-generate.mjs";
 import { terminalText } from "./lib/terminal-text.mjs";
 import { discardPrivateOutput } from "./lib/private-output.mjs";
 import { mediaVectorRows, rankMediaRowsWithVectors } from "./lib/local-media-search.mjs";
@@ -159,10 +159,18 @@ Options:
   --analyze       Return --for grade evidence without recording a candidate
   --local-only    Offline: skip every network provider
   --provider      Force one generator (e.g. codex, mflux, kokoro, heygen)
-  --avatar-id     Override the default avatar for heygen.video generation
-  --voice-id      Override the default voice for voice/heygen.video generation
+  --avatar-id     Your HeyGen avatar look id (from \`media-use avatars\`);
+                  heygen.video makes nothing without one
+  --voice-id      HeyGen voice id or language for voice/heygen.video (default: English)
   --json          Output JSON instead of one-line result
-  --help, -h      Show this help`);
+  --help, -h      Show this help
+
+Charges:
+  --type voice signed in to HyperFrames makes HeyGen speech through
+  \`media-use generate\` and spends HyperFrames credits, capped by
+  .hyperframes/credit-limit.json; --provider kokoro or --local-only stays free.
+  --type video with --avatar-id makes Avatar 6 video at 3000 credits a minute.
+  The result's provenance.charged_credits says what was spent.`);
   process.exit(0);
 }
 
@@ -590,7 +598,11 @@ async function run() {
     });
   } finally {
     // A local generator's private output folder is not needed once the file is in the project.
-    if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
+    if (searchResult.localPath) {
+      if (searchResult.metadata?.provenance?.via === "media-use generate")
+        forgetGenerateRecord(projectDir, searchResult.localPath);
+      discardPrivateOutput(searchResult.localPath);
+    }
   }
   const { id, localPath, fullPath } = reserved;
 
