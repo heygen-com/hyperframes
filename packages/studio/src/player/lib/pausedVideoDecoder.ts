@@ -91,6 +91,8 @@ export interface PausedVideoDecodeAsk {
   time: number;
   frameRate?: number;
   variableFrameRate?: boolean;
+  seekMode?: "drag" | "commit";
+  maxWidth?: number;
 }
 
 export interface PausedVideoDecoder {
