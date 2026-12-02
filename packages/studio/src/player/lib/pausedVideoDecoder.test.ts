@@ -4,6 +4,10 @@ import { MediaFetchError } from "./mediaFetch";
 import { createPausedVideoDecoder, type PausedVideoDecodeAsk } from "./pausedVideoDecoder";
 
 const inputs: { source: string; dispose: ReturnType<typeof vi.fn> }[] = [];
+const sourceRetries = new Map<
+  string,
+  (previousAttempts: number, error: unknown) => number | null
+>();
 const rebuilt: {
   init: { colorSpace?: { matrix?: string } };
   drawWithFit: ReturnType<typeof vi.fn>;
@@ -25,7 +29,14 @@ vi.mock("mediabunny", () => ({
   Logging: undefined,
   LogLevel: undefined,
   UrlSource: class {
-    constructor(readonly url: string) {}
+    constructor(
+      readonly url: string,
+      readonly options?: {
+        getRetryDelay?: (previousAttempts: number, error: unknown) => number | null;
+      },
+    ) {
+      if (options?.getRetryDelay) sourceRetries.set(url, options.getRetryDelay);
+    }
   },
   Input: class {
     dispose = vi.fn();
@@ -59,11 +70,17 @@ vi.mock("mediabunny", () => ({
     }
   },
 }));
-vi.mock("./mediaFetch", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./mediaFetch")>()),
-  mediaUrlSourceOptions: () => ({ cancelReads }),
-  selfContainedFormats: () => [],
-}));
+vi.mock("./mediaFetch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./mediaFetch")>();
+  return {
+    ...actual,
+    mediaUrlSourceOptions: (reader: "probe" | "thumbnail") => ({
+      ...actual.mediaUrlSourceOptions(reader),
+      cancelReads,
+    }),
+    selfContainedFormats: () => [],
+  };
+});
 vi.mock("../store/playerStore", () => ({
   usePlayerStore: {
     getState: () => ({ previewQuality, previewQualityChosenBy: qualityChosenBy }),
@@ -779,13 +796,21 @@ it("draws an untagged video the way the export reads it, not as the BT.709 media
   expect(tagged.drawWithFit).toHaveBeenCalledOnce();
 });
 
-it("reports an exhausted MediaFetchError once via console.error", async () => {
+it("reports a later exhausted fetch failure in a batch while preserving the first rejection", async () => {
   const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  sourceRetries.clear();
+  const unsupported = new Error("Unsupported codec");
   const failure = new MediaFetchError("thumbnail", null, "TypeError");
-  failure.setRetries(2);
-  getTrack.mockRejectedValueOnce(failure);
+  getTrack.mockImplementation(async (url: string) => {
+    if (url.includes("unsupported.mp4")) throw unsupported;
+    const retry = sourceRetries.get(url)!;
+    expect([1, 2, 3].map((attempt) => retry(attempt, failure))).toEqual([0.5, 1, null]);
+    throw failure;
+  });
   const owner = createPausedVideoDecoder();
-  await expect(owner.decode([request("broken.mp4")], signal())).rejects.toBe(failure);
+  await expect(
+    owner.decode([request("unsupported.mp4"), request("broken.mp4")], signal()),
+  ).rejects.toBe(unsupported);
   expect(errorLog.mock.calls).toEqual([[failure]]);
   errorLog.mockRestore();
 });

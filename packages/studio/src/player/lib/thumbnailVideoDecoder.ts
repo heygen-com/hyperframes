@@ -340,7 +340,6 @@ export async function decodeVideoThumbnail(
     return await decodeMissingFrames(request, signal, budgets, keyOf, resources, stored);
   } catch (error) {
     releaseDecodedResources(resources);
-    reportMediaFetchFailure(error);
     throw error;
   }
 }

@@ -8,6 +8,7 @@ import { releaseSharedFrames } from "./thumbnailFrameCache";
 
 const dispose = vi.fn();
 const sourceRetryRules: string[] = [];
+const sourceRetryHandlers: Array<(previousAttempts: number, error: unknown) => number | null> = [];
 const cancelledReads: ReturnType<typeof vi.fn>[] = [];
 const canvasesAtTimestamps = vi.fn();
 const canvasSinks: unknown[] = [];
@@ -34,9 +35,13 @@ vi.mock("mediabunny", () => ({
   UrlSource: class {
     constructor(
       readonly url: string,
-      readonly options?: { getRetryDelay?: unknown; cancelReads?: () => void },
+      readonly options?: {
+        getRetryDelay?: (previousAttempts: number, error: unknown) => number | null;
+        cancelReads?: () => void;
+      },
     ) {
       sourceRetryRules.push(typeof options?.getRetryDelay);
+      if (options?.getRetryDelay) sourceRetryHandlers.push(options.getRetryDelay);
       if (servedEtag && options) Object.assign(options, { etagOf: () => servedEtag });
       // Spied where the pool reads it, after constructing the source.
       if (options?.cancelReads)
@@ -518,14 +523,29 @@ describe("decodeVideoThumbnail", () => {
     shown.dispose?.();
   });
 
-  it("reports a failed range fetch as one typed error and rethrows it", async () => {
+  it("reports one typed error across concurrent jobs sharing one failed open", async () => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     sourceRetryRules.length = 0;
+    sourceRetryHandlers.length = 0;
     const failure = new MediaFetchError("thumbnail", null, "TypeError");
-    input.getPrimaryVideoTrack.mockRejectedValue(failure);
-    await expect(
-      decodeVideoThumbnail({ source: "/locked.mp4", frameCount: 1 }, new AbortController().signal),
-    ).rejects.toBeInstanceOf(MediaFetchError);
+    let rejectOpen!: (error: unknown) => void;
+    input.getPrimaryVideoTrack.mockImplementationOnce(
+      () => new Promise((_, reject) => (rejectOpen = reject)),
+    );
+    const first = decodeVideoThumbnail(
+      { source: "/locked.mp4", frameCount: 1 },
+      new AbortController().signal,
+    );
+    const second = decodeVideoThumbnail(
+      { source: "/locked.mp4", frameCount: 1 },
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(sourceRetryHandlers).toHaveLength(1));
+    const retry = sourceRetryHandlers[0]!;
+    expect([1, 2, 3].map((attempt) => retry(attempt, failure))).toEqual([0.5, 1, null]);
+    rejectOpen(failure);
+    await expect(first).rejects.toBe(failure);
+    await expect(second).rejects.toBe(failure);
     expect(sourceRetryRules).toEqual(["function"]);
     expect(errorLog.mock.calls).toEqual([[failure]]);
     errorLog.mockRestore();

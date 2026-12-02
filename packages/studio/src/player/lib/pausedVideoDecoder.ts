@@ -15,7 +15,6 @@ import { untaggedVideoMatrix } from "@hyperframes/parsers/media-streams";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
-  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 import {
@@ -448,10 +447,7 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
       );
       if (failure || disposed || signal.aborted) {
         for (const frame of frames) frame.release();
-        if (failure) {
-          reportMediaFetchFailure(failure.reason);
-          throw failure.reason;
-        }
+        if (failure) throw failure.reason;
         throw new DOMException("Preview cancelled", "AbortError");
       }
       return frames;

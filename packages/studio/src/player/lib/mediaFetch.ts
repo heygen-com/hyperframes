@@ -181,6 +181,22 @@ function oneAddress(reader: MediaReader) {
   };
 }
 
+const EMPTY_RANGE_MESSAGE = "Range response ended without delivering any data.";
+
+const exhaustedError = (reader: MediaReader, error: unknown, retries: number): MediaFetchError => {
+  if (error instanceof MediaFetchError) {
+    error.setRetries(retries);
+    return error;
+  }
+  const code =
+    error instanceof Error && error.message === EMPTY_RANGE_MESSAGE
+      ? "ERR_EMPTY_RESPONSE"
+      : networkCode(error);
+  const wrapped = new MediaFetchError(reader, null, code, null);
+  wrapped.setRetries(retries);
+  return wrapped;
+};
+
 const neverRetried = (error: unknown): boolean =>
   error instanceof MediaFetchError &&
   (error.code === OTHER_ADDRESS || (error.status !== null && error.status < 500));
@@ -225,7 +241,10 @@ export function mediaUrlSourceOptions(reader: MediaReader) {
     const start = error instanceof MediaFetchError ? error.start : null;
     const failed = failuresByStart.get(start) ?? 0;
     if (error instanceof MediaFetchError) error.setRetries(failed);
-    if (neverRetried(error) || failed >= MAX_RETRIES) return null;
+    if (neverRetried(error) || failed >= MAX_RETRIES) {
+      reportMediaFetchFailure(exhaustedError(reader, error, failed));
+      return null;
+    }
     failuresByStart.set(start, failed + 1);
     return 0.5 * (failed + 1);
   };

@@ -3,7 +3,6 @@ import { TIMELINE_VIEWPORT_BUDGETS } from "./timelineViewportBudgets";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
-  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 
@@ -72,8 +71,7 @@ async function probeOne(url: string): Promise<MediaProbeResult | null> {
       hasAudio: audioTracks.length > 0,
     };
     return result;
-  } catch (error) {
-    reportMediaFetchFailure(error);
+  } catch {
     return null;
   } finally {
     input.dispose();

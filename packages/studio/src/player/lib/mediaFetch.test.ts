@@ -3,7 +3,6 @@ import {
   configureMediabunnyLogging,
   MediaFetchError,
   mediaUrlSourceOptions,
-  reportMediaFetchFailure,
   selfContainedFormats,
 } from "./mediaFetch";
 
@@ -797,7 +796,7 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     expect(warn.mock.calls.some((args) => args[0] === "Retrying failed fetch. Error:")).toBe(true);
     expect(errorLog).not.toHaveBeenCalled();
 
-    // Exhausted retries: 2 retries warn, then reportMediaFetchFailure logs one console.error with MediaFetchError.
+    // Exhausted retries: 2 retries warn, then getRetryDelay emits one console.error with MediaFetchError.
     warn.mockClear();
     errorLog.mockClear();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
@@ -815,11 +814,6 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     expect(
       warn.mock.calls.filter((args) => args[0] === "Retrying failed fetch. Error:"),
     ).toHaveLength(2);
-    expect(errorLog).not.toHaveBeenCalled();
-
-    reportMediaFetchFailure(failure);
-    reportMediaFetchFailure(new Error("Video source has no decodable video track"));
-
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(errorLog.mock.calls[0]?.[0]).toBe(failure);
     expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
@@ -834,6 +828,48 @@ describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
     errorLog.mockClear();
     mb.Logging._error("Unexpected demuxer failure");
     expect(errorLog.mock.calls).toEqual([["Unexpected demuxer failure"]]);
+  });
+
+  it("classifies an empty 206 that exhausts retries as one closed MediaFetchError", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mb = await import("mediabunny");
+    configureMediabunnyLogging(mb);
+    const sent = vi.fn(
+      async () =>
+        new Response("", {
+          status: 206,
+          headers: { "Content-Range": "bytes 0-1023/1024", "Content-Length": "1024" },
+        }),
+    );
+    vi.stubGlobal("fetch", sent);
+    vi.useFakeTimers();
+    const input = new mb.Input({
+      source: new mb.UrlSource(URL_WITH_PATH, mediaUrlSourceOptions("thumbnail")),
+      formats: selfContainedFormats(mb),
+    });
+    const settled = input.getPrimaryVideoTrack().catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settled;
+    input.dispose();
+    vi.useRealTimers();
+
+    expect(sent).toHaveBeenCalledTimes(3);
+    expect(
+      warn.mock.calls.filter(
+        (args) => args[0] === "Retrying range request that ended without delivering any data.",
+      ),
+    ).toHaveLength(2);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0]?.[0]).toBeInstanceOf(MediaFetchError);
+    expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
+      name: "MediaFetchError",
+      reader: "thumbnail",
+      status: null,
+      code: "ERR_EMPTY_RESPONSE",
+      retries: 2,
+      message: "thumbnail range fetch failed: network ERR_EMPTY_RESPONSE after 2 retries",
+    });
   });
 });
 
