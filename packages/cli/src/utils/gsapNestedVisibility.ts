@@ -1,12 +1,7 @@
 import type { Page } from "puppeteer-core";
 
-/**
- * GSAP records a tween's start value from the computed style, and `visibility` is inherited. When an element with no
- * visibility of its own gets its first visibility tween at or after a tween on an element around it, it records the
- * value it inherited then. Scrubbing back restores it to that value inline, so it shows inside its hidden parent (or
- * stays hidden inside a shown one). Renders only move forward and a fresh seek never ran the tweens, so only a
- * scrubbed preview shows it.
- */
+// GSAP records a start value from the computed style, and visibility is inherited: a layer's first visibility tween
+// after one on a layer around it records the inherited value, which a scrub back restores inline (renders are right).
 
 /** Seconds: two tweens closer than this run in the same frame. */
 const SAME_TIME = 0.001;
