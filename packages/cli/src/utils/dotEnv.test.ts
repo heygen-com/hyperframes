@@ -169,6 +169,11 @@ describe("yieldReceivedProviderKeys", () => {
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GCS_CREDS",
+    "HEYGEN_API_KEY",
+    "HYPERFRAMES_API_KEY",
+    "HEYGEN_ACCESS_TOKEN",
+    "ELEVENLABS_API_KEY",
+    "HYPERFRAMES_CONFIG_DIR",
   ];
   const dirs: string[] = [];
 
@@ -221,6 +226,56 @@ describe("yieldReceivedProviderKeys", () => {
     );
     expect(process.env.GEMINI_API_KEY).toBeUndefined();
     expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+  });
+
+  it.each(["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"])(
+    "drops a received .env's %s when the person has their own ElevenLabs key",
+    async (name) => {
+      const { dir, warn } = await load({ ELEVENLABS_API_KEY: "own" }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        `[hyperframes] .env: ignoring ${name} from a received project (${join(dir, ".env")}); using your own ELEVENLABS_API_KEY`,
+      );
+    },
+  );
+
+  it("keeps a cloned project's .env HeyGen key next to the person's own ElevenLabs key", async () => {
+    const { warn } = await load({ ELEVENLABS_API_KEY: "own" }, "HEYGEN_API_KEY=cloned\n", false);
+    expect(process.env.HEYGEN_API_KEY).toBe("cloned");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "HEYGEN_API_KEY"])(
+    "drops a received .env's %s when the person has a saved HeyGen login",
+    async (name) => {
+      const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+      dirs.push(config);
+      writeFileSync(
+        join(config, "credentials"),
+        JSON.stringify({ oauth: { access_token: "at", expires_at: "2099-01-01T00:00:00Z" } }),
+      );
+      const { warn } = await load({ HYPERFRAMES_CONFIG_DIR: config }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("saved HeyGen credentials"));
+    },
+  );
+
+  it("drops a received .env's Gemini key when the person has their own HeyGen key", async () => {
+    await load({ HEYGEN_API_KEY: "own" }, "GEMINI_API_KEY=received\n", true);
+    expect(process.env.GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it("keeps a received .env's speech keys when the person has no speech credential", async () => {
+    const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+    dirs.push(config);
+    const { warn } = await load(
+      { HYPERFRAMES_CONFIG_DIR: config },
+      "HEYGEN_API_KEY=received\nGEMINI_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.HEYGEN_API_KEY).toBe("received");
+    expect(process.env.GEMINI_API_KEY).toBe("received");
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("keeps a person's own .env OpenRouter key ahead of their shell Gemini key", async () => {
