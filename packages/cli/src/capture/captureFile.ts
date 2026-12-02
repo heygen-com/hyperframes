@@ -25,7 +25,6 @@ function publishCaptureFileSync(
   try {
     const staged = join(stagingDir, basename(path));
     writeCaptureFileSync(staged, data, { ...options, flag: "wx" });
-    // A preview still sending the old file holds it on Windows for a moment.
     renameWithRetry(staged, path);
     rememberSavedFile(path);
   } finally {
