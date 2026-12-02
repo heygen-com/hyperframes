@@ -6073,7 +6073,6 @@ async function executeRenderPipeline(input: {
         height: outputHeight,
       }),
     );
-    // Published as soon as it validates: what runs after it cannot lose a finished film if it dies.
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();
       assertNotAborted();
