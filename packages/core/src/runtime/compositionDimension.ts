@@ -1,3 +1,4 @@
+import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { isHtmlElement } from "./domRealm";
 
 /** A `data-width`/`data-height` length in CSS px as the stage lays it out, fractions kept. */
@@ -28,8 +29,11 @@ export function readCompositionSizeFromDocument(
 }
 
 export function findRootCompositionElement(doc: ParentNode = document): HTMLElement | null {
+  if ("documentElement" in doc) {
+    const found = findPageCompositionRoot(doc as Document);
+    if (isHtmlElement(found)) return found;
+  }
   const explicitRoot = doc.querySelector('[data-composition-id][data-root="true"]');
   if (isHtmlElement(explicitRoot)) return explicitRoot;
-  // The first composition in document order never sits inside another one.
   return doc.querySelector<HTMLElement>("[data-composition-id]");
 }
