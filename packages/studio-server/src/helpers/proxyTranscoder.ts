@@ -84,7 +84,9 @@ function boundedEnvInteger(name: string, fallback: number, min: number, max: num
 // saturate a typical laptop. Operators of shared/large machines may tune the
 // bounded values without patching the package; invalid values fail safe.
 const MAX_CONCURRENT_TRANSCODES = boundedEnvInteger("HYPERFRAMES_PROXY_MAX_CONCURRENCY", 2, 1, 16);
-const BACKGROUND_NICENESS = 19;
+const FOREGROUND_NICENESS = os.constants.priority.PRIORITY_BELOW_NORMAL;
+const BACKGROUND_NICENESS = os.constants.priority.PRIORITY_LOW;
+const PLAYBACK_THROTTLE_MS = 3000;
 const MAX_QUEUED_TRANSCODES = boundedEnvInteger("HYPERFRAMES_PROXY_MAX_QUEUE", 8, 0, 256);
 
 const STDERR_TAIL_MAX_CHARS = 4000;
@@ -359,10 +361,31 @@ async function sameVersion(sourcePath: string, expected?: string): Promise<strin
 
 let activeTranscodes = 0;
 let activePriority = 0;
+let playbackActiveUntil = 0;
+let playbackResumeTimer: NodeJS.Timeout | undefined;
 const waitQueue: ProxyJob[] = [];
 
+const isPlaybackActive = (): boolean => Date.now() < playbackActiveUntil;
+
+function notePlaybackActive(): void {
+  playbackActiveUntil = Date.now() + PLAYBACK_THROTTLE_MS;
+  clearTimeout(playbackResumeTimer);
+  playbackResumeTimer = setTimeout(() => {
+    playbackResumeTimer = undefined;
+    startWaiting();
+  }, PLAYBACK_THROTTLE_MS);
+  playbackResumeTimer.unref();
+}
+
+export function clearPlaybackThrottleForTest(): void {
+  playbackActiveUntil = 0;
+  clearTimeout(playbackResumeTimer);
+  playbackResumeTimer = undefined;
+}
+
 const hasRoom = (job: ProxyJob) =>
-  activeTranscodes < MAX_CONCURRENT_TRANSCODES || (job.priority && activePriority === 0);
+  (isPlaybackActive() ? activeTranscodes < 1 : activeTranscodes < MAX_CONCURRENT_TRANSCODES) ||
+  (job.priority && activePriority === 0);
 
 function takeSlot(job: ProxyJob): void {
   activeTranscodes++;
@@ -812,6 +835,18 @@ const H264_ARGS = [
   "+faststart",
 ];
 const CORES = availableParallelism();
+const MAX_ENCODE_THREADS = boundedEnvInteger(
+  "HYPERFRAMES_PROXY_THREADS",
+  Math.max(1, Math.min(4, Math.floor(CORES / 2))),
+  1,
+  16,
+);
+
+/** Caps ffmpeg encode threads for every proxy caller so playback keeps cores free. */
+export function proxyEncodeThreads(pieces = 1): number {
+  return Math.max(1, Math.min(MAX_ENCODE_THREADS, Math.floor(CORES / Math.max(1, pieces))));
+}
+
 const PIECE_MEMORY_BYTES = 3 * 1024 ** 3;
 
 /** One core stays free for the editor; a 4K piece holds ~1.2 GB, so the copies stay within a third of RAM. */
@@ -1000,11 +1035,8 @@ async function runFfmpeg(
   const totalSeconds = copiedSeconds(metadata.durationSeconds, limitSeconds);
   // libvpx scales poorly across threads, so alpha pieces run side by side with the cores shared out.
   const gate = keepsAlpha ? ALPHA_PIECE_GATE : UNGATED;
-  const vp8Threads = (pieces: number) => [
-    "-threads",
-    String(Math.min(4, Math.floor(CORES / pieces))),
-  ];
   const encode: EncodeFn = async (target, range, pieceSignal, onEncoded) => {
+    const threads = String(proxyEncodeThreads(keepsAlpha && range ? gate.size : 1));
     await withBoundInput(source, (inputPath, extraFd) =>
       spawnFfmpeg(
         ffmpegPath,
@@ -1014,6 +1046,8 @@ async function runFfmpeg(
           "pipe:1",
           "-nostats",
           ...(range ? ["-ss", String(range.startSeconds)] : []),
+          "-threads",
+          threads,
           ...decoderArgs,
           ...mediaInputArgs(inputPath),
           "-i",
@@ -1023,8 +1057,12 @@ async function runFfmpeg(
           ...lengthArgs(range?.lengthSeconds ?? limitSeconds),
           "-vf",
           videoFilter,
+          "-filter_threads",
+          threads,
           ...KEYFRAME_EVERY_SECOND_ARGS,
-          ...(keepsAlpha ? [...VP8_ARGS, ...vp8Threads(range ? gate.size : 1)] : H264_ARGS),
+          ...(keepsAlpha ? VP8_ARGS : H264_ARGS),
+          "-threads",
+          threads,
           target,
         ],
         TRANSCODE_STALL_MS,
@@ -1175,9 +1213,9 @@ function concatArgs(listPath: string, target: string, variant: ProxyVariant): st
 
 /** Runs ffmpeg and ends it when it makes no progress for `stallMs`; a slow encode that moves on is left to finish.
  * `onProgress` hears the seconds of output made so far (from `-progress pipe:1`). */
-function lowerPriorityUnlessExited(pid: number): void {
+function applyProxyPriority(pid: number, background: boolean): void {
   try {
-    os.setPriority(pid, BACKGROUND_NICENESS);
+    os.setPriority(pid, background ? BACKGROUND_NICENESS : FOREGROUND_NICENESS);
   } catch {
     return;
   }
@@ -1203,7 +1241,7 @@ function spawnFfmpeg(
       signal,
       windowsHide: true,
     });
-    if (background && proc.pid !== undefined) lowerPriorityUnlessExited(proc.pid);
+    if (proc.pid !== undefined) applyProxyPriority(proc.pid, background);
     let stalled = false;
     let timer: NodeJS.Timeout | undefined;
     const armStall = (): void => {
@@ -1338,7 +1376,7 @@ async function transcodeToCache(
           limitSeconds,
           job.abandoned.signal,
           (progress) => reportProgress(job, progress),
-          () => job.background && !job.priority,
+          () => (job.background || isPlaybackActive()) && !job.priority,
         );
         await renameWithRetryAsync(tempPath, cachePath);
         await writeCopyIndex(contentIndex, cachePath);
@@ -1459,6 +1497,7 @@ export async function resolveProxy(
   options: ResolveProxyOptions = {},
 ): Promise<string> {
   options.signal?.throwIfAborted();
+  if (options.playing) notePlaybackActive();
   const { source, version, cachePath, cached } = await reachQueueInAskOrder(
     projectDir,
     lookUpCopy(projectDir, absoluteSourcePath, variant, box, options),
@@ -1687,6 +1726,8 @@ export interface ResolveProxyOptions {
   waitMs?: number;
   priority?: boolean;
   background?: boolean;
+  /** True while the preview is actively playing; caps concurrent transcodes to one at a time. */
+  playing?: boolean;
   signal?: AbortSignal;
   /** Hears how far the shared copy has got, from the first caller's start to the copy's end. */
   onProgress?: (progress: ProxyProgress) => void;
