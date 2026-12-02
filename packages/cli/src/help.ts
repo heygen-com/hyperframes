@@ -105,6 +105,7 @@ export const GROUPS: Group[] = [
     title: "AI & Integrations",
     commands: [
       ["skills", "Install, check, and update HyperFrames skills for AI coding tools"],
+      ["auto", "Effects and captions across a talking-head clip, chosen for what is said"],
       [
         "media-use",
         "Get or make media for a video: music, SFX, images, voiceover, avatars, grades",
