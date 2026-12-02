@@ -20,6 +20,7 @@ import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
 import { screenshotOnBlankPage } from "../utils/blankPageShot.js";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
 import { waitForRuntimeReady } from "../capture/captureCompositionFrame.js";
 import {
   assertWebGpuAdapterAvailable,
@@ -64,6 +65,11 @@ export function ensureShotOutputDir(outPath: string, sourcePath?: string): void 
     );
   }
   makeOutputFolder(dirname(outPath));
+}
+
+function saveShot(outPath: string, png: Uint8Array): void {
+  replaceFileAtomically(outPath, png);
+  rememberSavedFile(outPath);
 }
 
 /** Returned by the in-browser selector resolver: which animated selectors a
@@ -678,7 +684,7 @@ async function captureGhostOnionSkin(
   )) as string;
   const b64 = String(dataUrl).replace(/^data:image\/png;base64,/, "");
   if (!b64) throw new Error("ghost composite returned no data");
-  replaceFileAtomically(outPath, Buffer.from(b64, "base64"));
+  saveShot(outPath, Buffer.from(b64, "base64"));
   return outPath;
 }
 
@@ -734,7 +740,7 @@ async function captureRenderedSvgStrip(
   });
   const output = await screenshotOnBlankPage(page, (blank) => blank.setContent(markup));
   if (!output) throw new Error("screenshot returned no data");
-  replaceFileAtomically(outPath, Buffer.from(output, "base64"));
+  saveShot(outPath, Buffer.from(output, "base64"));
   return outPath;
 }
 
@@ -777,7 +783,7 @@ async function captureMarkerOnionSkin(
 
   const buf = await page.screenshot({ type: "png" });
   if (!buf) throw new Error("screenshot returned no data");
-  replaceFileAtomically(outPath, buf as Uint8Array);
+  saveShot(outPath, buf as Uint8Array);
   return outPath;
 }
 
