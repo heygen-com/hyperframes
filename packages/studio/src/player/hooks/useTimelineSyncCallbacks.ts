@@ -12,7 +12,7 @@ import { useCallback, useRef } from "react";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
-import { readTimelineDurationFromDocument } from "../lib/timelineDOM";
+import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../lib/timelineDOM";
 import { buildMissingCompositionElements, manifestTimelines } from "../lib/timelineIframeHelpers";
 import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
@@ -32,6 +32,7 @@ import {
   hydrateTimelineFromPreview,
   isPreviewReadinessMessage,
   safeContentDocument,
+  declaredDurationSeconds,
   sanitizeDurationSeconds,
   seekAdapterToRestorePoint,
   syncAdapterDuration,
@@ -160,10 +161,20 @@ export function planShadowPromotion(
 export function resolveTimelineTotalDuration(input: {
   manifestDurationSeconds: number;
   authoredRootDurationSeconds: number;
+  declaredRootSeconds?: number;
 }): number {
   return Math.max(
     sanitizeDurationSeconds(input.manifestDurationSeconds),
     sanitizeDurationSeconds(input.authoredRootDurationSeconds),
+    declaredDurationSeconds(input.declaredRootSeconds ?? 0),
+  );
+}
+
+function compositionRowDuration(doc: Document | null, previewDuration: number): number {
+  return (
+    declaredDurationSeconds(readRootDeclaredDuration(doc)) ||
+    sanitizeDurationSeconds(readTimelineDurationFromDocument(doc)) ||
+    sanitizeDurationSeconds(previewDuration)
   );
 }
 
@@ -239,12 +250,10 @@ export function useTimelineSyncCallbacks({
       const newDuration = resolveTimelineTotalDuration({
         manifestDurationSeconds: data.durationInFrames / fps,
         authoredRootDurationSeconds: readTimelineDurationFromDocument(iframeDoc),
+        declaredRootSeconds: readRootDeclaredDuration(iframeDoc),
       });
       // The composition's own row keeps its exact length; the transport total is frame-rounded.
-      const ownDuration =
-        sanitizeDurationSeconds(readTimelineDurationFromDocument(iframeDoc)) ||
-        sanitizeDurationSeconds(previewDuration) ||
-        newDuration;
+      const ownDuration = compositionRowDuration(iframeDoc, previewDuration) || newDuration;
       const fallback = data.clips.length === 0 && iframeDoc !== null;
       const els = fallback
         ? fallbackTimelineFromDom(iframeDoc, iframe, ownDuration)
@@ -335,7 +344,11 @@ export function useTimelineSyncCallbacks({
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
-        syncAdapterDuration(adapter, setDuration);
+        syncAdapterDuration(
+          adapter,
+          setDuration,
+          readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
+        );
         setCurrentTime(startTime);
         if (!isRefreshingRef.current) {
           // Enables Play from actual play-readiness, not just a known duration —
