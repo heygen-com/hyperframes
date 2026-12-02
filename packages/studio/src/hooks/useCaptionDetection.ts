@@ -253,11 +253,18 @@ export function useCaptionDetection({
       });
     };
 
+    let checkedOnState = false;
     const handleMessage = (e: MessageEvent) => {
       if (!e.source || e.source !== previewIframeRef.current?.contentWindow) return;
       const data = e.data;
-      if (data?.source === "hf-preview" && (data?.type === "state" || data?.type === "timeline")) {
+      if (data?.source !== "hf-preview") return;
+      if (data?.type === "timeline") {
         if (!acceptStudioRuntimeMessage(data)) return;
+        checkedOnState = false;
+        tryActivateCaptions();
+      } else if (data?.type === "state" && !checkedOnState) {
+        if (!acceptStudioRuntimeMessage(data)) return;
+        checkedOnState = true;
         tryActivateCaptions();
       }
     };
