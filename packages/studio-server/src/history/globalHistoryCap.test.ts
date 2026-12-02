@@ -12,16 +12,24 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   GLOBAL_HISTORY_CAP_BYTES,
   computeGlobalHistoryCap,
   pruneHistoryToGlobalCap,
 } from "./globalHistoryCap.js";
 import { readId } from "./historyId.js";
-import { writeLog, type HistoryEntry, type HistoryLog } from "./historyLog.js";
+import {
+  manifestAt,
+  readLog,
+  referencedHashes,
+  writeLog,
+  type HistoryEntry,
+  type HistoryLog,
+} from "./historyLog.js";
+import { takeHistoryOwnership } from "./ownerLock.js";
 import { openProjectHistory } from "./projectHistory.js";
-import { pruneGoneProjectHistories } from "./pruneHistories.js";
+import { pruneGoneProjectHistories, pruneGoneProjectHistoriesDaily } from "./pruneHistories.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GiB = 1024 ** 3;
@@ -204,8 +212,17 @@ describe("pruneHistoryToGlobalCap", () => {
     expect(first.trimmed.map((item) => item.id).slice(0, 2)).toEqual([stale45.id, stale35.id]);
     expect(first.trimmed.some((item) => item.id === today.id)).toBe(false);
 
-    // Every kept project still has its newest version and Undo works byte-for-byte.
+    // Every kept project keeps its newest version, every hash in its saved log exists, and Undo works.
     for (const proj of [stale45, stale35, mid5, today]) {
+      const savedLog = await readLog(join(proj.home, "log.jsonl"), () => {});
+      expect(savedLog).not.toBeNull();
+      const current = manifestAt(savedLog!, savedLog!.entries.at(-1)!.id) ?? savedLog!.baseline;
+      for (const hash of referencedHashes(savedLog!, current)) {
+        const inBlobs = existsSync(join(proj.home, "blobs", hash.slice(0, 2), hash));
+        const inAside = existsSync(join(proj.home, "aside", hash.slice(0, 2), hash));
+        expect(inBlobs || inAside).toBe(true);
+      }
+
       const opened = await openProjectHistory({
         projectDir: proj.projectDir,
         historyRoot,
@@ -221,6 +238,71 @@ describe("pruneHistoryToGlobalCap", () => {
         `<h1>${proj.projectDir.split("/").at(-1)}-v2</h1>`,
       );
     }
+  });
+
+  it("never trims a project opened today even when the cap cannot be met without it", async () => {
+    const historyRoot = tempDir("hf-global-cap-today-only-");
+    const now = Date.now();
+    const today = await seedVersionedProject(historyRoot, {
+      name: "todayonly",
+      now,
+      ageMs: 2 * 60 * 60 * 1000,
+      oldStepBytes: 2 * GiB,
+    });
+
+    const res = await pruneHistoryToGlobalCap(historyRoot, { now, capBytes: 100 * MiB });
+    expect(res.totalBefore).toBeGreaterThanOrEqual(4 * GiB);
+    expect(res.trimmed).toEqual([]);
+    expect(res.totalAfter).toBe(res.totalBefore);
+    const saved = await readLog(join(today.home, "log.jsonl"), () => {});
+    expect(saved?.entries).toHaveLength(4);
+  });
+
+  it("skips a history whose owner.pid is held", async () => {
+    const historyRoot = tempDir("hf-global-cap-locked-");
+    const now = Date.now();
+    const locked = await seedVersionedProject(historyRoot, {
+      name: "locked",
+      now,
+      ageMs: 45 * DAY_MS,
+      oldStepBytes: 6 * GiB,
+    });
+    const release = await takeHistoryOwnership(locked.home, 0);
+    onTestFinished(() => release());
+
+    const res = await pruneHistoryToGlobalCap(historyRoot, { now, capBytes: 1 * GiB });
+    expect(res.trimmed).toEqual([]);
+    expect(
+      existsSync(join(locked.home, "blobs", locked.old1Hash.slice(0, 2), locked.old1Hash)),
+    ).toBe(true);
+  });
+
+  it("runs the global cap during pruneGoneProjectHistoriesDaily and stamps .last-prune only when finished", async () => {
+    const historyRoot = tempDir("hf-global-cap-daily-");
+    const now = Date.now();
+    const stale = await seedVersionedProject(historyRoot, {
+      name: "dailystale",
+      now,
+      ageMs: 45 * DAY_MS,
+      oldStepBytes: 6 * GiB,
+    });
+    const stamp = join(historyRoot, ".last-prune");
+
+    // Exhausted budget before the global cap completes: must not stamp .last-prune.
+    const cutShort = pruneGoneProjectHistoriesDaily(historyRoot, now, { budgetMs: 0 });
+    await cutShort();
+    expect(existsSync(stamp)).toBe(false);
+
+    // Full daily pass trims the 12 GiB stale history below the 10 GiB cap and stamps .last-prune.
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, now, { budgetMs: Infinity });
+    await vi.waitFor(() => expect(existsSync(stamp)).toBe(true));
+    await end();
+    expect(existsSync(join(stale.home, "blobs", stale.old1Hash.slice(0, 2), stale.old1Hash))).toBe(
+      false,
+    );
+    const saved = await readLog(join(stale.home, "log.jsonl"), () => {});
+    expect(saved?.entries.length).toBeGreaterThanOrEqual(1);
+    expect(saved?.entries.length).toBeLessThan(4);
   });
 
   it("drops gone projects immediately under 5 GB free, then enforces the 25% free cap while keeping today and newest versions", async () => {

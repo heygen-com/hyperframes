@@ -19,7 +19,12 @@ import {
   replaceOwnFile,
   takeHistoryOwnership,
 } from "./ownerLock.js";
-import { freeDiskBytesAt, lastUsedOffThread, pruneHistoryToGlobalCap } from "./globalHistoryCap.js";
+import {
+  freeDiskBytesAt,
+  lastUsedOffThread,
+  pruneHistoryToGlobalCap,
+  USE_MARKS,
+} from "./globalHistoryCap.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A gone project's history stays this long after its last use, so a moved project reopened in time keeps it. */
@@ -234,8 +239,6 @@ async function diskStillHere(dir: string, dev: unknown, tempDir: string): Promis
   // Recorded before `dev`: a missing folder may sit on an unmounted disk, so only an emptied folder or temp counts.
   return at === dir || isSafePath(tempDir, at);
 }
-
-const USE_MARKS = ["project.json", "log.jsonl"];
 
 function lastUsed(home: string): number {
   const mtime = (file: string) =>

@@ -32,7 +32,6 @@ export {
 export {
   GLOBAL_HISTORY_CAP_BYTES,
   GLOBAL_HISTORY_FREE_SHARE,
-  STALE_PROJECT_AGE_MS,
   computeGlobalHistoryCap,
   pruneHistoryToGlobalCap,
   type GlobalCapOptions,

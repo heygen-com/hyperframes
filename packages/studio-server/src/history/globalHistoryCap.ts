@@ -14,9 +14,8 @@ import { HistoryBusyError, takeHistoryOwnership } from "./ownerLock.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const GLOBAL_HISTORY_CAP_BYTES = 10 * 1024 ** 3;
 export const GLOBAL_HISTORY_FREE_SHARE = 0.25;
-export const STALE_PROJECT_AGE_MS = 30 * DAY_MS;
 
-const USE_MARKS = ["project.json", "log.jsonl"];
+export const USE_MARKS = ["project.json", "log.jsonl"] as const;
 const BLOB_HASH = /^[0-9a-f]{64}$/;
 
 export interface GlobalCapOptions {
@@ -250,14 +249,10 @@ async function rankedCandidates(historyRoot: string, now: number) {
   const dated = await Promise.all(
     ids.map(async (id) => ({ id, lastUsed: await lastUsedOffThread(join(historyRoot, id)) })),
   );
-  // Never touch a project opened today; drop 30+ day stale projects first, oldest first.
+  // Never touch a project opened today; oldest unused projects are trimmed first.
   return dated
     .filter((item) => now - item.lastUsed >= DAY_MS)
-    .sort((a, b) => {
-      const aStale = now - a.lastUsed >= STALE_PROJECT_AGE_MS ? 0 : 1;
-      const bStale = now - b.lastUsed >= STALE_PROJECT_AGE_MS ? 0 : 1;
-      return aStale - bStale || a.lastUsed - b.lastUsed;
-    });
+    .sort((a, b) => a.lastUsed - b.lastUsed);
 }
 
 /** Enforces the global history cap across `historyRoot` by folding oldest versions of stale projects first, never
