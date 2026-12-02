@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
 import { selfCommand } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
+import { checkWorkFolder, refuseLinksIn } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
@@ -44,6 +45,7 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
+    checkWorkFolder(state.project, dir);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "state.json"), JSON.stringify(kept, null, 1));
     return new Work(resolve(dir), kept, onStatus);
@@ -54,10 +56,12 @@ export class Work {
     onStatus?: (message: string) => void,
     project?: string,
   ): Promise<Work> {
+    refuseLinksIn(dir);
     const given = await readJson(join(dir, "state.json")).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
+    checkWorkFolder(project ?? String(state.project), dir);
     return new Work(
       resolve(dir),
       {

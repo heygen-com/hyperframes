@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { insideOrRefuse, writeProjectFile } from "./output.js";
 import {
   bandOf,
   captionGroups,
@@ -127,12 +128,10 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   if (!page) throw new Error(`${p.effect.id}'s page is not the shape a live composition takes`);
   const project = work.state.project;
   await mkdir(join(project, "compositions"), { recursive: true });
-  await rm(join(project, FOLDER, p.id), { recursive: true, force: true });
-  await cp(at, join(project, FOLDER, p.id), {
-    recursive: true,
-    filter: (src) => src !== join(at, "index.html"),
-  });
-  await writeFile(join(project, "compositions", `auto-${p.id}.html`), page);
+  const folder = insideOrRefuse(project, join(project, FOLDER, p.id));
+  await rm(folder, { recursive: true, force: true });
+  await cp(at, folder, { recursive: true, filter: (src) => src !== join(at, "index.html") });
+  await writeProjectFile(project, join(project, "compositions", `auto-${p.id}.html`), page);
   return { p, live: true, notes };
 }
 
@@ -174,7 +173,8 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
   const template = facesIn(await readFile(join(from, "index.html"), "utf8"), style);
   const src = "compositions/auto-captions.html";
   await mkdir(join(work.state.project, "compositions"), { recursive: true });
-  await writeFile(
+  await writeProjectFile(
+    work.state.project,
     join(work.state.project, src),
     captionPage(
       template,
@@ -241,7 +241,8 @@ async function laidCaptions(
       ),
     );
     const src = `compositions/auto-${id}.html`;
-    await writeFile(
+    await writeProjectFile(
+      work.state.project,
       join(work.state.project, src),
       captionPage(page, id, { words: said, ...place }, clip, (name) => fonts.get(name) ?? ""),
     );
@@ -302,7 +303,7 @@ async function laidRows(
     )
     .join("");
   page = page.replace(/^.*window\.__timelines\["main"\] = tl;/m, (line) => fades + line);
-  await writeFile(join(project, "index.html"), page);
+  await writeProjectFile(project, join(project, "index.html"), page);
 }
 
 /** Where the captions run, for the fits to keep clear of. */
