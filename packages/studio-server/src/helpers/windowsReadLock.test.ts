@@ -250,14 +250,18 @@ describe("verified input binding on Windows and error paths", () => {
     const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
     const checked = sourceVersion(statSync(src, { bigint: true }));
     failSourceClose.on = true;
-    await expect(
-      copyCheckedSource(src, checked, join(dir, ".in-posix.mp4"), new AbortController().signal),
-    ).rejects.toThrow("EIO on close");
-    expect(stagedClose).toHaveBeenCalledTimes(1);
-
     const origPlatform = process.platform;
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const runAs = (platform: NodeJS.Platform) =>
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
     try {
+      runAs("linux");
+      await expect(
+        copyCheckedSource(src, checked, join(dir, ".in-posix.mp4"), new AbortController().signal),
+      ).rejects.toThrow("EIO on close");
+      expect(stagedClose).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+
+      runAs("win32");
       await expect(
         copyCheckedSource(src, checked, join(dir, ".in-win.mp4"), new AbortController().signal),
       ).rejects.toThrow("EIO on close");
