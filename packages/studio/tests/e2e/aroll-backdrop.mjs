@@ -56,6 +56,18 @@ try {
   // Mean chroma (max-min channel) and luma of the frame's centre: the A-roll is colour bars, the plate
   // near black. Studio can re-fit the preview just after a pause, so a shot across that reflow is retaken.
   const shoot = async (name) => {
+    // Studio's asset loader covers the preview and fades out after Play is enabled; it unmounts once gone.
+    await page.waitForFunction(
+      (frame) => {
+        const f = frame.getBoundingClientRect();
+        return ![...document.querySelectorAll(".hf-loader")].some((loader) => {
+          const l = loader.getBoundingClientRect();
+          return l.right > f.left && l.left < f.right && l.bottom > f.top && l.top < f.bottom;
+        });
+      },
+      { timeout: 30_000, polling: "raf" },
+      iframe,
+    );
     let before;
     let png;
     let after;
