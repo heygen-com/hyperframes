@@ -56,11 +56,14 @@ export function sumOf(terms: string[]): string {
   return `(${sumOf(terms.slice(0, half))})+(${sumOf(terms.slice(half))})`;
 }
 
+const STDERR_KEPT_OFF_THE_JSON_OUTPUT: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
+
 /** Runs ffmpeg and returns its stdout; `input` is piped to stdin. */
 export function runFfmpeg(args: string[], input?: Buffer, cwd?: string, timeout?: number): Buffer {
   return execFileSync(ffmpegBin(), [...FFMPEG_QUIET, ...args], {
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
+    stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT,
     ...(input ? { input } : {}),
     ...(cwd ? { cwd } : {}),
     ...(timeout ? { timeout } : {}),
@@ -151,7 +154,7 @@ export function probeSeconds(path: string): number {
       "--",
       path,
     ],
-    { maxBuffer: MAX_BUFFER, windowsHide: true },
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT },
   ).toString();
   return Number(text) || 0;
 }
