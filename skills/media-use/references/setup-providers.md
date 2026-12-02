@@ -1,8 +1,14 @@
 # Setup and providers — install, auth, RAM ladders, forcing a provider
 
-## Setup — install the helper and sign in to HyperFrames
+## Setup — sign in to HyperFrames, and install the search helper
 
-Install the HeyGen CLI through its [verified release instructions](https://developers.heygen.com/cli), then run:
+`npx hyperframes auth login` is all `media-use generate`, `transcribe --engine heygen`,
+the audio engine and `heygen-tts.mjs` need: they call HeyGen directly. `resolve`'s
+`--type voice` and `--type video` run `media-use generate` on that sign-in and spend
+HyperFrames credits (capped by `.hyperframes/credit-limit.json`); video needs the
+person's `--avatar-id` (Avatar 6, no default avatar). `resolve` shells the HeyGen CLI
+only for its catalog search, so for searches also
+install it through its [verified release instructions](https://developers.heygen.com/cli):
 
 ```bash
 heygen update                  # requires v0.3.0+
@@ -32,23 +38,40 @@ message (for example "add a key in Settings > Account") as written.
 
 HyperFrames selects the credential for its HeyGen media helpers. Install
 `heygen` and sign in with `hyperframes auth login` before resolving
-bgm/sfx/image/icon/voice/avatar-video; music and sound effects from
-a host app's own tools need none of it. Local tools are opt-in
-alternatives where they exist: mflux for image, Kokoro for voice, Parakeet for
-transcription, and LTX for local video generation. `resolve` spec-checks
-AVAILABLE RAM for those local ladders inside the CLI (the image tiers are listed
+bgm/sfx/image/icon/voice/video; music and sound effects from
+a host app's own tools need none of it. To make something new on HeyGen, use
+`media-use generate` (`references/heygen.md`). `resolve` spec-checks
+AVAILABLE RAM for the local ladders inside the CLI (the image tiers are listed
 in `references/operations.md`).
 
-| Type      | Provider / path                                                                                                                                                                              |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| bgm       | heygen catalog HyperFrames-authenticated path; a host app's own music tools come first                                                                                                       |
-| sfx       | Openverse (CC0 / CC BY, no account), bundled library offline; a host app's own sound tools come first                                                                                        |
-| image     | heygen search HyperFrames-authenticated path; optional local mflux; codex `image_gen` upsell                                                                                                 |
-| voice     | heygen tts HyperFrames-authenticated path; optional local **Kokoro** (free, on-device)                                                                                                       |
-| icon      | heygen asset search HyperFrames-authenticated path                                                                                                                                           |
-| logo      | theSVG (thesvg.org), then GitHub org avatar, then domain favicon (all free)                                                                                                                  |
-| grade/lut | local core-preset map, params/CDN look index, deterministic `buildCube` fallback                                                                                                             |
-| video     | heygen avatar video HyperFrames-authenticated path (sign-in nudge on auth failure); optional local LTX (`videogen` ladder). Image-to-video / photo-avatar / dub stay manual `heygen` recipes |
+**Fallbacks happen on their own.** Use local tools and the person's own keys
+only when they ask, but know that the engines reach for them unasked when
+HeyGen is not signed in or has nothing:
+
+| Engine       | Need  | Order it tries                                                           |
+| ------------ | ----- | ------------------------------------------------------------------------ |
+| `resolve`    | image | HeyGen asset search → mflux (if installed, RAM fits) → codex `image_gen` |
+| `resolve`    | voice | HeyGen TTS via `generate` (credits) → Kokoro                             |
+| `resolve`    | video | Avatar 6 via `generate` (credits, `--avatar-id`) → LTX (if installed)    |
+| `resolve`    | sfx   | HeyGen sounds → Openverse → bundled library → local sound index          |
+| audio engine | voice | HeyGen → ElevenLabs (`$ELEVENLABS_API_KEY`) → Kokoro                     |
+| audio engine | music | HeyGen catalog when signed in; else Lyria (Gemini key) → MusicGen        |
+
+To keep a run on HeyGen, pass `--provider heygen`: `resolve` then uses HeyGen
+providers only (and skips the cache floor, so check `--candidates` first), and
+the audio engine stops when HeyGen is not signed in. For the audio engine's music
+also pass `--bgm-mode retrieve` (or `bgm.mode: "retrieve"`), which never generates.
+
+| Type      | Provider / path                                                                                                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| bgm       | heygen catalog HyperFrames-authenticated path; a host app's own music tools come first                                                                                             |
+| sfx       | heygen sound catalog, then Openverse (CC0 / CC BY, no account), bundled library offline; a host app's own sound tools come first                                                   |
+| image     | heygen search HyperFrames-authenticated path; on a miss local mflux, then codex `image_gen`; `media-use generate --type image` to make one on HeyGen                               |
+| voice     | heygen tts HyperFrames-authenticated path; local **Kokoro** (free, on-device) fallback; `media-use generate --type voice` for a chosen voice                                       |
+| icon      | heygen asset search HyperFrames-authenticated path                                                                                                                                 |
+| logo      | theSVG (thesvg.org), then GitHub org avatar, then domain favicon (all free)                                                                                                        |
+| grade/lut | local core-preset map, params/CDN look index, deterministic `buildCube` fallback                                                                                                   |
+| video     | heygen avatar video HyperFrames-authenticated path (sign-in nudge on auth failure); local LTX (`videogen` ladder) fallback. A look, a photo, a shot, lipsync: `media-use generate` |
 
 Local Kokoro (voice), mflux (image), and LTX (video) run on-device (free,
 private, offline once cached). The `codex` CLI remains the ChatGPT-sub image
@@ -67,16 +90,16 @@ HeyGen-only types, that means no fresh resolve.
 ## CLI tools used (what to run, and how to enable each)
 
 `resolve` auto-cascades; each provider shells one CLI. HeyGen is the
-HyperFrames-authenticated path for bgm/image/icon catalog search, TTS (voice), and avatar
-video, so those capabilities need `heygen` installed and a HyperFrames login. Local
-tools are OPT-IN alternatives where they exist; install one to unlock its free,
-private, on-device path instead of or ahead of HeyGen for that type. Only
-`ffmpeg`/`ffprobe` are strictly required for the tool to run at all.
+HyperFrames-authenticated path for `resolve`'s bgm/sfx/image/icon catalog search, TTS
+(voice), and avatar video, so those need a HyperFrames login (and `heygen` installed
+for `resolve`). An installed local tool joins the cascade: `resolve` runs it on its
+own when HeyGen has nothing (see Fallbacks above). Only `ffmpeg`/`ffprobe` are
+strictly required for the tool to run at all.
 
 | Tool               | Serves                                                                                     | Install                                                                                                                                                                                                                                                         |
 | ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ffmpeg`/`ffprobe` | adopt probing, smart-grade signalstats, cut, duck bake, loudnorm                           | system package (`brew install ffmpeg`)                                                                                                                                                                                                                          |
-| `heygen`           | catalog (bgm/image/icon) + TTS (voice) + avatar video — the HyperFrames-authenticated path | install through [verified HeyGen release instructions](https://developers.heygen.com/cli), then `npx hyperframes auth login` (helper needs >= v0.3.0)                                                                                                           |
+| `heygen`           | `resolve`'s catalog search (bgm/sfx/image/icon), voice and video; not `media-use generate` | install through [verified HeyGen release instructions](https://developers.heygen.com/cli), then `npx hyperframes auth login` (helper needs >= v0.3.0)                                                                                                           |
 | `mflux-generate`   | local image gen (FLUX), best-for-RAM                                                       | `uv venv ~/.venvs/mflux && VIRTUAL_ENV=~/.venvs/mflux uv pip install mflux==0.9.6`                                                                                                                                                                              |
 | `codex`            | image gen upsell (ChatGPT sub)                                                             | Codex CLI, logged in via ChatGPT (owns its own auth)                                                                                                                                                                                                            |
 | `parakeet-mlx`     | local transcription (default ASR, best) on Apple Silicon                                   | `uv venv ~/.venvs/parakeet && VIRTUAL_ENV=~/.venvs/parakeet uv pip install parakeet-mlx`                                                                                                                                                                        |

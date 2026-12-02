@@ -971,6 +971,7 @@ describe("render telemetry events", () => {
       captureCapturePath: "streaming",
       captureSegmentIndex: 3,
       captureSegmentRetries: 1,
+      captureScreenshotRetries: 2,
     });
 
     expect(trackEvent).toHaveBeenCalledWith(
@@ -984,6 +985,26 @@ describe("render telemetry events", () => {
         capture_path: "streaming",
         segment_index: 3,
         segment_retries: 1,
+        screenshot_retries: 2,
+      }),
+      undefined,
+    );
+  });
+
+  it("emits screenshot_retries on render_complete when in-place retries recovered frames", () => {
+    trackRenderComplete({
+      durationMs: 1000,
+      fps: 30,
+      quality: "draft",
+      docker: false,
+      gpu: false,
+      captureScreenshotRetries: 1,
+    });
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      "render_complete",
+      expect.objectContaining({
+        screenshot_retries: 1,
       }),
       undefined,
     );

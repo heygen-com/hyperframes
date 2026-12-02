@@ -5,6 +5,8 @@ export interface FontAssetDiag {
   diskCacheHit: number;
   fetchedOk: number;
   nonOk: Record<string, number>;
+  /** Fetches that ended in an error instead of an HTTP response. */
+  errored: number;
 }
 
 export interface FontAttemptDiag {
@@ -58,7 +60,7 @@ export class FontDiagCollector {
       cssStatus: null,
       blocksTotal: 0,
       regexMatches: 0,
-      assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {} },
+      assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {}, errored: 0 },
     };
     this.current?.attempts.push(attempt);
     return attempt;
@@ -67,4 +69,48 @@ export class FontDiagCollector {
   snapshot(): FontDiagnostics {
     return { families: this.families };
   }
+}
+
+const usableFiles = (attempt: FontAttemptDiag): number =>
+  attempt.assets.diskCacheHit + attempt.assets.fetchedOk;
+
+const lookupFailed = ({ cssStatus }: FontAttemptDiag): boolean =>
+  cssStatus === null || cssStatus < 200 || cssStatus >= 300;
+
+const bundledFacesOnly = (family: FontFamilyDiag): boolean => {
+  const supplements = family.attempts.filter((attempt) => attempt.path === "bundled_supplement");
+  return family.resolved && supplements.length > 0 && !supplements.some(usableFiles);
+};
+
+const count = <T>(items: readonly T[], matches: (item: T) => unknown): number =>
+  items.filter(matches).length;
+
+const sum = <T>(items: readonly T[], value: (item: T) => number): number =>
+  items.reduce((total, item) => total + value(item), 0);
+
+export function summarizeFontDiagnostics(
+  { families }: FontDiagnostics,
+  mode: "open" | "closed",
+): string {
+  const attempts = families.flatMap((family) => family.attempts);
+  const fields: Array<[string, string | number]> = [
+    ["mode", mode],
+    ["families", families.length],
+    ["resolved", count(families, (family) => family.resolved)],
+    ["unresolved_required", count(families, (family) => !family.resolved && family.required)],
+    ["unresolved_optional", count(families, (family) => !family.resolved && !family.required)],
+    ["bundled_faces_only", count(families, bundledFacesOnly)],
+    ["css_lookups", attempts.length],
+    ["css_cache_hit", count(attempts, (attempt) => attempt.cssCache === "hit")],
+    ["css_failed", count(attempts, lookupFailed)],
+    ["files", sum(attempts, (attempt) => attempt.assets.total)],
+    ["files_cache_hit", sum(attempts, (attempt) => attempt.assets.diskCacheHit)],
+    ["files_fetched", sum(attempts, (attempt) => attempt.assets.fetchedOk)],
+    [
+      "files_failed",
+      sum(attempts, (attempt) => sum(Object.values(attempt.assets.nonOk), (failed) => failed)),
+    ],
+    ["files_errored", sum(attempts, (attempt) => attempt.assets.errored)],
+  ];
+  return fields.map(([name, value]) => `${name}=${value}`).join(" ");
 }

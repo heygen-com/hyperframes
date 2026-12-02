@@ -44,7 +44,9 @@ function studioPositionSeekReapplyRuntime(followFrames: boolean): void {
   const MOTION_TL_KEY = "studio-motion";
   const WRAPPED_PROP = "__hfStudioPositionSeekReapplyWrapped";
 
+  const sealedFrameArmsBeforeAnyEdit = followFrames;
   if (
+    !sealedFrameArmsBeforeAnyEdit &&
     !document.querySelector("[" + PATH_OFFSET_ATTR + '="true"]') &&
     !document.querySelector("[" + BOX_SIZE_ATTR + '="true"]') &&
     !document.querySelector("[" + ROTATION_ATTR + '="true"]') &&
@@ -224,11 +226,17 @@ function studioPositionSeekReapplyRuntime(followFrames: boolean): void {
     }
   };
 
+  const gestureDraws = (el: HTMLElement, part: "translate" | "size" | "rotate"): boolean => {
+    const draws = runtimeWindow.__hf?.["draftDraws"];
+    return typeof draws === "function" && draws(el, part) === true;
+  };
+
   const reapplyAll = (): void => {
     const offsetEls = document.querySelectorAll("[" + PATH_OFFSET_ATTR + '="true"]');
     for (let i = 0; i < offsetEls.length; i++) {
       const el = offsetEls[i] as HTMLElement;
       if (!(el instanceof HTMLElement)) continue;
+      if (gestureDraws(el, "translate")) continue;
       const x = el.style.getPropertyValue(OFFSET_X_PROP);
       const y = el.style.getPropertyValue(OFFSET_Y_PROP);
       if (x || y) {
@@ -247,6 +255,7 @@ function studioPositionSeekReapplyRuntime(followFrames: boolean): void {
     for (let i = 0; i < boxSizeEls.length; i++) {
       const el = boxSizeEls[i] as HTMLElement;
       if (!(el instanceof HTMLElement)) continue;
+      if (gestureDraws(el, "size")) continue;
       const w = el.style.getPropertyValue(WIDTH_PROP);
       const h = el.style.getPropertyValue(HEIGHT_PROP);
       if (w) el.style.setProperty("width", w);
@@ -256,6 +265,7 @@ function studioPositionSeekReapplyRuntime(followFrames: boolean): void {
     for (let i = 0; i < rotEls.length; i++) {
       const el = rotEls[i] as HTMLElement;
       if (!(el instanceof HTMLElement)) continue;
+      if (gestureDraws(el, "rotate")) continue;
       const rot = el.style.getPropertyValue(ROTATION_PROP);
       if (rot) {
         el.style.setProperty("rotate", composeRotation(el, "var(" + ROTATION_PROP + ", 0deg)"));
@@ -420,9 +430,7 @@ function studioManualEditsRenderRuntime(
   const sourceFileForElement = (element: HTMLElement): string => {
     let current: HTMLElement | null = element;
     while (current) {
-      const sourceFile =
-        current.getAttribute("data-composition-file") ??
-        current.getAttribute("data-composition-src");
+      const sourceFile = current.getAttribute("data-composition-file");
       if (sourceFile) return sourceFile;
       current = current.parentElement;
     }

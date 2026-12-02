@@ -386,6 +386,36 @@ describe("useDomSelection", () => {
       expect(harness.current().domEditSelection).toBeNull();
       harness.cleanup();
     });
+
+    it("does not re-announce selection to the timeline when a save's resync updates styles", async () => {
+      const doc = document.implementation.createHTMLDocument("");
+      const element = doc.body.appendChild(
+        Object.assign(doc.createElement("div"), { id: "headline" }),
+      );
+      const headline = makeSelection("Headline", element);
+      const harness = renderHarness(
+        { activeCompPath: "index.html", projectId: "project-1", refreshKey: 0 },
+        { previewDoc: doc, timelineElements: [timelineElement("headline")] },
+      );
+      try {
+        act(() => harness.current().applyDomSelection(headline));
+        harness.timeline.setSelectedTimelineElementId.mockClear();
+        harness.timeline.setTimelineSelectionSet.mockClear();
+
+        // Style changed on the saved element so the refresh updates domEditSelection rather than
+        // returning early as an unchanged refresh.
+        element.style.clipPath = "inset(0px 40px 0px 0px)";
+        await act(() => harness.current().refreshDomEditSelectionFromPreview(headline));
+
+        expect(harness.current().domEditSelection?.inlineStyles["clip-path"]).toBe(
+          "inset(0px 40px 0px 0px)",
+        );
+        expect(harness.timeline.setSelectedTimelineElementId).not.toHaveBeenCalled();
+        expect(harness.timeline.setTimelineSelectionSet).not.toHaveBeenCalled();
+      } finally {
+        harness.cleanup();
+      }
+    });
   });
 
   it("clears a committed selection when the active composition path changes", () => {
