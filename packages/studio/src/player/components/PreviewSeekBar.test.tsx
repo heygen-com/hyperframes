@@ -113,6 +113,7 @@ describe("Studio Console PreviewSeekBar", () => {
     const markers = host.querySelectorAll<HTMLButtonElement>('[data-testid="preview-seek-marker"]');
     expect(markers).toHaveLength(2);
     expect(markers[1]!.getAttribute("data-marker-kind")).toBe("highlight");
+    expect(host.querySelector('[data-testid="preview-seek-markers"]')).not.toBeNull();
 
     act(() => {
       markers[1]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
@@ -135,6 +136,7 @@ describe("Studio Console PreviewSeekBar", () => {
     );
     const input = host.querySelector("input")!;
     const knob = host.querySelector<HTMLDivElement>('[data-testid="preview-seek-knob"]')!;
+    expect(host.querySelector('[data-testid="preview-seek-markers"]')).toBeNull();
 
     act(() => liveTime.notify(10));
     expect(knob.style.left).toBe("50%");

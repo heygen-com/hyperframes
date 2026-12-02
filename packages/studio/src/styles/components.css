@@ -1190,11 +1190,11 @@
 
 /* ── Studio Console Player Scrubber ────────────────────────────────────────── */
 .hf-scrubber-wrap {
-  padding: 4px 10px 8px;
+  padding: 2px 10px 6px;
 }
 
 .hf-scrubber-deck {
-  padding: 6px 12px;
+  padding: 4px 12px;
   border-radius: 12px;
   background: var(--hf-scrubber-deck-bg);
   border: 1px solid var(--hf-scrubber-deck-border);

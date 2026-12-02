@@ -37,6 +37,7 @@ function MarkerRow({
   onHoverMarker: (marker: ScrubberMarker | null, pct: number) => void;
   onJump: (time: number) => void;
 }) {
+  if (markers.length === 0) return null;
   return (
     <div className="hf-scrubber-markers" data-testid="preview-seek-markers">
       {markers.map((marker) => {
