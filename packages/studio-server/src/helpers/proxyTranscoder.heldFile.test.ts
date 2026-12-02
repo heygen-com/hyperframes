@@ -103,7 +103,8 @@ async function longestPause(work: () => Promise<unknown>): Promise<number> {
 }
 
 function project() {
-  const dir = mkdtempSync(join(tmpdir(), "held-file-"));
+  // The module resolves projects to their long native form; a Windows runner's temp folder is 8.3 short.
+  const dir = realFs.realpathSync.native(mkdtempSync(join(tmpdir(), "held-file-")));
   const source = join(dir, "clip.mov");
   writeFileSync(source, "source-bytes");
   return { dir, source };

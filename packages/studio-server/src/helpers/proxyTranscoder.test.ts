@@ -192,8 +192,9 @@ function copiesIn(cacheDir: string): string[] {
   return readdirSync(cacheDir).filter((name) => !/^\.(?:fast|content)-/.test(name));
 }
 
+// The module resolves projects to their long native form; a Windows runner's temp folder is 8.3 short (RUNNER~1).
 function tmpProject(): string {
-  const dir = mkdtempSync(join(tmpdir(), "hf-proxy-transcoder-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-proxy-transcoder-")));
   tempDirs.push(dir);
   return dir;
 }
@@ -435,7 +436,11 @@ describe("resolveProxy on a source that changes", () => {
     renameSync(`${input}.other`, input);
   };
 
-  it.each([
+  // On Windows the staged copy is held under a deny-write, deny-rename lock, so no other file can take its name or
+  // change its bytes (windowsReadLock.test.ts proves it there); these swaps can only happen elsewhere.
+  const swapsStagedCopy = it.skipIf(process.platform === "win32");
+
+  swapsStagedCopy.each([
     ["stays there", false],
     ["leaves again", true],
   ])(
@@ -455,7 +460,7 @@ describe("resolveProxy on a source that changes", () => {
     },
   );
 
-  it.each([
+  swapsStagedCopy.each([
     ["takes the name of", (path: string) => (rmSync(path), writeFileSync(path, "another file"))],
     ["is written into", (path: string) => writeFileSync(path, "another file")],
   ])("converts nothing when another file %s the copy before it is first read", async (_, put) => {
@@ -522,20 +527,23 @@ describe("resolveProxy on a source that changes", () => {
     },
   );
 
-  it("keeps no piece made while another file had the converter's input's name", async () => {
-    const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);
-    const made = ask();
-    await flush();
-    replaceInput(projectDir);
-    succeed(calls[0]!, "a piece of another file");
-    await answerUntilIdle(calls, (call) => call.proc.emit("close", null, "SIGKILL"));
-    const ended = await made;
-    const left = readdirSync(join(projectDir, ".transcode-cache"));
-    expect(left.filter((name) => name.startsWith(".part-"))).toEqual([]);
-    expect(ended).toEqual(changed);
-  });
+  swapsStagedCopy(
+    "keeps no piece made while another file had the converter's input's name",
+    async () => {
+      const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);
+      const made = ask();
+      await flush();
+      replaceInput(projectDir);
+      succeed(calls[0]!, "a piece of another file");
+      await answerUntilIdle(calls, (call) => call.proc.emit("close", null, "SIGKILL"));
+      const ended = await made;
+      const left = readdirSync(join(projectDir, ".transcode-cache"));
+      expect(left.filter((name) => name.startsWith(".part-"))).toEqual([]);
+      expect(ended).toEqual(changed);
+    },
+  );
 
-  it("publishes nothing when the sound was read from another file", async () => {
+  swapsStagedCopy("publishes nothing when the sound was read from another file", async () => {
     const { calls, projectDir, ask, changed, copies } = await setUp(3 * PIECE_SECONDS + 5, 0);
     const made = ask();
     await answerUntilIdle(calls, (call) => {
@@ -930,7 +938,7 @@ describe("resolveProxy on a long source", () => {
     expect(heard[0]).toEqual({ doneSeconds: PIECE_SECONDS, totalSeconds: LONG_SECONDS });
     expect(heard.at(-1)).toEqual({ doneSeconds: LONG_SECONDS, totalSeconds: LONG_SECONDS });
     expect(calls.at(-1)!.args).toEqual(expect.arrayContaining(["-f", "concat", "-c", "copy"]));
-    expect(copiesIn(cacheDirectory)).toEqual([cachePath.split("/").at(-1)]);
+    expect(copiesIn(cacheDirectory)).toEqual([basename(cachePath)]);
   });
 
   const answerAll = async (calls: SpawnCall[]): Promise<void> => {
@@ -1487,7 +1495,7 @@ describe("resolveProxy", () => {
     expect(existsSync(expectedCachePath)).toBe(true);
     // No leftover temp file next to the final cache entry.
     const cacheDirEntries = copiesIn(join(projectDir, ".transcode-cache"));
-    expect(cacheDirEntries).toEqual([expectedCachePath.split("/").at(-1)]);
+    expect(cacheDirEntries).toEqual([basename(expectedCachePath)]);
   });
 
   it("names the boxed preview copy resolveProxy writes when given the same box", async () => {
