@@ -84,8 +84,7 @@ describe("holdPreviewStage", () => {
       () => null,
       (p) => (port = p),
     );
-    previewEditingClient(iframe);
-    await vi.waitFor(() => expect(port).toBeDefined());
+    await previewEditingClient(iframe).ready;
     port.onmessage = (event: MessageEvent<{ id: number; params: { op: string } }>) => {
       const { id, params } = event.data;
       ops.push(params.op);
@@ -171,8 +170,7 @@ describe("previewStageDrawer", () => {
     );
     const rects = vi.fn();
     const drawer = previewStageDrawer(iframe, rects);
-    previewEditingClient(iframe);
-    await vi.waitFor(() => expect(port).toBeDefined());
+    await previewEditingClient(iframe).ready;
     const replies: Array<() => void> = [];
     port.onmessage = (
       event: MessageEvent<{ id: number; params: { draws: { key: string }[] } }>,

@@ -111,6 +111,7 @@ export interface CaptureOptions {
    * crash mid-render still reports the last known memory state.
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
+  onScreenshotRetry?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
    * NTSC is `{ num: 30000, den: 1001 }`. Captures are scheduled by the

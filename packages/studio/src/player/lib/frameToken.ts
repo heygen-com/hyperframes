@@ -5,19 +5,41 @@ export const PREVIEW_PATH = /^(\/api\/projects\/[^/?#]+)\/preview(?:\/~[\w-]{43}
 
 export const FRAME_TOKEN_DEADLINE_MS = 5_000;
 
-export function fetchFrameToken(frameTokenPath: string): Promise<string | null> {
+function fetchStudioJson(path: string): Promise<Record<string, unknown> | null> {
   const abort = new AbortController();
   const deadline = setTimeout(() => abort.abort(), FRAME_TOKEN_DEADLINE_MS);
   const expired = new Promise<null>((done) =>
     abort.signal.addEventListener("abort", () => done(null)),
   );
-  const lookup = studioApiFetch(frameTokenPath, { signal: abort.signal })
+  const lookup = studioApiFetch(path, { signal: abort.signal })
     .then((res) => (res.ok ? res.json() : null))
-    .then((body: { token?: unknown } | null) =>
-      typeof body?.token === "string" ? body.token : null,
-    )
     .catch(() => null);
   return Promise.race([lookup, expired]).finally(() => clearTimeout(deadline));
+}
+
+export async function fetchFrameToken(frameTokenPath: string): Promise<string | null> {
+  const body = await fetchStudioJson(frameTokenPath);
+  return typeof body?.token === "string" ? body.token : null;
+}
+
+export interface DocumentTicket {
+  ticket: string;
+  secret: string;
+}
+
+export async function fetchDocumentTicket(src: string): Promise<DocumentTicket | null> {
+  const { pathname } = new URL(src, window.location.origin);
+  const project = PREVIEW_PATH.exec(pathname)?.[1];
+  const body = project ? await fetchStudioJson(`${project}/preview-ticket`) : null;
+  const { ticket, secret } = body ?? {};
+  return typeof ticket === "string" && typeof secret === "string" ? { ticket, secret } : null;
+}
+
+export function underDocumentTicket(src: string, ticket: DocumentTicket | null): string {
+  if (!ticket) return src;
+  const url = new URL(src, window.location.origin);
+  url.searchParams.set("hf-doc", ticket.ticket);
+  return url.pathname + url.search + url.hash;
 }
 
 export function previewWithoutFrameToken(href: string): string {
