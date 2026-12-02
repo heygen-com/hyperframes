@@ -318,6 +318,41 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     expect(receivedFiles(projectDir).gone).toBe("scenes/intro.html");
   });
 
+  /** Takes the received page's line out by hand while its content stays kept as received. */
+  function unlistKeptPage(projectDir: string): void {
+    const page = join(projectDir, "scenes", "intro.html");
+    write(
+      join(projectDir, ".hyperframes", "received-content.json"),
+      JSON.stringify({ hashes: [contentHash(page)] }),
+    );
+    write(record(projectDir), JSON.stringify({ files: ["scenes/logo.png"] }));
+  }
+
+  it.each([["scenes/intro.html"], ["scenes"]])(
+    "lists a page holding received content no record lists before Studio deletes %s",
+    async (target) => {
+      const { projectDir, app } = studio();
+      withRecord(projectDir);
+      unlistKeptPage(projectDir);
+      expect((await app.request(fileUrl(target), { method: "DELETE" })).status).toBe(200);
+      expect(existsSync(join(projectDir, "scenes", "intro.html"))).toBe(false);
+      expect(listed(projectDir)).toContain("scenes/intro.html");
+      expect(allowed(projectDir)).toBe(false);
+    },
+  );
+
+  it("keeps a page holding received content no record lists received when Studio moves it", async () => {
+    const { projectDir, app } = studio();
+    withRecord(projectDir);
+    unlistKeptPage(projectDir);
+    expect((await move(app, "scenes/intro.html", "scenes/opening.html")).status).toBe(200);
+    expect(receivedFiles(projectDir)("scenes/opening.html")).toBe(true);
+    expect((await app.request(fileUrl("scenes/opening.html"), { method: "DELETE" })).status).toBe(
+      200,
+    );
+    expect(allowed(projectDir)).toBe(false);
+  });
+
   it("lets a project whose record lists only media keep reading outside files after Studio deletes one", async () => {
     const { projectDir, app } = studio();
     write(join(projectDir, "index.html"), `<img src="../outside/pic.png">`);

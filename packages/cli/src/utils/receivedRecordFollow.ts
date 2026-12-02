@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { realFilePath, resolveWithinProject } from "@hyperframes/studio-server/safe-path";
 import { registryRoot } from "../registry/publication.js";
@@ -7,10 +7,12 @@ import {
   changeReceivedRecordAsync,
   fileIdentity,
   filesListedInFolder,
+  mayHoldLoadedFiles,
   receivedLinesAtOrAbove,
 } from "./privateProjectFile.js";
 import { contentHash, contentHashAsync, hashable, readReceivedContent } from "./receivedContent.js";
 import { isMediaFontOrImage, isMediaName } from "./receivedRender.js";
+import { walkBudget } from "./walkBudget.js";
 
 type Lines = Map<string, string[]>;
 
@@ -240,18 +242,38 @@ export const dropReceivedLeavers = (change: ReceivedChange): Promise<void> =>
     ),
   );
 
-/** A refused move's new lines go, but for a file another move already put there. */
+/** The content hashes that the records at or above `folder` keep as received. */
+const keptHashesAtOrAbove = (folder: string): Set<string> =>
+  new Set(
+    receivedLinesAtOrAbove(folder).flatMap(({ folder: at }) => [...readReceivedContent(at).hashes]),
+  );
+
+/** Whether `path` is a non-media file whose content a record keeps as received. */
+function holdsKeptContent(path: string): boolean {
+  if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true || isMediaName(path))
+    return false;
+  const hashes = keptHashesAtOrAbove(dirname(path));
+  if (hashes.size === 0) return false;
+  const hash = contentHash(path);
+  return hash !== null && hashes.has(hash);
+}
+
+/**
+ * A refused move's new lines go, but for a path that now holds a received file: one this move put there after all, or
+ * one whose content a record keeps as received, whichever request moved it there.
+ */
 export function dropReceivedArrivals(change: ReceivedChange): Promise<void> {
   const landed = new Set(
     [...change.leaving].flatMap(([folder, lines]) =>
       lines.filter((left) => movedAsPlanned(folder, left)).flatMap((left) => left.landsAt ?? []),
     ),
   );
+  const holdsReceived = (path: string) => landed.has(path) || holdsKeptContent(path);
   return dropLines(
     new Map(
       [...change.arriving].map(([folder, lines]) => [
         folder,
-        lines.filter((line) => !landed.has(join(folder, line))),
+        lines.filter((line) => !holdsReceived(join(folder, line))),
       ]),
     ),
   );
@@ -270,15 +292,54 @@ export async function relistReceivedContent(projectDir: string, paths: string[])
       listedLines.some((line) => line.normalize("NFC") === keyIn(folder, path)),
     );
     if (listed) continue;
-    const hashes = new Set(
-      records.flatMap(({ folder }) => [...readReceivedContent(folder).hashes]),
-    );
+    const hashes = keptHashesAtOrAbove(dirname(path));
     if (hashes.size === 0) continue;
     const hash = await contentHashAsync(path);
     const line = keyIn(root, realFilePath(path));
     if (hash !== null && hashes.has(hash) && !leavesFolder(line)) lines.push(line);
   }
   if (lines.length > 0) await addLines(new Map([[root, lines]]));
+}
+
+const isLoadableFile = (entry: { isFile(): boolean }, path: string) =>
+  entry.isFile() && !isMediaName(path);
+
+/** The non-media files inside the folder `target` that a render could load; null when the walk passes its limits. */
+async function loadableFilesInFolder(projectDir: string, target: string): Promise<string[] | null> {
+  const withinBudget = walkBudget();
+  const files: string[] = [];
+  const pending = [target];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    const listing = await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (listing === null || !withinBudget(listing.length)) return null;
+    for (const entry of listing) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory() && mayHoldLoadedFiles(projectDir, path)) pending.push(path);
+      else if (isLoadableFile(entry, path)) files.push(path);
+    }
+  }
+  return files;
+}
+
+/** The non-media files at or inside `target` that a render could load; null when the walk passes its limits. */
+async function loadableFilesIn(projectDir: string, target: string): Promise<string[] | null> {
+  const stat = await lstat(target).catch(() => null);
+  if (stat?.isDirectory()) return loadableFilesInFolder(projectDir, target);
+  return stat && isLoadableFile(stat, target) ? [target] : [];
+}
+
+/**
+ * Before a Studio move or delete of `target`, lists in the project's own record each file at or inside it that holds
+ * content kept as received and that no record lists, so the request cannot take that content off the project without
+ * a trace. Throws when that cannot be done; the request must then be refused.
+ */
+export async function relistReceivedContentIn(projectDir: string, target: string): Promise<void> {
+  const isFolder = statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
+  if (keptHashesAtOrAbove(isFolder ? target : dirname(target)).size === 0) return;
+  const files = await loadableFilesIn(projectDir, target);
+  if (files === null)
+    throw new Error("Could not check every file in the folder for received content");
+  await relistReceivedContent(projectDir, files);
 }
 
 /** Lists again each file a history undo, redo or restore wrote that holds received content. */
