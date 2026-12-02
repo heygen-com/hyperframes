@@ -139,13 +139,13 @@ describe("disk capture capacity", () => {
 });
 
 describe("diskCaptureRemedy", () => {
-  it("offers --workers 1 when one worker would stream this render", () => {
+  it("offers one worker when one worker would stream this render", () => {
     const remedy = diskCaptureRemedy(DEFAULT_CONFIG, "mp4", 60, 4);
     expect(remedy).toContain("captures with 4 workers");
-    expect(remedy).toContain("re-run this render with --workers 1");
+    expect(remedy).toContain("render it on one worker");
   });
 
-  it("never offers --workers 1 where one worker would still store every frame", () => {
+  it("never offers one worker where one worker would still store every frame", () => {
     const capped = { ...DEFAULT_CONFIG, streamingEncodeDurationCapEnabled: true };
     const cases = [
       [DEFAULT_CONFIG, "mp4", 60, 1, "Free up disk space."],
@@ -163,7 +163,7 @@ describe("diskCaptureRemedy", () => {
     for (const [cfg, format, duration, workers, condition] of cases) {
       const remedy = diskCaptureRemedy(cfg, format, duration, workers);
       expect(remedy).toContain(condition);
-      expect(remedy).not.toContain("--workers 1");
+      expect(remedy).not.toContain("render it on one worker");
     }
   });
 });
@@ -335,7 +335,7 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
 
     const error = await runCaptureStage(makeInput(1, workDir, framesDir)).catch((e: Error) => e);
     expect(String(error)).toMatch(/measured from the first 10 frames.*Free up disk space\./s);
-    expect(String(error)).not.toContain("--workers 1");
+    expect(String(error)).not.toContain("render it on one worker");
     expect(captureFrame).toHaveBeenCalledTimes(10);
     expect(createCaptureSession).toHaveBeenCalledTimes(1);
   });
@@ -446,7 +446,7 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     );
 
     await expect(runCaptureStage(makeInput(2, workDir, framesDir))).rejects.toThrow(
-      /measured from the first 10 frames.*re-run this render with --workers 1/s,
+      /measured from the first 10 frames.*render it on one worker/s,
     );
   });
 });
