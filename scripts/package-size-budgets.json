@@ -52,11 +52,11 @@
     "unpacked": 642146
   },
   "@hyperframes/studio": {
-    "packed": 6589635,
+    "packed": 6700000,
     "unpacked": 26703858
   },
   "@hyperframes/studio-server": {
     "packed": 203563,
-    "unpacked": 779727
+    "unpacked": 827708
   }
 }

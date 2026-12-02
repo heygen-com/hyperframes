@@ -137,8 +137,11 @@ function scopeSelectorOnce(
     }
     return selectorWithoutRootTiming.replace(compositionIdPattern, () => scope);
   }
-  const leading = selectorWithoutRootTiming.match(/^\s*/)?.[0] ?? "";
-  const trailing = selectorWithoutRootTiming.match(/\s*$/)?.[0] ?? "";
+  const leading = selectorWithoutRootTiming.slice(
+    0,
+    selectorWithoutRootTiming.length - selectorWithoutRootTiming.trimStart().length,
+  );
+  const trailing = selectorWithoutRootTiming.slice(selectorWithoutRootTiming.trimEnd().length);
   if (compoundAuthoredRoot) {
     const authoredRootAttr = authoredRootId
       ? `[${AUTHORED_ROOT_ID_ATTR}="${escapeCssAttributeValue(authoredRootId)}"]`
@@ -158,10 +161,31 @@ function normalizeCompositionRootSelector(
 ): string {
   const quotedCompId = escapeRegExp(compositionId);
   const compAttr = String.raw`\[\s*data-composition-id\s*=\s*(?:"${quotedCompId}"|'${quotedCompId}')\s*\]`;
-  const timingAttr = String.raw`\s*\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`;
-  return selector
-    .replace(new RegExp(`${compAttr}(?:${timingAttr})+`, "g"), () => scope)
-    .replace(new RegExp(`(?:${timingAttr})+${compAttr}`, "g"), () => scope);
+  const firstTimingAttr = String.raw`\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`;
+  const timingAttr = String.raw`\s*${firstTimingAttr}`;
+  const rootThenTiming = selector.replace(
+    new RegExp(`${compAttr}(?:${timingAttr})+`, "g"),
+    () => scope,
+  );
+
+  // A pattern that needs the root at the end starts again at every attribute and space of a run with no root.
+  const timingRunThenMaybeRoot = new RegExp(
+    `${firstTimingAttr}(?:${timingAttr})*(${compAttr})?`,
+    "g",
+  );
+  let scoped = "";
+  let kept = 0;
+  for (const run of rootThenTiming.matchAll(timingRunThenMaybeRoot)) {
+    const rootFollows = run[1] !== undefined;
+    if (!rootFollows) continue;
+    let replaceFrom = run.index;
+    while (replaceFrom > kept && rootThenTiming[replaceFrom - 1]?.trim() === "") {
+      replaceFrom -= 1;
+    }
+    scoped += rootThenTiming.slice(kept, replaceFrom) + scope;
+    kept = run.index + run[0].length;
+  }
+  return kept === 0 ? rootThenTiming : scoped + rootThenTiming.slice(kept);
 }
 
 const GLOBAL_AT_RULES = new Set(["keyframes", "-webkit-keyframes", "font-face"]);

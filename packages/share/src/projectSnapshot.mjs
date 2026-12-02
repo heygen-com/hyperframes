@@ -137,7 +137,7 @@ export async function snapshotProject(
       if (kind?.isDirectory()) await walk(full, parents);
       else if (kind?.isFile()) {
         const key = await snapshotKey(full, byContent, fileTick);
-        if (key !== undefined) result.set(path.relative(dir, full), key);
+        if (key !== undefined) result.set(snapshotRelativePath(dir, full), key);
       }
     }
   }
@@ -173,11 +173,11 @@ export async function snapshotFiles(dir, files, { lenientIgnore = false } = {}) 
   const result = new Map();
   const ignored = await ignoreFor(dir, lenientIgnore);
   for (const file of files) {
-    const full = path.join(dir, file);
+    const full = path.join(dir, file.replaceAll("\\", "/"));
     const stat = await fs.lstat(full).catch(() => null);
     if (stat?.isDirectory()) return null;
     const holds = stat?.isFile() && !excludedFromSnapshot(dir, full, ignored);
-    result.set(file, holds ? await snapshotKey(full, false) : undefined);
+    result.set(snapshotRelativePath(dir, full), holds ? await snapshotKey(full, false) : undefined);
   }
   return result;
 }
@@ -204,8 +204,11 @@ export const projectFingerprint = async (projectPath, options) =>
 /** @param {string} dir @param {boolean} lenient */
 const ignoreFor = (dir, lenient) => (lenient ? readChangeIgnore(dir) : readSourceIgnore(dir));
 
+/** @param {string} dir @param {string} full */
+const snapshotRelativePath = (dir, full) => path.relative(dir, full).replaceAll("\\", "/");
+
 /** @param {string} dir @param {string} full @param {(path: string) => boolean} ignored */
 function excludedFromSnapshot(dir, full, ignored) {
-  const relative = path.relative(dir, full);
-  return isOutsideFilm(relative) || ignored(relative.split(path.sep).join("/"));
+  const relative = snapshotRelativePath(dir, full);
+  return isOutsideFilm(relative) || ignored(relative);
 }

@@ -4055,6 +4055,7 @@ async function executeRenderPipeline(input: {
     // all, while the renderer composites their extracted frames separately.
     // Set once the route is known (HDR just below, layered after page-side compositing is decided).
     let routePageMotionBlur: CaptureOptions["pageMotionBlur"];
+    let screenshotRetries = 0;
     const buildCaptureOptions = (): CaptureOptions => ({
       ...captureOptions,
       recordReferenceBackground,
@@ -4095,6 +4096,10 @@ async function executeRenderPipeline(input: {
           chromeGpuProcessSeenLastSample: stats.gpuProcessSeenLastSample,
           chromeMemorySamples: stats.samples,
         });
+      },
+      onScreenshotRetry: () => {
+        screenshotRetries += 1;
+        updateCaptureObservability({ screenshotRetries });
       },
     });
     const buildPrepCaptureOptions = () => stopPrepSessionOnScriptFailure(buildCaptureOptions());

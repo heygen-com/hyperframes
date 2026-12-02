@@ -1623,7 +1623,8 @@ class Engine {
           ...this.keptReplacedHashes(),
         ]),
       );
-      if (this.historyBytes() <= budget || !foldOldest(this.log)) break;
+      if (this.historyBytes() <= budget || this.log.entries.length <= 1 || !foldOldest(this.log))
+        break;
       folded = true;
     }
     if (folded) this.persistLog();
