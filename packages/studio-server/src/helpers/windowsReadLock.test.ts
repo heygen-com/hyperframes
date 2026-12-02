@@ -12,10 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { Readable } from "node:stream";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireWindowsReadLock, LOCK_UNAVAILABLE } from "./windowsReadLock.js";
+import { acquireWindowsReadLock, LOCK_SCRIPT, LOCK_UNAVAILABLE } from "./windowsReadLock.js";
 
 /** The lock module with its real constants and a stand-in for taking the lock. */
 const withLock =
@@ -358,44 +357,73 @@ describe("verified input binding on Windows and error paths", () => {
     }
   });
 
-  // fails without the fix: the unlocked read-back had no deadline, unlike the helper's own hash.
-  it("gives up on an unlocked read-back that stops making progress", async () => {
-    const dir = tempDir();
-    const src = join(dir, "clip.mp4");
-    writeFileSync(src, "verified-bytes");
-    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-      acquireWindowsReadLock: vi.fn(async () => LOCK_UNAVAILABLE),
-      HASH_STALL_TIMEOUT_MS: 50,
-    }));
-    vi.doMock("node:fs/promises", async (importOriginal) => {
-      const real = await importOriginal<typeof import("node:fs/promises")>();
-      const open = async (...args: Parameters<typeof real.open>) => {
-        const file = await real.open(...args);
-        if (String(args[0]).includes(".in-") && args[1] === "r")
-          file.createReadStream = ((options: { signal?: AbortSignal }) =>
-            new Readable({ read() {}, signal: options.signal })) as never;
-        return file;
-      };
-      return { ...real, open, default: { ...real, open } };
-    });
-    const origPlatform = process.platform;
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    try {
-      const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
-      const checked = sourceVersion(statSync(src, { bigint: true }));
-      const made = copyCheckedSource(
-        src,
-        checked,
-        join(dir, ".in-1.mp4"),
-        new AbortController().signal,
-      );
-      await expect(made).rejects.toThrow(
-        "reading the media's copy back stalled without the Windows lock helper",
-      );
-    } finally {
-      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
-    }
+  // fails without the fix: the unlocked read-back had no deadline, and an aborted file stream waits for its outstanding
+  // read, so a held read kept the copy pending past it.
+  it.each(["stops making progress", "is cancelled"] as const)(
+    "answers at once when an unlocked read-back with a held read %s",
+    async (how) => {
+      const dir = tempDir();
+      const src = join(dir, "clip.mp4");
+      writeFileSync(src, "verified-bytes");
+      let releaseRead = () => {};
+      const readHeld = new Promise<void>((done) => (releaseRead = done));
+      let reachedRead = () => {};
+      const reading = new Promise<void>((done) => (reachedRead = done));
+      vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+        acquireWindowsReadLock: vi.fn(async () => LOCK_UNAVAILABLE),
+        HASH_STALL_TIMEOUT_MS: how === "stops making progress" ? 50 : 60_000,
+      }));
+      vi.doMock("node:fs/promises", async (importOriginal) => {
+        const real = await importOriginal<typeof import("node:fs/promises")>();
+        const open = async (...args: Parameters<typeof real.open>) => {
+          const file = await real.open(...args);
+          if (String(args[0]).includes(".in-") && args[1] === "r") {
+            const read = file.read.bind(file);
+            file.read = ((...rest: never[]) => {
+              reachedRead();
+              return readHeld.then(() => read(...rest));
+            }) as never;
+          }
+          return file;
+        };
+        return { ...real, open, default: { ...real, open } };
+      });
+      const origPlatform = process.platform;
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      try {
+        const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+        const checked = sourceVersion(statSync(src, { bigint: true }));
+        const stop = new AbortController();
+        const made = copyCheckedSource(src, checked, join(dir, ".in-1.mp4"), stop.signal);
+        await reading;
+        if (how === "is cancelled") stop.abort();
+        const answered = await Promise.race([
+          made.then(
+            () => "resolved",
+            (error: Error) => error.message,
+          ),
+          new Promise((done) => setTimeout(done, 2_000, "still waiting on the held read")),
+        ]);
+        expect(answered).toBe(
+          how === "stops making progress"
+            ? "reading the media's copy back stalled without the Windows lock helper"
+            : "This operation was aborted",
+        );
+      } finally {
+        releaseRead();
+        Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+      }
+    },
+  );
+
+  // fails without the fix: the helper read the file's header before saying it held the lock, so a stall in that read
+  // looked like a helper that never ran and led to a second, unlocked read.
+  it("says it holds the lock before it reads anything from the file", () => {
+    const opened = LOCK_SCRIPT.indexOf("WriteLine('OPENED')");
+    expect(opened).toBeGreaterThan(LOCK_SCRIPT.indexOf("::Open($p"));
+    expect(opened).toBeLessThan(LOCK_SCRIPT.indexOf("GetAttributes"));
+    expect(opened).toBeLessThan(LOCK_SCRIPT.indexOf("$fs.Read("));
   });
 
   // fails without the fix: a rejected source close skipped releasing what had already been staged.

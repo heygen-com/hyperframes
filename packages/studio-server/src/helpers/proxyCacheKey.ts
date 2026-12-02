@@ -229,31 +229,52 @@ async function unlockedWindowsCopy(
     );
   });
   try {
-    if ((await hashWithinStall(reread, signal)) !== bytesHash || !(await isStill())) return null;
+    const { hash, head } = await hashWithinStall(reread, signal);
+    if (hash !== bytesHash || !(await isStill())) return null;
     if (!(await isChecked())) return null;
-    const head = await readOpenHead(reread);
     const openBoundInput = async () =>
       (await isStill()) ? { path: copyPath, close: async () => {} } : null;
     return { unlocked: true, bytesHash, head, isStill, openBoundInput, close: async () => {} };
   } finally {
-    await reread.close();
+    void reread.close().catch(() => {});
   }
 }
 
-async function hashWithinStall(file: FileHandle, signal: AbortSignal): Promise<string> {
+async function hashWithinStall(
+  file: FileHandle,
+  signal: AbortSignal,
+): Promise<{ hash: string; head: Buffer }> {
   const stalled = new AbortController();
+  const stop = AbortSignal.any([signal, stalled.signal]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const kick = () => {
     clearTimeout(timer);
     timer = setTimeout(() => stalled.abort(), HASH_STALL_TIMEOUT_MS);
     timer.unref?.();
   };
+  let head = Buffer.alloc(0);
+  const hashing = hashOf(file, stop, async (chunk) => {
+    kick();
+    if (head.length < 64) head = Buffer.concat([head, chunk.subarray(0, 64 - head.length)]);
+  });
+  // An aborted file stream settles only when its outstanding read returns: answer without waiting for it.
+  const gaveUp = new Promise<never>((_, reject) =>
+    stop.addEventListener(
+      "abort",
+      () =>
+        reject(
+          signal.aborted
+            ? signal.reason
+            : new Error("reading the media's copy back stalled without the Windows lock helper"),
+        ),
+      { once: true },
+    ),
+  );
+  hashing.catch(() => {});
+  gaveUp.catch(() => {});
   kick();
   try {
-    return await hashOf(file, AbortSignal.any([signal, stalled.signal]), async () => kick());
-  } catch (error) {
-    if (!stalled.signal.aborted || signal.aborted) throw error;
-    throw new Error("reading the media's copy back stalled without the Windows lock helper");
+    return { hash: await Promise.race([hashing, gaveUp]), head };
   } finally {
     clearTimeout(timer);
   }
