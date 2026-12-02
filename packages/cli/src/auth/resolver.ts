@@ -6,9 +6,7 @@
  *   4. The API key saved in `~/.hyperframes/credentials`
  *   5. A key a project `.env` set, only when nothing is saved
  *
- * The shell's env key goes first for a host app's gateway, and once HeyGen refused to refresh the login.
- * A project `.env` key never skips the saved store: on a gateway a saved API key wins over it, and a saved login,
- * which a gateway must not receive, stops the command with `ErrGatewayNeedsKey`.
+ * Only the shell's env key goes first for a host app's gateway, and once HeyGen refused to refresh the login.
  * A broken store gives way to a shell key, else surfaces `ErrInvalidStore`.
  * Neither a saved API key nor a project `.env` key replaces an expired login (60s skew).
  */
@@ -120,7 +118,6 @@ function apiKeyWithoutLogin(
   return storedApiKey(credentials, source);
 }
 
-/** On a gateway the saved API key wins over a project `.env` key; a saved login is never sent there. */
 async function gatewayProjectKey(projectKey: ApiKeyCredential): Promise<ApiKeyCredential> {
   const { credentials, source } = await readStore();
   if (credentials.api_key) {

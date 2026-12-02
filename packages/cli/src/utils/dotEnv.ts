@@ -125,7 +125,6 @@ export function projectEnvDir(name: string): string | undefined {
   return set !== undefined && process.env[name] === set.value ? set.sourceDir : undefined;
 }
 
-// Every credential a speech or music provider can work with; the saved HeyGen login or key counts too.
 const SPEECH_PROVIDER_KEYS = [
   "HEYGEN_ACCESS_TOKEN",
   "HEYGEN_API_KEY",
@@ -159,7 +158,6 @@ const competitorsOf = (name: string, savedHeygen: boolean): string[] => [
   ...(savedHeygen && SPEECH_PROVIDER_KEYS.includes(name) ? [SAVED_HEYGEN_CREDENTIAL] : []),
 ];
 
-/** True when `~/.hyperframes/credentials` holds a login or key, or cannot be read. */
 async function savedHeygenCredential(): Promise<boolean> {
   const { readStore } = await import("../auth/store.js");
   try {
