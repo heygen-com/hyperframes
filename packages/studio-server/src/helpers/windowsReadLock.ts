@@ -9,6 +9,9 @@ export interface WindowsReadLock {
 }
 
 const LOCK_START_TIMEOUT_MS = 30_000;
+// Hashing a large clip on slow storage may take minutes; it fails only after this long with no progress line.
+const HASH_STALL_TIMEOUT_MS = 30_000;
+const OPENED_LINE = /^OPENED\r?$/m;
 const LOCK_STOP_TIMEOUT_MS = 2_000;
 const LOCKED_LINE = /^LOCKED ([0-9a-f]{64}) ([A-Za-z0-9+/=]*)\r?\n/m;
 
@@ -17,7 +20,7 @@ const LOCK_SCRIPT = [
   "$ErrorActionPreference='Stop'",
   "$p=$env:HF_LOCK_PATH",
   "$fs=[System.IO.File]::Open($p,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::Read)",
-  "try{if(([int][System.IO.File]::GetAttributes($p) -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'};$h=New-Object byte[] 64;$n=0;while($n -lt 64){$r=$fs.Read($h,$n,64-$n);if($r -le 0){break};$n+=$r};$fs.Position=0;$sha=[System.Security.Cryptography.SHA256]::Create();try{$hash=[BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()};$b64=[Convert]::ToBase64String($h,0,$n);[Console]::Out.WriteLine('LOCKED '+$hash+' '+$b64);[Console]::Out.Flush();$null=[Console]::In.ReadLine()}finally{$fs.Dispose()}",
+  "try{if(([int][System.IO.File]::GetAttributes($p) -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'};$h=New-Object byte[] 64;$n=0;while($n -lt 64){$r=$fs.Read($h,$n,64-$n);if($r -le 0){break};$n+=$r};[Console]::Out.WriteLine('OPENED');[Console]::Out.Flush();$fs.Position=0;$sha=[System.Security.Cryptography.SHA256]::Create();try{$buf=New-Object byte[] 4194304;$done=0;$last=[DateTime]::UtcNow;while(($r=$fs.Read($buf,0,$buf.Length)) -gt 0){$null=$sha.TransformBlock($buf,0,$r,$null,0);$done+=$r;if(([DateTime]::UtcNow-$last).TotalMilliseconds -ge 1000){[Console]::Out.WriteLine('HASHED '+$done);[Console]::Out.Flush();$last=[DateTime]::UtcNow}};$null=$sha.TransformFinalBlock($buf,0,0);$hash=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()};$b64=[Convert]::ToBase64String($h,0,$n);[Console]::Out.WriteLine('LOCKED '+$hash+' '+$b64);[Console]::Out.Flush();$null=[Console]::In.ReadLine()}finally{$fs.Dispose()}",
 ].join(";");
 
 function closeChild(child: ChildProcess): Promise<void> {
@@ -51,6 +54,14 @@ function waitForLockReady(
   return new Promise((resolve) => {
     let stdout = "";
     let settled = false;
+    let opened = false;
+    let timer = setTimeout(() => finish(null), LOCK_START_TIMEOUT_MS);
+    timer.unref();
+    const restartTimer = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(null), ms);
+      timer.unref();
+    };
     const finish = (ready: { bytesHash: string; head: Buffer } | null) => {
       if (settled) return;
       settled = true;
@@ -66,10 +77,11 @@ function waitForLockReady(
     const onData = (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
       const match = LOCKED_LINE.exec(stdout);
-      if (match) finish({ bytesHash: match[1]!, head: Buffer.from(match[2]!, "base64") });
+      if (match) return finish({ bytesHash: match[1]!, head: Buffer.from(match[2]!, "base64") });
+      // The start deadline covers taking the lock; once it is held, any output is hashing progress.
+      opened ||= OPENED_LINE.test(stdout);
+      if (opened) restartTimer(HASH_STALL_TIMEOUT_MS);
     };
-    const timer = setTimeout(onFail, LOCK_START_TIMEOUT_MS);
-    timer.unref();
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", onData);
     child.once("error", onFail);

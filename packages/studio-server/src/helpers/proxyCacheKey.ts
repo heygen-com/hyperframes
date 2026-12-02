@@ -123,9 +123,8 @@ export async function copyCheckedSource(
 ): Promise<StagedCopy | null> {
   const file = await open(sourcePath, "r");
   let copy: FileHandle | undefined;
-  let winLock: WindowsReadLock | null = null;
-  let staged: StagedCopy | null = null;
-  try {
+  let winLock = null as WindowsReadLock | null;
+  const stage = async (): Promise<StagedCopy | null> => {
     const isChecked = async () => (await openVersion(file)) === checked;
     if (!(await isChecked())) return null;
     const written = (copy = await open(copyPath, "wx+", 0o600));
@@ -138,14 +137,14 @@ export async function copyCheckedSource(
       winLock = await acquireWindowsReadLock(copyPath, signal);
       if (!winLock || winLock.bytesHash !== bytesHash || !(await isChecked())) return null;
       const heldLock = winLock;
-      return (staged = {
+      return {
         bytesHash,
         head: heldLock.head,
         isStill: async () => heldLock.isHeld(),
         openBoundInput: async () =>
           heldLock.isHeld() ? { path: copyPath, close: async () => {} } : null,
         close: () => heldLock.release(),
-      });
+      };
     }
     const version = await openVersion(written);
     const { dev, ino } = await written.stat({ bigint: true });
@@ -157,14 +156,24 @@ export async function copyCheckedSource(
     if (!(await isChecked())) return null;
     const head = await readOpenHead(written);
     const openBoundInput = makeBoundOpener(copyPath, written, dev, ino, version);
-    return (staged = { bytesHash, head, isStill, openBoundInput, close: () => written.close() });
-  } finally {
-    await file.close();
-    if (!staged) {
-      await copy?.close().catch(() => {});
-      await winLock?.release();
-    }
+    return { bytesHash, head, isStill, openBoundInput, close: () => written.close() };
+  };
+  const outcome = await stage().then(
+    (staged) => ({ staged }),
+    (error: unknown) => ({ staged: null, error }),
+  );
+  const closed = await file.close().then(
+    () => ({}),
+    (error: unknown) => ({ error }),
+  );
+  // A staged copy is handed off only when the source closed cleanly; otherwise the caller never gets it.
+  if (!outcome.staged || "error" in closed) {
+    await copy?.close().catch(() => {});
+    await winLock?.release();
   }
+  if ("error" in outcome) throw outcome.error;
+  if ("error" in closed) throw closed.error;
+  return outcome.staged;
 }
 
 async function openVersion(file: FileHandle): Promise<string> {

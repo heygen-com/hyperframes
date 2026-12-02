@@ -161,6 +161,112 @@ describe("verified input binding on Windows and error paths", () => {
     expect(lock!.isHeld()).toBe(false);
   });
 
+  // fails without the fix: the 30-second start deadline also covered hashing, so a slow large clip always failed.
+  it("waits for a hash that keeps making progress and gives up on one that stalls", async () => {
+    vi.useFakeTimers();
+    const hash = createHash("sha256").update("verified-bytes").digest("hex");
+    const b64 = Buffer.from("verified-bytes").toString("base64");
+    const child = () =>
+      Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdin: { end: vi.fn() },
+        kill: vi.fn(),
+      });
+    const slow = child();
+    const stalled = child();
+    const children = [slow, stalled];
+    vi.resetModules();
+    vi.doMock("node:child_process", () => ({
+      spawn: () => children.shift(),
+      default: { spawn: () => children.shift() },
+    }));
+    try {
+      const { acquireWindowsReadLock: acquire } = await import("./windowsReadLock.js");
+      let lock: Awaited<ReturnType<typeof acquire>> | undefined;
+      void acquire("C:\\tmp\\.in-slow.mp4").then((l) => (lock = l));
+      slow.stdout.emit("data", Buffer.from("OPENED\r\n"));
+      for (let i = 1; i <= 4; i++) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        slow.stdout.emit("data", Buffer.from(`HASHED ${i}\r\n`));
+      }
+      expect(lock).toBeUndefined();
+      slow.stdout.emit("data", Buffer.from(`LOCKED ${hash} ${b64}\r\n`));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lock?.bytesHash).toBe(hash);
+
+      let stalledLock: Awaited<ReturnType<typeof acquire>> | undefined;
+      void acquire("C:\\tmp\\.in-stalled.mp4").then((l) => (stalledLock = l));
+      stalled.stdout.emit("data", Buffer.from("OPENED\r\nHASHED 1\r\n"));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(stalledLock).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(stalled.stdin.end).toHaveBeenCalledTimes(1);
+      stalled.emit("close", 1, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stalledLock).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a rejected source close skipped releasing what had already been staged.
+  it("releases the staged copy and surfaces the error when closing the source fails", async () => {
+    const dir = tempDir();
+    const src = join(dir, "clip.mp4");
+    writeFileSync(src, "verified-bytes");
+    const stagedClose = vi.fn();
+    const failSourceClose = { on: false };
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...real,
+        open: async (...args: Parameters<typeof real.open>) => {
+          const handle = await real.open(...args);
+          const close = handle.close.bind(handle);
+          const name = String(args[0]);
+          // Node calls close again on a closed handle (fd -1); only a real close counts.
+          handle.close = async () => {
+            const open = handle.fd >= 0;
+            await close();
+            if (open && name.includes(".in-")) stagedClose();
+            else if (open && name === src && failSourceClose.on) throw new Error("EIO on close");
+          };
+          return handle;
+        },
+      };
+    });
+    const release = vi.fn(async () => {});
+    vi.doMock("./windowsReadLock.js", () => ({
+      acquireWindowsReadLock: vi.fn(async () => ({
+        bytesHash: createHash("sha256").update("verified-bytes").digest("hex"),
+        head: Buffer.from("verified-bytes"),
+        isHeld: () => true,
+        release,
+      })),
+    }));
+    const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+    const checked = sourceVersion(statSync(src, { bigint: true }));
+    failSourceClose.on = true;
+    await expect(
+      copyCheckedSource(src, checked, join(dir, ".in-posix.mp4"), new AbortController().signal),
+    ).rejects.toThrow("EIO on close");
+    expect(stagedClose).toHaveBeenCalledTimes(1);
+
+    const origPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      await expect(
+        copyCheckedSource(src, checked, join(dir, ".in-win.mp4"), new AbortController().signal),
+      ).rejects.toThrow("EIO on close");
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+    }
+  });
+
   // fails without the fix: a freshly opened bound descriptor leaked if its identity stat rejected.
   it.skipIf(process.platform === "win32")(
     "closes the freshly opened bound descriptor when its identity stat rejects",
