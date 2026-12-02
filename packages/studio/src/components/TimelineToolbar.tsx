@@ -126,6 +126,13 @@ function isKeyframeable(element: TimelineElement | undefined): boolean {
   return element?.tag !== "audio";
 }
 
+function splitTooltip(canSplit: boolean, splittable: boolean, shortcut: string) {
+  if (canSplit) return { label: "Split at playhead", shortcut };
+  return {
+    label: splittable ? "Move the playhead inside the clip to split" : "Select a clip to split",
+  };
+}
+
 function useKeyframeToggle(session?: DomEditSessionSlice) {
   const currentTime = usePlayerStore((s) => s.currentTime);
   const selectedElementId = usePlayerStore((s) => s.selectedElementId);
@@ -232,11 +239,8 @@ export const TimelineToolbar = memo(function TimelineToolbar({
           <div aria-hidden="true" className="mx-1 h-4 w-px bg-neutral-800" />
           <LinkedSelectionToggle />
           <Tooltip
-            label={
-              timelineSnapEnabled
-                ? `Snapping on (${keyHint("timelineSnap", keys)})`
-                : `Snapping off (${keyHint("timelineSnap", keys)})`
-            }
+            label={timelineSnapEnabled ? "Snapping on" : "Snapping off"}
+            shortcut={keyHint("timelineSnap", keys)}
           >
             <button
               type="button"
@@ -290,18 +294,19 @@ export const TimelineToolbar = memo(function TimelineToolbar({
                       ? "Select an animated element to add keyframes"
                       : keyframeIsMotionPath
                         ? keyframeWillExtend
-                          ? `Extend motion path to playhead (${kf})`
+                          ? "Extend motion path to playhead"
                           : keyframeState === "active"
-                            ? `Remove waypoint from motion path (${kf})`
-                            : `Add waypoint to motion path (${kf})`
+                            ? "Remove waypoint from motion path"
+                            : "Add waypoint to motion path"
                         : keyframeState === "active"
-                          ? `Remove keyframe at playhead (${kf})`
+                          ? "Remove keyframe at playhead"
                           : keyframeState === "inactive"
                             ? keyframeWillExtend
-                              ? `Add keyframe at playhead, extends animation (${kf})`
-                              : `Add keyframe at playhead (${kf})`
-                            : `Add keyframe (${kf})`
+                              ? "Add keyframe at playhead, extends animation"
+                              : "Add keyframe at playhead"
+                            : "Add keyframe"
                 }
+                shortcut={keyframePathEndpoint || !onToggleKeyframe ? undefined : kf}
               >
                 <button
                   type="button"
@@ -395,13 +400,7 @@ export const TimelineToolbar = memo(function TimelineToolbar({
                 splittable && currentTime > el.start && currentTime < el.start + el.duration;
               return (
                 <Tooltip
-                  label={
-                    canSplit
-                      ? `Split at playhead (${splitShortcut ?? keyHint("split", keys)})`
-                      : splittable
-                        ? "Move the playhead inside the clip to split"
-                        : "Select a clip to split"
-                  }
+                  {...splitTooltip(canSplit, splittable, splitShortcut ?? keyHint("split", keys))}
                 >
                   <button
                     type="button"
@@ -505,10 +504,9 @@ export const TimelineToolbar = memo(function TimelineToolbar({
           </Tooltip>
           <Tooltip
             label={
-              canZoomSelection
-                ? `Zoom to selected clips (${keyHint("zoomSelection", keys)})`
-                : "Select a clip to zoom the timeline"
+              canZoomSelection ? "Zoom to selected clips" : "Select a clip to zoom the timeline"
             }
+            shortcut={canZoomSelection ? keyHint("zoomSelection", keys) : undefined}
           >
             <button
               type="button"

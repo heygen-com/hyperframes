@@ -713,6 +713,39 @@ describe("runCaptureSegmentedStage", () => {
     expect(next).toBe(2);
   });
 
+  it("retries a segment once on a fresh session after a transient Page.captureScreenshot refusal", async () => {
+    let next = 0;
+    const captured: number[] = [];
+    let failed = false;
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 4 }),
+      segmentFrames: 2,
+      segmentDir: join(fixtureRoot, "retry-screenshot-refusal"),
+      sessionFactory: { create: async () => fakeSession(next++) },
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async (_s: unknown, i: number) => {
+          if (i === 2 && !failed) {
+            failed = true;
+            throw new Error(
+              "Protocol error (Page.captureScreenshot): Unable to capture screenshot",
+            );
+          }
+          captured.push(i);
+          return { buffer: Buffer.alloc(1) };
+        }),
+        concat: mock(async () => ({ success: true as const })),
+        closeSession: mock(async () => {}),
+        removeFile: () => {},
+      },
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) throw new Error("unreachable");
+    expect(result.segmentRetries).toBe(1);
+    expect(captured).toEqual([0, 1, 2, 3]);
+    expect(next).toBe(2);
+  });
+
   it("does not retry a non-target-loss failure", async () => {
     let next = 0;
     await expect(

@@ -1,15 +1,20 @@
 // Coordinates sealed preview keyboard focus, armed Delete/nudge handles, and Studio shortcut forwarding.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ArmCanvasKeysParams,
   CanvasKeyActionEvent,
   CanvasKeyNudgeCombo,
   EditingElementHandle,
+  EditingKeyEvent,
 } from "@hyperframes/core/runtime/editing-port";
 import { resetKeyframesMayClaim } from "../../hooks/appHotkeysDispatch";
 import { membersForDelete } from "../../hooks/domEditDeleteMembers";
 import { noteFrameRemovedHandles } from "../../hooks/previewTimingPatch";
-import { useStudioKeys, type StudioKeys } from "../../player/components/studioShortcuts";
+import {
+  getStudioKeys,
+  useStudioKeys,
+  type StudioKeys,
+} from "../../player/components/studioShortcuts";
 import {
   previewEditingClient,
   previewFrameOpaque,
@@ -17,8 +22,10 @@ import {
   samePreviewLoad,
 } from "../../player/lib/previewChannel";
 import {
+  cancelFromSealedCanvas,
   hasSealedCanvasKeyboardHold,
   holdSealedCanvasKeyboard,
+  onSealedCanvasCancel,
 } from "../../player/lib/sealedFrameKeyboard";
 import { usePlayerStore } from "../../player/store/playerStore";
 import type { DomEditSelection } from "./domEditing";
@@ -55,6 +62,7 @@ export interface UseSealedCanvasKeysParams {
   allowCanvasMovement: boolean;
   readOnly: boolean;
   inlineTextEditing: boolean;
+  holdsPress: () => boolean;
   onDeleteSelection?: CanvasDeleteHandler;
   applyRuntimeNudge: (step: RuntimeNudgeStep) => void;
   onNudgeSavingChangeRef: React.MutableRefObject<((saving: boolean) => void) | undefined>;
@@ -199,6 +207,16 @@ function focusSealedIframe(iframe: HTMLIFrameElement): void {
 type CanvasActionHandler = (event: CanvasKeyActionEvent) => void;
 const actionRoutes = new WeakMap<object, Map<number, CanvasActionHandler>>();
 
+const personActedJustNow = () => navigator.userActivation?.isActive === true;
+
+export { cancelFromSealedCanvas, onSealedCanvasCancel };
+
+function isBareCancelEscape(key: EditingKeyEvent): boolean {
+  if (key.type !== "keydown" || key.key !== "Escape" || getStudioKeys().cancel !== "Escape")
+    return false;
+  return !key.altKey && !key.ctrlKey && !key.metaKey && !key.shiftKey;
+}
+
 /** One action listener per frame load, routing by arm revision; a Delete for no known arm rolls back. */
 function canvasActionRoute(iframe: HTMLIFrameElement): Map<number, CanvasActionHandler> {
   const client = previewEditingClient(iframe);
@@ -206,7 +224,7 @@ function canvasActionRoute(iframe: HTMLIFrameElement): Map<number, CanvasActionH
   if (known) return known;
   const sessions = new Map<number, CanvasActionHandler>();
   client.onCanvasKeyAction((event) => {
-    const handler = sessions.get(event.revision);
+    const handler = personActedJustNow() ? sessions.get(event.revision) : undefined;
     if (handler) handler(event);
     else if (event.action === "delete") resolveAction(iframe, event.actionId, "rollback");
   });
@@ -221,6 +239,10 @@ function forwardSealedKeys(
 ): () => void {
   return previewEditingClient(iframe).onKey((key) => {
     if (!sameLoad() || !hasSealedCanvasKeyboardHold(iframe)) return;
+    if (!personActedJustNow()) {
+      if (isBareCancelEscape(key)) cancelFromSealedCanvas(iframe);
+      return;
+    }
     (overlayRef.current ?? window).dispatchEvent(
       new KeyboardEvent(key.type, {
         key: key.key,
@@ -237,11 +259,21 @@ function forwardSealedKeys(
   });
 }
 
-function startSealedCanvasSession(input: {
+interface SealedCanvasSession {
   iframe: HTMLIFrameElement;
-  overlayRef: React.RefObject<HTMLDivElement | null>;
+  sameLoad: () => boolean;
+  sessions: Map<number, CanvasActionHandler>;
+  revisions: Set<number>;
+  stopKeys: () => void;
+  releaseHold: () => void;
+  revision: number;
+  nudgeKey: string;
+  closed: boolean;
+}
+
+interface ArmSessionInput {
   armedReadyRef: React.MutableRefObject<boolean>;
-  pointerDownRef: React.RefObject<boolean>;
+  studioHoldsPress: () => boolean;
   onDeleteRef: React.RefObject<CanvasDeleteHandler | undefined>;
   applyNudgeRef: React.RefObject<(step: RuntimeNudgeStep) => void>;
   selection: DomEditSelection;
@@ -250,13 +282,67 @@ function startSealedCanvasSession(input: {
   allowNudge: boolean;
   allowDelete: boolean;
   resetMayClaim: boolean;
-}): () => void {
-  const { iframe, armedReadyRef, pointerDownRef, onDeleteRef, applyNudgeRef, selection } = input;
+}
+
+function openSealedCanvasSession(
+  iframe: HTMLIFrameElement,
+  overlayRef: React.RefObject<HTMLDivElement | null>,
+): SealedCanvasSession {
+  const sameLoad = samePreviewLoad(iframe);
+  return {
+    iframe,
+    sameLoad,
+    sessions: canvasActionRoute(iframe),
+    revisions: new Set<number>(),
+    stopKeys: forwardSealedKeys(iframe, overlayRef, sameLoad),
+    releaseHold: holdSealedCanvasKeyboard(iframe),
+    revision: 0,
+    nudgeKey: "",
+    closed: false,
+  };
+}
+
+function canReuseSession(
+  session: SealedCanvasSession | null,
+  iframe: HTMLIFrameElement,
+): session is SealedCanvasSession {
+  return Boolean(session && session.iframe === iframe && session.sameLoad());
+}
+
+function retireRevision(session: SealedCanvasSession, revision: number): void {
+  if (revision === 0) return;
+  session.sessions.delete(revision);
+  session.revisions.delete(revision);
+}
+
+function focusIfHeld(iframe: HTMLIFrameElement, studioHoldsPress: () => boolean): void {
+  if (!studioHoldsPress() && hasSealedCanvasKeyboardHold(iframe)) focusSealedIframe(iframe);
+}
+
+function finishArmReply(
+  session: SealedCanvasSession,
+  revision: number,
+  previousRevision: number,
+  res: { armed: boolean } | null,
+  armedReadyRef: React.MutableRefObject<boolean>,
+  studioHoldsPress: () => boolean,
+): void {
+  // Only retire the prior revision once the frame confirmed it processed this one.
+  if (res !== null) retireRevision(session, previousRevision);
+  if (session.closed || !session.sameLoad() || session.revision !== revision) return;
+  const armed = Boolean(res?.armed);
+  armedReadyRef.current = armed;
+  if (armed) focusIfHeld(session.iframe, studioHoldsPress);
+}
+
+function armSealedCanvasSession(session: SealedCanvasSession, input: ArmSessionInput): void {
+  const { iframe, sameLoad, sessions, revisions } = session;
+  const { armedReadyRef, studioHoldsPress, onDeleteRef, applyNudgeRef, selection } = input;
+  const previousRevision = session.revision;
   const revision = ++lastCanvasKeyRevision;
-  armedReadyRef.current = false;
   const { params, armedDeletes } = buildArmParams({
     revision,
-    focus: !pointerDownRef.current,
+    focus: !studioHoldsPress(),
     selection,
     groupSelections: input.groupSelections,
     studioKeys: input.studioKeys,
@@ -264,16 +350,22 @@ function startSealedCanvasSession(input: {
     allowDelete: input.allowDelete,
     resetMayClaim: input.resetMayClaim,
   });
-  const sameLoad = samePreviewLoad(iframe);
-  const releaseHold = holdSealedCanvasKeyboard(iframe);
-  const sessions = canvasActionRoute(iframe);
-  let live = true;
-  // A Delete pressed under this arm saves even when it lands after the session ends, as it would unsealed.
+  const nudgeKey = params.nudge ? params.nudge.handles.join("\u0000") : "";
+  session.revision = revision;
+  session.nudgeKey = nudgeKey;
+  revisions.add(revision);
+  // A Delete pressed under this arm saves even when it lands after a re-arm or disarm, as unsealed.
   sessions.set(revision, (event) => {
     if (!sameLoad()) return;
     if (event.action === "delete")
       return runDeleteAction(iframe, onDeleteRef.current, armedDeletes, event);
-    if (!live || !hasSealedCanvasKeyboardHold(iframe)) return;
+    if (
+      session.closed ||
+      !nudgeKey ||
+      session.nudgeKey !== nudgeKey ||
+      !hasSealedCanvasKeyboardHold(iframe)
+    )
+      return;
     applyNudgeRef.current({
       handles: event.handles,
       totalDx: event.totalDx,
@@ -282,25 +374,64 @@ function startSealedCanvasSession(input: {
       baseGsap: event.baseGsap,
     });
   });
-  const stopKeys = forwardSealedKeys(iframe, input.overlayRef, sameLoad);
-  void previewRequest(iframe, "arm-canvas-keys", params).then((res) => {
-    if (!live || !sameLoad() || !res?.armed) return;
-    armedReadyRef.current = true;
-    if (!pointerDownRef.current && hasSealedCanvasKeyboardHold(iframe)) focusSealedIframe(iframe);
-  });
-  return () => {
-    live = false;
-    armedReadyRef.current = false;
-    stopKeys();
-    releaseHold();
-    // The frame posts this arm's actions before it answers the disarm, so its answer ends them.
-    const disarmed =
-      sameLoad() && iframe.isConnected && previewFrameOpaque(iframe)
-        ? previewRequest(iframe, "arm-canvas-keys", disarmParams(++lastCanvasKeyRevision))
-        : null;
-    const end = () => sessions.delete(revision);
-    void Promise.resolve(disarmed).then(end, end);
+  void previewRequest(iframe, "arm-canvas-keys", params).then(
+    (res) =>
+      finishArmReply(session, revision, previousRevision, res, armedReadyRef, studioHoldsPress),
+    () => {
+      if (!session.closed && session.revision === revision) armedReadyRef.current = false;
+    },
+  );
+}
+
+function closeSealedCanvasSession(
+  session: SealedCanvasSession,
+  armedReadyRef: React.MutableRefObject<boolean>,
+): void {
+  session.closed = true;
+  armedReadyRef.current = false;
+  session.stopKeys();
+  session.releaseHold();
+  const { iframe, sameLoad, sessions, revisions } = session;
+  // The frame posts this arm's actions before it answers the disarm, so its answer ends them.
+  const disarmed =
+    sameLoad() && iframe.isConnected && previewFrameOpaque(iframe)
+      ? previewRequest(iframe, "arm-canvas-keys", disarmParams(++lastCanvasKeyRevision))
+      : null;
+  const end = () => {
+    for (const rev of revisions) sessions.delete(rev);
+    revisions.clear();
   };
+  void Promise.resolve(disarmed).then(end, end);
+}
+
+function clearActiveSession(
+  activeSessionRef: React.MutableRefObject<SealedCanvasSession | null>,
+  armedReadyRef: React.MutableRefObject<boolean>,
+): void {
+  const active = activeSessionRef.current;
+  if (!active) return;
+  activeSessionRef.current = null;
+  closeSealedCanvasSession(active, armedReadyRef);
+}
+
+function syncSealedCanvasSession(
+  activeSessionRef: React.MutableRefObject<SealedCanvasSession | null>,
+  iframe: HTMLIFrameElement | null,
+  overlayRef: React.RefObject<HTMLDivElement | null>,
+  canArm: boolean,
+  selection: DomEditSelection | null,
+  armInput: Omit<ArmSessionInput, "selection">,
+): void {
+  const armed = canArm && selection !== null && iframe !== null && previewFrameOpaque(iframe);
+  if (!armed) return clearActiveSession(activeSessionRef, armInput.armedReadyRef);
+  let session = activeSessionRef.current;
+  if (!canReuseSession(session, iframe)) {
+    clearActiveSession(activeSessionRef, armInput.armedReadyRef);
+    armInput.armedReadyRef.current = false;
+    session = openSealedCanvasSession(iframe, overlayRef);
+    activeSessionRef.current = session;
+  }
+  armSealedCanvasSession(session, { ...armInput, selection });
 }
 
 let lastCanvasKeyRevision = 0;
@@ -327,9 +458,13 @@ function useCanvasFocusOwnership(
   overlayRef: React.RefObject<HTMLDivElement | null>,
   armedReadyRef: React.RefObject<boolean>,
   blocked: boolean,
-): { canvasFocused: boolean; pointerDownRef: React.RefObject<boolean> } {
+  holdsPress: () => boolean,
+): { canvasFocused: boolean; studioHoldsPress: () => boolean } {
   const [canvasFocused, setCanvasFocused] = useState(false);
   const pointerDownRef = useRef(false);
+  const holdsPressRef = useRef(holdsPress);
+  holdsPressRef.current = holdsPress;
+  const studioHoldsPress = useCallback(() => pointerDownRef.current || holdsPressRef.current(), []);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -337,18 +472,18 @@ function useCanvasFocusOwnership(
       pointerDownRef.current = inside;
       setCanvasFocused(inside);
     };
+    let focusOnceDropLands = 0;
+    const focusFrameAfterDrop = () => {
+      const iframe = iframeRef.current;
+      if (iframe && armedReadyRef.current && previewFrameOpaque(iframe)) {
+        focusIfHeld(iframe, studioHoldsPress);
+      }
+    };
     const onPointerUp = () => {
       if (!pointerDownRef.current) return;
       pointerDownRef.current = false;
-      const iframe = iframeRef.current;
-      if (
-        iframe &&
-        armedReadyRef.current &&
-        previewFrameOpaque(iframe) &&
-        hasSealedCanvasKeyboardHold(iframe)
-      ) {
-        focusSealedIframe(iframe);
-      }
+      window.clearTimeout(focusOnceDropLands);
+      focusOnceDropLands = window.setTimeout(focusFrameAfterDrop);
     };
     const onFocusIn = (event: FocusEvent) => {
       if (!eventInsideCanvas(event, overlayRef.current, iframeRef.current)) setCanvasFocused(false);
@@ -359,15 +494,16 @@ function useCanvasFocusOwnership(
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointerup", onPointerUp, true);
+      window.clearTimeout(focusOnceDropLands);
       document.removeEventListener("focusin", onFocusIn, true);
     };
-  }, [armedReadyRef, iframeRef, overlayRef]);
+  }, [armedReadyRef, iframeRef, overlayRef, studioHoldsPress]);
 
   useEffect(() => {
     if (blocked) setCanvasFocused(false);
   }, [blocked]);
 
-  return { canvasFocused, pointerDownRef };
+  return { canvasFocused, studioHoldsPress };
 }
 
 function useSealedCanvasPermissions(
@@ -394,16 +530,18 @@ export function useSealedCanvasKeys({
   allowCanvasMovement,
   readOnly,
   inlineTextEditing,
+  holdsPress,
   onDeleteSelection,
   applyRuntimeNudge,
   onNudgeSavingChangeRef,
 }: UseSealedCanvasKeysParams): void {
   const armedReadyRef = useRef(false);
-  const { canvasFocused, pointerDownRef } = useCanvasFocusOwnership(
+  const { canvasFocused, studioHoldsPress } = useCanvasFocusOwnership(
     iframeRef,
     overlayRef,
     armedReadyRef,
     readOnly || inlineTextEditing,
+    holdsPress,
   );
   const [nudgeSaving, setNudgeSaving] = useState(false);
   const [nudgeEpoch, setNudgeEpoch] = useState(0);
@@ -425,18 +563,14 @@ export function useSealedCanvasKeys({
   };
 
   const canArm = canvasFocused && selection !== null && !readOnly && !inlineTextEditing;
+  const activeSessionRef = useRef<SealedCanvasSession | null>(null);
 
   useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!canArm || !selection || !iframe || !previewFrameOpaque(iframe)) return;
-    return startSealedCanvasSession({
-      iframe,
-      overlayRef,
+    syncSealedCanvasSession(activeSessionRef, iframeRef.current, overlayRef, canArm, selection, {
       armedReadyRef,
-      pointerDownRef,
+      studioHoldsPress,
       onDeleteRef,
       applyNudgeRef,
-      selection,
       groupSelections,
       studioKeys,
       allowNudge,
@@ -451,9 +585,11 @@ export function useSealedCanvasKeys({
     iframeRef,
     nudgeEpoch,
     overlayRef,
-    pointerDownRef,
     resetMayClaim,
+    studioHoldsPress,
     selection,
     studioKeys,
   ]);
+
+  useEffect(() => () => clearActiveSession(activeSessionRef, armedReadyRef), []);
 }

@@ -33,7 +33,7 @@ npm install -g hyperframes
 | Make a file              | [`render`](#render), [`benchmark`](#benchmark)                                                                                                                                                                                   |
 | Render somewhere else    | [`cloud`](#hyperframes-cloud), [`lambda`](#hyperframes-lambda), [`cloudrun`](#hyperframes-cloudrun)                                                                                                                              |
 | Fix your setup           | [`doctor`](#doctor), [`browser`](#browser), [`update`](#update), [`upgrade`](#upgrade), [`docs`](#docs), [`info`](#info-and-compositions), [`compositions`](#info-and-compositions), [`clean`](#clean)                                                                   |
-| Connect other tools      | [`auth`](#hyperframes-auth), [`billing`](#billing), [`templates`](#templates), [`skills`](#skills), [`usage`](#usage), [`figma`](#figma-and-events), [`events`](#figma-and-events), [`telemetry`](#telemetry), [`feedback`](#feedback)                                                                            |
+| Connect other tools      | [`auth`](#hyperframes-auth), [`billing`](#billing), [`templates`](#templates), [`skills`](#skills), [`usage`](#usage), [`figma`](#figma-and-events), [`events`](#figma-and-events), [`telemetry`](#telemetry), [`memory`](#memory), [`feedback`](#feedback)                                                                            |
 
 `validate`, `inspect`, and `layout` still work but are
 [deprecated](#deprecated-validate-inspect-and-layout). Use `check` instead.
@@ -1167,7 +1167,7 @@ npx hyperframes preview --list           # every running preview
 | Flag                                 | Description                                                                                               |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `--port`                             | Server port (default 3002)                                                                                |
-| `--open` / `--no-open`               | Open a browser, or leave it closed                                                                        |
+| `--open` / `--no-open`               | Open Studio in the browser, or leave it closed (default: see below)                                      |
 | `--background`                       | Keep an embedded preview running after the command exits                                                  |
 | `--foreground`                       | Keep the preview attached even when the shell is non-interactive                                          |
 | `--json`                             | Emit one versioned JSON result for managed start, status, stop, list, and kill-all operations              |
@@ -1183,7 +1183,14 @@ exits straight after.
 Bare `preview` chooses the safest lifecycle for its caller: it stays in the
 foreground in a human interactive terminal, while a non-interactive or agent
 shell starts a managed background preview. Re-running the command for the same
-project reuses the healthy preview. Every start or status result includes the
+project reuses the healthy preview.
+
+A terminal preview opens Studio in your browser every time. A background
+preview opens it only the first time for a project folder on this machine, so
+an agent restarting the preview does not keep pulling a window to the front;
+after that it prints the link. `--open` or `--browser-path` opens it anyway,
+`--no-open` never does, and the `--json` start result reports `browserOpened`.
+The folders already opened are kept in `~/.hyperframes/studio-opened.json`. Every start or status result includes the
 exact Studio project URL as well as the underlying server URL, so agents can
 hand off the intended project without guessing from the port.
 
@@ -1443,12 +1450,12 @@ cover every finding from the full check.
 | Flag                                         | Description                                                                                                                 |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `--json`                                     | One aggregated envelope. Every finding carries a selector, `data-*` identity, source file, bbox, and sample time.           |
-| `--snapshots`                                | Save the five audited frames under `.hyperframes/artifacts/snapshots/`, plus a `finding-NN-<code>.png` crop per finding      |
+| `--snapshots`                                | Save the five audited frames under `.hyperframes/artifacts/snapshots/`, plus a `finding-NN-<code>.png` crop per error finding, at most 12; a contrast crop is cut from its audited frame |
 | `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, with one line saying how many)          |
 | `--samples`                                  | Midpoint samples across the duration (default 9)                                                                            |
 | `--at`                                       | Explicit timestamps in seconds, comma-separated                                                                             |
 | `--at-transitions`                           | Also sample every tween start and end, to catch transient overlaps at transition seams                                       |
-| `--max-transition-samples`                   | Cap the transition-derived samples. When it truncates, the omitted count is reported. Default: unlimited.                    |
+| `--max-transition-samples`                   | Cap the transition-derived samples. When it truncates, the omitted count is reported. Default: 1000.                         |
 | `--range <start,end>`                        | Sample only this interval, in global seconds. Lint stays project-wide; whole-timeline motion, `sweep_static` and craft warnings are skipped. |
 | `--components <selectors>`                   | Report only findings that involve these elements or their descendants. Counts, `ok` and the exit code still cover all.      |
 | `--max-issues`                               | Findings to print or return after static collapse (default 80)                                                              |
@@ -1458,7 +1465,7 @@ cover every finding from the full check.
 | `--budget <ms\|90s\|8m>`                      | Stop the whole check this long after it starts (at least 30s) and report what it found, with `check_budget_reached` naming the phase it was in. For hosts with their own time limit. |
 | `--no-cache`                                  | Run the check even when the project files, flags, CLI and browser are unchanged since the last pass. Without it, an unchanged project returns that pass in about a second, marked as cached; remote scripts and assets are not fetched again for that. A failure is never cached, and a project with `node_modules` or a linked directory is never replayed. |
 | `--no-contrast`                              | Skip the WCAG pass while iterating                                                                                         |
-| `--no-craft`                                 | Skip the craft pass (dead stretches, unread lines, silent film), the longest part of a full check. The report marks it skipped. Use it for a render preflight; keep it on for the full check before a release. |
+| `--no-craft`                                 | Skip the craft pass (dead stretches, blank stretches, unread lines, silent film), the longest part of a full check. The report marks it skipped. Use it for a render preflight; keep it on for the full check before a release. |
 | `--strict`                                   | Exit non-zero on warnings too (default: errors only)                                                                        |
 | `--caption-zone "<x0=..;y0=..;x1=..;y1=..>"` | Opt-in band gate. Flags a text element's DOM box that overlaps the fractional band. Optional `severity` and `seek`.         |
 | `--safe-zone <tiktok\|reels\|shorts\|standard\|off>` | Warn when text, captions included, leaves a safe area: a platform's on 9:16 compositions (default: all three), or `standard` title-safe margins (10% from each edge) on any frame. Never fails `--strict` |
@@ -1524,7 +1531,8 @@ intended overlap with `data-layout-allow-on-face` on the text or an ancestor.
 `layout.faceCheck` in the JSON says whether the pass looked, so no finding reads
 apart from no look: `{ "ran": true, "candidates": 3, "faces": 2 }` counts the
 text-over-video samples examined and the distinct video frames a face was found
-in (`unreadVideos` is added when some files could not be read), and
+in (`unreadVideos` is added when some files could not be read, `unreadTimes` when the
+samples asked for more than 300 video times, which are then read evenly spread), and
 `{ "ran": false, "reason": "..." }` says why it could not.
 
 `canvas_covered` is an error when an opaque element spanning the canvas sits above
@@ -1577,12 +1585,18 @@ edges re-measured to about 0.01 s, and skipped for a `--range` check.
 | `text_below_floor`  | Text under 2.6% of the frame's short side (28 px on 1080) stays on screen 0.5 s or more. One finding per file lists every such element.                                                                    |
 | `first_frame_empty` | Frame 0 paints nothing but the background (no text, image, video, canvas or SVG), or an opaque element covers every other clip and is named. The first frame is the thumbnail on social players.                                                                      |
 | `film_silent`       | A film longer than 15 s has no unmuted `<audio>` and no `<video>` with sound.                                                                                                                             |
+| `blank_span`        | Nothing is visible for 0.5 s or more between two hard cuts: content at full opacity just before and after, and every sample in between renders only the stage colour with nothing under the root rendered, even off the canvas. |
 
 Captions-track text (`data-track-kind="captions"`) and `data-layout-ignore`
 text are exempt from the text rules. `dead_stretch` never counts the film's
 last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
+`blank_span` never counts a blank that opens or ends the film, one beside a fade
+(content below full opacity an 8 fps step outside it), a full-bleed card or cover
+(any rendered background), content moved off the canvas, or a stage with no opaque
+background colour. Mark a deliberate blank between two cuts with
+`data-layout-allow-blank` on any element.
 
 #### Audio findings
 
@@ -1746,7 +1760,7 @@ npx hyperframes keyframes [dir] --selector "#card" --shot card-motion.png
 | `--runtime`          | Filter hint: `gsap`, `css`, `anime`, or `all`                                                                                   |
 | `--json`             | Machine-readable results                                                                                                        |
 | `--shot`             | Write an onion-skin PNG of the real element sampled over the timeline. Pair with `--selector` to focus one element.             |
-| `--samples`          | Onion samples at equal time steps (default 9)                                                                                   |
+| `--samples`          | Onion samples at equal time steps, 1 to 60 (default 9)                                                                          |
 | `--layout`           | `path` — ghosts at real positions plus a path (default) — or `strip`, for in-place or overlapping motion. `strip` is a real per-time pixel filmstrip only when `--selector` targets an SVG element; any other selector (e.g. a DOM/sub-composition host) gets one live frame plus vector position markers instead |
 | `--from`, `--to`     | Sample only this time range, in seconds                                                                                         |
 | `--angle`            | Orbit camera: `front`, `iso`, `top`, `side`, `rear-iso`, or `yaw,pitch` in degrees                                             |
@@ -1810,7 +1824,10 @@ All three still run, and all three print a deprecation line on stderr and set
 `_meta.deprecated: true` in `--json` output. `validate` was the runtime-only
 browser check; `inspect` (and its alias `layout`) was the layout sweep and
 motion-sidecar pass. [`check`](#check) does everything they did, in one browser
-session, and it is where new work should go. Their flags are unchanged — run
+session, and it is where new work should go. `validate` grades contrast the way
+`check` does: text that fails WCAG AA at two or more sampled times in the same
+composition is an error and exits 1; a failure at a single moment stays a warning.
+Pass `--no-contrast` to skip the audit. Their flags are unchanged — run
 `npx hyperframes inspect --help` if you are maintaining automation that still
 calls them.
 
@@ -2442,8 +2459,12 @@ a long render can fill the drive from there. Move it with that variable or
 
 **Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
 the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release (which flips the version row to not-ok) can
-never break your pipeline. Gate on the payload:
+`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
+required checks only: the optional rows (the version check, whisper-cpp, the
+local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
+packages, Docker) carry `optional: true`, print `!` instead of
+`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
+payload:
 
 ```bash
 hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
@@ -2461,15 +2482,17 @@ Find and remove what HyperFrames left on disk.
 npx hyperframes clean --dry-run   # list it, remove nothing
 npx hyperframes clean
 npx hyperframes clean --snapshots # also remove snapshots and saved check reports
+npx hyperframes clean --global    # also sweep machine-wide caches
 npx hyperframes clean --json
 ```
 
-It looks in the current project (not its subfolders) and every project the Studio history knows, and removes:
+By default it looks only in the current project (the one holding the current folder, not its subfolders) and that project's own history, and removes:
 
 - frames and staging folders left by renders that were killed or crashed (a render that is still running keeps its own);
-- work folders of `--debug` renders nothing has written to for six hours;
-- the history of projects that no longer exist;
-- extracted video frames and video proxies nobody has used for an hour (they rebuild on demand).
+- video proxies nobody has used for an hour (they rebuild on demand);
+- video and audio copies older versions left in the project's history.
+
+`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.
@@ -2695,6 +2718,25 @@ installs, and an install that reports nothing cannot be compared against
 anything. Every route counts — `telemetry disable`,
 `HYPERFRAMES_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, and dev builds. See
 [Canary rollouts](/contributing/canary-rollouts).
+
+### `memory`
+
+```bash
+npx hyperframes memory                                    # list what is remembered
+npx hyperframes memory add "Never open Studio in my browser"
+npx hyperframes memory remove 2
+npx hyperframes memory --json
+```
+
+Preferences you want every agent to keep, on every project on this machine, in
+your own words. The HyperFrames skills read the list before they start and add
+to it when you state a lasting preference ("always 9:16", "captions in
+Chinese", "don't open my browser"), so you say it once rather than once per
+project or chat. Items are numbered; `remove <n>` forgets one. The list is kept
+in `~/.hyperframes/memory.json` (or under `HYPERFRAMES_CONFIG_DIR`), never sent
+anywhere, and each item is at most 500 characters. `--json` returns `{ ok,
+path, items }` for `list`, `{ ok, added, item }` for `add` (`added: false` when
+the same words are already there), and `{ ok, removed }` for `remove`.
 
 ### `skills`
 

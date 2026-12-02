@@ -7,6 +7,7 @@ import type { RightPanelTab } from "../utils/studioHelpers";
 import type { PatchTarget } from "../utils/sourcePatcher";
 import type { Composition } from "@hyperframes/sdk";
 import { sdkCutoverPersist, sdkDeletePersist, type PublishSdkSession } from "../utils/sdkCutover";
+import { listStudioProjectFiles } from "../utils/sdkEditTransaction";
 import { runResolverShadow, recordResolverParity } from "../utils/sdkResolverShadow";
 import { useAskAgentModal } from "./useAskAgentModal";
 import { useDomSelection } from "./useDomSelection";
@@ -275,6 +276,7 @@ export function useDomEditSession({
             reloadPreview,
             compositionPath: activeCompPath,
             readProjectFile,
+            ...(projectId ? { listProjectFiles: () => listStudioProjectFiles(projectId) } : {}),
             publishSession: publishSdkSession,
           })
       : undefined,

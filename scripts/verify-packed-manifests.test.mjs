@@ -16,6 +16,7 @@ import {
   listPackedExportContracts,
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
+  listPackedRemoteCssUrls,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
@@ -208,6 +209,38 @@ describe("packed manifest verifier", () => {
       },
     );
   });
+  // fails without the fix: a packed stylesheet could load fonts from a CDN that strict hosts refuse.
+  it("reports packed CSS that loads a file from another server", () => {
+    withPackedFiles(
+      {
+        "dist/style.css":
+          '@font-face{src:url("https://cdn.example/a.woff2")}\n.b{background:url(//cdn.example/b.png)}\n',
+        "src/theme.css": "@import 'https://cdn.example/c.css';\n",
+      },
+      ["dist/style.css", "src/theme.css"],
+      (tarball, files) => {
+        assert.deepEqual(listPackedRemoteCssUrls(tarball, files).sort(), [
+          "dist/style.css:1 loads https://cdn.example/a.woff2",
+          "dist/style.css:2 loads //cdn.example/b.png",
+          "src/theme.css:1 loads https://cdn.example/c.css",
+        ]);
+      },
+    );
+  });
+
+  it("passes packed CSS whose files are relative or inline", () => {
+    withPackedFiles(
+      {
+        "dist/style.css":
+          '@font-face{src:url("./fonts/a.woff2")}\n.b{background:url(data:image/png;base64,AA==)}\n.c{--d:"https://not-a-url-call"}\n',
+      },
+      ["dist/style.css"],
+      (tarball, files) => {
+        assert.deepEqual(listPackedRemoteCssUrls(tarball, files), []);
+      },
+    );
+  });
+
   it("passes explicit relative JavaScript imports whose target is packed", () => {
     withPackedFiles(
       {

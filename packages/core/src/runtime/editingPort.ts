@@ -17,6 +17,12 @@ import {
   type WatchGeometryParams,
 } from "./editing/watchGeometry";
 import {
+  parseWatchPointer,
+  pointerEvent,
+  type EditingPointerEvent,
+  type WatchPointerParams,
+} from "./editing/watchPointer";
+import {
   EDITING_ELEMENT_HANDLE,
   MAX_DESCRIBE_HANDLES,
   MAX_DRAFT_PX,
@@ -33,6 +39,7 @@ import type { EditingLayer, EditingStackingSibling } from "./editingLayers";
 import { parseGsapSet, type GsapSetParams } from "./editing/gsapSet";
 import { parsePatchTweensRequest, type PatchTweensParams } from "./editing/patchTween";
 import { parseDraftEnd, type EditingDraftEnd, type EditingDraftReply } from "./editingDraftEnd";
+import { parseDragChrome, type EditingDragChrome } from "./editing/dragChrome";
 import {
   parseRestoreAttributesRerun,
   parseSoftReload,
@@ -168,6 +175,13 @@ export {
 export type { EditingGestureBase, EditingGestureStart } from "./editingGestureStart";
 export { MAX_CAPTION_TRANSFORM } from "./editing/captionTransform";
 export { MAX_EDIT_ENTRIES } from "./editing/editElement";
+export {
+  MAX_DRAG_CHROME_BYTES,
+  MAX_DRAG_CHROME_NODES,
+  parseDragChrome,
+  type EditingDragChrome,
+  type EditingDragChromeNode,
+} from "./editing/dragChrome";
 export { MAX_FONT_FACES } from "./editing/textStyleReads";
 export {
   MAX_STAGE_CLIP_KEYS,
@@ -234,9 +248,10 @@ export {
 } from "./editingLayers";
 
 export const EDITING_PROTOCOL_VERSION = 1 as const;
-/** Parent to frame, on the window: asks the runtime for the port. */
+export const DRAFT_CHROME = "draft-chrome";
+/** Parent to frame, on the window: the ask every released editor sends; the runtime answers with a fresh port. */
 export const EDITING_CONNECT = "editing-connect";
-/** Frame to parent, on the window: carries the port in its transfer list. */
+/** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
 export const EDITING_PORT = "editing-port";
 
 export const EDITING_REQUEST_KINDS = [
@@ -266,6 +281,7 @@ export const EDITING_REQUEST_KINDS = [
   "color-grading-previews",
   "color-grading-playback",
   "watch-geometry",
+  "watch-pointer",
   "audio-meter",
   "document-markup",
   "set-audio-group-attribute",
@@ -357,10 +373,12 @@ export type EditingDraft =
   | EditingDraftEnd;
 
 type NoParams = Record<string, never>;
+export type FramePresentedParams = { waitMs?: number };
+const MAX_FRAME_PRESENTED_WAIT_MS = 15_000;
 export interface EditingRequests {
   hello: {
     params: NoParams;
-    result: { version: typeof EDITING_PROTOCOL_VERSION; kinds: string[] };
+    result: { version: typeof EDITING_PROTOCOL_VERSION; kinds: string[]; accepts?: string[] };
   };
   "runtime-snapshot": { params: NoParams; result: EditingRuntimeSnapshot };
   /** `waited` is false when the runtime has no seek-completion hook. */
@@ -427,9 +445,9 @@ export interface EditingRequests {
     params: { group?: EditingElementHandle; offset?: number };
     result: { layers: EditingLayer[]; truncated: boolean; missingGroup: boolean };
   };
-  /** Gesture drafts in order, up to MAX_DESCRIBE_HANDLES; `drawn` counts the elements still here. */
+  /** Gesture drafts in order, up to MAX_DESCRIBE_HANDLES, and the chrome painted with them (null clears it). */
   draft: {
-    params: { drafts: EditingDraft[] };
+    params: { drafts: EditingDraft[]; chrome?: EditingDragChrome };
     result: EditingDraftReply & { gsapSetTakesDrafts?: true };
   };
   "gesture-start": {
@@ -455,6 +473,7 @@ export interface EditingRequests {
   "color-grading-previews": ColorGradingPreviewsRequest;
   "color-grading-playback": ColorGradingPlaybackRequest;
   "watch-geometry": { params: WatchGeometryParams; result: { watching: number } };
+  "watch-pointer": { params: WatchPointerParams; result: { watching: boolean } };
   "audio-meter": { params: { on: boolean }; result: { levels: AudioMeterLevels | null } };
   "document-markup": { params: NoParams; result: { html: string; baseURI: string } };
   "set-audio-group-attribute": {
@@ -490,7 +509,7 @@ export interface EditingRequests {
   "text-edit": { params: TextEditParams; result: TextEditResult };
   /** Studio's paused-frame decoding port (`editing/pausedFrames.ts`); false when no runtime can use it. */
   "serve-paused-frames": { params: { channel: MessagePort }; result: { served: boolean } };
-  "frame-presented": { params: NoParams; result: { presented: boolean } };
+  "frame-presented": { params: FramePresentedParams; result: { presented: boolean } };
   "arm-canvas-keys": { params: ArmCanvasKeysParams; result: ArmCanvasKeysResult };
   "resolve-canvas-key-action": {
     params: ResolveCanvasKeyActionParams;
@@ -539,6 +558,23 @@ const hasKeys = (params: unknown, keys: string): params is Record<string, unknow
 
 const noParams = (params: unknown): NoParams | null =>
   params === undefined || (isPlainRecord(params) && Object.keys(params).length === 0) ? {} : null;
+
+function parseFramePresented(params: unknown): FramePresentedParams | null {
+  if (noParams(params)) return {};
+  if (!hasKeys(params, "waitMs")) return null;
+  const { waitMs } = params;
+  const bounded =
+    typeof waitMs === "number" &&
+    Number.isFinite(waitMs) &&
+    waitMs > 0 &&
+    waitMs <= MAX_FRAME_PRESENTED_WAIT_MS;
+  return bounded ? { waitMs } : null;
+}
+
+const clientWaitPastFrameDeadline = (kind: EditingRequestKind, params: unknown): number =>
+  kind === "frame-presented" && isPlainRecord(params) && typeof params.waitMs === "number"
+    ? params.waitMs + 1_000
+    : 0;
 
 const isSelector = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_SELECTOR_LENGTH;
@@ -686,14 +722,22 @@ function gsapSetWithDrafts(params: unknown): GsapSetParams | null {
   if (!isPlainRecord(params) || !("drafts" in params)) return parseGsapSet(params);
   const { drafts, ...set } = params;
   const parsed = parseGsapSet(set);
-  const drawn = draftList({ drafts });
+  const drawn = draftsOnly({ drafts });
   return parsed && drawn ? { ...parsed, drafts: drawn.drafts } : null;
 }
 
 function draftList(params: unknown): EditingParams<"draft"> | null {
+  if (!isPlainRecord(params) || !("chrome" in params)) return draftsOnly(params);
+  const { chrome, ...rest } = params;
+  const drawn = draftsOnly(rest, true);
+  const parsed = parseDragChrome(chrome);
+  return drawn && parsed !== undefined ? { ...drawn, chrome: parsed } : null;
+}
+
+function draftsOnly(params: unknown, chromeOnly = false): { drafts: EditingDraft[] } | null {
   if (!hasKeys(params, "drafts") || !Array.isArray(params.drafts)) return null;
   const { drafts } = params;
-  if (!drafts.length || drafts.length > MAX_DESCRIBE_HANDLES) return null;
+  if ((!drafts.length && !chromeOnly) || drafts.length > MAX_DESCRIBE_HANDLES) return null;
   const parsed = drafts.map(draftEntry);
   return parsed.includes(null) ? null : { drafts: parsed as EditingDraft[] };
 }
@@ -779,6 +823,7 @@ const PARAM_PARSERS: {
   "color-grading-previews": parseColorGradingPreviewsParams,
   "color-grading-playback": parseColorGradingPlaybackParams,
   "watch-geometry": parseWatchGeometry,
+  "watch-pointer": parseWatchPointer,
   "audio-meter": parseAudioMeter,
   "document-markup": noParams,
   "set-audio-group-attribute": parseSetAudioGroupAttribute,
@@ -815,7 +860,7 @@ const PARAM_PARSERS: {
     hasKeys(params, "channel") && params.channel instanceof MessagePort
       ? { channel: params.channel }
       : null,
-  "frame-presented": noParams,
+  "frame-presented": parseFramePresented,
   "arm-canvas-keys": parseArmCanvasKeys,
   "resolve-canvas-key-action": parseResolveCanvasKeyAction,
   "stage-measure": parseStageMeasureParams,
@@ -863,7 +908,7 @@ export class EditingPortError extends Error {
 }
 
 export interface EditingPortClient {
-  /** Settles when the frame's runtime has handed over its port. */
+  /** Settles when the frame's runtime serves the port this client sent it. */
   readonly ready: Promise<void>;
   request<K extends EditingRequestKind>(
     kind: K,
@@ -873,6 +918,7 @@ export interface EditingPortClient {
   /** Calls `listener` with each key the frame forwards for `watch-keys`; returns the unsubscribe. */
   onKey(listener: (key: EditingKeyEvent) => void): () => void;
   onGeometry(listener: (event: EditingGeometryEvent) => void): () => void;
+  onPointerTargets(listener: (event: EditingPointerEvent) => void): () => void;
   onTextEditEnded(listener: (event: TextEditEndedEvent) => void): () => void;
   onTextEditAway(listener: (event: TextEditAwayEvent) => void): () => void;
   onTextEditSelection(listener: (event: TextEditSelectionEvent) => void): () => void;
@@ -899,26 +945,6 @@ function replyOutcome(data: Record<string, unknown>): Outcome {
   return { error: new EditingPortError(error.code as EditingErrorCode, message) };
 }
 
-/** The port this frame handed over, "ready" when its runtime came up, else null. */
-function readHandoff(
-  event: MessageEvent<unknown>,
-  frame: Window | null,
-): MessagePort | "ready" | null {
-  const data = event.data;
-  if (!frame || event.source !== frame || !isPlainRecord(data) || data.source !== "hf-preview") {
-    return null;
-  }
-  if (data.type === "ready") return "ready";
-  return data.type === EDITING_PORT && data.v === EDITING_PROTOCOL_VERSION
-    ? onlyPort(event.ports)
-    : null;
-}
-
-const onlyPort = (ports: readonly MessagePort[]): MessagePort | null =>
-  ports.length === 1 ? (ports[0] ?? null) : null;
-
-const portsTaken = new WeakSet<MessagePort>();
-
 type Pending = {
   resolve: (result: unknown) => void;
   reject: (error: EditingPortError) => void;
@@ -926,19 +952,19 @@ type Pending = {
 };
 
 /**
- * The parent's end of the editing channel for one preview frame load. Asks for
- * the port at once and again on the runtime's `ready`, and takes the first port
- * that frame sends. Replies are data from the frame, so callers validate results.
+ * The parent's end of the editing channel for one preview frame load: `port` is the runtime's own, which the
+ * parent took from the frame's load, or null when that load has none. Replies are data from the frame, so
+ * callers validate results.
  */
 export function createEditingPortClient(options: {
-  iframe: HTMLIFrameElement;
+  port: Promise<MessagePort | null>;
   timeoutMs?: number;
-  host?: Window;
 }): EditingPortClient {
-  const { iframe, timeoutMs = EDITING_REQUEST_TIMEOUT_MS, host = window } = options;
+  const { timeoutMs = EDITING_REQUEST_TIMEOUT_MS } = options;
   const pending = new Map<number, Pending>();
   const keyListeners = new Set<(key: EditingKeyEvent) => void>();
   const geometryListeners = new Set<(event: EditingGeometryEvent) => void>();
+  const pointerListeners = new Set<(event: EditingPointerEvent) => void>();
   const textEditListeners = new Set<(event: TextEditEndedEvent) => void>();
   const awayListeners = new Set<(event: TextEditAwayEvent) => void>();
   const selectionListeners = new Set<(event: TextEditSelectionEvent) => void>();
@@ -946,7 +972,10 @@ export function createEditingPortClient(options: {
   const stageReadyListeners = new Set<(event: StageActReadyEvent) => void>();
   const stageInputListeners = new Set<(event: StageInputEvent) => void>();
   let watchedGeometry = false;
+  let watchedPointer = false;
   let port: MessagePort | null = null;
+  let held: MessagePort | null = null;
+  let unanswered: ReturnType<typeof wallSetTimeout> | undefined;
   let disposed = false;
   let lastId = 0;
   let resolveReady!: () => void;
@@ -969,6 +998,7 @@ export function createEditingPortClient(options: {
   const pushRoutes = [
     pushRoute(keyListeners, (d) => d.v === v && d.event === "key" && keyEvent(d.key)),
     pushRoute(geometryListeners, (d) => geometryEvent(d, v)),
+    pushRoute(pointerListeners, (d) => pointerEvent(d, v)),
     pushRoute(textEditListeners, (d) => textEditEndedEvent(d, v)),
     pushRoute(awayListeners, (d) => textEditAwayEvent(d, v)),
     pushRoute(selectionListeners, (d) => textEditSelectionEvent(d, v)),
@@ -983,36 +1013,33 @@ export function createEditingPortClient(options: {
     if (typeof data.id === "number") return settle(data.id, replyOutcome(data));
     onPush(data);
   };
-  const connect = () => {
-    try {
-      iframe.contentWindow?.postMessage(
-        { source: "hf-parent", type: EDITING_CONNECT, v: EDITING_PROTOCOL_VERSION },
-        "*",
-      );
-    } catch {
-      // The frame is mid-navigation; its runtime's `ready` asks again.
-    }
-  };
-  const onWindowMessage = (event: MessageEvent<unknown>) => {
-    const handoff = readHandoff(event, iframe.contentWindow);
-    if (handoff === "ready") return connect();
-    if (!handoff || portsTaken.has(handoff)) return;
-    portsTaken.add(handoff);
-    port = handoff;
-    host.removeEventListener("message", onWindowMessage);
-    port.onmessage = onReply;
-    resolveReady();
-  };
-  host.addEventListener("message", onWindowMessage);
-  connect();
+  void options.port.then((runtime) => {
+    if (!runtime) return client.dispose();
+    if (disposed) return runtime.close();
+    runtime.onmessage = (event: MessageEvent<unknown>) => {
+      if (port === runtime) return onReply(event);
+      const data = event.data;
+      if (port || !isPlainRecord(data) || data.v !== EDITING_PROTOCOL_VERSION || data.ok !== true)
+        return;
+      port = runtime;
+      wallClearTimeout(unanswered);
+      resolveReady();
+    };
+    held = runtime;
+    // Waits in the port until the runtime serves it; the reply is what makes this client ready.
+    runtime.postMessage({ v: EDITING_PROTOCOL_VERSION, id: ++lastId, kind: "hello", params: {} });
+    unanswered = wallSetTimeout(() => port || client.dispose(), timeoutMs);
+  });
 
-  return {
+  const client: EditingPortClient = {
     ready,
     request(kind, params, requestOptions) {
       if (disposed) return Promise.reject(new EditingPortError("disposed", "client disposed"));
       const id = ++lastId;
       if (kind === "watch-geometry") watchedGeometry = true;
-      const limit = requestOptions?.timeoutMs ?? timeoutMs;
+      if (kind === "watch-pointer") watchedPointer = true;
+      const limit =
+        requestOptions?.timeoutMs ?? Math.max(timeoutMs, clientWaitPastFrameDeadline(kind, params));
       const result = new Promise<unknown>((resolve, reject) => {
         const timer = wallSetTimeout(
           () => settle(id, { error: new EditingPortError("timeout", `${kind} timed out`) }),
@@ -1043,6 +1070,10 @@ export function createEditingPortClient(options: {
       geometryListeners.add(listener);
       return () => geometryListeners.delete(listener);
     },
+    onPointerTargets(listener) {
+      pointerListeners.add(listener);
+      return () => pointerListeners.delete(listener);
+    },
     onTextEditEnded(listener) {
       textEditListeners.add(listener);
       return () => textEditListeners.delete(listener);
@@ -1072,24 +1103,30 @@ export function createEditingPortClient(options: {
       disposed = true;
       keyListeners.clear();
       geometryListeners.clear();
+      pointerListeners.clear();
       textEditListeners.clear();
       awayListeners.clear();
       selectionListeners.clear();
       canvasKeyActionListeners.clear();
       stageReadyListeners.clear();
       stageInputListeners.clear();
-      host.removeEventListener("message", onWindowMessage);
       if (watchedGeometry) {
         const stop = { kind: "watch-geometry", params: { handles: [] } };
         port?.postMessage({ v: EDITING_PROTOCOL_VERSION, id: ++lastId, ...stop });
       }
-      port?.close();
+      if (watchedPointer) {
+        const stop = { kind: "watch-pointer", params: { point: null } };
+        port?.postMessage({ v: EDITING_PROTOCOL_VERSION, id: ++lastId, ...stop });
+      }
+      held?.close();
+      wallClearTimeout(unanswered);
       rejectReady(new EditingPortError("disposed", "client disposed"));
       for (const id of [...pending.keys()]) {
         settle(id, { error: new EditingPortError("disposed", "client disposed") });
       }
     },
   };
+  return client;
 }
 
 export { elementHome, transformWDivisor, type MotionPathHome } from "./editing/motionPathHome";

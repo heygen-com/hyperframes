@@ -17,11 +17,13 @@ import { extractSfntFace } from "./sfntNames.js";
 import { locateSystemFontVariants, SYSTEM_FONT_SIZE_LIMIT } from "./systemFontLocator.js";
 import { forgetPage, readPage, takePage } from "./pageTree.js";
 import postcss, { type AtRule, type Declaration, type Rule } from "postcss";
+import { parseCss } from "@hyperframes/parsers/postcss";
 import { EMBEDDED_FONT_DATA } from "./fontData.generated.js";
 import { fontToDataUri } from "./fontCompression.js";
 import { authoredGoogleFontStylesheets, withPageText } from "./authoredGoogleFonts.js";
 import {
   FontDiagCollector,
+  summarizeFontDiagnostics,
   type FontAssetDiag,
   type FontAttemptDiag,
   type FontDiagnostics,
@@ -148,7 +150,7 @@ function systemPrimaryReplacement(
 
 function parseCssRoot(css: string): postcss.Root | null {
   try {
-    return postcss.parse(css);
+    return parseCss(css);
   } catch {
     return null;
   }
@@ -1215,8 +1217,9 @@ function subsetToken(woff2Url: string): string {
   return createHash("sha1").update(woff2Url).digest("hex").slice(0, 12);
 }
 
-function cachedWoff2Path(slug: string, weight: string, style: string, subset: string): string {
-  return join(fontCacheDir(slug), `${weight}-${style}-${subset}.woff2`);
+/** One file per address: a variable font names the same address for every weight it covers. */
+function cachedWoff2Path(slug: string, woff2Url: string): string {
+  return join(fontCacheDir(slug), `${subsetToken(woff2Url)}.woff2`);
 }
 
 type GoogleFontFace = {
@@ -1523,13 +1526,15 @@ async function ensureWoff2DataUri(
     tally.fetchedOk += 1;
   } catch (err) {
     throwIfCallerAborted(options.abortSignal);
-    if (err instanceof FontFetchError) throw err;
     if ((err as NodeJS.ErrnoException).code === "EEXIST") {
       // Concurrent call wrote it — read their result below.
       tally.diskCacheHit += 1;
-    } else if (options.failClosedFontFetch) {
-      throw fontFetchError(familyName, woff2Url, woff2What, { error: err });
     } else {
+      tally.errored += 1;
+      if (err instanceof FontFetchError) throw err;
+      if (options.failClosedFontFetch) {
+        throw fontFetchError(familyName, woff2Url, woff2What, { error: err });
+      }
       return null;
     }
   }
@@ -1821,7 +1826,7 @@ async function fetchGoogleFontStylesheet(
     if (!source) continue;
     const { weight, style, unicodeRange, url: woff2Url } = source;
 
-    const cachePath = cachedWoff2Path(slug, weight, style, subsetToken(woff2Url));
+    const cachePath = cachedWoff2Path(slug, woff2Url);
     const dataUri = await ensureWoff2DataUri(
       cachePath,
       woff2Url,
@@ -2212,6 +2217,10 @@ export async function injectDeterministicFontFaces(
     fetchOptions,
     () => (declaredFamilies ??= collectDeclaredFontFamilies(html)),
     extractGoogleFontsText(html),
+  ).finally(() =>
+    fetchOptions.log.info(
+      `[Compiler] font_resolution ${summarizeFontDiagnostics(diag.snapshot(), failClosedFontFetch ? "closed" : "open")}`,
+    ),
   );
   // An optional family that no source serves, or that stayed unavailable, is tolerated.
   const required = unresolved.filter(

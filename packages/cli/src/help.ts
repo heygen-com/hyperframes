@@ -5,18 +5,24 @@
  * Subcommands: citty's standard USAGE/ARGUMENTS/OPTIONS + appended examples.
  */
 import { renderUsage } from "citty";
-import type { CommandDef } from "citty";
+import type { ArgsDef, CommandDef } from "citty";
 import { stripVTControlCharacters } from "node:util";
 import { c, isColorSupported } from "./ui/colors.js";
 import { VERSION } from "./version.js";
+import { loadExamples } from "./helpExamples.js";
 
-// ── Root-level command groups ──────────────────────────────────────────────
+// ── Root-level command groups
+// Every registered command is listed here unless it is in HIDDEN_COMMANDS
+// (help.test.ts holds the two lists against cli.ts). ──────────────────────────────────────────────
 interface Group {
   title: string;
   commands: [name: string, description: string][];
 }
 
-const GROUPS: Group[] = [
+/** Registered but not for people: skills call `events` to report their own usage. */
+export const HIDDEN_COMMANDS: readonly string[] = ["events"];
+
+export const GROUPS: Group[] = [
   {
     title: "Getting Started",
     commands: [
@@ -25,6 +31,7 @@ const GROUPS: Group[] = [
       ["capture", "Capture a website for video production"],
       ["catalog", "Browse and install blocks and components"],
       ["preview", "Start the studio for previewing compositions"],
+      ["play", "Play a composition in a lightweight browser player"],
       ["present", "Open a slideshow deck in presenter mode (with audience sync)"],
       ["share", "Share a rendered video for review"],
       ["publish", "Deprecated for new projects. Use share for new video reviews."],
@@ -38,13 +45,11 @@ const GROUPS: Group[] = [
     commands: [
       ["lint", "Validate a composition for common mistakes"],
       ["check", "Run lint, runtime validation, and layout inspection as one gate"],
-      [
-        "validate",
-        "Runtime-validate a composition in headless Chrome (JS errors, missing assets, contrast)",
-      ],
+      ["validate", "Deprecated, use check. Runtime-validate a composition in headless Chrome"],
       ["beats", "Detect beats in the music track and write beats/<audio>.json"],
       ["audio", "Measure where sounds land: onsets, hits, loudness, silence, in film time"],
-      ["inspect", "Inspect rendered visual layout across the timeline"],
+      ["inspect", "Deprecated, use check. Inspect rendered visual layout across the timeline"],
+      ["layout", "Deprecated, use check. Same as inspect"],
       ["keyframes", "Inspect keyframes and render onion-shot diagnostics"],
       ["snapshot", "Capture key frames as PNG screenshots for visual verification"],
       [
@@ -66,7 +71,6 @@ const GROUPS: Group[] = [
         "Measure a video file: clock, cuts, events, frames, motion, crops, boxes, eases, look",
       ],
       ["reverse", "Open a reverse-any-video run: note it with HeyGen, then probe the video"],
-      ["billing", "Show your plan and where to manage or cancel it, or buy a plan or credits"],
       ["templates", "Pull a style template into this project (HyperFrames Pro)"],
       ["info", "Print project metadata"],
       ["compositions", "List all compositions in a project"],
@@ -100,7 +104,12 @@ const GROUPS: Group[] = [
   {
     title: "AI & Integrations",
     commands: [
-      ["skills", "Install HyperFrames and GSAP skills for AI coding tools"],
+      ["skills", "Install, check, and update HyperFrames skills for AI coding tools"],
+      [
+        "media-use",
+        "Get or make media for a video: music, SFX, images, voiceover, avatars, grades",
+      ],
+      ["figma", "Import Figma assets, tokens, and components (REST, needs FIGMA_TOKEN)"],
       [
         "transcribe",
         "Transcribe audio/video to word-level timestamps, or import an existing transcript",
@@ -112,13 +121,18 @@ const GROUPS: Group[] = [
   },
   {
     title: "Account",
-    commands: [["auth", "Sign in to HeyGen and manage credentials"]],
+    commands: [
+      ["auth", "Sign in to HeyGen and manage credentials"],
+      ["billing", "Show your plan and where to manage or cancel it, or buy a plan or credits"],
+      ["usage", "Read the remaining subscription usage of your AI coding harness"],
+    ],
   },
   {
     title: "Settings",
     commands: [
       ["feedback", "Submit feedback about your experience"],
       ["telemetry", "Manage usage telemetry"],
+      ["memory", "Remember your preferences for agents across every project on this machine"],
     ],
   },
 ];
@@ -133,46 +147,9 @@ const ROOT_EXAMPLES: Example[] = [
   ["Render to MP4", "hyperframes render -o out.mp4"],
   ["Transparent WebM overlay", "hyperframes render --format webm -o out.webm"],
   ["Validate your composition", "hyperframes lint"],
-  ["Inspect visual layout", "hyperframes inspect"],
+  ["Run the full gate (lint, runtime, layout)", "hyperframes check"],
   ["Check system dependencies", "hyperframes doctor"],
 ];
-
-// ── Per-command examples loaded from command files ────────────────────────
-// Each command file exports `examples: Example[]`. This function dynamically
-// imports them so examples live next to the command they document.
-//
-// For nested subverbs (e.g. `cloud render`), try the parent-scoped path
-// first (`commands/cloud/render.js`) so we don't collide with the
-// top-level command of the same name (`commands/render.js`).
-// fallow-ignore-next-line complexity
-async function loadExamples(name: string, parentName?: string): Promise<Example[] | undefined> {
-  // Skip the parent-scoped lookup for the root command — `parentName`
-  // is `'hyperframes'` for every top-level subcommand and no
-  // `./commands/hyperframes/<name>.js` directory will ever exist.
-  if (parentName && parentName !== "hyperframes") {
-    const examples = await tryLoadExamples(`./commands/${parentName}/${name}.js`);
-    if (examples) return examples;
-  }
-  return await tryLoadExamples(`./commands/${name}.js`);
-}
-
-async function tryLoadExamples(modulePath: string): Promise<Example[] | undefined> {
-  try {
-    const mod = await import(modulePath);
-    return mod.examples;
-  } catch (err) {
-    // Only swallow "file doesn't exist" — re-throw real load errors
-    // (syntax error, broken import, init-time throw) so a developer
-    // sees the diagnostic instead of getting silently wrong help.
-    if ((err as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") return undefined;
-    throw err;
-  }
-}
-
-// Commands without their own file (e.g. listed in help but not yet a real command)
-const STATIC_EXAMPLES: Record<string, Example[]> = {
-  skills: [["Install all skills to all supported AI tools", "hyperframes skills"]],
-};
 
 // ── Render root help ───────────────────────────────────────────────────────
 function renderRootHelp(): string {
@@ -233,16 +210,38 @@ export async function showUsage(
   }
 
   const meta = await (typeof cmd.meta === "function" ? cmd.meta() : cmd.meta);
-  const usage = await renderUsage(cmd, parent);
+  const args = await (typeof cmd.args === "function" ? cmd.args() : cmd.args);
+  const usage = await renderUsage({ ...cmd, args: args && aliasesAsTyped(args) }, parent);
   print((isColorSupported ? usage : stripVTControlCharacters(usage)) + "\n");
 
   const name = meta?.name;
   if (name) {
     const parentMeta = await (typeof parent.meta === "function" ? parent.meta() : parent.meta);
-    const parentName = parentMeta?.name;
-    const examples = STATIC_EXAMPLES[name] ?? (await loadExamples(name, parentName));
-    if (examples) {
+    const examples = await loadExamples(name, parentMeta?.name);
+    if (examples?.length) {
       print(formatExamples(examples) + "\n");
     }
   }
+}
+
+// ── Aliases as they are typed ──────────────────────────────────────────────
+// citty prints every alias with one dash, but its parser reads only a
+// one-letter alias that way: `-from` is refused, `--from` works. A longer
+// alias is handed to citty already carrying one dash, so it prints as
+// `--from`. A flag citty also prints as `--no-<alias>` drops its longer
+// aliases from the help rather than print `--no--from`.
+export function aliasesAsTyped(args: ArgsDef): ArgsDef {
+  const out: ArgsDef = {};
+  for (const [name, arg] of Object.entries(args)) {
+    if (!("alias" in arg) || arg.alias === undefined) {
+      out[name] = arg;
+      continue;
+    }
+    const negatable =
+      arg.type === "boolean" && (arg.default === true || arg.negativeDescription !== undefined);
+    const aliases: string[] = Array.isArray(arg.alias) ? arg.alias : [arg.alias];
+    const alias = aliases.flatMap((a) => (a.length === 1 ? [a] : negatable ? [] : [`-${a}`]));
+    out[name] = { ...arg, alias };
+  }
+  return out;
 }

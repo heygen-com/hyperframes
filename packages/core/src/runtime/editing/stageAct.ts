@@ -1,6 +1,7 @@
 // Studio's stage acts inside a sealed frame: hold an element's before look, apply the parent's draws, give it back.
 // The parent owns every motion and easing; the frame only borrows named properties, writes validated values and
 // reports boxes, so a sealed act paints what an open one does without the parent touching the frame's document.
+import { postOnPort } from "../runtimePort";
 import { MAX_DRAFT_PX, MAX_ELEMENT_TEXT, type EditingRect } from "../editingElement";
 import { listenFrameKeydown } from "./canvasKeys";
 import {
@@ -64,7 +65,13 @@ export type StageActGhostHold = {
 };
 export type StageActHold = StageActElementHold | StageActGhostHold;
 export type StageActParams =
-  | { op: "hold"; acts: StageActHold[]; deferred: boolean; caretColor: string }
+  | {
+      op: "hold";
+      acts: StageActHold[];
+      deferred: boolean;
+      caretColor: string;
+      expiresAt?: number | undefined;
+    }
   | { op: "frame"; draws: { key: string; draw: StageActDraw }[] }
   | { op: "ready"; keys: string[] }
   | { op: "restore"; keys: string[] | null }
@@ -81,6 +88,7 @@ export interface StageActRect {
 }
 export type StageActResult =
   | { op: "hold"; held: StageActHeld[] }
+  | { op: "late" }
   | { op: "frame"; rects: StageActRect[] }
   | { op: "ready"; held: StageActHeld[] }
   | { op: "restore"; restored: number }
@@ -249,6 +257,9 @@ const parseFrameDraw = (entry: unknown) => {
   return draw && { key: entry.key, draw };
 };
 
+const isExpiry = (value: unknown): value is number | undefined =>
+  value === undefined || isFiniteIn(value, Number.MAX_SAFE_INTEGER);
+
 const keyList = (value: unknown): string[] | null => {
   const keys = list(value, MAX_STAGE_ACTS);
   return keys?.every(isKey) ? (keys as string[]) : null;
@@ -257,12 +268,14 @@ const keyList = (value: unknown): string[] | null => {
 const OP_PARSERS: Record<StageActParams["op"], (params: Fields) => StageActParams | null> = {
   hold: (params) => {
     const acts = allParsed(list(params.acts, MAX_STAGE_ACTS)?.map(parseHold));
-    const { deferred, caretColor } = params;
-    if (!onlyKeys(params, ["op", "acts", "deferred", "caretColor"]) || !acts) return null;
+    const { deferred, caretColor, expiresAt } = params;
+    if (!onlyKeys(params, ["op", "acts", "deferred", "caretColor", "expiresAt"]) || !acts)
+      return null;
+    if (!isExpiry(expiresAt)) return null;
     if (typeof deferred !== "boolean" || !isStageColour(caretColor)) return null;
     // A key held twice would borrow its own first draw and restore that, not the element's values.
     if (new Set(acts.map((act) => act.key)).size !== acts.length) return null;
-    return { op: "hold", acts, deferred, caretColor };
+    return { op: "hold", acts, deferred, caretColor, expiresAt };
   },
   frame: (params) => {
     const draws = allParsed(list(params.draws, MAX_STAGE_ACTS)?.map(parseFrameDraw));
@@ -519,7 +532,7 @@ function start(
   const onInput = (event: Event) => {
     const key = event instanceof KeyboardEvent ? event.key.slice(0, MAX_INPUT_KEY) : null;
     const { metaKey = false, ctrlKey = false } = event as KeyboardEvent;
-    port.postMessage({ v: version, event: "stage-input", type: event.type, key, metaKey, ctrlKey });
+    postOnPort(port, { v: version, event: "stage-input", type: event.type, key, metaKey, ctrlKey });
   };
   const stopInputs = view ? listenStageInputs(view, onInput) : () => {};
   // Observer callbacks run before the frame paints: an element its seek reveals is held before it shows.
@@ -527,7 +540,7 @@ function start(
     open.waiting.size > 0 && view
       ? new view.MutationObserver(() => {
           const now = holdWaiting(open, doc);
-          if (now.length > 0) port.postMessage({ v: version, event: "stage-act-ready", held: now });
+          if (now.length > 0) postOnPort(port, { v: version, event: "stage-act-ready", held: now });
           if (open.waiting.size === 0) watch?.disconnect();
         })
       : null;
@@ -539,6 +552,11 @@ function start(
     stopInputs();
   };
   return { op: "hold" as const, held };
+}
+
+function startUnlessParentGaveUp(...args: Parameters<typeof start>): StageActResult {
+  const [, { expiresAt = Infinity }] = args;
+  return Date.now() >= expiresAt ? { op: "late" } : start(...args);
 }
 
 function listenStageInputs(view: Window, onInput: (event: Event) => void): () => void {
@@ -558,7 +576,7 @@ export function stageAct(
 ): StageActResult {
   if (params.op === "capture")
     return { op: "capture", ghosts: captureStageGhosts(doc, params.targets) };
-  if (params.op === "hold") return start(doc, params, port, version);
+  if (params.op === "hold") return startUnlessParentGaveUp(doc, params, port, version);
   const open = session?.port === port ? session : null;
   if (params.op === "frame") {
     const drawn = params.draws.flatMap(({ key, draw }) => {
