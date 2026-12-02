@@ -2,7 +2,7 @@
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
@@ -12,7 +12,7 @@ import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
-import { type Style, stylesFrom } from "./plan.js";
+import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
 
@@ -32,6 +32,9 @@ export class Work {
   private readonly handsKept = new Map<string, Promise<Motion>>();
   private readerKept: BodyReader | null = null;
   private presetKept: Preset | null | undefined = undefined;
+  private effectsKept: Promise<Map<string, Effect>> | null = null;
+  private stylesKept: Promise<Style[]> | null = null;
+  private readonly checkedKept = new Map<string, { text: string; made: Promise<Placed[]> }>();
 
   constructor(
     readonly dir: string,
@@ -177,15 +180,34 @@ export class Work {
   }
 
   /** The graphics to choose from: the preset's own (not its caption treatments), or the library's. */
-  async effects(): Promise<Map<string, Effect>> {
-    const clip = await this.clip();
-    const preset = this.preset;
-    const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
-    return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
+  effects(): Promise<Map<string, Effect>> {
+    this.effectsKept ??= (async () => {
+      const clip = await this.clip();
+      const preset = this.preset;
+      const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
+      return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
+    })();
+    this.effectsKept.catch(() => (this.effectsKept = null));
+    return this.effectsKept;
   }
 
-  async styles(): Promise<Style[]> {
-    return stylesFrom(await readJson(join(this.state.library, "styles", "styles.json")));
+  styles(): Promise<Style[]> {
+    this.stylesKept ??= readJson(join(this.state.library, "styles", "styles.json")).then(
+      stylesFrom,
+    );
+    this.stylesKept.catch(() => (this.stylesKept = null));
+    return this.stylesKept;
+  }
+
+  /** What `check` makes of the plan in `name`, made again only when the file has changed. */
+  async checked(name: string, check: (given: Json) => Promise<Placed[]>): Promise<Placed[]> {
+    const text = await readFile(this.file(name), "utf8");
+    const kept = this.checkedKept.get(name);
+    if (kept?.text === text) return kept.made;
+    const made = check(JSON.parse(text));
+    this.checkedKept.set(name, { text, made });
+    made.catch(() => this.checkedKept.delete(name));
+    return made;
   }
 
   /** The style the plan chose for this video. */

@@ -238,7 +238,7 @@ export async function partsOfWork(work: Work): Promise<PartRow[][]> {
 
 /** The planned placements, as checked when the plan was taken. */
 export async function planned(work: Work): Promise<Placed[]> {
-  return (await placements(await work.json("auto-plan.json"), work)).made;
+  return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
 }
 
 /** A part's rows as the fit answered them, put right by code where it can be. */
@@ -455,7 +455,11 @@ export async function layHere(work: Work): Promise<{ captions: number; live: Liv
   const live: Live[] = [];
   for (const [k, rows] of parts.entries()) {
     if (!rows.some((r) => r.id in notes) || !work.has(`auto-plan-${k + 1}.json`)) continue;
-    for (const p of (await placements(await work.json(`auto-plan-${k + 1}.json`), work)).made)
+    const made = await work.checked(
+      `auto-plan-${k + 1}.json`,
+      async (given) => (await placements(given, work)).made,
+    );
+    for (const p of made)
       if (p.id in notes) live.push({ p, live: true, notes: listOf(notes[p.id]).map(String) });
   }
   const captions = await layLive(live, await planned(work), work);

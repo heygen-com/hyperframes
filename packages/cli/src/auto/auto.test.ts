@@ -17,7 +17,8 @@ import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
 import { inPlace, livePage } from "./fit.js";
 import { answerIn } from "./steps.js";
-import { g, isObject, jsonIn } from "./json.js";
+import { g, isObject, type Json, jsonIn, objectOf } from "./json.js";
+import { Work } from "./work.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
 import type { Motion } from "./motion.js";
@@ -486,6 +487,35 @@ describe("wordsOf", () => {
         5,
       );
       expect(words.map((w) => w.text)).toEqual(["hi"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Work.checked", () => {
+  it("checks a plan file again only when it has changed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const work = await Work.create(dir, {
+        project: dir,
+        library: dir,
+        clip: "c.mp4",
+        run_id: "r",
+      });
+      let checks = 0;
+      const check = async (given: Json) => {
+        checks += 1;
+        return [{ id: String(objectOf(given).id) }] as unknown as Placed[];
+      };
+      writeFileSync(join(dir, "auto-plan-1.json"), JSON.stringify({ id: "a" }));
+      await work.checked("auto-plan-1.json", check);
+      await work.checked("auto-plan-1.json", check);
+      expect(checks).toBe(1);
+      writeFileSync(join(dir, "auto-plan-1.json"), JSON.stringify({ id: "b" }));
+      const made = await work.checked("auto-plan-1.json", check);
+      expect(checks).toBe(2);
+      expect(made[0]?.id).toBe("b");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

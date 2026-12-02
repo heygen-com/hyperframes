@@ -22,23 +22,45 @@ import type { Work } from "./work.js";
 export type Event =
   | { type: "step"; step: "read" | "plan" | "place" | "cutouts" | "look"; message: string }
   | Layers
-  | Done;
+  | Done
+  | { type: "beat"; seconds: number };
+
+const BEAT_MS = 10_000;
 
 export interface RunOptions {
   note?: string;
-  /** Look at the effects as they play and put right once what is broken. Default on. */
+  /** Look at the effects as they play and put right once what is broken. Default off. */
   look?: boolean;
 }
 
 const askIn = async (file: string): Promise<Ask> => JSON.parse(await readFile(file, "utf8"));
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
 
-// fallow-ignore-next-line complexity
 export async function run(
   work: Work,
   asker: Asker,
   emit: (event: Event) => void,
   options: RunOptions = {},
+): Promise<Done> {
+  const from = Date.now();
+  const beat = setInterval(
+    () => emit({ type: "beat", seconds: Math.round((Date.now() - from) / 1000) }),
+    BEAT_MS,
+  );
+  beat.unref();
+  try {
+    return await runSteps(work, asker, emit, options);
+  } finally {
+    clearInterval(beat);
+  }
+}
+
+// fallow-ignore-next-line complexity
+async function runSteps(
+  work: Work,
+  asker: Asker,
+  emit: (event: Event) => void,
+  options: RunOptions,
 ): Promise<Done> {
   const runId = work.state.run_id;
   const left = new Map<string, string>();
@@ -122,7 +144,7 @@ export async function run(
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
 
-    if (options.look !== false) {
+    if (options.look === true) {
       emit({ type: "step", step: "look", message: "Looking at each effect as it plays" });
       // Looked at, put right once, and looked at again: finish takes off what is still broken.
       for (const again of [false, true]) {
