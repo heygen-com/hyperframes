@@ -7,7 +7,7 @@ import { buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { Refused } from "./clip.js";
-import { isNumber, isObject, type Json, jsonIn } from "./json.js";
+import { isNumber, isObject, type Json, jsonIn, objectOf } from "./json.js";
 import type { Ask, AskPart } from "./read.js";
 
 export interface AskRequest {
@@ -27,6 +27,8 @@ export interface Answer {
   credits: number | null;
   /** The service asked a second model beside a slow first one; usage and credits are the answering one's only. */
   asked_twice: boolean;
+  /** Why the model stopped: "max_tokens" with no text is an answer cut off before it began. */
+  stop_reason: string | null;
 }
 
 /** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
@@ -58,21 +60,26 @@ const CODES: Record<number, AskError["code"]> = {
 
 const TIMEOUT_MS = 300_000;
 
+const textOr = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const numberOr = <T extends number | null>(value: unknown, fallback: T): number | T =>
+  isNumber(value) ? value : fallback;
+
 function answerOf(body: unknown): Answer {
   if (!isObject(body) || typeof body.text !== "string")
     throw new AskError("service_error", "the Auto service answered without text");
-  const usage = isObject(body.usage) ? body.usage : {};
+  const usage = objectOf(body.usage);
   return {
     text: body.text,
-    model: String(body.model ?? ""),
-    attempt: isNumber(body.attempt) ? body.attempt : 0,
+    model: textOr(body.model) ?? "",
+    attempt: numberOr(body.attempt, 0),
     last: body.last === true,
     usage: {
-      input_tokens: Number(usage.input_tokens ?? 0),
-      output_tokens: Number(usage.output_tokens ?? 0),
+      input_tokens: numberOr(usage.input_tokens, 0),
+      output_tokens: numberOr(usage.output_tokens, 0),
     },
-    credits: isNumber(body.credits) ? body.credits : null,
+    credits: numberOr(body.credits, null),
     asked_twice: body.asked_twice === true,
+    stop_reason: textOr(body.stop_reason),
   };
 }
 
@@ -99,6 +106,24 @@ export class HttpAsker implements Asker {
       );
     }
     throw new AskError("unauthorized", "the Auto service refused the login");
+  }
+}
+
+/** The JSON an answer gives; an answer cut off or without JSON is refused, so the next model is asked. */
+function givenIn(answer: Answer): Json {
+  const cut = answer.stop_reason === "max_tokens";
+  if (!answer.text.trim())
+    throw new Refused(
+      cut
+        ? "the answer was cut off before any of it was written: answer shorter"
+        : "the answer was empty",
+    );
+  try {
+    return jsonIn(answer.text);
+  } catch {
+    throw new Refused(
+      cut ? "the answer was cut off before it ended: answer shorter" : "the answer holds no JSON",
+    );
   }
 }
 
@@ -130,16 +155,11 @@ export async function asked<T>(
       usage: answer.usage,
       credits: answer.credits,
       asked_twice: answer.asked_twice,
+      stop_reason: answer.stop_reason,
       seconds: (Date.now() - from) / 1000,
     };
     try {
-      let given: Json;
-      try {
-        given = jsonIn(answer.text);
-      } catch {
-        throw new Refused("the answer holds no JSON");
-      }
-      const got = await read(given, answer.last);
+      const got = await read(givenIn(answer), answer.last);
       await appendFile(join(workDir, "asks.jsonl"), `${JSON.stringify({ ...line, ok: true })}\n`);
       return got;
     } catch (err) {

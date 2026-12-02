@@ -191,6 +191,7 @@ describe("asked", () => {
           usage: { input_tokens: 1, output_tokens: 1 },
           credits: null,
           asked_twice: false,
+          stop_reason: text ? "end_turn" : "max_tokens",
         };
         return answer;
       },
@@ -227,6 +228,19 @@ describe("asked", () => {
       }),
     ).rejects.toThrow("still wrong");
     expect(lasts).toEqual([true]);
+  });
+
+  it("asks the next model when an answer was cut off before it began, and gives up on the last", async () => {
+    const { asker, seen } = answering(["", '{"n": 1}'], 5);
+    expect(
+      await asked(asker, "run", dir, "plan", { job: "plan", parts: [] }, async (given) => given),
+    ).toEqual({ n: 1 });
+    expect(seen.map((r) => r.attempt)).toEqual([0, 1]);
+    expect(seen[1]?.refused?.reason).toContain("cut off");
+    const last = answering([""], 0);
+    await expect(
+      asked(last.asker, "run", dir, "fit", { job: "fit", parts: [] }, async (given) => given),
+    ).rejects.toThrow("cut off");
   });
 
   it("does not ask again for a failure that is not the model's", async () => {
