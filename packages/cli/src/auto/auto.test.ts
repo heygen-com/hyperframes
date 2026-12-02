@@ -1,0 +1,252 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type Answer, type Asker, type AskRequest, AskError, asked } from "./ask.js";
+import { Refused } from "./clip.js";
+import { cutOutQueue } from "./cutouts.js";
+import { g, isObject, jsonIn } from "./json.js";
+import type { Effect } from "./library.js";
+import { faultOf } from "./look.js";
+import { emptied, partsOf, type Placed } from "./plan.js";
+import { captionLayers, type CaptionPick, type Preset, styleWrong } from "./preset.js";
+import type { Word } from "./words.js";
+
+const effect = (id: string, slots: string[] = ["main"]): Effect => ({
+  id,
+  name: id,
+  folder: "",
+  meta: {},
+  skill: "",
+  template: "",
+  slots,
+  needs: [],
+  min: 0.5,
+  usual: 2,
+  max: 6,
+});
+
+const placed = (id: string, start: number, end: number, extra: Partial<Placed> = {}): Placed => ({
+  id: `p${Math.round(start * 10)}`,
+  effect: effect(id),
+  start,
+  end,
+  params: {},
+  slots: {},
+  ...extra,
+});
+
+const words = (texts: string[], from = 0, step = 0.4): Word[] =>
+  texts.map((text, k) => ({ text, start: from + k * step, end: from + k * step + 0.3 }));
+
+describe("jsonIn", () => {
+  it("finds the JSON in an answer with words around it", () => {
+    expect(jsonIn('Here it is:\n```json\n{"a": 1}\n```\nDone.')).toEqual({ a: 1 });
+    expect(jsonIn('ok [{"x": 2}] thanks')).toEqual([{ x: 2 }]);
+  });
+
+  it("throws when there is none", () => {
+    expect(() => jsonIn("no json here")).toThrow();
+  });
+});
+
+describe("g", () => {
+  it("prints numbers as Python's :g does", () => {
+    expect(g(0.5)).toBe("0.5");
+    expect(g(3)).toBe("3");
+    expect(g(0.00001)).toBe("1e-05");
+    expect(g(1234567)).toBe("1.23457e+06");
+  });
+});
+
+describe("emptied", () => {
+  it("returns the widest stretch without an effect when it is too long", () => {
+    expect(
+      emptied(
+        [
+          { start: 1, end: 3 },
+          { start: 20, end: 22 },
+        ],
+        30,
+        10,
+      ),
+    ).toEqual([3, 20]);
+    expect(
+      emptied(
+        [
+          { start: 1, end: 3 },
+          { start: 8, end: 12 },
+        ],
+        20,
+        10,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("partsOf", () => {
+  it("keeps a series in one part and puts the effects that wait for a cut-out last", () => {
+    const made = [
+      { ...placed("cut", 1, 3), effect: effect("cut", ["main", "main_matte"]) },
+      placed("a", 4, 6, { series: "s" }),
+      placed("b", 7, 8),
+      placed("a", 9, 11, { series: "s" }),
+    ];
+    expect(partsOf(made, 10)).toEqual([[1, 3], [2], [0]]);
+  });
+});
+
+describe("cutOutQueue", () => {
+  it("calls a job stuck only after it has waited longer than the others took", () => {
+    let now = 0;
+    const queue = cutOutQueue(() => now);
+    queue.taken("a", 2);
+    queue.taken("b", 2);
+    now = 50_000;
+    expect(queue.stuck("a")).toBe(false);
+    now = 61_000;
+    expect(queue.stuck("a")).toBe(true);
+    queue.gone("a", true);
+    expect(queue.stuck("a")).toBe(false);
+    // b is measured from the moment a answered.
+    now = 100_000;
+    expect(queue.stuck("b")).toBe(false);
+  });
+});
+
+describe("faultOf", () => {
+  it("reads the look model's answer", () => {
+    expect(faultOf({ fault: null })).toBeNull();
+    expect(faultOf({ fault: "face", why: "card on the mouth" })).toBe("face: card on the mouth");
+  });
+});
+
+const preset: Preset = {
+  id: "test",
+  name: "Test",
+  look: "",
+  folder: "",
+  pace: { graphics_a_minute: [6, 12], alone_most_s: 6, cover_share_most: 0.4, same_again_s: 5 },
+  captions: { running: "run-word", filler: "small", short: "xl", sits: "chest" },
+  effects: [
+    { id: "run-word", kind: "caption" },
+    { id: "serif", kind: "caption", words: [1, 3] },
+    { id: "red", kind: "caption", words: [1, 1], most: 1 },
+    { id: "card", kind: "cover", own_words: true },
+    { id: "pop", kind: "overlay" },
+  ],
+};
+
+describe("styleWrong", () => {
+  const said = words(["one", "two", "three", "four", "five", "six"], 1);
+
+  it("accepts a plan in the style", () => {
+    const made = [placed("pop", 0.5, 2), placed("card", 5, 7), placed("pop", 9, 10)];
+    const captions: CaptionPick[] = [{ treatment: "serif", from: 0, to: 1 }];
+    expect(styleWrong(preset, made, captions, said, 14)).toEqual([]);
+  });
+
+  it("refuses a gap, a running caption picked, and a treatment used too often", () => {
+    const made = [placed("pop", 0.5, 2)];
+    const captions: CaptionPick[] = [
+      { treatment: "run-word", from: 0, to: 0 },
+      { treatment: "red", from: 1, to: 1 },
+      { treatment: "red", from: 3, to: 3 },
+    ];
+    const wrong = styleWrong(preset, made, captions, said, 14);
+    expect(wrong).toContain("no graphic from 2 s to the end (14 s)");
+    expect(wrong).toContain('"run-word" is not a treatment to choose');
+    expect(wrong).toContain("red: at most 1 a video");
+  });
+});
+
+describe("captionLayers", () => {
+  it("puts every word in the running caption or its treatment, and none under a cover with its own words", () => {
+    const said = words(["a", "b", "c", "d"], 0, 1);
+    const made = [placed("card", 2.9, 3.6)];
+    const layers = captionLayers(preset, made, [{ treatment: "serif", from: 0, to: 1 }], said, 5);
+    expect(layers.serif?.map((w) => w.text)).toEqual(["a", "b"]);
+    expect(layers["run-word"]?.map((w) => w.text)).toEqual(["c"]);
+  });
+});
+
+describe("asked", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const answering = (texts: string[], lastFrom: number): { asker: Asker; seen: AskRequest[] } => {
+    const seen: AskRequest[] = [];
+    const asker: Asker = {
+      ask: async (request) => {
+        seen.push(request);
+        const text = texts[request.attempt] ?? "";
+        const answer: Answer = {
+          text,
+          model: "m",
+          attempt: request.attempt,
+          last: request.attempt >= lastFrom,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          credits: null,
+          asked_twice: false,
+        };
+        return answer;
+      },
+    };
+    return { asker, seen };
+  };
+
+  it("asks again with the refused answer and its reason", async () => {
+    const { asker, seen } = answering(['{"n": 1}', '{"n": 2}'], 5);
+    const got = await asked(
+      asker,
+      "run",
+      dir,
+      "plan",
+      { job: "plan", parts: [{ text: "q" }] },
+      async (given) => {
+        if (isObject(given) && Number(given.n) < 2) throw new Refused("too small");
+        return given;
+      },
+    );
+    expect(got).toEqual({ n: 2 });
+    expect(seen.map((r) => r.attempt)).toEqual([0, 1]);
+    expect(seen[1]?.refused).toEqual({ answer: '{"n": 1}', reason: "too small" });
+    expect(readFileSync(join(dir, "asks.jsonl"), "utf8").trim().split("\n")).toHaveLength(2);
+  });
+
+  it("tells read when the answer is the last there is, and stops after it", async () => {
+    const { asker } = answering(["not json", '{"n": 1}'], 1);
+    const lasts: boolean[] = [];
+    await expect(
+      asked(asker, "run", dir, "fit", { job: "fit", parts: [] }, async (_, last) => {
+        lasts.push(last);
+        throw new Refused("still wrong");
+      }),
+    ).rejects.toThrow("still wrong");
+    expect(lasts).toEqual([true]);
+  });
+
+  it("does not ask again for a failure that is not the model's", async () => {
+    const { asker, seen } = answering(['{"n": 1}'], 5);
+    await expect(
+      asked(asker, "run", dir, "fit", { job: "fit", parts: [] }, async () => {
+        throw new Error("ffmpeg failed");
+      }),
+    ).rejects.toThrow("ffmpeg failed");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("stops the run on a failure the person must act on", async () => {
+    const asker: Asker = {
+      ask: async () => {
+        throw new AskError("insufficient_credits", "no credits");
+      },
+    };
+    await expect(
+      asked(asker, "run", dir, "plan", { job: "plan", parts: [] }, async (given) => given),
+    ).rejects.toBeInstanceOf(AskError);
+  });
+});

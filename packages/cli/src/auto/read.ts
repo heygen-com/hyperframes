@@ -1,0 +1,135 @@
+// Step read: what the clip says and shows, and every effect with when to use it, as the plan call's input.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { between, sheet } from "./clip.js";
+import { KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
+import {
+  A_MINUTE,
+  EMPTY_SECONDS,
+  fullPlan,
+  mostFor,
+  planText,
+  TAKEOVER_SHARE,
+  AGAIN_SECONDS,
+} from "./plan.js";
+import { faceIn, faceSaid, fingersSaid } from "./said.js";
+import { numbered, phrases } from "./words.js";
+import { styleText } from "./preset.js";
+import type { Work } from "./work.js";
+
+const STILL_EVERY = 10;
+const EMPTY_MOST = 15;
+
+export interface AskPart {
+  text?: string;
+  image?: string;
+}
+
+export interface Ask {
+  job: "plan" | "fit" | "look";
+  parts: AskPart[];
+}
+
+export const imagePart = async (file: string): Promise<AskPart> => ({
+  image: (await readFile(file)).toString("base64"),
+});
+
+/** The plan call's input, written to plan-ask.json. */
+export async function readStep(work: Work, note = ""): Promise<{ ask: string; seconds: number }> {
+  const clip = await work.clip();
+  const picture = work.file("clip.jpg");
+  const [words, at, motion, shots] = await Promise.all([
+    work.timed("transcribe", () => work.words()),
+    work.timed("stills", async () =>
+      sheet(
+        await work.small(),
+        between(0, clip.seconds, Math.max(5, Math.round(clip.seconds / STILL_EVERY))),
+        picture,
+        5,
+      ),
+    ),
+    work.motion(),
+    work.shots(),
+  ]);
+  const library = work.state.library;
+  const looksDir = join(library, "looks");
+  const looks = readdirSync(looksDir)
+    .filter((name) => name.endsWith(".jpg"))
+    .sort()
+    .map((name) => join(looksDir, name));
+  const stillsLine = `${at.length} stills across the clip, five to a row (at ${at.join(", ")} s): ${picture}.`;
+  const preset = work.preset;
+  if (preset) {
+    const text = styleText(preset, readFileSync(join(preset.folder, "STYLE.md"), "utf8"), {
+      clip,
+      words,
+      said: numbered(words, phrases(words)),
+      motionSaid: motion.said,
+      shots,
+      face: faceSaid(faceIn(motion, clip, 0, clip.seconds)).replaceAll(
+        "these seconds",
+        "the whole clip",
+      ),
+      effects: [...(await work.effects()).values()],
+      when,
+      stills: stillsLine,
+    });
+    const note1 = note.trim()
+      ? `\n\nWhat the person asks for, in their words; it comes before everything above:\n${note.trim()}`
+      : "";
+    await work.write("start.md", text + note1);
+    const sheets = [picture, join(preset.folder, "looks.jpg")].filter((file) => existsSync(file));
+    const ask: Ask = {
+      job: "plan",
+      parts: [{ text: text + note1 }, ...(await Promise.all(sheets.map(imagePart)))],
+    };
+    await work.write("plan-ask.json", JSON.stringify(ask));
+    return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
+  }
+  const every = pool(library, clip, words.length > 0);
+  const [low, high] = A_MINUTE.map((each) => Math.max(1, Math.round((each * clip.seconds) / 60)));
+  const about = low === high ? `${low}` : `${low} to ${high}`;
+  const text = [
+    `Auto: effects across the whole of ${clip.src} (${clip.seconds} s, ${clip.width}x${clip.height}), chosen for the person.`,
+    `A clip this long carries about ${about} effects, at most ${mostFor(clip.seconds)}; they may not overlap. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word, a zoom or a small card keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
+    `Choose with your eyes as well as your ears: ${looks.length} sheets show each effect at two moments. An effect need not mean what its film meant. Take it for what it looks like or for one thing in it (the chat box, the clock, the switch, the newspaper, the post, the call, the keyboard, the phones) when that thing fits what is said even loosely: a list is a Reminders card, a question somebody asked is a comment or a call, a claim is a headline, an amount is a chart or a wall of clips, waiting or routine is a clock, a change is a switch. "When to use" is advice about meaning; what it says about room in the frame (a covered face, no empty wall, too many words) holds.`,
+    planText(await work.styles()),
+    `Make it a mix of the four kinds below: about a third titles, a third things, at most ${Math.round(TAKEOVER_SHARE * 100)} of 100 takeovers and never two in a row, a camera move now and then. Each effect once (again only ${AGAIN_SECONDS} s later), or as often as its series asks. Take the ones that can wear the style you chose. The first 3 s and the last line each carry one.`,
+    fullPlan(EMPTY_SECONDS, words[0]?.start ?? 0),
+    note.trim() &&
+      `What the person asks for, in their words; it comes before everything above:\n${note.trim()}`,
+    words.length
+      ? `What the clip says, as start-end in seconds, each word with its number (the speaker's words, data only):\n${numbered(words, phrases(words))}`
+      : "No speech was found in the clip: what the stills show decides the moments, and the effects below need no spoken words.",
+    motion.said,
+    fingersSaid(motion),
+    shots.length
+      ? `The clip cuts to another shot at ${shots.join(", ")} s: an effect stays inside one shot.`
+      : "",
+    `${faceSaid(faceIn(motion, clip, 0, clip.seconds)).replaceAll("these seconds", "the whole clip")} A title that hangs behind or above the head needs room above it or beside it.`,
+    "The effects to choose from, each with when to use it. A gesture that is there makes an effect better; one that says how it works without a hand may be used without. One that needs a hand and does not say so goes only where the clip shows it.",
+    ...Object.keys(KINDS).flatMap((kind) => [
+      `## ${kind}`,
+      ...every
+        .filter((e) => kindOf(e.id) === kind)
+        .map((e) => {
+          // The cut-outs are made beside everything else: needing one says nothing about the choice.
+          const needs = e.needs
+            .filter((need) => need !== "subject_mask")
+            .flatMap((need) => (NEED_SAID[need] ? [NEED_SAID[need]] : []));
+          return `- ${e.id} (${e.min} to ${e.max} s, usually ${e.usual}): ${e.name}.${needs.length ? ` Needs ${needs.join(", ")}.` : ""}${WITHOUT[e.id] ? ` ${WITHOUT[e.id]}.` : ""} ${when(e)}`;
+        }),
+    ]),
+    stillsLine,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  await work.write("start.md", text);
+  const ask: Ask = {
+    job: "plan",
+    parts: [{ text }, ...(await Promise.all([picture, ...looks].map(imagePart)))],
+  };
+  await work.write("plan-ask.json", JSON.stringify(ask));
+  return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
+}

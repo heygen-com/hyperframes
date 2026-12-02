@@ -1,0 +1,167 @@
+// HeyGen's cut-outs of a run, one job per effect's seconds, all going at once: each made by the CLI's own
+// `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
+// others took, is stopped, so a run is never held up by one job.
+import { execFile } from "node:child_process";
+import { mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type Clip, cutOf, exec } from "./clip.js";
+import { span } from "./clip.js";
+import type { Placed } from "./plan.js";
+
+/** How long a job waits after HeyGen took it, from how long the others took: never less than a minute, never more than
+ * three, and longer for a long clip or after a slow one. */
+export function cutOutQueue(now = Date.now) {
+  const [LEAST, MOST, A_SECOND, SLOWEST] = [60_000, 180_000, 10_000, 3];
+  const out = new Map<string, { at: number; seconds: number }>();
+  let [moved, slowest] = [0, 0];
+  return {
+    taken: (id: string, seconds: number) => void out.set(id, { at: now(), seconds }),
+    /** `ended`: HeyGen answered, with a cut-out or a refusal; false when it was stopped here. */
+    gone(id: string, ended: boolean) {
+      const one = out.get(id);
+      out.delete(id);
+      if (!one || !ended) return;
+      slowest = Math.max(slowest, now() - Math.max(moved, one.at));
+      moved = now();
+    },
+    stuck(id: string) {
+      const one = out.get(id);
+      if (!one) return false;
+      const longest = Math.max(...[...out.values()].map((each) => each.seconds));
+      return (
+        now() - Math.max(moved, one.at) >
+        Math.min(MOST, Math.max(LEAST, longest * A_SECOND, slowest * SLOWEST))
+      );
+    },
+  };
+}
+
+/** The CLI itself, as a child: the same runtime and loader this process runs on. */
+export const selfCommand = (args: string[]): [string, string[]] => [
+  process.execPath,
+  [...process.execArgv, process.argv[1] ?? "", ...args],
+];
+
+const TAKEN_MS = 25_000;
+const TAKEN_MB_MS = 1_000;
+const REFUSED_MS = 15_000;
+const MATTE = "matte.webm";
+
+export class Cutouts {
+  private readonly queue = cutOutQueue();
+  private readonly sending = new Map<string, number>();
+  private readonly going = new Map<string, Promise<string>>();
+
+  constructor(
+    private readonly clip: Clip,
+    private readonly workDir: string,
+    private readonly onStatus: (message: string) => void,
+  ) {}
+
+  /** The cut-out of p's seconds: a WebM with alpha, asked once whoever asks. */
+  of(p: Placed): Promise<string> {
+    const kept = join(this.workDir, `cutout-${span(p)}.webm`);
+    let one = this.going.get(kept);
+    if (!one) {
+      one = this.made(p, kept);
+      this.going.set(kept, one);
+    }
+    return one;
+  }
+
+  private async made(p: Placed, kept: string): Promise<string> {
+    if (
+      await stat(kept).then(
+        () => true,
+        () => false,
+      )
+    )
+      return kept;
+    const at = join(this.workDir, `cut-out-${p.id}`);
+    await mkdir(at, { recursive: true });
+    const cut = await cutOf(p, this.clip, this.workDir);
+    // A file that does not play holds HeyGen up for a minute before it is refused.
+    const { stderr } = await exec("ffmpeg", ["-v", "error", "-i", cut, "-f", "null", "-"]);
+    if (stderr) throw new Error(`the seconds of ${p.id} do not play: ${stderr.slice(0, 200)}`);
+    await exec("ffmpeg", ["-v", "error", "-y", "-i", cut, "-c", "copy", join(at, "clip.mp4")]);
+    const size = (await stat(cut)).size / 1e6;
+    const from = Date.now();
+    const minutes = (t: number) =>
+      `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+    this.onStatus(
+      `Sending ${minutes(p.start)} to ${minutes(p.end)} of your clip (${size.toFixed(1)} MB) to HeyGen to cut you out, for ${p.effect.name}`,
+    );
+    let silent = false;
+    const job = () =>
+      new Promise<string>((done, fail) => {
+        silent = false;
+        let tooLong = false;
+        const [command, args] = selfCommand([
+          "media-use",
+          "generate",
+          "--type=cutout",
+          "--video=clip.mp4",
+          `--out=${MATTE}`,
+          "--json",
+        ]);
+        const child = execFile(
+          command,
+          args,
+          { cwd: at, maxBuffer: 16 * 1024 * 1024 },
+          (err, stdout, errText) => {
+            clearTimeout(late);
+            clearInterval(look);
+            this.sending.delete(p.id);
+            this.queue.gone(p.id, !silent && !tooLong);
+            const said =
+              String(errText || stdout || "")
+                .trim()
+                .split("\n")
+                .filter(Boolean)
+                .at(-1) ?? "the cut-out command failed";
+            if (err)
+              fail(
+                new Error(
+                  silent
+                    ? "HeyGen never took it"
+                    : tooLong
+                      ? "it waited far longer than the others"
+                      : said.slice(-300),
+                ),
+              );
+            else done(stdout);
+          },
+        );
+        this.sending.set(p.id, size);
+        // HeyGen took it once it says anything; one that uploads and then says nothing never will.
+        const late = setTimeout(
+          () => {
+            silent = true;
+            child.kill("SIGKILL");
+          },
+          TAKEN_MS + TAKEN_MB_MS * [...this.sending.values()].reduce((a, b) => a + b, 0),
+        );
+        const look = setInterval(() => {
+          if (!this.queue.stuck(p.id)) return;
+          tooLong = true;
+          child.kill("SIGKILL");
+        }, 2_000);
+        const heard = () => {
+          if (!this.sending.delete(p.id)) return;
+          clearTimeout(late);
+          this.queue.taken(p.id, p.end - p.start);
+        };
+        child.stdout?.once("data", heard);
+        child.stderr?.once("data", heard);
+      });
+    // Only what is refused at once is asked again: a job that ran and failed would fail the same way.
+    const stdout = await job().catch(async (err: unknown) => {
+      if (!silent && Date.now() - from > REFUSED_MS) throw err;
+      await new Promise((go) => setTimeout(go, 4_000));
+      return job();
+    });
+    await writeFile(join(at, "job.json"), stdout);
+    await rename(join(at, MATTE), kept);
+    return kept;
+  }
+}

@@ -1,0 +1,156 @@
+// The model calls of a run, through the Auto service: one question per job, asked again with the reason when the answer is
+// refused, until the service says its list of models is spent. Which model answers, and when a slow one is asked beside a
+// second, is the service's to choose.
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import { buildAuthHeaders } from "../auth/client.js";
+import { resolveCredential } from "../auth/resolver.js";
+import { forceRefreshCredentials, refreshIfNeeded, resolveCloudBaseUrl } from "../cloud/auth.js";
+import { Refused } from "./clip.js";
+import { isNumber, isObject, type Json, jsonIn } from "./json.js";
+import type { Ask, AskPart } from "./read.js";
+
+export interface AskRequest {
+  run_id: string;
+  job: Ask["job"];
+  attempt: number;
+  parts: AskPart[];
+  refused: { answer: string; reason: string } | null;
+}
+
+export interface Answer {
+  text: string;
+  model: string;
+  attempt: number;
+  last: boolean;
+  usage: { input_tokens: number; output_tokens: number };
+  credits: number | null;
+  /** The service asked a second model beside a slow first one; usage and credits are the answering one's only. */
+  asked_twice: boolean;
+}
+
+/** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
+export interface Asker {
+  ask(request: AskRequest): Promise<Answer>;
+}
+
+/** A failure the person has to act on: the run stops with it. */
+export class AskError extends Error {
+  constructor(
+    readonly code:
+      | "insufficient_credits"
+      | "rate_limited"
+      | "forbidden"
+      | "unauthorized"
+      | "service_error",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const CODES: Record<number, AskError["code"]> = {
+  401: "unauthorized",
+  402: "insufficient_credits",
+  403: "forbidden",
+  429: "rate_limited",
+};
+
+const TIMEOUT_MS = 300_000;
+
+function answerOf(body: unknown): Answer {
+  if (!isObject(body) || typeof body.text !== "string")
+    throw new AskError("service_error", "the Auto service answered without text");
+  const usage = isObject(body.usage) ? body.usage : {};
+  return {
+    text: body.text,
+    model: String(body.model ?? ""),
+    attempt: isNumber(body.attempt) ? body.attempt : 0,
+    last: body.last === true,
+    usage: {
+      input_tokens: Number(usage.input_tokens ?? 0),
+      output_tokens: Number(usage.output_tokens ?? 0),
+    },
+    credits: isNumber(body.credits) ? body.credits : null,
+    asked_twice: body.asked_twice === true,
+  };
+}
+
+/** The service, with the person's own login, as the CLI's other cloud commands use it. */
+export class HttpAsker implements Asker {
+  constructor(private readonly base = resolveCloudBaseUrl()) {}
+
+  async ask(request: AskRequest): Promise<Answer> {
+    for (const retry of [false, true]) {
+      if (retry) await forceRefreshCredentials();
+      const headers = buildAuthHeaders(await refreshIfNeeded(await resolveCredential()));
+      const res = await fetch(`${this.base}/v1/hyperframes/auto/ask`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (res.status === 401 && !retry) continue;
+      if (res.ok) return answerOf(await res.json());
+      const said = (await res.text().catch(() => "")).slice(0, 300);
+      throw new AskError(
+        CODES[res.status] ?? "service_error",
+        `the Auto service answered ${res.status}${said ? `: ${said}` : ""}`,
+      );
+    }
+    throw new AskError("unauthorized", "the Auto service refused the login");
+  }
+}
+
+/** One job asked until `read` takes the answer: what it refuses goes back with the next attempt. On the service's last
+ * model, `read` is told so and may take what it would refuse; if it still throws, the job is refused. */
+export async function asked<T>(
+  asker: Asker,
+  runId: string,
+  workDir: string,
+  label: string,
+  ask: Ask,
+  read: (given: Json, last: boolean) => Promise<T>,
+): Promise<T> {
+  let refused: AskRequest["refused"] = null;
+  for (let attempt = 0; ; attempt += 1) {
+    const from = Date.now();
+    const answer = await asker.ask({
+      run_id: runId,
+      job: ask.job,
+      attempt,
+      parts: ask.parts,
+      refused,
+    });
+    const line = {
+      job: label,
+      attempt,
+      model: answer.model,
+      last: answer.last,
+      usage: answer.usage,
+      credits: answer.credits,
+      asked_twice: answer.asked_twice,
+      seconds: (Date.now() - from) / 1000,
+    };
+    try {
+      let given: Json;
+      try {
+        given = jsonIn(answer.text);
+      } catch {
+        throw new Refused("the answer holds no JSON");
+      }
+      const got = await read(given, answer.last);
+      await appendFile(join(workDir, "asks.jsonl"), `${JSON.stringify({ ...line, ok: true })}\n`);
+      return got;
+    } catch (err) {
+      const reason = (err instanceof Error ? err.message : String(err)).slice(0, 1500);
+      await appendFile(
+        join(workDir, "asks.jsonl"),
+        `${JSON.stringify({ ...line, ok: false, wrong: reason })}\n`,
+      );
+      // Only a refusal is the model's to put right; anything else failed here, and asking again would not mend it.
+      if (!(err instanceof Refused) || answer.last) throw err;
+      refused = { answer: answer.text, reason };
+    }
+  }
+}

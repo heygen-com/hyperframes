@@ -1,0 +1,274 @@
+// A part's values and words: what the fit is asked, and its answer put right by code where code can (a value given at the
+// top that the template keeps inside an object, the template's own sample words left in).
+import { runInNewContext } from "node:vm";
+import { clone, isObject, type Json, type JsonObject } from "./json.js";
+
+export const fitAsk = (
+  rows: JsonObject[],
+  books: string,
+  style: string | null,
+): string => `Fit the effects below on this clip: choose each one's values and words. Do not explain.
+
+Answer with a JSON list of one object for each of these rows, in this order, each {"params": {values}, "slots": {text}}, from its handbook below and this clip's own words:
+${JSON.stringify(rows)}
+
+Times in params are seconds from the effect's own start. Text is this clip's words, never the original film's: every sample word, name, handle and number of the template is set, or null to turn it off; a list shows every thing that is said and a number is the one said. Nothing is invented: no names, handles, counts or claims the clip does not say. Text is light on a dark place and dark on a light one; a shadow or a chip under it where the place is busy. Every word stays inside the frame by 5% of its width, out of the head's box, and readable on what is behind it. An effect whose last beat has left the screen before its seconds end goes back to the clip cleanly. The clip plays at its own framing before and after: a value that zooms or shifts the footage by itself from the first frame is set to no zoom (scale 1), unless that move is the effect. Set only what the handbook describes, in its shape, and leave out every value whose default already suits: short answers play sooner. No spaces or line breaks in the JSON. Every name under "still the original film's words until you set them" and every template word listed is in your answer, with this clip's words or turned off. Nobody looks before it plays: get it right the first time.${style ? ` ${style}` : ""}
+
+The picture has one row of three stills for each effect, in this order.
+
+${books}`;
+
+export const lookAsk = (
+  name: string,
+  said: string,
+): string => `Three moments of the effect "${name}" on a talking-head clip, left to right. The speaker says in these seconds: ${said}
+Is there a hard fault that a viewer would call broken? Only these count:
+- "face": words or a card drawn over the eyes, nose or mouth
+- "cut": a word cut off by the frame's edge, or letters on top of other letters so they cannot be read
+- "sample": words, names, handles, numbers or people that the speaker's words do not have and that are plainly the template's sample
+- "read": words that cannot be read for what is behind them (white on a light place, dark on a dark one, behind or on top of a microphone or a hand)
+- "empty": the effect shows nothing, or an empty card, at every moment
+An effect that fills the frame, stands behind the head, or hides the clip on purpose is no fault, nor is plain or small text.
+Answer {"fault": null} or {"fault": "face|cut|sample|read|empty", "why": "ten words"}.`;
+
+/** `over` laid into `under`, object by object; a list is taken whole. */
+export function mergedInto(under: Json = {}, over: Json = {}): JsonObject {
+  const out: JsonObject = { ...(isObject(under) ? under : {}) };
+  for (const [name, value] of Object.entries(isObject(over) ? over : {})) {
+    const below = out[name];
+    out[name] = isObject(value) && isObject(below) ? mergedInto(below, value) : value;
+  }
+  return out;
+}
+
+/** The template's DEFAULTS as an object, read without running the template; null when it cannot be. */
+// fallow-ignore-next-line complexity
+export function defaultsOf(template: string): JsonObject | null {
+  const at = /\bDEFAULTS\s*=\s*(?:Object\.freeze\()?\{/.exec(template);
+  if (!at) return null;
+  const from = at.index + at[0].length - 1;
+  let depth = 0;
+  let quote = "";
+  for (let k = from; k < template.length; k += 1) {
+    const c = template[k];
+    if (quote) {
+      if (c === "\\") k += 1;
+      else if (c === quote) quote = "";
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "/" && template[k + 1] === "/") k = template.indexOf("\n", k);
+    else if (c === "/" && template[k + 1] === "*") k = template.indexOf("*/", k) + 1;
+    else if (c === "{") depth += 1;
+    else if (c === "}" && (depth -= 1) === 0) {
+      try {
+        // The literal alone, with only Math: a template's defaults are data written as code.
+        const value: unknown = JSON.parse(
+          JSON.stringify(
+            runInNewContext(`(${template.slice(from, k + 1)})`, { Math }, { timeout: 200 }),
+          ),
+        );
+        return isObject(value) ? value : null;
+      } catch {
+        return null;
+      }
+    }
+    if (k < 0) return null;
+  }
+  return null;
+}
+
+const NOT_WORDS =
+  /font|family|ease|curve|filter|shadow|colou?r|src|path|href|icon|blend|mode|kind|type$|align|side|direction|weight|style|anchor|origin|gradient|format|^id$|font$|variant|layout|unit|from$|place|look|theme|track/i;
+const plainText = (text: string) => text.replace(/<[^>]+>/g, " ");
+const wordy = (text: string) =>
+  /\p{L}{2,}/u.test(text) &&
+  !/[#{}()=;]|\bpx\b|rgba?|https?:|\.(?:mp4|webm|jpe?g|png|svg|woff2?)\b|^[a-z]+\d*\.[a-zA-Z]+|^M[\d -]/.test(
+    plainText(text),
+  ) &&
+  (/\s|[A-Z]/.test(text) || text.length > 12);
+
+export type Path = (string | number)[];
+
+/** The template's own words, [[path], text] each: what a fit must replace. */
+export function sampleTexts(defaults: Json): [Path, string][] {
+  const out: [Path, string][] = [];
+  // fallow-ignore-next-line complexity
+  const walk = (value: Json, path: Path) => {
+    if (typeof value === "string") {
+      if (!path.some((k) => typeof k === "string" && NOT_WORDS.test(k)) && wordy(value))
+        out.push([path, value]);
+    } else if (
+      value !== null &&
+      typeof value === "object" &&
+      path[0] !== "footage" &&
+      path[0] !== "source"
+    ) {
+      if (Array.isArray(value)) value.forEach((each, k) => walk(each, [...path, k]));
+      else for (const [k, each] of Object.entries(value)) walk(each, [...path, k]);
+    }
+  };
+  walk(defaults, []);
+  return out;
+}
+
+/** Values given at the top that the template keeps inside one of its objects, put inside it. */
+// fallow-ignore-next-line complexity
+export function inPlace(
+  params: JsonObject,
+  slots: JsonObject,
+  defaults: JsonObject | null,
+): { params: JsonObject; slots: JsonObject } {
+  if (!defaults) return { params, slots };
+  const out = clone(params);
+  const left = { ...slots };
+  const given = [...Object.entries(params), ...Object.entries(slots)];
+  // "words.1.text" given as a name is its place.
+  for (const [name, value] of given.filter(([each]) => each.includes("."))) {
+    delete out[name];
+    delete left[name];
+    const path = name.split(".");
+    let at: Json = out;
+    let was: Json | undefined = defaults;
+    for (const key of path.slice(0, -1)) {
+      was = isObject(was) || Array.isArray(was) ? (was as Record<string, Json>)[key] : undefined;
+      if (!isObject(at) && !Array.isArray(at)) break;
+      const holder = at as Record<string, Json>;
+      if (holder[key] === undefined || holder[key] === null) holder[key] = clone(was ?? {});
+      at = holder[key] ?? null;
+      if (typeof at !== "object") break;
+    }
+    if (at !== null && typeof at === "object")
+      (at as Record<string, Json>)[path.at(-1) ?? ""] = value;
+  }
+  for (const [name, value] of given.filter(([each]) => !each.includes("."))) {
+    if (name in defaults) continue;
+    const homes = Object.keys(defaults).filter((key) => {
+      const home = defaults[key];
+      return isObject(home) && name in home;
+    });
+    if (homes.length !== 1) continue;
+    const home = homes[0]!;
+    const there = out[home];
+    if (there === null || (there !== undefined && !isObject(there))) continue;
+    out[home] = { ...(there ?? {}), ...(there?.[name] === undefined ? { [name]: value } : {}) };
+    delete out[name];
+    delete left[name];
+  }
+  return { params: out, slots: left };
+}
+
+/** The template's own words the values leave as they are. */
+export function samplesLeft(
+  params: JsonObject,
+  slots: JsonObject,
+  defaults: JsonObject | null,
+): [Path, string][] {
+  if (!defaults) return [];
+  return sampleTexts(defaults).filter(([path]) => {
+    if (path.length === 1 && String(path[0]) in slots) return false;
+    let at: Json | undefined = params;
+    for (const key of path) {
+      if (at === null) return false;
+      if (at === undefined) return true;
+      // A list is replaced whole.
+      if (Array.isArray(at) && !(Number(key) in at)) return false;
+      at = typeof at === "object" ? (at as Record<string, Json>)[key] : undefined;
+    }
+    return at === undefined;
+  });
+}
+
+/** The words of an object's texts that were left as the template's own, emptied; a list's stay. */
+export function emptied1(params: JsonObject, left: [Path, string][]): JsonObject {
+  const out = clone(params);
+  for (const [path, text] of left) {
+    // One word is as often a button's own ("Follow") as a sample.
+    if (!/\s/.test(text.trim()) || path.some((key) => typeof key === "number") || path.length > 2)
+      continue;
+    let at: JsonObject = out;
+    for (const key of path.slice(0, -1)) {
+      const inner = at[String(key)];
+      if (isObject(inner)) at = inner;
+      else {
+        const made: JsonObject = {};
+        at[String(key)] = made;
+        at = made;
+      }
+    }
+    at[String(path.at(-1))] = "";
+  }
+  return out;
+}
+
+/** A grey picture `px` wide, 8 pixels to a cell, as rows of its cells' light (00 to 99), * on the busy ones. */
+export function lightGrid(grey: Uint8Array, px: number, wide: number, high: number): string[] {
+  return Array.from({ length: high }, (_, y) =>
+    Array.from({ length: wide }, (_, x) => {
+      const some: number[] = [];
+      for (let j = 0; j < 8; j += 1)
+        for (let i = 0; i < 8; i += 1) some.push(grey[(y * 8 + j) * px + x * 8 + i] ?? 0);
+      const mean = some.reduce((sum, v) => sum + v, 0) / some.length;
+      const spread = Math.sqrt(some.reduce((sum, v) => sum + (v - mean) ** 2, 0) / some.length);
+      return `${String(Math.min(99, Math.round((mean / 255) * 100))).padStart(2, "0")}${spread > 32 ? "*" : ""}`;
+    }).join(" "),
+  );
+}
+
+const GSAP = /<script[^>]*\ssrc="[^"]*gsap(?:\.min)?\.js"[^>]*><\/script>/g;
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
+ * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
+ * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
+export function livePage(html: string, id: string, folder: string, names: string[]): string | null {
+  const was = /<div\b[^>]*\bdata-composition-id="([^"]+)"[^>]*>/.exec(html);
+  const head = /<head[^>]*>([\s\S]*?)<\/head>/i.exec(html)?.[1];
+  const body = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1];
+  if (!was || head === undefined || body === undefined) return null;
+  const scripts: string[] = [];
+  // A comment goes whole: the templates' own holds a script as an example, which is not one.
+  const taken = (text: string) =>
+    text.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>/gi, (one) => {
+      if (!one.startsWith("<!--")) scripts.push(one);
+      return "";
+    });
+  const styles = [...head.matchAll(/<style\b[^>]*>[\s\S]*?<\/style>/gi)].map((m) => m[0]);
+  taken(head.replace(GSAP, ""));
+  const markup = taken(body.replace(GSAP, ""));
+  const at = markup.indexOf(was[0]);
+  const last = markup.lastIndexOf("</div>");
+  if (at < 0 || last < at) return null;
+  // What stands beside the root, an svg's filters, goes inside: only the root is mounted.
+  const beside = [markup.slice(0, at), markup.slice(last + "</div>".length)].map((text) =>
+    text.replace(/<!--[\s\S]*?-->/g, "").trim(),
+  );
+  const root = `${was[0]}${beside.join("")}${markup.slice(at + was[0].length, last)}</div>`;
+  const sizes = new Map<string, string>();
+  for (const name of ["duration", "width", "height"]) {
+    const value = new RegExp(`data-${name}="([\\d.]+)"`).exec(was[0])?.[1];
+    if (value) sizes.set(name, `(${value})`);
+  }
+  const own = `[data-composition-id="${id}"]`;
+  const original = escapeRe(was[1] ?? "");
+  const paths = names.map(escapeRe).join("|");
+  const page = [...styles, root, ...scripts]
+    .join("\n")
+    .replace(
+      new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),
+      `data-composition-id=$1${id}$1`,
+    )
+    .replace(new RegExp(`__timelines\\[(["'\`])${original}\\1\\]`, "g"), `__timelines[$1${id}$1]`)
+    .replace(new RegExp(`__timelines\\.${original}\\b`, "g"), `__timelines[${JSON.stringify(id)}]`)
+    .replaceAll("__EFFECT_PARAMS", `__EFFECT_PARAMS_${id.replace(/\W/g, "_")}`)
+    // Mounted, the root is no longer the element that says its size and length.
+    .replace(
+      /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b/g,
+      (whole, name: string) => sizes.get(name) ?? whole,
+    )
+    .replaceAll("document.documentElement", `document.querySelector('${own}')`)
+    .replaceAll("document.body", `document.querySelector('${own}')`)
+    .replace(
+      new RegExp(`(["'\`(])(?:\\./)?(${paths})`, "g"),
+      (_, open: string, name: string) => `${open}${folder}/${name}`,
+    );
+  return `<!doctype html>\n<html>\n<head><meta charset="UTF-8" /></head>\n<body>\n<template>\n${page}\n</template>\n</body>\n</html>\n`;
+}
