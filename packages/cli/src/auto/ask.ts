@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudBaseUrl } from "../cloud/auth.js";
+import { Gate, OPEN_CALLS, whenFree } from "./busy.js";
 import { Refused } from "./refused.js";
 import { isNumber, isObject, type Json, jsonIn, type JsonObject, objectOf } from "./json.js";
 import type { Ask, AskPart } from "./read.js";
@@ -97,18 +98,21 @@ export function autoBaseUrl(
 
 /** The service, with the person's own login, as the CLI's other cloud commands use it. */
 export class HttpAsker implements Asker {
+  private readonly gate = new Gate(OPEN_CALLS);
   constructor(private readonly base = autoBaseUrl()) {}
 
   async ask(request: AskRequest): Promise<Answer> {
     for (const retry of [false, true]) {
       if (retry) await forceRefreshCredentials();
       const headers = buildAuthHeaders(await refreshIfNeeded(await resolveCredential()));
-      const res = await fetch(`${this.base}/v1/hyperframes/auto/ask`, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify(request),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      const res = await whenFree(this.gate, () =>
+        fetch(`${this.base}/v1/hyperframes/auto/ask`, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify(request),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        }),
+      );
       if (res.status === 401 && !retry) continue;
       if (res.ok) return answerOf(await res.json());
       const said = (await res.text().catch(() => "")).slice(0, 300);
