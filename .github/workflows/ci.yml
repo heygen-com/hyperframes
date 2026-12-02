@@ -280,6 +280,7 @@ jobs:
               - "scripts/ci/base-file.sh"
               - "scripts/ci/edit-accuracy-shard.sh"
               - "scripts/ci/install-workspace-dependencies.sh"
+              - ".github/actions/bun-install/**"
               - ".github/actions/prepare-ffmpeg-bin/**"
               - "package.json"
               - "bun.lock"
@@ -363,7 +364,7 @@ jobs:
       - run: corepack enable
       - run: corepack prepare pnpm@10.17.1 --activate
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run build
       - run: bun run verify:packed-manifests
         env:
@@ -398,7 +399,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run build
         env:
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: ${{ matrix.preview == 'sealed' && '1' || '0' }}
@@ -425,7 +426,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun scripts/generate-registry-items.ts
       - run: bun run lint
 
@@ -448,7 +449,7 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
       - run: bun run --cwd packages/core build:hyperframes-runtime
@@ -504,7 +505,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - name: Build generated inspector inputs
         run: |
           bun run --filter '@hyperframes/{parsers,lint}' build
@@ -565,7 +566,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run format:check
 
   typecheck:
@@ -589,7 +590,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run build
       - run: bun run --filter '*' typecheck
       - run: bun run typecheck:scripts
@@ -804,7 +805,7 @@ jobs:
         if: matrix.lane == 'integration'
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
       - run: bun run --filter @hyperframes/engine build
@@ -956,7 +957,9 @@ jobs:
           node-version: 22
       - name: Install dependencies
         if: runner.os != 'Windows'
-        run: bash scripts/ci/install-workspace-dependencies.sh --ignore-scripts
+        uses: ./.github/actions/bun-install
+        with:
+          args: --ignore-scripts
       - name: Install dependencies
         if: runner.os == 'Windows'
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
@@ -977,7 +980,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       # Build workspace deps so the sdk's @hyperframes/parsers + core subpath
       # imports resolve via the "node" export condition (dist) under vitest.
       - run: bun run --filter '@hyperframes/parsers' build
@@ -1005,7 +1008,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       # Runtime coverage now imports core modules that consume workspace
       # subpaths. Build their dist exports before Vitest resolves them.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
@@ -1026,7 +1029,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       # Build workspace deps so the studio vite.config.ts (loaded by Node) can
       # resolve @hyperframes/core and @hyperframes/studio-server via the "node"
       # export condition (dist).
@@ -1071,7 +1074,7 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       # Same reason as studio-load-smoke: vite.config.ts is loaded by Node and
       # resolves the workspace packages through their "node" export condition.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
@@ -1377,7 +1380,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       # The bench imports producer and engine source, which need core's generated runtime files.
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1458,7 +1461,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1609,7 +1612,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run build
 
       # Pack the CLI as a tarball (simulates what `npm publish` produces)
@@ -1684,7 +1687,7 @@ jobs:
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - name: Install dependencies
-        run: bash scripts/ci/install-workspace-dependencies.sh
+        uses: ./.github/actions/bun-install
       - name: Build monorepo
         run: bun run build
 

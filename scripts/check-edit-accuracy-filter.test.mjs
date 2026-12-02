@@ -187,9 +187,16 @@ function seedRun(closure, path) {
   if (fresh && path.endsWith(".sh")) seed(closure, read(path));
 }
 
+// A local action's own steps are the job's steps too.
+function seedAction(closure, path) {
+  const fresh = closure.isNew(path);
+  closure.add(path);
+  if (fresh) seed(closure, read(path));
+}
+
 // Repo files and package scripts the jobs' steps name directly.
 function seed(closure, text) {
-  for (const m of text.matchAll(/uses: \.\/(\S+)/g)) closure.add(`${m[1]}/action.yml`);
+  for (const m of text.matchAll(/uses: \.\/(\S+)/g)) seedAction(closure, `${m[1]}/action.yml`);
   for (const m of text.matchAll(/\b(?:bash|sh|node|bun) ((?:scripts|packages)\/\S+)/g))
     seedRun(closure, m[1]);
   for (const m of text.matchAll(/\bbun run --cwd (\S+) ([\w:-]+)/g)) closure.script(m[1], m[2]);

@@ -14,20 +14,12 @@ runs:
       with:
         node-version: 22
 
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: ~/.bun/install/cache
-        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-        restore-keys: |
-          bun-${{ runner.os }}-
-
     # Lint and format need neither binary; skip their install-time downloads.
     - uses: ./.github/actions/prepare-ffmpeg-bin
 
-    - shell: bash
-      env:
-        PUPPETEER_SKIP_DOWNLOAD: "true"
-      run: bun install --frozen-lockfile
+    - uses: ./.github/actions/bun-install
+      with:
+        skip-browser-download: "true"
 
     - shell: bash
       run: bun run lint

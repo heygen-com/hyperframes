@@ -45,7 +45,7 @@ jobs:
       - run: corepack enable
       - run: corepack prepare pnpm@10.17.1 --activate
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: ./.github/actions/bun-install
       - run: bun run build
       - run: node packages/cli/dist/cli.js browser ensure
       - name: Run the drag cases
