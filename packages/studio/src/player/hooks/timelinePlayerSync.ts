@@ -24,8 +24,6 @@ export function timelineElementsChanged(
   });
 }
 
-/** `next` with each element that reads the same as before kept as its prior object, matched by key, so memoized
- * clips skip a render when only another clip changed. */
 export function keepUnchangedElements(
   previous: TimelineElement[],
   next: TimelineElement[],
