@@ -179,6 +179,15 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
    Use the canonical `details`/`effects` fields for vignette, grain, blur,
    pixelate, and related primitives. Do not duplicate them with CSS filters,
    SVG turbulence, opacity, or decorative DOM overlays.
+   A frame with no `<img>` or `<video>` (type, an SVG chart, a code-drawn scene)
+   has nothing to bind a treatment to. To give it the grain and vignette of the
+   footage beside it, render that scene to a clip
+   (`hyperframes render --start <s> --end <e> -o assets/<scene>.mp4`, or
+   `--composition <file>` for a scene in its own file), put the clip back as a
+   `<video>` in the scene's place, and treat that `<video>` like the footage. It
+   costs one render pass and matches the shader exactly. Only when that pass is
+   not worth it may CSS draw the vignette or grain for that frame; it will not
+   match the shader's look exactly, so say so when reporting.
 5. When the treatment calls for an overlay, install that named block with
    `hyperframes add <name> --dir <project> --no-clipboard --json`, inspect its
    returned `data-composition-src` host, and place it once using the block's
