@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
@@ -211,7 +212,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     ["a real folder outside the project", () => [join(dir, "elsewhere", "auto"), project]],
     [
       "a folder in Auto's private cache folder",
-      () => [join(dir, "home", ".hyperframes", "auto", "r1"), project],
+      () => (tempAt(join(dir, "t")), [join(dir, "home", ".hyperframes", "auto", "r1"), project]),
     ],
     [
       "a folder in a temp folder reached through a link above it (as macOS's /var)",
@@ -252,6 +253,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   });
 
   it("Auto's private cache folder is made open to the person alone", async () => {
+    tempAt(join(dir, "t"));
     await Work.create(join(dir, "home", ".hyperframes", "auto", "r1"), state());
     expect(lstatSync(join(dir, "home", ".hyperframes", "auto")).mode & 0o077).toBe(0);
   });
@@ -283,6 +285,56 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       /outside a private folder/,
     );
   });
+
+  it("a named cache folder is the one made, written and reopened", async () => {
+    tempAt(join(dir, "t"));
+    process.env.HYPERFRAMES_CACHE_DIR = folderOf(join(dir, "named"), 0o700);
+    const made = await Work.create(join(dir, "named", "auto", "r1"), state());
+    expect(lstatSync(join(dir, "named", "auto")).mode & 0o077).toBe(0);
+    expect((await Work.open(made.dir, undefined, project)).dir).toBe(made.dir);
+  });
+
+  it("a cache folder that cannot be made where it was found is refused, not swapped for another", async () => {
+    tempAt(join(dir, "t"));
+    process.env.HYPERFRAMES_CACHE_DIR = folderOf(join(dir, "named"), 0o700);
+    writeFileSync(join(dir, "named", "auto"), "");
+    chmodSync(join(dir, "named", "auto"), 0o600);
+    await expect(Work.create(join(dir, "named", "auto", "r1"), state())).rejects.toThrow(
+      /outside a private folder/,
+    );
+    expect(existsSync(join(dir, "home", ".hyperframes", "auto"))).toBe(false);
+  });
+
+  it("an unusable HYPERFRAMES_CACHE_DIR does not stop a work folder in the temp folder", async () => {
+    writeFileSync(join(dir, "cache-file"), "");
+    process.env.HYPERFRAMES_CACHE_DIR = join(dir, "cache-file");
+    const made = await Work.create(join(dir, "elsewhere", "auto"), state());
+    expect((await Work.open(made.dir, undefined, project)).dir).toBe(made.dir);
+  });
+
+  it("where the access-list check cannot run (macOS ls on this box), the temp folder is not a base", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      expect(() => workFolder(project, join(dir, "elsewhere", "auto"))).toThrow(
+        /outside a private folder/,
+      );
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  const setfacl = spawnSync("setfacl", ["--version"]).status === 0;
+  it.skipIf(process.platform !== "linux" || !setfacl)(
+    "a temp folder whose access list lets another account in is not a base; inherited defaults alone are fine",
+    () => {
+      const temp = tempAt(join(dir, "acl"));
+      spawnSync("setfacl", ["-d", "-m", "u:nobody:rwx", temp]);
+      expect(workFolder(project, join(temp, "auto"))).toBe(join(realpathSync(temp), "auto"));
+      spawnSync("setfacl", ["-m", "u:nobody:r-x", temp]);
+      expect(() => workFolder(project, join(temp, "auto"))).toThrow(/outside a private folder/);
+    },
+  );
 
   // Outside the project, only a folder no other account can open or change holds a work folder.
   const NOT_PRIVATE: [string, () => string][] = [

@@ -10,7 +10,7 @@ import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
-import { privateCacheFolder } from "../utils/privateCacheFolder.js";
+import { aclLetsOthersIn, makePrivate, privateCacheFolder } from "../utils/privateCacheFolder.js";
 import { Refused } from "./refused.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
@@ -109,15 +109,21 @@ export function workFolder(project: string, dir: string, { make = false } = {}):
     temp && isWithinProjectRoot(tmpdir(), dir)
       ? join(temp, relative(resolve(tmpdir()), resolve(dir)))
       : resolve(dir);
-  const cache = process.platform === "win32" ? undefined : privateCacheFolder("auto")?.dir;
-  const base = [temp, cache]
-    .filter((b): b is string => !!b && isWithinProjectRoot(b, at))
-    .sort((a, b) => b.length - a.length)[0];
-  if (!base || (make && base === cache && !privateCacheFolder("auto", { create: true })))
+  const base = temp && isWithinProjectRoot(temp, at) ? temp : cacheBase(at, make);
+  if (!base)
     throw new Refused(
-      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${cache ?? "the project"}.`,
+      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${cacheFolder()?.dir ?? "the project"}.`,
     );
   return linkFree(base, at);
+}
+
+const cacheFolder = () => (process.platform === "win32" ? undefined : privateCacheFolder("auto"));
+
+/** Auto's cache folder when it holds `at`; for a new work folder, made private where it was found. */
+function cacheBase(at: string, make: boolean): string | undefined {
+  const cache = cacheFolder();
+  if (!cache || !isWithinProjectRoot(cache.dir, at)) return undefined;
+  return !make || makePrivate(cache) ? cache.dir : undefined;
 }
 
 const linkFree = (base: string, dir: string): string => (refuseLinksBelow(base, dir), dir);
@@ -127,5 +133,5 @@ function ownTemp(): string | undefined {
   const temp = realpathSync(tmpdir());
   const kind = lstatSync(temp);
   const own = kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
-  return own && !foreignWritablePath(temp, temp) ? temp : undefined;
+  return own && !foreignWritablePath(temp, temp) && !aclLetsOthersIn(temp) ? temp : undefined;
 }
