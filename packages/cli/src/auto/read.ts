@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { BRAND_FILE, brandOf, brandPlanText, brandSpecOf, kitIn } from "./brand.js";
+import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, sheet } from "./clip.js";
 import { KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import {
@@ -37,22 +37,18 @@ export const imagePart = async (file: string): Promise<AskPart> => ({
 });
 
 /** The plan call's input, written to plan-ask.json. */
-async function brandRead(work: Work) {
-  const kit = work.preset ? null : kitIn(work.state.project);
-  const id = kit?.id;
-  const spec = kit ? (kit.spec ?? (await brandSpecOf(kit.id))) : null;
-  if (!id || !spec) {
-    await rm(work.file(BRAND_FILE), { force: true });
-    return null;
-  }
-  await work.write(BRAND_FILE, { id, spec });
-  return brandOf(work.state.project, id, spec);
+async function brandRead(work: Work, note: string) {
+  const { rest, block } = brandIn(note);
+  if (!block || work.preset) await rm(work.file(BRAND_FILE), { force: true });
+  else await work.write(BRAND_FILE, { block });
+  return { rest, brand: block && !work.preset ? brandOf(work.state.project, block) : null };
 }
 
-export async function readStep(work: Work, note = ""): Promise<{ ask: string; seconds: number }> {
+export async function readStep(work: Work, given = ""): Promise<{ ask: string; seconds: number }> {
+  const { rest: note, brand } = await brandRead(work, given);
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
-  const [words, at, motion, shots, brand] = await Promise.all([
+  const [words, at, motion, shots] = await Promise.all([
     work.timed("transcribe", () => work.words()),
     work.timed("stills", async () =>
       sheet(
@@ -64,7 +60,6 @@ export async function readStep(work: Work, note = ""): Promise<{ ask: string; se
     ),
     work.motion(),
     work.shots(),
-    work.timed("brand", () => brandRead(work)),
   ]);
   const library = work.state.library;
   const looksDir = join(library, "looks");

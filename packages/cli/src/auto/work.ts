@@ -221,7 +221,7 @@ export class Work {
   get brand(): Brand | null {
     if (!this.brandKept && this.has(BRAND_FILE)) {
       const kept = objectOf(JSON.parse(readFileSync(this.file(BRAND_FILE), "utf8")));
-      this.brandKept = brandOf(this.state.project, String(kept.id), objectOf(kept.spec));
+      this.brandKept = brandOf(this.state.project, String(kept.block ?? ""));
     }
     return this.brandKept;
   }
