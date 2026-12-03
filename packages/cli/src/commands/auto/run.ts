@@ -47,6 +47,12 @@ export default defineCommand({
         "Also look at each effect as it plays and put right what is broken (more model calls)",
       default: false,
     },
+    "layout-check": {
+      type: "boolean",
+      description:
+        "Check each effect's layout once placed and put right text out of the frame (--no-layout-check to skip)",
+      default: true,
+    },
     json: { type: "boolean", description: "One JSON event per line on stdout", default: false },
   },
   async run({ args }) {
@@ -89,6 +95,7 @@ export default defineCommand({
       await run(work, new HttpAsker(), tell, {
         note: String(args.note ?? ""),
         look: args.look === true,
+        layoutCheck: args["layout-check"] !== false,
       });
     } catch (err) {
       tell({
