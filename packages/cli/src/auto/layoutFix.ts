@@ -1,7 +1,18 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { checkLayout, type Checked, type Finding, heldAt, type Moment } from "./layoutCheck.js";
-import { coded, type FixBook, said, sorted, stillOut, takenOff } from "./layoutCode.js";
+import { defaultsOf } from "./defaults.js";
+import {
+  coded,
+  FONT_ROUND,
+  onlyOverlaps,
+  swappedFonts,
+  type FixBook,
+  said,
+  sorted,
+  stillOut,
+  takenOff,
+} from "./layoutCode.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
@@ -41,6 +52,7 @@ const momentOf = (p: Placed): Moment => ({
   end: p.end,
   matte: p.effect.slots.includes("main_matte"),
   pictured: nearFace(p),
+  effect: p.effect.id,
 });
 
 export const byEffect = (found: Finding[], code: Finding["code"]) => {
@@ -125,9 +137,8 @@ export async function checkedNow(
 
 export const misplaced = (found: Finding[]) => {
   const out = byEffect(found, "out_of_place");
-  for (const code of ["face", "face_cut"] as const)
-    for (const [id, faces] of byEffect(found, code))
-      out.set(id, [...(out.get(id) ?? []), ...faces]);
+  for (const code of ["face", "face_cut", "overlap"] as const)
+    for (const [id, more] of byEffect(found, code)) out.set(id, [...(out.get(id) ?? []), ...more]);
   return out;
 };
 
@@ -164,7 +175,7 @@ export async function layoutFirstStep(
   for (const [id, found] of still) {
     kept.pending[id] = found;
     const p = placed.find((one) => one.id === id);
-    const again = p ? await againAsk(work, p, found) : null;
+    const again = p && !onlyOverlaps(found) ? await againAsk(work, p, found) : null;
     if (again) {
       kept.asks.push(again);
       kept.fixes?.[id]?.tried.push("asked the fit");
@@ -176,17 +187,24 @@ export async function layoutFirstStep(
 }
 
 /** One round of code at what is still wrong: the effects it changed. What is no longer wrong leaves `still`. */
-function codeRound(kept: Kept, still: Map<string, Finding[]>, round: number): string[] {
+function codeRound(
+  kept: Kept,
+  still: Map<string, Finding[]>,
+  round: number,
+  placed: Placed[],
+): string[] {
   const tried: string[] = [];
   for (const [id, all] of [...still]) {
     const out = stillOut(kept, id, all);
+    const p = placed.find((one) => one.id === id);
+    const swapped = p ? swappedFonts(p.params, defaultsOf(p.effect.template)).length > 0 : false;
     if (!out.length) still.delete(id);
-    else if (coded(kept, id, out, round)) tried.push(id);
+    else if (coded(kept, id, out, round, swapped)) tried.push(id);
   }
   return tried;
 }
 
-/** Code's two rounds at what the first look found wrong, each looked at again: what is still wrong, for the fit. */
+/** Code's rounds at what the first look found wrong, each looked at again: what is still wrong, for the fit. */
 async function codeRounds(
   work: Work,
   kept: Kept,
@@ -194,8 +212,8 @@ async function codeRounds(
   wrong: Map<string, Finding[]>,
 ): Promise<Map<string, Finding[]>> {
   const still = new Map(wrong);
-  for (const round of [1, 2]) {
-    const tried = codeRound(kept, still, round);
+  for (let round = 1; round <= FONT_ROUND; round += 1) {
+    const tried = codeRound(kept, still, round, placed);
     if (!tried.length) break;
     await saved(work, kept);
     await restyled(work, placed, tried);

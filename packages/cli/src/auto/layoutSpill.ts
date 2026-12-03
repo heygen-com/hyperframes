@@ -63,8 +63,10 @@ export function spillsInPage(tolerance: number): Spill[] {
       right: Math.max(...rects.map((r) => r.right)),
       bottom: Math.max(...rects.map((r) => r.bottom)),
     };
+    // Where the words begin, halfway down their first line: text made smaller can rise past the top of its box.
+    const first = rects[0] ?? text;
     const x = text.left + tolerance;
-    const y = text.top + tolerance;
+    const y = (first.top + first.bottom) / 2;
     let best: DOMRect | null = null;
     for (const box of effect.querySelectorAll("*")) {
       if (box !== el && el.contains(box)) continue;

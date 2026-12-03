@@ -4,15 +4,8 @@ import { readFile } from "node:fs/promises";
 import { copyOver } from "./output.js";
 import { type Clip, cutOf, sheet, tiled, between } from "./clip.js";
 import { Refused } from "./refused.js";
-import {
-  defaultsOf,
-  emptied1,
-  fitAsk,
-  inPlace,
-  mergedInto,
-  samplesLeft,
-  sampleTexts,
-} from "./fit.js";
+import { defaultsOf } from "./defaults.js";
+import { emptied1, fitAsk, inPlace, mergedInto, samplesLeft, sampleTexts } from "./fit.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";

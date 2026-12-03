@@ -202,3 +202,65 @@ it("stops the run on an account error from the fit, instead of taking the effect
   await expect(watch.done()).rejects.toThrow("out of credits");
   expect(calls.dropped).toEqual([]);
 });
+
+const over = (id: string, move?: { x: number; y: number }): Finding => ({
+  id,
+  at: 2,
+  code: "overlap",
+  kind: 'is drawn over its words "Then I hit", 40% of them',
+  text: "03",
+  selector: "#n5",
+  fraction: 0.4,
+  ...(move ? { move } : {}),
+});
+
+it("moves words off the effect's own words, then makes them smaller, and takes the effect off without asking the fit", async () => {
+  calls.seen = {
+    p1: [[over("p1", { x: 0, y: 120 })], []],
+    p2: [[over("p2", { x: -40, y: 0 })], [over("p2")], [over("p2")]],
+  };
+  const asked: string[] = [];
+  const watch = new LayoutWatch(workAt(dir), async (again) => {
+    asked.push(again.id);
+    return true;
+  });
+  watch.look(["p1", "p2"]);
+  const done = await watch.done();
+
+  expect(asked).toEqual([]);
+  expect(done.dropped.map((one) => one.id)).toEqual(["p2"]);
+  expect(calls.dropped[0]?.reason).toContain('"03" is drawn over its words "Then I hit"');
+  expect(calls.filled).toEqual([true]);
+  const kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  expect(kept.styled).toEqual({
+    p1: ["#n5 { translate: 0px 120px; }"],
+    p2: ["#n5 { translate: -40px 0px; }", "#n5 { zoom: 0.65; }"],
+  });
+  expect(fixesOf(kept)).toEqual({
+    p1: ["moved", "fixed"],
+    p2: ["moved, shrunk 0.65, taken off", "taken off"],
+  });
+});
+
+it("gives an effect wearing the video's fonts its own back when it still spills at its smallest, then looks again", async () => {
+  const wide = {
+    ...out("p1", "NO APP."),
+    kind: "spills 276 px past the right of the box",
+    over: { right: 276 },
+  };
+  calls.seen = { p1: [[wide], [wide], [wide], []] };
+  const first = live[0]!;
+  const params = first.params;
+  first.params = { "--font-display": "Inter", "--ink": "#ffffff" };
+  try {
+    const watch = new LayoutWatch(workAt(dir), async () => true);
+    watch.look(["p1"]);
+    expect((await watch.done()).dropped).toEqual([]);
+  } finally {
+    first.params = params;
+  }
+  expect(looksAt("p1")).toBe(4);
+  const kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  expect(kept.own_fonts).toEqual(["p1"]);
+  expect(fixesOf(kept)).toEqual({ p1: ["shrunk 0.8, shrunk 0.65, own fonts", "fixed"] });
+});

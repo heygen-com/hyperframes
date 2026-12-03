@@ -23,7 +23,9 @@ import {
 } from "./captions.js";
 import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
+import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
+import { ownFonts } from "./layoutCode.js";
 import { keptLayout, outside, quietSpans, withRules } from "./layoutKept.js";
 import { type JsonObject, listOf, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
@@ -85,7 +87,10 @@ async function trackedFor(
 async function composed(p: Placed, clip: Clip, work: Work, folder: string): Promise<string[]> {
   const effect = p.effect;
   const size = { width: clip.width, height: clip.height };
-  let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, { ...p.params });
+  const given = keptLayout(work).own_fonts.includes(p.id)
+    ? ownFonts(p.params, defaultsOf(effect.template))
+    : { ...p.params };
+  let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, given);
   let followed: string[] = [];
   const want = wanted(effect.meta, params);
   if (want.size) {

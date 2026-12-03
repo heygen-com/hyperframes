@@ -11,14 +11,17 @@ export interface KeptLayout {
   quiet: string[];
   /** CSS rules added to an effect's own page: an occluder hidden, text made smaller. */
   styled: Record<string, string[]>;
+  /** Effects that keep their template's own fonts. */
+  own_fonts: string[];
 }
 
 export function keptLayout(work: Work): KeptLayout {
-  if (!work.has(LAYOUT_FILE)) return { quiet: [], styled: {} };
+  if (!work.has(LAYOUT_FILE)) return { quiet: [], styled: {}, own_fonts: [] };
   const kept = objectOf(JSON.parse(readFileSync(work.file(LAYOUT_FILE), "utf8")));
   const styled = isObject(kept.styled) ? kept.styled : {};
   return {
     quiet: listOf(kept.quiet).map(String),
+    own_fonts: listOf(kept.own_fonts).map(String),
     styled: Object.fromEntries(
       Object.entries(styled).map(([id, rules]) => [id, listOf(rules).map(String)]),
     ),
