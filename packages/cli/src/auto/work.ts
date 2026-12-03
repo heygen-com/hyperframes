@@ -117,7 +117,7 @@ export class Work {
       this.state.project,
       await this.clip(),
       this.file("transcript.json"),
-      (clip) => transcribe(this.state.project, clip),
+      (clip, into) => transcribe(this.state.project, clip, into),
       Number(process.env.HF_AUTO_TRANSCRIPT_WAIT) || 0,
     );
     return this.wordsKept;
@@ -246,8 +246,8 @@ export class Work {
 const execFileAsync = promisify(execFile);
 
 /** The CLI's own transcribe, run as a command so its model and progress stay its own. */
-async function transcribe(project: string, clip: string): Promise<void> {
-  const [command, args] = selfCommand(["transcribe", clip]);
+async function transcribe(project: string, clip: string, into: string): Promise<void> {
+  const [command, args] = selfCommand(["transcribe", clip, "--dir", into]);
   await execFileAsync(command, args, {
     cwd: project,
     timeout: 600_000,
