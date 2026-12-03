@@ -3,6 +3,7 @@
 // figure hides the parts that show it when that figure was never said.
 import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
+import { textNames } from "./textNull.js";
 import type { Word } from "./words.js";
 
 const UNITS = [
@@ -196,11 +197,7 @@ export const UNSAID = "it shows a figure the speech never says";
 
 /** The values that state an effect's figures: its own text slots, less what it counts or scales by itself. */
 const statedIn = (effect: Effect): string[] =>
-  listOf(effect.meta.text_slots)
-    .map(String)
-    .filter((slot) => !/[[.]/.test(slot))
-    .map((slot) => slot.split(/[ (]/)[0] ?? "")
-    .filter((name) => name && !NOT_STATED.test(name));
+  textNames(effect).filter((name) => !NOT_STATED.test(name));
 
 /** What a value shows: null when the fit turned it off, undefined when it is not a text. */
 const shownAs = (raw: Json | undefined, value: Json | undefined): string | null | undefined =>

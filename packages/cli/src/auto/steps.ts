@@ -17,6 +17,7 @@ import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
 import { numbersKept, rowsUnsaid, saidNumbers, UNSAID } from "./numbers.js";
+import { mainMissing, mainOf, NO_MAIN, textNulled } from "./textNull.js";
 import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
@@ -311,6 +312,7 @@ async function put(rows: PartRow[], list: Json[], work: Work): Promise<JsonObjec
     if (style && off.length) params = inStyle(style, params, off);
     const left = samplesLeft(params, slots, defaults);
     if (left.length) params = emptied1(params, left);
+    if (effect) ({ params, slots } = textNulled(effect, { params, slots }, defaults));
     return {
       effect: row.effect,
       start: row.start,
@@ -426,7 +428,15 @@ export async function placeStep(
     })),
     saidNumbers(await work.words()),
   );
-  if (unsaid.size) await saidMended(work, unsaid, rows);
+  const takenOut = new Map<string, string>();
+  for (const { row, answer, at } of answered) {
+    const effect = effects.get(row.effect);
+    const figures = unsaid.get(row.id);
+    if (figures) takenOut.set(row.id, `${UNSAID}: ${figures.join(", ")}`);
+    else if (effect && mainMissing(effect, answer, made[at] ?? null))
+      takenOut.set(row.id, `${NO_MAIN}: ${mainOf(effect)}`);
+  }
+  if (takenOut.size) await saidMended(work, takenOut, rows);
   const clip = await work.clip();
   let placed = (await placements(made, work)).made;
   let wrong = checkedRows(clip, placed);
@@ -454,10 +464,10 @@ export async function placeStep(
     placed: [],
     cutouts: [],
     dropped: placed
-      .filter((p) => unsaid.has(p.id) && (!again || p.id === again))
-      .map((p) => ({ id: p.id, reason: `${UNSAID}: ${unsaid.get(p.id)?.join(", ")}` })),
+      .filter((p) => takenOut.has(p.id) && (!again || p.id === again))
+      .map((p) => ({ id: p.id, reason: takenOut.get(p.id) ?? "" })),
   };
-  placed = placed.filter((p) => !unsaid.has(p.id));
+  placed = placed.filter((p) => !takenOut.has(p.id));
   const waiting = new Set(
     cutOutOf(placed)
       .filter((p) => !hasCutout(work, p))
@@ -480,16 +490,15 @@ export async function placeStep(
   return { ...out, layers: await remember(work, out) };
 }
 
-/** Each effect taken out for a figure never said, told beside the plan's own mending. */
+/** Each effect taken out once its values were written, told beside the plan's own mending. */
 async function saidMended(
   work: Work,
-  unsaid: Map<string, string[]>,
+  takenOut: Map<string, string>,
   rows: PartRow[],
 ): Promise<void> {
   const before = work.has("mended.json") ? listOf(await work.json("mended.json")).map(String) : [];
-  const lines = [...unsaid].map(
-    ([id, found]) =>
-      `${rows.find((row) => row.id === id)?.effect ?? id} (${id}) shows ${found.join(", ")}, never said: taken out`,
+  const lines = [...takenOut].map(
+    ([id, why]) => `${rows.find((row) => row.id === id)?.effect ?? id} (${id}): ${why}: taken out`,
   );
   await work.write("mended.json", [...new Set([...before, ...lines])]);
 }
