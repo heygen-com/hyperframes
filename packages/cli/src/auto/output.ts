@@ -139,9 +139,20 @@ function outsideBase(
 
 /** `dir` on the checked real path `real` of base `named`, given by either name, with no link below the base. */
 function onRealBase(named: string, real: string, dir: string): string | undefined {
-  if (isWithinProjectRoot(real, dir)) return linkFree(real, resolve(dir));
+  if (isWithinProjectRoot(real, dir)) return oneDisk(real, linkFree(real, resolve(dir)));
   if (!isWithinProjectRoot(named, dir)) return undefined;
-  return linkFree(real, join(real, relative(resolve(named), resolve(dir))));
+  return oneDisk(real, linkFree(real, join(real, relative(resolve(named), resolve(dir)))));
+}
+
+/** `dir` when every folder of it that exists below `base` is on `base`'s filesystem; a mount below it is refused. */
+function oneDisk(base: string, dir: string): string {
+  const disk = lstatSync(base).dev;
+  for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
+    if ((lstatSync(at, { throwIfNoEntry: false })?.dev ?? disk) !== disk)
+      throw new Refused(
+        `${at} is a mount on another filesystem below ${base}; Auto keeps its work folder on the private folder's own filesystem. Pick a folder that is not below a mount, or keep the work folder in the project.`,
+      );
+  return dir;
 }
 
 /** `dir` in Auto's cache folder, which a new work folder makes private where it was found. */
@@ -169,12 +180,12 @@ const localCache = () => {
   return cache && onLocalDisk(cache.dir) ? cache : undefined;
 };
 
-// statfs magic numbers of local filesystems whose mode is the whole story (ext2/3/4, xfs, btrfs, tmpfs, overlay); on a
-// network mount (NFS, SMB) the mode bits need not be what the server enforces.
-const LOCAL_POSIX = new Set([0xef53, 0x58465342, 0x9123683e, 0x01021994, 0x794c7630]);
+// statfs magic numbers of local filesystems whose mode is the whole story (ext2/3/4, xfs, btrfs, tmpfs); on a network
+// mount (NFS, SMB), or an overlay that may sit on one, the mode bits need not be what is enforced.
+const LOCAL_POSIX = new Set([0xef53, 0x58465342, 0x9123683e, 0x01021994]);
 
 /** Whether `dir` (or, while it is missing, the folder it would be made in) and every folder above it are local. */
-function onLocalDisk(dir: string): boolean {
+export function onLocalDisk(dir: string): boolean {
   try {
     let at = resolve(dir);
     while (!existsSync(at)) at = dirname(at);

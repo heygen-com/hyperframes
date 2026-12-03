@@ -2,12 +2,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { verifiesOutsideFolders } from "./output.js";
+import { onLocalDisk, verifiesOutsideFolders } from "./output.js";
 import { stepOutput } from "./stepCommands.js";
 
 vi.mock("./read.js", () => ({ readStep: async () => ({ ask: "a", seconds: 1 }) }));
 
-describe.runIf(verifiesOutsideFolders())("auto read", () => {
+describe.runIf(verifiesOutsideFolders() && onLocalDisk(tmpdir()))("auto read", () => {
   it("hands the next step the work folder's checked real path, not the name it was given", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-auto-read-"));
     const temp = process.env.TMPDIR;

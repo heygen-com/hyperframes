@@ -22,6 +22,7 @@ import {
   copyRealTree,
   folderIn,
   makeFile,
+  onLocalDisk,
   verifiesOutsideFolders,
   workFolder,
   writeProjectFile,
@@ -38,8 +39,8 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   let outside: string;
   let work: string;
   const kept = () => readFileSync(join(outside, "kept.txt"), "utf8");
-  // A folder outside the project is taken only where the mode shows it is the person's alone (Linux).
-  const verified = verifiesOutsideFolders();
+  // A folder outside the project is taken only where the mode shows it is the person's alone (Linux, local disk).
+  const verified = verifiesOutsideFolders() && onLocalDisk(tmpdir());
   const itVerified = it.runIf(verified);
   const here = <T extends [string, ...unknown[]]>(rows: T[]): T[] =>
     rows.filter(

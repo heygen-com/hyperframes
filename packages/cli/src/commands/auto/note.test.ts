@@ -4,7 +4,7 @@ import { assertKnownFlags, guardSwallowedFlagValues } from "../../utils/reject-u
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { verifiesOutsideFolders } from "../../auto/output.js";
+import { onLocalDisk, verifiesOutsideFolders } from "../../auto/output.js";
 import { Work } from "../../auto/work.js";
 import cutoutCommand from "./cutout.js";
 import faultsCommand from "./faults.js";
@@ -65,7 +65,7 @@ describe("every step after read takes --project <dir>", () => {
       );
       expect((await Work.open(dir, undefined, privateTemp)).state.project).toBe(privateTemp);
       // Where no folder outside the project can be verified, one there needs --project.
-      if (!verifiesOutsideFolders())
+      if (!verifiesOutsideFolders() || !onLocalDisk(privateTemp))
         await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
       else expect((await Work.open(dir)).state.project).toBe("/was");
     } finally {
