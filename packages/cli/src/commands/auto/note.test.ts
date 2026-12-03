@@ -9,6 +9,7 @@ import cutoutCommand from "./cutout.js";
 import faultsCommand from "./faults.js";
 import finishCommand from "./finish.js";
 import lookCommand from "./look.js";
+import nextCommand from "./next.js";
 import partsCommand from "./parts.js";
 import placeCommand from "./place.js";
 import readCommand from "./read.js";
@@ -25,6 +26,7 @@ const NOTES = [
 describe.each([
   ["auto read", readCommand],
   ["auto run", runCommand],
+  ["auto next", nextCommand],
 ])("%s --note=<text>", (path, command) => {
   const cmd = command as unknown as CommandDef<ArgsDef>;
   it.each(NOTES)("takes %j whole as the note", (note) => {
@@ -45,6 +47,7 @@ describe("every step after read takes --project <dir>", () => {
     ["look", lookCommand, []],
     ["faults", faultsCommand, []],
     ["finish", finishCommand, []],
+    ["next", nextCommand, []],
   ])("auto %s", (path, command, needed) => {
     const cmd = command as unknown as CommandDef<ArgsDef>;
     const raw = ["--work", "w", "--project", "/films/one", ...needed];
