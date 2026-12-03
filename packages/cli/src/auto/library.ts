@@ -161,7 +161,6 @@ export function pool(
   for (const entry of readdirSync(library, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const folder = join(library, entry.name);
-    // An effect's files are read for the plan and copied into the project, so one holding a link is never offered.
     if (!onlyRealEntries(folder)) continue;
     const meta = read(join(folder, "effect.json"));
     const skill = read(join(folder, "SKILL.md"));

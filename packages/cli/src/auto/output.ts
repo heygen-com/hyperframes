@@ -75,8 +75,6 @@ export async function appendTo(file: string, text: string): Promise<void> {
   await appendFile(ownOrMissing(file), text);
 }
 
-/** Whether everything under `dir` is a real folder or file. A link may lead out of it, and a pipe or a device is read
- * as whatever feeds it, so a folder holding one is not copied or read. An unreadable folder is not real either. */
 export function onlyRealEntries(dir: string): boolean {
   try {
     return readdirSync(dir, { withFileTypes: true, recursive: true }).every(
@@ -87,8 +85,7 @@ export function onlyRealEntries(dir: string): boolean {
   }
 }
 
-/** A folder copied in whole, without what `skip` names; a link or anything but a file or folder in it is refused, so
- * the copy holds only real files. */
+/** A folder copied in whole, without what `skip` names; a link in it is refused, so the copy holds only real files. */
 export async function copyRealTree(
   from: string,
   to: string,
