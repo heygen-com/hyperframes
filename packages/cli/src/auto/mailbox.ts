@@ -3,6 +3,7 @@
 // round runs the whole of run() again from the start; a need already answered is answered at once from its file, and one
 // that is not stays waiting. When nothing more can move, the round ends with the needs it is waiting on. The run is the
 // same run() Desktop runs; only who makes these calls differs.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -102,7 +103,8 @@ export class Mailbox {
 
   /** When `job` was first asked, kept across rounds. */
   private async since(job: string): Promise<number> {
-    const file = join(this.dir, "since", `${slug(job)}.txt`);
+    const key = createHash("sha256").update(job).digest("hex").slice(0, 16);
+    const file = join(this.dir, "since", `${slug(job).slice(0, 40)}-${key}.txt`);
     if (existsSync(file)) return Number(readFileSync(file, "utf8"));
     const now = Date.now();
     await mkdir(join(this.dir, "since"), { recursive: true });
@@ -125,6 +127,11 @@ export function failureIn(answer: JsonObject): Error | null {
   return FATAL.has(code) ? new AskError(code as AskError["code"], message) : new Error(message);
 }
 
+// One job is one ask and its attempts, which share its words; a label asked again with other words (an effect's loop)
+// is another job. Pictures are left out: a frame shot again need not come out the same bytes.
+const jobOf = (label: string, request: AskRequest) =>
+  `${label}\n${request.parts.map((part) => ("text" in part ? part.text : "")).join("\n")}`;
+
 /** Model calls through the mailbox: the server makes them with the same function the Auto service answers with. */
 export class MailboxAsker implements Asker {
   constructor(private readonly mailbox: Mailbox) {}
@@ -138,7 +145,7 @@ export class MailboxAsker implements Asker {
       "ask",
       `${about?.label ?? request.job} a${request.attempt}`,
       { request: request as unknown as JsonObject },
-      about?.withinMs ? { job: about.label, ms: about.withinMs } : undefined,
+      about?.withinMs ? { job: jobOf(about.label, request), ms: about.withinMs } : undefined,
     );
     const failed = failureIn(answer);
     if (failed) throw failed;
