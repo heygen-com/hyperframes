@@ -201,7 +201,7 @@ export function titleRow(
   return null;
 }
 
-/** The plan with at most one effect waiting on a cut-out in each half minute, each taken out put back as a title on
+/** The plan with at most `MOST_CUTOUTS` effects waiting on a cut-out, each taken out put back as a title on
  * its seconds' own words or a punch-in the opening's cut-out can carry, the kinds taking turns. */
 export function cutoutsPaced(given: JsonObject, fill: Fill): { given: JsonObject; said: string[] } {
   const key = listOf(given.key).map((k) => listOf(k).map(Number));

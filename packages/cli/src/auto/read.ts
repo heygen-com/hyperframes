@@ -5,10 +5,19 @@ import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, sheet } from "./clip.js";
 import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
-import { inListOrder, librarySheets, pickAsk, pickedSheets } from "./pick.js";
+import {
+  inListOrder,
+  librarySheets,
+  type Moment,
+  momentsText,
+  pickAsk,
+  PICKED_FILE,
+  pickedSheets,
+} from "./pick.js";
 import { needsNumbers, saidNumbers, saysANumber } from "./numbers.js";
 import { fitsScene, peopleIn } from "./scene.js";
-import { countFor, CUTOUT_WINDOW, mostFor, needsCutout } from "./count.js";
+import { countFor, mostFor, MOST_CUTOUTS, needsCutout } from "./count.js";
+import { OPENING_S } from "./cutouts.js";
 import { EMPTY_SECONDS, fullPlan, planText, TAKEOVER_SHARE, AGAIN_SECONDS } from "./plan.js";
 import { faceIn, faceSaid, fingersSaid } from "./said.js";
 import { numbered, phrases } from "./words.js";
@@ -42,6 +51,16 @@ async function brandRead(work: Work, note: string) {
 
 export type Pick = (ask: Ask, every: Effect[]) => Promise<string[] | null>;
 
+/** The moments the pick kept beside its ids, or none. */
+const pickedMoments = async (work: Work): Promise<Moment[]> => {
+  try {
+    const given: unknown = JSON.parse(await readFile(work.file(PICKED_FILE), "utf8"));
+    return Array.isArray(given) ? (given as Moment[]) : [];
+  } catch {
+    return [];
+  }
+};
+
 export async function readStep(
   work: Work,
   given = "",
@@ -60,6 +79,7 @@ export async function readStep(
           const every = pool(library, clip, said.length > 0).filter(
             (e) => fitsScene(e, scene) && (figures || !needsNumbers(e)),
           );
+          await rm(work.file(PICKED_FILE), { force: true });
           const ask = pickAsk(said, every);
           await work.write("pick-ask.json", JSON.stringify(ask));
           return work.timed("pick", () => pick(ask, every)).catch(() => null);
@@ -120,8 +140,8 @@ export async function readStep(
   const count = countFor(words, shots, clip.seconds);
   const text = [
     `Auto: effects across the whole of ${clip.src} (${clip.seconds} s, ${clip.width}x${clip.height}), chosen for the person.`,
-    `Place exactly ${count} effects on this clip, spread across it (more are cut down to ${mostFor(clip.seconds)}); they may not overlap. At most one that cuts the person out in each ${CUTOUT_WINDOW} s of the clip (0 to ${CUTOUT_WINDOW}, ${CUTOUT_WINDOW} to ${2 * CUTOUT_WINDOW}, ...): code takes out the later ones. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word, a zoom or a small card keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
-    `Choose with your eyes as well as your ears: ${looks.length} sheets show each effect at two moments. An effect need not mean what its film meant. Take it for what it looks like or for one thing in it (the chat box, the clock, the switch, the newspaper, the post, the call, the keyboard, the phones) when that thing fits what is said even loosely: a list is a Reminders card, a question somebody asked is a comment or a call, a claim is a headline, an amount is a chart or a wall of clips, waiting or routine is a clock, a change is a switch. "When to use" is advice about meaning; what it says about room in the frame (a covered face, no empty wall, too many words) holds.`,
+    `Place exactly ${count} effects on this clip, spread across it (more are cut down to ${mostFor(clip.seconds)}); they may not overlap. At most ${MOST_CUTOUTS} that cut the person out, anywhere in the clip (one inside the first ${OPENING_S} s is free): code takes out the later ones. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word or a zoom keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
+    `Choose with your eyes as well as your ears: ${looks.length} sheets show each effect at two moments. An effect goes where what is said is what it shows: its thing (the chat box, the keyboard, the clock, the chart, the checklist, the cursor, the switch) must be what the line is about, not a likeness of it. One that would only look good there goes nowhere; where no thing fits, a title on the key word or a camera move carries the moment, or the captions carry it alone. What "when to use" says holds, and so does what it says about room in the frame (a covered face, no empty wall, too many words).`,
     planText(await work.styles(), brand ? brandPlanText(brand, await work.styles()) : undefined),
     `Make it a mix of the four kinds below: about a third titles, a third things, at most ${Math.round(TAKEOVER_SHARE * 100)} of 100 takeovers and never two in a row, a camera move now and then. Each effect once (again only ${AGAIN_SECONDS} s later), or as often as its series asks. Take the ones that can wear the style you chose. The first 3 s and the last line each carry one.`,
     fullPlan(EMPTY_SECONDS, words[0]?.start ?? 0),
@@ -148,6 +168,7 @@ export async function readStep(
           return `- ${e.id} (${e.min} to ${e.max} s, usually ${e.usual}): ${e.name}.${needsCutout(e) ? " Cuts the person out." : ""}${needs.length ? ` Needs ${needs.join(", ")}.` : ""}${WITHOUT[e.id] ? ` ${WITHOUT[e.id]}.` : ""} ${when(e)}`;
         }),
     ]),
+    momentsText(picked ? await pickedMoments(work) : []),
     stillsLine,
   ]
     .filter(Boolean)

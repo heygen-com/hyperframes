@@ -129,7 +129,7 @@ async function fillOf(work: Work): Promise<Fill> {
   };
 }
 
-/** The plan with its cut-outs a half minute apart, before any is sent to HeyGen; told beside the mending. */
+/** The plan with its cut-outs capped, before any is sent to HeyGen; told beside the mending. */
 async function cutoutsApart(given: JsonObject, work: Work): Promise<JsonObject> {
   const paced = cutoutsPaced(given, await fillOf(work));
   if (paced.said.length) {

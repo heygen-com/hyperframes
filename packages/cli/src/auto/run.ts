@@ -18,7 +18,7 @@ import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
 import { cutOutOf } from "./plan.js";
-import { pickedOf } from "./pick.js";
+import { momentsOf, PICKED_FILE, pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
 import {
   cutoutStep,
@@ -116,7 +116,10 @@ async function runSteps(
         work.dir,
         "pick",
         ask,
-        async (given) => pickedOf(given, every),
+        async (given) => {
+          await work.write(PICKED_FILE, JSON.stringify(momentsOf(given, every)));
+          return pickedOf(given, every);
+        },
         ASK_WITHIN_MS.other,
       ),
     () => void cutouts.opening().catch(() => undefined),
