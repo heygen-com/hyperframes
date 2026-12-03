@@ -242,7 +242,7 @@ export class Work {
 const execFileAsync = promisify(execFile);
 
 /** The CLI's own transcribe, run as a command so its model and progress stay its own. */
-async function transcribe(project: string, clip: string, into: string): Promise<void> {
+export async function transcribe(project: string, clip: string, into: string): Promise<void> {
   const [command, args] = selfCommand(["transcribe", clip, "--dir", into]);
   await execFileAsync(command, args, {
     cwd: project,
