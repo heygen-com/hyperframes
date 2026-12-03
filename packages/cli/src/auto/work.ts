@@ -6,9 +6,16 @@ import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { BodyReader } from "./body.js";
-import { selfCommand } from "./cutouts.js";
+import { selfCommand, useProjectFolders } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
-import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
+import {
+  appendTo,
+  isOwnFile,
+  ownOrMissing,
+  refuseLinksBelow,
+  workFolder,
+  writeOver,
+} from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
@@ -41,7 +48,9 @@ export class Work {
     readonly dir: string,
     readonly state: State,
     readonly onStatus: (message: string) => void = () => {},
-  ) {}
+  ) {
+    useProjectFolders(state.project, dir);
+  }
 
   static async create(
     dir: string,
@@ -248,9 +257,13 @@ export class Work {
 }
 
 function keptProject(dir: string, named: Json | undefined): string {
-  if (typeof named !== "string" || !isAbsolute(named) || !isWithinProjectRoot(named, resolve(dir)))
+  if (
+    typeof named !== "string" ||
+    !isAbsolute(named) ||
+    resolve(dir) !== join(resolve(named), ".hyperframes", "auto")
+  )
     throw new Error(
-      `${dir} does not lie in the project its state.json names; give the project with --project`,
+      `${dir} is not the .hyperframes/auto folder of the project its state.json names; give the project with --project`,
     );
   return resolve(named);
 }
@@ -260,7 +273,9 @@ function keptLibrary(project: string, named: Json | undefined): string {
     throw new Error(
       `the library in the work folder's state.json is not inside ${project}; give the library with --library`,
     );
-  return resolve(project, named);
+  const library = resolve(project, named);
+  refuseLinksBelow(project, library);
+  return library;
 }
 
 function keptStyle(named: string): string {

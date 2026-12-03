@@ -44,5 +44,5 @@ export function childCli(named: string | undefined, projectFolders: string[]): [
     throw new ChildCliError(
       `${file} is a .cmd shim, which Node does not start without a shell; set HF_AUTO_CLI to the CLI's dist/cli.js`,
     );
-  return /\.[cm]?js$/i.test(at) ? [process.execPath, [at]] : [file, []];
+  return /\.[cm]?js$/i.test(at) ? [process.execPath, [at]] : [at, []];
 }

@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ChildCliError, childCli } from "./childCli.js";
-import { selfCommand, useCli } from "./cutouts.js";
+import { selfCommand, useCli, useProjectFolders } from "./cutouts.js";
 
 describe.skipIf(process.platform === "win32")("the CLI the steps bundle starts", () => {
   let root: string;
@@ -70,11 +70,22 @@ describe.skipIf(process.platform === "win32")("the CLI the steps bundle starts",
   it("starts the one it found, never a copy in the working folder", async () => {
     program(project, "project copy");
     process.env.PATH = `.:${join(root, "installed", "bin")}`;
-    useCli(() => childCli(undefined, [project, work]));
+    useCli((folders) => childCli(undefined, folders));
+    useProjectFolders(project, work);
     const [command, args] = selfCommand(["--version"]);
     expect(isAbsolute(command)).toBe(true);
     await promisify(execFile)(command, args, { cwd: project });
     expect(readFileSync(join(root, "ran"), "utf8").trim()).toBe("installed");
+  });
+
+  it("is checked against the project and work folder of the opened run", () => {
+    program(join(project, "bin"), "project copy");
+    process.env.PATH = `${join(project, "bin")}:${join(root, "installed", "bin")}`;
+    useCli((folders) => childCli(undefined, folders));
+    useProjectFolders(join(root, "elsewhere"), join(root, "elsewhere", ".hyperframes", "auto"));
+    expect(selfCommand([])[0]).toBe(join(project, "bin", "hyperframes"));
+    useProjectFolders(project, work);
+    expect(() => selfCommand([])).toThrow(ChildCliError);
   });
 
   it("is never started by a name without a folder", () => {

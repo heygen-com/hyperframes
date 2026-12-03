@@ -1,6 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stepOutput } from "./stepCommands.js";
 import { Work } from "./work.js";
@@ -51,6 +59,24 @@ describe("a later step opens a work folder only on folders the caller vouches fo
     async (project) => {
       plant({ project, library: join(shipped, ".hyperframes", "effects") });
       await expect(Work.open(work)).rejects.toThrow(/--project/);
+    },
+  );
+
+  it.each([
+    ["the project's parent folder", () => ({ project: root, library: join(root, "lib") })],
+    ["the filesystem root", () => ({ project: parse(root).root, library: "/usr" })],
+  ])("a state naming %s as the project is refused", async (_, named) => {
+    plant(named());
+    await expect(Work.open(work)).rejects.toThrow(/--project/);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "a library inside the project that is a link is refused",
+    async () => {
+      mkdirSync(join(root, "elsewhere-lib"));
+      symlinkSync(join(root, "elsewhere-lib"), join(shipped, "lib"));
+      plant({ project: shipped, library: join(shipped, "lib") });
+      await expect(Work.open(work)).rejects.toThrow(/is a link/);
     },
   );
 

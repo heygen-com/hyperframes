@@ -37,18 +37,24 @@ export function cutOutQueue(now = Date.now) {
   };
 }
 
-let cli: (() => [string, string[]]) | null = null;
+let cli: ((projectFolders: string[]) => [string, string[]]) | null = null;
+let projectFolders: string[] = [];
 let found: [string, string[]] | null = null;
 
-export const useCli = (find: () => [string, string[]]): void => {
+export const useCli = (find: (projectFolders: string[]) => [string, string[]]): void => {
   cli = find;
+  found = null;
+};
+
+export const useProjectFolders = (...folders: string[]): void => {
+  projectFolders = folders;
   found = null;
 };
 
 /** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. */
 export const selfCommand = (args: string[]): [string, string[]] => {
   if (!cli) return [process.execPath, [...process.execArgv, process.argv[1] ?? "", ...args]];
-  found ??= cli();
+  found ??= cli(projectFolders);
   const [command, lead] = found;
   if (!isAbsolute(command))
     throw new Error(`the CLI is started only by absolute path, not ${command}`);

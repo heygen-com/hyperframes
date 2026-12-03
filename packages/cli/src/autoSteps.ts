@@ -3,7 +3,6 @@
 // Snapshots and transcripts come from a HyperFrames CLI by absolute path: HF_AUTO_CLI, else `hyperframes` from a trusted
 // PATH folder, so pin that CLI beside the bundle. `read` downloads hand and pose tracking on first use: ship it offline.
 import "./utils/windowsExeSearch.js";
-import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { childCli } from "./auto/childCli.js";
 import { useCli } from "./auto/cutouts.js";
@@ -46,17 +45,12 @@ function flagsOf(args: string[]) {
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function projectFolders(values: { project?: string; work?: string; out?: string }): string[] {
-  const project = resolve(values.project ?? ".");
-  return [project, resolve(values.work ?? values.out ?? resolve(project, ".hyperframes", "auto"))];
-}
-
 async function main(argv: string[]): Promise<number> {
   const [name, ...rest] = argv;
   try {
     if (!isStep(name)) throw new StepUsageError(`the step is one of ${STEPS.join(", ")}`);
     const { values, positionals } = flagsOf(rest);
-    useCli(() => childCli(process.env.HF_AUTO_CLI, projectFolders(values)));
+    useCli((projectFolders) => childCli(process.env.HF_AUTO_CLI, projectFolders));
     const status = (message: string) => console.error(terminalText(message));
     const output = await stepOutput(name, { ...values, clip: positionals[0] }, status);
     console.log(JSON.stringify({ ok: true, ...output }));
