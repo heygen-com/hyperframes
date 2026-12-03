@@ -78,7 +78,8 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)
     .map((i) => ({ i, t: ms(toTrace(sampledAt[i]) - from) }));
-  const readStart = readAt(worst, "from") ?? toTrace(sampledAt[worst]);
+  // Without a start mark the read's start is unknown, so no draft is flagged.
+  const readStart = readAt(worst, "from");
   const drafts = draftsOf(rec.trace.filter(isDraft), named, inWindow, at, readStart);
   const cut = traced.length - events.length;
   return { ...kept, samples, events, drafts, ...(cut > 0 && { cut }) };
@@ -86,7 +87,7 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
 
 /**
  * Every recorded phase of each draft with a phase in the window, and of the page's last draft sent before the worst
- * read started, wherever the phase fell. A phase the trace never recorded is null. That last send is a timing fact
+ * read started (when a mark says when), wherever the phase fell. A phase the trace never recorded is null. That last send is a timing fact
  * only: it may be another preview's, or carry only chrome.
  */
 function draftsOf(marks, named, inWindow, at, readStart) {
@@ -98,7 +99,7 @@ function draftsOf(marks, named, inWindow, at, readStart) {
     draft[step] = at(e);
     if (result) draft.result = result;
     draft.near ||= inWindow(e);
-    if (step === "sent" && e.ts <= readStart) draft.sentAt = e.ts;
+    if (step === "sent" && readStart != null && e.ts <= readStart) draft.sentAt = e.ts;
     byId.set(id, draft);
   }
   const all = [...byId.values()];

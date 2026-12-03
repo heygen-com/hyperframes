@@ -142,6 +142,18 @@ describe("dragMiss", () => {
     ]);
   });
 
+  // fails without the fix: with no read-start mark, a send during the read was flagged as the last one before it.
+  it("flags no draft when the trace does not say when the read started", () => {
+    const events = [
+      mark("edit-bench-draft sent p1.4 t1", 8_860_000, 7),
+      mark("edit-bench-read 0 to t1", 8_890_000, 7),
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
+    expect(miss.drafts).toEqual([
+      { id: "p1.4", sent: { t: 10, pid: 7 }, received: null, replied: null },
+    ]);
+  });
+
   it("keeps the read marks when the cap cuts the oldest events", () => {
     const start = {
       name: "edit-bench-read 0 from t1",
