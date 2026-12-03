@@ -1,5 +1,5 @@
 import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync } from "node:fs";
+import { chmodSync, lstatSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -16,8 +16,9 @@ export interface PrivateCacheFolder {
 
 function privateFolder(dir: string, root: string, create: boolean): PrivateCacheFolder | undefined {
   try {
-    if (!create)
-      return foreignWritablePath(dir, root) || openToOthers(dir) ? undefined : { dir, root };
+    const kind = lstatSync(dir, { throwIfNoEntry: false });
+    if ((kind && !kind.isDirectory()) || aclLetsOthersIn(dir)) return undefined;
+    if (!create) return foreignWritablePath(dir, root) || modeOpen(dir) ? undefined : { dir, root };
     const made = ensurePrivateCacheDir(dir, root);
     closeToOthers(made);
     return openToOthers(made) ? undefined : { dir: made, root };
@@ -26,31 +27,34 @@ function privateFolder(dir: string, root: string, create: boolean): PrivateCache
   }
 }
 
-export const openToOthers = (dir: string): boolean => {
+export const openToOthers = (dir: string): boolean => modeOpen(dir) || aclLetsOthersIn(dir);
+
+const modeOpen = (dir: string): boolean => {
   const kind = process.getuid ? lstatSync(dir, { throwIfNoEntry: false }) : undefined;
-  return (
-    (!!kind && (kind.uid !== process.getuid?.() || (kind.mode & 0o077) !== 0)) ||
-    aclLetsOthersIn(dir)
-  );
+  return !!kind && (kind.uid !== process.getuid?.() || (kind.mode & 0o077) !== 0);
 };
 
-/** Whether an access list on `dir` or above it lets another account in, whatever the mode says (or cannot be read). */
+/** On Linux, whether an access list on `dir` or above lets another account in (or cannot be read). */
 export function aclLetsOthersIn(dir: string): boolean {
-  if (process.platform !== "darwin" && process.platform !== "linux") return false;
-  const paths: string[] = [];
-  for (let at = resolve(dir); ; at = dirname(at)) {
-    if (lstatSync(at, { throwIfNoEntry: false })) paths.push(at);
-    if (dirname(at) === at) break;
-  }
-  const user = userInfo().username;
-  if (process.platform === "darwin") {
-    const listed = spawnSync("/bin/ls", ["-lde", ...paths], LIST);
-    return listed.status !== 0 || aclAllowsOthers(listed.stdout, user, MAC_ENTRY);
-  }
+  if (process.platform !== "linux") return false;
+  const paths = ancestry(dir);
+  if (!paths) return true;
   const facl = spawnSync("getfacl", ["-p", ...paths], LIST);
-  if (facl.status === 0) return aclAllowsOthers(facl.stdout, user, LINUX_ENTRY);
+  if (facl.status === 0) return linuxAclsLetOthersIn(facl.stdout, userInfo().username);
+  // Without getfacl, ls shows only that a folder has an access list, so any list is refused.
   const listed = spawnSync("/bin/ls", ["-ld", ...paths], LIST);
   return listed.status !== 0 || /^\S{10}\+/m.test(listed.stdout);
+}
+
+function ancestry(dir: string): string[] | undefined {
+  const up = (from: string): string[] =>
+    dirname(from) === from ? [from] : [from, ...up(dirname(from))];
+  const named = up(resolve(dir)).filter((at) => lstatSync(at, { throwIfNoEntry: false }));
+  try {
+    return [...new Set([...named, ...up(realpathSync(named[0] ?? "/"))])];
+  } catch {
+    return undefined;
+  }
 }
 
 const LIST: SpawnSyncOptionsWithStringEncoding = {
@@ -58,13 +62,10 @@ const LIST: SpawnSyncOptionsWithStringEncoding = {
   stdio: ["ignore", "pipe", "pipe"],
   timeout: 5000,
 };
-// `ls -le` on macOS: ` 0: group:staff allow list`; `getfacl` on Linux: `user:alice:r-x` (named entries only).
-const MAC_ENTRY = /^\s*\d+: (user|group):(\S+) (?:inherited )?(allow)/;
-const LINUX_ENTRY = /^(user|group):([^:]+):(?!---)([rwx-]{3})/;
 
-export const aclAllowsOthers = (listing: string, user: string, entry: RegExp): boolean =>
+export const linuxAclsLetOthersIn = (listing: string, user: string): boolean =>
   listing.split("\n").some((line) => {
-    const found = entry.exec(line);
+    const found = /^(user|group):([^:]+):(?!---)[rwx-]{3}/.exec(line);
     return !!found && !(found[1] === "user" && found[2] === user);
   });
 
@@ -98,8 +99,13 @@ export function privateCacheProblem(name: string): string | undefined {
   if (privateCacheFolder(name)) return undefined;
   const root = join(homedir(), ".hyperframes");
   const dir = join(root, name);
-  const foreign = foreignWritablePath(dir, root);
   const elsewhere = "or set HYPERFRAMES_CACHE_DIR to a private folder of yours";
+  let foreign: string | undefined;
+  try {
+    foreign = foreignWritablePath(dir, root);
+  } catch {
+    return `${dir} is not a usable folder; remove what is in its place, ${elsewhere}.`;
+  }
   if (foreign && foreign !== dir)
     return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w ${quoted(foreign)}), ${elsewhere}.`;
   return `${dir} can be opened or changed by another user account, or is not yours. Make it yours alone (chmod 700 ${quoted(dir)}), ${elsewhere}.`;

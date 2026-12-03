@@ -240,17 +240,21 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
   });
 
-  it("on Windows, where folder permissions are not checked, no folder outside the project is taken", () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "win32" });
-    try {
-      expect(() => workFolder(project, join(dir, "elsewhere", "auto"))).toThrow(
-        /outside a private folder/,
-      );
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
-  });
+  it.each(["darwin", "win32"])(
+    "on %s, a work folder outside the project is refused naming the project's own, which still works",
+    async (platform) => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: platform });
+      try {
+        expect(() => workFolder(project, join(dir, "elsewhere", "auto"))).toThrow(
+          join(project, ".hyperframes", "auto"),
+        );
+        expect((await Work.create(work, state())).dir).toBe(work);
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
+    },
+  );
 
   it("Auto's private cache folder is made open to the person alone", async () => {
     tempAt(join(dir, "t"));
@@ -312,16 +316,24 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect((await Work.open(made.dir, undefined, project)).dir).toBe(made.dir);
   });
 
-  it("where the access-list check cannot run (macOS ls on this box), the temp folder is not a base", () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "darwin" });
-    try {
-      expect(() => workFolder(project, join(dir, "elsewhere", "auto"))).toThrow(
-        /outside a private folder/,
-      );
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
+  it("a temp folder that is not a folder is not a base", () => {
+    writeFileSync(join(dir, "temp-file"), "");
+    process.env.TMPDIR = join(dir, "temp-file");
+    expect(() => workFolder(project, join(dir, "temp-file", "auto"))).toThrow(
+      /outside a private folder/,
+    );
+  });
+
+  it("a cache folder reached through a link is used by its real path", async () => {
+    tempAt(join(dir, "t"));
+    folderOf(join(dir, "real"), 0o700);
+    symlinkSync(join(dir, "real"), join(dir, "named"));
+    process.env.HYPERFRAMES_CACHE_DIR = join(dir, "named");
+    const made = await Work.create(join(dir, "named", "auto", "r1"), state());
+    expect(made.dir).toBe(join(realpathSync(join(dir, "real")), "auto", "r1"));
+    expect((await Work.open(join(dir, "named", "auto", "r1"), undefined, project)).dir).toBe(
+      made.dir,
+    );
   });
 
   const setfacl = spawnSync("setfacl", ["--version"]).status === 0;
@@ -333,6 +345,22 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       expect(workFolder(project, join(temp, "auto"))).toBe(join(realpathSync(temp), "auto"));
       spawnSync("setfacl", ["-m", "u:nobody:r-x", temp]);
       expect(() => workFolder(project, join(temp, "auto"))).toThrow(/outside a private folder/);
+    },
+  );
+
+  it.skipIf(process.platform !== "linux" || !setfacl)(
+    "a cache folder whose real path runs through a folder with an access list for others is refused, unmade",
+    async () => {
+      tempAt(join(dir, "t"));
+      const shared = folderOf(join(dir, "shared"), 0o700);
+      mkdirSync(join(shared, "inner", "real"), { recursive: true, mode: 0o700 });
+      symlinkSync(join(shared, "inner", "real"), join(dir, "named"));
+      spawnSync("setfacl", ["-m", "u:nobody:r-x", shared]);
+      process.env.HYPERFRAMES_CACHE_DIR = join(dir, "named");
+      await expect(Work.create(join(dir, "named", "auto", "r1"), state())).rejects.toThrow(
+        /outside a private folder/,
+      );
+      expect(existsSync(join(shared, "inner", "real", "auto"))).toBe(false);
     },
   );
 

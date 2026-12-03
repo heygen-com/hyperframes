@@ -104,34 +104,48 @@ export async function writeProjectFile(project: string, file: string, text: stri
 export function workFolder(project: string, dir: string, { make = false } = {}): string {
   if (isWithinProjectRoot(project, dir))
     return make ? folderIn(project, dir) : linkFree(project, dir);
-  const temp = ownTemp();
-  const at =
-    temp && isWithinProjectRoot(tmpdir(), dir)
-      ? join(temp, relative(resolve(tmpdir()), resolve(dir)))
-      : resolve(dir);
-  const base = temp && isWithinProjectRoot(temp, at) ? temp : cacheBase(at, make);
-  if (!base)
+  const inProject = join(project, ".hyperframes", "auto");
+  if (!checkable())
     throw new Refused(
-      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${cacheFolder()?.dir ?? "the project"}.`,
+      `${dir} is outside the project; on this system Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`,
     );
-  return linkFree(base, at);
+  const temp = ownTemp();
+  const found = (temp && onRealBase(tmpdir(), temp, dir)) || inCache(dir, make);
+  if (!found)
+    throw new Refused(
+      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in ${inProject} or in ${privateCacheFolder("auto")?.dir ?? "Auto's cache folder"}.`,
+    );
+  return found;
 }
 
-const cacheFolder = () => (process.platform === "win32" ? undefined : privateCacheFolder("auto"));
+// Only Linux can tell that a folder outside the project is the person's alone: stock macOS cannot report a failed
+// access-list read, and Windows permissions are not checked.
+const checkable = (): boolean => process.platform === "linux";
 
-/** Auto's cache folder when it holds `at`; for a new work folder, made private where it was found. */
-function cacheBase(at: string, make: boolean): string | undefined {
-  const cache = cacheFolder();
-  if (!cache || !isWithinProjectRoot(cache.dir, at)) return undefined;
-  return !make || makePrivate(cache) ? cache.dir : undefined;
+/** `dir` on the checked real path `real` of base `named`, given by either name, with no link below the base. */
+function onRealBase(named: string, real: string, dir: string): string | undefined {
+  if (isWithinProjectRoot(real, dir)) return linkFree(real, resolve(dir));
+  if (!isWithinProjectRoot(named, dir)) return undefined;
+  return linkFree(real, join(real, relative(resolve(named), resolve(dir))));
 }
+
+/** `dir` in Auto's cache folder, which a new work folder makes private where it was found. */
+function inCache(dir: string, make: boolean): string | undefined {
+  const cache = privateCacheFolder("auto");
+  if (!cache || !holds(cache.dir, dir) || (make && !makePrivate(cache))) return undefined;
+  return existsSync(cache.dir) ? onRealBase(cache.dir, realpathSync(cache.dir), dir) : resolve(dir);
+}
+
+const holds = (base: string, dir: string): boolean =>
+  isWithinProjectRoot(base, dir) ||
+  (existsSync(base) && isWithinProjectRoot(realpathSync(base), dir));
 
 const linkFree = (base: string, dir: string): string => (refuseLinksBelow(base, dir), dir);
 
 function ownTemp(): string | undefined {
-  if (process.platform === "win32" || !existsSync(tmpdir())) return undefined;
+  if (!existsSync(tmpdir())) return undefined;
   const temp = realpathSync(tmpdir());
   const kind = lstatSync(temp);
-  const own = kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
+  const own = kind.isDirectory() && kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
   return own && !foreignWritablePath(temp, temp) && !aclLetsOthersIn(temp) ? temp : undefined;
 }

@@ -1,8 +1,12 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { aclAllowsOthers, privateCacheFolder, privateCacheProblem } from "./privateCacheFolder.js";
+import {
+  linuxAclsLetOthersIn,
+  privateCacheFolder,
+  privateCacheProblem,
+} from "./privateCacheFolder.js";
 
 describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
   let home: string;
@@ -31,6 +35,19 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
     expect(privateCacheFolder("models")?.dir).toBe(folder);
   });
 
+  it("gives no folder, and says so without throwing, when a file sits where a folder should", () => {
+    rmSync(join(home, ".hyperframes"), { recursive: true });
+    writeFileSync(join(home, ".hyperframes"), "");
+    expect(privateCacheFolder("catalog")).toBeUndefined();
+    expect(privateCacheProblem("catalog")).toMatch(/not a usable folder.*HYPERFRAMES_CACHE_DIR/);
+  });
+
+  it("does not give a cache folder that is a file", () => {
+    writeFileSync(join(home, ".hyperframes", "models"), "");
+    chmodSync(join(home, ".hyperframes", "models"), 0o600);
+    expect(privateCacheFolder("models")).toBeUndefined();
+  });
+
   it.each([
     ["others can open", 0o755],
     ["others can change", 0o777],
@@ -47,26 +64,13 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
   });
 });
 
-describe("aclAllowsOthers", () => {
-  const mac = /^\s*\d+: (user|group):(\S+) (?:inherited )?(allow)/;
-  const linux = /^(user|group):([^:]+):(?!---)([rwx-]{3})/;
-  it("reads macOS ls -le entries: an allow for anyone else counts, a deny or the person's own does not", () => {
-    expect(
-      aclAllowsOthers(
-        "drwx------+ 2 ada staff 64 /x\n 0: group:everyone deny delete\n",
-        "ada",
-        mac,
-      ),
-    ).toBe(false);
-    expect(aclAllowsOthers(" 0: user:ada allow list,add_file\n", "ada", mac)).toBe(false);
-    expect(aclAllowsOthers(" 0: group:staff allow list\n", "ada", mac)).toBe(true);
-    expect(aclAllowsOthers(" 1: user:bob inherited allow read\n", "ada", mac)).toBe(true);
-  });
-  it("reads getfacl entries: a named grant counts, the mode lines, defaults and empty grants do not", () => {
+describe("linuxAclsLetOthersIn", () => {
+  it("counts a named grant to anyone else, not the mode lines, defaults, empty grants or the person's own", () => {
     const base = "# file: /x\nuser::rwx\ngroup::r-x\nother::---\ndefault:user:bob:rwx\n";
-    expect(aclAllowsOthers(base, "ada", linux)).toBe(false);
-    expect(aclAllowsOthers(`${base}user:bob:---\n`, "ada", linux)).toBe(false);
-    expect(aclAllowsOthers(`${base}user:ada:rwx\n`, "ada", linux)).toBe(false);
-    expect(aclAllowsOthers(`${base}group:staff:r-x\n`, "ada", linux)).toBe(true);
+    expect(linuxAclsLetOthersIn(base, "ada")).toBe(false);
+    expect(linuxAclsLetOthersIn(`${base}user:bob:---\n`, "ada")).toBe(false);
+    expect(linuxAclsLetOthersIn(`${base}user:ada:rwx\n`, "ada")).toBe(false);
+    expect(linuxAclsLetOthersIn(`${base}group:staff:r-x\n`, "ada")).toBe(true);
+    expect(linuxAclsLetOthersIn(`${base}user:bob:--x\n`, "ada")).toBe(true);
   });
 });
