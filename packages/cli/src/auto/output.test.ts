@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, wordsOf } from "./clip.js";
-import { copyRealTree, folderIn, makeFile, writeProjectFile } from "./output.js";
+import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -235,6 +235,35 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await Work.create(folder, { ...state(), project: root });
     expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
   });
+
+  it("a folder under the system temp folder is used when that folder is a link (as macOS's /tmp)", () => {
+    mkdirSync(join(dir, "private", "tmp"), { recursive: true });
+    const systemTemp = unheld("system-tmp");
+    symlinkSync(join(dir, "private", "tmp"), systemTemp);
+    const folder = join(systemTemp, "x", "auto");
+    expect(workFolder(project, folder, [systemTemp])).toBe(folder);
+  });
+
+  it("a link below the system temp folder is still refused", () => {
+    const systemTemp = unheld("system-tmp");
+    mkdirSync(systemTemp);
+    expect(() =>
+      workFolder(project, linked(join(systemTemp, "x"), "x/auto"), [systemTemp]),
+    ).toThrow(/is a link/);
+  });
+
+  it.runIf(lstatSync("/tmp").isSymbolicLink())(
+    "a work folder under /tmp on this Mac is used",
+    async () => {
+      const folder = mkdtempSync("/tmp/hf-auto-");
+      try {
+        unheld("x");
+        await Work.create(join(folder, "auto"), state());
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("a folder Auto writes into or clears is refused when it is a link", () => {
     symlinkSync(outside, join(work, "made"));

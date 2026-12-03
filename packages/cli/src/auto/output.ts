@@ -98,10 +98,15 @@ export async function writeProjectFile(project: string, file: string, text: stri
 }
 
 /** The work folder before a step reads or writes it, by the one rule: inside the project the base is the project root;
- * outside it, the nearest of the temp and home folders that holds it, else the filesystem root (no link at all). */
-export function workFolder(project: string, dir: string): string {
+ * outside it, the nearest of the temp, home and system temp folders that holds it, else the filesystem root (no link
+ * at all). The system temp folder is named as typed: on macOS `/tmp` is itself a link, which only root can make. */
+export function workFolder(
+  project: string,
+  dir: string,
+  systemTemp = process.platform === "win32" ? [] : ["/tmp"],
+): string {
   if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
-  const bases = [tmpdir(), homedir()].filter(
+  const bases = [tmpdir(), homedir(), ...systemTemp].filter(
     (base) => isWithinProjectRoot(base, dir) && resolve(base) !== resolve(dir),
   );
   const base =
