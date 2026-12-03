@@ -897,7 +897,6 @@ jobs:
           DIST_TAG: ${{ steps.version.outputs.dist_tag }}
         run: |
           FAILED=0
-          SENT=""
 
           # 0 when npm already has this version with these contents, 2 when it has it with others, 1 when it has none.
           on_npm() {
@@ -935,7 +934,7 @@ jobs:
               echo "📦 Publishing ${name}@${VERSION} (try ${try} of 3)..."
               if npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts; then
                 echo "📨 ${name}@${VERSION} sent to npm"
-                SENT="${SENT}${name} ${integrity}"$'\n'
+                echo "${name} ${integrity}" >> "$SCRATCH/sent"
                 return 0
               fi
               echo "::warning::${name}@${VERSION} did not publish on try ${try}"
@@ -947,7 +946,9 @@ jobs:
 
           # Each package uploads in a wave after the packages of this release it depends on. Packages that depend
           # on each other, like core and studio-server, share a wave. An unknown dependency stops every upload.
+          # Uploads run in the background, so what each one sent is written to "$SCRATCH/sent".
           SCRATCH="$(mktemp -d)"
+          : > "$SCRATCH/sent"
           while IFS=$'\t' read -r name tarball; do
             tar -xzOf "$tarball" package/package.json | jq -c --arg name "$name" '{($name): [
               .dependencies, .optionalDependencies, .peerDependencies | (. // {}) | keys[]
@@ -988,6 +989,7 @@ jobs:
           # npm answers a publish before it serves the version (14 min for the largest tarballs in v0.9.74), so the
           # release is done only once npm serves every package this run sent, with the contents it sent.
           deadline=$((SECONDS + ${PUBLISH_VISIBLE_SECONDS:-1800}))
+          SENT="$(cat "$SCRATCH/sent")"
           while [ -n "$SENT" ]; do
             waiting=""
             while read -r name integrity; do

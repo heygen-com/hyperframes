@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -940,13 +941,15 @@ test("publishing skips only identical uploads and fails on a version it did not 
       writeFileSync(log, "");
       writeFileSync(
         join(bin, "npm"),
-        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = publish ]; then cat "${temp}/asked" >> "${temp}/sent"; fi\nif [ "$1" = view ]; then echo "$2" > "${temp}/asked"; if [ -n "$VIEW_RESULT" ]; then echo "$VIEW_RESULT"; elif grep -qxF "$2" "${temp}/sent" 2>/dev/null; then echo "$INTEGRITY"; else exit 1; fi; fi\n`,
+        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = publish ]; then basename "$2" .tgz >> "${temp}/sent"; fi\nif [ "$1" = view ]; then if [ -n "$VIEW_RESULT" ]; then echo "$VIEW_RESULT"; elif grep -qxF "$(echo "\${2%@*}" | sed 's|^@hyperframes/||')" "${temp}/sent" 2>/dev/null; then echo "$INTEGRITY"; else exit 1; fi; fi\n`,
       );
       chmodSync(join(bin, "npm"), 0o755);
       packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3-alpha.1" });
+      // The same bytes under each name, so one integrity answers for both.
+      copyFileSync(join(temp, "core.tgz"), join(temp, "hyperframes.tgz"));
       writeFileSync(
         join(temp, "publish-order.tsv"),
-        `@hyperframes/core\t${join(temp, "core.tgz")}\nhyperframes\t${join(temp, "core.tgz")}\n`,
+        `@hyperframes/core\t${join(temp, "core.tgz")}\nhyperframes\t${join(temp, "hyperframes.tgz")}\n`,
       );
       const integrity = `sha512-${createHash("sha512")
         .update(readFileSync(join(temp, "core.tgz")))
@@ -976,7 +979,7 @@ test("publishing skips only identical uploads and fails on a version it did not 
   for (const line of publishes) {
     assert.match(
       line,
-      /core\.tgz --access public --tag alpha --registry https:\/\/registry\.npmjs\.org\/ --ignore-scripts$/,
+      /(core|hyperframes)\.tgz --access public --tag alpha --registry https:\/\/registry\.npmjs\.org\/ --ignore-scripts$/,
     );
   }
 
@@ -1160,12 +1163,18 @@ function runPublishWaves(packages, env = {}) {
     writeFileSync(
       join(bin, "npm"),
       `#!/bin/sh
+if [ "$1" = view ]; then
+  served="${log}.served.$(echo "$2" | sed 's|^@hyperframes/||; s|@[^@]*$||')"
+  [ -f "$served" ] && cat "$served"
+  exit $?
+fi
 [ "$1" = publish ] || exit 1
 name=$(basename "$2" .tgz)
 echo "start $name" >> "${log}"
 case " $FAIL " in *" $name "*) echo "end $name" >> "${log}"; exit 1 ;; esac
 n=0
 while [ "$(grep -c '^start' "${log}")" -lt "\${OVERLAP:-0}" ] && [ $n -lt 18 ]; do sleep 0.05; n=$((n + 1)); done
+echo "sha512-$(openssl dgst -sha512 -binary "$2" | base64 -w0)" > "${log}.served.$name"
 echo "end $name" >> "${log}"
 `,
     );
@@ -1295,8 +1304,8 @@ test("a package that fails every try lets the others publish, holds its dependen
   assert.equal(run.events.filter((e) => e === "start a").length, 3);
   assert.ok(run.at("end a") < run.at("start c"), run.events.join(", "));
   assert.match(run.stdout, /❌ @hyperframes\/a@1\.2\.3-alpha\.1 failed to publish/);
-  assert.match(run.stdout, /✅ @hyperframes\/b@1\.2\.3-alpha\.1 published/);
-  assert.match(run.stdout, /✅ @hyperframes\/c@1\.2\.3-alpha\.1 published/);
+  assert.match(run.stdout, /✅ @hyperframes\/b@1\.2\.3-alpha\.1 is on npm/);
+  assert.match(run.stdout, /✅ @hyperframes\/c@1\.2\.3-alpha\.1 is on npm/);
   // Each package's lines print together, not interleaved with its wave's.
   const lines = run.stdout.split("\n");
   const own = lines.flatMap((line, i) => (line.includes("@hyperframes/a@") ? [i] : []));
