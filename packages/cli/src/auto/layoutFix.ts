@@ -7,6 +7,7 @@ import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
 import { againOf, coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
+import { facesCut } from "./layoutFrame.js";
 import { faceIn } from "./said.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
@@ -16,6 +17,8 @@ import type { Work } from "./work.js";
 
 // Forehead to nose: a card on the chin line or a frame drawn round the head leaves the face readable; one across the eyes does not.
 const FACE_MIDDLE = { side: 0.2, up: 0.45, down: 0.1 };
+// Brow to chin, ears in: a frame may cut hair, not the face.
+const FACE_WHOLE = { side: 0.35, up: 0.6, down: 0.55 };
 
 export interface Again {
   id: string;
@@ -112,6 +115,9 @@ export async function checkedNow(
         text: "",
       });
   }
+  result.found.push(
+    ...facesCut(result.frames ?? [], (t) => faceIn(motion, clip, t - 0.2, t + 0.2, FACE_WHOLE)),
+  );
   result.ms.face = Date.now() - faced;
   kept.checks.push({ effects: ps.map((p) => p.id), ...result });
   return result;
@@ -119,8 +125,9 @@ export async function checkedNow(
 
 export const misplaced = (found: Finding[]) => {
   const out = byEffect(found, "out_of_place");
-  for (const [id, faces] of byEffect(found, "face"))
-    out.set(id, [...(out.get(id) ?? []), ...faces]);
+  for (const code of ["face", "face_cut"] as const)
+    for (const [id, faces] of byEffect(found, code))
+      out.set(id, [...(out.get(id) ?? []), ...faces]);
   return out;
 };
 

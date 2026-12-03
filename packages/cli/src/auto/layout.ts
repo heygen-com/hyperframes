@@ -28,6 +28,7 @@ import { keptLayout, outside, quietSpans, withRules } from "./layoutKept.js";
 import { type JsonObject, listOf, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
+import { figuresHidden, saidNumbers } from "./numbers.js";
 import { FILLS, isKind, LOW, OWN_STILLS, TAKEOVERS, THINGS, TITLES } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
@@ -150,6 +151,12 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const clip = await work.clip();
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
   const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at));
+  const hidden = figuresHidden(
+    p.effect,
+    { ...p.params, ...p.slots },
+    saidNumbers(await work.words()),
+  );
+  if (hidden) notes.push(hidden.note);
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
@@ -159,7 +166,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
         await readFile(join(at, "index.html"), "utf8"),
         work.brand ? brandFaces(work.brand) : "",
       ),
-      keptLayout(work).styled[p.id] ?? [],
+      [...(keptLayout(work).styled[p.id] ?? []), ...(hidden?.rules ?? [])],
     ),
     `auto-${p.id}`,
     `${FOLDER}/${p.id}`,

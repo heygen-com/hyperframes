@@ -17,6 +17,7 @@ import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { round } from "./json.js";
+import { type FramedAt, framesInPage } from "./layoutFrame.js";
 import { spillsInPage } from "./layoutSpill.js";
 
 const HELD_AT = 0.6;
@@ -27,7 +28,7 @@ const READY_MS = 45_000;
 const OUT_OF_PLACE = new Set(["outside_safe_zone", "canvas_overflow", "container_overflow"]);
 const QUICK_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFontsMs: 0 };
 
-export type FindingCode = "occluded" | "out_of_place" | "over_captions" | "face";
+export type FindingCode = "occluded" | "out_of_place" | "over_captions" | "face" | "face_cut";
 
 export interface Finding {
   id: string;
@@ -44,6 +45,8 @@ export interface Finding {
   /** For text past its box: whether it is still all in the frame, and its line's height. */
   inFrame?: boolean;
   line?: number;
+  /** CSS for the effect's page that puts it right, when code can. */
+  rules?: string[];
 }
 
 export interface Moment {
@@ -66,14 +69,20 @@ async function lookAt(
   one: Moment,
   at: number,
   shots: string,
+  frames: FramedAt[],
 ): Promise<Finding[]> {
-  const picture = one.pictured && at === heldAt(one);
+  const held = at === heldAt(one);
+  const picture = one.pictured && held;
   await seekCompositionTimeline(
     page,
     at,
     picture ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
   );
   if (picture) await pictured(page, one.id, shots);
+  if (held) {
+    const framed = await page.evaluate(framesInPage, `[data-composition-id="auto-${one.id}"]`);
+    if (framed.length) frames.push({ id: one.id, at, start: one.start, framed });
+  }
   const found = findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte);
   const spills = await page.evaluate(spillsInPage, SPILL_TOLERANCE);
   for (const spill of spills.filter((s) => s.id === one.id))
@@ -178,6 +187,8 @@ const isCaptionsSelector = (selector: string | undefined) =>
 
 export interface Checked {
   found: Finding[];
+  /** The clip's videos each effect shows in a frame, at its held moment. */
+  frames?: FramedAt[];
   ms: { bundle: number; open: number; look: number; face?: number };
 }
 
@@ -231,13 +242,15 @@ export async function checkLayout(
     const driver = createPageDriver(session.page, undefined, undefined, project);
     await driver.initialize(false);
     const found: Finding[] = [];
+    const frames: FramedAt[] = [];
     const looks = moments
       .flatMap((one) => momentsOf(one).map((at) => ({ one, at })))
       .sort((x, y) => x.at - y.at);
     for (const { one, at } of looks)
-      found.push(...(await lookAt(session.page, driver, one, at, shots)));
+      found.push(...(await lookAt(session.page, driver, one, at, shots, frames)));
     return {
       found: worstOf(found),
+      frames,
       ms: { bundle: bundled - started, open: opened - bundled, look: Date.now() - opened },
     };
   } finally {

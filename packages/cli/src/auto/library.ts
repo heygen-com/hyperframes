@@ -1,5 +1,6 @@
 // The effects library Auto chooses from: one folder per effect with effect.json, SKILL.md and template/index.html. The
 // library is passed in (--library); this file never knows where it came from.
+import { fitsShape } from "./aspect.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
@@ -174,8 +175,7 @@ export function pool(
     const slots = slotsOf(template);
     if (!slots.includes("main") || slots.some((slot) => !FILLED.has(slot))) continue;
     const footage = objectOf(given.footage);
-    const aspect = listOf(footage.aspect);
-    if (aspect.length && !aspect.includes(shape)) continue;
+    if (!fitsShape(entry.name, listOf(footage.aspect).map(String), shape)) continue;
     const needs = listOf(footage.needs)
       .map(String)
       .filter((need) => need !== "none");

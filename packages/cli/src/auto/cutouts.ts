@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { type Clip, cutOf, exec } from "./clip.js";
 import { span } from "./clip.js";
 import { folderIn, makeFile, writeOver } from "./output.js";
+import { CUTOUT_WAIT_MS } from "./cutoutWait.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
 import type { Placed } from "./plan.js";
 
@@ -208,6 +209,7 @@ export class Cutouts {
       start: p.start,
       end: p.end,
       effect: p.effect.id,
+      within_ms: CUTOUT_WAIT_MS,
     });
     const failed = failureIn(answer);
     if (failed) throw failed;
