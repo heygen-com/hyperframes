@@ -52,8 +52,6 @@ vi.mock("./steps.js", () => ({
   })),
 }));
 
-const { layoutStep } = await import("./layoutFix.js");
-
 let dir = "";
 const workAt = (folder: string): Work =>
   ({
@@ -91,44 +89,6 @@ const out = (id: string, text: string): Finding => ({
   kind: "canvas_overflow",
   text,
   selector: `#${id}-text`,
-});
-
-it("quiets captions, asks the fit once, shrinks what is still out, and takes off what shrinking did not fix", async () => {
-  calls.checks = [
-    [
-      { id: "p1", at: 2, code: "over_captions", kind: "content_overlap", text: "c" },
-      { id: "p3", at: 2, code: "over_captions", kind: "content_overlap", text: "c" },
-      out("p2", "wide"),
-      out("p3", "far"),
-    ],
-    [out("p2", "wide")],
-    [out("p3", "far")],
-  ];
-  const asked: string[] = [];
-  const done = await layoutStep(workAt(dir), async (again) => {
-    asked.push(again.id);
-    return again.id === "p2";
-  });
-
-  expect(asked.sort()).toEqual(["p2", "p3"]);
-  expect(calls.checked).toEqual([["p1", "p2", "p3"], ["p2"], ["p2", "p3"]]);
-  expect(calls.remade.sort()).toEqual(["p2", "p3"]);
-  expect(done.dropped.map((one) => one.id)).toEqual(["p3"]);
-  expect(calls.dropped[0]?.reason).toContain('"far" canvas_overflow');
-  const kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
-  expect(kept.quiet).toEqual(["p1"]);
-  expect(kept.styled).toEqual({ p2: ["#p2-text { zoom: 0.8; }"], p3: ["#p3-text { zoom: 0.8; }"] });
-});
-
-it("stops the run on an account error from the fit, instead of taking the effect off as not fitting", async () => {
-  const { AskError } = await import("./ask.js");
-  calls.checks = [[out("p2", "wide")]];
-  await expect(
-    layoutStep(workAt(dir), async () => {
-      throw new AskError("insufficient_credits", "out of credits");
-    }),
-  ).rejects.toThrow("out of credits");
-  expect(calls.dropped).toEqual([]);
 });
 
 it("as two steps: the first writes the asks and what is pending, the second checks them all again", async () => {

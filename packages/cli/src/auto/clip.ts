@@ -1,6 +1,5 @@
 // The person's clip as the project has it: its size and length, its words, its shots, and stills of it.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -111,39 +110,28 @@ async function probed(project: string, src: string): Promise<Omit<Clip, "tag">> 
 const wordsIn = (file: string): Word[] =>
   loadTranscript(file).words.map(({ text, start, end }) => ({ text, start, end }));
 
-/** The clip's words: the transcript beside it (Desktop's own, or the CLI's transcript.json), else transcribed now. */
+/** The clip's words: this run's own transcript once made, else transcribed now; never a transcript found beside it. */
 export async function wordsOf(
-  project: string,
   clip: Clip,
   kept: string,
   transcribe: (clip: string, into: string) => Promise<void>,
-  waitSeconds = 0,
 ): Promise<Word[]> {
   if (!clip.sound) return [];
   if (isOwnFile(kept)) return wordsIn(kept);
-  const beside = `${clip.path.replace(/\.[^.]+$/, "")}.transcript.json`;
-  const candidates = [beside, join(project, "transcript.json")];
-  for (let k = 0; k < waitSeconds * 2 && !existsSync(beside); k += 1)
-    await new Promise((done) => setTimeout(done, 500));
-  const found = candidates.find((file) => existsSync(file));
-  if (!found) {
-    const awayFromCompositions = freshFolder(dirname(kept));
-    try {
-      await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
-        refuse(
-          `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
-        ),
-      );
-      const written = join(awayFromCompositions, "transcript.json");
-      if (!isOwnFile(written))
-        return refuse("The clip could not be transcribed: no transcript was written.");
-      await copyOver(written, kept);
-    } finally {
-      await rm(awayFromCompositions, { recursive: true, force: true });
-    }
-    return wordsIn(kept);
+  const awayFromCompositions = freshFolder(dirname(kept));
+  try {
+    await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
+      refuse(
+        `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
+      ),
+    );
+    const written = join(awayFromCompositions, "transcript.json");
+    if (!isOwnFile(written))
+      return refuse("The clip could not be transcribed: no transcript was written.");
+    await copyOver(written, kept);
+  } finally {
+    await rm(awayFromCompositions, { recursive: true, force: true });
   }
-  await copyOver(found, kept);
   return wordsIn(kept);
 }
 
@@ -151,7 +139,9 @@ export async function wordsOf(
 export const between = (from: number, to: number, count: number): number[] =>
   Array.from({ length: count }, (_, k) => from + ((to - from) / count) * (k + 0.5));
 
-/** The clip small, for stills: made once. */
+const SMALL_FPS = 10;
+
+/** The clip small and at ten frames a second, for stills, cuts and heads: made once. */
 export async function smallOf(clip: Clip, work: string): Promise<string> {
   const kept = join(work, "small.mp4");
   if (isOwnFile(kept)) return kept;
@@ -160,11 +150,13 @@ export async function smallOf(clip: Clip, work: string): Promise<string> {
       "-v",
       "error",
       "-y",
+      "-hwaccel",
+      "auto",
       "-i",
       clip.path,
       "-an",
       "-vf",
-      "scale=-2:360",
+      `fps=${SMALL_FPS},scale=-2:360`,
       "-c:v",
       "libx264",
       "-preset",
@@ -172,7 +164,7 @@ export async function smallOf(clip: Clip, work: string): Promise<string> {
       "-crf",
       "18",
       "-g",
-      "8",
+      String(SMALL_FPS),
       part,
     ]),
   );
@@ -243,16 +235,14 @@ export async function sheet(
 }
 
 /** The seconds the clip itself cuts to another shot. */
-export async function cutsIn(clip: Clip): Promise<number[]> {
+export async function cutsIn(small: string): Promise<number[]> {
   const { stderr } = await exec("ffmpeg", [
     "-hide_banner",
-    "-hwaccel",
-    "auto",
     "-i",
-    clip.path,
+    small,
     "-an",
     "-vf",
-    "fps=10,scale=160:-2,select='gt(scene,0.15)',showinfo",
+    "scale=160:-2,select='gt(scene,0.15)',showinfo",
     "-f",
     "null",
     "-",

@@ -5,11 +5,12 @@ import { type Asker, AskError, asked } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { browserFor } from "./layoutCheck.js";
-import { layoutStep } from "./layoutFix.js";
+import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
 import { cutOutOf } from "./plan.js";
-import { type Ask, readStep } from "./read.js";
+import { pickedOf } from "./pick.js";
+import { type Ask, type Pick, readStep } from "./read.js";
 import {
   cutoutStep,
   type Layers,
@@ -33,6 +34,8 @@ export type Event =
   | { type: "beat"; seconds: number };
 
 const BEAT_MS = 10_000;
+// A fit or a look not answered by then costs only its own effects; the plan is waited for.
+const ASK_WITHIN_MS = 50_000;
 
 export interface RunOptions {
   note?: string;
@@ -94,12 +97,31 @@ async function runSteps(
     file: string,
     one: { id: string; part: number; ask: string },
   ) =>
-    asked(asker, runId, work.dir, label, await askIn(one.ask), async (given, end) =>
-      placeStep(work, await write(file, given), one.part, end, one.id),
+    asked(
+      asker,
+      runId,
+      work.dir,
+      label,
+      await askIn(one.ask),
+      async (given, end) => placeStep(work, await write(file, given), one.part, end, one.id),
+      ASK_WITHIN_MS,
+    );
+  const pick: Pick = (ask, every) =>
+    asked(
+      asker,
+      runId,
+      work.dir,
+      "pick",
+      ask,
+      async (given) => pickedOf(given, every),
+      ASK_WITHIN_MS,
     );
 
+  work.words().catch(() => undefined);
   emit({ type: "step", step: "read", message: "Reading what you say and choosing effects" });
-  const read = await readStep(work, options.note ?? "");
+  const read = await readStep(work, options.note ?? "", pick);
+  const launching =
+    options.layoutCheck === false ? null : browserFor(work.state.project).catch(() => undefined);
 
   emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
   const { asks } = await work.timed("write plan", async () =>
@@ -108,6 +130,16 @@ async function runSteps(
     ),
   );
   const all = await planned(work);
+  const watch = launching
+    ? new LayoutWatch(
+        work,
+        async ({ id, part, ask }) => {
+          await fitAgain(`fit ${part} layout`, `layout-${id}.json`, { id, part, ask });
+          return true;
+        },
+        await launching,
+      )
+    : null;
   const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus);
   try {
     // The cut-outs go first: they take longest, and the values are written while they are made.
@@ -119,6 +151,11 @@ async function runSteps(
     const placedIn = (placing: Placing) => {
       for (const { id, reason } of placing.dropped) left.set(id, reason);
       tellLayers(placing.layers);
+      watch?.look(
+        placing.placed
+          .map((one) => one.p.id)
+          .filter((id) => !placing.cutouts.some((cut) => cut.id === id)),
+      );
       for (const { id } of placing.cutouts) {
         const p = all.find((one) => one.id === id);
         if (!p) continue;
@@ -129,6 +166,7 @@ async function runSteps(
             .then((done) => {
               for (const one of done.dropped) left.set(one.id, one.reason);
               tellLayers(done.layers);
+              watch?.look(done.placed.map((one) => one.p.id));
             })
             .catch((err: unknown) => {
               left.set(id, `its cut-out did not come: ${reasonOf(err)}`);
@@ -141,8 +179,14 @@ async function runSteps(
         const k = n + 1;
         try {
           const placing = await work.timed(`fit ${k}`, async () =>
-            asked(asker, runId, work.dir, `fit ${k}`, await askIn(file), async (given, last) =>
-              placeStep(work, await write(`fit-${k}.json`, given), k, last),
+            asked(
+              asker,
+              runId,
+              work.dir,
+              `fit ${k}`,
+              await askIn(file),
+              async (given, last) => placeStep(work, await write(`fit-${k}.json`, given), k, last),
+              ASK_WITHIN_MS,
             ),
           );
           placedIn(placing);
@@ -157,28 +201,16 @@ async function runSteps(
       }),
     );
 
-    const browser =
-      options.layoutCheck === false ? undefined : await browserFor(work.state.project);
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
 
-    if (options.layoutCheck !== false) {
+    if (watch) {
       emit({ type: "step", step: "layout", message: "Checking each effect's layout" });
       await work
-        .timed("layout", () =>
-          layoutStep(
-            work,
-            async ({ id, part, ask }) => {
-              await fitAgain(`fit ${part} layout`, `layout-${id}.json`, { id, part, ask });
-              return true;
-            },
-            browser,
-          ),
-        )
+        .timed("layout", () => watch.done())
         .catch(async (err: unknown) => {
           unlessFatal(err);
-          await browser?.discard();
           await work.noted({ job: "no layout check", fault: reasonOf(err) });
           await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: reasonOf(err) });
         });
@@ -201,9 +233,17 @@ async function runSteps(
           asks.map(async (one) => {
             const id = String(one.id);
             const ask: Ask = { job: "look", parts: listOf(one.parts) as Ask["parts"] };
-            await asked(asker, runId, work.dir, `look ${id}`, ask, async (given) => {
-              answers[id] = given;
-            }).catch(unlessFatal);
+            await asked(
+              asker,
+              runId,
+              work.dir,
+              `look ${id}`,
+              ask,
+              async (given) => {
+                answers[id] = given;
+              },
+              ASK_WITHIN_MS,
+            ).catch(unlessFatal);
           }),
         );
         await work.write("look.json", answers);

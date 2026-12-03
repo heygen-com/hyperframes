@@ -74,9 +74,8 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     seconds: clip.seconds,
     most: mostFor(clip.seconds),
     again: AGAIN_SECONDS,
-    fingers: await noFingers(
-      chosenRows([...listOf(given.placements), ...spares], await work.effects()),
-      (a, b) => work.handsIn(a, b),
+    fingers: await noFingers(chosenRows(listOf(given.placements), await work.effects()), (a, b) =>
+      work.handsIn(a, b),
     ),
     shots: await work.shots(),
   };
@@ -86,10 +85,11 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       .filter(isObject)
       .map((r) => ({ start: Number(r.start), end: Number(r.end) }));
     if (!emptied(rows, clip.seconds, EMPTY_SECONDS)) break;
-    const tried = mended(
-      { ...right, placements: [...listOf(right.placements), spare] },
-      rules,
-    ).given;
+    const placements = [...listOf(right.placements), spare];
+    const fingers = await noFingers(chosenRows(placements, await work.effects()), (a, b) =>
+      work.handsIn(a, b),
+    );
+    const tried = mended({ ...right, placements }, { ...rules, fingers }).given;
     if (listOf(tried.placements).length > listOf(right.placements).length) right = tried;
   }
   await work.write("mended.json", said);
@@ -122,12 +122,9 @@ function cutAhead(made: Placed[], clip: Clip, dir: string): void {
 const needsOf = (effect: Effect): string[] =>
   listOf(objectOf(effect.meta.footage).needs).map(String);
 
-/** The hands of every row that counts on them, begun at once: the finger checks first, then the fits' hand text. */
+/** The hands of every placed row that counts on them, begun at once: the finger checks first, then the fits' hand text. */
 async function handsAhead(given: JsonObject, work: Work): Promise<void> {
-  const rows = chosenRows(
-    [...listOf(given.placements), ...listOf(given.spares)],
-    await work.effects(),
-  );
+  const rows = chosenRows(listOf(given.placements), await work.effects());
   const fingers = rows.filter((row) => ridesFingers(row.effect));
   const moving = rows.filter(
     (row) => !fingers.includes(row) && wantsHands(row.effect.meta, needsOf(row.effect)),

@@ -2,7 +2,7 @@
 // keeps clear of; the hands and raised fingers only in the seconds of an effect chosen to follow them.
 import { faceBoxes, faceSummary } from "../measure/face.js";
 import { probeVideo } from "../measure/media.js";
-import type { BodyReader } from "./body.js";
+import type { Body, BodyReader } from "./body.js";
 import { longestRead } from "./body.js";
 import { g, isObject, type Json, type JsonObject, listOf, objectOf, round } from "./json.js";
 import {
@@ -105,6 +105,14 @@ function said(hands: number[][], moves: Move[]): string {
   return `Hands seen, in seconds of the clip: ${shown}. Fast hand moves: ${fast}.`;
 }
 
+const thinned = (body: Body): Body => {
+  const step = Math.round(TRACK_FPS / FPS);
+  return {
+    hands: body.hands.filter((_, k) => k % step === 0),
+    pose: body.pose.filter((_, k) => k % step === 0),
+  };
+};
+
 function windows(from: number, to: number, fps: number): [number, number][] {
   const span = longestRead(fps);
   const out: [number, number][] = [];
@@ -148,8 +156,10 @@ export async function readMotion(
   width: number,
   height: number,
 ): Promise<Motion> {
-  const spans = windows(from, to, FPS);
-  const read = await Promise.all(spans.map(([a, b]) => reader.read(clip, a, b, FPS)));
+  const spans = windows(from, to, TRACK_FPS);
+  const read = await Promise.all(
+    spans.map(([a, b]) => reader.read(clip, a, b, TRACK_FPS).then(thinned)),
+  );
   let hands: number[][] = [];
   let moves: Move[] = [];
   const heads: number[][] = [];

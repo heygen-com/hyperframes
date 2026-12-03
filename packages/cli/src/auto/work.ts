@@ -29,7 +29,8 @@ export interface State extends Partial<LibraryVersion> {
 
 export class Work {
   private clipKept: Clip | null = null;
-  private wordsKept: Word[] | null = null;
+  private wordsKept: Promise<Word[]> | null = null;
+  private smallKept: Promise<string> | null = null;
   private motionKept: Motion | null = null;
   private readonly handsKept = new Map<string, Promise<Motion>>();
   private readerKept: BodyReader | null = null;
@@ -116,13 +117,14 @@ export class Work {
   }
 
   async words(): Promise<Word[]> {
-    this.wordsKept ??= await wordsOf(
-      this.state.project,
-      await this.clip(),
-      this.file("transcript.json"),
-      (clip, into) => transcribe(this.state.project, clip, into),
-      Number(process.env.HF_AUTO_TRANSCRIPT_WAIT) || 0,
+    this.wordsKept ??= this.clip().then((clip) =>
+      this.timed("transcribe", () =>
+        wordsOf(clip, this.file("transcript.json"), (from, into) =>
+          transcribe(this.state.project, from, into),
+        ),
+      ),
     );
+    this.wordsKept.catch(() => (this.wordsKept = null));
     return this.wordsKept;
   }
 
@@ -136,7 +138,8 @@ export class Work {
       }
     }
     const clip = await this.clip();
-    const made = await this.timed("heads", () => readHeads(this.reader, clip.path, clip.seconds));
+    const small = await this.small();
+    const made = await this.timed("heads", () => readHeads(this.reader, small, clip.seconds));
     await this.write("motion.json", made);
     this.motionKept = made;
     return made;
@@ -165,13 +168,18 @@ export class Work {
 
   async shots(): Promise<number[]> {
     if (this.has("cuts.json")) return listOf(await this.json("cuts.json")).map(Number);
-    const found = await this.timed("shots", async () => cutsIn(await this.clip()));
+    const small = await this.small();
+    const found = await this.timed("shots", () => cutsIn(small));
     await this.write("cuts.json", found);
     return found;
   }
 
-  async small(): Promise<string> {
-    return smallOf(await this.clip(), this.dir);
+  small(): Promise<string> {
+    this.smallKept ??= this.clip().then((clip) =>
+      this.timed("small", () => smallOf(clip, this.dir)),
+    );
+    this.smallKept.catch(() => (this.smallKept = null));
+    return this.smallKept;
   }
 
   /** The style preset this run is in, or null. */

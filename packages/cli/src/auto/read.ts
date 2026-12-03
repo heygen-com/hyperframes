@@ -1,10 +1,11 @@
 // Step read: what the clip says and shows, and every effect with when to use it, as the plan call's input.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, sheet } from "./clip.js";
-import { KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
+import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
+import { inListOrder, librarySheets, pickAsk, pickedSheets } from "./pick.js";
 import {
   A_MINUTE,
   EMPTY_SECONDS,
@@ -44,12 +45,28 @@ async function brandRead(work: Work, note: string) {
   return { rest, brand: block && !work.preset ? brandOf(work.state.project, block) : null };
 }
 
-export async function readStep(work: Work, given = ""): Promise<{ ask: string; seconds: number }> {
+export type Pick = (ask: Ask, every: Effect[]) => Promise<string[] | null>;
+
+export async function readStep(
+  work: Work,
+  given = "",
+  pick?: Pick,
+): Promise<{ ask: string; seconds: number }> {
   const { rest: note, brand } = await brandRead(work, given);
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
-  const [words, at, motion, shots] = await Promise.all([
-    work.timed("transcribe", () => work.words()),
+  const library = work.state.library;
+  const picking =
+    pick && !work.preset
+      ? work.words().then(async (said) => {
+          const every = pool(library, clip, said.length > 0);
+          const ask = pickAsk(said, every);
+          await work.write("pick-ask.json", JSON.stringify(ask));
+          return work.timed("pick", () => pick(ask, every)).catch(() => null);
+        })
+      : Promise.resolve(null);
+  const [words, at, motion, shots, picked] = await Promise.all([
+    work.words(),
     work.timed("stills", async () =>
       sheet(
         await work.small(),
@@ -60,13 +77,8 @@ export async function readStep(work: Work, given = ""): Promise<{ ask: string; s
     ),
     work.motion(),
     work.shots(),
+    picking,
   ]);
-  const library = work.state.library;
-  const looksDir = join(library, "looks");
-  const looks = readdirSync(looksDir)
-    .filter((name) => name.endsWith(".jpg"))
-    .sort()
-    .map((name) => join(looksDir, name));
   const stillsLine = `${at.length} stills across the clip, five to a row (at ${at.join(", ")} s): ${picture}.`;
   const preset = work.preset;
   if (preset) {
@@ -96,7 +108,10 @@ export async function readStep(work: Work, given = ""): Promise<{ ask: string; s
     await work.write("plan-ask.json", JSON.stringify(ask));
     return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
   }
-  const every = pool(library, clip, words.length > 0);
+  const all = pool(library, clip, words.length > 0);
+  const every = picked ? inListOrder(all.filter((e) => picked.includes(e.id))) : all;
+  const looks =
+    (picked && (await pickedSheets(library, every, work.dir))) || librarySheets(library);
   const [low, high] = A_MINUTE.map((each) => Math.max(1, Math.round((each * clip.seconds) / 60)));
   const about = low === high ? `${low}` : `${low} to ${high}`;
   const text = [

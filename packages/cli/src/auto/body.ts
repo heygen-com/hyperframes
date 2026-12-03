@@ -109,22 +109,36 @@ export interface Body {
   pose: Pose[];
 }
 
-/** One Chrome for every stretch read in a run; `close` when done. */
+const LANES = 2;
+
+interface Lane {
+  opening: Promise<Browser> | null;
+  queue: Promise<unknown>;
+  waiting: number;
+}
+
+/** At most two Chromes for the stretches a run reads, each one stretch at a time; a stretch read twice is read once.
+ * `close` when done. */
 export class BodyReader {
-  private opening: Promise<Browser> | null = null;
+  private readonly lanes: Lane[] = Array.from({ length: LANES }, () => ({
+    opening: null,
+    queue: Promise.resolve(),
+    waiting: 0,
+  }));
+  private models: Promise<void> | null = null;
+  private readonly kept = new Map<string, Promise<Body>>();
   private closed = false;
   private closeBrowser: ((browser: Browser) => Promise<void>) | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly onStatus?: (message: string) => void) {}
 
-  private open(): Promise<Browser> {
+  private open(lane: Lane): Promise<Browser> {
     if (this.closed) return Promise.reject(new Error("the body reader is closed"));
-    this.opening ??= this.launch().catch((err: unknown) => {
-      this.opening = null;
+    lane.opening ??= this.launch().catch((err: unknown) => {
+      lane.opening = null;
       throw err;
     });
-    return this.opening;
+    return lane.opening;
   }
 
   private stillOpen(): void {
@@ -132,9 +146,14 @@ export class BodyReader {
   }
 
   private async launch(): Promise<Browser> {
-    await ensurePinnedFiles(MEDIAPIPE_DIR, ROOT, MEDIAPIPE_FILES, this.onStatus);
-    this.stillOpen();
-    await ensurePinnedFiles(POSE_DIR, ROOT, [POSE_MODEL], this.onStatus);
+    this.models ??= (async () => {
+      await ensurePinnedFiles(MEDIAPIPE_DIR, ROOT, MEDIAPIPE_FILES, this.onStatus);
+      await ensurePinnedFiles(POSE_DIR, ROOT, [POSE_MODEL], this.onStatus);
+    })().catch((err: unknown) => {
+      this.models = null;
+      throw err;
+    });
+    await this.models;
     this.stillOpen();
     const { ensureBrowser } = await import("../browser/manager.js");
     const { closeManagedBrowser, launchManagedBrowser } = await import("../browser/launch.js");
@@ -153,8 +172,8 @@ export class BodyReader {
     });
   }
 
-  private async page(frames: string): Promise<Page> {
-    const page = await (await this.open()).newPage();
+  private async page(lane: Lane, frames: string): Promise<Page> {
+    const page = await (await this.open(lane)).newPage();
     await page.setRequestInterception(true);
     page.on("request", (request: HTTPRequest) => {
       const url = new URL(request.url());
@@ -164,14 +183,24 @@ export class BodyReader {
     return page;
   }
 
-  /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second; one stretch at a time per reader. */
+  /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second, on the less busy Chrome. */
   read(video: string, t0: number, t1: number, fps: number, hands = true): Promise<Body> {
-    const run = this.queue.then(() => this.readNow(video, t0, t1, fps, hands));
-    this.queue = run.catch(() => undefined);
+    const key = [video, t0.toFixed(2), t1.toFixed(2), fps, hands].join("|");
+    const kept = this.kept.get(key);
+    if (kept) return kept;
+    const lane = this.lanes.reduce((a, b) => (b.waiting < a.waiting ? b : a));
+    lane.waiting += 1;
+    const run = lane.queue
+      .then(() => this.readNow(lane, video, t0, t1, fps, hands))
+      .finally(() => (lane.waiting -= 1));
+    lane.queue = run.catch(() => undefined);
+    this.kept.set(key, run);
+    run.catch(() => this.kept.delete(key));
     return run;
   }
 
   private async readNow(
+    lane: Lane,
     video: string,
     t0: number,
     t1: number,
@@ -183,7 +212,7 @@ export class BodyReader {
     const dir = mkdtempSync(join(tmpdir(), "hf-body-"));
     try {
       const names = handFrames(probeVideo(video), t0, t1, fps, dir);
-      const page = await this.page(dir);
+      const page = await this.page(lane, dir);
       try {
         await page.evaluate("loadBody()");
         const out: Body = { hands: [], pose: [] };
@@ -206,9 +235,13 @@ export class BodyReader {
 
   async close(): Promise<void> {
     this.closed = true;
-    const opening = this.opening;
-    this.opening = null;
-    const browser = await opening?.catch(() => null);
-    if (browser && this.closeBrowser) await this.closeBrowser(browser);
+    await Promise.all(
+      this.lanes.map(async (lane) => {
+        const opening = lane.opening;
+        lane.opening = null;
+        const browser = await opening?.catch(() => null);
+        if (browser && this.closeBrowser) await this.closeBrowser(browser);
+      }),
+    );
   }
 }

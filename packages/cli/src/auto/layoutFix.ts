@@ -1,5 +1,4 @@
 import { rm } from "node:fs/promises";
-import { AskError } from "./ask.js";
 import { join } from "node:path";
 import { checkLayout, type Checked, type Finding, heldAt, type Moment } from "./layoutCheck.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
@@ -13,7 +12,7 @@ import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
-const SMALLER = 0.8;
+export const SMALLER = 0.8;
 // Forehead to nose: a card on the chin line or a frame drawn round the head leaves the face readable; one across the eyes does not.
 const FACE_MIDDLE = { side: 0.2, up: 0.45, down: 0.1 };
 
@@ -40,10 +39,10 @@ const momentOf = (p: Placed): Moment => ({
   pictured: nearFace(p),
 });
 
-const said = (found: Finding[]) =>
+export const said = (found: Finding[]) =>
   found.map((one) => (one.text ? `"${one.text}" ${one.kind}` : one.kind)).join("; ");
 
-const byEffect = (found: Finding[], code: Finding["code"]) => {
+export const byEffect = (found: Finding[], code: Finding["code"]) => {
   const out = new Map<string, Finding[]>();
   for (const one of found.filter((f) => f.code === code))
     out.set(one.id, [...(out.get(one.id) ?? []), one]);
@@ -51,7 +50,7 @@ const byEffect = (found: Finding[], code: Finding["code"]) => {
 };
 
 /** The fit's call again for one effect, told what the layout check saw. */
-async function againAsk(work: Work, p: Placed, found: Finding[]): Promise<Again | null> {
+export async function againAsk(work: Work, p: Placed, found: Finding[]): Promise<Again | null> {
   const again = await againOf(work, p.id, (values) => [
     {
       text: `This was laid out and ${p.id} (${p.effect.id}) does not fit the frame: ${said(found)}. The values were:\n${values}\nAnswer with one object, {"params": {...}, "slots": {...}}, holding only the values that change so its text stays inside the frame and inside the box it sits in, and it keeps off the face.`,
@@ -63,14 +62,14 @@ async function againAsk(work: Work, p: Placed, found: Finding[]): Promise<Again 
   return { id: p.id, part: again.part, ask: work.file(name) };
 }
 
-async function restyled(work: Work, placed: Placed[], ids: Iterable<string>): Promise<void> {
+export async function restyled(work: Work, placed: Placed[], ids: Iterable<string>): Promise<void> {
   for (const id of ids) {
     const p = placed.find((one) => one.id === id);
     if (p) await madeLive(p, work);
   }
 }
 
-interface Kept {
+export interface Kept {
   checks: unknown[];
   quiet: string[];
   styled: { [id: string]: string[] };
@@ -80,12 +79,13 @@ interface Kept {
   asked?: string[];
   shrunk?: string[];
   dropped?: { id: string; reason: string }[];
+  not_checked?: { id: string; why: string }[];
 }
 
-const SHOTS = "layout-shots";
+export const SHOTS = "layout-shots";
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-async function checkedNow(
+export async function checkedNow(
   work: Work,
   kept: Kept,
   ps: Placed[],
@@ -120,15 +120,15 @@ async function checkedNow(
   return result;
 }
 
-const misplaced = (found: Finding[]) => {
+export const misplaced = (found: Finding[]) => {
   const out = byEffect(found, "out_of_place");
   for (const [id, faces] of byEffect(found, "face"))
     out.set(id, [...(out.get(id) ?? []), ...faces]);
   return out;
 };
 
-const placedNow = async (work: Work) => (await layHere(work)).live.map((one) => one.p);
-const saved = (work: Work, kept: Kept) => work.write(LAYOUT_FILE, JSON.stringify(kept));
+export const placedNow = async (work: Work) => (await layHere(work)).live.map((one) => one.p);
+export const saved = (work: Work, kept: Kept) => work.write(LAYOUT_FILE, JSON.stringify(kept));
 
 /**
  * Step layout: captions under an effect's text are taken off its seconds and what hides its text is hidden. An effect
@@ -227,23 +227,4 @@ export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<Lay
   if (dropped.length) await dropFromHere(work, dropped);
   else if (shrunk.length || asked.length) await layHere(work);
   return { dropped };
-}
-
-export async function layoutStep(
-  work: Work,
-  fitAgain: (again: Again) => Promise<boolean>,
-  prelaunched?: PrelaunchedBrowser,
-): Promise<LayoutDone> {
-  const asks = await layoutFirstStep(work, prelaunched);
-  const fixed: string[] = [];
-  await Promise.all(
-    asks.map(async (again) => {
-      const ok = await fitAgain(again).catch((err: unknown) => {
-        if (err instanceof AskError) throw err;
-        return false;
-      });
-      if (ok) fixed.push(again.id);
-    }),
-  );
-  return layoutAgainStep(work, fixed);
 }
