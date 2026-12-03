@@ -66,6 +66,31 @@ function withoutClipAudio(page: string, path: string): string {
   return out.join("") + page.slice(at);
 }
 
+const CUSTOM_PROPERTY = /^--[\w-]+$/;
+const PLAIN_CSS_VALUE = /^[^;{}<>\\\n]*$/;
+
+function propertiesSet(page: string, values: JsonObject): string {
+  const set = Object.entries(values).filter(
+    (pair): pair is [string, string] =>
+      CUSTOM_PROPERTY.test(pair[0]) && typeof pair[1] === "string" && PLAIN_CSS_VALUE.test(pair[1]),
+  );
+  if (!set.length) return page;
+  return page.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
+    (_, open: string, css: string, close: string) => {
+      const declared = set.reduce(
+        (text, [name, value]) =>
+          text.replace(
+            new RegExp(`(?<![\\w-])(${escapeRe(name)}\\s*:)[^;}]*?(?=\\s*(?:;|}|$))`, "g"),
+            (_whole, at: string) => `${at}${value}`,
+          ),
+        css,
+      );
+      return open + declared + close;
+    },
+  );
+}
+
 function filledText(page: string, shown: Map<string, string>): string {
   const out: string[] = [];
   let at = 0;
@@ -214,7 +239,8 @@ export function compose(
       .filter(([key]) => inPage.has(key))
       .map(([key, text]) => [key, escapeHtml(text)]),
   );
-  page = filledText(page, shown);
+  for (const key of inPage.keys()) if (values[key] === null && !shown.has(key)) shown.set(key, "");
+  page = filledText(propertiesSet(page, values), shown);
   const declared = objectOf(effect.meta.params);
   for (const key of Object.keys(slots))
     if (
