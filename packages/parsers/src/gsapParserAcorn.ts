@@ -1813,6 +1813,7 @@ function resolveTimelinePositions(
 
     if (start == null || anim.durationUnresolved) cursorKnown = false;
     if (start != null) {
+      if (start < 0) anim.unclampedStart = start;
       anim.resolvedStart = Math.max(0, start);
       prevStart = anim.resolvedStart;
       cursor = Math.max(cursor, anim.resolvedStart + duration);
