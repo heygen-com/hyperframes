@@ -76,7 +76,7 @@ describe("dragMiss", () => {
   });
 
   // fails without the fix: the missed draft's send and reply fell outside the window and were dropped.
-  it("keeps every recorded phase of the draft the missed frame should show, wherever it fell", () => {
+  it("keeps every recorded phase of the last draft sent before the missed read, wherever it fell", () => {
     const events = [
       mark("edit-bench-draft sent p1.2 t1", 8_600_000, 7),
       mark("edit-bench-draft replied:applied p1.2 t1", 8_610_000, 9),
@@ -94,8 +94,51 @@ describe("dragMiss", () => {
         received: null,
         replied: { t: 145, pid: 9 },
         result: "applied",
-        shown: true,
+        lastSentBeforeRead: true,
       },
+    ]);
+  });
+
+  // fails without the fix: a crop's outline is read after its end mark, so a slow outline read fell outside.
+  it("closes the window after the sample completed when that is later than the read's end mark", () => {
+    const events = [
+      mark("edit-bench-read 0 from t1", 8_820_000, 7),
+      mark("edit-bench-read 0 to t1", 8_830_000, 9),
+      { name: "RunTask", ts: 8_899_000, dur: 500, pid: 7, tid: 1 },
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
+    expect(miss.events.map((e) => e.n)).toContain("RunTask");
+  });
+
+  // fails without the fix: a retried read's earlier end mark, last in the array, closed the window early.
+  it("ends the window at the latest end mark of a retried read, whatever the array order", () => {
+    const events = [
+      mark("edit-bench-read 0 from t1", 8_780_000, 7),
+      mark("edit-bench-read 0 to t1", 8_830_000, 12),
+      { name: "RunTask", ts: 8_845_000, dur: 500, pid: 12, tid: 1 },
+      mark("edit-bench-read 0 to t1", 8_790_000, 9),
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(320)], rec: rec(events), tag: "t1" });
+    expect(miss.events.map((e) => [e.n, e.pid])).toEqual([
+      ["edit-bench-read 0 from", 7],
+      ["edit-bench-read 0 to", 9],
+      ["edit-bench-read 0 to", 12],
+      ["RunTask", 12],
+    ]);
+  });
+
+  // fails without the fix: the flag claimed the measured frame's draft, but it is only the page's last send.
+  it("flags the page's last draft sent before the worst read as a timing fact, whichever port sent it", () => {
+    const events = [
+      mark("edit-bench-draft sent p1.4 t1", 8_820_000, 7),
+      mark("edit-bench-draft sent p2.9 t1", 8_825_000, 7),
+      mark("edit-bench-read 0 from t1", 8_830_000, 7),
+      mark("edit-bench-read 0 to t1", 8_899_000, 7),
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
+    expect(miss.drafts.map((d) => [d.id, d.lastSentBeforeRead ?? false, "shown" in d])).toEqual([
+      ["p1.4", false, false],
+      ["p2.9", true, false],
     ]);
   });
 

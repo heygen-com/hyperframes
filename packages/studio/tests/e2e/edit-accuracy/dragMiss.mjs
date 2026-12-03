@@ -41,13 +41,19 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
   const suffix = ` ${tag}`;
   const ours = (e) => e.name.startsWith(BENCH_MARK) && e.name.endsWith(suffix);
   const named = (e) => e.name.slice(0, -suffix.length);
-  // A read can retry, so its last "to" mark is where it ended.
-  const readAt = (i, edge) =>
-    rec.trace.findLast((e) => ours(e) && e.name === readMark(tag, i, edge))?.ts;
+  // A retried read leaves an end mark per try, in any order; its latest is where the read ended.
+  const readAt = (i, edge) => {
+    const ts = rec.trace
+      .filter((e) => ours(e) && e.name === readMark(tag, i, edge))
+      .map((e) => e.ts);
+    return ts.length ? Math.max(...ts) : undefined;
+  };
   // Opens at the earlier sample's read start, so a slow read keeps its start and the draft before it.
   const first = worst > 0 ? worst - 1 : worst;
   const from = (readAt(first, "from") ?? toTrace(sampledAt[first])) - BEFORE_MS * 1000;
-  const to = (readAt(worst, "to") ?? toTrace(sampledAt[worst])) + AFTER_MS * 1000;
+  // A crop reads its outline after the end mark, so the window also runs to the sample's completion.
+  const to =
+    Math.max(readAt(worst, "to") ?? -Infinity, toTrace(sampledAt[worst])) + AFTER_MS * 1000;
   const inWindow = (e) => e.ts + (e.dur ?? 0) >= from && e.ts <= to;
   const at = (e) => ({ t: ms(e.ts - from), pid: e.pid });
   // The trace covers the whole browser: keep the page's process and any renderer this page's marks came from (an
@@ -72,17 +78,18 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)
     .map((i) => ({ i, t: ms(toTrace(sampledAt[i]) - from) }));
-  const shownBy = readAt(worst, "from") ?? toTrace(sampledAt[worst]);
-  const drafts = draftsOf(rec.trace.filter(isDraft), named, inWindow, at, shownBy);
+  const readStart = readAt(worst, "from") ?? toTrace(sampledAt[worst]);
+  const drafts = draftsOf(rec.trace.filter(isDraft), named, inWindow, at, readStart);
   const cut = traced.length - events.length;
   return { ...kept, samples, events, drafts, ...(cut > 0 && { cut }) };
 }
 
 /**
- * Every recorded phase of each draft with a phase in the window, and of the last draft sent before the worst read
- * started (the one that frame should show), wherever the phase fell. A phase the trace never recorded is null.
+ * Every recorded phase of each draft with a phase in the window, and of the page's last draft sent before the worst
+ * read started, wherever the phase fell. A phase the trace never recorded is null. That last send is a timing fact
+ * only: it may be another preview's, or carry only chrome.
  */
-function draftsOf(marks, named, inWindow, at, shownBy) {
+function draftsOf(marks, named, inWindow, at, readStart) {
   const byId = new Map();
   for (const e of [...marks].sort((a, b) => a.ts - b.ts)) {
     const [phase, id] = named(e).slice(DRAFT.length).split(" ");
@@ -91,16 +98,16 @@ function draftsOf(marks, named, inWindow, at, shownBy) {
     draft[step] = at(e);
     if (result) draft.result = result;
     draft.near ||= inWindow(e);
-    if (step === "sent" && e.ts <= shownBy) draft.sentAt = e.ts;
+    if (step === "sent" && e.ts <= readStart) draft.sentAt = e.ts;
     byId.set(id, draft);
   }
   const all = [...byId.values()];
-  const shown = all.filter((d) => d.sentAt != null).sort((a, b) => b.sentAt - a.sentAt)[0];
+  const last = all.filter((d) => d.sentAt != null).sort((a, b) => b.sentAt - a.sentAt)[0];
   return all
-    .filter((d) => d.near || d === shown)
+    .filter((d) => d.near || d === last)
     .map((d) => {
       const { near: _near, sentAt: _sentAt, ...phases } = d;
-      return d === shown ? { ...phases, shown: true } : phases;
+      return d === last ? { ...phases, lastSentBeforeRead: true } : phases;
     });
 }
 
