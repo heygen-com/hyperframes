@@ -19,7 +19,7 @@ import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
 import type { Mailbox } from "./mailbox.js";
 import { cutOutOf } from "./plan.js";
-import { pickedOf } from "./pick.js";
+import { momentsOf, PICKED_FILE, pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
 import {
   cutoutStep,
@@ -119,14 +119,17 @@ async function runSteps(
         work.dir,
         "pick",
         ask,
-        async (given) => pickedOf(given, every),
+        async (given) => {
+          await work.write(PICKED_FILE, JSON.stringify(momentsOf(given, every)));
+          return pickedOf(given, every);
+        },
         ASK_WITHIN_MS.other,
       ),
     () => void cutouts.opening().catch(() => undefined),
   );
 
   work.words().catch(() => undefined);
-  emit({ type: "step", step: "read", message: "Reading what you say and choosing effects" });
+  emit({ type: "step", step: "read", message: "Listening to what you say" });
   // The opening's cut-out may be going already: a run that stops before the plan spends nothing further on it.
   const { asks } = await (async () => {
     const read = await readStep(work, options.note ?? "", pick);
@@ -151,7 +154,7 @@ async function runSteps(
     // The cut-outs go first: they take longest, and the values are written while they are made.
     for (const p of byStart(cutOutOf(all))) cutouts.of(p).catch(() => undefined);
 
-    emit({ type: "step", step: "place", message: "Adding captions and the first effects" });
+    emit({ type: "step", step: "place", message: "Adding effects and fixing each one" });
     await layers();
     const waits: Promise<void>[] = [];
     const placedIn = (placing: Placing) => {
@@ -177,7 +180,6 @@ async function runSteps(
     await Promise.all(
       asks.map(async (file, n) => {
         const k = n + 1;
-        const started = Date.now();
         try {
           const ask = await askIn(await file);
           if (!ask.parts.length) {
@@ -219,6 +221,8 @@ async function runSteps(
             ),
           );
           placedIn(placing);
+          // The loop's minute starts once its first answer is on screen: the first ask is not counted in it.
+          const started = Date.now();
           const live = placing.placed[0]?.p;
           if (!looping || !live || first.action === "skip" || first.action === "done") return;
           const book = await bookOf(work, live);
@@ -270,7 +274,7 @@ async function runSteps(
     await work.write("loops.json", JSON.stringify(loops));
 
     if (options.layoutCheck !== false) {
-      emit({ type: "step", step: "layout", message: "Checking each effect on screen" });
+      emit({ type: "step", step: "layout", message: "Checking the whole video" });
       // The one gate after the loops: past the frame, or over more than half the head, comes off and is filled.
       await work
         .timed("gate", () => lastGate(work))

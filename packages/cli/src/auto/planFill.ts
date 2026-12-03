@@ -191,6 +191,8 @@ export function titleRow(
   for (const effect of effects) {
     const slots = listOf(effect.meta.text_slots).map(String);
     if (!isKind(effect.id, TITLES) || used.has(effect.id) || slots.length !== 1) continue;
+    // A fill asks HeyGen for nothing: a title over a cut-out would play over an empty one, a black frame.
+    if (effect.slots.includes("main_matte")) continue;
     const end = onGrid(Math.min(to, start + effect.usual));
     if (end - start < effect.min - 1e-6) continue;
     const line = lineFrom(words, word, end);
@@ -199,7 +201,7 @@ export function titleRow(
   return null;
 }
 
-/** The plan with at most one effect waiting on a cut-out in each half minute, each taken out put back as a title on
+/** The plan with at most `MOST_CUTOUTS` effects waiting on a cut-out, each taken out put back as a title on
  * its seconds' own words or a punch-in the opening's cut-out can carry, the kinds taking turns. */
 export function cutoutsPaced(given: JsonObject, fill: Fill): { given: JsonObject; said: string[] } {
   const key = listOf(given.key).map((k) => listOf(k).map(Number));

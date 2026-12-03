@@ -1,6 +1,6 @@
 // How many effects a clip carries, and how many of them wait on a cut-out. Six or seven a minute reads as busy without
-// crowding; quick talk and shot cuts carry more, one long sentence fewer. A cut-out goes to HeyGen and the run waits
-// for it, so one in each half minute is what still comes back inside the wait.
+// crowding; quick talk and shot cuts carry more, one long sentence fewer. The cut-outs go to HeyGen all at once and come
+// back together (two in 31 s on case2), so where they fall in the clip does not matter; how many go at once is capped.
 import { type JsonObject } from "./json.js";
 import type { Effect } from "./library.js";
 import type { Word } from "./words.js";
@@ -11,7 +11,8 @@ const SENTENCE_PAUSE = 0.8;
 const LONG_SENTENCE = 8;
 const CUTS_A_MINUTE = 4;
 const SWING = 0.75;
-export const CUTOUT_WINDOW = 30;
+/** The most effects of one run that each wait on their own cut-out from HeyGen, all asked at once. */
+export const MOST_CUTOUTS = 4;
 const PUNCH = "punch-in";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -68,32 +69,29 @@ export const leastFor = (seconds: number): number => forSeconds(A_MINUTE.least, 
 export const needsCutout = (effect: Effect | undefined): boolean =>
   !!effect?.slots.includes("main_matte");
 
-/** The rows with at most one effect needing a cut-out in each half minute, the earliest kept; what goes is returned,
- * for its place to be filled. */
+/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the earliest kept; what goes is returned, for its
+ * place to be filled. */
 export function cutoutsSpaced(
   rows: JsonObject[],
   allowed: Map<string, Effect>,
 ): { rows: JsonObject[]; gone: JsonObject[]; said: string[] } {
-  const taken = new Map<number, JsonObject>();
   const ranked = rows
     .filter((r) => needsCutout(allowed.get(String(r.effect))))
     .sort((a, b) => Number(a.start) - Number(b.start));
-  // The plan's own effects take a half minute's one cut-out before a punch-in the plan was filled with.
-  for (const row of [...ranked].sort(
-    (a, b) => Number(a.effect === "punch-in") - Number(b.effect === "punch-in"),
-  )) {
-    const window = Math.floor(Number(row.start) / CUTOUT_WINDOW);
-    if (!taken.has(window)) taken.set(window, row);
-  }
-  const kept = new Set(taken.values());
+  // The plan's own effects take the cut-outs before a punch-in the plan was filled with.
+  const kept = new Set(
+    [...ranked]
+      .sort((a, b) => Number(a.effect === "punch-in") - Number(b.effect === "punch-in"))
+      .slice(0, MOST_CUTOUTS),
+  );
   const gone = ranked.filter((r) => !kept.has(r));
   return {
     rows: rows.filter((r) => !gone.includes(r)),
     gone,
-    said: gone.map((r) => {
-      const window = Math.floor(Number(r.start) / CUTOUT_WINDOW) * CUTOUT_WINDOW;
-      return `${String(r.effect)} at ${String(r.start)} s taken out: ${String(taken.get(window / CUTOUT_WINDOW)?.effect)} already needs the one cut-out of ${window} to ${window + CUTOUT_WINDOW} s`;
-    }),
+    said: gone.map(
+      (r) =>
+        `${String(r.effect)} at ${String(r.start)} s taken out: ${MOST_CUTOUTS} effects already wait on a cut-out`,
+    ),
   };
 }
 

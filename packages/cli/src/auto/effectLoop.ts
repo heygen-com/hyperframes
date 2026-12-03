@@ -8,7 +8,7 @@ import { Refused } from "./refused.js";
 import { applied, brokenScripts, type Edit, editedPage, editFile } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
-import { type Finding, heldAt } from "./layoutCheck.js";
+import type { Finding } from "./layoutCheck.js";
 import { takenOff } from "./layoutCode.js";
 import {
   byEffect,
@@ -25,7 +25,9 @@ import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout } from "./layoutKept.js";
 import { madeLive } from "./layout.js";
 import { dropFromHere } from "./look.js";
-import { lookFrames } from "./lookFrames.js";
+import { filmFrames } from "./filmFrames.js";
+import { frameFacts, wholeFacts } from "./lookFacts.js";
+import { faceIn } from "./said.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
@@ -36,7 +38,6 @@ export const MOST_ROUNDS = 4;
 export const LOOP_MS = 60_000;
 /** A round is not begun with less time than this left. */
 const ROUND_LEAST_MS = 8_000;
-const MOST_LOOKED = 3;
 /** Looks running at once, each a browser: more only queue. */
 const LOOKS_AT_ONCE = 3;
 /** Over more than this much of the head, an effect is taken off. */
@@ -115,7 +116,7 @@ export function loopAsk(
     `The video has its own captions.`,
     `You work in rounds, one action a round; ${left === 1 ? "this is your last round" : `${left} rounds are left, this one included`}. Answer only one JSON object:
 {"params": {...}, "edits": [{"old": "...", "new": "..."}, ...]} : values for the effect's params as its handbook names them (values that follow the face or a hand are set by code from tracking), and/or edits to the file, applied in order, each "old" copied exactly from the file and found there once. Either may be left out. After your first answer you are shown how it plays.
-{"look": [seconds, ...]} : frames at these seconds from the effect's start (at most ${MOST_LOOKED}; [] lets code choose the moments its words show), as the film shows them with its captions, and what code measures in them: text past the frame or past its box, in px; words over words; how much of the head it covers.
+{"look": []} : the film again as it plays now, a frame every half second across the effect with its captions, the person and the effects beside it, and what code measures in each: where each line is and how readable, words on the captions, over the head or past the frame, black frames, how long each line stays against how long it takes to read, the template's own words and pictures still shown.
 {"done": true} : it is right as it is now.
 {"skip": "why"} : these words cannot carry this effect; it is taken off and its seconds are filled.`,
     history.length ? `So far:\n${history.join("\n")}` : null,
@@ -160,20 +161,19 @@ async function oneAtATime<T>(make: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A look: frames at the seconds asked (from the effect's start), or where its words show, and what code measures. */
+/** A look: the effect as the film plays, a frame every half second from just before it to just after, captions, cut-out
+ * and the effects beside it in each; what code measures in each frame, across them, and on the page. */
 export async function lookedAt(
   work: Work,
   p: Placed,
-  at: number[],
+  _at: number[],
   round: number,
 ): Promise<{ files: string[]; at: number[]; facts: string }> {
   const dir = work.file(join(LOOK_SHOTS, `${p.id}-${round}`));
   folderIn(work.dir, work.file(LOOK_SHOTS));
   folderIn(work.dir, dir);
   folderIn(work.dir, work.file(SHOTS));
-  const times = at
-    .slice(0, MOST_LOOKED)
-    .map((t) => Math.min(p.end - 0.05, Math.max(p.start + 0.05, p.start + t)));
+  const clip = await work.clip();
   const kept: Kept = {
     checks: [],
     ...keptLayout(work),
@@ -181,31 +181,37 @@ export async function lookedAt(
     pending: {},
     asks: [],
   };
+  // Local work, timed under its own name so it counts as busy, not as waiting on the model; the queue for a browser is not.
   const [frames, checked] = await oneAtATime(() =>
-    Promise.all([
-      lookFrames(
-        work.state.project,
-        [
-          {
-            id: p.id,
-            start: p.start,
-            end: p.end,
-            otherwise: heldAt(p),
-            ...(times.length ? { at: times } : {}),
-          },
-        ],
-        dir,
-      ),
-      checkedNow(work, kept, [p]).catch((err: unknown) => ({ found: [], failed: reasonOf(err) })),
-    ]),
+    work.timed(`look frames ${p.id}`, () =>
+      Promise.all([
+        filmFrames(
+          work.state.project,
+          [{ id: p.id, start: p.start, end: p.end }],
+          clip.seconds,
+          dir,
+        ),
+        checkedNow(work, kept, [p]).catch((err: unknown) => ({ found: [], failed: reasonOf(err) })),
+      ]),
+    ),
   );
-  const framed = frames.find((one) => one.id === p.id);
-  const failed = "failed" in checked ? `; it could not be measured: ${checked.failed}` : "";
-  return {
-    files: framed?.files ?? [],
-    at: framed?.at ?? [],
-    facts: `${measured(p, checked.found)}${failed}`,
-  };
+  const seen = frames.get(p.id) ?? [];
+  const motion = await work.motion();
+  const words = await work.words();
+  const step = seen.length > 1 ? (seen[1]?.at ?? 0) - (seen[0]?.at ?? 0) : 0.5;
+  const failed = "failed" in checked ? `; part of it could not be measured: ${checked.failed}` : "";
+  const whole = wholeFacts(p, seen, words, step);
+  const facts = [
+    `${measured(p, checked.found)}${failed}.`,
+    `The pictures are ${seen.length} frames of the film, one every ${seconds(step)} s from just before it to just after it. What code read in each (px of the frame; contrast 4.5:1 reads well, under 3:1 is hard):`,
+    ...seen.map((one, k) =>
+      frameFacts(p, one, k, faceIn(motion, clip, one.at - 0.25, one.at + 0.25)),
+    ),
+    whole.length ? `Across its frames: ${whole.join("; ")}.` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { files: seen.map((one) => one.file), at: seen.map((one) => one.at), facts };
 }
 
 export interface Looped {
@@ -228,6 +234,7 @@ export async function loopOn(
   const out: Looped = { id: p.id, rounds: [first], ended: "rounds" };
   const history = [`Round 1: ${first.action}; ${first.result}.`];
   let pictures: string[] = [];
+  let latest = "";
   let round = 1;
   const look = async (at: number[], why: string) => {
     const seen = await lookedAt(work, p, at, round).catch((err: unknown) => ({
@@ -236,8 +243,8 @@ export async function loopOn(
       facts: `the look failed: ${reasonOf(err)}`,
     }));
     pictures = seen.files;
-    const moments = seen.at.map((t) => `${seconds(Math.max(0, t - p.start))} s`).join(", ");
-    return `${why} at ${moments || "no moment"}: ${seen.facts}${seen.files.length ? "; the pictures are these frames" : ""}`;
+    latest = seen.facts;
+    return `${why} (what it showed is below, with the frames)`;
   };
   if (lookFirst) {
     const seen = await look([], "code looked at it");
@@ -253,7 +260,15 @@ export async function loopOn(
     round += 1;
     const page = await editedPage(work, p);
     const parts: Ask["parts"] = [
-      { text: loopAsk(p, book.text, page, history, MOST_ROUNDS - round + 1) },
+      {
+        text: loopAsk(
+          p,
+          book.text,
+          page,
+          latest ? [...history, `What the film shows now:\n${latest}`] : history,
+          MOST_ROUNDS - round + 1,
+        ),
+      },
       ...(await Promise.all([...(book.image ? [book.image] : []), ...pictures].map(imagePart))),
     ];
     let action: Action;
@@ -280,7 +295,6 @@ export async function loopOn(
       history.push(`Round ${round}: ${seen}.`);
       continue;
     }
-    pictures = [];
     const failed = await apply(action.apply);
     const what = answered(action.apply);
     if (failed) {

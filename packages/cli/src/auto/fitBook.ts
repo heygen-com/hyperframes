@@ -2,6 +2,7 @@
 // stills, the head, the hands, the light, the template's own words, its handbook, the style and the switches it carries.
 import { between, lightSaid, sheet } from "./clip.js";
 import { defaultsOf } from "./defaults.js";
+import { pageTexts } from "./pageText.js";
 import { sampleTexts } from "./fit.js";
 import { type JsonObject, listOf, objectOf } from "./json.js";
 import { captionBand } from "./layout.js";
@@ -26,12 +27,31 @@ const needsOf = (effect: Effect): string[] =>
 /** The template's own words and where each is kept, for a fit to set. */
 function ownTexts(template: string): string {
   const found = sampleTexts(defaultsOf(template));
-  return found.length
-    ? `The template's own words, each at its place in params (set every one to this clip's words, or "" where it shows none):\n${found
-        .slice(0, 40)
-        .map(([path, text]) => `params.${path.join(".")}: ${JSON.stringify(text.slice(0, 60))}`)
-        .join("\n")}`
-    : "";
+  const inPage = pageTexts(template)
+    .map((one) => one.text.replace(/\s+/g, " ").trim())
+    .filter((text) => text.length > 1 && !found.some(([, t]) => t.includes(text)));
+  const pictures = [
+    ...new Set([...template.matchAll(/[\w.-]+\.(?:png|jpe?g|svg|webp|gif)/gi)].map((m) => m[0])),
+  ].filter((name) => !/^(?:clip|matte|avatar|effect-avatar)\./i.test(name));
+  if (!found.length && !inPage.length && !pictures.length) return "";
+  return [
+    `Everything below is the template's sample, about someone else. None of it may reach the viewer: each word is replaced with this clip's words or emptied, each picture replaced with one that fits what is said (a simple inline SVG drawn for it) or removed.`,
+    found.length
+      ? `Its words in params (set every one to this clip's words, or "" where it shows none):\n${found
+          .slice(0, 40)
+          .map(([path, text]) => `params.${path.join(".")}: ${JSON.stringify(text.slice(0, 60))}`)
+          .join("\n")}`
+      : null,
+    inPage.length
+      ? `Its words written in the file itself (edit them): ${inPage
+          .slice(0, 30)
+          .map((t) => JSON.stringify(t.slice(0, 60)))
+          .join(", ")}`
+      : null,
+    pictures.length ? `Its pictures: ${pictures.slice(0, 20).join(", ")}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** The head's box as parts of the frame and in pixels. */
@@ -93,7 +113,7 @@ export async function fitBookOf(
     ]);
     const box = faceIn(motion, clip, p.start, p.end);
     const text = [
-      `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
+      `== ${p.id}: ${p.effect.id}, ${number(p.end - p.start)} s long (clip seconds ${p.start} to ${p.end}). Every time in its params and its file counts from 0 at its own start, never from the clip's. ==`,
       inside.length
         ? `words, as word@seconds from the effect's start: ${inside.map((w) => `${w.text}@${Math.max(0, w.start - p.start).toFixed(2)}`).join(" ")}`
         : `Nothing is said in these seconds; the words that come next: ${words
@@ -102,7 +122,7 @@ export async function fitBookOf(
             .map((w) => w.text)
             .join(" ")}`,
       stills &&
-        `The picture is ${stills.length} stills of these seconds, left to right, at clip seconds ${stills.join(", ")}.`,
+        `The picture is ${stills.length} stills of these seconds, left to right, at ${stills.map((t) => number(Math.max(0, Number(t) - p.start))).join(", ")} s from the effect's start.`,
       [faceSaid(box), headBox(box, clip.width, clip.height)].filter(Boolean).join(" "),
       hands && handsSaid(hands, p),
       WITHOUT[p.effect.id],
