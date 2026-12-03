@@ -1,10 +1,14 @@
 import { expect, it } from "vitest";
 import type { Effect } from "./library.js";
+import { fitAsk } from "./fit.js";
+import type { JsonObject } from "./json.js";
 import {
   figuresHidden,
+  figuresUnsaid,
   madeUpIn,
   needsNumbers,
   numbersKept,
+  rowsUnsaid,
   saidNumbers,
   saysANumber,
 } from "./numbers.js";
@@ -67,4 +71,111 @@ it("takes out an effect whose point is a figure when the speech gives none, and 
   expect(none.said).toEqual(["rolling-stat-card shows a figure and none is said: taken out"]);
   const some = numbersKept(given, allowed, saidNumbers(words("I plan 3 things a week")));
   expect(some).toEqual({ given, said: [] });
+});
+
+const stat = (id: string, text_slots: string[]) => effect(id, { role: ["stat"], text_slots });
+const row = (params: JsonObject, slots: JsonObject = {}): JsonObject => ({ params, slots });
+
+it("takes a figure effect at its word only when every figure the fit gave is said, in any spelling", () => {
+  const prices = stat("price-versus", ["figure-big", "figure-small", "caption"]);
+  const said = saidNumbers(
+    words(
+      "it went from three thousand dollars to $150 and we grew fifty percent to 1.5 million users",
+    ),
+  );
+  const fair = row({
+    "figure-big": "$3,000",
+    "figure-small": "$150",
+    caption: "50% more, 1.5M users",
+  });
+  expect(figuresUnsaid(prices, fair, fair, said)).toEqual([]);
+  const made = row({ "figure-big": "$3,200", "figure-small": "$150" });
+  expect(figuresUnsaid(prices, made, made, said)).toEqual(["3,200"]);
+  const off = row({ "figure-big": null, "figure-small": "$150" });
+  expect(figuresUnsaid(prices, off, off, said)).toEqual(["nothing said for figure-big"]);
+  const asWords = row({}, { "figure-big": "twenty-two" });
+  expect(figuresUnsaid(prices, asWords, asWords, saidNumbers(words("twenty-two of them")))).toEqual(
+    [],
+  );
+});
+
+it("reads only what the fit gave, not the template's scale, years, ranks or counting", () => {
+  const chart = stat("typed-bar-chart", ["title-line-1", "label-limit", "tick-42", "year-1"]);
+  const said = saidNumbers(words("we spent 48 million"));
+  const answer = row({
+    "title-line-1": "Spending",
+    "label-limit": "$48 million",
+    "tick-42": "42",
+    "year-1": "2031",
+  });
+  expect(figuresUnsaid(chart, answer, answer, said)).toEqual([]);
+  const ranked = stat("ranked-bar-card", ["title", "rank-1", "label-1"]);
+  const left = row({ title: "Top sellers" });
+  expect(
+    figuresUnsaid(
+      ranked,
+      left,
+      { params: { title: "Top sellers", "rank-1": "1", "label-1": "99 socks" } },
+      said,
+    ),
+  ).toEqual([]);
+  const plain = effect("glass-title", { text_slots: ["title"] });
+  expect(figuresUnsaid(plain, row({ title: "7 ways" }), row({ title: "7 ways" }), said)).toEqual(
+    [],
+  );
+});
+
+it("reads a figure split over several values as the one it shows", () => {
+  const rolling = stat("rolling-stat-card", [
+    "number-lead",
+    "tens-from",
+    "tens-to",
+    "units-from",
+    "units-to",
+    "label",
+  ]);
+  const answer = row({
+    "number-lead": "31,5",
+    "tens-from": "8",
+    "tens-to": "7",
+    "units-from": "4",
+    "units-to": "3",
+    label: "TRAYS",
+  });
+  expect(
+    figuresUnsaid(rolling, answer, answer, saidNumbers(words("we pack 31,573 trays"))),
+  ).toEqual([]);
+  expect(
+    figuresUnsaid(rolling, answer, answer, saidNumbers(words("we pack 31,000 trays"))),
+  ).toEqual(["31,573"]);
+});
+
+it("names each row of a fit to take out for a figure never said, and leaves the rest", () => {
+  const prices = stat("price-versus", ["figure-big"]);
+  const said = saidNumbers(words("it cost $150"));
+  const found = rowsUnsaid(
+    [
+      {
+        id: "p20",
+        effect: prices,
+        answer: row({ "figure-big": "$150" }),
+        filled: row({ "figure-big": "$150" }),
+      },
+      {
+        id: "p90",
+        effect: prices,
+        answer: row({ "figure-big": "$999" }),
+        filled: row({ "figure-big": "$999" }),
+      },
+      { id: "p120", effect: undefined, answer: row({}), filled: row({}) },
+    ],
+    said,
+  );
+  expect([...found]).toEqual([["p90", ["999"]]]);
+});
+
+it("tells the fit to use only said numbers and to give null where none fits", () => {
+  const ask = fitAsk([], "", null);
+  expect(ask).toContain("Use only numbers said in the speech");
+  expect(ask).toContain("fill a number that no said number fits with null");
 });

@@ -16,7 +16,7 @@ import {
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
-import { numbersKept, saidNumbers } from "./numbers.js";
+import { numbersKept, rowsUnsaid, saidNumbers, UNSAID } from "./numbers.js";
 import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
@@ -382,6 +382,7 @@ export async function placeStep(
   const answer = await answerIn(fitFile);
   const file = `auto-plan-${k}.json`;
   let made: JsonObject[];
+  let answered: { row: PartRow; answer: Json; at: number }[];
   if (again) {
     const before = listOf(await work.json(file)).filter(isObject);
     const one = objectOf(answer);
@@ -402,6 +403,7 @@ export async function placeStep(
       work,
     );
     if (at >= 0 && merged[0]) made[at] = merged[0];
+    answered = [{ row, answer: one, at }];
   } else {
     const list = Array.isArray(answer)
       ? answer
@@ -411,8 +413,20 @@ export async function placeStep(
     if (list.length !== rows.length)
       throw new Refused(`${rows.length} objects are asked for, ${list.length} were given`);
     made = await put(rows, list, work);
+    answered = rows.map((row, n) => ({ row, answer: list[n] ?? null, at: n }));
   }
   await work.write(file, made);
+  const effects = await work.effects();
+  const unsaid = rowsUnsaid(
+    answered.map(({ row, answer, at }) => ({
+      id: row.id,
+      effect: effects.get(row.effect),
+      answer,
+      filled: made[at] ?? null,
+    })),
+    saidNumbers(await work.words()),
+  );
+  if (unsaid.size) await saidMended(work, unsaid, rows);
   const clip = await work.clip();
   let placed = (await placements(made, work)).made;
   let wrong = checkedRows(clip, placed);
@@ -436,7 +450,14 @@ export async function placeStep(
     wrong = checkedRows(clip, placed);
   }
   if (wrong.length && !last) throw new Refused(wrong.join("\n"));
-  const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
+  const out: Omit<Placing, "layers"> = {
+    placed: [],
+    cutouts: [],
+    dropped: placed
+      .filter((p) => unsaid.has(p.id) && (!again || p.id === again))
+      .map((p) => ({ id: p.id, reason: `${UNSAID}: ${unsaid.get(p.id)?.join(", ")}` })),
+  };
+  placed = placed.filter((p) => !unsaid.has(p.id));
   const waiting = new Set(
     cutOutOf(placed)
       .filter((p) => !hasCutout(work, p))
@@ -457,6 +478,20 @@ export async function placeStep(
     }
   }
   return { ...out, layers: await remember(work, out) };
+}
+
+/** Each effect taken out for a figure never said, told beside the plan's own mending. */
+async function saidMended(
+  work: Work,
+  unsaid: Map<string, string[]>,
+  rows: PartRow[],
+): Promise<void> {
+  const before = work.has("mended.json") ? listOf(await work.json("mended.json")).map(String) : [];
+  const lines = [...unsaid].map(
+    ([id, found]) =>
+      `${rows.find((row) => row.id === id)?.effect ?? id} (${id}) shows ${found.join(", ")}, never said: taken out`,
+  );
+  await work.write("mended.json", [...new Set([...before, ...lines])]);
 }
 
 /** Step cutout: the cut-out of one effect's seconds, put under it, and the effect placed. */

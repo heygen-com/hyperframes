@@ -1,7 +1,7 @@
 // Numbers on screen come from the speech. A figure the person never said reads as a claim they made, so an effect whose
 // point is a figure is not offered when nothing is said with a number in it, and one that only dresses itself with a
 // figure hides the parts that show it when that figure was never said.
-import { type JsonObject, isObject, listOf, objectOf } from "./json.js";
+import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 import type { Word } from "./words.js";
 
@@ -184,4 +184,80 @@ export function numbersKept(
     return false;
   });
   return { given: { ...given, placements }, said: told };
+}
+
+/** Names that hold a figure the template counts or scales by itself, not one the person states. */
+const NOT_STATED = /(^|-)(axis|tick|year|rank|index|chapter|item|tag|from|prev)(-|$)/;
+/** One figure written across several values, read as the one it shows. */
+const JOINED: Record<string, string[]> = {
+  "rolling-stat-card": ["number-lead", "tens-to", "units-to"],
+};
+export const UNSAID = "it shows a figure the speech never says";
+
+/** The values that state an effect's figures: its own text slots, less what it counts or scales by itself. */
+const statedIn = (effect: Effect): string[] =>
+  listOf(effect.meta.text_slots)
+    .map(String)
+    .filter((slot) => !/[[.]/.test(slot))
+    .map((slot) => slot.split(/[ (]/)[0] ?? "")
+    .filter((name) => name && !NOT_STATED.test(name));
+
+/** What a value shows: null when the fit turned it off, undefined when it is not a text. */
+const shownAs = (raw: Json | undefined, value: Json | undefined): string | null | undefined =>
+  raw === null
+    ? null
+    : typeof value === "string" || typeof value === "number"
+      ? String(value)
+      : undefined;
+
+/** A row's values and words, as one set of names. */
+const valuesOf = (row: Json): JsonObject => {
+  const one = objectOf(row);
+  return { ...objectOf(one.params), ...objectOf(one.slots) };
+};
+
+/** The figures an effect whose point is a figure was given that the speech never says, or turned off for want of
+ * one; only the values the fit gave are read, not the template's own. */
+export function figuresUnsaid(
+  effect: Effect,
+  answer: Json,
+  filled: Json,
+  said: Set<number>,
+): string[] {
+  if (!needsNumbers(effect)) return [];
+  const given = valuesOf(answer);
+  const named = new Set(Object.keys(given).map((name) => name.split(".")[0] ?? name));
+  const values = valuesOf(filled);
+  const shown = (name: string) => shownAs(given[name], values[name] ?? given[name]);
+  const joined = JOINED[effect.id] ?? [];
+  const looks: [string, string | null | undefined][] = statedIn(effect)
+    .filter((name) => named.has(name) && !joined.includes(name))
+    .map((name) => [name, shown(name)]);
+  if (joined.some((name) => named.has(name))) {
+    const parts = joined.map(shown);
+    looks.push([
+      joined.join(" "),
+      parts.includes(null)
+        ? null
+        : parts.every((part) => part !== undefined)
+          ? parts.join("")
+          : undefined,
+    ]);
+  }
+  return looks.flatMap(([name, text]) =>
+    text === null ? [`nothing said for ${name}`] : text === undefined ? [] : madeUpIn(text, said),
+  );
+}
+
+/** Each row of a fit's answer whose figures were never said, by id, with what it shows. */
+export function rowsUnsaid(
+  rows: { id: string; effect: Effect | undefined; answer: Json; filled: Json }[],
+  said: Set<number>,
+): Map<string, string[]> {
+  return new Map(
+    rows.flatMap(({ id, effect, answer, filled }) => {
+      const found = effect ? figuresUnsaid(effect, answer, filled, said) : [];
+      return found.length ? [[id, found] as [string, string[]]] : [];
+    }),
+  );
 }

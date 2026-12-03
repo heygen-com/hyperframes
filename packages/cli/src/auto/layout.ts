@@ -151,7 +151,11 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const clip = await work.clip();
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
   const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at));
-  const hidden = figuresHidden(p.effect, p.params, saidNumbers(await work.words()));
+  const hidden = figuresHidden(
+    p.effect,
+    { ...p.params, ...p.slots },
+    saidNumbers(await work.words()),
+  );
   if (hidden) notes.push(hidden.note);
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
