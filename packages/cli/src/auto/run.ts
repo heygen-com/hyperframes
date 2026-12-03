@@ -19,6 +19,7 @@ import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
 import { cutOutOf } from "./plan.js";
 import { pickedOf } from "./pick.js";
+import { reviewFilm, verdictOf } from "./review.js";
 import { type Ask, type Pick, readStep } from "./read.js";
 import {
   cutoutStep,
@@ -56,6 +57,9 @@ export interface RunOptions {
   /** Code measures each effect on screen: what the loop is shown, and the one gate after it (past the frame or over
    * more than half the head comes off). Default on. */
   layoutCheck?: boolean;
+  /** Once the film is whole, the model watches it as the viewer does and keeps, fixes or drops each effect, two looks
+   * at most; nothing on screen moves after. Default on. */
+  review?: boolean;
 }
 
 const NOT_WRITTEN = "its page could not be edited";
@@ -174,7 +178,6 @@ async function runSteps(
     await Promise.all(
       asks.map(async (file, n) => {
         const k = n + 1;
-        const started = Date.now();
         try {
           const ask = await askIn(await file);
           if (!ask.parts.length) {
@@ -216,6 +219,8 @@ async function runSteps(
             ),
           );
           placedIn(placing);
+          // The loop's minute starts once its first answer is on screen: the first ask is not counted in it.
+          const started = Date.now();
           const live = placing.placed[0]?.p;
           if (!looping || !live || first.action === "skip" || first.action === "done") return;
           const book = await bookOf(work, live);
@@ -279,9 +284,34 @@ async function runSteps(
       await layers();
     }
 
+    const reviewing = options.review !== false;
+    if (reviewing) {
+      emit({ type: "step", step: "look", message: "Watching the finished film" });
+      await work
+        .timed("review", () =>
+          reviewFilm(work, (one, label) =>
+            asked(
+              asker,
+              runId,
+              work.dir,
+              label,
+              one,
+              async (given) => verdictOf(given),
+              ASK_WITHIN_MS.look,
+            ),
+          ),
+        )
+        .catch(async (err: unknown) => {
+          unlessFatal(err);
+          await work.noted({ job: "no review", fault: reasonOf(err) });
+        });
+      await layers();
+    }
+
     const done = await finishStep(
       work,
       [...left].map(([id, reason]) => ({ id, reason })),
+      !reviewing,
     );
     await layers();
     emit(done);

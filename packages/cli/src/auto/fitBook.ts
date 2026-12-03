@@ -93,7 +93,7 @@ export async function fitBookOf(
     ]);
     const box = faceIn(motion, clip, p.start, p.end);
     const text = [
-      `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
+      `== ${p.id}: ${p.effect.id}, ${number(p.end - p.start)} s long (clip seconds ${p.start} to ${p.end}). Every time in its params and its file counts from 0 at its own start, never from the clip's. ==`,
       inside.length
         ? `words, as word@seconds from the effect's start: ${inside.map((w) => `${w.text}@${Math.max(0, w.start - p.start).toFixed(2)}`).join(" ")}`
         : `Nothing is said in these seconds; the words that come next: ${words
@@ -102,7 +102,7 @@ export async function fitBookOf(
             .map((w) => w.text)
             .join(" ")}`,
       stills &&
-        `The picture is ${stills.length} stills of these seconds, left to right, at clip seconds ${stills.join(", ")}.`,
+        `The picture is ${stills.length} stills of these seconds, left to right, at ${stills.map((t) => number(Math.max(0, Number(t) - p.start))).join(", ")} s from the effect's start.`,
       [faceSaid(box), headBox(box, clip.width, clip.height)].filter(Boolean).join(" "),
       hands && handsSaid(hands, p),
       WITHOUT[p.effect.id],

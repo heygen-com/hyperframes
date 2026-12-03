@@ -92,8 +92,10 @@ export interface Done {
 export async function finishStep(
   work: Work,
   waiting: { id: string; reason: string }[] = [],
+  /** Off once the editor has reviewed the film: nothing is added after his last look. */
+  floor = true,
 ): Promise<Done> {
-  await flooredGaps(work).catch(() => []);
+  if (floor) await flooredGaps(work).catch(() => []);
   const { captions, live } = await layHere(work);
   const all = await planned(work);
   const here = objectOf((work.has("here.json") ? await work.json("here.json") : {}) as Json);
@@ -144,6 +146,7 @@ export async function finishStep(
         ...(work.has(FILLED_FILE) ? { filled: await work.json(FILLED_FILE) } : {}),
         ...(work.has(LAYOUT_FILE) ? { layout: await work.json(LAYOUT_FILE) } : {}),
         ...(work.has(LOOKED_FILE) ? { look: await work.json(LOOKED_FILE) } : {}),
+        ...(work.has("review.json") ? { review: await work.json("review.json") } : {}),
       },
       null,
       2,

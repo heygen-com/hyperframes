@@ -9,7 +9,7 @@ import { madeLive } from "./layout.js";
 import { APPS } from "./library.js";
 import { inStyle, offStyle, type Placed } from "./plan.js";
 import { placements } from "./placements.js";
-import { closingOf } from "./steps.js";
+import { closingOf, partsOfWork } from "./steps.js";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
 
@@ -20,6 +20,26 @@ export interface RowOf {
   start: number;
   end: number;
   series?: Json;
+}
+
+// Only names that are surely times: "to" or "end" may be a figure counted up to.
+const TIMED = /^(at|t|time|delay|when)$|(?:_at|_time|At|Time)$/;
+
+/** Times given in clip seconds put back to the effect's own: a timed value past the effect's length that falls in its
+ * seconds of the clip was counted from the clip's start, and is moved to count from the effect's. */
+export function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
+  const length = row.end - row.start;
+  if (typeof value === "number")
+    return TIMED.test(key) &&
+      value > length + 0.05 &&
+      value >= row.start - 0.5 &&
+      value <= row.end + 0.5
+      ? Math.max(0, Math.round((value - row.start) * 1000) / 1000)
+      : value;
+  if (Array.isArray(value)) return value.map((one) => fromOwnStart(one, row, key));
+  if (isObject(value))
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fromOwnStart(v, row, k)]));
+  return value;
 }
 
 /** A row's values as the fit gave them, put right by code where it can be: values given at the top put inside the
@@ -36,7 +56,7 @@ export async function filledRow(
   const effect = (await work.effects()).get(row.effect);
   const closing = await closingOf(work);
   const defaults = effect ? defaultsOf(effect.template) : null;
-  let { params, slots } = inPlace(given.params, given.slots, defaults);
+  let { params, slots } = inPlace(objectOf(fromOwnStart(given.params, row)), given.slots, defaults);
   const off = style && !APPS.has(row.effect) ? offStyle(style, params) : [];
   if (style && off.length) params = inStyle(style, params, off);
   // Text the edits changed is the model's own: only the template's sample words left as they were are emptied.
@@ -93,15 +113,24 @@ const sameRow = (row: Json, p: { effect: { id: string } | string; start: number 
   row.effect === (typeof p.effect === "string" ? p.effect : p.effect.id) &&
   Math.abs(Number(row.start) - p.start) < 0.05;
 
-/** The plan file that holds an effect's row, its rows and where the row is. */
+/** The plan file that holds an effect's row, its rows and where the row is: found by the part the effect is in, so
+ * a part with no file of its own (skipped, or not yet placed) does not hide every part after it. */
 async function rowFileOf(
   work: Work,
   p: Placed,
 ): Promise<{ file: string; rows: Json[]; at: number } | null> {
-  for (let k = 1; work.has(`auto-plan-${k}.json`); k += 1) {
-    const file = `auto-plan-${k}.json`;
+  const parts = await partsOfWork(work);
+  const k = parts.findIndex((rows) => rows.some((row) => row.id === p.id));
+  const order = [
+    ...(k >= 0 ? [k + 1] : []),
+    ...parts.map((_, n) => n + 1).filter((n) => n !== k + 1),
+  ];
+  for (const n of order) {
+    const file = `auto-plan-${n}.json`;
+    if (!work.has(file)) continue;
     const rows = listOf(await work.json(file));
-    const at = rows.findIndex((row) => sameRow(row, p));
+    let at = rows.findIndex((row) => sameRow(row, p));
+    if (at < 0 && n === k + 1 && rows.length === 1) at = 0;
     if (at >= 0) return { file, rows, at };
   }
   return null;

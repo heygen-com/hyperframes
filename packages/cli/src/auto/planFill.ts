@@ -191,6 +191,8 @@ export function titleRow(
   for (const effect of effects) {
     const slots = listOf(effect.meta.text_slots).map(String);
     if (!isKind(effect.id, TITLES) || used.has(effect.id) || slots.length !== 1) continue;
+    // A fill asks HeyGen for nothing: a title over a cut-out would play over an empty one, a black frame.
+    if (effect.slots.includes("main_matte")) continue;
     const end = onGrid(Math.min(to, start + effect.usual));
     if (end - start < effect.min - 1e-6) continue;
     const line = lineFrom(words, word, end);

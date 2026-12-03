@@ -27,7 +27,7 @@ import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
 import { ownFonts } from "./layoutCode.js";
 import { keptLayout, outside, quietSpans, spotY, withRules } from "./layoutKept.js";
-import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
+import { type JsonObject, listOf, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { editedPage } from "./editFit.js";
@@ -409,11 +409,18 @@ function captionsOf(
   return laid;
 }
 
+/** The editor's word on the captions, by effect: {"on": [ids], "off": [ids]}, over what the page says. */
+export const CAPTIONS_REVIEW = "captions-review.json";
+
 export async function layLive(given: Live[], all: Placed[], work: Work): Promise<number> {
   const clip = await work.clip();
   const preset = work.preset;
   const shown = new Set(all.map((p) => p.id));
-  const said = Object.keys(saidOff(given)).filter((id) => shown.has(id));
+  const review = work.has(CAPTIONS_REVIEW) ? objectOf(await work.json(CAPTIONS_REVIEW)) : {};
+  const on = new Set(listOf(review.on).map(String));
+  const said = [
+    ...new Set([...Object.keys(saidOff(given)), ...listOf(review.off).map(String)]),
+  ].filter((id) => shown.has(id) && !on.has(id));
   const captions = await captionsOf(all, work, said);
   const rows = [...given]
     .sort((a, b) => a.p.start - b.p.start)
