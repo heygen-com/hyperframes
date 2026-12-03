@@ -2,11 +2,10 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { constants, lstatSync, mkdirSync } from "node:fs";
+import { type BigIntStats, constants, lstatSync, mkdirSync, statSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
-import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
@@ -22,11 +21,28 @@ function refuseLinksBelow(base: string, dir: string): void {
 
 /** Folder `dir` under `root`, made if missing; refused when a folder between them is a link. */
 export function folderIn(root: string, dir: string): string {
-  if (!isWithinProjectRoot(root, dir)) throw new Error(`${dir} is not inside ${root}`);
-  refuseLinksBelow(root, dir);
+  const base = rootOnPath(root, dir);
+  if (!base) throw new Error(`${dir} is not inside ${root}`);
+  refuseLinksBelow(base, dir);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
+
+/** The folder on `dir`'s path that is `root` itself, as `dir` spells it: the same path, or the same folder by file
+ * identity and not a link. Never a case-blind compare: on Windows a case-sensitive folder may differ only in case. */
+function rootOnPath(root: string, dir: string): string | undefined {
+  const top = resolve(root);
+  const project = statSync(top, { bigint: true, throwIfNoEntry: false });
+  for (let at = resolve(dir); ; at = dirname(at)) {
+    if (at === top || isFolder(at, project)) return at;
+    if (dirname(at) === at) return undefined;
+  }
+}
+
+const isFolder = (at: string, folder: BigIntStats | undefined): boolean => {
+  const kind = folder?.ino ? lstatSync(at, { bigint: true, throwIfNoEntry: false }) : undefined;
+  return !!kind && !kind.isSymbolicLink() && kind.dev === folder?.dev && kind.ino === folder?.ino;
+};
 
 /** Whether `file` is a real file with no other name: a link, or a file sharing its data with another name, may lead
  * anywhere, so Auto neither reads it back nor adds to it. */
@@ -98,11 +114,12 @@ export async function writeProjectFile(project: string, file: string, text: stri
 /** The work folder before a step reads or writes it, as the one path to use: below the project root, with no link
  * between them, made only when `make` asks. A folder outside the project is refused on every system. */
 export function workFolder(project: string, dir: string, { make = false } = {}): string {
-  if (!isWithinProjectRoot(project, dir))
+  const base = rootOnPath(project, dir);
+  if (!base)
     throw new Refused(
       `${dir} is outside the project; Auto keeps its work folder in the project. Leave out --out, or use ${join(project, ".hyperframes", "auto")}.`,
     );
-  return make ? folderIn(project, dir) : linkFree(project, dir);
+  refuseLinksBelow(base, dir);
+  if (make) mkdirSync(dir, { recursive: true });
+  return dir;
 }
-
-const linkFree = (base: string, dir: string): string => (refuseLinksBelow(base, dir), dir);

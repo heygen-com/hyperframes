@@ -2111,7 +2111,8 @@ With `--json`, `run` prints one event per line:
 
 The same run in steps, each offline, its input and output files in one work
 folder, for a server that makes the model calls itself. The work folder is
-inside the project; Auto refuses one outside it on every system:
+inside the project; Auto refuses one outside it on every system. A step run from
+a folder that does not hold the work folder needs `--project <dir>`:
 
 | Step | Reads | Writes |
 | --- | --- | --- |
