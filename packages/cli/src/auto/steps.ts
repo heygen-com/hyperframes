@@ -16,6 +16,7 @@ import {
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
+import { numbersKept, saidNumbers } from "./numbers.js";
 import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
@@ -93,7 +94,8 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     const tried = mended({ ...right, placements }, { ...rules, fingers }).given;
     if (listOf(tried.placements).length > listOf(right.placements).length) right = tried;
   }
-  const capped = cardsCapped(right, rules.allowed);
+  const counted = numbersKept(right, rules.allowed, saidNumbers(words));
+  const capped = cardsCapped(counted.given, rules.allowed);
   const ask = work.has("plan-ask.json") ? objectOf(await work.json("plan-ask.json")) : {};
   const filled = filledPlan(capped.given, {
     allowed: rules.allowed,
@@ -108,7 +110,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     ],
   });
   right = filled.given;
-  said = [...said, ...capped.said, ...filled.said];
+  said = [...said, ...counted.said, ...capped.said, ...filled.said];
   await work.write("mended.json", said);
   return right;
 }
