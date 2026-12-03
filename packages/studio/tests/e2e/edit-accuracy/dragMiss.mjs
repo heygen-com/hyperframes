@@ -23,9 +23,9 @@ const ms = (us) => Math.round(us / 10) / 100;
 
 /**
  * `errors` per sampled frame, `sampledAt` the wall-clock ms of each sample, `rec` the drag's recording (its trace, its
- * end mark's page time and the page's time origin). Null unless the worst frame misses.
+ * end mark's page time and the page's time origin), `tag` this page's mark suffix. Null unless the worst frame misses.
  */
-export function dragMiss({ errors, sampledAt, rec }) {
+export function dragMiss({ errors, sampledAt, rec, tag }) {
   const worst = errors.indexOf(Math.max(...errors));
   if (worst === -1 || !(errors[worst] > LIMIT_PX)) return null;
   const anchor = rec.trace?.find(
@@ -36,19 +36,27 @@ export function dragMiss({ errors, sampledAt, rec }) {
   const toTrace = (epochMs) => anchor.ts + (epochMs - rec.origin - rec.mark) * 1000;
   const from = toTrace((sampledAt[worst - 1] ?? sampledAt[worst]) - BEFORE_MS);
   const to = toTrace(sampledAt[worst] + AFTER_MS);
-  // The trace covers the whole browser; only the page's own process (shared frames run there too) is kept.
+  // The trace covers the whole browser: keep the page's process and any renderer this page's marks came from (an
+  // isolated preview), and only this page's marks.
+  const suffix = ` ${tag}`;
+  const ours = (e) => e.name.startsWith(BENCH_MARK) && e.name.endsWith(suffix);
+  const pids = new Set([anchor.pid, ...rec.trace.filter(ours).map((e) => e.pid)]);
   const inWindow = rec.trace
     .filter(
       (e) =>
-        e.pid === anchor.pid &&
-        (KEPT.has(e.name) || e.name.startsWith(BENCH_MARK)) &&
+        pids.has(e.pid) &&
+        (KEPT.has(e.name) || ours(e)) &&
         e.ts + (e.dur ?? 0) >= from &&
         e.ts <= to,
     )
     .sort((a, b) => a.ts - b.ts);
-  const events = inWindow
-    .slice(-MAX_EVENTS)
-    .map((e) => ({ n: e.name, t: ms(e.ts - from), ...(e.dur && { d: ms(e.dur) }), tid: e.tid }));
+  const events = inWindow.slice(-MAX_EVENTS).map((e) => ({
+    n: ours(e) ? e.name.slice(0, -suffix.length) : e.name,
+    t: ms(e.ts - from),
+    ...(e.dur && { d: ms(e.dur) }),
+    pid: e.pid,
+    tid: e.tid,
+  }));
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)
     .map((i) => ({ i, t: ms(toTrace(sampledAt[i]) - from) }));
@@ -57,11 +65,11 @@ export function dragMiss({ errors, sampledAt, rec }) {
 }
 
 /** Page script: marks each draft Studio sends, the frame receiving it and the frame's reply once drawn. */
-export function draftMarks() {
+export function draftMarks(tag) {
   const proto = MessagePort.prototype;
   const post = proto.postMessage;
   const onmessage = Object.getOwnPropertyDescriptor(proto, "onmessage");
-  const mark = (step, id) => performance.mark(`edit-bench-draft ${step} ${id}`);
+  const mark = (step, id) => performance.mark(`edit-bench-draft ${step} ${id} ${tag}`);
   proto.postMessage = function (message, ...rest) {
     if (message?.kind === "draft") mark("sent", message.id);
     else if (message?.result?.gsapSetTakesDrafts) mark("drawn", message.id);
@@ -77,4 +85,14 @@ export function draftMarks() {
       onmessage.set.call(this, typeof handler === "function" ? marked : handler);
     },
   });
+}
+
+/** Runs the scored geometry `read` of sample `i` between two page marks, so the trace orders it against the drafts. */
+export async function markedRead(page, tag, i, read) {
+  const mark = (edge) =>
+    page.evaluate((name) => void performance.mark(name), `${BENCH_MARK}read ${i} ${edge} ${tag}`);
+  await mark("from");
+  const value = await read();
+  await mark("to");
+  return value;
 }

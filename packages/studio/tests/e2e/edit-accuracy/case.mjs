@@ -2,11 +2,12 @@
 import { execFileSync, spawn } from "node:child_process";
 import { classifyTweenPropertyGroup } from "../../../../parsers/src/gsapConstants.ts";
 import { parseGsapScript } from "../../../../parsers/src/gsapParser.ts";
+import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSITION, FIXTURE_CDN, PLAYHEAD, localAsset } from "./grid.mjs";
 import { traceBench } from "./trace.mjs";
-import { dragMiss, draftMarks } from "./dragMiss.mjs";
+import { dragMiss, draftMarks, markedRead } from "./dragMiss.mjs";
 import {
   angleOf,
   centre,
@@ -258,10 +259,11 @@ async function readQuads({ handles }) {
   const read = await Promise.all([
     contentQuad(handles.root),
     contentQuad(handles.target),
-    handles.target.evaluate((e) => {
-      performance.mark("edit-bench-read");
-      return { width: e.offsetWidth, height: e.offsetHeight, clip: getComputedStyle(e).clipPath };
-    }),
+    handles.target.evaluate((e) => ({
+      width: e.offsetWidth,
+      height: e.offsetHeight,
+      clip: getComputedStyle(e).clipPath,
+    })),
   ]);
   const shown = await handles.target.evaluate((e) => {
     const host = e.ownerDocument.defaultView?.frameElement;
@@ -1020,7 +1022,9 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     }
     await ctx.page.mouse.move(p[0], p[1]);
     await nextFrame(ctx.page);
-    last = await sample(ctx, gesture, g.point, p);
+    last = await markedRead(ctx.page, ctx.tag, errors.length, () =>
+      sample(ctx, gesture, g.point, p),
+    );
     sampledAt.push(Date.now());
     errors.push(g.error(last, s0));
   }
@@ -1035,7 +1039,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     lastMeasure: last.m,
     pressJump: quadDistance(s0.m.visible, pre.visible),
     smooth,
-    miss: dragMiss({ errors, sampledAt, rec }),
+    miss: dragMiss({ errors, sampledAt, rec, tag: ctx.tag }),
     diag: {
       hit,
       actualAtRelease: last.actual,
@@ -1133,6 +1137,7 @@ export async function inStudio(
     drivesBox: Boolean(spec.crop),
     keys: spec.keys,
     net: await watchNetwork(page),
+    tag: randomUUID().slice(0, 8),
   };
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(e.message));
@@ -1148,7 +1153,7 @@ export async function inStudio(
       await page.evaluateOnNewDocument(() => localStorage.setItem("hf-reload-debug", "1"));
     await page.evaluateOnNewDocument(installWebMcpHost, "__editBench");
     await page.evaluateOnNewDocument(instrumentPage);
-    await page.evaluateOnNewDocument(draftMarks);
+    await page.evaluateOnNewDocument(draftMarks, ctx.tag);
     if (spec.slowSaves) await page.evaluateOnNewDocument(slowSaves, spec.slowSaves);
     if (process.env.HF_SLOW_HISTORY)
       await page.evaluateOnNewDocument(slowHistory, Number(process.env.HF_SLOW_HISTORY));

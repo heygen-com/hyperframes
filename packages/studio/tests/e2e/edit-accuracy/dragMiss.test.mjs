@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { MAX_EVENTS, dragMiss, draftMarks } from "./dragMiss.mjs";
+import { MAX_EVENTS, dragMiss, draftMarks, markedRead } from "./dragMiss.mjs";
 
 // A page whose time origin is epoch 1000 ms and whose end mark ran at page time 500 ms, trace time 9_000_000 us.
 const rec = (events) => ({
@@ -36,7 +36,7 @@ describe("dragMiss", () => {
     expect(miss.worst).toBe(1);
     // The window runs from 50 ms before the previous sample (page 330 ms) to 20 ms after the worst (page 420 ms).
     expect(miss.events.map((e) => e.n)).toEqual(["FireAnimationFrame", "HandlePostMessage"]);
-    expect(miss.events[0]).toEqual({ n: "FireAnimationFrame", t: 50, d: 2, tid: 1 });
+    expect(miss.events[0]).toEqual({ n: "FireAnimationFrame", t: 50, d: 2, pid: 7, tid: 1 });
     expect(miss.samples).toEqual([
       { i: 0, t: 50 },
       { i: 1, t: 70 },
@@ -44,12 +44,25 @@ describe("dragMiss", () => {
   });
 
   // fails without the fix: the misses' traces could not say whether the draft was sent, received or drawn late.
-  it("keeps the bench's draft and read marks in the window", () => {
-    const marks = ["edit-bench-draft sent 4", "edit-bench-draft drawn 4", "edit-bench-read"].map(
-      (name, k) => ({ name, cat: "blink.user_timing", ts: 8_895_000 + k * 1000, pid: 7, tid: 2 }),
-    );
-    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(marks) });
-    expect(miss.events.map((e) => e.n)).toEqual(marks.map((m) => m.name));
+  it("keeps this run's marks and the preview renderer's events, from every process, with their pid", () => {
+    const mark = (name, ts, pid) => ({ name, cat: "blink.user_timing", ts, pid, tid: 2 });
+    const events = [
+      mark("edit-bench-draft sent 4 t1", 8_895_000, 7),
+      mark("edit-bench-draft received 4 t1", 8_896_000, 9),
+      { name: "RunTask", ts: 8_896_500, dur: 300, pid: 9, tid: 3 },
+      mark("edit-bench-draft drawn 4 t1", 8_897_000, 9),
+      mark("edit-bench-read 0 from t1", 8_898_000, 7),
+      mark("edit-bench-draft received 9 t2", 8_896_000, 11),
+      { name: "RunTask", ts: 8_896_600, dur: 300, pid: 11, tid: 3 },
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
+    expect(miss.events.map((e) => [e.n, e.pid])).toEqual([
+      ["edit-bench-draft sent 4", 7],
+      ["edit-bench-draft received 4", 9],
+      ["RunTask", 9],
+      ["edit-bench-draft drawn 4", 9],
+      ["edit-bench-read 0 from", 7],
+    ]);
   });
 
   it("keeps the newest events when the window holds too many, and counts the rest", () => {
@@ -88,7 +101,7 @@ describe("draftMarks", () => {
     }
     const marked = [];
     const page = { MessagePort, performance: { mark: (name) => marked.push(name) } };
-    runInNewContext(`(${draftMarks})()`, page);
+    runInNewContext(`(${draftMarks})("t1")`, page);
     const studio = new page.MessagePort();
     studio.postMessage({ id: 4, kind: "draft", params: {} });
     studio.postMessage({ id: 5, kind: "geometry", params: {} });
@@ -100,9 +113,20 @@ describe("draftMarks", () => {
     expect(studio.posted.id).toBe(5);
     expect(handled).toBe(4);
     expect(marked).toEqual([
-      "edit-bench-draft sent 4",
-      "edit-bench-draft received 4",
-      "edit-bench-draft drawn 4",
+      "edit-bench-draft sent 4 t1",
+      "edit-bench-draft received 4 t1",
+      "edit-bench-draft drawn 4 t1",
     ]);
+  });
+});
+
+describe("markedRead", () => {
+  // fails without the fix: the read mark stamped a style query, not the geometry the sample was scored on.
+  it("marks the page before the scored read starts and after it returns", async () => {
+    const order = [];
+    const page = { evaluate: async (_, name) => void order.push(name) };
+    const value = await markedRead(page, "t1", 3, async () => (order.push("read"), "quad"));
+    expect(value).toBe("quad");
+    expect(order).toEqual(["edit-bench-read 3 from t1", "read", "edit-bench-read 3 to t1"]);
   });
 });
