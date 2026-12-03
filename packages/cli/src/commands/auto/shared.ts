@@ -19,7 +19,8 @@ export const workArg = {
 
 export const projectArg = {
   type: "string",
-  description: "The project folder, where index.html is (default: the one `auto read` was given)",
+  description:
+    "The project folder, where index.html is (default: the one `auto read` was given). Required when the current folder does not hold the work folder",
 } as const;
 
 export const jsonArg = {

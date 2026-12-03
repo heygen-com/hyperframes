@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -6,19 +7,18 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, wordsOf } from "./clip.js";
 import { pool } from "./library.js";
-import { copyRealTree, folderIn, makeFile, writeProjectFile } from "./output.js";
+import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -35,6 +35,10 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-auto-links-"));
+    process.env.TMPDIR = dir;
+    process.env.HOME = join(dir, "home");
+    delete process.env.HYPERFRAMES_CACHE_DIR;
+    mkdirSync(join(dir, "home"), { mode: 0o700 });
     project = join(dir, "project");
     outside = join(dir, "outside");
     work = join(project, ".hyperframes", "auto");
@@ -42,7 +46,11 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       mkdirSync(folder, { recursive: true });
     writeFileSync(join(outside, "kept.txt"), "kept");
   });
-  const env = { TMPDIR: process.env.TMPDIR, HOME: process.env.HOME };
+  const env = {
+    TMPDIR: process.env.TMPDIR,
+    HOME: process.env.HOME,
+    HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
+  };
   afterEach(() => {
     for (const [name, value] of Object.entries(env))
       if (value === undefined) delete process.env[name];
@@ -152,8 +160,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(existsSync(join(published, "still.jpg"))).toBe(false);
   });
 
-  // One rule for every folder: a link is allowed only at or above the trusted base (the project root, or the temp or
-  // home folder holding a folder outside it), never between the base and the work folder.
+  // One rule for every folder: the work folder is below the project root, with no link between them.
   /** A link at `linkAt` to the outside folder, with unreadable state at `below` in it; the work folder through it. */
   const linked = (linkAt: string, below: string): string => {
     mkdirSync(join(outside, below), { recursive: true });
@@ -161,35 +168,18 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     symlinkSync(join(outside, below === "" ? "" : below.split("/")[0]!), linkAt);
     return join(linkAt, below.split("/").slice(1).join("/"));
   };
-  /** `name` in a folder that neither the temp nor the home folder holds, on its real path (macOS's /var is a link). */
-  const unheld = (name: string): string => {
-    const real = realpathSync(dir);
-    process.env.TMPDIR = join(real, "tmp");
-    process.env.HOME = join(real, "home");
-    return join(real, name);
-  };
+  const folderOf = (at: string, mode: number): string => (mkdirSync(at), chmodSync(at, mode), at);
   const REFUSED: [string, () => string][] = [
+    ["the work folder itself", () => (rmSync(work, { recursive: true }), linked(work, "auto"))],
     [
-      "the work folder itself, in the project",
-      () => (rmSync(work, { recursive: true }), linked(work, "auto")),
-    ],
-    [
-      "its parent, in the project",
+      "its parent",
       () => (
         rmSync(join(project, ".hyperframes"), { recursive: true }),
         linked(join(project, ".hyperframes"), "h/auto")
       ),
     ],
-    ["its grandparent, in the project", () => linked(join(project, "deep"), "d/x/auto")],
-    ["a folder named ..hidden, in the project", () => linked(join(project, "..hidden"), "h/auto")],
-    ["the work folder itself, outside the project", () => linked(join(dir, "elsewhere"), "auto")],
-    ["its parent, outside the project", () => linked(join(dir, "elsewhere"), "e/auto")],
-    ["its grandparent, outside the project", () => linked(join(dir, "far"), "f/x/auto")],
-    ["its parent, outside the project, temp and home", () => linked(unheld("away"), "a/auto")],
-    [
-      "its grandparent, outside the project, temp and home",
-      () => linked(unheld("away"), "a/x/auto"),
-    ],
+    ["its grandparent", () => linked(join(project, "deep"), "d/x/auto")],
+    ["a folder named ..hidden", () => linked(join(project, "..hidden"), "h/auto")],
   ];
 
   it.each(REFUSED)("a link at %s: resume refuses before reading the state", async (_, plant) => {
@@ -210,17 +200,6 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
 
   const ACCEPTED: [string, () => [string, string]][] = [
     ["a real folder in the project", () => [work, project]],
-    ["a real folder outside the project", () => [join(dir, "elsewhere", "auto"), project]],
-    ["a real folder outside the project, temp and home", () => [unheld("plain/auto"), project]],
-    [
-      "a folder in a temp folder reached through a link above it (as macOS's /var)",
-      () => {
-        mkdirSync(join(dir, "realup", "tmp"), { recursive: true });
-        symlinkSync(join(dir, "realup"), join(dir, "linkup"));
-        process.env.TMPDIR = join(dir, "linkup", "tmp");
-        return [join(dir, "linkup", "tmp", "hf", "auto"), project];
-      },
-    ],
     [
       "a project under a link above its root",
       () => {
@@ -237,6 +216,44 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await Work.create(folder, { ...state(), project: root });
     expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
   });
+
+  // Outside the project no folder holds a work folder, however private, on any system.
+  const OUTSIDE: [string, () => string][] = [
+    ["a folder under /tmp", () => join("/tmp", `${basename(dir)}-shared`, "auto")],
+    ["a private folder of the person's", () => join(folderOf(join(dir, "mine"), 0o700), "auto")],
+    [
+      "the person's own private temp folder",
+      () => join((process.env.TMPDIR = folderOf(join(dir, "t"), 0o700)), "auto"),
+    ],
+    ["Auto's cache folder in the home folder", () => join(dir, "home", ".hyperframes", "auto")],
+  ];
+
+  it.each(OUTSIDE)(
+    "%s: create and resume refuse it, naming the project's, making nothing",
+    async (_, place) => {
+      const folder = place();
+      const inProject = join(project, ".hyperframes", "auto");
+      await expect(Work.create(folder, state())).rejects.toThrow(
+        `Leave out --out, or use ${inProject}.`,
+      );
+      await expect(Work.open(folder, undefined, project)).rejects.toThrow(/is outside the project/);
+      expect(existsSync(folder)).toBe(false);
+    },
+  );
+
+  it.each(["linux", "darwin", "win32"])(
+    "on %s, a work folder outside the project is refused and the project's own still works",
+    async (platform) => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: platform });
+      try {
+        expect(() => workFolder(project, join(dir, "elsewhere", "auto"))).toThrow(Refused);
+        expect((await Work.create(work, state())).dir).toBe(work);
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
+    },
+  );
 
   it("a folder Auto writes into or clears is refused when it is a link", () => {
     symlinkSync(outside, join(work, "made"));
@@ -326,6 +343,6 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     const made = await Work.create(work, state());
     await made.write("plan-ask.json", "{}");
     await made.noted({ k: "note" });
-    expect((await Work.open(work)).state.project).toBe(project);
+    expect((await Work.open(work, undefined, project)).state.project).toBe(project);
   });
 });
