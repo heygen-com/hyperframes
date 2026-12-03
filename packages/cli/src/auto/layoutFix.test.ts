@@ -70,6 +70,7 @@ const workAt = (folder: string): Work =>
     },
     write: async (name: string, value: unknown) =>
       writeFileSync(join(folder, name), typeof value === "string" ? value : JSON.stringify(value)),
+    json: async (name: string) => JSON.parse(readFileSync(join(folder, name), "utf8")),
     clip: async () => ({ width: 1080, height: 1920 }),
     motion: async () => ({ heads: [] }),
   }) as unknown as Work;
@@ -128,4 +129,28 @@ it("stops the run on an account error from the fit, instead of taking the effect
     }),
   ).rejects.toThrow("out of credits");
   expect(calls.dropped).toEqual([]);
+});
+
+it("as two steps: the first writes the asks and what is pending, the second checks them all again", async () => {
+  const { layoutAgainStep, layoutFirstStep } = await import("./layoutFix.js");
+  calls.checks = [[out("p2", "wide"), out("p3", "far")], [out("p3", "far")], [out("p3", "far")]];
+  const asks = await layoutFirstStep(workAt(dir));
+
+  expect(asks.map((one) => one.id)).toEqual(["p2", "p3"]);
+  expect(JSON.parse(readFileSync(join(dir, "layout-ask-p2.json"), "utf8"))).toEqual({
+    job: "fit",
+    parts: [{ text: "p2" }],
+  });
+  expect(Object.keys(JSON.parse(readFileSync(join(dir, "layout.json"), "utf8")).pending)).toEqual([
+    "p2",
+    "p3",
+  ]);
+
+  const done = await layoutAgainStep(workAt(dir));
+  expect(calls.checked).toEqual([["p1", "p2", "p3"], ["p2", "p3"], ["p3"]]);
+  expect(done.dropped.map((one) => one.id)).toEqual(["p3"]);
+  const kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  expect(kept.pending).toEqual({});
+  expect(kept.shrunk).toEqual(["p3"]);
+  expect(await layoutAgainStep(workAt(dir))).toEqual({ dropped: [] });
 });

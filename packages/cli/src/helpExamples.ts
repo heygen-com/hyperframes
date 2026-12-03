@@ -21,6 +21,7 @@ export const EXAMPLE_LOADERS: Record<string, ExamplesLoader> = {
   auto: () => import("./commands/auto.js").then((m) => m.examples),
   "auto cutout": () => import("./commands/auto/cutout.js").then((m) => m.examples),
   "auto faults": () => import("./commands/auto/faults.js").then((m) => m.examples),
+  "auto layout": () => import("./commands/auto/layout.js").then((m) => m.examples),
   "auto finish": () => import("./commands/auto/finish.js").then((m) => m.examples),
   "auto look": () => import("./commands/auto/look.js").then((m) => m.examples),
   "auto parts": () => import("./commands/auto/parts.js").then((m) => m.examples),

@@ -26,6 +26,7 @@ const OPTIONS = {
   part: { type: "string" },
   again: { type: "string" },
   last: { type: "boolean" },
+  recheck: { type: "boolean" },
   id: { type: "string" },
   file: { type: "string" },
   json: { type: "boolean" },
