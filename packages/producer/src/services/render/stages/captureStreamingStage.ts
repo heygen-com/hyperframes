@@ -385,7 +385,6 @@ export interface CaptureStreamingStageInput {
    * Same append-in-place contract as the disk-capture stage.
    */
   dedupPerfs: CapturePerfSummary[];
-  /** Opens a capture attempt on the stage's stall rule, which ends the stage even if the attempt never settles. */
   openAttempt?: OpenStallAttempt;
 }
 
@@ -980,11 +979,10 @@ export async function runCaptureStreamingStage(
         const stallTimer = setInterval(() => {
           if (watchdogArmed && quiet.idle(pollMs) > budget()) trip();
         }, pollMs);
-        // The stage's rule aborting this attempt is a stall; the render's own signal is a cancel.
         const attemptSignal = input.openAttempt?.(abortSignal) ?? abortSignal;
-        const forwardAbort = () => (abortSignal?.aborted ? stallController.abort() : trip());
-        if (attemptSignal?.aborted) forwardAbort();
-        else attemptSignal?.addEventListener("abort", forwardAbort, { once: true });
+        const cancelOrStall = () => (abortSignal?.aborted ? stallController.abort() : trip());
+        if (attemptSignal?.aborted) cancelOrStall();
+        else attemptSignal?.addEventListener("abort", cancelOrStall, { once: true });
 
         try {
           workerResults = await executeParallelCapture(
@@ -1108,7 +1106,7 @@ export async function runCaptureStreamingStage(
           throw poolFailure(err, probeSession);
         } finally {
           clearInterval(stallTimer);
-          attemptSignal?.removeEventListener("abort", forwardAbort);
+          attemptSignal?.removeEventListener("abort", cancelOrStall);
         }
         if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
         break;

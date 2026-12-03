@@ -679,7 +679,6 @@ function watchStall(phase: string, rule: StageStallRule) {
         return restartWindow(rule.noProgressMs);
       }
       clearInterval(timer);
-      // What the stage throws: the stall that first aborted this attempt.
       failedWith = attempt?.signal.reason ?? error;
       reject(error);
     };
@@ -695,7 +694,6 @@ function watchStall(phase: string, rule: StageStallRule) {
     }, pollMs);
   });
   const openAttempt: OpenStallAttempt = (parent) => {
-    // An attempt that answers after the stage failed must not start another.
     if (failedWith !== undefined) return AbortSignal.abort(failedWith);
     attempt = new AbortController();
     inTail = false;
