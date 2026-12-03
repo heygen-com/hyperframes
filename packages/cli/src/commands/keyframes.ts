@@ -106,6 +106,7 @@ interface SurfacedComposition {
   traces: SurfacedTrace[];
   cssKeyframes: SurfacedCssKeyframes[];
   anime: SurfacedAnimeAnimation[];
+  timelinesNotFullyRead: number;
 }
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
@@ -412,6 +413,8 @@ export function surfaceComposition(
     traces: groupTraces(tweens),
     cssKeyframes: surfaceCssKeyframes(inlineStyleText(html)),
     anime: surfaceAnime(inlineScriptText(html)),
+    timelinesNotFullyRead: timelines.filter((timeline) => timeline.unread || timeline.partial)
+      .length,
   };
 }
 
@@ -1033,7 +1036,8 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
           cmp.tweens.length > 0 ||
           cmp.traces.length > 0 ||
           cmp.cssKeyframes.length > 0 ||
-          cmp.anime.length > 0,
+          cmp.anime.length > 0 ||
+          cmp.timelinesNotFullyRead > 0,
       );
   }
   return { comps, allComps, projectName, projectDir, entryFile, singleFile };
@@ -1056,8 +1060,13 @@ function isEmptyComposition(cmp: SurfacedComposition): boolean {
     cmp.tweens.length === 0 &&
     cmp.traces.length === 0 &&
     cmp.cssKeyframes.length === 0 &&
-    cmp.anime.length === 0
+    cmp.anime.length === 0 &&
+    cmp.timelinesNotFullyRead === 0
   );
+}
+
+function timelinesNotFullyReadLine(count: number): string {
+  return `${count} timeline${count === 1 ? "" : "s"} not fully read`;
 }
 
 // Print tweens not already shown as part of a trace (a drawn stroke, or its
@@ -1076,6 +1085,8 @@ function printCompositionTweens(cmp: SurfacedComposition): void {
 function printComposition(cmp: SurfacedComposition): void {
   if (isEmptyComposition(cmp)) return;
   console.log(c.bold(terminalText(cmp.composition)) + c.dim(`  (${terminalText(cmp.source)})`));
+  if (cmp.timelinesNotFullyRead > 0)
+    console.log(`  ${c.dim(timelinesNotFullyReadLine(cmp.timelinesNotFullyRead))}`);
   for (const tr of cmp.traces) printTrace(tr);
   printCompositionTweens(cmp);
   for (const cssKeyframes of cmp.cssKeyframes) printCssKeyframes(cssKeyframes);
@@ -1214,10 +1225,12 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
         (n, cmp) => n + cmp.tweens.length + cmp.cssKeyframes.length + cmp.anime.length,
         0,
       );
+      const notFullyRead = shown.reduce((n, cmp) => n + cmp.timelinesNotFullyRead, 0);
       if (total === 0) {
         console.log(
           `${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`,
         );
+        if (notFullyRead > 0) console.log(c.dim(timelinesNotFullyReadLine(notFullyRead)));
         return;
       }
       console.log(
@@ -1258,6 +1271,7 @@ function filterCompositionsByRuntime(
     traces: runtime === "gsap" || runtime === "all" ? cmp.traces : [],
     cssKeyframes: runtime === "css" || runtime === "all" ? cmp.cssKeyframes : [],
     anime: runtime === "anime" || runtime === "all" ? cmp.anime : [],
+    timelinesNotFullyRead: runtime === "gsap" || runtime === "all" ? cmp.timelinesNotFullyRead : 0,
   }));
 }
 

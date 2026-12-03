@@ -31,6 +31,7 @@ export interface GsapTimelineGroup {
   /** Its tweens; `resolvedStart` already includes `offset` when it is known. */
   animations: GsapAnimation[];
   unread?: true;
+  partial?: true;
 }
 
 interface TimelineEntry {
@@ -76,17 +77,25 @@ function nodeCount(ast: acorn.Program): number {
   return count;
 }
 
-function refersTo(node: unknown, ref: TimelineRef): boolean {
-  if (ref.kind === "identifier")
-    return (
-      typeof node === "object" &&
-      node !== null &&
-      "type" in node &&
-      node.type === "Identifier" &&
-      "name" in node &&
-      node.name === ref.name
-    );
-  return acornRead.sameMemberAccess(node, ref.node);
+type MaybeNode = { type?: unknown; name?: unknown; object?: unknown } | null | undefined;
+
+function refKey(value: unknown): string | null {
+  const node = value as MaybeNode;
+  if (node?.type === "Identifier" && typeof node.name === "string") return node.name;
+  const key = acornRead.staticMemberKey(node);
+  if (key === null) return null;
+  const object = refKey(node?.object);
+  return object === null ? null : `${object}[${JSON.stringify(key)}]`;
+}
+
+function addCallRoot(call: acorn.CallExpression): unknown {
+  let root: acorn.Node | undefined =
+    call.callee.type === "MemberExpression" ? call.callee.object : undefined;
+  while (root?.type === "CallExpression") {
+    const callee = (root as acorn.CallExpression).callee;
+    root = callee.type === "MemberExpression" ? callee.object : undefined;
+  }
+  return root;
 }
 
 function isAddCall(node: acorn.CallExpression): boolean {
@@ -110,13 +119,23 @@ function findNestedTimelines(
   entries: readonly TimelineEntry[],
   scope: ScopeBindings,
 ): Map<string, { parent: string; position: number | null }> {
+  const byKey = new Map<string, TimelineEntry>();
+  for (const entry of entries) {
+    const key = entry.ref.kind === "identifier" ? entry.ref.name : refKey(entry.ref.node);
+    if (key !== null && !byKey.has(key)) byKey.set(key, entry);
+  }
+  const lookup = (node: unknown): TimelineEntry | undefined => {
+    const key = refKey(node);
+    return key === null ? undefined : byKey.get(key);
+  };
   const nested = new Map<string, { parent: string; position: number | null }>();
   acornWalk.simple(ast, {
     CallExpression(node: acorn.CallExpression) {
       if (!isAddCall(node)) return;
-      const parent = entries.find((entry) => acornRead.isTimelineRootedCall(node, entry.ref));
-      const child = entries.find((entry) => refersTo(node.arguments[0], entry.ref));
-      if (!parent || !child || parent === child || nested.has(child.name)) return;
+      const child = lookup(node.arguments[0]);
+      if (!child || nested.has(child.name)) return;
+      const parent = lookup(addCallRoot(node));
+      if (!parent || parent === child) return;
       nested.set(child.name, { parent: parent.name, position: staticPosition(node, scope) });
     },
   });
@@ -137,9 +156,13 @@ export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
     if (entries.length === 0) entries.push({ name: "tl", ref: { kind: "identifier", name: "tl" } });
     let read = entries.slice(0, MAX_TIMELINES_READ);
     const scriptBudget = expansionBudget();
+    const inlinedInPart = new Set<string>();
     for (const entry of read) {
       if (entry.ref.kind !== "identifier") continue;
-      if (scriptBudget.left <= 0) break;
+      if (scriptBudget.left <= 0) {
+        inlinedInPart.add(entry.name);
+        continue;
+      }
       try {
         inlineComputedTimelines(
           ast,
@@ -150,6 +173,7 @@ export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
       } catch {
         /* keep the un-inlined AST for this timeline */
       }
+      if (scriptBudget.left < 0) inlinedInPart.add(entry.name);
     }
     read = read.slice(0, Math.max(1, Math.floor(MAX_NODES_WALKED_BY_ALL_READS / nodeCount(ast))));
     const identifierBindings = acornRead.collectIdentifierBindingIndex(ast);
@@ -160,14 +184,17 @@ export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
       identifierBindings,
       targetBindings: acornRead.collectTargetBindings(ast, scope, identifierBindings),
     };
-    const nested = findNestedTimelines(ast, read, scope);
-    const offsetOf = (name: string, seen: Set<string> = new Set()): number | null => {
-      const link = nested.get(name);
-      if (!link) return 0;
-      if (seen.has(name) || link.position === null) return null;
-      seen.add(name);
-      const parentOffset = offsetOf(link.parent, seen);
-      return parentOffset === null ? null : parentOffset + link.position;
+    const nested = findNestedTimelines(ast, entries, scope);
+    const offsetOf = (name: string): number | null => {
+      let offset = 0;
+      const seen = new Set<string>();
+      for (let current = name, link = nested.get(current); link; link = nested.get(current)) {
+        if (seen.has(current) || link.position === null) return null;
+        seen.add(current);
+        offset += link.position;
+        current = link.parent;
+      }
+      return offset;
     };
     const raw = read.map((entry, i) => {
       const animations = readTimelineAnimations(context, entry.ref, entry.defaults, i === 0);
@@ -186,6 +213,7 @@ export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
         name: entry.name,
         offset,
         ...(parent ? { parent } : {}),
+        ...(inlinedInPart.has(entry.name) ? { partial: true as const } : {}),
         animations: animations.map(() => ids[next++]!),
       };
     });
