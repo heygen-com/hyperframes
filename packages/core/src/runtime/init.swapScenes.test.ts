@@ -35,11 +35,15 @@ type RealGsap = {
 };
 function loadVendoredGsap(): RealGsap {
   const exports: { gsap?: RealGsap } = {};
+  const before = new Set(Object.getOwnPropertyNames(window));
   // Its ticker takes the frame callback as it loads, and this file's runs at once: give it one that never ticks.
   const frame = window.requestAnimationFrame;
   window.requestAnimationFrame = () => 0;
   new Function("exports", "module", readFileSync(vendoredGsap(), "utf8"))(exports, { exports });
   window.requestAnimationFrame = frame;
+  // It also puts itself, its eases and plugins on window; a test installs it with vi.stubGlobal, which teardown undoes.
+  for (const key of Object.getOwnPropertyNames(window))
+    if (!before.has(key)) delete (window as unknown as Record<string, unknown>)[key];
   return exports.gsap!;
 }
 
@@ -1837,6 +1841,7 @@ describe("the preview's scene window", () => {
     document.body.innerHTML = "";
     delete window.__hfSceneAnimations;
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("parks a scene away from the start, keeping its timing, and never runs its script", async () => {
@@ -1967,7 +1972,8 @@ describe("the preview's scene window", () => {
   });
 
   it("lays a parked scene out while its script runs, so a transform tween keeps the spaces between words", async () => {
-    vi.stubGlobal("gsap", loadVendoredGsap());
+    const gsap = loadVendoredGsap();
+    vi.stubGlobal("gsap", gsap);
     // As in a browser, nothing under display:none has an offset parent; jsdom gives none to anything.
     vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(
       function (this: HTMLElement) {
@@ -1988,7 +1994,7 @@ describe("the preview's scene window", () => {
     const leaf: Scene = { ...S2, body: row, script, extraAttrs: ' style="position: static"' };
     bootWindowed([S0, S1, leaf], trackingRoot().root);
     await tick();
-    expect(sceneHost("s2").getAttribute("style")).toContain("display: none");
+    expect(parked()).toEqual(["s2"]);
     await seekAndSettle(5);
     const words = sceneHost("s2").querySelector(".row")!;
     expect(
@@ -1996,6 +2002,7 @@ describe("the preview's scene window", () => {
     ).toEqual(["w", " ", "w"]);
     expect(words.textContent).toBe("a b c");
     expect(laidOut).toEqual([true]);
+    gsap.ticker.sleep();
   });
 
   it("keeps a scene mounted whose script published its timeline under another id as well", async () => {
