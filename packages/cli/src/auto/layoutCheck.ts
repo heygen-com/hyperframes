@@ -57,14 +57,25 @@ const localTo = (selector: string | undefined) =>
   selector && !selector.startsWith("#auto-") ? selector : undefined;
 
 // fallow-ignore-next-line complexity
-export function findingsOf(id: string, at: number, issues: AnchoredLayoutIssue[]): Finding[] {
+export function findingsOf(
+  id: string,
+  at: number,
+  issues: AnchoredLayoutIssue[],
+  behindPerson = false,
+): Finding[] {
   const out: Finding[] = [];
   for (const issue of issues) {
     const own = effectOf(issue.sourceFile) === id;
     const text = (issue.text ?? "").trim();
     const fraction = issue.coveredFraction ?? 0;
     const base = { id, at, kind: issue.code, text };
-    if (own && issue.code === "text_occluded" && fraction > OCCLUDED) {
+    if (
+      own &&
+      issue.code === "text_occluded" &&
+      issue.severity === "error" &&
+      fraction > OCCLUDED &&
+      !behindPerson
+    ) {
       const selector = localTo(issue.containerSelector);
       out.push({ ...base, code: "occluded", fraction, ...(selector ? { selector } : {}) });
     } else if (own && OUT_OF_PLACE.has(issue.code) && text) {
@@ -79,7 +90,7 @@ export function findingsOf(id: string, at: number, issues: AnchoredLayoutIssue[]
     else if (
       isCaptions(issue.sourceFile) &&
       (issue.code === "content_overlap" || issue.code === "text_occluded") &&
-      (issue.containerSelector ?? "").startsWith(`#auto-${id}`)
+      new RegExp(`^#auto-${id}(?![\\w-])`).test(issue.containerSelector ?? "")
     )
       out.push({ ...base, code: "over_captions" });
   }
@@ -90,7 +101,8 @@ export function findingsOf(id: string, at: number, issues: AnchoredLayoutIssue[]
   });
 }
 
-const isCaptionsSelector = (selector: string | undefined) => /captions/.test(selector ?? "");
+const isCaptionsSelector = (selector: string | undefined) =>
+  /^#auto-(?!p\d+(?![\w-]))[\w-]+/.test(selector ?? "");
 
 export interface Checked {
   found: Finding[];
@@ -142,6 +154,7 @@ export async function checkLayout(
       ...(prelaunched ? { prelaunched } : {}),
     });
     browser = session.browser;
+    if (session.renderReadyTimedOut) throw new Error("the page never became ready to check");
     const opened = Date.now();
     const driver = createPageDriver(session.page, undefined, undefined, project);
     await driver.initialize(false);
@@ -154,7 +167,7 @@ export async function checkLayout(
         one.pictured ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
       );
       if (one.pictured) await pictured(session.page, one.id, shots);
-      found.push(...findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE)));
+      found.push(...findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte));
       const spills = await session.page.evaluate(spillsInPage, SPILL_TOLERANCE);
       for (const spill of spills.filter((s) => s.id === one.id))
         found.push({

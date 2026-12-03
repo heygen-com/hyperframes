@@ -15,20 +15,22 @@ const issue = (over: Partial<AnchoredLayoutIssue>): AnchoredLayoutIssue =>
   }) as AnchoredLayoutIssue;
 
 describe("findingsOf", () => {
-  it("hides what covers an effect's own text past the floor, by its selector inside the effect", () => {
+  it("hides what loses an effect's own text past the floor, by its selector inside the effect", () => {
     const found = findingsOf("p1119", 114, [
       issue({
         code: "text_occluded",
+        severity: "error",
         sourceFile: "compositions/auto-p1119.html",
         text: "5",
-        containerSelector: "#dd-matte",
+        containerSelector: "#sticker",
         coveredFraction: 1,
       }),
       issue({
         code: "text_occluded",
+        severity: "error",
         sourceFile: "compositions/auto-p1119.html",
         text: "6",
-        containerSelector: "#dd-matte",
+        containerSelector: "#sticker",
         coveredFraction: 0.1,
       }),
     ]);
@@ -40,9 +42,24 @@ describe("findingsOf", () => {
         kind: "text_occluded",
         text: "5",
         fraction: 1,
-        selector: "#dd-matte",
+        selector: "#sticker",
       },
     ]);
+  });
+
+  it("leaves text a template tucks partly behind something, and anything behind the person's cut-out", () => {
+    const tucked = issue({
+      code: "text_occluded",
+      severity: "info",
+      sourceFile: "compositions/auto-p5.html",
+      text: "behind",
+      containerSelector: "#cutout",
+      coveredFraction: 0.4,
+    });
+    const lost = { ...tucked, severity: "error" as const, coveredFraction: 0.9 };
+    expect(findingsOf("p5", 1, [tucked])).toEqual([]);
+    expect(findingsOf("p5", 1, [lost], true)).toEqual([]);
+    expect(findingsOf("p5", 1, [lost]).map((one) => one.code)).toEqual(["occluded"]);
   });
 
   it("counts text out of the frame or its box, and not a box with no text", () => {

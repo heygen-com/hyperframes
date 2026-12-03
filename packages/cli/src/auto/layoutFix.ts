@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { AskError } from "./ask.js";
 import { join } from "node:path";
 import { checkLayout, type Checked, type Finding, heldAt, type Moment } from "./layoutCheck.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
@@ -26,6 +27,8 @@ export interface LayoutDone {
   dropped: { id: string; reason: string }[];
 }
 
+// Not `besideFace`: it reads only the kinds the library lists, so an unlisted card (the tilted
+// question) would go unchecked.
 const nearFace = (p: Placed) =>
   (kindOf(p.effect.id) === TITLES || kindOf(p.effect.id) === THINGS) && !FILLS.has(p.effect.id);
 
@@ -82,7 +85,8 @@ export async function layoutStep(
   const placedNow = async () => (await layHere(work)).live.map((one) => one.p);
   let placed = await placedNow();
   const kept = keptLayout(work);
-  const record: Record<string, unknown> = { checks: [] as unknown[] };
+  const unchecked: { id: string; why: string }[] = [];
+  const record: Record<string, unknown> = { checks: [] as unknown[], face_not_checked: unchecked };
   const shots = work.file("layout-shots");
   await rm(shots, { recursive: true, force: true });
   folderIn(work.dir, shots);
@@ -96,7 +100,10 @@ export async function layoutStep(
       const box = faceIn(motion, clip, at - 0.2, at + 0.2, FACE_MIDDLE);
       const shot = (name: string) => join(shots, `${p.id}.${name}.jpg`);
       const covered = box
-        ? await coveredIn(shot("was"), shot("now"), box, clip).catch(() => null)
+        ? await coveredIn(shot("was"), shot("now"), box, clip).catch((err: unknown) => {
+            unchecked.push({ id: p.id, why: err instanceof Error ? err.message : String(err) });
+            return null;
+          })
         : null;
       if (covered !== null && covered > FACE_COVERED)
         result.found.push({
@@ -140,7 +147,13 @@ export async function layoutStep(
     [...wrongAt].map(async ([id, found]) => {
       const p = placed.find((one) => one.id === id);
       const again = p ? await againAsk(work, p, found) : null;
-      if (again && (await fitAgain(again).catch(() => false))) asked.push(id);
+      const fixed = again
+        ? await fitAgain(again).catch((err: unknown) => {
+            if (err instanceof AskError) throw err;
+            return false;
+          })
+        : false;
+      if (fixed) asked.push(id);
     }),
   );
   record.asked = asked;
@@ -172,6 +185,7 @@ export async function layoutStep(
       reason: `it does not fit the frame: ${said(last.get(id) ?? found)}`,
     }));
   record.dropped = dropped;
+  kept.quiet = kept.quiet.filter((id) => !dropped.some((one) => one.id === id));
   await save();
   if (dropped.length) await dropFromHere(work, dropped);
   else if (kept.quiet.length || Object.keys(kept.styled).length) await layHere(work);

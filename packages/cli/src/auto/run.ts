@@ -6,6 +6,7 @@ import { Cutouts } from "./cutouts.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { browserFor } from "./layoutCheck.js";
 import { layoutStep } from "./layoutFix.js";
+import { LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
 import { cutOutOf } from "./plan.js";
 import { type Ask, readStep } from "./read.js";
@@ -179,6 +180,7 @@ async function runSteps(
           unlessFatal(err);
           await browser?.discard();
           await work.noted({ job: "no layout check", fault: reasonOf(err) });
+          await work.write(LAYOUT_FILE, { not_checked: reasonOf(err) });
         });
     }
 

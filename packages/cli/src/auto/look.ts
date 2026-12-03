@@ -243,7 +243,6 @@ const jsonOr = (text: string): Json => {
   }
 };
 
-/** The fit's call for an effect's part again, with what is wrong with it said after the values it gave. */
 export async function againOf(
   work: Work,
   id: string,
