@@ -45,6 +45,9 @@ describe("failureOf", () => {
 
 describe("the library's version", () => {
   it("is read from manifest.json when the work folder is made, kept with it, and null when not given", async () => {
+    const temp = process.env.TMPDIR;
+    const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
+    process.env.TMPDIR = privateTemp;
     const root = mkdtempSync(join(tmpdir(), "hf-auto-"));
     try {
       const library = join(root, "library");
@@ -65,7 +68,9 @@ describe("the library's version", () => {
       writeFileSync(join(library, "manifest.json"), JSON.stringify({ version: 7, serial: "7" }));
       expect(libraryVersion(library)).toEqual({ library_version: null, library_serial: null });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(privateTemp, { recursive: true, force: true });
+      if (temp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = temp;
     }
   });
 });

@@ -53,6 +53,9 @@ describe("every step after read takes --project <dir>", () => {
   });
 
   it("opens the work folder on the project given, over the one it was read in", async () => {
+    const temp = process.env.TMPDIR;
+    const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
+    process.env.TMPDIR = privateTemp;
     const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
     try {
       writeFileSync(
@@ -62,7 +65,9 @@ describe("every step after read takes --project <dir>", () => {
       expect((await Work.open(dir, undefined, "/now")).state.project).toBe("/now");
       expect((await Work.open(dir)).state.project).toBe("/was");
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(privateTemp, { recursive: true, force: true });
+      if (temp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = temp;
     }
   });
 });

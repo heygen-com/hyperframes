@@ -2,68 +2,31 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { constants, lstatSync, mkdirSync, type Stats, statSync } from "node:fs";
+import { constants, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, parse, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
+import { privateCacheFolder } from "../utils/privateCacheFolder.js";
 import { Refused } from "./refused.js";
 
-/** The one rule for every folder Auto reads or writes, walked down from a trusted `base` to `dir`: no folder is a link,
- * and below a folder anyone may write in (as /tmp) every folder is the person's own, the work folder private. */
-function refuseBelow(base: string, dir: string, make = false): void {
-  const uid = process.getuid?.();
-  let shared = openToOthers(statSync(base, { throwIfNoEntry: false }), uid);
-  const levels = levelsBelow(base, dir);
-  for (const at of levels) {
-    const kind = lstatSync(at, { throwIfNoEntry: false }) ?? (make ? madeAlone(at) : undefined);
-    if (!kind) return;
-    refuseLevel(at, kind, shared && !yoursAlone(kind, uid, at === levels.at(-1)));
-    shared ||= openToOthers(kind, uid);
-  }
-}
-
-function levelsBelow(base: string, dir: string): string[] {
-  const levels: string[] = [];
+/** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
+ * a private folder of the person's), never between `base` and `dir`. */
+function refuseLinksBelow(base: string, dir: string): void {
   for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
-    levels.unshift(at);
-  return levels;
-}
-
-function refuseLevel(at: string, kind: Stats, open: boolean): void {
-  if (kind.isSymbolicLink())
-    throw new Refused(
-      `${at} is a link; Auto works only in real folders. Remove the link and run again.`,
-    );
-  if (open)
-    throw new Refused(
-      `${at} is not yours alone; under a shared folder every folder down to the work folder must be yours and writable only by you, and the work folder private (chmod 700).`,
-    );
-}
-
-const openToOthers = (kind: Stats | undefined, uid: number | undefined): boolean =>
-  uid !== undefined && !!kind && (kind.mode & 0o1002) !== 0;
-
-const yoursAlone = (kind: Stats, uid: number | undefined, last: boolean): boolean =>
-  kind.uid === uid && (kind.mode & (last ? 0o077 : 0o022)) === 0;
-
-/** `at` made by this call alone: a folder that appears there first is refused, never taken over. */
-export function madeAlone(at: string): Stats {
-  try {
-    mkdirSync(at, { mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    throw new Refused(`${at} appeared while Auto was making it; run again.`);
-  }
-  return lstatSync(at);
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Refused(
+        `${at} is a link; Auto works only in real folders. Remove the link and run again.`,
+      );
 }
 
 /** Folder `dir` under `root`, made if missing; refused when a folder between them is a link. */
 export function folderIn(root: string, dir: string): string {
   if (!isWithinProjectRoot(root, dir)) throw new Error(`${dir} is not inside ${root}`);
-  refuseBelow(root, dir);
+  refuseLinksBelow(root, dir);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -135,21 +98,31 @@ export async function writeProjectFile(project: string, file: string, text: stri
   await writeOver(file, text);
 }
 
-/** The work folder before a step reads or writes it, by the one rule: inside the project the base is the project root;
- * outside it, the nearest of the temp, home and system temp folders that holds it, else the filesystem root (no link
- * at all). The system temp folder is named as typed: on macOS `/tmp` is itself a link, which only root can make. */
-export function workFolder(
-  project: string,
-  dir: string,
-  { make = false, systemTemp = process.platform === "win32" ? [] : ["/tmp"] } = {},
-): string {
-  const bases = isWithinProjectRoot(project, dir)
-    ? [project]
-    : [tmpdir(), homedir(), ...systemTemp].filter(
-        (base) => isWithinProjectRoot(base, dir) && resolve(base) !== resolve(dir),
-      );
-  const base =
-    bases.sort((a, b) => resolve(b).length - resolve(a).length)[0] ?? parse(resolve(dir)).root;
-  refuseBelow(base, dir, make);
+/** The work folder before a step reads or writes it: inside the project, below the project root; outside it, only
+ * below a folder no other account can open or change (the person's temp folder, else Auto's private cache folder). */
+export function workFolder(project: string, dir: string): string {
+  if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
+  const base = privateBases()
+    .filter((at) => isWithinProjectRoot(at, dir))
+    .sort((a, b) => resolve(b).length - resolve(a).length)[0];
+  if (!base)
+    throw new Refused(
+      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${privateBases().at(-1) ?? "the project"}.`,
+    );
+  refuseLinksBelow(base, dir);
   return dir;
+}
+
+function privateBases(): string[] {
+  if (process.platform === "win32") return [];
+  const cache = privateCacheFolder("auto", { create: true })?.dir;
+  return [...ownTemp(), ...(cache ? [cache] : [])];
+}
+
+function ownTemp(): string[] {
+  if (!existsSync(tmpdir())) return [];
+  const temp = realpathSync(tmpdir());
+  const kind = lstatSync(temp);
+  const own = kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
+  return own && !foreignWritablePath(temp, temp) ? [tmpdir(), temp] : [];
 }
