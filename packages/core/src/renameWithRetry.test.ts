@@ -97,6 +97,35 @@ describe("renameWithRetry", () => {
     },
   );
 
+  // fails without the fix: a file the permission list protects was waited on as if held (8 attempts, about 1.3 s).
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "gives up at once on win32 when the target file refuses an open for writing, and still waits for a held one",
+    async () => {
+      const folder = mkdtempSync(join(tmpdir(), "hf-rename-onto-protected-"));
+      const target = join(folder, "index.html");
+      writeFileSync(target, "<div></div>");
+      try {
+        const held = failing("EPERM", 2);
+        renameWithRetry("a", target, { platform: "win32", rename: held.fn });
+        expect(held.calls()).toBe(3);
+        chmodSync(target, 0o444);
+        const denied = failing("EPERM", 99);
+        expect(() =>
+          renameWithRetry("a", target, { platform: "win32", rename: denied.fn }),
+        ).toThrow(/EPERM/);
+        expect(denied.calls()).toBe(1);
+        const later = failing("EACCES", 99);
+        await expect(
+          renameWithRetryAsync("a", target, { platform: "win32", rename: async () => later.fn() }),
+        ).rejects.toThrow(/EACCES/);
+        expect(later.calls()).toBe(1);
+      } finally {
+        chmodSync(target, 0o644);
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("async twin retries EPERM on win32", async () => {
     const rename = failing("EPERM", 2);
     await renameWithRetryAsync("a", "b", { platform: "win32", rename: async () => rename.fn() });

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { copyFileSync, readdirSync, renameSync } from "node:fs";
+import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { removeScratch } from "./removeScratch.js";
 
@@ -53,7 +53,7 @@ function nextStep(
   platform: NodeJS.Platform,
   to: string,
 ) {
-  if (!isWindowsHold(error, platform) || isFilledFolder(to)) return "throw";
+  if (!isWindowsHold(error, platform) || isFilledFolder(to) || isProtectedFile(to)) return "throw";
   if (attempt < BACKOFF_MS.length) return "wait";
   return options.copyFallback ? "copy" : "throw";
 }
@@ -63,6 +63,23 @@ function isFilledFolder(path: string): boolean {
     return readdirSync(path).length > 0;
   } catch {
     return false;
+  }
+}
+
+// Windows' permission list refuses the replace with EPERM/EACCES as a holder does, and no wait clears it. Such a file
+// refuses an open for writing too; a held one opens or refuses with EBUSY. A target that can't be looked at keeps waiting.
+function isProtectedFile(path: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false;
+  } catch {
+    return false;
+  }
+  try {
+    closeSync(openSync(path, "r+"));
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EPERM" || code === "EACCES";
   }
 }
 
