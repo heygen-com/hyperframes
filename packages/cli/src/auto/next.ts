@@ -21,7 +21,7 @@ const LOOK_EVERY_MS = 100;
 // What a round keeps of the rounds before: the run's inputs and what was made from the clip alone. Everything else is
 // made again from the answers, so the last round is a whole run, as Desktop's is.
 const KEPT =
-  /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|small\.mp4|cuts\.json|cutout-.+\.webm)$/;
+  /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|hands-[\d.]+-[\d.]+\.json|small\.mp4|cuts\.json|cutout-.+\.webm)$/;
 
 export type Line =
   | {
@@ -76,14 +76,22 @@ function noteOf(project: string, args: NextArgs): string {
 async function reset(project: string, dir: string): Promise<void> {
   await copyFile(join(dir, BASE_PAGE), join(project, "index.html"));
   for (const name of await readdir(dir))
-    if (!KEPT.test(name)) await rm(join(dir, name), { recursive: true, force: true });
+    if (!keptAcrossRounds(name)) await rm(join(dir, name), { recursive: true, force: true });
 }
+
+/** Whether a round keeps this file of the work folder from the rounds before. */
+export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
 
 /** One round, told as events and ended with the line the server acts on. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
   const dir = resolve(project, args.work);
-  if (!existsSync(join(dir, "state.json"))) await begun(args, project, dir);
+  // A first round that fails leaves no folder behind, so the next one begins again rather than half begun.
+  if (!existsSync(join(dir, "state.json")))
+    await begun(args, project, dir).catch(async (err: unknown) => {
+      await rm(dir, { recursive: true, force: true });
+      throw err;
+    });
   await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   const mailbox = new Mailbox(join(dir, MAILBOX), project);

@@ -153,8 +153,13 @@ export class Work {
     const key = `${from}-${to}`;
     const kept = this.handsKept.get(key);
     if (kept) return kept;
-    const reading = this.clip().then((clip) =>
-      this.timed("hands", () =>
+    const file = `hands-${key}.json`;
+    const reading = this.clip().then(async (clip) => {
+      if (this.has(file)) {
+        const kept = await this.json(file);
+        if (isMotion(kept)) return kept;
+      }
+      const made = await this.timed("hands", () =>
         readMotion(
           this.reader,
           clip.path,
@@ -163,8 +168,10 @@ export class Work {
           clip.width,
           clip.height,
         ),
-      ),
-    );
+      );
+      await this.write(file, made);
+      return made;
+    });
     this.handsKept.set(key, reading);
     reading.catch(() => this.handsKept.delete(key));
     return reading;
