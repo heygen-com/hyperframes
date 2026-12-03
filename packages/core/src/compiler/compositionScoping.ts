@@ -820,7 +820,7 @@ ${AUTHORED_SOURCE_END}
     var byComp = window.__hfSceneAnimations;
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
-    var before = globalTimeline.getChildren(false);
+    var before = new Set(globalTimeline.getChildren(false));
     // A set completes as it is made and would leave the timeline before the diff below.
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
@@ -828,7 +828,7 @@ ${AUTHORED_SOURCE_END}
     globalTimeline.autoRemoveChildren = autoRemove;
     var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
     globalTimeline.getChildren(false).forEach(function(animation) {
-      if (before.indexOf(animation) >= 0) return;
+      if (before.has(animation)) return;
       recorded.push(animation);
       // Dropped as the timeline drops a finished tween (it keeps a paused one); moved back, a tween re-adds itself.
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
