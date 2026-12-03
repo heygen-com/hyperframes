@@ -1,6 +1,7 @@
 // The face check's measure, what is taken off, and step finish: the run's account. The look itself is lookRound.ts.
 import { type Clip, exec } from "./clip.js";
 import { type Json, objectOf, round } from "./json.js";
+import { captionsMeasured } from "./captionsShown.js";
 import { flooredGaps } from "./gapFill.js";
 import { FILLED_FILE, LAYOUT_FILE } from "./layoutKept.js";
 import { saidOff } from "./saidShown.js";
@@ -94,6 +95,9 @@ export async function finishStep(
   waiting: { id: string; reason: string }[] = [],
 ): Promise<Done> {
   await flooredGaps(work).catch(() => []);
+  await captionsMeasured(work, (await layHere(work)).live, await work.words()).catch(
+    () => undefined,
+  );
   const { captions, live } = await layHere(work);
   const all = await planned(work);
   const here = objectOf((work.has("here.json") ? await work.json("here.json") : {}) as Json);

@@ -120,10 +120,15 @@ async function addedPart(
   said: string,
   cut?: Chosen["cut"],
 ): Promise<boolean> {
+  const parts = await partsOfWork(work);
+  const taken = new Set(parts.flat().map((one) => one.id));
+  // An effect's id comes from its start: one taken off there keeps its id, so the fill starts a frame later instead.
+  for (let k = 0; k < 10 && taken.has(`p${Math.round(Number(row.start) * 10)}`); k += 1)
+    row = { ...row, start: round(Number(row.start) + 0.1, 3) };
+  if (taken.has(`p${Math.round(Number(row.start) * 10)}`)) return false;
   const p = (await placements([row], work)).made[0];
   if (!p) return false;
   if (cut) await cutPart(work.file(cut.file), cut.start, p.start, p.end, cutoutAt(work, p));
-  const parts = await partsOfWork(work);
   await work.write(`auto-plan-${parts.length + 1}.json`, [row]);
   await work.write("parts.json", [
     ...parts,

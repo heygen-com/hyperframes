@@ -8,7 +8,7 @@ import { Refused } from "./refused.js";
 import { applied, brokenScripts, type Edit, editedPage, editFile } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
-import { type Finding, heldAt } from "./layoutCheck.js";
+import type { Finding } from "./layoutCheck.js";
 import { takenOff } from "./layoutCode.js";
 import {
   byEffect,

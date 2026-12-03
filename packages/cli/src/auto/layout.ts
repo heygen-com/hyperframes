@@ -30,6 +30,7 @@ import { keptLayout, outside, quietSpans, spotY, withRules } from "./layoutKept.
 import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
+import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
@@ -238,10 +239,30 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
 
 /** The spans the captions leave alone: an effect they could find no place clear of, and one that shows the words being
  * said (`said`, its id). */
-export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [number, number][] => [
-  ...quietSpans(work, all),
-  ...all.filter((p) => said.includes(p.id)).map((p): [number, number] => [p.start, p.end]),
-];
+export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [number, number][] => {
+  const shown = shownOnFilm(work);
+  return [
+    ...quietSpans(work, all),
+    ...all
+      .filter((p) => said.includes(p.id))
+      .flatMap((p): [number, number][] => {
+        // Measured on the film: only the seconds its frames show the words, none when they never show.
+        if (!(p.id in shown)) return [[p.start, p.end]];
+        const span = shown[p.id];
+        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [];
+      }),
+  ];
+};
+
+function shownOnFilm(work: Work): Record<string, unknown> {
+  try {
+    return work.has(CAPTIONS_SHOWN)
+      ? JSON.parse(readFileSync(work.file(CAPTIONS_SHOWN), "utf8"))
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 /** The spans the captions sit elsewhere in, off an effect's words: where the layout moved them, and high from the start
  * over an effect that sits at the captions' own height. */
@@ -413,6 +434,7 @@ function captionsOf(
     keptLayout(work).quiet,
     keptLayout(work).moved,
     said,
+    shownOnFilm(work),
   ]);
   const kept = captionsKept.get(work);
   if (kept?.key === key) return kept.laid;
