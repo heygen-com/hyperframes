@@ -11,6 +11,7 @@ import { folderIn, makeFile } from "./output.js";
 import { selfCommand } from "./cutouts.js";
 import { isObject, type Json, jsonIn, listOf, numberText, objectOf, round } from "./json.js";
 import { besideFace } from "./layout.js";
+import { flooredGaps } from "./gapFill.js";
 import { FILLED_FILE, LAYOUT_FILE } from "./layoutKept.js";
 import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
@@ -320,6 +321,7 @@ export async function finishStep(
     .filter(([, fault]) => /^face|^empty|^sample/.test(fault))
     .map(([id, reason]) => ({ id, reason }));
   if (broken.length) await dropFromHere(work, broken);
+  await flooredGaps(work).catch(() => []);
   const { captions, live } = await layHere(work);
   const all = await planned(work);
   const here = objectOf((work.has("here.json") ? await work.json("here.json") : {}) as Json);

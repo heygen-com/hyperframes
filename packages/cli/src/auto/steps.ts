@@ -22,7 +22,8 @@ import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
 import { numbersKept, rowsUnsaid, saidNumbers, UNSAID } from "./numbers.js";
-import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
+import { mostFor } from "./count.js";
+import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
 import {
@@ -32,7 +33,6 @@ import {
   emptied,
   inStyle,
   mended,
-  mostFor,
   offStyle,
   partsOf,
   type Placed,
@@ -101,23 +101,41 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   }
   const counted = numbersKept(right, rules.allowed, saidNumbers(words));
   const capped = cardsCapped(counted.given, rules.allowed);
-  const ask = work.has("plan-ask.json") ? objectOf(await work.json("plan-ask.json")) : {};
-  const filled = filledPlan(capped.given, {
-    allowed: rules.allowed,
-    words,
-    seconds: clip.seconds,
-    shots: rules.shots,
-    shown: [
-      ...new Set([
-        ...shownIn(String(objectOf(listOf(ask.parts)[0] ?? null).text ?? "")),
-        ...rules.allowed.keys(),
-      ]),
-    ],
-  });
+  const filled = filledPlan(capped.given, await fillOf(work));
   right = filled.given;
   said = [...said, ...counted.said, ...capped.said, ...filled.said];
   await work.write("mended.json", said);
   return right;
+}
+
+/** What a fill in the plan reads: the effects in the order the plan model was shown them. */
+async function fillOf(work: Work): Promise<Fill> {
+  const ask = work.has("plan-ask.json") ? objectOf(await work.json("plan-ask.json")) : {};
+  const allowed = await work.effects();
+  return {
+    allowed,
+    words: await work.words(),
+    seconds: (await work.clip()).seconds,
+    shots: await work.shots(),
+    shown: [
+      ...new Set([
+        ...shownIn(String(objectOf(listOf(ask.parts)[0] ?? null).text ?? "")),
+        ...allowed.keys(),
+      ]),
+    ],
+  };
+}
+
+/** The plan with its cut-outs a half minute apart, before any is sent to HeyGen; told beside the mending. */
+async function cutoutsApart(given: JsonObject, work: Work): Promise<JsonObject> {
+  const paced = cutoutsPaced(given, await fillOf(work));
+  if (paced.said.length) {
+    const before = work.has("mended.json")
+      ? listOf(await work.json("mended.json")).map(String)
+      : [];
+    await work.write("mended.json", [...before, ...paced.said]);
+  }
+  return paced.given;
 }
 
 /** The template's own words and where each is kept, for a fit to set. */
@@ -172,7 +190,8 @@ export async function partsBegun(
   if (!isObject(answer)) throw new Refused("The plan is one JSON object.");
   await handsAhead(answer, work);
   // A style's plan is taken as written: its rules are its own.
-  const right = work.preset ? answer : await mend(answer, work);
+  // Nothing is sent to HeyGen for the plan's effects before this: the opening's own cut-out is the only one going.
+  const right = await cutoutsApart(work.preset ? answer : await mend(answer, work), work);
   await work.write("auto-plan.json", right);
   const { given, made } = await placements(right, work, true);
   cutAhead(made, await work.clip(), work.dir);

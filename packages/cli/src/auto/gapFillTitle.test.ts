@@ -43,7 +43,8 @@ vi.mock("./placements.js", () => ({
   })),
 }));
 
-const { filledGaps, titleRow, withFilled } = await import("./gapFill.js");
+const { filledGaps, withFilled } = await import("./gapFill.js");
+const { titleRow } = await import("./planFill.js");
 
 const effect = (id: string, slots: string[], min = 1.5, usual = 3): Effect =>
   ({ id, min, usual, max: 8, meta: { text_slots: slots } }) as unknown as Effect;

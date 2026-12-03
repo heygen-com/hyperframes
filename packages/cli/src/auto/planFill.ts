@@ -1,5 +1,7 @@
-// A plan that leaves more than ten seconds with no effect is filled in code, not sent back to the model: a punch-in on
-// the stretch's key word while the clip has fewer than two, else a title the plan model was shown, on that word.
+// A plan that leaves more than ten seconds with no effect is filled in code, not sent back to the model: a punch-in or a
+// title the plan model was shown, on the stretch's key word, never the kind of the effect beside it.
+import { cutoutsSpaced, fillKindAt } from "./count.js";
+import { OPENING_S } from "./cutouts.js";
 import { onGrid } from "./grid.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
 import { type Effect, isKind, TITLES } from "./library.js";
@@ -14,6 +16,7 @@ const LEAD = 0.3;
 // The opening is filled from its first seconds, as a plan must open by then.
 const OPENS_BY = 1.5;
 const FILLS = 6;
+const TITLE_WORDS = 4;
 
 /** The word to land on: the first key word said in the stretch, else its longest word. */
 export function keyWordIn(words: Word[], key: number[][], from: number, to: number): Word | null {
@@ -87,23 +90,40 @@ function rowFor(
   const gap = `${from} to ${to} s had no effect`;
   const punches = rows.filter((r) => r.effect === PUNCH).length;
   const punch = fill.allowed.get(PUNCH);
-  const end =
+  const punchEnd = () =>
     punch &&
     punches < PUNCHES &&
     beforeCut(start, Math.min(to, start + PUNCH_SECONDS), punch.min, fill.shots);
-  if (end)
-    return {
-      row: { effect: PUNCH, start, end, slots: {} },
-      said: `${gap}: a punch-in on "${word.text}" at ${start} s`,
-    };
-  const title = titleFor(start, to, rows, fill);
-  return title
-    ? {
-        row: { effect: title.effect.id, start, end: title.end, slots: {} },
-        said: `${gap}: the ${title.effect.id} title on "${word.text}" at ${start} s`,
-      }
-    : null;
+  const punched = () => {
+    const end = punchEnd();
+    return end
+      ? {
+          row: { effect: PUNCH, start, end, slots: {} },
+          said: `${gap}: a punch-in on "${word.text}" at ${start} s`,
+        }
+      : null;
+  };
+  const titled = () => {
+    const title = titleFor(start, to, rows, fill);
+    return title
+      ? {
+          row: { effect: title.effect.id, start, end: title.end, slots: {} },
+          said: `${gap}: the ${title.effect.id} title on "${word.text}" at ${start} s`,
+        }
+      : null;
+  };
+  return fillKindAt(besides(rows), start) === "punch"
+    ? (punched() ?? titled())
+    : (titled() ?? punched());
 }
+
+/** Rows as the fill's alternation reads them: which are punch-ins, which titles. */
+const besides = (rows: JsonObject[]) =>
+  rows.map((r) => ({
+    effect: String(r.effect),
+    start: Number(r.start),
+    title: isKind(String(r.effect), TITLES),
+  }));
 
 /** The plan with each stretch over ten seconds that has no effect filled, and what was added. */
 export function filledPlan(given: JsonObject, fill: Fill): { given: JsonObject; said: string[] } {
@@ -144,5 +164,90 @@ export function cardsCapped(
       said.push(`${effect.id} hides the person: cut from ${end - start} s to ${CARD_MOST} s`);
       return [{ ...row, end: onGrid(start + CARD_MOST) }];
     });
+  return { given: { ...given, placements: rows }, said };
+}
+
+/** The words said from `word` on, up to `end`, as one line of a title. */
+function lineFrom(words: Word[], word: Word, end: number): string {
+  const from = words.indexOf(word);
+  return words
+    .slice(Math.max(0, from), Math.max(0, from) + TITLE_WORDS)
+    .filter((w, k) => k === 0 || w.start < end)
+    .map((w) => w.text)
+    .join(" ")
+    .replace(/[\s,.;:!?…-]+$/u, "");
+}
+
+/** A title of one text line for the stretch, the ones the plan was shown first, none already on the video. */
+export function titleRow(
+  from: number,
+  to: number,
+  word: Word,
+  words: Word[],
+  effects: Effect[],
+  used: Set<string>,
+): JsonObject | null {
+  const start = onGrid(Math.max(from, word.start - LEAD));
+  for (const effect of effects) {
+    const slots = listOf(effect.meta.text_slots).map(String);
+    if (!isKind(effect.id, TITLES) || used.has(effect.id) || slots.length !== 1) continue;
+    const end = onGrid(Math.min(to, start + effect.usual));
+    if (end - start < effect.min - 1e-6) continue;
+    const line = lineFrom(words, word, end);
+    if (line) return { effect: effect.id, start, end, slots: { [slots[0]!]: line } };
+  }
+  return null;
+}
+
+/** The plan with at most one effect waiting on a cut-out in each half minute, each taken out put back as a title on
+ * its seconds' own words or a punch-in the opening's cut-out can carry, the kinds taking turns. */
+export function cutoutsPaced(given: JsonObject, fill: Fill): { given: JsonObject; said: string[] } {
+  const key = listOf(given.key).map((k) => listOf(k).map(Number));
+  // An effect inside the opening is cut from the opening's own cut-out: it asks HeyGen for nothing more.
+  const own = (r: JsonObject) => Number(r.end) <= OPENING_S + 1e-3;
+  const all = listOf(given.placements).filter(isObject);
+  const spaced = cutoutsSpaced(
+    all.filter((r) => !own(r)),
+    fill.allowed,
+  );
+  let rows = all.filter((r) => own(r) || spaced.rows.includes(r));
+  const said = [...spaced.said];
+  const effects = fill.shown.flatMap((id) => fill.allowed.get(id) ?? []);
+  for (const gone of spaced.gone) {
+    const from = Number(gone.start);
+    const next = rows.find((r) => Number(r.start) > from);
+    const cut = fill.shots.find((t) => t > from + 0.1);
+    const to = Math.min(Number(next?.start ?? fill.seconds), cut ?? fill.seconds);
+    if (rows.some((r) => Number(r.start) < to && Number(r.end) > from)) continue;
+    const word =
+      keyWordIn(fill.words, key, from, to) ??
+      fill.words.find((w) => w.start >= from && w.start < to);
+    if (!word) {
+      said.push(`${from} to ${to} s left empty: nothing is said there`);
+      continue;
+    }
+    const used = new Set(rows.map((r) => String(r.effect)));
+    const punch = fill.allowed.get(PUNCH);
+    const punchEnd =
+      punch && onGrid(Math.min(to, Math.max(from, word.start - LEAD) + PUNCH_SECONDS));
+    const punched =
+      punch && punchEnd && punchEnd <= OPENING_S + 1e-3
+        ? {
+            effect: PUNCH,
+            start: onGrid(Math.max(from, word.start - LEAD)),
+            end: punchEnd,
+            slots: {},
+          }
+        : null;
+    const titled = () => titleRow(from, to, word, fill.words, effects, used);
+    const row =
+      fillKindAt(besides(rows), from) === "punch" ? (punched ?? titled()) : (titled() ?? punched);
+    if (!row) {
+      said.push(`${from} to ${to} s left empty: no title fits`);
+      continue;
+    }
+    rows = [...rows, row].sort((a, b) => Number(a.start) - Number(b.start));
+    said.push(`${from} to ${to} s: ${String(row.effect)} on "${word.text}" in its place`);
+  }
   return { given: { ...given, placements: rows }, said };
 }

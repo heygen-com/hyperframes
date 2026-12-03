@@ -8,15 +8,8 @@ import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./li
 import { inListOrder, librarySheets, pickAsk, pickedSheets } from "./pick.js";
 import { needsNumbers, saidNumbers, saysANumber } from "./numbers.js";
 import { fitsScene, peopleIn } from "./scene.js";
-import {
-  A_MINUTE,
-  EMPTY_SECONDS,
-  fullPlan,
-  mostFor,
-  planText,
-  TAKEOVER_SHARE,
-  AGAIN_SECONDS,
-} from "./plan.js";
+import { countFor, CUTOUT_WINDOW, mostFor, needsCutout } from "./count.js";
+import { EMPTY_SECONDS, fullPlan, planText, TAKEOVER_SHARE, AGAIN_SECONDS } from "./plan.js";
 import { faceIn, faceSaid, fingersSaid } from "./said.js";
 import { numbered, phrases } from "./words.js";
 import { styleText } from "./preset.js";
@@ -124,11 +117,10 @@ export async function readStep(
   const every = picked ? inListOrder(all.filter((e) => picked.includes(e.id))) : all;
   const looks =
     (picked && (await pickedSheets(library, every, work.dir))) || librarySheets(library);
-  const [low, high] = A_MINUTE.map((each) => Math.max(1, Math.round((each * clip.seconds) / 60)));
-  const about = low === high ? `${low}` : `${low} to ${high}`;
+  const count = countFor(words, shots, clip.seconds);
   const text = [
     `Auto: effects across the whole of ${clip.src} (${clip.seconds} s, ${clip.width}x${clip.height}), chosen for the person.`,
-    `A clip this long carries about ${about} effects, at most ${mostFor(clip.seconds)}; they may not overlap. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word, a zoom or a small card keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
+    `Place exactly ${count} effects on this clip, spread across it (more are cut down to ${mostFor(clip.seconds)}); they may not overlap. At most one that cuts the person out in each ${CUTOUT_WINDOW} s of the clip (0 to ${CUTOUT_WINDOW}, ${CUTOUT_WINDOW} to ${2 * CUTOUT_WINDOW}, ...): code takes out the later ones. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word, a zoom or a small card keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
     `Choose with your eyes as well as your ears: ${looks.length} sheets show each effect at two moments. An effect need not mean what its film meant. Take it for what it looks like or for one thing in it (the chat box, the clock, the switch, the newspaper, the post, the call, the keyboard, the phones) when that thing fits what is said even loosely: a list is a Reminders card, a question somebody asked is a comment or a call, a claim is a headline, an amount is a chart or a wall of clips, waiting or routine is a clock, a change is a switch. "When to use" is advice about meaning; what it says about room in the frame (a covered face, no empty wall, too many words) holds.`,
     planText(await work.styles(), brand ? brandPlanText(brand, await work.styles()) : undefined),
     `Make it a mix of the four kinds below: about a third titles, a third things, at most ${Math.round(TAKEOVER_SHARE * 100)} of 100 takeovers and never two in a row, a camera move now and then. Each effect once (again only ${AGAIN_SECONDS} s later), or as often as its series asks. Take the ones that can wear the style you chose. The first 3 s and the last line each carry one.`,
@@ -150,11 +142,10 @@ export async function readStep(
       ...every
         .filter((e) => kindOf(e.id) === kind)
         .map((e) => {
-          // The cut-outs are made beside everything else: needing one says nothing about the choice.
           const needs = e.needs
             .filter((need) => need !== "subject_mask")
             .flatMap((need) => (NEED_SAID[need] ? [NEED_SAID[need]] : []));
-          return `- ${e.id} (${e.min} to ${e.max} s, usually ${e.usual}): ${e.name}.${needs.length ? ` Needs ${needs.join(", ")}.` : ""}${WITHOUT[e.id] ? ` ${WITHOUT[e.id]}.` : ""} ${when(e)}`;
+          return `- ${e.id} (${e.min} to ${e.max} s, usually ${e.usual}): ${e.name}.${needsCutout(e) ? " Cuts the person out." : ""}${needs.length ? ` Needs ${needs.join(", ")}.` : ""}${WITHOUT[e.id] ? ` ${WITHOUT[e.id]}.` : ""} ${when(e)}`;
         }),
     ]),
     stillsLine,
