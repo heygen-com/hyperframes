@@ -1069,10 +1069,9 @@ function timelinesNotFullyReadLine(count: number): string {
   return `${count} timeline${count === 1 ? "" : "s"} not fully read`;
 }
 
-function printNoKeyframes(projectShown: string, comps: SurfacedComposition[]): void {
-  console.log(`${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`);
+function printTimelinesNotFullyRead(comps: SurfacedComposition[]): void {
   const notFullyRead = comps.reduce((n, cmp) => n + cmp.timelinesNotFullyRead, 0);
-  if (notFullyRead > 0) console.log(c.dim(timelinesNotFullyReadLine(notFullyRead)));
+  if (notFullyRead > 0) console.log(c.dim(terminalText(timelinesNotFullyReadLine(notFullyRead))));
 }
 
 // Print tweens not already shown as part of a trace (a drawn stroke, or its
@@ -1092,7 +1091,7 @@ function printComposition(cmp: SurfacedComposition): void {
   if (isEmptyComposition(cmp)) return;
   console.log(c.bold(terminalText(cmp.composition)) + c.dim(`  (${terminalText(cmp.source)})`));
   if (cmp.timelinesNotFullyRead > 0)
-    console.log(`  ${c.dim(timelinesNotFullyReadLine(cmp.timelinesNotFullyRead))}`);
+    console.log(`  ${c.dim(terminalText(timelinesNotFullyReadLine(cmp.timelinesNotFullyRead)))}`);
   for (const tr of cmp.traces) printTrace(tr);
   printCompositionTweens(cmp);
   for (const cssKeyframes of cmp.cssKeyframes) printCssKeyframes(cssKeyframes);
@@ -1232,7 +1231,10 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
         0,
       );
       if (total === 0) {
-        printNoKeyframes(projectShown, shown);
+        console.log(
+          `${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`,
+        );
+        printTimelinesNotFullyRead(shown);
         return;
       }
       console.log(
