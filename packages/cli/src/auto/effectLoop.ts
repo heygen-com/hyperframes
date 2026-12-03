@@ -76,6 +76,8 @@ export function actionOf(given: Json): Action {
   return { ...(Object.keys(rest).length ? stepOf(rest) : { done: true as const }), captions };
 }
 
+const NAMED = new Set(["skip", "edits", "edit", "params", "look", "done", "ok"]);
+
 /** The model's action, read loosely: SKIP, {"skip": true}, OK, DONE, a bare list of edits all count. */
 // fallow-ignore-next-line complexity
 function stepOf(given: Json): Action {
@@ -93,12 +95,10 @@ function stepOf(given: Json): Action {
     return { skip: typeof skip === "string" ? skip : "skipped" };
   const edits = given.edits ?? given.edit;
   const params = isObject(given.params) ? given.params : null;
-  if (Array.isArray(edits) || params) {
-    const list = Array.isArray(edits) ? editsIn(edits) : [];
-    return list.length || (params && Object.keys(params).length)
-      ? { apply: { params, edits: list } }
-      : { done: true };
-  }
+  const applies = Array.isArray(edits) || !!params;
+  const list = Array.isArray(edits) ? editsIn(edits) : [];
+  if (list.length || (params && Object.keys(params).length))
+    return { apply: { params, edits: list } };
   const look = given.look;
   if (Array.isArray(look) || typeof look === "number" || look === true) {
     const at = (Array.isArray(look) ? look : typeof look === "number" ? [look] : [])
@@ -107,8 +107,9 @@ function stepOf(given: Json): Action {
     return { look: at };
   }
   if (given.done === true || given.ok === true || given.action === "done") return { done: true };
-  if (typeof given.action === "string")
+  if (typeof given.action === "string" && NAMED.has(given.action))
     return actionOf({ [given.action]: given[given.action] ?? true });
+  if (applies) return { done: true };
   throw new Refused(ACTIONS);
 }
 
@@ -396,7 +397,7 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
 }
 
 /** Why an effect comes off after code put its bounds right, or null when it stays. */
-function boundsWhy(bounded: Bounded, id: string, head: string | null): string | null {
+export function boundsWhy(bounded: Bounded, id: string, head: string | null): string | null {
   const out = bounded.out.get(id);
   const crowded = bounded.crowded.get(id);
   const brief = bounded.brief.get(id);

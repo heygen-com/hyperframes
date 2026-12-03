@@ -8,6 +8,7 @@ const COLUMNS = 90;
 const SOLID = 128;
 /** A row with fewer person pixels than this is matte noise, not the top of the head. */
 const ROW_MIN = 2;
+const ROW_SHARE = 0.03;
 /** How far below the top, in frame heights, the head's width is read: the hair and forehead, above the ears. */
 const BAND = 0.08;
 /** Share of the steps the head must be found in for a track. */
@@ -16,11 +17,12 @@ const ENOUGH = 0.6;
 /** One frame's crown: [centre x, top, half width] as frame fractions, or null where no one is in it. */
 export function crownIn(alpha: Uint8Array, columns: number, rows: number): number[] | null {
   const solid = (x: number, y: number) => (alpha[y * columns + x] ?? 0) >= SOLID;
+  const least = Math.max(ROW_MIN, Math.ceil(columns * ROW_SHARE));
   let top = -1;
   for (let y = 0; y < rows && top < 0; y++) {
     let n = 0;
     for (let x = 0; x < columns; x++) if (solid(x, y)) n++;
-    if (n >= ROW_MIN) top = y;
+    if (n >= least) top = y;
   }
   if (top < 0) return null;
   let left = columns;

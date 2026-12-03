@@ -44,7 +44,7 @@ export default defineCommand({
     look: {
       type: "boolean",
       description:
-        "Look once at each fitted effect as the film shows it and let the model put right what is wrong (--no-look to skip: the fit is asked again for what the layout check finds)",
+        "Fit each effect in a short loop (up to four rounds or a minute) that looks at the film and puts right what is wrong (--no-look to skip: the fit is asked again for what the layout check finds)",
       default: true,
     },
     "layout-check": {

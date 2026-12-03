@@ -2096,12 +2096,12 @@ npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt 
 head, shots, and the hands only where a chosen effect follows them), asks
 HeyGen's Auto service to choose and fit the effects, and sends the seconds that
 need you cut out to HeyGen. Each effect's layout is checked in a headless page
-and put right in code where it can be. Then every fitted effect is looked at
-once as the finished film shows it, captions over it, at up to three moments
-its words are on screen; the model answers OK or edits to the effect's page,
-the edits are checked on screen once more, and what is still wrong is taken off
-and its seconds filled. `--no-look` skips that round and asks the fit again for
-what the layout check finds. It uses your HeyGen login, like the other
+and put right in code where it can be. Then each effect is fitted in a short
+loop, up to four rounds or a minute: the model edits its page, looks at frames
+of the film with what code measured in them, and says when it is done, or takes
+the effect off and its seconds are filled. A last step in code keeps words
+inside their box and the frame and takes off what is still wrong. `--no-look`
+skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
 cloud commands, and spends credits on your plan.
 
 With `--json`, `run` prints one event per line:

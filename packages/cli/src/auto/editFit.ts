@@ -141,10 +141,17 @@ export function applied(page: string, edits: Edit[]): string {
   return out;
 }
 
+const CLASSIC = /^(|text\/javascript|application\/javascript)$/;
+
+/** An inline classic script: no src, and no type or a JavaScript one; a module parses by other rules. */
+const classicScript = (attrs: string): boolean =>
+  !/\bsrc\s*=/i.test(attrs) &&
+  CLASSIC.test(/\btype\s*=\s*["']?([^"'\s>]*)/i.exec(attrs)?.[1]?.toLowerCase() ?? "");
+
 export function brokenScripts(page: string): string[] {
   const out: string[] = [];
   for (const m of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)) {
-    if (/\bsrc=|type="(?!text\/javascript|module)/i.test(m[1] ?? "")) continue;
+    if (!classicScript(m[1] ?? "")) continue;
     try {
       new Script(m[2] ?? "");
     } catch (err) {

@@ -13,6 +13,15 @@ it("reads the crown off the matte: top row, centre and half width of the head", 
   expect(crownIn(new Uint8Array(columns * rows), columns, rows)).toBeNull();
 });
 
+it("reads two stray matte pixels above the head as noise, not the crown", () => {
+  const columns = 90;
+  const rows = 100;
+  const alpha = new Uint8Array(columns * rows);
+  alpha[27] = alpha[28] = 255;
+  for (let y = 10; y < rows; y++) for (let x = 35; x < 55; x++) alpha[y * columns + x] = 255;
+  expect(crownIn(alpha, columns, rows)?.[1]).toBe(0.1);
+});
+
 it("frames this clip's face in the window and keeps the window covered", () => {
   const rule = { box: [660, 300, 960, 660], frame: [1080, 1920] };
   const cam = faceWindow([[0, 0.48, 0.37, 0.24]], rule, 1920 / 1080)!;

@@ -36,7 +36,7 @@ export function seriesNote(p: Placed, place: InSeries, leadPage: string | null):
   const head = `This effect is item ${place.k} of ${place.n} in the series "${p.series}" (${list}): one thing said ${place.n} times, so the viewer must see the same thing again.`;
   if (!leadPage)
     return `${head} Item 1 was not placed. Count this one as ${place.k} of the series wherever the effect shows a number or a step.`;
-  return `${head} Item 1 is finished; its file is below. Make this one its twin: the same layout, place, colours, fonts, sizes and motion, the same way of writing the number (if item 1 shows "01", this one shows "0${place.k}"). Change only what this item's own words say, and its number in the series, ${place.k}.\nItem 1's file:\n${leadPage}`;
+  return `${head} Item 1 is finished; its file is below. Make this one its twin: the same layout, place, colours, fonts, sizes and motion, the same way of writing the number (if item 1 shows "01", this one shows "${String(place.k).padStart(2, "0")}"). Change only what this item's own words say, and its number in the series, ${place.k}.\nItem 1's file:\n${leadPage}`;
 }
 
 /** The finished page of the series' first item, as the project has it; null when it was not placed. */

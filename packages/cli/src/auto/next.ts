@@ -1,4 +1,4 @@
-// `auto next`: one round of a run in a sandbox with no network (Cut Room): the whole run() again over what was kept and
+// `auto next`: one round of a run in a sandbox with no network: the whole run() again over what was kept and
 // what the server answered, ended when nothing can move without a new answer, saying what it waits on.
 import { copyFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { keepFramesIn } from "./clip.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
+import { workFolderIn } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Event, run } from "./run.js";
 import { Work } from "./work.js";
@@ -81,28 +82,46 @@ async function reset(project: string, dir: string): Promise<void> {
 
 export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
 
-/** The run the work folder is for, or null when it has none or it cannot be read. */
+/** The run the work folder is for; null when it has no state. A state that can't be read is not Auto's folder. */
 function runIdIn(dir: string): string | null {
+  if (!existsSync(join(dir, "state.json"))) return null;
+  const state = stateIn(dir);
+  if (!isObject(state))
+    throw new Refused(`${dir} is not an Auto work folder: its state.json is not one Auto wrote.`);
+  return typeof state.run_id === "string" ? state.run_id : "";
+}
+
+function stateIn(dir: string): unknown {
   try {
-    const state: unknown = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
-    return isObject(state) && typeof state.run_id === "string" ? state.run_id : null;
+    return JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
   } catch {
     return null;
   }
 }
 
+/** The first round, in a folder that is new or empty; on failure only what it made is taken away. */
+async function begin(args: NextArgs, project: string, dir: string): Promise<void> {
+  const had = existsSync(dir);
+  if (had && (await readdir(dir)).length > 0)
+    throw new Refused(`${dir} holds files Auto did not make; give --work a new folder.`);
+  await begun(args, project, dir).catch(async (err: unknown) => {
+    if (!had) await rm(dir, { recursive: true, force: true });
+    else
+      for (const name of await readdir(dir))
+        await rm(join(dir, name), { recursive: true, force: true });
+    throw err;
+  });
+}
+
 /** One round, told as events and ended with the line the server acts on. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
-  const dir = resolve(project, args.work);
-  // A new run on a project an earlier run left its folder in begins again: none of that run's answers are this one's.
-  if (args.runId && runIdIn(dir) !== args.runId) await rm(dir, { recursive: true, force: true });
-  // A first round that fails leaves no folder behind, so the next one begins again rather than half begun.
-  if (!existsSync(join(dir, "state.json")))
-    await begun(args, project, dir).catch(async (err: unknown) => {
-      await rm(dir, { recursive: true, force: true });
-      throw err;
-    });
+  const dir = workFolderIn(project, resolve(project, args.work));
+  // A new run where an earlier run left its folder begins again: none of that run's answers are this one's.
+  const before = runIdIn(dir);
+  if (args.runId && before !== null && before !== args.runId)
+    await rm(dir, { recursive: true, force: true });
+  if (!existsSync(join(dir, "state.json"))) await begin(args, project, dir);
   await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   keepFramesIn(join(dir, FRAMES));
