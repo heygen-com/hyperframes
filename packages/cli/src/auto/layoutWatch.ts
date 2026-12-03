@@ -10,6 +10,7 @@ import {
   type Again,
   againAsk,
   byEffect,
+  captionsAway,
   checkedNow,
   type Kept,
   type LayoutDone,
@@ -106,8 +107,9 @@ export class LayoutWatch {
 
   private async firstLook(ids: string[], all: Finding[], placed: Placed[]): Promise<void> {
     const found = all.filter((one) => ids.includes(one.id));
-    const quiet = [...byEffect(found, "over_captions").keys()];
-    this.kept.quiet = [...new Set([...this.kept.quiet, ...quiet])];
+    const quiet = await captionsAway(this.work, this.kept, placed, [
+      ...byEffect(found, "over_captions").keys(),
+    ]);
     const hidden: string[] = [];
     for (const [id, covered] of byEffect(found, "occluded")) {
       const rules = covered
@@ -182,6 +184,7 @@ export class LayoutWatch {
     takenOff(this.kept, id);
     this.dropped.push({ id, reason: `it does not fit the frame: ${said(found)}` });
     this.kept.quiet = this.kept.quiet.filter((one) => one !== id);
+    if (this.kept.moved) delete this.kept.moved[id];
     delete this.kept.pending[id];
   }
 

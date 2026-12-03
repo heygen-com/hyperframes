@@ -13,7 +13,7 @@ import {
   stillOut,
   takenOff,
 } from "./layoutCode.js";
-import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
+import { keptLayout, LAYOUT_FILE, type Spot, SPOTS } from "./layoutKept.js";
 import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
@@ -85,6 +85,7 @@ export async function restyled(work: Work, placed: Placed[], ids: Iterable<strin
 export interface Kept extends FixBook {
   checks: unknown[];
   quiet: string[];
+  moved?: Record<string, Spot>;
   styled: { [id: string]: string[] };
   face_not_checked: { id: string; why: string }[];
   pending: { [id: string]: Finding[] };
@@ -159,7 +160,7 @@ export async function layoutFirstStep(
   await rm(work.file(SHOTS), { recursive: true, force: true });
   folderIn(work.dir, work.file(SHOTS));
   const first = await checkedNow(work, kept, placed, prelaunched);
-  kept.quiet = [...new Set([...before.quiet, ...byEffect(first.found, "over_captions").keys()])];
+  await captionsAway(work, kept, placed, [...byEffect(first.found, "over_captions").keys()]);
   const hidden = new Set<string>();
   for (const [id, found] of byEffect(first.found, "occluded")) {
     const rules = found
@@ -184,6 +185,31 @@ export async function layoutFirstStep(
   await saved(work, kept);
   if (kept.quiet.length || hidden.size || kept.shrunk?.length) await layHere(work);
   return kept.asks;
+}
+
+/** Captions over an effect's words moved off them, to the top of the frame and then its bottom, each looked at again;
+ * an effect neither clears gets the captions out of its seconds. The ids that were over the captions. */
+export async function captionsAway(
+  work: Work,
+  kept: Kept,
+  placed: Placed[],
+  ids: string[],
+): Promise<string[]> {
+  const moved = (kept.moved ??= {});
+  let left = ids.filter((id) => !kept.quiet.includes(id));
+  for (const spot of SPOTS) {
+    if (!left.length) break;
+    for (const id of left) moved[id] = spot;
+    await saved(work, kept);
+    await layHere(work);
+    const ps = placed.filter((p) => left.includes(p.id));
+    const over = byEffect((await checkedNow(work, kept, ps)).found, "over_captions");
+    left = left.filter((id) => over.has(id));
+  }
+  for (const id of left) delete moved[id];
+  kept.quiet = [...new Set([...kept.quiet, ...left])];
+  await saved(work, kept);
+  return ids;
 }
 
 /** One round of code at what is still wrong: the effects it changed. What is no longer wrong leaves `still`. */
@@ -267,6 +293,7 @@ export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<Lay
   for (const { id } of dropped) takenOff(kept, id);
   kept.dropped = dropped;
   kept.quiet = kept.quiet.filter((id) => !dropped.some((one) => one.id === id));
+  for (const { id } of dropped) if (kept.moved) delete kept.moved[id];
   kept.pending = {};
   await saved(work, kept);
   if (dropped.length) {
