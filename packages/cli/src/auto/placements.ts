@@ -10,6 +10,7 @@ import { mixed, type Placed, planWrong } from "./plan.js";
 import { noFingers } from "./said.js";
 import { captionPicks, styleWrong, wordsIn } from "./preset.js";
 import { SoundError } from "./sounds.js";
+import { FPS as TRACK_FPS } from "./track.js";
 import type { Work } from "./work.js";
 
 export const MATTE = "matte.webm";
@@ -72,7 +73,7 @@ export async function placements(given: Json, work: Work, whole = false): Promis
   const shots = whole ? await work.shots() : [];
   const rows = Array.isArray(given) ? given : isObject(given) ? listOf(given.placements) : [];
   const fingers = whole
-    ? await noFingers(chosenRows(rows, allowed), (a, b) => work.handsIn(a, b))
+    ? await noFingers(chosenRows(rows, allowed), (a, b) => work.handsIn(a, b, TRACK_FPS))
     : () => false;
   for (const one of rows.filter(isObject)) {
     const effect = allowed.get(String(one.effect));

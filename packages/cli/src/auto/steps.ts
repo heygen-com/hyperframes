@@ -14,7 +14,8 @@ import { numbersKept, rowsUnsaid, saidNumbers, UNSAID } from "./numbers.js";
 import { mainMissing, mainOf, NO_MAIN, textNulled } from "./textNull.js";
 import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
-import { wantsHands } from "./motion.js";
+import { handsFps, wantsHands } from "./motion.js";
+import { FPS as TRACK_FPS } from "./track.js";
 import {
   AGAIN_SECONDS,
   cutOutOf,
@@ -72,7 +73,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     most: mostFor(clip.seconds),
     again: AGAIN_SECONDS,
     fingers: await noFingers(chosenRows(listOf(given.placements), await work.effects()), (a, b) =>
-      work.handsIn(a, b),
+      work.handsIn(a, b, TRACK_FPS),
     ),
     shots: await work.shots(),
   };
@@ -84,7 +85,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     if (!emptied(rows, clip.seconds, EMPTY_SECONDS)) break;
     const placements = [...listOf(right.placements), spare];
     const fingers = await noFingers(chosenRows(placements, await work.effects()), (a, b) =>
-      work.handsIn(a, b),
+      work.handsIn(a, b, TRACK_FPS),
     );
     const tried = mended({ ...right, placements }, { ...rules, fingers }).given;
     if (listOf(tried.placements).length > listOf(right.placements).length) right = tried;
@@ -144,7 +145,9 @@ async function handsAhead(given: JsonObject, work: Work): Promise<void> {
     (row) => !fingers.includes(row) && wantsHands(row.effect.meta, needsOf(row.effect)),
   );
   for (const row of [...fingers, ...moving])
-    work.handsIn(row.start, row.end).catch(() => undefined);
+    work
+      .handsIn(row.start, row.end, handsFps(row.effect.meta, fingers.includes(row)))
+      .catch(() => undefined);
 }
 
 /** Step parts: the plan model's answer checked; on ok, the fit calls' inputs. */
@@ -191,7 +194,9 @@ export async function partsBegun(
   const bookOf = async (p: Placed): Promise<string> => {
     const inside = words.filter((w) => w.end > p.start && w.start < p.end);
     const hands = wantsHands(p.effect.meta, needsOf(p.effect))
-      ? await work.handsIn(p.start, p.end).catch(() => null)
+      ? await work
+          .handsIn(p.start, p.end, handsFps(p.effect.meta, ridesFingers(p.effect)))
+          .catch(() => null)
       : null;
     return [
       `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
