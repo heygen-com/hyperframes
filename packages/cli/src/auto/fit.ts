@@ -276,6 +276,14 @@ export function livePage(html: string, id: string, folder: string, names: string
       new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),
       `data-composition-id=$1${id}$1`,
     )
+    .replace(
+      new RegExp(
+        `__timelines\\s*=\\s*\\{\\s*(["'\`]?)${original}\\1\\s*:\\s*([\\w$.]+)\\s*,?\\s*\\}`,
+        "g",
+      ),
+      (_, _quote: string, value: string) =>
+        `__timelines = window.__timelines || {}; window.__timelines[${JSON.stringify(id)}] = ${value}`,
+    )
     .replace(new RegExp(`__timelines\\[(["'\`])${original}\\1\\]`, "g"), `__timelines[$1${id}$1]`)
     .replace(new RegExp(`__timelines\\.${original}\\b`, "g"), `__timelines[${JSON.stringify(id)}]`)
     .replaceAll("__EFFECT_PARAMS", `__EFFECT_PARAMS_${id.replace(/\W/g, "_")}`)
