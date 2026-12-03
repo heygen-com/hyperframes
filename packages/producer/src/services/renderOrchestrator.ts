@@ -526,8 +526,7 @@ export interface RenderConfig {
   /**
    * Override the output resolution via Chrome `deviceScaleFactor` (DPR).
    * The composition's authored dimensions are unchanged. See
-   * {@link resolveDeviceScaleFactor} for the integer-scale, aspect, and
-   * HDR constraints.
+   * {@link resolveDeviceScaleFactor} for the aspect and HDR constraints.
    */
   outputResolution?: CanvasResolution;
   /**
