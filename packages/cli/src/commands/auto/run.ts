@@ -68,7 +68,8 @@ export default defineCommand({
             [
               `Done: ${event.captions} captions and ${event.effects.length} effects are on the timeline.`,
               ...event.effects.map(
-                (e) => `${e.start.toFixed(1)}-${e.end.toFixed(1)} s ${e.effect}`,
+                (e) =>
+                  `${e.start.toFixed(1)}-${e.end.toFixed(1)} s ${e.effect}${e.detail ? ` "${e.detail}"` : ""}`,
               ),
               ...event.left_out.map(
                 (e) =>

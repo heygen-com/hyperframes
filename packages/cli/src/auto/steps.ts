@@ -1,6 +1,7 @@
 // Steps parts, place and cutout: the plan checked and cut into the parts each fit takes; a fit checked and its effects put
 // live on the timeline; a cut-out put in place under its effect.
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { copyOver } from "./output.js";
 import { type Clip, cutOf } from "./clip.js";
 import { Refused } from "./refused.js";
@@ -21,6 +22,7 @@ import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 import { numbersKept, saidNumbers } from "./numbers.js";
+import { mainWords } from "./pageText.js";
 import { mostFor } from "./count.js";
 import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
@@ -311,23 +313,37 @@ async function rowOf(row: PartRow, work: Work): Promise<JsonObject> {
   };
 }
 
+/** One effect on the timeline as an event names it. `detail`: the words its page shows first, when it shows any. */
+export interface OnTimeline {
+  id: string;
+  effect: string;
+  start: number;
+  end: number;
+  live: boolean;
+  detail?: string;
+}
+
 export interface Layers {
   type: "layers";
   captions: number;
-  effects: { id: string; effect: string; start: number; end: number; live: boolean }[];
+  effects: OnTimeline[];
 }
+
+/** An effect on the timeline as the run's events name it. */
+export const shownOf = ({ p, live, detail }: Live): OnTimeline => ({
+  id: p.id,
+  effect: p.effect.id,
+  start: p.start,
+  end: p.end,
+  live,
+  ...(detail ? { detail } : {}),
+});
 
 /** What is on the timeline now, as the run's layers event says it. */
 export const layersOf = (laid: { captions: number; live: Live[] }): Layers => ({
   type: "layers",
   captions: laid.captions,
-  effects: laid.live.map(({ p, live }) => ({
-    id: p.id,
-    effect: p.effect.id,
-    start: p.start,
-    end: p.end,
-    live,
-  })),
+  effects: laid.live.map(shownOf),
 });
 
 export interface Placing {
@@ -489,8 +505,26 @@ export async function layHere(work: Work): Promise<{ captions: number; live: Liv
       async (given) => (await placements(given, work)).made,
     );
     for (const p of made)
-      if (p.id in notes) live.push({ p, live: true, notes: listOf(notes[p.id]).map(String) });
+      if (p.id in notes)
+        live.push({
+          p,
+          live: true,
+          notes: listOf(notes[p.id]).map(String),
+          ...(await detailOf(p, work)),
+        });
   }
   const captions = await layLive(live, onScreen(live), work);
   return { captions, live };
+}
+
+/** The words an effect's live page shows first; nothing when the page is not there yet or shows no words. */
+async function detailOf(p: Placed, work: Work): Promise<{ detail?: string }> {
+  const page = await readFile(
+    join(work.state.project, "compositions", `auto-${p.id}.html`),
+    "utf8",
+  ).catch(() => "");
+  const words = page
+    ? mainWords(page, p.effect.template, listOf(p.effect.meta.text_slots).map(String))
+    : null;
+  return words ? { detail: words } : {};
 }

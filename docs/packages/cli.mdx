@@ -2109,7 +2109,7 @@ With `--json`, `run` prints one event per line:
 | Event | When |
 | --- | --- |
 | `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "layout" \| "look","message":"…"}` | a stage begins |
-| `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
+| `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live","detail"?}]}` | `index.html` changed; `detail` is the words the effect shows first (at most 40 characters), to tell two uses of one effect apart, absent when it shows none |
 | `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
 | `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
 | `{"type":"beat","seconds":N}` | every 10 s while the run goes on |

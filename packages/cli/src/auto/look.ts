@@ -5,7 +5,7 @@ import { captionsMeasured } from "./captionsShown.js";
 import { flooredGaps } from "./gapFill.js";
 import { FILLED_FILE, LAYOUT_FILE } from "./layoutKept.js";
 import { saidOff } from "./saidShown.js";
-import { layHere, planned } from "./steps.js";
+import { layHere, type OnTimeline, planned, shownOf } from "./steps.js";
 import type { Work } from "./work.js";
 
 export const FACE_COVERED = 0.012;
@@ -82,7 +82,7 @@ export async function dropFromHere(
 export interface Done {
   type: "done";
   captions: number;
-  effects: { id: string; effect: string; start: number; end: number; live: boolean }[];
+  effects: OnTimeline[];
   left_out: { id: string; effect: string; start: number; end: number; reason: string }[];
   run_id: string;
   library_version: string | null;
@@ -110,13 +110,9 @@ export async function finishStep(
   const done: Done = {
     type: "done",
     captions,
-    effects: kept.map((p) => ({
-      id: p.id,
-      effect: p.effect.id,
-      start: p.start,
-      end: p.end,
-      live: true,
-    })),
+    effects: [...live]
+      .sort((a, b) => a.p.start - b.p.start)
+      .map((one) => shownOf({ ...one, live: true })),
     left_out: all
       .filter((p) => p.id in left)
       .map((p) => ({

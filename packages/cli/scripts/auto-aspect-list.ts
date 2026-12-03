@@ -184,7 +184,7 @@ function project(
     if (!page) throw new Error(`${one.effect.id}'s page is not the shape a live composition takes`);
     writeFileSync(join(dir, "compositions", `auto-${one.p}.html`), page);
     rows.push(
-      `      <div id="auto-${one.p}-wrap" style="position: absolute; inset: 0; pointer-events: none">\n        <div id="auto-${one.p}" data-composition-id="auto-${one.p}" data-composition-src="compositions/auto-${one.p}.html" data-start="${one.start}" data-duration="${one.end - one.start}" data-track-index="1" data-width="${shape.width}" data-height="${shape.height}" style="position: absolute; inset: 0"></div>\n      </div>`,
+      `      <div id="auto-${one.p}" data-composition-id="auto-${one.p}" data-composition-src="compositions/auto-${one.p}.html" data-start="${one.start}" data-duration="${one.end - one.start}" data-track-index="1" data-width="${shape.width}" data-height="${shape.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
     );
   }
   cpSync(join(clips, "clip.mp4"), join(dir, "clip.mp4"));

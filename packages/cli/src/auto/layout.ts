@@ -205,6 +205,8 @@ export interface Live {
   p: Placed;
   live: boolean;
   notes: string[];
+  /** The words its page shows first, short, that tell it apart from another use of its effect. */
+  detail?: string;
 }
 
 /** An effect made as a live composition of the video, its files in the project. */
@@ -412,9 +414,6 @@ async function laidCaptions(
   return { rows, count };
 }
 
-const wrapped = (p: Placed, inside: string) =>
-  `      <div id="auto-${p.id}-wrap" style="position: absolute; inset: 0; pointer-events: none">\n        ${inside}\n      </div>`;
-
 /** The effects there are so far, and the captions, on the timeline. Returns how many captions. */
 const captionsKept = new WeakMap<
   Work,
@@ -453,11 +452,9 @@ export async function layLive(given: Live[], all: Placed[], work: Work): Promise
   const captions = await captionsOf(all, work, said);
   const rows = [...given]
     .sort((a, b) => a.p.start - b.p.start)
-    .map(({ p }) =>
-      wrapped(
-        p,
-        `<div id="auto-${p.id}" data-label="${escapeHtml(p.effect.name)}" data-composition-id="auto-${p.id}" data-composition-src="compositions/auto-${p.id}.html" data-start="${numberText(p.start)}" data-duration="${numberText(p.end - p.start)}" data-track-index="1" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0"></div>`,
-      ),
+    .map(
+      ({ p }) =>
+        `      <div id="auto-${p.id}" data-label="${escapeHtml(p.effect.name)}" data-composition-id="auto-${p.id}" data-composition-src="compositions/auto-${p.id}.html" data-start="${numberText(p.start)}" data-duration="${numberText(p.end - p.start)}" data-track-index="1" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
     );
   // A style cuts hard: its graphics leave without a fade.
   await laidRows(
@@ -481,11 +478,13 @@ async function laidRows(
   page = page.replace(new RegExp(`^.*${TWEENS.replaceAll("*", "\\*")}.*\\n`, "gm"), "");
   const at = page.indexOf("</video>", page.indexOf(clip.tag)) + "</video>".length;
   page = `${page.slice(0, at)}\n      ${OPEN}\n${rows.join("\n")}\n      ${CLOSE}${page.slice(at)}`;
-  // What an effect still shows at its last moment fades into the clip under it.
+  // What an effect still shows at its last moment fades into the clip under it. The fade is on the effect's own
+  // element, so the timeline holds one layer per effect; the runtime times that element by visibility, never
+  // opacity, and the start value is given so a seek back always finds the effect whole.
   const fades = made
     .map(
       (p) =>
-        `      tl.to("#auto-${p.id}-wrap", { opacity: 0, duration: 0.2, ease: "none" }, ${numberText(p.end - 0.2)}); ${TWEENS}\n`,
+        `      tl.fromTo("#auto-${p.id}", { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "none", immediateRender: false }, ${numberText(p.end - 0.2)}); ${TWEENS}\n`,
     )
     .join("");
   page = page.replace(/^.*window\.__timelines\["main"\] = tl;/m, (line) => fades + line);

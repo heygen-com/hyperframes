@@ -131,7 +131,7 @@ async function runSteps(
   // The opening's cut-out may be going already: a run that stops before the plan spends nothing further on it.
   const { asks } = await (async () => {
     const read = await readStep(work, options.note ?? "", pick);
-    emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
+    emit({ type: "step", step: "plan", message: "Choosing effects" });
     const begun = await work.timed("write plan", async () =>
       asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given, last) =>
         partsBegun(work, await write("plan.json", given), last),
@@ -152,7 +152,7 @@ async function runSteps(
     // The cut-outs go first: they take longest, and the values are written while they are made.
     for (const p of byStart(cutOutOf(all))) cutouts.of(p).catch(() => undefined);
 
-    emit({ type: "step", step: "place", message: "Adding effects and fixing each one" });
+    emit({ type: "step", step: "place", message: "Adding and checking each effect" });
     await layers();
     const waits: Promise<void>[] = [];
     const placedIn = (placing: Placing) => {

@@ -141,7 +141,6 @@ describe("findingsOf", () => {
         containerSelector: container,
       });
     expect(findingsOf("p1", 3, [own("#auto-p10 > div")])).toEqual([]);
-    expect(findingsOf("p1", 3, [own("#auto-p1-wrap > div")])).toEqual([]);
     expect(findingsOf("p1", 3, [own("#auto-captions-layer > div")]).map((one) => one.code)).toEqual(
       ["over_captions"],
     );

@@ -129,6 +129,31 @@ export function mainText(template: string, declared: string[] = []): string | nu
   );
 }
 
+/** Whether the page hides what is named `one`: set to null, its element kept but unseen. */
+const hiddenIn = (page: string, one: PageText): boolean => {
+  const named = one.by === "slot" ? `data-slot="${one.key}"` : `id="${one.key}"`;
+  const open = new RegExp(`<[a-z][\\w-]*\\b[^>]*\\s${named}[^>]*>`, "i").exec(page)?.[0];
+  return Boolean(open && /\sdata-hidden-text\b/.test(open));
+};
+
+/** The words a made page shows first, at most `most` characters, for a person to tell two uses of one effect apart:
+ * its main sentence, else the first text the effect declares, else the first it shows; null when it shows none. */
+export function mainWords(
+  page: string,
+  template: string,
+  declared: string[] = [],
+  most = 40,
+): string | null {
+  const shown = pageTexts(page).filter((one) => !hiddenIn(page, one));
+  const main = mainText(template, declared);
+  const one =
+    shown.find((t) => t.key === main) ??
+    declared.map((key) => shown.find((t) => t.key === key)).find(Boolean) ??
+    shown[0];
+  if (!one) return null;
+  return one.text.length > most ? `${one.text.slice(0, most - 1).trimEnd()}…` : one.text;
+}
+
 /** The text the page shows under each name, given and left: what two uses of one effect are told apart by. */
 export function shownWords(template: string, values: JsonObject): string {
   return pageTexts(template)
