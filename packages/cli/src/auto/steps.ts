@@ -36,7 +36,8 @@ import {
 } from "./plan.js";
 import { chosenRows, placements } from "./placements.js";
 import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
-import { type Ask, imagePart } from "./read.js";
+import { type Ask, imagePart, pickedMoments } from "./read.js";
+import { seriesFilled } from "./series.js";
 import { fitStyleText } from "./preset.js";
 import type { Work } from "./work.js";
 
@@ -94,7 +95,8 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   }
   const counted = numbersKept(right, rules.allowed, saidNumbers(words));
   const capped = cardsCapped(counted.given, rules.allowed);
-  const filled = filledPlan(capped.given, await fillOf(work));
+  const whole = seriesFilled(capped.given, await pickedMoments(work));
+  const filled = filledPlan(whole.given, await fillOf(work));
   // A stretch filled in code still counts: more than the clip takes are cut down here, never refused.
   const kept: string[] = [];
   right = {
@@ -106,7 +108,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       kept,
     ),
   };
-  said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
+  said = [...said, ...counted.said, ...capped.said, ...whole.said, ...filled.said, ...kept];
   await work.write("mended.json", said);
   return right;
 }

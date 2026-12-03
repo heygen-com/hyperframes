@@ -34,7 +34,7 @@ import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
-import { FILLS, isKind, LOW, OWN_STILLS, THINGS, TITLES } from "./library.js";
+import { FILLS, isKind, OWN_STILLS, THINGS, TITLES } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -246,10 +246,9 @@ export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [nu
     ...all
       .filter((p) => said.includes(p.id))
       .flatMap((p): [number, number][] => {
-        // Measured on the film: only the seconds its frames show the words, none when they never show.
-        if (!(p.id in shown)) return [[p.start, p.end]];
+        // Narrowed to the seconds its frames show the words when the film shows them; the whole effect otherwise.
         const span = shown[p.id];
-        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [];
+        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [[p.start, p.end]];
       }),
   ];
 };
@@ -264,12 +263,11 @@ function shownOnFilm(work: Work): Record<string, unknown> {
   }
 }
 
-/** The spans the captions sit elsewhere in, off an effect's words: where the layout moved them, and high from the start
- * over an effect that sits at the captions' own height. */
+/** The spans the captions sit elsewhere in, off an effect's words: where the layout moved them down. */
 export function movedSpans(work: Work, all: Placed[]): [number, number, number][] {
   const moved = keptLayout(work).moved;
   return all.flatMap((p): [number, number, number][] => {
-    const spot = moved[p.id] ?? (LOW.has(p.effect.id) ? "high" : null);
+    const spot = moved[p.id] === "low" ? "low" : null;
     return spot ? [[p.start, p.end, spotY(spot)]] : [];
   });
 }

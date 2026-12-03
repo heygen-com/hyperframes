@@ -52,7 +52,7 @@ async function brandRead(work: Work, note: string) {
 export type Pick = (ask: Ask, every: Effect[]) => Promise<string[] | null>;
 
 /** The moments the pick kept beside its ids, or none. */
-const pickedMoments = async (work: Work): Promise<Moment[]> => {
+export const pickedMoments = async (work: Work): Promise<Moment[]> => {
   try {
     const given: unknown = JSON.parse(await readFile(work.file(PICKED_FILE), "utf8"));
     return Array.isArray(given) ? (given as Moment[]) : [];
