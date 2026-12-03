@@ -218,7 +218,6 @@ export class Work {
     return made;
   }
 
-  /** The project's brand kit as `read` found it, or null. */
   get brand(): Brand | null {
     if (!this.brandKept && this.has(BRAND_FILE)) {
       const kept = objectOf(JSON.parse(readFileSync(this.file(BRAND_FILE), "utf8")));

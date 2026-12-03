@@ -37,7 +37,6 @@ export const imagePart = async (file: string): Promise<AskPart> => ({
 });
 
 /** The plan call's input, written to plan-ask.json. */
-/** The brand kit the project names, read and kept in the work folder; null, and none kept, on any failure. */
 async function brandRead(work: Work) {
   const kit = work.preset ? null : kitIn(work.state.project);
   const id = kit?.id;

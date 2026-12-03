@@ -263,7 +263,6 @@ export async function planned(work: Work): Promise<Placed[]> {
   return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
 }
 
-/** The id of the effect on the last line, which alone may show the brand's logo. */
 async function closingOf(work: Work): Promise<string | null> {
   if (!work.brand?.logo) return null;
   const all = await planned(work);
