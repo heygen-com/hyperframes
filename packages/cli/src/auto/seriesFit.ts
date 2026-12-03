@@ -42,7 +42,7 @@ export function seriesNote(p: Placed, place: InSeries, leadPage: string | null):
 
 /** The finished page of the series' first item, as the project has it; null when it was not placed. */
 export async function leadPage(work: Work, lead: Placed): Promise<string | null> {
-  const file = join(work.project, "compositions", `auto-${lead.id}.html`);
+  const file = join(work.state.project, "compositions", `auto-${lead.id}.html`);
   return existsSync(file) ? readFile(file, "utf8") : null;
 }
 
