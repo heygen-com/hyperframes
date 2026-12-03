@@ -44,8 +44,9 @@ export type Event =
   | { type: "beat"; seconds: number };
 
 const BEAT_MS = 10_000;
-// A fit or a look not answered by then costs only its own effects; the plan is waited for.
-const ASK_WITHIN_MS = 50_000;
+// An ask not answered by then costs only its own effects; the plan is waited for. A fit or a look sends a whole page
+// (and a look its frames), so it is given longer, inside the service's own limit for one ask.
+const ASK_WITHIN_MS = { fit: 90_000, look: 90_000, other: 50_000 } as const;
 
 export interface RunOptions {
   note?: string;
@@ -117,7 +118,7 @@ async function runSteps(
       label,
       await askIn(one.ask),
       async (given, end) => placeStep(work, await write(file, given), one.part, end, one.id),
-      ASK_WITHIN_MS,
+      ASK_WITHIN_MS.fit,
     );
   const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus);
   const pick: Pick = afterPick(
@@ -129,7 +130,7 @@ async function runSteps(
         "pick",
         ask,
         async (given) => pickedOf(given, every),
-        ASK_WITHIN_MS,
+        ASK_WITHIN_MS.other,
       ),
     () => void cutouts.opening().catch(() => undefined),
   );
@@ -216,7 +217,7 @@ async function runSteps(
                   ask,
                   async (given, last) =>
                     placeStep(work, await write(`fit-${k}.json`, given), k, last),
-                  ASK_WITHIN_MS,
+                  ASK_WITHIN_MS.fit,
                 )
               : placeStep(work, await write(`fit-${k}.json`, []), k, true),
           );
@@ -279,7 +280,7 @@ async function runSteps(
                   lookAnswerOf(given);
                   answers[one.id] = given;
                 },
-                ASK_WITHIN_MS,
+                ASK_WITHIN_MS.look,
               ),
             )
             .catch(unlessFatal);
