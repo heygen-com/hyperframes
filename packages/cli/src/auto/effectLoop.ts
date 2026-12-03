@@ -181,11 +181,19 @@ export async function lookedAt(
     pending: {},
     asks: [],
   };
+  // Local work, timed under its own name so it counts as busy, not as waiting on the model; the queue for a browser is not.
   const [frames, checked] = await oneAtATime(() =>
-    Promise.all([
-      filmFrames(work.state.project, [{ id: p.id, start: p.start, end: p.end }], clip.seconds, dir),
-      checkedNow(work, kept, [p]).catch((err: unknown) => ({ found: [], failed: reasonOf(err) })),
-    ]),
+    work.timed(`look frames ${p.id}`, () =>
+      Promise.all([
+        filmFrames(
+          work.state.project,
+          [{ id: p.id, start: p.start, end: p.end }],
+          clip.seconds,
+          dir,
+        ),
+        checkedNow(work, kept, [p]).catch((err: unknown) => ({ found: [], failed: reasonOf(err) })),
+      ]),
+    ),
   );
   const seen = frames.get(p.id) ?? [];
   const motion = await work.motion();
