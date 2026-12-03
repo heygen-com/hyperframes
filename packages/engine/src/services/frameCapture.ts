@@ -2126,15 +2126,10 @@ export async function pollHfReady(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 
-  // The clock is read only between answers, so one slow answer from a busy page
-  // can carry the loop past the deadline with a stale "not ready". Ask once more
-  // before failing, after the state read so the two cannot disagree: a page that
-  // holds its main thread for longer than the timeout and becomes ready in its
-  // next task used to fail here with a state line that said it was ready.
   const diag = await evaluateHfDiagnostic(page);
-  const finalState = await page.evaluate(stateExpr);
-  if (typeof finalState === "string") throw new Error(finalState);
-  if (finalState) return;
+  const stateAfterSlowLastAnswer = await page.evaluate(stateExpr);
+  if (typeof stateAfterSlowLastAnswer === "string") throw new Error(stateAfterSlowLastAnswer);
+  if (stateAfterSlowLastAnswer) return;
 
   if (diag.hasSeek && diag.duration === 0) {
     throw new Error(buildZeroDurationDiagnostic(diag, timeoutMs));
