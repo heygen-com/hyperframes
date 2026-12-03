@@ -182,6 +182,25 @@ it("closes at once while a browser holds a connection it never sent a request on
   }
 });
 
+// fails without the fix: close waited for good on a video response the browser had stopped reading (#9280).
+it("closes at once while a browser is part way through a video response it stopped reading", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-range-"));
+  writeFileSync(join(dir, "clip.mp4"), Buffer.alloc(8 * 1024 * 1024, 0x61));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  socket.write(
+    `GET /clip.mp4 HTTP/1.1\r\nHost: 127.0.0.1:${served.port}\r\nRange: bytes=0-\r\n\r\n`,
+  );
+  await new Promise((resolve) => socket.once("data", resolve));
+  socket.pause();
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
+});
+
 describe("serveStaticProjectHtml colour-tagged PNGs", () => {
   it("serves a BT.709-tagged PNG without the tag, so check and snapshot see the file's values", async () => {
     const { url } = await serveWith(TAGGED_PNG, "tagged.png");

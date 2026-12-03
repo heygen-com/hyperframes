@@ -9,10 +9,10 @@ import { span } from "./clip.js";
 import { folderIn, makeFile, writeOver } from "./output.js";
 import type { Placed } from "./plan.js";
 
-/** How long a job waits after HeyGen took it, from how long the others took: never less than a minute, never more than
- * three, and longer for a long clip or after a slow one. */
+/** How long a job waits after HeyGen took it, from how long new jobs took (one back within `REUSED` was made before): two
+ * and a half to three minutes, longer for a long clip or after a slow one. */
 export function cutOutQueue(now = Date.now) {
-  const [LEAST, MOST, A_SECOND, SLOWEST] = [60_000, 180_000, 10_000, 3];
+  const [LEAST, MOST, A_SECOND, SLOWEST, REUSED] = [150_000, 180_000, 10_000, 3, 10_000];
   const out = new Map<string, { at: number; seconds: number }>();
   let [moved, slowest] = [0, 0];
   return {
@@ -21,7 +21,7 @@ export function cutOutQueue(now = Date.now) {
     gone(id: string, ended: boolean) {
       const one = out.get(id);
       out.delete(id);
-      if (!one || !ended) return;
+      if (!one || !ended || now() - one.at <= REUSED) return;
       slowest = Math.max(slowest, now() - Math.max(moved, one.at));
       moved = now();
     },

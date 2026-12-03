@@ -12,15 +12,21 @@ import {
   MOST_ASKS,
 } from "./ask.js";
 import { Refused } from "./refused.js";
+import { placements } from "./placements.js";
+import { type Clip, wordsOf } from "./clip.js";
 import { captionPage } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
 import { inPlace, livePage } from "./fit.js";
 import { answerIn } from "./steps.js";
-import { g, isObject, jsonIn } from "./json.js";
+import { g, isObject, type Json, jsonIn, objectOf } from "./json.js";
+import { Work } from "./work.js";
+import { BodyReader } from "./body.js";
 import type { Effect } from "./library.js";
 import { faultOf } from "./look.js";
+import type { Motion } from "./motion.js";
 import { emptied, partsOf, type Placed } from "./plan.js";
 import { captionLayers, type CaptionPick, type Preset, styleWrong } from "./preset.js";
+import { faceIn, fingersSaid, noFingers } from "./said.js";
 import type { Word } from "./words.js";
 
 const effect = (id: string, slots: string[] = ["main"]): Effect => ({
@@ -113,15 +119,27 @@ describe("cutOutQueue", () => {
     const queue = cutOutQueue(() => now);
     queue.taken("a", 2);
     queue.taken("b", 2);
-    now = 50_000;
+    now = 140_000;
     expect(queue.stuck("a")).toBe(false);
-    now = 61_000;
+    now = 151_000;
     expect(queue.stuck("a")).toBe(true);
     queue.gone("a", true);
     expect(queue.stuck("a")).toBe(false);
     // b is measured from the moment a answered.
-    now = 100_000;
+    now = 290_000;
     expect(queue.stuck("b")).toBe(false);
+  });
+
+  it("does not let jobs HeyGen had already made cut short a new one", () => {
+    let now = 0;
+    const queue = cutOutQueue(() => now);
+    for (const id of ["old1", "old2", "old3", "new"]) queue.taken(id, 4);
+    now = 10_000;
+    for (const id of ["old1", "old2", "old3"]) queue.gone(id, true);
+    now = 90_000;
+    expect(queue.stuck("new")).toBe(false);
+    now = 140_000;
+    expect(queue.stuck("new")).toBe(false);
   });
 });
 
@@ -380,5 +398,190 @@ describe("autoBaseUrl", () => {
     expect(autoBaseUrl("https://elsewhere.test/", "https://api.heygen.com")).toBe(
       "https://elsewhere.test",
     );
+  });
+});
+
+describe("hands read only where a chosen effect follows them", () => {
+  const motion = (extra: Partial<Motion>): Motion => ({
+    said: "",
+    hands: true,
+    heads: [],
+    moves: [],
+    fingers: [],
+    ...extra,
+  });
+  const counting = { ...effect("count"), meta: { follows: { a: { of: "index" } } } };
+
+  it("reads the hands in a finger effect's own seconds and no others", async () => {
+    const asked: number[][] = [];
+    const fingers = await noFingers(
+      [
+        { effect: counting, start: 4, end: 6 },
+        { effect: effect("title"), start: 10, end: 12 },
+      ],
+      async (from, to) => {
+        asked.push([from, to]);
+        return motion({
+          fingers: [
+            [4.2, 2],
+            [4.6, 2],
+            [5, 2],
+          ],
+        });
+      },
+    );
+    expect(asked).toEqual([[4, 6]]);
+    expect(fingers(counting, 4, 6)).toBe(false);
+    expect(fingers(effect("title"), 10, 12)).toBe(false);
+  });
+
+  it("refuses a finger effect where its seconds were read and none is up, and leaves seconds not read alone", async () => {
+    const fingers = await noFingers([{ effect: counting, start: 4, end: 6 }], async () =>
+      motion({}),
+    );
+    expect(fingers(counting, 4, 6)).toBe(true);
+    expect(fingers(counting, 20, 22)).toBe(false);
+  });
+
+  it("finds the head from a sample a second apart, and says nothing of fingers before they are read", () => {
+    const heads = motion({
+      hands: false,
+      heads: [
+        [3, 0.5, 0.3, 0.2],
+        [4, 0.5, 0.3, 0.2],
+      ],
+    });
+    expect(faceIn(heads, { width: 1080, height: 1920 }, 3.4, 3.6)).not.toBeNull();
+    expect(faceIn(heads, { width: 1080, height: 1920 }, 6, 7)).toBeNull();
+    expect(fingersSaid(heads)).toBe("");
+  });
+});
+
+describe("asks.jsonl", () => {
+  it("keeps a call that failed, with what was said", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const asker: Asker = {
+        ask: async () => {
+          throw new AskError("service_error", "the Auto service answered 404: not found");
+        },
+      };
+      await expect(
+        asked(asker, "run", dir, "plan", { job: "plan", parts: [] }, async (given) => given),
+      ).rejects.toBeInstanceOf(AskError);
+      const line = JSON.parse(readFileSync(join(dir, "asks.jsonl"), "utf8").trim());
+      expect(line).toMatchObject({ job: "plan", attempt: 0, ok: false, error: "service_error" });
+      expect(line.said).toContain("404");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wordsOf", () => {
+  it("waits for the app's own transcript before transcribing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const clip = { path: join(dir, "c.mp4"), sound: true } as Clip;
+      setTimeout(
+        () =>
+          writeFileSync(
+            join(dir, "c.transcript.json"),
+            JSON.stringify([{ text: "hi", start: 0.1, end: 0.4 }]),
+          ),
+        300,
+      );
+      const words = await wordsOf(
+        dir,
+        clip,
+        join(dir, "kept.json"),
+        async () => {
+          throw new Error("transcribed");
+        },
+        5,
+      );
+      expect(words.map((w) => w.text)).toEqual(["hi"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Work.checked", () => {
+  it("checks a plan file again only when it has changed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const work = await Work.create(dir, {
+        project: dir,
+        library: dir,
+        clip: "c.mp4",
+        run_id: "r",
+      });
+      let checks = 0;
+      const check = async (given: Json) => {
+        checks += 1;
+        return [{ id: String(objectOf(given).id) }] as unknown as Placed[];
+      };
+      writeFileSync(join(dir, "auto-plan-1.json"), JSON.stringify({ id: "a" }));
+      await work.checked("auto-plan-1.json", check);
+      await work.checked("auto-plan-1.json", check);
+      expect(checks).toBe(1);
+      writeFileSync(join(dir, "auto-plan-1.json"), JSON.stringify({ id: "b" }));
+      const made = await work.checked("auto-plan-1.json", check);
+      expect(checks).toBe(2);
+      expect(made[0]?.id).toBe("b");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("BodyReader.read", () => {
+  it("reads one stretch at a time", async () => {
+    const reader = new BodyReader();
+    let open = 0;
+    let most = 0;
+    (reader as unknown as { readNow: () => Promise<unknown> }).readNow = async () => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((done) => setTimeout(done, 10));
+      open -= 1;
+      return { hands: [], pose: [] };
+    };
+    await Promise.all(Array.from({ length: 5 }, (_, k) => reader.read("c.mp4", k, k + 1, 5)));
+    expect(most).toBe(1);
+  });
+});
+
+describe("placements with a finger effect on seconds the hands cannot be read on", () => {
+  it("refuses with the fault in the seconds, for the model to put right", async () => {
+    const count: Effect = {
+      id: "count",
+      name: "Count",
+      folder: "",
+      meta: { follows: { label: { of: "index" } } },
+      skill: "",
+      template: "",
+      slots: [],
+      needs: [],
+      min: 1,
+      usual: 2,
+      max: 5,
+    };
+    const work = {
+      clip: async () => ({ path: "c.mp4", seconds: 20, width: 1920, height: 1080 }),
+      words: async () => [],
+      effects: async () => new Map([["count", count]]),
+      shots: async () => [],
+      styles: async () => [],
+      preset: null,
+      handsIn: async () => {
+        throw new Error("the body is read 15 s at a time at 5 frames a second");
+      },
+    } as unknown as Work;
+    const given = { placements: [{ effect: "count", start: 12, end: 10 }] };
+    const thrown = await placements(given, work, true).catch((err: unknown) => err);
+    expect(thrown).toBeInstanceOf(Refused);
+    expect(String((thrown as Error).message)).toContain("outside the clip");
   });
 });

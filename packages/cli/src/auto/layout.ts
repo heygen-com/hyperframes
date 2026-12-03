@@ -1,6 +1,6 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -267,10 +267,30 @@ const wrapped = (p: Placed, inside: string) =>
   `      <div id="auto-${p.id}-wrap" style="position: absolute; inset: 0; pointer-events: none">\n        ${inside}\n      </div>`;
 
 /** The effects there are so far, and the captions, on the timeline. Returns how many captions. */
+const captionsKept = new WeakMap<
+  Work,
+  { key: string; laid: Promise<{ rows: string[]; count: number }> }
+>();
+
+function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
+  const preset = work.preset;
+  const picked = preset ? "captions.json" : "chosen.json";
+  const key = JSON.stringify([
+    all.map((p) => [p.id, p.effect.id, p.start, p.end]),
+    work.has(picked) ? readFileSync(work.file(picked), "utf8") : null,
+  ]);
+  const kept = captionsKept.get(work);
+  if (kept?.key === key) return kept.laid;
+  const laid = preset ? laidCaptions(preset, all, work) : laidPlanned(all, work);
+  captionsKept.set(work, { key, laid });
+  laid.catch(() => captionsKept.delete(work));
+  return laid;
+}
+
 export async function layLive(given: Live[], all: Placed[], work: Work): Promise<number> {
   const clip = await work.clip();
   const preset = work.preset;
-  const captions = preset ? await laidCaptions(preset, all, work) : await laidPlanned(all, work);
+  const captions = await captionsOf(all, work);
   const rows = [...given]
     .sort((a, b) => a.p.start - b.p.start)
     .map(({ p }) =>

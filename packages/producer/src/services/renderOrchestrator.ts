@@ -237,7 +237,7 @@ import {
   pickAutoGpuModeFromCalibration,
   runCaptureCalibration,
   settleAutoGpuChoice,
-  selectCaptureCalibrationFrames,
+  selectCaptureCalibrationFramesToPrepare,
   shouldCalibrateSoftwareGpu,
 } from "./render/captureCost.js";
 import { gpuChoiceStore, readGpuChoice, writeGpuChoice } from "./render/gpuChoice.js";
@@ -4489,7 +4489,7 @@ async function executeRenderPipeline(input: {
       // those here, outside its timing, and removed when it ends however it ends.
       const calibrationFrames = videoFrameWindow
         ? await buildSegmentVideoFrames().forFrames(
-            selectCaptureCalibrationFrames(totalFrames),
+            selectCaptureCalibrationFramesToPrepare(totalFrames),
             "calibration",
           )
         : undefined;

@@ -117,11 +117,14 @@ export async function wordsOf(
   clip: Clip,
   kept: string,
   transcribe: (clip: string) => Promise<void>,
+  waitSeconds = 0,
 ): Promise<Word[]> {
   if (!clip.sound) return [];
   if (isOwnFile(kept)) return wordsIn(kept);
   const beside = `${clip.path.replace(/\.[^.]+$/, "")}.transcript.json`;
   const candidates = [beside, join(project, "transcript.json")];
+  for (let k = 0; k < waitSeconds * 2 && !existsSync(beside); k += 1)
+    await new Promise((done) => setTimeout(done, 500));
   let found = candidates.find((file) => existsSync(file));
   if (!found) {
     await transcribe(clip.path).catch((error: unknown) =>

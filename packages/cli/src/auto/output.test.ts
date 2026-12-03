@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, wordsOf } from "./clip.js";
 import { copyRealTree, folderIn, makeFile, writeProjectFile } from "./output.js";
 import { Refused } from "./refused.js";
@@ -66,6 +67,26 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await made.write("motion.json", "{}");
     await expect(made.noted({ k: "note" })).rejects.toBeInstanceOf(Refused);
     expect(kept()).toBe("kept");
+  });
+
+  it("a call that failed is not logged into a file sharing its data with one outside", async () => {
+    linkSync(join(outside, "kept.txt"), join(work, "asks.jsonl"));
+    const asker: Asker = {
+      ask: async () => {
+        throw new AskError("service_error", "down");
+      },
+    };
+    await expect(
+      asked(asker, "r", work, "plan", { job: "plan", parts: [] }, async (given) => given),
+    ).rejects.toBeInstanceOf(Refused);
+    expect(kept()).toBe("kept");
+  });
+
+  it("a plan read back for its check refuses a link at its name", async () => {
+    writeFileSync(join(outside, "plan.json"), "{}");
+    const made = await Work.create(work, state());
+    symlinkSync(join(outside, "plan.json"), join(work, "auto-plan-1.json"));
+    await expect(made.checked("auto-plan-1.json", async () => [])).rejects.toBeInstanceOf(Refused);
   });
 
   it("a dangling link at the kept transcript is replaced, nothing is made at its target", async () => {

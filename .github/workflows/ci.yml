@@ -22,13 +22,10 @@ on:
         type: boolean
         default: false
   pull_request:
-    # `edited` is required so the workflow re-fires when a PR's base ref is
-    # set back to `main` after a Graphite stack restack momentarily flips
-    # the base off of `main`. Without it, `pull_request` triggers are not
-    # re-evaluated on `base_ref_changed`, leaving required checks skipped
-    # for that head SHA forever.
+    # Any base, so a PR stacked on another PR's branch runs the same checks. `edited` re-fires
+    # them when a restack changes the base: `pull_request` triggers are not re-evaluated on
+    # `base_ref_changed`, which would leave required checks skipped for that head SHA.
     types: [opened, synchronize, reopened, edited]
-    branches: [main]
   push:
     branches: [main]
 
@@ -703,7 +700,11 @@ jobs:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run --filter '@hyperframes/{core,engine}' test
+      - run: bun run --filter '@hyperframes/core' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+      - run: bun run --filter '@hyperframes/engine' test
 
   test-cli:
     name: Test (cli ${{ matrix.shard }}/3)
@@ -745,10 +746,18 @@ jobs:
       - run: bun run generate:catalog
         if: needs.changes.outputs.docs_catalog == 'true'
       - run: node --test packages/share/tests/*.test.mjs
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
       - run: bun run test:scripts
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
-      - run: bun run --filter '@hyperframes/{lint,parsers,studio-server,sdk,player,aws-lambda,gcp-cloud-run,sdk-playground,shader-transitions,inspector}' test
+      - run: bun run --filter '@hyperframes/{lint,parsers,sdk,player,sdk-playground,shader-transitions,inspector}' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+      # gcp-cloud-run reads the same clock from its bunfig.toml: NODE_OPTIONS does not reach `bun test`.
+      - run: bun run --filter '@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}' test
 
   flake-gate:
     name: Flake gate

@@ -403,6 +403,11 @@
   line-height: var(--timeline-clip-band-height);
 }
 
+/* A bare clip (under 8px) draws no name band or picture: it takes the band's colour, so dense tracks read as before. */
+.timeline-clip[data-ladder="bare"]:not(.is-audio) {
+  background: var(--timeline-clip-band-bg);
+}
+
 .timeline-clip:not(.is-audio) .timeline-clip__name {
   flex: 1;
   min-width: 0;
