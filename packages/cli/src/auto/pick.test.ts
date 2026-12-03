@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import type { Json } from "./json.js";
 import type { Effect } from "./library.js";
 import {
   librarySheets,
@@ -46,7 +47,7 @@ it("shows the library in a new order each time it is asked", () => {
 });
 
 it("takes the ids of the moments the pick found, in order, a series' seconds kept together", () => {
-  const given = [
+  const given: Json[] = [
     { series: "steps", at: ["15.4-18.3", "18.8-22.7"], says: "step one, two", ids: ["e3", "nope"] },
     { at: "0.4-2.5", says: "real talk", ids: ["e1", "e3"] },
     { at: "5-6", says: "nothing fits", ids: ["gone"] },
