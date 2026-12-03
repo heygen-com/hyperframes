@@ -65,7 +65,7 @@ describe("an effect's values in its own page", () => {
     expect(style).toContain("#counter{ color:var(--accent);");
   });
 
-  it.each(["red; } body { display:none", "rgba(1,2", '"Inter', ""])(
+  it.each(["red; } body { display:none", "rgba(1,2", '"Inter', "", "red /* note"])(
     "leaves a declaration as it was for a value that would not close: %j",
     (value) => {
       const style = styleOf(composed({ "--accent": value }));
