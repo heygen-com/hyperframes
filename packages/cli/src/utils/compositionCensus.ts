@@ -189,10 +189,10 @@ export function buildCompositionCensus(html: string): CompositionCensus {
     },
     structuralAttributes: {
       clipPath: anyStyle("clip-path", /clip-path\s*:/i),
-      filter: anyStyle("filter", /(^|\s|\{)filter\s*:/i),
+      filter: anyStyle("filter", /(^|[\s{;])filter\s*:/i),
       mixBlendMode: anyStyle("mix-blend-mode", /mix-blend-mode\s*:/i),
-      transform: anyStyle("transform", /(^|\s|\{)transform\s*:/i),
-      mask: anyStyle("mask", /(^|\s|\{)mask\s*:/i),
+      transform: anyStyle("transform", /(^|[\s{;])transform\s*:/i),
+      mask: anyStyle("mask", /(^|[\s{;])mask\s*:/i),
       positionFixed: anyStyleValue("position", /^fixed$/i, /position\s*:\s*fixed/i),
       overflowHidden: anyStyleValue(
         "overflow",
