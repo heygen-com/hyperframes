@@ -2110,17 +2110,18 @@ With `--json`, `run` prints one event per line:
 | `{"type":"beat","seconds":N}` | every 10 s while the run goes on |
 
 The same run in steps, each offline, its input and output files in one work
-folder, for a server that makes the model calls itself:
+folder, for a server that makes the model calls itself. The work folder is
+inside the project; Auto refuses one outside it on every system:
 
 | Step | Reads | Writes |
 | --- | --- | --- |
-| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out work/` | the project | `plan-ask.json` |
-| `auto parts --plan work/plan.json --work work/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
-| `auto place --fit work/fit-<k>.json --work work/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
-| `auto cutout --id <id> --file <webm> --work work/` | a cut-out of `source` | that effect in `index.html` |
-| `auto look --work work/` | the project | `look-ask.json`: one look call per effect |
-| `auto faults --work work/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit work/again-<id>.json` |
-| `auto finish --work work/` | `look.json`, if any | the `done` event |
+| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out .hyperframes/auto/` | the project | `plan-ask.json` |
+| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
+| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per effect |
+| `auto faults --work .hyperframes/auto/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit .hyperframes/auto/again-<id>.json` |
+| `auto finish --work .hyperframes/auto/` | `look.json`, if any | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next

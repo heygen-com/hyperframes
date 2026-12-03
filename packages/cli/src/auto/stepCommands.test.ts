@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -43,20 +43,13 @@ describe("stepOutput", () => {
   });
 
   it("checks the --work folder before looking for its state", async () => {
-    const shared = mkdtempSync(join(tmpdir(), "hf-auto-"));
-    const temp = process.env.TMPDIR;
-    const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
-    process.env.TMPDIR = privateTemp;
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
     try {
-      chmodSync(shared, 0o1777);
       await expect(
-        stepOutput("look", { work: join(shared, "w"), project: join(shared, "p") }, () => {}),
+        stepOutput("look", { work: join(dir, "w"), project: join(dir, "p") }, () => {}),
       ).rejects.toThrow(/is outside the project/);
     } finally {
-      rmSync(privateTemp, { recursive: true, force: true });
-      if (temp === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = temp;
-      rmSync(shared, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

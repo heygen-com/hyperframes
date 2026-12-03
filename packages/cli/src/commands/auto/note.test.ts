@@ -1,10 +1,9 @@
 import { type ArgsDef, type CommandDef, parseArgs } from "citty";
 import { describe, expect, it } from "vitest";
 import { assertKnownFlags, guardSwallowedFlagValues } from "../../utils/reject-unknown-flags.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onLocalDisk, verifiesOutsideFolders } from "../../auto/output.js";
 import { Work } from "../../auto/work.js";
 import cutoutCommand from "./cutout.js";
 import faultsCommand from "./faults.js";
@@ -54,24 +53,19 @@ describe("every step after read takes --project <dir>", () => {
   });
 
   it("opens the work folder on the project given, over the one it was read in", async () => {
-    const temp = process.env.TMPDIR;
-    const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
-    process.env.TMPDIR = privateTemp;
-    const dir = mkdtempSync(join(privateTemp, "hf-auto-"));
+    const project = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const dir = join(project, ".hyperframes", "auto");
+    mkdirSync(dir, { recursive: true });
     try {
       writeFileSync(
         join(dir, "state.json"),
         JSON.stringify({ project: "/was", library: "/lib", clip: "c.mp4", run_id: "r" }),
       );
-      expect((await Work.open(dir, undefined, privateTemp)).state.project).toBe(privateTemp);
-      // Where no folder outside the project can be verified, one there needs --project.
-      if (!verifiesOutsideFolders() || !onLocalDisk(privateTemp))
-        await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
-      else expect((await Work.open(dir)).state.project).toBe("/was");
+      expect((await Work.open(dir, undefined, project)).state.project).toBe(project);
+      // Without --project the folder is checked against the current folder, which does not hold it.
+      await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
     } finally {
-      rmSync(privateTemp, { recursive: true, force: true });
-      if (temp === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = temp;
+      rmSync(project, { recursive: true, force: true });
     }
   });
 });

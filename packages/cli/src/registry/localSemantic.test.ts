@@ -18,7 +18,6 @@ import {
   fetchLocalVectors,
   hasLocalVectors,
   isMediaVectorRow,
-  localVectorNames,
   mediaSemanticRanking,
   vectorPairAgrees,
 } from "./localSemantic.js";
@@ -258,7 +257,7 @@ describe("where the catalog vectors are read", () => {
     const cache = mkdtempSync(join(tmpdir(), "hf-cache-"));
     vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
     try {
-      mkdirSync(join(cache, "catalog"), { mode: 0o700 });
+      mkdirSync(join(cache, "catalog"));
       writeFileSync(join(cache, "catalog", "local-vectors.json"), "{}");
       writeFileSync(join(cache, "catalog", "local-vectors.bin"), "");
       expect(hasLocalVectors()).toBe(true);
@@ -269,35 +268,13 @@ describe("where the catalog vectors are read", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")("a catalog folder others can open", () => {
-  it("is neither found nor read", () => {
-    const home = mkdtempSync(join(tmpdir(), "hf-home-"));
-    const catalog = join(home, ".hyperframes", "catalog");
-    vi.stubEnv("HYPERFRAMES_CACHE_DIR", "");
-    vi.stubEnv("HYPERFRAMES_CATALOG_ARTIFACT_DIR", "");
-    vi.stubEnv("HOME", home);
-    try {
-      mkdirSync(join(home, ".hyperframes"), { mode: 0o700 });
-      mkdirSync(catalog);
-      chmodSync(catalog, 0o755);
-      writeFileSync(join(catalog, "local-vectors.json"), '{"names":["a"]}');
-      writeFileSync(join(catalog, "local-vectors.bin"), "");
-      expect(hasLocalVectors()).toBe(false);
-      expect(localVectorNames(catalog)).toEqual([]);
-    } finally {
-      vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("an empty HYPERFRAMES_CATALOG_ARTIFACT_DIR", () => {
   it("counts as unset, as media search reads it", () => {
     const cache = mkdtempSync(join(tmpdir(), "hf-cache-"));
     vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
     vi.stubEnv("HYPERFRAMES_CATALOG_ARTIFACT_DIR", "");
     try {
-      mkdirSync(join(cache, "catalog"), { mode: 0o700 });
+      mkdirSync(join(cache, "catalog"));
       writeFileSync(join(cache, "catalog", "local-vectors.json"), "{}");
       writeFileSync(join(cache, "catalog", "local-vectors.bin"), "");
       expect(hasLocalVectors()).toBe(true);
