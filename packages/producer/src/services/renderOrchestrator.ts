@@ -1308,7 +1308,7 @@ export function firstFrameWindowMs(probeStartupMs: number | undefined): number {
   return Math.max(FIRST_FRAME_STALL_MS, Math.min(FIRST_FRAME_STALL_CEILING_MS, fromStartup));
 }
 
-/** The no-progress rule that ends every capture stage, even one stuck on a call that never returns. Once
+/** The no-progress rule that ends a capture stage, even one stuck on a call that never returns. Once
  * `totalFrames` have landed the frame count can no longer change, so the stage is judged on the tail budget. */
 export function frameStallRule(
   job: { framesRendered?: number },
