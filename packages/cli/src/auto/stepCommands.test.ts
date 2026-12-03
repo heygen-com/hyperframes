@@ -64,13 +64,15 @@ describe("a work folder outside the project", () => {
 
   it("names --out for a new run", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const elsewhere = mkdtempSync(join(tmpdir(), "hf-elsewhere-"));
     try {
       const state = { project: dir, library: join(dir, "lib"), clip: "c.mp4", run_id: "r" };
-      const message = await refusal(() => Work.create(join(tmpdir(), "hf-elsewhere"), state));
+      const message = await refusal(() => Work.create(join(elsewhere, "work"), state));
       expect(message).toContain(`Leave out --out, or use ${inside(dir)}.`);
       expect(message).not.toContain("--work");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
     }
   });
 
