@@ -1069,6 +1069,12 @@ function timelinesNotFullyReadLine(count: number): string {
   return `${count} timeline${count === 1 ? "" : "s"} not fully read`;
 }
 
+function printNoKeyframes(projectShown: string, comps: SurfacedComposition[]): void {
+  console.log(`${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`);
+  const notFullyRead = comps.reduce((n, cmp) => n + cmp.timelinesNotFullyRead, 0);
+  if (notFullyRead > 0) console.log(c.dim(timelinesNotFullyReadLine(notFullyRead)));
+}
+
 // Print tweens not already shown as part of a trace (a drawn stroke, or its
 // internal pen-up jump).
 function printCompositionTweens(cmp: SurfacedComposition): void {
@@ -1225,12 +1231,8 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
         (n, cmp) => n + cmp.tweens.length + cmp.cssKeyframes.length + cmp.anime.length,
         0,
       );
-      const notFullyRead = shown.reduce((n, cmp) => n + cmp.timelinesNotFullyRead, 0);
       if (total === 0) {
-        console.log(
-          `${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`,
-        );
-        if (notFullyRead > 0) console.log(c.dim(timelinesNotFullyReadLine(notFullyRead)));
+        printNoKeyframes(projectShown, shown);
         return;
       }
       console.log(
@@ -1265,14 +1267,11 @@ function filterCompositionsByRuntime(
   comps: SurfacedComposition[],
   runtime: KeyframesCommandOptions["defaultRuntime"],
 ): SurfacedComposition[] {
-  return comps.map((cmp) => ({
-    ...cmp,
-    tweens: runtime === "gsap" || runtime === "all" ? cmp.tweens : [],
-    traces: runtime === "gsap" || runtime === "all" ? cmp.traces : [],
-    cssKeyframes: runtime === "css" || runtime === "all" ? cmp.cssKeyframes : [],
-    anime: runtime === "anime" || runtime === "all" ? cmp.anime : [],
-    timelinesNotFullyRead: runtime === "gsap" || runtime === "all" ? cmp.timelinesNotFullyRead : 0,
-  }));
+  const keeps = (kind: "gsap" | "css" | "anime") => runtime === kind || runtime === "all";
+  const dropGsap = keeps("gsap") ? {} : { tweens: [], traces: [], timelinesNotFullyRead: 0 };
+  const dropCss = keeps("css") ? {} : { cssKeyframes: [] };
+  const dropAnime = keeps("anime") ? {} : { anime: [] };
+  return comps.map((cmp) => ({ ...cmp, ...dropGsap, ...dropCss, ...dropAnime }));
 }
 
 export default createKeyframesCommand();
