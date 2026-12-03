@@ -22,7 +22,7 @@ import {
   saved,
   SHOTS,
 } from "./layoutFix.js";
-import { fixedBounds } from "./layoutBounds.js";
+import { type Bounded, fixedBounds } from "./layoutBounds.js";
 import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout } from "./layoutKept.js";
 import { madeLive } from "./layout.js";
@@ -371,8 +371,8 @@ export async function editedBy(work: Work, p: Placed, edits: Edit[]): Promise<st
  * its own words moved or made smaller and its own fonts given back, captions under its words moved high then low,
  * words the person covers moved off the head (or hidden when covered less), each looked at again (no model is asked).
  * Then captions under an effect's words move off them, and words past their box or blocks past the frame are put
- * right in code, the last step. What is still past the frame, over more than half the head, or more than half behind
- * the person comes off and its seconds are filled. */
+ * right in code, the last step. What is still past the frame, over more than half the head, more than half behind
+ * the person, or on screen too short a time to read comes off and its seconds are filled. */
 export async function lastGate(work: Work): Promise<{ id: string; reason: string }[]> {
   const live = await placedNow(work);
   if (live.length) {
@@ -398,18 +398,13 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
   const bounded = await work.timed("bounds", () => fixedBounds(work.state.project, placed));
   const dropped: { id: string; reason: string }[] = [];
   for (const p of placed) {
-    const out = bounded.out.get(p.id);
     const head = found.find(
       (one) =>
         one.id === p.id &&
         // Over more than half the head, or words still more than half behind the person after code moved them.
         ((one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED) || one.code === "covered"),
     );
-    const why = out
-      ? `"${out.text}" is still ${out.px} px past the frame after code moved it in and made it smaller`
-      : head
-        ? measured(p, [head])
-        : null;
+    const why = boundsWhy(bounded, p.id, head ? measured(p, [head]) : null);
     if (!why) continue;
     dropped.push({ id: p.id, reason: `on screen, ${why}` });
     takenOff(kept, p.id);
@@ -426,6 +421,46 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
   if (dropped.length) {
     await dropFromHere(work, dropped);
     await filledGaps(work).catch(() => []);
+    dropped.push(...(await fillsGated(work, kept, placed)));
   } else if (over.length || fixed.length) await layHere(work);
   return dropped;
+}
+
+/** Why an effect comes off after code put its bounds right, or null when it stays. */
+function boundsWhy(bounded: Bounded, id: string, head: string | null): string | null {
+  const out = bounded.out.get(id);
+  const crowded = bounded.crowded.get(id);
+  const brief = bounded.brief.get(id);
+  if (out)
+    return crowded
+      ? `"${out.text}" is ${out.px} px past the frame, and moving it in puts ${crowded}`
+      : `"${out.text}" is still ${out.px} px past the frame after code moved it in and made it smaller`;
+  if (head) return head;
+  return brief !== undefined ? `its words are on screen only ${brief} s, too short to read` : null;
+}
+
+/** What filled the gaps passes the same last step: put right in code, or taken off, its seconds left as they are. */
+async function fillsGated(
+  work: Work,
+  kept: Kept,
+  before: Placed[],
+): Promise<{ id: string; reason: string }[]> {
+  const fills = (await placedNow(work)).filter((p) => !before.some((one) => one.id === p.id));
+  if (!fills.length) return [];
+  const bounded = await work.timed("bounds", () => fixedBounds(work.state.project, fills));
+  const off = fills.flatMap((p) => {
+    const why = boundsWhy(bounded, p.id, null);
+    return why ? [{ id: p.id, reason: `on screen, ${why}` }] : [];
+  });
+  for (const { id } of off) takenOff(kept, id);
+  const fixed = [...bounded.rules.keys()].filter((id) => !off.some((one) => one.id === id));
+  for (const id of fixed)
+    kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...(bounded.rules.get(id) ?? [])])];
+  kept.bounds = { ...kept.bounds, ...Object.fromEntries(bounded.rules) };
+  kept.dropped = [...(kept.dropped ?? []), ...off];
+  await saved(work, kept);
+  await restyled(work, fills, fixed);
+  if (off.length) await dropFromHere(work, off);
+  else if (fixed.length) await layHere(work);
+  return off;
 }
