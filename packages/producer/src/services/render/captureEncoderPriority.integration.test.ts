@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { HAS_FFMPEG } from "./frameLevelsTestFixtures.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const INDEX = `<!DOCTYPE html>
 <html lang="en">
@@ -100,7 +100,7 @@ const encoders = (seen: Seen, marker: string) =>
     (child) => child.args.includes(marker) && child.args.includes("libx264"),
   );
 
-describe.skipIf(!HAS_FFMPEG || process.platform !== "linux" || getPriority() >= 19)(
+describe.skipIf(NO_FFMPEG || process.platform !== "linux" || getPriority() >= 19)(
   "encoders fed during capture, in a real render",
   () => {
     let segmented: Seen;

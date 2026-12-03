@@ -11,7 +11,7 @@ import { transcribe } from "./work.js";
 const made: string[] = [];
 afterEach(() => made.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-it("runs the CLI's own transcribe on the clip, writing into the folder it was given", async () => {
+it("runs the CLI's own transcribe on HeyGen's speech model, writing into the folder it was given", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hf-auto-transcribe-")));
   made.push(root);
   const project = join(root, "project");
@@ -38,5 +38,6 @@ writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice
   const args = parseArgs(raw, command.args as ArgsDef);
   expect(args.input).toBe(clip);
   expect(args.dir).toBe(into);
+  expect(args.engine).toBe("heygen");
   expect(cwd).toBe(project);
 });

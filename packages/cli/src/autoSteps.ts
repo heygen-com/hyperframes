@@ -1,7 +1,7 @@
-// `hyperframes auto`'s offline steps on their own, for a sandbox that runs them as one bundled file without the
+// `hyperframes auto`'s local steps on their own, for a sandbox that runs them as one bundled file without the
 // whole CLI: `node auto-steps.mjs <step> [flags]`. Each prints the same JSON object as `hyperframes auto <step>`.
-// Snapshots and transcripts come from a HyperFrames CLI by absolute path: HF_AUTO_CLI, else `hyperframes` from a trusted
-// PATH folder, so pin that CLI beside the bundle. `read` downloads hand and pose tracking on first use: ship it offline.
+// Snapshots and transcripts (HeyGen's, signed in) come from a HyperFrames CLI by absolute path: HF_AUTO_CLI, else
+// `hyperframes` from a trusted PATH folder, so pin it beside the bundle. `read` fetches hand and pose tracking once.
 import "./utils/windowsExeSearch.js";
 import { parseArgs } from "node:util";
 import { childCli } from "./auto/childCli.js";

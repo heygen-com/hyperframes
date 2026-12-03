@@ -10,10 +10,9 @@ import type { ProducerLogger } from "../../../logger.js";
 import { createRenderJob } from "../../renderOrchestrator.js";
 import { collectRenderMedia } from "../../renderMediaCollector.js";
 import { appendVideoAudioFromProbe, runExtractVideosStage } from "./extractVideosStage.js";
+import { NO_FFMPEG } from "../../../__test_utils__/ffmpeg.js";
 
-const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
-
-describe.skipIf(!HAS_FFMPEG)("appendVideoAudioFromProbe", () => {
+describe.skipIf(NO_FFMPEG)("appendVideoAudioFromProbe", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-video-audio-probe-"));
