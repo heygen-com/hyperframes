@@ -29,6 +29,8 @@ const capture = vi.hoisted(() => ({
   blocked: 0,
   probeMs: 0,
   sequentialDead: false,
+  streamSessions: 0,
+  slowFreshSessionMs: 0,
 }));
 
 // The 250 ms memory sampler is a faked interval: left running it is the next timer on every jump.
@@ -137,7 +139,19 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
     ...engine,
     assertConfiguredFfmpegBinariesExist: () => {},
     resolveBrowserGpuMode: async () => "software",
-    createCaptureSession: async () => ({ browserConsoleBuffer: [], options: {} }),
+    createCaptureSession: async () => {
+      capture.streamSessions += 1;
+      if (capture.streamSessions > 1 && capture.slowFreshSessionMs) {
+        await wait(capture.slowFreshSessionMs);
+      }
+      return { browserConsoleBuffer: [], options: {}, id: capture.streamSessions };
+    },
+    // Streaming, one worker: the first session's fourth frame never answers; a fresh session's frames do.
+    captureFrameToBuffer: async (session: { id: number }, index: number) => {
+      if (session.id === 1 && index >= 3) await block(new Promise<never>(() => {}));
+      await wait(1_000);
+      return { buffer: Buffer.from("frame") };
+    },
     initializeSession: async () => {},
     closeCaptureSession: async () => {},
     verifyDiskDrawElementSamples: async () => {},
@@ -278,6 +292,8 @@ function resetCapture(): void {
   capture.blocked = 0;
   capture.probeMs = 0;
   capture.sequentialDead = false;
+  capture.streamSessions = 0;
+  capture.slowFreshSessionMs = 0;
 }
 // A worker's first render pays a one-time start-up cost: tens of ms on an idle host, up to 6 s on a loaded CI
 // runner. One finished render here pays it outside the tests, so each test's 5 s covers only its own rule.
@@ -464,6 +480,21 @@ it("fails a sequential disk capture whose frame Chrome never answers", async () 
   const outcome = startRender();
   await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
   expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+// fails without the fix: the stage rule failed a sequential resume whose fresh session took longer than one window.
+it("lets a one-worker streaming capture resume on a fresh session slower than one stall window", async () => {
+  capture.workerCount = 1;
+  capture.slowFreshSessionMs = 90_000;
+  let streamed = 0;
+  const outcome = startRender((job) => {
+    const frame = /^Streaming frame (\d+)\//.exec(job.currentStage ?? "");
+    if (frame) streamed = Number(frame[1]);
+  }, "mp4");
+  await runFor(3_000 + 70_000 + 90_000 + 40_000 + 10_000, outcome);
+  expect(capture.streamSessions).toBe(2);
+  expect(streamed).toBe(40);
+  expect(outcome()).not.toMatchObject({ code: "RENDER_STAGE_STALLED" });
 });
 
 it("fails an HDR capture that stops, the only attempt it has, and aborts that attempt", async () => {

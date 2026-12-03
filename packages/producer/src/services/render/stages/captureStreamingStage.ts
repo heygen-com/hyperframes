@@ -1291,6 +1291,7 @@ export async function runCaptureStreamingStage(
           resume.from = resume.written;
           resumes++;
           resumed = true;
+          input.openAttempt?.();
         } finally {
           attemptClosed = true;
           // Keep the latest console buffer for success and cleanup-error summaries.
