@@ -5,11 +5,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { getFfprobeBinary, resolveConfig } from "@hyperframes/engine";
+import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
-
-const FFPROBE = getFfprobeBinary();
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const DURATION_SECONDS = 8;
 const FPS = 30;

@@ -27,11 +27,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { getFfprobeBinary, resolveConfig } from "@hyperframes/engine";
+import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
-
-const FFPROBE = getFfprobeBinary();
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const DURATION_SECONDS = 10;
 const SEGMENT_SECONDS = 4;

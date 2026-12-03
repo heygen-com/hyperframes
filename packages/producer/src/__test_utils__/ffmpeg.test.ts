@@ -14,7 +14,7 @@ function skipsWithoutFfmpeg(ci: string | undefined): boolean {
     ["-e", `const g = await import(${JSON.stringify(GUARD)}); console.log(JSON.stringify(g));`],
     { env, encoding: "utf8" },
   );
-  expect(probe.status, probe.stderr).toBe(0);
+  expect(probe.status, probe.error?.message ?? probe.stderr).toBe(0);
   const guard = JSON.parse(probe.stdout);
   expect(guard.HAS_FFMPEG).toBe(false);
   return guard.NO_FFMPEG;

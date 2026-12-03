@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getFfmpegBinary, muxVideoWithAudio } from "@hyperframes/engine";
 import { padOrTrimAudioToVideoFrameCount } from "./audioPadTrim.js";
-import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -41,7 +41,7 @@ describe.skipIf(NO_FFMPEG)("audio pad real-media packet contract", () => {
     dirs.push(dir);
     const input = join(dir, "input.aac");
     const output = join(dir, "normalized.m4a");
-    execFileSync("ffmpeg", [
+    execFileSync(FFMPEG, [
       "-hide_banner",
       "-loglevel",
       "error",
@@ -64,7 +64,7 @@ describe.skipIf(NO_FFMPEG)("audio pad real-media packet contract", () => {
       probeVideoFrameInfo: async () => ({ frameCount: 482, fpsNum: 30, fpsDen: 1 }),
       probeAudioInfo: async () => ({ durationSeconds: 16.04 }),
       runFfmpeg: async (args) => {
-        const p = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args]);
+        const p = spawnSync(FFMPEG, ["-hide_banner", "-loglevel", "error", ...args]);
         return { success: p.status === 0, error: p.stderr?.toString() };
       },
     });
@@ -74,7 +74,7 @@ describe.skipIf(NO_FFMPEG)("audio pad real-media packet contract", () => {
       packets?: Array<{ duration_time?: string }>;
     } = JSON.parse(
       execFileSync(
-        "ffprobe",
+        FFPROBE,
         [
           "-v",
           "error",

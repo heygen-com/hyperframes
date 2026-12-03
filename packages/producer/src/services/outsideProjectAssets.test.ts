@@ -28,7 +28,7 @@ import { createFileServer } from "./fileServer.js";
 import { plan } from "./distributed/plan.js";
 import { materializePlanV2Target, planV2, readPlanV2Manifest } from "./distributed/planV2.js";
 import { toExternalAssetKey } from "../utils/paths.js";
-import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
+import { FFMPEG, NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
 
 const tool = vi.hoisted(() => ({ calls: [] as string[], clip: "" }));
 
@@ -86,7 +86,7 @@ const roots: string[] = [];
 beforeAll(() => {
   if (NO_FFMPEG) return;
   tool.clip = join(mkdtempSync(join(tmpdir(), "hf-outside-clip-")), "clip.mp4");
-  const made = spawnSync("ffmpeg", [
+  const made = spawnSync(FFMPEG, [
     ...["-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=30", "-t", "1"],
     ...["-pix_fmt", "yuv420p", tool.clip],
   ]);
@@ -206,7 +206,7 @@ function privateOutsideProject() {
   writeFileSync(join(ssh, "pic.png"), PNG_1X1);
   copyFileSync(tool.clip, join(ssh, "clip.mp4"));
   const gif = ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=16x16:rate=10", "-t", "0.3"];
-  expect(spawnSync("ffmpeg", [...gif, join(ssh, "anim.gif")]).status).toBe(0);
+  expect(spawnSync(FFMPEG, [...gif, join(ssh, "anim.gif")]).status).toBe(0);
   writeFileSync(join(ssh, "scene.html"), scene);
   writeFileSync(join(shared, "logo.png"), PNG_1X1);
   writeFileSync(join(shared, "notes.txt"), "notes");

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { planV2WithPublisher } from "./planV2.js";
 import type { PlanV2ArtifactPublisher, PlanV2PublishBlob } from "./planV2Publisher.js";
-import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const root = mkdtempSync(join(tmpdir(), "hf-plan-remote-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -37,7 +37,7 @@ describe("plan v2 with a remote project file", () => {
     async () => {
       const clip = join(root, "store", "clip.mp4");
       mkdirSync(join(root, "store"), { recursive: true });
-      const ffmpeg = spawnSync("ffmpeg", [
+      const ffmpeg = spawnSync(FFMPEG, [
         "-nostdin",
         "-v",
         "error",

@@ -8,7 +8,7 @@ import {
   compareAudioEnvelopes,
   computeAudioResidualRmsDb,
 } from "./audioRegression.js";
-import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
+import { FFMPEG, NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
 
 describe("compareAudioEnvelopes", () => {
   it("treats silent-vs-silent audio as a perfect match", () => {
@@ -42,7 +42,7 @@ describe.skipIf(NO_FFMPEG)("computeAudioResidualRmsDb", () => {
       ["sine-880.wav", 880],
     ] as const) {
       const result = spawnSync(
-        "ffmpeg",
+        FFMPEG,
         [
           "-nostdin",
           "-v",
@@ -96,7 +96,7 @@ describe.skipIf(NO_FFMPEG)("computeAudioResidualRmsDb", () => {
       ["silence.wav", "anullsrc=r=48000:cl=stereo:d=1"],
     ] as const) {
       const generated = spawnSync(
-        "ffmpeg",
+        FFMPEG,
         [
           "-nostdin",
           "-v",

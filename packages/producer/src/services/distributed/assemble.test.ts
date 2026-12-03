@@ -41,7 +41,7 @@ import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
 import { assemble, cfrEncodeArgs, cfrRateControlArgs } from "./assemble.js";
 import type { DistributedFormat } from "./shared.js";
-import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 let runRoot: string;
 
@@ -123,7 +123,7 @@ function makeMp4Chunk(outputPath: string, frameCount: number, size = "160x120"):
     "-y",
     outputPath,
   ];
-  const result = spawnSync("ffmpeg", args, { stdio: "pipe" });
+  const result = spawnSync(FFMPEG, args, { stdio: "pipe" });
   if (result.status !== 0) {
     throw new Error(`ffmpeg testsrc chunk failed: ${result.stderr.toString().slice(-400)}`);
   }
@@ -160,7 +160,7 @@ function makeTaggedChunk(outputPath: string, frameCount: number, format: "mov" |
     "-y",
     outputPath,
   ];
-  const result = spawnSync("ffmpeg", args, { stdio: "pipe" });
+  const result = spawnSync(FFMPEG, args, { stdio: "pipe" });
   if (result.status !== 0) {
     throw new Error(`ffmpeg ${format} chunk failed: ${result.stderr.toString().slice(-400)}`);
   }
@@ -169,7 +169,7 @@ function makeTaggedChunk(outputPath: string, frameCount: number, format: "mov" |
 /** Read the provenance tags ffprobe actually reports for `outputPath`. */
 function probeProvenance(outputPath: string): { renderer: string; version: string } | null {
   const result = spawnSync(
-    "ffprobe",
+    FFPROBE,
     ["-v", "error", "-show_entries", "format_tags", "-of", "json", "--", outputPath],
     { stdio: "pipe" },
   );
@@ -182,7 +182,7 @@ function probeProvenance(outputPath: string): { renderer: string; version: strin
 
 /** Generate an AAC audio file of `durationSeconds` of silence. */
 function makeAacAudio(outputPath: string, durationSeconds: number): void {
-  const result = spawnSync("ffmpeg", [
+  const result = spawnSync(FFMPEG, [
     "-v",
     "error",
     "-f",
@@ -209,7 +209,7 @@ function probeStream(
   streamSelector: "v:0" | "a:0",
 ): Record<string, unknown> | null {
   const result = spawnSync(
-    "ffprobe",
+    FFPROBE,
     [
       "-v",
       "error",
@@ -235,7 +235,7 @@ function probeStream(
 /** Per-packet pts, dts, duration, size and payload hash of one stream. */
 function streamPackets(path: string, stream: "v" | "a"): string {
   const result = spawnSync(
-    "ffmpeg",
+    FFMPEG,
     ["-v", "error", "-i", path, "-map", `0:${stream}:0`, "-c", "copy", "-f", "framemd5", "-"],
     { stdio: "pipe" },
   );
@@ -279,7 +279,7 @@ describe("assemble()", () => {
 
   it.skipIf(NO_FFMPEG)("rejects a WAV file in place of the planned M4A sidecar", async () => {
     const { planDir, chunkPaths, audioPath } = buildAudioFixture();
-    const wav = spawnSync("ffmpeg", [
+    const wav = spawnSync(FFMPEG, [
       "-v",
       "error",
       "-y",
@@ -552,7 +552,7 @@ describe("assemble()", () => {
       // total at each exit bounds the peak.
       const diskLog = join(planDir, "disk.log");
       const wrapper = join(runRoot, `ffmpeg-disk-${Date.now()}.sh`);
-      const realFfmpeg = process.env.HYPERFRAMES_FFMPEG_PATH?.trim() || "ffmpeg";
+      const realFfmpeg = FFMPEG;
       writeFileSync(
         wrapper,
         `#!/bin/sh\n"${realFfmpeg}" "$@"\nstatus=$?\ndu -sk '${planDir}' | cut -f1 >> '${diskLog}'\nexit $status\n`,
@@ -584,7 +584,7 @@ describe("assemble()", () => {
       const concatList = join(planDir, "legacy-list.txt");
       writeFileSync(concatList, chunkPaths.map((path) => `file '${path}'`).join("\n"));
       const concatPath = join(planDir, "legacy-concat.mp4");
-      const concat = spawnSync("ffmpeg", [
+      const concat = spawnSync(FFMPEG, [
         ...["-v", "error", "-r", "30", "-f", "concat", "-safe", "0", "-i", concatList],
         ...["-c", "copy", ...renderProvenanceArgs(concatPath), "-y", concatPath],
       ]);
@@ -652,7 +652,7 @@ describe("assemble()", () => {
       // contract is that they're equal and both exactly match the
       // requested rate.
       const probe = spawnSync(
-        "ffprobe",
+        FFPROBE,
         [
           "-v",
           "error",
@@ -769,7 +769,7 @@ describe("assemble()", () => {
       const chunkPath = join(planDir, "chunk-0.webm");
       // Build a real 5-frame webm chunk so the concat step succeeds and
       // the cfr guard is what actually trips.
-      const buildResult = spawnSync("ffmpeg", [
+      const buildResult = spawnSync(FFMPEG, [
         "-v",
         "error",
         "-f",
@@ -795,12 +795,9 @@ describe("assemble()", () => {
         "-y",
         chunkPath,
       ]);
-      if (buildResult.status !== 0) {
-        console.warn(
-          "[assemble.test] skipping cfr-non-mp4 test — libvpx-vp9 not available on this host",
-        );
-        return;
-      }
+      // Off CI, an FFmpeg built without libvpx-vp9 cannot make the chunk; CI's FFmpeg must.
+      if (buildResult.status !== 0 && !process.env.CI) return;
+      expect(buildResult.status).toBe(0);
       let caught: unknown;
       try {
         await assemble(planDir, [chunkPath], null, join(planDir, "out.webm"), { cfr: true });
@@ -842,7 +839,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it.skipIf(NO_FFMPEG)(
+  it(
     "merges png-sequence chunk directories with continuous global numbering",
     () => {
       const chunks: ChunkSliceJson[] = [
@@ -908,7 +905,7 @@ describe("assemble()", () => {
   // while mp4 was silently rescued by faststart's re-mux. Asserting on the
   // assembled file rather than the argv is the point: ffmpeg accepts the
   // metadata flags either way and simply drops the keys.
-  it.each(["mov", "webm"] as const)(
+  it.skipIf(NO_FFMPEG).each(["mov", "webm"] as const)(
     "keeps render provenance on a no-audio %s render",
     async (format) => {
       const chunks: ChunkSliceJson[] = [

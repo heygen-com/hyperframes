@@ -40,7 +40,7 @@ import {
 import { planV2BlobPath } from "./planV2Layout.js";
 import { LocalPlanV2ArtifactPublisher, type PlanV2ArtifactPublisher } from "./planV2Publisher.js";
 import { buildPlanVideosJson, isPlanAudioArtifactPath, type PlanVideosJson } from "./shared.js";
-import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 // Frozen public reader/materializer from base 5e50ac1; execute it rather than imitating its hash rules.
 const legacySource = readFileSync(
@@ -1177,7 +1177,7 @@ describe("Plan v2 planning", () => {
       const stagingParentDir = join(root, "staging");
       mkdirSync(projectDir);
       mkdirSync(stagingParentDir);
-      const silence = spawnSync("ffmpeg", [
+      const silence = spawnSync(FFMPEG, [
         ...["-nostdin", "-v", "error", "-f", "lavfi"],
         ...["-i", "anullsrc=channel_layout=mono:sample_rate=44100", "-t", "1"],
         ...["-c:a", "pcm_s16le", join(projectDir, "silence.wav")],
@@ -1269,7 +1269,7 @@ describe("Plan v2 planning", () => {
       const projectDir = join(root, "project");
       mkdirSync(projectDir);
       // 2.1 s is not a whole number of 1024-sample AAC frames.
-      const tone = spawnSync("ffmpeg", [
+      const tone = spawnSync(FFMPEG, [
         ...["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"],
         ...["-t", "2.1", "-c:a", "pcm_s16le", join(projectDir, "tone.wav")],
       ]);
