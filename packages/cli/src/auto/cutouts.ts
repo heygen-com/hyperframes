@@ -4,9 +4,8 @@
 import { type ChildProcess, execFile } from "node:child_process";
 import { rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { type Clip, cutOf, exec } from "./clip.js";
-import { span } from "./clip.js";
-import { folderIn, makeFile, writeOver } from "./output.js";
+import { type Clip, cutPart, span, storedCut } from "./clip.js";
+import { folderIn, writeOver } from "./output.js";
 import type { Placed } from "./plan.js";
 
 /** How long a job waits after HeyGen took it, from how long new jobs took (one back within `REUSED` was made before): two
@@ -37,6 +36,20 @@ export function cutOutQueue(now = Date.now) {
   };
 }
 
+/** The job's answer with every leg's time in ms: the cut and the trim here, and HeyGen's own legs as it told them. */
+export function timed(stdout: string, cut: number, trim: number): string {
+  let said: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      said = parsed as Record<string, unknown>;
+  } catch {
+    said = { said: stdout.slice(-500) };
+  }
+  const legs = said.ms && typeof said.ms === "object" ? said.ms : {};
+  return JSON.stringify({ ...said, ms: { cut, ...legs, trim } }, null, 2);
+}
+
 let cli: [string, string[]] | null = null;
 
 export const useCli = (command: string, args: string[] = []): void => {
@@ -53,6 +66,10 @@ const TAKEN_MS = 25_000;
 const TAKEN_MB_MS = 1_000;
 const REFUSED_MS = 15_000;
 const MATTE = "matte.webm";
+/** The opening's seconds, cut out before the plan so the first effect never waits and the opening is never empty. */
+export const OPENING_S = 8;
+
+type Seconds = { id: string; start: number; end: number; effect: { name: string } };
 
 export class Cutouts {
   private readonly queue = cutOutQueue();
@@ -74,18 +91,37 @@ export class Cutouts {
     this.children.clear();
   }
 
+  private openingKept: { end: number; made: Promise<string> } | null = null;
+
+  /** The opening's cut-out, asked now: an effect inside its seconds is cut from it. */
+  opening(): Promise<string> {
+    if (!this.openingKept) {
+      const end = Math.min(OPENING_S, this.clip.seconds);
+      const p = { id: "opening", start: 0, end, effect: { name: "the opening" } };
+      this.openingKept = { end, made: this.of(p) };
+    }
+    return this.openingKept.made;
+  }
+
   /** The cut-out of p's seconds: a WebM with alpha, asked once whoever asks. */
-  of(p: Placed): Promise<string> {
+  of(p: Seconds): Promise<string> {
     const kept = join(this.workDir, `cutout-${span(p)}.webm`);
     let one = this.going.get(kept);
     if (!one) {
-      one = this.made(p, kept);
+      const opening = this.openingKept;
+      one =
+        opening && p.id !== "opening" && p.end <= opening.end + 1e-3
+          ? opening.made.then(async (file) => {
+              await cutPart(file, 0, p.start, p.end, kept);
+              return kept;
+            })
+          : this.made(p, kept);
       this.going.set(kept, one);
     }
     return one;
   }
 
-  private async made(p: Placed, kept: string): Promise<string> {
+  private async made(p: Seconds, kept: string): Promise<string> {
     if (
       await stat(kept).then(
         () => true,
@@ -97,13 +133,10 @@ export class Cutouts {
     const at = join(this.workDir, `cut-out-${p.id}`);
     await rm(at, { recursive: true, force: true });
     folderIn(this.workDir, at);
-    const cut = await cutOf(p, this.clip, this.workDir);
-    // A file that does not play holds HeyGen up for a minute before it is refused.
-    const { stderr } = await exec("ffmpeg", ["-v", "error", "-i", cut, "-f", "null", "-"]);
-    if (stderr) throw new Error(`the seconds of ${p.id} do not play: ${stderr.slice(0, 200)}`);
-    await makeFile(join(at, "clip.mp4"), (fresh) =>
-      exec("ffmpeg", ["-v", "error", "-y", "-i", cut, "-c", "copy", fresh]),
-    );
+    const cutFrom = Date.now();
+    const sent = await storedCut(p, this.clip, join(at, "clip.mp4"));
+    const cutMs = Date.now() - cutFrom;
+    const cut = sent.file;
     const size = (await stat(cut)).size / 1e6;
     const from = Date.now();
     const minutes = (t: number) =>
@@ -183,8 +216,9 @@ export class Cutouts {
       await new Promise((go) => setTimeout(go, 4_000));
       return job();
     });
-    await writeOver(join(at, "job.json"), stdout);
-    await rename(join(at, MATTE), kept);
+    const trimFrom = Date.now();
+    await cutPart(join(at, MATTE), sent.start, p.start, p.end, kept);
+    await writeOver(join(at, "job.json"), timed(stdout, cutMs, Date.now() - trimFrom));
     return kept;
   }
 }

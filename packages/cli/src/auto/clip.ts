@@ -333,31 +333,108 @@ export function cutOf(
   return job;
 }
 
+// Re-encoding is the slow part of a cut and every effect asks for its seconds at once: two at a time leaves the CPU to
+// the rest of the run.
+const ENCODES = 2;
+let encoding = 0;
+const waiting: (() => void)[] = [];
+
+async function oneOfFew<T>(run: () => Promise<T>): Promise<T> {
+  if (encoding >= ENCODES) await new Promise<void>((go) => waiting.push(go));
+  encoding += 1;
+  try {
+    return await run();
+  } finally {
+    encoding -= 1;
+    waiting.shift()?.();
+  }
+}
+
 async function cutNow(
   p: { start: number; end: number },
   clip: Clip,
   kept: string,
 ): Promise<string> {
   if (isOwnFile(kept) && (await stat(kept)).size > 0) return kept;
-  await makeFile(kept, (part) =>
-    exec("ffmpeg", [
-      ...[
-        "-v",
-        "error",
-        "-y",
-        "-ss",
-        String(round(p.start)),
-        "-t",
-        String(round(p.end - p.start)),
-        "-i",
-        clip.path,
-      ],
-      ...["-r", String(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16"],
-      ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
-    ]),
+  await oneOfFew(() =>
+    makeFile(kept, (part) =>
+      exec("ffmpeg", [
+        ...[
+          "-v",
+          "error",
+          "-y",
+          "-ss",
+          String(round(p.start)),
+          "-t",
+          String(round(p.end - p.start)),
+          "-i",
+          clip.path,
+        ],
+        ...["-r", String(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"],
+        ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
+      ]),
+    ),
   );
   return kept;
 }
+
+const KEY_BACK = 10;
+const SENT_TAIL = 0.5;
+
+/** The last keyframe at or before `t`, in seconds from the clip's start. */
+export async function keyframeBefore(file: string, t: number): Promise<number> {
+  const { stdout } = await exec("ffprobe", [
+    ...["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags"],
+    ...["-show_entries", "format=start_time", "-read_intervals"],
+    ...[`${Math.max(0, t - KEY_BACK)}%${t + 0.05}`, "-of", "json", file],
+  ]);
+  const read = objectOf(JSON.parse(String(stdout) || "{}"));
+  const zero = Number(objectOf(read.format).start_time ?? 0) || 0;
+  const keys = listOf(read.packets)
+    .map(objectOf)
+    .filter((one) => String(one.flags ?? "").includes("K"))
+    .map((one) => Number(one.pts_time) - zero)
+    .filter((at) => Number.isFinite(at) && at <= t + 1e-3);
+  return keys.length ? round(Math.max(0, Math.max(...keys)), 3) : 0;
+}
+
+/** The clip's seconds as they are stored, from the keyframe at or before `start` to a little past `end`: copied, not
+ * encoded, so it is made at once. Its picture starts at the keyframe, which `start` gives. */
+export async function storedCut(
+  p: { start: number; end: number },
+  clip: Clip,
+  into: string,
+): Promise<{ file: string; start: number }> {
+  const start = await keyframeBefore(clip.path, p.start);
+  await makeFile(into, (part) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", "-ss", String(start), "-i", clip.path],
+      ...["-t", String(round(p.end + SENT_TAIL - start, 3)), "-map", "0:v:0", "-c", "copy"],
+      ...["-an", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", part],
+    ]),
+  );
+  const { stdout } = await exec("ffprobe", [
+    ...["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", into],
+  ]);
+  if (!(Number(String(stdout).trim()) > 0))
+    throw new Error(`the seconds from ${start} s did not copy`);
+  return { file: into, start };
+}
+
+/** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
+export const cutPart = (
+  file: string,
+  fileStart: number,
+  start: number,
+  end: number,
+  into: string,
+) =>
+  exec("ffmpeg", [
+    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
+    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
+    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
+    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
+  ]);
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {

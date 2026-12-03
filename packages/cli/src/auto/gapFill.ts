@@ -2,7 +2,7 @@
 // stretch's key word, where a cut-out of those seconds is already made, so nothing waits for HeyGen; else a title of one
 // line carrying the words said from that key word on. A stretch is never left empty while a title can go in it.
 import { readdirSync } from "node:fs";
-import { exec } from "./clip.js";
+import { cutPart } from "./clip.js";
 import { onGrid } from "./grid.js";
 import { isObject, type JsonObject, listOf, objectOf, round } from "./json.js";
 import { cutoutAt, madeLive } from "./layout.js";
@@ -20,6 +20,9 @@ const PUNCHES = 2;
 const PUNCH_SECONDS = 2.2;
 const LEAD = 0.3;
 const TITLE_WORDS = 4;
+// The opening is never left empty for longer than this, and what fills it lands by OPENS_BY.
+const OPENING_EMPTY = 3;
+const OPENS_BY = 1.5;
 
 export interface Filled extends JsonObject {
   from: number;
@@ -40,7 +43,8 @@ export function gapsOf(
   const out: [number, number][] = [];
   let at = 0;
   for (const row of [...rows].sort((a, b) => a.start - b.start)) {
-    if (row.start - at > longest) out.push([at, row.start]);
+    if (row.start - at > (at === 0 ? Math.min(longest, OPENING_EMPTY) : longest))
+      out.push([at, row.start]);
     at = Math.max(at, row.end);
   }
   if (seconds - at > longest) out.push([at, seconds]);
@@ -78,7 +82,8 @@ function chosenIn(
 ): Chosen | string {
   if (!word) return "nothing is said in it";
   if (punches >= PUNCHES) return `the video has its ${PUNCHES} punch-ins`;
-  const start = onGrid(Math.max(from, word.start - LEAD));
+  const lead = Math.max(from, word.start - LEAD);
+  const start = onGrid(from === 0 ? Math.min(lead, OPENS_BY) : lead);
   const end = onGrid(Math.min(to, start + PUNCH_SECONDS));
   const cut = cutoutHolding(names, start, end);
   return cut
@@ -91,15 +96,6 @@ const nearest = (heads: number[][], t: number): number[] | null =>
     (best, h) => (!best || Math.abs((h[0] ?? 0) - t) < Math.abs((best[0] ?? 0) - t) ? h : best),
     null,
   );
-
-/** The part of a made cut-out that a punch-in's seconds need, as its own file. */
-const trimmed = (work: Work, cut: Chosen["cut"], start: number, end: number, into: string) =>
-  exec("ffmpeg", [
-    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
-    ...["-ss", String(round(start - cut.start, 3)), "-i", work.file(cut.file)],
-    ...["-t", String(round(end - start, 3)), "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"],
-    ...["-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
-  ]);
 
 /** The words said from `word` on, up to `end`, as one line of a title. */
 function lineFrom(words: Word[], word: Word, end: number): string {
@@ -157,7 +153,7 @@ async function addedPart(
 ): Promise<boolean> {
   const p = (await placements([row], work)).made[0];
   if (!p) return false;
-  if (cut) await trimmed(work, cut, p.start, p.end, cutoutAt(work, p));
+  if (cut) await cutPart(work.file(cut.file), cut.start, p.start, p.end, cutoutAt(work, p));
   const parts = await partsOfWork(work);
   await work.write(`auto-plan-${parts.length + 1}.json`, [row]);
   await work.write("parts.json", [
@@ -209,7 +205,12 @@ export async function filledGaps(work: Work): Promise<Filled[]> {
     live.map((one) => one.p),
     clip.seconds,
   )) {
-    const word = keyWordIn(words, key, from, to);
+    const word =
+      from === 0
+        ? (keyWordIn(words, key, 0, Math.min(to, OPENS_BY + 2)) ??
+          words.find((w) => w.start < to) ??
+          null)
+        : keyWordIn(words, key, from, to);
     const gap = { from: round(from, 2), to: round(to, 2), word: word?.text ?? null };
     const chosen = chosenIn(from, to, word, punches, readdirSync(work.dir));
     if (typeof chosen !== "string" && (await punchedIn(work, chosen))) {
