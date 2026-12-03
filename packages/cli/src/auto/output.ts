@@ -2,7 +2,7 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { constants, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { constants, existsSync, lstatSync, mkdirSync, realpathSync, statfsSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -131,7 +131,7 @@ function outsideBase(
   } catch (error) {
     if (error instanceof Refused) return { refusal: error.message };
   }
-  const cache = privateCacheFolder("auto")?.dir;
+  const cache = localCache()?.dir;
   return {
     refusal: `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in ${inProject}${cache ? ` or in ${cache}` : ""}.`,
   };
@@ -146,7 +146,7 @@ function onRealBase(named: string, real: string, dir: string): string | undefine
 
 /** `dir` in Auto's cache folder, which a new work folder makes private where it was found. */
 function inCache(dir: string, make: boolean): string | undefined {
-  const cache = privateCacheFolder("auto");
+  const cache = localCache();
   if (!cache || !holds(cache.dir, dir) || (make && !makePrivate(cache))) return undefined;
   return existsSync(cache.dir) ? onRealBase(cache.dir, realpathSync(cache.dir), dir) : resolve(dir);
 }
@@ -160,6 +160,29 @@ const linkFree = (base: string, dir: string): string => (refuseLinksBelow(base, 
 function ownTemp(): string | undefined {
   if (!existsSync(tmpdir())) return undefined;
   const temp = realpathSync(tmpdir());
-  const own = lstatSync(temp).isDirectory() && !openToOthers(temp);
+  const own = lstatSync(temp).isDirectory() && !openToOthers(temp) && onLocalDisk(temp);
   return own && !foreignWritablePath(temp, temp) ? temp : undefined;
+}
+
+const localCache = () => {
+  const cache = privateCacheFolder("auto");
+  return cache && onLocalDisk(cache.dir) ? cache : undefined;
+};
+
+// statfs magic numbers of local filesystems whose mode is the whole story (ext2/3/4, xfs, btrfs, tmpfs, overlay); on a
+// network mount (NFS, SMB) the mode bits need not be what the server enforces.
+const LOCAL_POSIX = new Set([0xef53, 0x58465342, 0x9123683e, 0x01021994, 0x794c7630]);
+
+/** Whether `dir` (or, while it is missing, the folder it would be made in) and every folder above it are local. */
+function onLocalDisk(dir: string): boolean {
+  try {
+    let at = resolve(dir);
+    while (!existsSync(at)) at = dirname(at);
+    for (at = realpathSync(at); ; at = dirname(at)) {
+      if (!LOCAL_POSIX.has(statfsSync(at).type)) return false;
+      if (dirname(at) === at) return true;
+    }
+  } catch {
+    return false;
+  }
 }
