@@ -145,8 +145,8 @@ const CLASSIC = /^(|text\/javascript|application\/javascript)$/;
 
 /** An inline classic script: no src, and no type or a JavaScript one; a module parses by other rules. */
 const classicScript = (attrs: string): boolean =>
-  !/\bsrc\s*=/i.test(attrs) &&
-  CLASSIC.test(/\btype\s*=\s*["']?([^"'\s>]*)/i.exec(attrs)?.[1]?.toLowerCase() ?? "");
+  !/(?:^|\s)src\s*=/i.test(attrs) &&
+  CLASSIC.test(/(?:^|\s)type\s*=\s*["']?([^"'\s>]*)/i.exec(attrs)?.[1]?.toLowerCase() ?? "");
 
 export function brokenScripts(page: string): string[] {
   const out: string[] = [];

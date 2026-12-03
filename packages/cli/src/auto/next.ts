@@ -82,13 +82,13 @@ async function reset(project: string, dir: string): Promise<void> {
 
 export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
 
-/** The run the work folder is for; null when it has no state. A state that can't be read is not Auto's folder. */
+/** The run the work folder is for; null when it has no state. A state with no run is not Auto's folder. */
 function runIdIn(dir: string): string | null {
   if (!existsSync(join(dir, "state.json"))) return null;
   const state = stateIn(dir);
-  if (!isObject(state))
+  if (!isObject(state) || typeof state.run_id !== "string" || !state.run_id)
     throw new Refused(`${dir} is not an Auto work folder: its state.json is not one Auto wrote.`);
-  return typeof state.run_id === "string" ? state.run_id : "";
+  return state.run_id;
 }
 
 function stateIn(dir: string): unknown {
@@ -119,6 +119,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const dir = workFolderIn(project, resolve(project, args.work));
   // A new run where an earlier run left its folder begins again: none of that run's answers are this one's.
   const before = runIdIn(dir);
+  // Checked by path, then removed by path: a run is one person's or one server's, so nothing swaps it in between.
   if (args.runId && before !== null && before !== args.runId)
     await rm(dir, { recursive: true, force: true });
   if (!existsSync(join(dir, "state.json"))) await begin(args, project, dir);

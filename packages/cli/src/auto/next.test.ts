@@ -76,6 +76,34 @@ describe("nextRound's work folder", () => {
     expect(filesOf(join(at, "assets"))).toEqual(["a.png"]);
   });
 
+  it("refuses --work naming a file, and leaves it", async () => {
+    const at = project();
+    await expect(nextRound({ ...args, work: "index.html", project: at }, () => {})).rejects.toThrow(
+      /is a file/,
+    );
+    expect(existsSync(join(at, "index.html"))).toBe(true);
+  });
+
+  it("refuses the project itself even when it holds a state.json of another run", async () => {
+    const at = project();
+    writeFileSync(join(at, "state.json"), JSON.stringify({ run_id: "r0" }));
+    const before = filesOf(at);
+    await expect(nextRound({ ...args, work: ".", project: at }, () => {})).rejects.toThrow(
+      /project itself/,
+    );
+    expect(filesOf(at)).toEqual(before);
+  });
+
+  it("refuses a folder whose state.json names no run, and keeps its files", async () => {
+    const at = project();
+    writeFileSync(join(at, "compositions", "c.html"), "<div></div>");
+    writeFileSync(join(at, "compositions", "state.json"), "{}");
+    await expect(
+      nextRound({ ...args, work: "compositions", project: at }, () => {}),
+    ).rejects.toThrow(/not an Auto work folder/);
+    expect(filesOf(join(at, "compositions"))).toEqual(["c.html", "state.json"]);
+  });
+
   it("refuses a folder whose state.json Auto did not write", async () => {
     const at = project();
     writeFileSync(join(at, "assets", "state.json"), "not json");
