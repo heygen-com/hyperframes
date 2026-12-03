@@ -30,7 +30,8 @@ import { keptLayout, outside, quietSpans, spotY, withRules } from "./layoutKept.
 import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
-import { figuresHidden, saidNumbers } from "./numbers.js";
+import { editedPage } from "./editFit.js";
+import { PAGE_LEFT } from "./pageText.js";
 import { FILLS, isKind, LOW, OWN_STILLS, THINGS, TITLES } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
@@ -84,8 +85,14 @@ async function trackedFor(
 }
 
 /** The effect's page for this clip: the values that follow a finger, a hand or the face filled from it. Its notes. */
-async function composed(p: Placed, clip: Clip, work: Work, folder: string): Promise<string[]> {
-  const effect = p.effect;
+async function composed(
+  p: Placed,
+  clip: Clip,
+  work: Work,
+  folder: string,
+  page: string,
+): Promise<string[]> {
+  const effect = { ...p.effect, template: page };
   const size = { width: clip.width, height: clip.height };
   const given = keptLayout(work).own_fonts.includes(p.id)
     ? ownFonts(p.params, defaultsOf(effect.template))
@@ -142,7 +149,11 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
     params,
   );
   await writeOver(join(folder, "index.html"), made.html);
-  return [...ridden, ...followed, ...told(effect, made.notes)];
+  // The model edited the page's own words: what compose says of words left to set is the form's, not this page's.
+  const notes = told(effect, made.notes).filter(
+    (note) => !note.startsWith("still the original") && !note.startsWith(PAGE_LEFT),
+  );
+  return [...ridden, ...followed, ...notes];
 }
 
 export interface Live {
@@ -155,13 +166,8 @@ export interface Live {
 export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const clip = await work.clip();
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
-  const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at));
-  const hidden = figuresHidden(
-    p.effect,
-    { ...p.params, ...p.slots },
-    saidNumbers(await work.words()),
-  );
-  if (hidden) notes.push(hidden.note);
+  const edited = await editedPage(work, p);
+  const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at, edited));
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
@@ -171,7 +177,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
         await readFile(join(at, "index.html"), "utf8"),
         work.brand ? brandFaces(work.brand) : "",
       ),
-      [...(keptLayout(work).styled[p.id] ?? []), ...(hidden?.rules ?? [])],
+      keptLayout(work).styled[p.id] ?? [],
     ),
     `auto-${p.id}`,
     `${FOLDER}/${p.id}`,

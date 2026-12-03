@@ -105,7 +105,8 @@ function said(hands: number[][], moves: Move[]): string {
   return `Hands seen, in seconds of the clip: ${shown}. Fast hand moves: ${fast}.`;
 }
 
-const lerp = (a: number[], b: number[], w: number): number[] => a.map((v, i) => v + ((b[i] ?? v) - v) * w);
+const lerp = (a: number[], b: number[], w: number): number[] =>
+  a.map((v, i) => v + ((b[i] ?? v) - v) * w);
 
 /** The read frames between `lo` and `hi`, `w` of the way: each hand of the nearer frame moved in a straight line toward
  * the same side's hand in the other, and the same for each body part; one seen in only one frame stays where it is. */

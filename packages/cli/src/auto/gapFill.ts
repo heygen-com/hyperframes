@@ -5,12 +5,13 @@ import { readdirSync } from "node:fs";
 import { cutPart } from "./clip.js";
 import { onGrid } from "./grid.js";
 import { isObject, type JsonObject, listOf, objectOf, round } from "./json.js";
-import { cutoutAt, madeLive } from "./layout.js";
+import { cutoutAt, type Live, madeLive } from "./layout.js";
 import { FILLED_FILE } from "./layoutKept.js";
 import { placements } from "./placements.js";
 import { type Effect, isKind, TITLES } from "./library.js";
-import { keyWordIn, shownIn } from "./planFill.js";
-import { layHere, partsOfWork, remember } from "./steps.js";
+import { keyWordIn, shownIn, titleRow } from "./planFill.js";
+import { layHere, partsOfWork, planned, remember } from "./steps.js";
+import { fillKindAt, leastFor } from "./count.js";
 import type { Word } from "./words.js";
 import type { Work } from "./work.js";
 
@@ -19,7 +20,6 @@ const PUNCH = "punch-in";
 const PUNCHES = 2;
 const PUNCH_SECONDS = 2.2;
 const LEAD = 0.3;
-const TITLE_WORDS = 4;
 // The opening is never left empty for longer than this, and what fills it lands by OPENS_BY.
 const OPENING_EMPTY = 3;
 const OPENS_BY = 1.5;
@@ -78,10 +78,11 @@ function chosenIn(
   to: number,
   word: Word | null,
   punches: number,
+  most: number,
   names: string[],
 ): Chosen | string {
   if (!word) return "nothing is said in it";
-  if (punches >= PUNCHES) return `the video has its ${PUNCHES} punch-ins`;
+  if (punches >= most) return `the video has its ${most} punch-ins`;
   const lead = Math.max(from, word.start - LEAD);
   const start = onGrid(from === 0 ? Math.min(lead, OPENS_BY) : lead);
   const end = onGrid(Math.min(to, start + PUNCH_SECONDS));
@@ -96,38 +97,6 @@ const nearest = (heads: number[][], t: number): number[] | null =>
     (best, h) => (!best || Math.abs((h[0] ?? 0) - t) < Math.abs((best[0] ?? 0) - t) ? h : best),
     null,
   );
-
-/** The words said from `word` on, up to `end`, as one line of a title. */
-function lineFrom(words: Word[], word: Word, end: number): string {
-  const from = words.indexOf(word);
-  return words
-    .slice(Math.max(0, from), Math.max(0, from) + TITLE_WORDS)
-    .filter((w, k) => k === 0 || w.start < end)
-    .map((w) => w.text)
-    .join(" ")
-    .replace(/[\s,.;:!?…-]+$/u, "");
-}
-
-/** A title of one text line for the stretch, the ones the plan was shown first, none already on the video. */
-export function titleRow(
-  from: number,
-  to: number,
-  word: Word,
-  words: Word[],
-  effects: Effect[],
-  used: Set<string>,
-): JsonObject | null {
-  const start = onGrid(Math.max(from, word.start - LEAD));
-  for (const effect of effects) {
-    const slots = listOf(effect.meta.text_slots).map(String);
-    if (!isKind(effect.id, TITLES) || used.has(effect.id) || slots.length !== 1) continue;
-    const end = onGrid(Math.min(to, start + effect.usual));
-    if (end - start < effect.min - 1e-6) continue;
-    const line = lineFrom(words, word, end);
-    if (line) return { effect: effect.id, start, end, slots: { [slots[0]!]: line } };
-  }
-  return null;
-}
 
 /** The library's effects, those the plan was shown first. */
 async function inShownOrder(work: Work): Promise<Effect[]> {
@@ -189,63 +158,150 @@ export const withFilled = (before: JsonObject[], now: Filled[]): JsonObject[] =>
   ...now,
 ];
 
-/** Fills each long empty stretch it can, and keeps what it did and why in filled.json. */
+interface Filling {
+  work: Work;
+  words: Word[];
+  key: number[][];
+  effects: Effect[];
+  used: Set<string>;
+  /** What is on the video, in time order, for the kinds to take turns. */
+  around: { effect: string; start: number; title: boolean }[];
+  punches: number;
+  /** Punch-ins a fill may still add: the long-stretch fills keep to their two, the floor's are counted by turns. */
+  punchesMost: number;
+}
+
+/** One stretch filled with a punch-in or a title, the kind not the one beside it; what was done, or why nothing. */
 // fallow-ignore-next-line complexity
+async function filledStretch(from: number, to: number, why: string, f: Filling): Promise<Filled> {
+  const word =
+    from === 0
+      ? (keyWordIn(f.words, f.key, 0, Math.min(to, OPENS_BY + 2)) ??
+        f.words.find((w) => w.start < to) ??
+        null)
+      : (keyWordIn(f.words, f.key, from, to) ??
+        f.words.find((w) => w.start >= from && w.start < to) ??
+        null);
+  const gap = { from: round(from, 2), to: round(to, 2), word: word?.text ?? null };
+  const tryPunch = async (): Promise<Filled | string> => {
+    const chosen = chosenIn(from, to, word, f.punches, f.punchesMost, readdirSync(f.work.dir));
+    if (typeof chosen === "string") return chosen;
+    if (!(await punchedIn(f.work, chosen))) return "the punch-in could not be placed";
+    f.punches += 1;
+    f.around.push({ effect: PUNCH, start: chosen.start, title: false });
+    return {
+      ...gap,
+      added: PUNCH,
+      start: chosen.start,
+      end: chosen.end,
+      why: `${why}; a punch-in lands on "${chosen.word.text}"`,
+    };
+  };
+  const tryTitle = async (): Promise<Filled | null> => {
+    const title = word && titleRow(from, to, word, f.words, f.effects, f.used);
+    if (!(title && word && (await addedPart(f.work, title, word.text)))) return null;
+    f.used.add(String(title.effect));
+    f.around.push({ effect: String(title.effect), start: Number(title.start), title: true });
+    return {
+      ...gap,
+      added: String(title.effect),
+      start: Number(title.start),
+      end: Number(title.end),
+      why: `${why}; a title lands on "${word.text}"`,
+    };
+  };
+  let noPunch = "";
+  if (fillKindAt(f.around, from) === "punch") {
+    const punched = await tryPunch();
+    if (typeof punched !== "string") return punched;
+    noPunch = punched;
+    const titled = await tryTitle();
+    if (titled) return { ...titled, why: `${titled.why} (no punch-in: ${noPunch})` };
+  } else {
+    const titled = await tryTitle();
+    if (titled) return titled;
+    const punched = await tryPunch();
+    if (typeof punched !== "string") return punched;
+    noPunch = punched;
+  }
+  return { ...gap, added: null, start: null, end: null, why: `${noPunch}, and no title fits` };
+}
+
+async function fillingOf(work: Work, live: Live[], punchesMost: number): Promise<Filling> {
+  const hasPunch = (await work.effects()).has(PUNCH);
+  return {
+    work,
+    words: await work.words(),
+    key: await work.key(),
+    effects: await inShownOrder(work),
+    used: new Set(live.map((one) => one.p.effect.id)),
+    around: live.map((one) => ({
+      effect: one.p.effect.id,
+      start: one.p.start,
+      title: isKind(one.p.effect.id, TITLES),
+    })),
+    punches: hasPunch ? live.filter((one) => one.p.effect.id === PUNCH).length : punchesMost,
+    punchesMost,
+  };
+}
+
+async function keptFilled(work: Work, filled: Filled[]): Promise<void> {
+  const before = work.has(FILLED_FILE) ? listOf(await work.json(FILLED_FILE)).filter(isObject) : [];
+  await work.write(FILLED_FILE, withFilled(before, filled));
+}
+
+/** Fills each long empty stretch it can, and keeps what it did and why in filled.json. */
 export async function filledGaps(work: Work): Promise<Filled[]> {
   const { live } = await layHere(work);
   const clip = await work.clip();
-  const words = await work.words();
-  const key = await work.key();
-  const hasPunch = (await work.effects()).has(PUNCH);
-  let punches = hasPunch ? live.filter((one) => one.p.effect.id === PUNCH).length : PUNCHES;
-  const used = new Set(live.map((one) => one.p.effect.id));
-  const effects = await inShownOrder(work);
+  const f = await fillingOf(work, live, PUNCHES);
   const filled: Filled[] = [];
   for (const [from, to] of gapsOf(
     live.map((one) => one.p),
     clip.seconds,
-  )) {
-    const word =
-      from === 0
-        ? (keyWordIn(words, key, 0, Math.min(to, OPENS_BY + 2)) ??
-          words.find((w) => w.start < to) ??
-          null)
-        : keyWordIn(words, key, from, to);
-    const gap = { from: round(from, 2), to: round(to, 2), word: word?.text ?? null };
-    const chosen = chosenIn(from, to, word, punches, readdirSync(work.dir));
-    if (typeof chosen !== "string" && (await punchedIn(work, chosen))) {
-      punches += 1;
-      filled.push({
-        ...gap,
-        added: PUNCH,
-        start: chosen.start,
-        end: chosen.end,
-        why: `${round(to - from, 1)} s had no effect after one was taken off; a punch-in lands on "${chosen.word.text}"`,
-      });
-      continue;
-    }
-    const noPunch = typeof chosen === "string" ? chosen : "the punch-in could not be placed";
-    const title = word && titleRow(from, to, word, words, effects, used);
-    if (title && (await addedPart(work, title, word.text))) {
-      used.add(String(title.effect));
-      filled.push({
-        ...gap,
-        added: String(title.effect),
-        start: Number(title.start),
-        end: Number(title.end),
-        why: `${round(to - from, 1)} s had no effect after one was taken off and no punch-in (${noPunch}); a title lands on "${word.text}"`,
-      });
-      continue;
-    }
-    filled.push({
-      ...gap,
-      added: null,
-      start: null,
-      end: null,
-      why: `${noPunch}, and no title fits`,
-    });
+  ))
+    filled.push(
+      await filledStretch(
+        from,
+        to,
+        `${round(to - from, 1)} s had no effect after one was taken off`,
+        f,
+      ),
+    );
+  await keptFilled(work, filled);
+  return filled;
+}
+
+/** A video left under five effects a minute gets one back at each place an effect was taken off, until it has five. */
+export async function flooredGaps(work: Work): Promise<Filled[]> {
+  const { live } = await layHere(work);
+  const least = leastFor((await work.clip()).seconds);
+  if (live.length >= least) return [];
+  const on = live.map((one) => one.p);
+  const off = (await planned(work))
+    .filter((p) => !on.some((one) => one.id === p.id))
+    .sort((a, b) => a.start - b.start);
+  const f = await fillingOf(work, live, Number.POSITIVE_INFINITY);
+  const filled: Filled[] = [];
+  let count = live.length;
+  for (const p of off) {
+    if (count >= least) break;
+    const busy = [...on, ...filled.flatMap((x) => (x.start === null ? [] : [x]))];
+    const next = busy
+      .map((one) => Number(one.start))
+      .filter((t) => t > p.start)
+      .sort((a, b) => a - b)[0];
+    const to = Math.min(p.end, next ?? p.end);
+    if (busy.some((one) => Number(one.start) < to && Number(one.end) > p.start)) continue;
+    const one = await filledStretch(
+      p.start,
+      to,
+      `the video had ${count} effects, under ${least}, after ${p.effect.id} was taken off`,
+      f,
+    );
+    filled.push(one);
+    if (one.added) count += 1;
   }
-  const before = work.has(FILLED_FILE) ? listOf(await work.json(FILLED_FILE)).filter(isObject) : [];
-  await work.write(FILLED_FILE, withFilled(before, filled));
+  await keptFilled(work, filled);
   return filled;
 }

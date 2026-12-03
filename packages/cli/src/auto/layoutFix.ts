@@ -17,14 +17,20 @@ import { keptLayout, LAYOUT_FILE, type Spot, SPOTS } from "./layoutKept.js";
 import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
-import { againOf, coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
+import { coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
+import { editAgainAsk, editedPage, samplesOf } from "./editFit.js";
+import { saidNumbers } from "./numbers.js";
+import { imagePart, type Ask } from "./read.js";
+import type { Heard } from "./layoutShown.js";
+import type { Word } from "./words.js";
+import { existsSync } from "node:fs";
 import { facesCut } from "./layoutFrame.js";
 import { faceIn } from "./said.js";
 import { coveredOf } from "./layoutCovered.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
-import { layHere } from "./steps.js";
+import { editContextOf, layHere, partsOfWork } from "./steps.js";
 import type { Work } from "./work.js";
 
 // Forehead to nose: a card on the chin line or a frame drawn round the head leaves the face readable; one across the eyes does not.
@@ -47,7 +53,8 @@ export interface LayoutDone {
 const nearFace = (p: Placed) =>
   (kindOf(p.effect.id) === TITLES || kindOf(p.effect.id) === THINGS) && !FILLS.has(p.effect.id);
 
-const momentOf = (p: Placed): Moment => ({
+const momentOf = (p: Placed, words: Word[]): Moment => ({
+  heard: heardIn(p, words),
   id: p.id,
   start: p.start,
   end: p.end,
@@ -55,6 +62,17 @@ const momentOf = (p: Placed): Moment => ({
   pictured: nearFace(p),
   effect: p.effect.id,
 });
+
+/** What is said in an effect's seconds, a little either side, and its template's own sentences. */
+function heardIn(p: Placed, words: Word[]): Heard {
+  const near = words.filter((w) => w.end > p.start - 1 && w.start < p.end + 1);
+  const said = near.map((w) => w.text).join(" ");
+  return {
+    samples: samplesOf(p.effect.template, said),
+    figures: saidNumbers(near),
+    words: said.toLowerCase(),
+  };
+}
 
 export const byEffect = (found: Finding[], code: Finding["code"]) => {
   const out = new Map<string, Finding[]>();
@@ -65,15 +83,18 @@ export const byEffect = (found: Finding[], code: Finding["code"]) => {
 
 /** The fit's call again for one effect, told what the layout check saw. */
 export async function againAsk(work: Work, p: Placed, found: Finding[]): Promise<Again | null> {
-  const again = await againOf(work, p.id, (values) => [
-    {
-      text: `This was laid out and ${p.id} (${p.effect.id}) does not fit the frame: ${said(found)}. The values were:\n${values}\nAnswer with one object, {"params": {...}, "slots": {...}}, holding only the values that change so its text stays inside the frame and inside the box it sits in, and it keeps off the face.`,
-    },
-  ]);
-  if (!again) return null;
+  const k = (await partsOfWork(work)).findIndex((rows) => rows.some((row) => row.id === p.id));
+  if (k < 0) return null;
+  const context = await (await editContextOf(work))(p);
+  const text = editAgainAsk(p, context, await editedPage(work, p), said(found));
+  const shot = join(work.file(SHOTS), `${p.id}.held.jpg`);
+  const ask: Ask = {
+    job: "fit",
+    parts: [{ text }, ...(existsSync(shot) ? [await imagePart(shot)] : [])],
+  };
   const name = `layout-ask-${p.id}.json`;
-  await work.write(name, JSON.stringify(again.ask));
-  return { id: p.id, part: again.part, ask: work.file(name) };
+  await work.write(name, JSON.stringify(ask));
+  return { id: p.id, part: k + 1, ask: work.file(name) };
 }
 
 export async function restyled(work: Work, placed: Placed[], ids: Iterable<string>): Promise<void> {
@@ -106,7 +127,13 @@ export async function checkedNow(
   browser?: PrelaunchedBrowser,
 ): Promise<Checked> {
   const shots = work.file(SHOTS);
-  const result = await checkLayout(work.state.project, ps.map(momentOf), shots, browser);
+  const words = await work.words();
+  const result = await checkLayout(
+    work.state.project,
+    ps.map((p) => momentOf(p, words)),
+    shots,
+    browser,
+  );
   const faced = Date.now();
   const clip = await work.clip();
   const motion = await work.motion();
@@ -140,7 +167,15 @@ export async function checkedNow(
 
 export const misplaced = (found: Finding[]) => {
   const out = byEffect(found, "out_of_place");
-  for (const code of ["face", "face_cut", "overlap", "covered"] as const)
+  for (const code of [
+    "face",
+    "face_cut",
+    "overlap",
+    "covered",
+    "sample",
+    "unsaid",
+    "blank",
+  ] as const)
     for (const [id, more] of byEffect(found, code)) out.set(id, [...(out.get(id) ?? []), ...more]);
   return out;
 };

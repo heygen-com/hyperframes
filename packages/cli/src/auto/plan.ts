@@ -3,6 +3,7 @@
 // is refused with the reason, for the plan to be asked again.
 import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
+import { mostFor } from "./count.js";
 import { onGrid } from "./grid.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Word } from "./words.js";
@@ -10,7 +11,6 @@ import type { Word } from "./words.js";
 const KEY_WORDS = 3;
 const KEY_SHARE = 0.3;
 const PAUSE = 0.5;
-export const A_MINUTE = [6, 8] as const;
 export const EMPTY_SECONDS = 10;
 const EMPTY_MOST = 15;
 const OPENS_BY = 1.5;
@@ -52,9 +52,6 @@ export function stylesFrom(given: Json): Style[] {
       }),
     }));
 }
-
-export const mostFor = (seconds: number): number =>
-  Math.max(1, Math.round((A_MINUTE[1] * seconds) / 60));
 
 export const planText = (styles: Style[], own?: string): string =>
   [
