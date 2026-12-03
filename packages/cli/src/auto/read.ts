@@ -1,7 +1,8 @@
 // Step read: what the clip says and shows, and every effect with when to use it, as the plan call's input.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, sheet } from "./clip.js";
 import { KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import {
@@ -36,7 +37,15 @@ export const imagePart = async (file: string): Promise<AskPart> => ({
 });
 
 /** The plan call's input, written to plan-ask.json. */
-export async function readStep(work: Work, note = ""): Promise<{ ask: string; seconds: number }> {
+async function brandRead(work: Work, note: string) {
+  const { rest, block } = brandIn(note);
+  if (!block || work.preset) await rm(work.file(BRAND_FILE), { force: true });
+  else await work.write(BRAND_FILE, { block });
+  return { rest, brand: block && !work.preset ? brandOf(work.state.project, block) : null };
+}
+
+export async function readStep(work: Work, given = ""): Promise<{ ask: string; seconds: number }> {
+  const { rest: note, brand } = await brandRead(work, given);
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
   const [words, at, motion, shots] = await Promise.all([
@@ -94,7 +103,7 @@ export async function readStep(work: Work, note = ""): Promise<{ ask: string; se
     `Auto: effects across the whole of ${clip.src} (${clip.seconds} s, ${clip.width}x${clip.height}), chosen for the person.`,
     `A clip this long carries about ${about} effects, at most ${mostFor(clip.seconds)}; they may not overlap. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word, a zoom or a small card keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
     `Choose with your eyes as well as your ears: ${looks.length} sheets show each effect at two moments. An effect need not mean what its film meant. Take it for what it looks like or for one thing in it (the chat box, the clock, the switch, the newspaper, the post, the call, the keyboard, the phones) when that thing fits what is said even loosely: a list is a Reminders card, a question somebody asked is a comment or a call, a claim is a headline, an amount is a chart or a wall of clips, waiting or routine is a clock, a change is a switch. "When to use" is advice about meaning; what it says about room in the frame (a covered face, no empty wall, too many words) holds.`,
-    planText(await work.styles()),
+    planText(await work.styles(), brand ? brandPlanText(brand, await work.styles()) : undefined),
     `Make it a mix of the four kinds below: about a third titles, a third things, at most ${Math.round(TAKEOVER_SHARE * 100)} of 100 takeovers and never two in a row, a camera move now and then. Each effect once (again only ${AGAIN_SECONDS} s later), or as often as its series asks. Take the ones that can wear the style you chose. The first 3 s and the last line each carry one.`,
     fullPlan(EMPTY_SECONDS, words[0]?.start ?? 0),
     note.trim() &&
