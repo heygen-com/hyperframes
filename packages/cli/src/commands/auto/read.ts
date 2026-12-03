@@ -13,7 +13,7 @@ export default defineCommand({
   meta: {
     name: "read",
     description:
-      "Read the clip (words, stills, hands and head, shots) and write plan-ask.json: the plan call's input. Offline",
+      "Read the clip (words, stills, hands and head, shots) and write plan-ask.json: the plan call's input. The words come from a transcript beside the clip, else from HeyGen's speech model (the audio is sent to HeyGen and billed)",
   },
   args: {
     clip: {

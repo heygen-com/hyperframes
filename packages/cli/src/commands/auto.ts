@@ -3,7 +3,7 @@ import type { Example } from "./_examples.js";
 
 export const examples: Example[] = [
   [
-    "Read a project's clip for the plan call (offline)",
+    "Read a project's clip for the plan call (sends the audio to HeyGen to transcribe when no transcript is beside it)",
     "hyperframes auto read clip.mp4 --library .hyperframes/effects --out .hyperframes/auto",
   ],
   [
@@ -32,7 +32,7 @@ export default defineCommand({
   meta: {
     name: "auto",
     description:
-      "Effects and captions across a talking-head clip, chosen for it: offline steps around the plan, fit and look model calls",
+      "Effects and captions across a talking-head clip, chosen for it: local steps around the plan, fit and look model calls; the clip is transcribed on HeyGen",
   },
   subCommands,
 });

@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
 import { deflateSync } from "node:zlib";
 import {
   extractMediaMetadata,
@@ -28,6 +27,7 @@ import {
 } from "./captureHdrResources.js";
 import type { CompositionMetadata } from "../shared.js";
 import { EncoderInterruptedError } from "../encoderInterruption.js";
+import { NO_FFMPEG } from "../../../__test_utils__/ffmpeg.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -43,8 +43,6 @@ function ffmpegResult(success: boolean): RunFfmpegResult {
     terminationReason: "exit",
   };
 }
-
-const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
 
 /**
  * A mock FFmpeg: answers the first-frame probe and fills each extraction's output with its frames,
@@ -329,7 +327,7 @@ describe("resolveHdrExtractionWindow", () => {
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("raw HDR held tails on sparse-timestamp sources", () => {
+describe.skipIf(NO_FFMPEG)("raw HDR held tails on sparse-timestamp sources", () => {
   const fixtureDir = mkdtempSync(join(tmpdir(), "hf-hdr-sparse-held-tail-"));
   const cfrFixture = join(fixtureDir, "sub-1fps-cfr.mp4");
   const vfrFixture = join(fixtureDir, "sparse-vfr.mp4");
@@ -830,7 +828,7 @@ describe("extractHdrVideoFrames loop frame count", () => {
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("raw HDR windows past the first (#6556)", () => {
+describe.skipIf(NO_FFMPEG)("raw HDR windows past the first (#6556)", () => {
   async function leaseAll(src: string, end: number, dir: string) {
     const video = hdrVideo("counter", { src, start: 0, end });
     const fixture = hdrExtractionFixture([video], join(dir, "frames"));
