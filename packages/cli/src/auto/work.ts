@@ -250,7 +250,7 @@ export async function transcribe(project: string, clip: string, into: string): P
   const [command, args] = selfCommand(["transcribe", clip, "--dir", into, "--engine", "heygen"]);
   await execFileAsync(command, args, {
     cwd: project,
-    timeout: 600_000,
+    timeout: 660_000,
     maxBuffer: 64 * 1024 * 1024,
   });
 }
