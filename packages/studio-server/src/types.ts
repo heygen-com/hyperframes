@@ -141,6 +141,8 @@ export interface StudioApiAdapter {
 
   loadSharp?: () => Promise<typeof import("sharp").default>;
 
+  outsideAssetsAllowed?: (projectDir: string) => boolean | Promise<boolean>;
+
   /** Lint a single HTML string. */
   lint(
     html: string,
@@ -227,6 +229,7 @@ export interface StudioApiAdapter {
      * the same channel `hyperframes render --variables` uses.
      */
     variables?: Record<string, unknown>;
+    range?: import("./helpers/renderRange.js").RenderRange;
     useGpu?: boolean;
     /**
      * Telemetry id of the browser user who triggered the render. Lets the

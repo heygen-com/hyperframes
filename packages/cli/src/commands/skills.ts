@@ -1,13 +1,13 @@
 import { runsWithoutInstallPrompt } from "../utils/appleStubs.js";
 import { setCommandExitCode, CliResultSignal } from "../utils/commandResult.js";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
 import { execFileSync, spawn } from "node:child_process";
-import { homedir, tmpdir } from "node:os";
-import { existsSync } from "node:fs";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { diag } from "../ui/diagnostics.js";
 import { buildNpxCommand } from "../utils/npxCommand.js";
+import { privateHomeFolder } from "../utils/homeCliCommand.js";
 import { VERSION } from "../version.js";
 import { NO_UPDATE_NOTICE, withMeta } from "../utils/updateCheck.js";
 import {
@@ -23,7 +23,7 @@ import {
   type SkillDiff,
   type SkillsCheckResult,
 } from "../utils/skillsManifest.js";
-import { mirrorGlobalSkills } from "../utils/skillsMirror.js";
+import { EXTRA_GLOBAL_SKILL_DIRS, mirrorGlobalSkills } from "../utils/skillsMirror.js";
 import { invalidateSkillsCache } from "../utils/skillsUpdateCheck.js";
 import { trackSkillsInstallSkipped } from "../telemetry/events.js";
 import type { Example } from "./_examples.js";
@@ -31,23 +31,42 @@ import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { projectCopyHint } from "../utils/projectCopyHint.js";
 
 export const examples: Example[] = [
-  ["Install all HyperFrames skills", "hyperframes skills"],
+  ["Install every HyperFrames skill, core and on-demand", "hyperframes skills"],
   ["Check whether installed skills are up to date", "hyperframes skills check"],
   ["Check, machine-readable (for agents / CI)", "hyperframes skills check --json"],
-  ["Update the core set + everything already installed", "hyperframes skills update"],
-  ["Also install one on-demand skill", "hyperframes skills update slideshow"],
+  [
+    "Refresh the core set (hyperframes, hyperframes-cli, hyperframes-registry, media-use) and every skill already installed",
+    "hyperframes skills update",
+  ],
+  [
+    "Also install on-demand skills (figma, slideshow, remotion-to-hyperframes)",
+    "hyperframes skills update figma slideshow",
+  ],
 ];
 
 // The install is global, so npm never reads the project's node_modules or .npmrc.
-function npxCwd(): string {
-  const home = homedir();
-  return existsSync(home) ? home : tmpdir();
+// npm reads configuration and packages from the folder it starts in, so it only
+// starts in a home folder the effective user owns and no other account can write.
+function npxCwd(): string | undefined {
+  const home = privateHomeFolder("The skills install");
+  return "cwd" in home ? home.cwd : undefined;
+}
+
+function npxFolderProblem(): string {
+  const home = privateHomeFolder("The skills install");
+  return "reason" in home ? home.reason : "";
+}
+
+function hasPrivateNpxFolder(): boolean {
+  return npxCwd() !== undefined;
 }
 
 function hasNpx(): boolean {
+  const cwd = npxCwd();
+  if (!cwd) return false;
   const npx = buildNpxCommand(["--version"]);
   try {
-    execFileSync(npx.command, npx.args, { stdio: "ignore", timeout: 5000, cwd: npxCwd() });
+    execFileSync(npx.command, npx.args, { stdio: "ignore", timeout: 5000, cwd });
     return true;
   } catch {
     return false;
@@ -70,6 +89,8 @@ function hasGit(): boolean {
 }
 
 function spawnNpx(args: string[]): Promise<void> {
+  const cwd = npxCwd();
+  if (!cwd) return Promise.reject(new Error(npxFolderProblem()));
   const npx = buildNpxCommand(args);
   return new Promise((resolve, reject) => {
     const child = spawn(npx.command, npx.args, {
@@ -83,7 +104,7 @@ function spawnNpx(args: string[]): Promise<void> {
       // path that bypasses the laggy skills.sh blob — see GLOBAL_INSTALL_ARGS_TAIL),
       // which is heavier than the blob fetch, so allow more headroom.
       timeout: 300_000,
-      cwd: npxCwd(),
+      cwd,
       env: {
         ...process.env,
         // GH #316 — the upstream `skills` CLI shells out to `git clone`. When
@@ -212,12 +233,19 @@ const SKILLS_TOOLING: ReadonlyArray<{
   report: () => void;
 }> = [
   {
+    has: hasPrivateNpxFolder,
+    error: () => `Cannot install AI coding skills: ${npxFolderProblem()}`,
+    reason: "home_folder_not_private",
+    report: () =>
+      clack.log.warn(c.warn(terminalText(`Skipping AI coding skills: ${npxFolderProblem()}`))),
+  },
+  {
     has: hasNpx,
     error: () => `npx not found. Install Node.js and retry.${projectCopyHint("npx")}`,
     reason: "npx_missing",
     report: () =>
       clack.log.error(
-        c.error(`npx not found. Install Node.js and retry.${projectCopyHint("npx")}`),
+        c.error(terminalText(`npx not found. Install Node.js and retry.${projectCopyHint("npx")}`)),
       ),
   },
   {
@@ -228,7 +256,11 @@ const SKILLS_TOOLING: ReadonlyArray<{
     // Skip cleanly rather than letting the upstream clone dump a noisy
     // multi-line `spawn git ENOENT` / "Installation failed" abort.
     report: () =>
-      console.log(c.dim(`Skipping AI coding skills: git not available.${projectCopyHint("git")}`)),
+      console.log(
+        c.dim(
+          terminalText(`Skipping AI coding skills: git not available.${projectCopyHint("git")}`),
+        ),
+      ),
   },
 ];
 
@@ -254,7 +286,9 @@ function sanitizeSelection(selection: SkillSelection): SkillSelection | null {
   if (selection === "*") return selection;
   const rejected = selection.filter((n) => !PLAIN_SKILL_NAME.test(n));
   if (rejected.length) {
-    clack.log.warn(c.warn(`Skipping unexpected skill name(s): ${rejected.join(", ")}`));
+    clack.log.warn(
+      c.warn(terminalText(`Skipping unexpected skill name(s): ${rejected.join(", ")}`)),
+    );
   }
   const safe = selection.filter((n) => PLAIN_SKILL_NAME.test(n));
   return safe.length > 0 ? safe : null;
@@ -414,7 +448,7 @@ export async function updateSkills(
       `Unknown skill(s): ${unknown.join(", ")}. ` +
       `Available: ${[...manifestNames].sort().join(", ")}`;
     if (strict) throw new Error(message);
-    clack.log.warn(c.warn(message));
+    clack.log.warn(c.warn(terminalText(message)));
   }
 
   const targets = manifestSkills.filter(
@@ -467,7 +501,7 @@ function verifyInstalled(names: readonly string[], opts: { strict: boolean; cwd?
   if (absent.length === 0) return;
   const message = `Skill(s) still missing after install: ${absent.join(", ")}`;
   if (opts.strict) throw new Error(message);
-  clack.log.warn(c.warn(message));
+  clack.log.warn(c.warn(terminalText(message)));
 }
 
 /**
@@ -506,7 +540,7 @@ async function updateSkillsOffline(
   if (unknown.length > 0) {
     const message = `Skill(s) owned by another publisher: ${unknown.join(", ")}. Leaving them unchanged.`;
     if (opts.strict) throw new Error(message);
-    clack.log.warn(c.warn(message));
+    clack.log.warn(c.warn(terminalText(message)));
   }
   const targets = [...new Set([...requested, ...FALLBACK_CORE_SKILLS])].filter(
     (name) => !foreign.has(name),
@@ -518,7 +552,7 @@ async function updateSkillsOffline(
     c.dim(
       absent.length === 0
         ? "Skills freshness check unavailable (offline?) — installed skills found, continuing without a refresh."
-        : `Skills freshness check unavailable (offline?) — attempting a blind install of: ${absent.join(", ")}`,
+        : `Skills freshness check unavailable (offline?) — attempting a blind install of: ${terminalText(absent.join(", "))}`,
     ),
   );
 
@@ -553,7 +587,7 @@ function printSkillSection(
   if (!items.length) return;
   console.log();
   console.log(`  ${color(title)}`);
-  for (const s of items) console.log(`    ${color(`${mark} ${s.name}`)}`);
+  for (const s of items) console.log(`    ${color(`${mark} ${terminalText(s.name)}`)}`);
 }
 
 function renderCheck(result: SkillsCheckResult): void {
@@ -569,7 +603,9 @@ function renderCheck(result: SkillsCheckResult): void {
     return;
   }
 
-  console.log(`  ${c.bold("Location")}  ${c.dim(result.location)} ${c.dim(`(${result.agent})`)}`);
+  console.log(
+    `  ${c.bold("Location")}  ${c.dim(terminalText(result.location))} ${c.dim(`(${terminalText(String(result.agent))})`)}`,
+  );
   console.log();
 
   const onDemandMissing = summary.missing - summary.coreMissing;
@@ -620,6 +656,7 @@ const checkCommand = defineCommand({
       dir: args.dir,
       source: args.source,
       cliVersion: VERSION,
+      extraGlobalDirs: EXTRA_GLOBAL_SKILL_DIRS,
     });
 
     if (args.json) console.log(JSON.stringify(withMeta(result, NO_UPDATE_NOTICE), null, 2));
@@ -702,7 +739,7 @@ function reportUpdate(
   if (result.installed.length > 0) {
     console.log(
       c.success(
-        `Installed/updated ${result.installed.length} skill(s): ${result.installed.join(", ")}`,
+        `Installed/updated ${result.installed.length} skill(s): ${terminalText(result.installed.join(", "))}`,
       ),
     );
   } else if (result.presenceOnly) {
@@ -715,7 +752,7 @@ function reportUpdate(
   // The named skills are the caller's actual question ("is my skill ready?")
   // — answer it explicitly, whatever the install had to do.
   const ready = requested.filter((name) => !result.retired.includes(name));
-  if (ready.length) console.log(c.success(`◇ Ready: ${ready.join(", ")}`));
+  if (ready.length) console.log(c.success(`◇ Ready: ${terminalText(ready.join(", "))}`));
 }
 
 /**
@@ -730,7 +767,7 @@ function reportUpdateFailure(message: string, json: boolean): void {
     );
     return;
   }
-  clack.log.error(c.error(message));
+  clack.log.error(c.error(terminalLines(message)));
 }
 
 const updateCommand = defineCommand({
@@ -740,6 +777,13 @@ const updateCommand = defineCommand({
       "Update the core set plus every installed HyperFrames skill to the latest. Pass skill names to also install those (how on-demand skills install) — without names it never expands a partial install, and it never removes a skill",
   },
   args: {
+    // Read from `args._`, so every name counts; declared so the usage line shows it.
+    skills: {
+      type: "positional",
+      required: false,
+      description:
+        "Skill names to also install, e.g. figma slideshow remotion-to-hyperframes (any number)",
+    },
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   async run({ args }) {

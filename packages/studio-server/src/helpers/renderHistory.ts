@@ -1,7 +1,11 @@
 import { lstatSync, readdirSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { readRenderDirectoryStats, type RenderDirectoryStats } from "./renderDirectoryStats.js";
-import { isLinkFreeWithinProject, readProjectCacheFile, resolveWithinProject } from "./safePath.js";
+import {
+  isLinkFreeWithinProject,
+  readProjectCacheFileAsync,
+  resolveWithinProject,
+} from "./safePath.js";
 
 export const RENDER_FILE_EXTENSIONS = [".mp4", ".webm", ".mov", ".gif"] as const;
 export const RENDER_FILE_PATTERN = /\.(mp4|webm|mov|gif)$/;
@@ -18,10 +22,10 @@ interface RenderMeta {
   audioSidecar?: unknown;
 }
 
-function readRenderMeta(root: string, stem: string): RenderMeta | null {
+async function readRenderMeta(root: string, stem: string): Promise<RenderMeta | null> {
   const path = join(root, `${stem}.meta.json`);
   try {
-    const bytes = readProjectCacheFile(root, path, Number.MAX_SAFE_INTEGER);
+    const bytes = await readProjectCacheFileAsync(root, path, Number.MAX_SAFE_INTEGER);
     const meta: unknown = bytes ? JSON.parse(bytes.toString("utf8")) : null;
     return meta && typeof meta === "object" ? meta : null;
   } catch {
@@ -29,13 +33,14 @@ function readRenderMeta(root: string, stem: string): RenderMeta | null {
   }
 }
 
-export function directoryRenderFacts(
+export async function directoryRenderFacts(
   root: string,
   name: string,
-  meta = readRenderMeta(root, name),
-): RenderDirectoryStats | null {
+  knownMeta?: RenderMeta | null,
+): Promise<RenderDirectoryStats | null> {
   const path = join(root, name);
   if (!isLinkFreeWithinProject(root, path)) return null;
+  const meta = knownMeta === undefined ? await readRenderMeta(root, name) : knownMeta;
   try {
     if (!lstatSync(path).isDirectory()) return null;
     const explicit = meta?.kind === "directory" && meta.outputName === name;
@@ -72,20 +77,20 @@ export type RenderListingRow = {
   audioLoweredDb?: number;
 } & ({ kind?: undefined } | { kind: "directory"; frameCount: number; audioSidecar: boolean });
 
-export function readRenderHistory(root: string): RenderListingRow[] {
-  return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
-    const row = readHistoryEntry(root, entry);
-    return row ? [row] : [];
-  });
+export async function readRenderHistory(root: string): Promise<RenderListingRow[]> {
+  const rows = await Promise.all(
+    readdirSync(root, { withFileTypes: true }).map((entry) => readHistoryEntry(root, entry)),
+  );
+  return rows.filter((row) => row !== null);
 }
 
-function readHistoryEntry(root: string, entry: Dirent): RenderListingRow | null {
+async function readHistoryEntry(root: string, entry: Dirent): Promise<RenderListingRow | null> {
   if (!isHistoryCandidate(entry)) return null;
   const directory = entry.isDirectory();
   const path = resolveWithinProject(root, entry.name);
   if (!path || !isLinkFreeWithinProject(root, path)) return null;
   const id = directory ? entry.name : entry.name.replace(RENDER_FILE_PATTERN, "");
-  const meta = readRenderMeta(root, id);
+  const meta = await readRenderMeta(root, id);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return null;
   const base = {
@@ -98,7 +103,7 @@ function readHistoryEntry(root: string, entry: Dirent): RenderListingRow | null 
     ...historyMetadata(meta),
   };
   if (!directory) return { ...base, size: stat.size };
-  const facts = directoryRenderFacts(root, entry.name, meta);
+  const facts = await directoryRenderFacts(root, entry.name, meta);
   return facts ? { ...base, kind: "directory", ...facts } : null;
 }
 

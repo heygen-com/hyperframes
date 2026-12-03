@@ -3,6 +3,7 @@ import { trackStudioEvent } from "../../utils/studioTelemetry";
 import { OpenInDesktopButton } from "../OpenInDesktopButton";
 import { ApproveBoardButton } from "./ApproveBoardButton";
 import { Button, cn } from "../ui";
+import { underCurrentFrameToken } from "../../player/lib/frameToken";
 import { groupByAct, stillPath, type BoardFrame } from "./storyboardBoard";
 import { projectFileUrl, type StoryboardBoard } from "./useStoryboardBoard";
 
@@ -308,12 +309,22 @@ function OpenFrame({
 }
 
 /** The agent's page itself, its scripts off: what a board Studio cannot read into frames still looks like. */
-function PageAsWritten({ url }: { url: string }) {
+export function PageAsWritten({ url }: { url: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setSrc(null);
+    void underCurrentFrameToken(url).then((under) => live && setSrc(under));
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  if (src === null) return null;
   return (
     <iframe
-      key={url}
+      key={src}
       title="Storyboard page"
-      src={url}
+      src={src}
       sandbox=""
       referrerPolicy="no-referrer"
       className={cn("h-full w-full border-0 bg-white")}

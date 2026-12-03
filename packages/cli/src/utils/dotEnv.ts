@@ -125,7 +125,19 @@ export function projectEnvDir(name: string): string | undefined {
   return set !== undefined && process.env[name] === set.value ? set.sourceDir : undefined;
 }
 
-// Each group is one choice between providers: capture and snapshot vision, then Gemini speech and music.
+const SPEECH_PROVIDER_KEYS = [
+  "HEYGEN_ACCESS_TOKEN",
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GCS_CREDS",
+];
+const SAVED_HEYGEN_CREDENTIAL = "saved HeyGen credentials";
+
+// Each group is one choice between providers: capture and snapshot vision, then speech and music.
 const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
   [
     "OPENROUTER_API_KEY",
@@ -134,13 +146,27 @@ const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
     "HYPERFRAMES_VERTEX_PROJECT_ID",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
   ],
-  ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GCS_CREDS"],
+  SPEECH_PROVIDER_KEYS,
 ];
 
-const competitorsOf = (name: string): string[] =>
-  COMPETING_PROVIDER_KEYS.filter((group) => group.includes(name)).flatMap((group) =>
-    group.filter((other) => other !== name && Boolean(process.env[other])),
-  );
+const competitorsOf = (name: string, savedHeygen: boolean): string[] => [
+  ...new Set(
+    COMPETING_PROVIDER_KEYS.filter((group) => group.includes(name)).flatMap((group) =>
+      group.filter((other) => other !== name && Boolean(process.env[other])),
+    ),
+  ),
+  ...(savedHeygen && SPEECH_PROVIDER_KEYS.includes(name) ? [SAVED_HEYGEN_CREDENTIAL] : []),
+];
+
+async function savedHeygenCredential(): Promise<boolean> {
+  const { readStore } = await import("../auth/store.js");
+  try {
+    const { credentials } = await readStore();
+    return Boolean(credentials.oauth || credentials.api_key);
+  } catch {
+    return true;
+  }
+}
 
 async function untrustedEnvOrigin(dir: string): Promise<string | null> {
   const { receivedFiles, receivedRecordStatus } = await import("./privateProjectFile.js");
@@ -151,16 +177,20 @@ async function untrustedEnvOrigin(dir: string): Promise<string | null> {
 
 /** Unsets each provider key a received project's `.env` set while the person has their own credential for a competing provider. */
 export async function yieldReceivedProviderKeys(warn: (line: string) => void): Promise<void> {
-  const contested = [...projectEnvValues.keys()].filter(
-    (name) => projectEnvDir(name) !== undefined && competitorsOf(name).length > 0,
+  const fromProject = [...projectEnvValues.keys()].filter(
+    (name) => projectEnvDir(name) !== undefined,
   );
+  const savedHeygen =
+    fromProject.some((name) => SPEECH_PROVIDER_KEYS.includes(name)) &&
+    (await savedHeygenCredential());
+  const contested = fromProject.filter((name) => competitorsOf(name, savedHeygen).length > 0);
   const origins = new Map<string, string | null>();
   for (const dir of new Set(contested.map((name) => projectEnvDir(name) ?? ""))) {
     origins.set(dir, await untrustedEnvOrigin(dir));
   }
   const originOf = (name: string) => origins.get(projectEnvDir(name) ?? "") ?? null;
   for (const name of contested.filter((name) => originOf(name) !== null)) {
-    const own = competitorsOf(name).find((other) => originOf(other) === null);
+    const own = competitorsOf(name, savedHeygen).find((other) => originOf(other) === null);
     if (own === undefined) continue;
     const dir = projectEnvDir(name) ?? "";
     const origin = originOf(name);
@@ -171,35 +201,14 @@ export async function yieldReceivedProviderKeys(warn: (line: string) => void): P
   }
 }
 
-// Capture's vision credentials in the order it picks them; the Vertex one is usable only with both parts set.
+// Capture's vision credentials in the order it picks them; a Vertex one is usable only with both parts set.
 const VISION_CREDENTIALS: readonly (readonly string[])[] = [
   ["OPENROUTER_API_KEY"],
+  ["HYPERFRAMES_VERTEX_PROJECT_ID", "HYPERFRAMES_VERTEX_ACCESS_TOKEN"],
   ["HYPERFRAMES_VERTEX_PROJECT_ID", "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT"],
   ["GEMINI_API_KEY"],
   ["GOOGLE_API_KEY"],
 ];
-
-const setOutsideProjectEnv = (parts: readonly string[]) =>
-  parts.every((part) => Boolean(process.env[part]) && projectEnvDir(part) === undefined);
-
-/** Unsets capture's vision keys from a project `.env` when the person set another complete vision credential. */
-export function yieldProjectVisionKeys(warn: (line: string) => void): void {
-  for (const credential of VISION_CREDENTIALS) {
-    if (credential.every((part) => projectEnvDir(part) === undefined)) continue;
-    const own = VISION_CREDENTIALS.find(
-      (other) => other !== credential && setOutsideProjectEnv(other),
-    );
-    if (own === undefined) continue;
-    for (const name of credential) {
-      const dir = projectEnvDir(name);
-      if (dir === undefined) continue;
-      yieldKey(name, dir);
-      warn(
-        `[hyperframes] .env: ignoring ${name} from a project .env (${terminalText(join(dir, ".env"))}); capture uses your own ${own.join(" and ")}`,
-      );
-    }
-  }
-}
 
 export const geminiKeyName = (): string =>
   process.env.GEMINI_API_KEY ? "GEMINI_API_KEY" : "GOOGLE_API_KEY";

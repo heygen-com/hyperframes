@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment, useRef } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
-// The frame's real runtime agent, serving the opaque frame from this document.
-import { installMarkedEditingAgent } from "../../../../core/src/runtime/editingAgent.test-helpers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PARITY_MODES as MODES, type ParityMode } from "../../../tests/parityModes";
 import { installReactActEnvironment } from "../../hooks/domSelectionTestHarness";
-import { detachedFakeIframe } from "../../player/hooks/timelinePlayerTestHarness";
+import {
+  answerTap,
+  sealedPreviewFrame,
+  type PortRequest,
+} from "../../player/lib/sealedPreviewFrame.test-helpers";
 import { previewRequest } from "../../player/lib/previewChannel";
 import { usePreviewIframeStore } from "../../player/store/previewIframeStore";
 import { useCaptionDetection } from "../../hooks/useCaptionDetection";
@@ -35,64 +38,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type PortRequest = { id?: unknown; kind?: unknown; params?: unknown };
-
 /** A frame Studio cannot read, whose runtime is the real editing agent over this document. */
 function opaqueFrame() {
-  const frame: Record<string, unknown> = {};
-  const iframe = detachedFakeIframe(frame);
-  Object.defineProperty(iframe, "contentDocument", { value: null });
-  Object.defineProperty(frame, "document", {
-    get: () => {
-      throw new DOMException("blocked", "SecurityError");
-    },
-  });
-  let pick: ((request: PortRequest) => boolean) | null = null;
-  const heldIds = new Set<unknown>();
-  const held: Array<() => void> = [];
-  // Studio's end of the port, so a test can keep the frame's answer to a request until it releases it.
-  const tap = (port: MessagePort) => {
-    const end = {
-      onmessage: null as ((event: MessageEvent) => void) | null,
-      postMessage(request: PortRequest) {
-        if (pick?.(request)) heldIds.add(request.id);
-        port.postMessage(request);
-      },
-      close: () => port.close(),
-    };
-    port.onmessage = (event) => {
-      const deliver = () => end.onmessage?.(event);
-      if (heldIds.has(event.data?.id)) held.push(deliver);
-      else deliver();
-    };
-    return end as unknown as MessagePort;
-  };
-  const parent = {
-    postMessage: (data: unknown, _origin: string, ports: MessagePort[]) =>
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: frame as unknown as Window,
-          data,
-          ports: ports.map(tap),
-        }),
-      ),
-  } as unknown as Window;
-  const agent = installMarkedEditingAgent(parent);
-  frame.postMessage = (data: unknown) =>
-    window.dispatchEvent(new MessageEvent("message", { source: parent, data }));
-  closers.push(() => agent.dispose());
+  const { wrapHandedOverPort, hold, held } = answerTap();
+  const { iframe, reload, dispose } = sealedPreviewFrame({ wrapHandedOverPort });
   iframe.style.width = "1920px";
   iframe.getBoundingClientRect = () => new DOMRect(0, 0, 1920, 1080);
-  /** Keeps the answers to the requests `match` picks; the returned call hands them to Studio. */
-  const hold = (match: (request: PortRequest) => boolean) => {
-    pick = match;
-    return () => {
-      pick = null;
-      heldIds.clear();
-      held.splice(0).forEach((deliver) => deliver());
-    };
-  };
-  return { iframe, hold, held };
+  return { iframe, hold, held, reload, dispose };
 }
 
 /** Settles after one frame round trip, once Studio has acted on every answer it was handed before. */
@@ -106,8 +58,7 @@ const isWrite = ({ kind, params }: PortRequest) =>
 const compIdToSrc = new Map([["captions", "compositions/captions.html"]]);
 const captionSync = { loadOverrides: vi.fn() } as unknown as ReturnType<typeof useCaptionSync>;
 
-function CaptionEditor({ iframe }: { iframe: HTMLIFrameElement }) {
-  const iframeRef = useRef(iframe);
+function CaptionEditor({ iframeRef }: { iframeRef: { current: HTMLIFrameElement } }) {
   useCaptionDetection({
     projectId: "p",
     activeCompPath: "index.html",
@@ -134,8 +85,25 @@ const pointer = (type: string, x: number, y: number) =>
 
 const WORDS = `<span class="word">Hello</span> <span class="word">world</span>`;
 
-/** Mounts Studio's caption editing over an opaque frame holding one caption group of `words`. */
-function mountEditor(words = WORDS) {
+/** A frame Studio reads directly, laid out as the opaque one is. */
+function openFrame() {
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  iframe.style.width = "1920px";
+  iframe.getBoundingClientRect = () => new DOMRect(0, 0, 1920, 1080);
+  const reload = () => iframe.dispatchEvent(new Event("load"));
+  return { iframe, reload, dispose: () => {} };
+}
+
+function frameIn(mode: ParityMode, markup: string) {
+  const frame = mode === "sealed" ? opaqueFrame() : { ...openFrame(), hold: null, held: [] };
+  const page = frame.iframe.contentDocument ?? document;
+  if (mode !== "sealed") page.body.innerHTML = markup;
+  return { ...frame, page };
+}
+
+/** Mounts Studio's caption editing over a `mode` frame holding one caption group of `words`. */
+function mountEditor(words = WORDS, mode: ParityMode = "sealed") {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -144,23 +112,35 @@ function mountEditor(words = WORDS) {
     },
   );
   Element.prototype.setPointerCapture ??= () => {};
-  document.body.innerHTML = `<div data-composition-id="captions" data-width="1920" data-height="1080" data-duration="1">
+  const markup = `<div data-composition-id="captions" data-width="1920" data-height="1080" data-duration="1">
     <div class="caption-group">${words}</div></div>`;
-  const frame = opaqueFrame();
+  if (mode === "sealed") document.body.innerHTML = markup;
+  const frame = frameIn(mode, markup);
+  const iframeRef = { current: frame.iframe };
+  let shown = frame;
   usePreviewIframeStore.setState({ iframe: frame.iframe });
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  act(() => root.render(createElement(CaptionEditor, { iframe: frame.iframe })));
+  act(() => root.render(createElement(CaptionEditor, { iframeRef })));
   const unmount = () => act(() => root.unmount());
   closers.push(unmount);
   const boxes = () =>
     [...host.querySelectorAll<HTMLElement>("div.absolute")].filter((el) => el.style.cursor);
-  return { ...frame, host, boxes, unmount };
+  const reloadIntoNewFrame = () => {
+    const next = frameIn(mode, markup);
+    shown.iframe.remove();
+    shown.dispose();
+    shown = next;
+    iframeRef.current = next.iframe;
+    act(() => usePreviewIframeStore.setState({ iframe: next.iframe }));
+    return next;
+  };
+  return { ...frame, host, boxes, unmount, reloadIntoNewFrame };
 }
 
-async function openEditor(words?: string) {
-  const editor = mountEditor(words);
+async function openEditor(words?: string, mode?: ParityMode) {
+  const editor = mountEditor(words, mode);
   await vi.waitFor(() => expect(editor.boxes()).toHaveLength(2), { timeout: 3_000 });
   return editor;
 }
@@ -168,10 +148,7 @@ async function openEditor(words?: string) {
 const styleOf = (segmentId: string) =>
   useCaptionStore.getState().model!.segments.get(segmentId)!.style;
 
-it("caption overlay shows + edits sealed", async () => {
-  const { host, boxes } = await openEditor();
-  const hello = document.querySelector<HTMLElement>(".word")!;
-
+async function editsTheCaption(host: HTMLElement, boxes: () => HTMLElement[], hello: HTMLElement) {
   act(() => boxes()[0]!.click());
   const segmentId = [...useCaptionStore.getState().selectedSegmentIds][0]!;
   const overlay = boxes()[0]!.parentElement!;
@@ -206,6 +183,72 @@ it("caption overlay shows + edits sealed", async () => {
   segments.set(segmentId, { ...segments.get(segmentId)!, style: { x: 5, y: 6 } });
   applyCaptionModelToIframe({ ...model, segments });
   await vi.waitFor(() => expect(transform()).toContain("translate(5.0px, 6.0px)"));
+}
+
+describe.each(MODES)("%s preview", (mode) => {
+  it("shows a caption's boxes and edits it by drag, field, arrow key and model", async () => {
+    const { host, boxes, page } = await openEditor(undefined, mode);
+
+    await editsTheCaption(host, boxes, page.querySelector<HTMLElement>(".word")!);
+  });
+});
+
+describe.each(MODES)("%s preview after a reload", (mode) => {
+  const reloads = {
+    "in place": (editor: Awaited<ReturnType<typeof openEditor>>) => {
+      editor.page.querySelector(".caption-group")!.innerHTML = WORDS;
+      act(() => editor.reload());
+      return editor.page;
+    },
+    "into a new frame": (editor: Awaited<ReturnType<typeof openEditor>>) => {
+      const next = editor.reloadIntoNewFrame();
+      next.page.querySelector(".caption-group")!.innerHTML = WORDS;
+      return next.page;
+    },
+  };
+
+  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
+    "edits the reloaded caption by drag, field, arrow key and model, after a reload %s",
+    async (reload) => {
+      const editor = await openEditor(undefined, mode);
+      act(() => editor.boxes()[0]!.click());
+      const page = reloads[reload](editor);
+      await vi.waitFor(() => expect(editor.boxes()).toHaveLength(2));
+
+      await editsTheCaption(editor.host, editor.boxes, page.querySelector<HTMLElement>(".word")!);
+    },
+  );
+});
+
+it("draws a typed caption position through an open frame's GSAP, keeping the word's other values", async () => {
+  const hello = `<span class="word">Hello</span>`;
+  const wrapped = `<span data-caption-wrapper="true" style="display: inline-block">${hello}</span>`;
+  const { host, boxes, page, iframe } = await openEditor(
+    `${wrapped} <span class="word">world</span>`,
+    "unsealed",
+  );
+  const wrapper = page.querySelector<HTMLElement>(".word")!.parentElement!;
+  // Values GSAP already holds for the word, which a typed X must keep.
+  const values = new Map<Element, Record<string, number>>([
+    [wrapper, { x: 0, y: 20, scale: 1.5, rotation: 10 }],
+  ]);
+  (iframe.contentWindow as unknown as { gsap: unknown }).gsap = {
+    set: (el: Element, props: Record<string, number>) =>
+      void values.set(el, { ...values.get(el), ...props }),
+    getProperty: (el: Element, prop: string) => values.get(el)?.[prop] ?? 0,
+  };
+  act(() => boxes()[0]!.click());
+
+  const xField = host.querySelector<HTMLInputElement>('input[aria-label="X position"]')!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(xField, "50");
+    xField.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  await vi.waitFor(() =>
+    expect(values.get(wrapper)).toEqual({ x: 50, y: 20, scale: 1.5, rotation: 10 }),
+  );
 });
 
 it("a detection still waiting on the frame when Studio unmounts it loads no captions", async () => {

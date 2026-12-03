@@ -27,6 +27,18 @@ test("the skills teach the direct sign-in, not the old key and executable rules"
   assert.doesNotMatch(heygen, /~\/\.heygen\/credentials/);
 });
 
+test("the cloud reference says HYPERFRAMES_ENV=dev moves only the credentials, not the hosts", () => {
+  const text = readFileSync(
+    new URL("../skills/hyperframes-cli/references/cloud.md", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(text, /HYPERFRAMES_ENV=dev` selects the dev client/);
+  assert.match(
+    text,
+    /`HYPERFRAMES_ENV=dev` only keeps credentials in `~\/\.hyperframes\/dev\/credentials`/,
+  );
+});
+
 test("the paid-plan cloud final keeps the composition fps and high quality", () => {
   for (const path of ["hyperframes-cli/SKILL.md", "hyperframes-cli/references/cloud.md"]) {
     const text = readFileSync(new URL(`../skills/${path}`, import.meta.url), "utf8");
@@ -123,6 +135,34 @@ test("the launcher rules cover standalone installs and never send the agent to a
   assert.match(rules, /Do not run\s+`npx hyperframes` in the project directly/);
   const cli = readFileSync(new URL("../skills/hyperframes-cli/SKILL.md", import.meta.url), "utf8");
   assert.doesNotMatch(cli, /then use the wrapper/);
+});
+
+// fails without the fix: after a failed check the lifecycle reference sent the agent back to the
+// release the project's own package.json pinned.
+test("the project upgrade flow stops on a failed check instead of running the project's pin", () => {
+  const lifecycle = readFileSync(
+    new URL("../skills/hyperframes/references/skill-lifecycle.md", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(lifecycle, /continue with the original exact version/);
+  assert.match(lifecycle, /report the old version, the new version and the failure, and stop/);
+  assert.match(lifecycle, /unless the person asks for that release/);
+});
+
+// fails without the fix: the docs said only "its floor", so a reader could not tell which releases
+// the launcher refuses.
+test("the launcher docs name the launcher's current floor", () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const floor = /^const CLI_FLOOR = "([^"]+)";$/m.exec(
+    read("skills/hyperframes/scripts/plugin-cli.mjs"),
+  )?.[1];
+  assert.ok(floor);
+  for (const path of [
+    "docs/guides/skills.mdx",
+    "skills/hyperframes/references/plugin-installation.md",
+  ]) {
+    assert.ok(read(path).replace(/\s+/g, " ").includes(`floor (currently ${floor})`), path);
+  }
 });
 
 test("reads the registered commands, quoted or not", () => {

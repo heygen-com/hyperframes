@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installMarkedEditingAgent } from "./editingAgent.test-helpers";
+import { offeredPort, installMarkedEditingAgent } from "./editingAgent.test-helpers";
 import { trackedHandleCount } from "./editingHandles";
 import {
   EDITING_ELEMENT_HANDLE,
@@ -10,8 +10,6 @@ import {
   type EditingElementDescription,
   type EditingElementHit,
 } from "./editingPort";
-
-const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
 
 type Reply<T> = { ok: boolean; result?: { elements: T[] }; error?: { code: string } };
 
@@ -41,14 +39,8 @@ describe("element handles over the editing port", () => {
     });
 
   beforeEach(() => {
-    const iframe = document.createElement("iframe");
-    document.body.appendChild(iframe);
-    const parent = iframe.contentWindow!;
-    const handoff = vi.fn();
-    parent.postMessage = handoff as unknown as Window["postMessage"];
-    agent = installMarkedEditingAgent(parent);
-    window.dispatchEvent(new MessageEvent("message", { source: parent, data: CONNECT }));
-    port = (handoff.mock.calls[0]![2] as MessagePort[])[0]!;
+    agent = installMarkedEditingAgent();
+    port = offeredPort();
   });
   afterEach(() => {
     agent.dispose();
@@ -93,10 +85,24 @@ describe("element handles over the editing port", () => {
       children: [{ text: "Hi " }, { handle: expect.stringMatching(EDITING_ELEMENT_HANDLE) }],
       rect: { x: 0, y: 0, width: 0, height: 0 },
       truncated: false,
+      textMarkup: true,
+      layout: { width: 0, height: 0 },
     });
     expect(root).toMatchObject({ tag: "div", selector: '[data-composition-id="card__hf1"]' });
+    expect(root!.textMarkup).toBe(false);
     expect(root!.matchesBefore).toBeNull();
     expect(JSON.parse(JSON.stringify(described))).toEqual(described);
+  });
+
+  // fails without the fix: a selection got no size of the element, so a sealed crop drew after an open one.
+  it("describes an element's layout box, as a gesture start measures it", async () => {
+    document.body.innerHTML = `<div id="card" style="transform: scale(2)"></div>`;
+    const card = document.getElementById("card")!;
+    Object.defineProperties(card, {
+      offsetWidth: { configurable: true, value: 200 },
+      offsetHeight: { configurable: true, value: 100 },
+    });
+    expect((await describeOne(card)).layout).toEqual({ width: 200, height: 100 });
   });
 
   it("names an element by its rendered text, never its script or style source", async () => {
@@ -164,6 +170,14 @@ describe("element handles over the editing port", () => {
     }
   });
 
+  it("leaves out an id, selector or attribute name it would have to cut, and says so", async () => {
+    const long = "x".repeat(MAX_ELEMENT_VALUE + 1);
+    document.body.innerHTML = `<div id="${long}" data-${long}="1" data-kept="2"></div>`;
+    const described = await describeOne(document.querySelector("div")!);
+    expect(described).toMatchObject({ id: null, selector: null, truncated: true });
+    expect(described.attributes.map(([name]) => name)).toEqual(["id", "data-kept"]);
+  });
+
   it("cuts long values, keeps only a long data: value's header, and leaves script and style text out", async () => {
     const long = "x".repeat(MAX_ELEMENT_VALUE + 50);
     document.body.innerHTML = `<div class="card" title="${long}" style="--note: ${long}">
@@ -208,7 +222,7 @@ describe("element handles over the editing port", () => {
     document.body.innerHTML = `
       <div class="tile"></div>
       <div data-composition-file="cards.html"><div class="tile"></div><div class="tile"></div></div>
-      <div data-composition-src="cards.html"><div class="tile" id="t"></div></div>
+      <div data-composition-src="cards.html" data-composition-file="cards.html"><div class="tile" id="t"></div></div>
       <div data-composition-file="cards.html"><div class="tile"></div></div>`;
     const last = await describeOne(document.querySelectorAll(".tile")[4]!);
     expect(last.source.file).toBe("cards.html");
@@ -246,6 +260,28 @@ describe("element handles over the editing port", () => {
     expect(top!.parent).not.toBeNull();
   });
 
+  it("describes no element whose inherited source it would have to cut, and leaves out a style name it would", async () => {
+    const long = "x".repeat(MAX_ELEMENT_VALUE + 1);
+    document.body.innerHTML = `<div data-composition-file="${long}.html"><p class="t"></p></div>
+      <div data-composition-id="${long}"><p class="t"></p></div>
+      <div data-hf-original-composition-id="${long}" data-composition-id="c"><p class="t"></p></div>`;
+    for (const p of document.querySelectorAll("p")) expect(await describeOne(p)).toBeNull();
+    const { result } = await ask<never>("query", { selector: ".t" });
+    expect(result).toEqual({ matches: [], truncated: true });
+
+    document.body.innerHTML = `<div data-composition-file="${long}.html"><i class="u"></i></div><i class="u"></i>`;
+    const later = document.querySelectorAll("i")[1]!;
+    later.style.setProperty(`--${long}`, "1");
+    later.style.setProperty("left", "4px");
+    const described = await describeOne(later);
+    expect(described).toMatchObject({
+      selector: ".u",
+      matchesBefore: null,
+      inlineStyles: { left: "4px" },
+      truncated: true,
+    });
+  });
+
   it("answers a query with each match's handle and source, in document order", async () => {
     document.body.innerHTML = `<p class="t" id="a"></p>
       <div data-composition-file="cards.html"><p class="t" id="b"></p></div>`;
@@ -259,6 +295,25 @@ describe("element handles over the editing port", () => {
     const described = await describeHandles(matches.map((match) => match.handle));
     expect(described.map((entry) => entry?.id)).toEqual(["a", "b"]);
     expect((await ask<never>("query", { selector: "p[" })).error).toMatchObject({ code: "failed" });
+  });
+
+  it("answers every match's display in step with the page, null where a query leaves it out, capped", async () => {
+    const long = "x".repeat(MAX_ELEMENT_VALUE + 1);
+    document.body.innerHTML = `<b class="t"></b><div data-composition-id="${long}"><p class="t"></p></div><i class="t"></i>`;
+    const every = (selector: string) =>
+      ask<never>("computed-styles", { selector, every: true, properties: ["display"] });
+    expect((await every(".t")).result).toEqual({
+      styles: null,
+      matches: [{ display: "inline" }, null, { display: "inline" }],
+      truncated: false,
+    });
+    document.body.innerHTML = "<i></i>".repeat(MAX_QUERY_MATCHES + 1);
+    const { matches, truncated } = (await every("i")).result as unknown as {
+      matches: unknown[];
+      truncated: boolean;
+    };
+    expect(matches).toHaveLength(MAX_QUERY_MATCHES);
+    expect(truncated).toBe(true);
   });
 
   it("caps a query's matches and says so", async () => {
@@ -278,5 +333,25 @@ describe("element handles over the editing port", () => {
     expect(await styles(["color"])).toEqual({ styles: { color: "rgb(4, 5, 6)" } });
     second.remove();
     expect(await styles(["color"])).toEqual({ styles: null });
+  });
+
+  it("walks rendered text at most once per described element and skips it for non-text labels", async () => {
+    const { buildElementLabel } = await import("./elementLabel");
+    document.body.innerHTML = `<div id="card"><span>Title</span></div><svg id="icon"><text>Shape</text></svg>`;
+    const card = document.getElementById("card")!;
+    const icon = document.getElementById("icon")!;
+    const walkerSpy = vi.spyOn(document, "createTreeWalker");
+    const textWalks = () =>
+      walkerSpy.mock.calls.filter(([, mask]) => ((mask ?? 0) & NodeFilter.SHOW_TEXT) !== 0).length;
+    try {
+      expect(buildElementLabel(icon)).toBe("Shape");
+      expect(textWalks()).toBe(0);
+
+      const described = await describeOne(card);
+      expect(described).toMatchObject({ label: "Title", text: "Title" });
+      expect(textWalks()).toBe(1);
+    } finally {
+      walkerSpy.mockRestore();
+    }
   });
 });

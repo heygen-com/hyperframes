@@ -1,11 +1,13 @@
 // How big the face is and where, ported from hf-media's face_size: OpenCV's frontal and profile Haar cascades on
 // evenly spaced frames, graded by face height over frame height. A regenerated presenter keeps the likeness from
 // FACE_HOLDS up; below FACE_FLOOR a video model cannot carry one at all (the harness's face-size eval, 2026-10-08).
-import { mediaInputFormatArgs } from "@hyperframes/parsers/ff-binaries";
+import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import {
   GUARDED_RUN_MS,
   ffmpegBin,
   frameAt,
+  guardedLimitReason,
+  guardedCwd,
   round,
   runFfmpeg,
   sumOf,
@@ -54,6 +56,17 @@ export function minWindow(h: number, share: number): number {
   return Math.round(WINDOW_PX * STEP ** steps);
 }
 
+function decode(info: VideoInfo, args: string[]): Buffer {
+  const formats = mediaInputArgs(ffmpegBin(), info.path, { playlists: info.guarded });
+  if (!info.guarded) return runFfmpeg([...formats, ...args]);
+  try {
+    return runFfmpeg([...formats, ...args], undefined, guardedCwd(info), GUARDED_RUN_MS);
+  } catch (err) {
+    const stopped = guardedLimitReason(err);
+    throw stopped ? new Error(`ffmpeg cannot read ${info.path}: ${stopped}`) : err;
+  }
+}
+
 /** Frames `ks` (indices from the first) as grey bytes at `w` x `h`, keeping the video's aspect. Each run of nearby
  * frames is one ffmpeg pass from its first frame to its last; a variable-rate video, which a seek can't index, is read
  * from its start. */
@@ -74,27 +87,21 @@ export function readSamples(info: VideoInfo, ks: number[], w: number, h: number)
       ...(w !== info.width || h !== info.height ? [`scale=${w}:${h}`] : []),
       "format=gray",
     ];
-    const raw = runFfmpeg(
-      [
-        ...seek,
-        ...(info.guarded ? mediaInputFormatArgs(ffmpegBin(), info.path) : []),
-        "-i",
-        info.path,
-        "-an",
-        "-vf",
-        filters.join(","),
-        "-fps_mode",
-        "passthrough",
-        "-frames:v",
-        String(run.length),
-        "-f",
-        "rawvideo",
-        "-",
-      ],
-      undefined,
-      undefined,
-      info.guarded ? GUARDED_RUN_MS : undefined,
-    );
+    const raw = decode(info, [
+      ...seek,
+      "-i",
+      info.path,
+      "-an",
+      "-vf",
+      filters.join(","),
+      "-fps_mode",
+      "passthrough",
+      "-frames:v",
+      String(run.length),
+      "-f",
+      "rawvideo",
+      "-",
+    ]);
     const frames: Uint8Array[] = [];
     for (let i = 0; i + size <= raw.length; i += size) frames.push(raw.subarray(i, i + size));
     return frames;

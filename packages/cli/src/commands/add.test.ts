@@ -11,12 +11,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, isIP, type AddressInfo } from "node:net";
+import { publicRequest } from "@hyperframes/engine/public-network";
 import type { RegistryItem, RegistryManifest } from "@hyperframes/core";
 import { lintHyperframeHtml } from "@hyperframes/lint";
 import type { RunAddResult } from "./add.js";
 import addCommand, {
   AddError,
   buildSnippet,
+  componentMount,
   compositionRootId,
   describeInstallFailure,
   parseVariableValues,
@@ -45,6 +48,19 @@ vi.mock("../registry/publication.js", async (importOriginal) => {
         throw new Error(`could not write ${args[1]}`);
       return actual.publishRegistryFile(...args);
     },
+  };
+});
+
+// The stubbed fetch stands in for public hosts; a numeric host meets the real public-address check.
+vi.mock("@hyperframes/engine/public-network", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@hyperframes/engine/public-network")>();
+  return {
+    ...actual,
+    publicRequest: vi.fn((url: string | URL, init?: RequestInit) =>
+      isIP(new URL(url).hostname)
+        ? actual.publicRequest(url, init)
+        : fetch(url, { ...init, redirect: "manual" }),
+    ),
   };
 });
 
@@ -308,6 +324,15 @@ describe("add command pure helpers", () => {
       expect(compositionRootId(`<div>no root</div>`)).toBeUndefined();
     });
 
+    // fails without the fix: an SVG element named template came first and has no content.
+    it("reads the root inside the HTML template after an SVG element named template", () => {
+      expect(
+        compositionRootId(
+          `<svg><template></template></svg><template id="t"><div data-composition-id="templated"></div></template>`,
+        ),
+      ).toBe("templated");
+    });
+
     it("gives the block host the composition id that check requires", async () => {
       const snip = buildSnippet(BLOCK_ITEM, "compositions/my-block.html", null, "my-block-root");
       const html = `<!doctype html><html><body><div data-composition-id="root" data-width="1080" data-height="1350">${snip}</div></body></html>`;
@@ -318,8 +343,36 @@ describe("add command pure helpers", () => {
 
     it("emits a paste hint for components", () => {
       const snip = buildSnippet(COMPONENT_ITEM, "src/fx/my-component/my-component.html");
-      expect(snip).toContain("paste from");
+      expect(snip).toContain("paste the markup, <style> and <script> from");
       expect(snip).toContain("my-component.html");
+    });
+
+    it("mounts a sub-composition component by its root id and length", () => {
+      const html = `<!doctype html><html data-composition-id="cursor" data-composition-duration="4.8"><body><template><div id="root" data-composition-id="cursor" data-duration="4.8"></div></template></body></html>`;
+      expect(componentMount(html)).toEqual({ id: "cursor", duration: "4.8" });
+      expect(
+        buildSnippet(COMPONENT_ITEM, "compositions/components/cursor.html", null, undefined, html),
+      ).toBe(
+        '<div id="cursor" data-composition-id="cursor" data-composition-src="compositions/components/cursor.html" data-duration="4.8"></div>',
+      );
+    });
+
+    it("gives a paste component's timeline recipe from its integration note", () => {
+      const html = `<div class="pop"></div><style>.pop{}</style>\n<!--\n  Timeline integration:\n  tl.from('.pop', { scale: 0 }, 0.2);\n  tl.to('.pop', { y: 4 }, 0.6);\n-->\n`;
+      expect(componentMount(html)).toBeNull();
+      const snip = buildSnippet(
+        COMPONENT_ITEM,
+        "compositions/components/pop.html",
+        null,
+        undefined,
+        html,
+      );
+      expect(snip.split("\n")).toEqual([
+        "<!-- paste the markup, <style> and <script> from compositions/components/pop.html into your composition, then add to your GSAP timeline:",
+        "  tl.from('.pop', { scale: 0 }, 0.2);",
+        "  tl.to('.pop', { y: 4 }, 0.6);",
+        "-->",
+      ]);
     });
 
     it("returns empty string for examples", () => {
@@ -624,6 +677,25 @@ describe("add command run() — several names", () => {
     expect(printed).toContain("is deprecated: gone\\x1b]52;c;cA==\\x07");
   });
 
+  // fails without the fix: a name the registry does not have is repeated as it was typed.
+  it("shows control characters in a skipped name as text", async () => {
+    const esc = String.fromCharCode(27);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await expect(
+      runWrapped(["my-block", `no-${esc}[2Jsuch\x07`, "--dir", dir, "--no-clipboard"]),
+    ).rejects.toMatchObject({ result: { exitCode: 1 } });
+
+    const printed = log.mock.calls
+      .map((call) => call.join(" "))
+      .join("\n")
+      .replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "");
+    expect(printed).toContain("✓ my-block");
+    expect(printed).toContain("✗ no-\\x1b[2Jsuch\\x07 (skipped: ");
+    expect(printed).not.toContain(esc);
+    expect(printed).not.toContain("\x07");
+  });
+
   it("keeps the installs that worked when one name is unknown, and fails the call", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -860,6 +932,51 @@ describe("installs from the registry a received hyperframes.json names", () => {
     const staged = stagePublishFiles(project, Infinity, () => {});
     expect([...staged.keys()].filter((key) => key.startsWith("_ext/"))).toEqual([]);
   });
+
+  // fails without the fix: a received registry's file was fetched from whatever host its manifest named
+  it.each(["directly", "through a redirect"])(
+    "reaches no private address %s for a received registry, and writes nothing",
+    async (how) => {
+      let connections = 0;
+      const server = createServer((socket) => {
+        connections += 1;
+        socket.destroy();
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      const internal = `https://127.0.0.1:${(server.address() as AddressInfo).port}/secret`;
+      const base = uniqueBase();
+      writeConfig(base);
+      receive(["hyperframes.json"]);
+      const fileUrl = how === "directly" ? internal : `${base}/redirect`;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL) => {
+          const url = new URL(input);
+          if (url.pathname.endsWith("/registry.json")) return Response.json(MANIFEST);
+          if (url.pathname.endsWith("/blocks/my-block/registry-item.json"))
+            return Response.json({
+              ...BLOCK_ITEM,
+              files: [{ ...BLOCK_ITEM.files[0]!, url: fileUrl }],
+            });
+          if (url.pathname.endsWith("/redirect"))
+            return new Response(null, { status: 302, headers: { location: internal } });
+          return new Response("internal answer");
+        }),
+      );
+      try {
+        await expect(
+          runAdd({ name: "my-block", projectDir: dir, skipClipboard: true }),
+        ).rejects.toThrow("not a public address");
+        expect(connections).toBe(0);
+        expect(existsSync(join(dir, "compositions"))).toBe(false);
+        expect(vi.mocked(publicRequest).mock.calls.map(([url]) => String(url))).toContain(
+          `${base}/registry.json`,
+        );
+      } finally {
+        server.close();
+      }
+    },
+  );
 
   it("lists what an install by tag writes", async () => {
     writeConfig(uniqueBase());

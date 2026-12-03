@@ -2,10 +2,12 @@
 import { execFileSync, spawn } from "node:child_process";
 import { classifyTweenPropertyGroup } from "../../../../parsers/src/gsapConstants.ts";
 import { parseGsapScript } from "../../../../parsers/src/gsapParser.ts";
+import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSITION, FIXTURE_CDN, PLAYHEAD, localAsset } from "./grid.mjs";
 import { traceBench } from "./trace.mjs";
+import { dragMiss, draftMarks, readMark } from "./dragMiss.mjs";
 import {
   angleOf,
   centre,
@@ -125,15 +127,41 @@ function instrumentPage() {
   }).observe({ type: "longtask" });
 }
 
-export const nextFrame = (page, n = 1) =>
+/** Waits `n` frames; `mark`, when given, is left as the last frame resolves, in the same call. */
+export const nextFrame = (page, n = 1, mark = null) =>
   page.evaluate(
-    (count) =>
+    (count, name) =>
       new Promise((r) => {
-        const tick = (left) => (left ? requestAnimationFrame(() => tick(left - 1)) : r());
+        const tick = (left) => {
+          if (left) return requestAnimationFrame(() => tick(left - 1));
+          if (name) performance.mark(name);
+          r();
+        };
         tick(count);
       }),
     n,
+    mark,
   );
+
+/** One nudge burst of `count` right-arrow presses, then a frame. Back to back: Studio saves a burst once it has had no
+ * key for CANVAS_NUDGE_COMMIT_DEBOUNCE_MS, and a frame wait between keys made one slow frame that pause. */
+export async function pressNudges(page, count) {
+  for (let i = 0; i < count; i++) await page.keyboard.press("ArrowRight");
+  await nextFrame(page);
+}
+
+/** The box once Studio has drawn a burst of keys: off `from`, then unchanged for 2 more reads. A sealed preview draws
+ * a nudge a frame round trip after its keys. Past `timeout` ms it is whatever shows, so keys never drawn still fail. */
+export async function shownAfterKeys(read, from, frame, timeout = 2000) {
+  let [last, still] = [await read(), 0];
+  for (const deadline = Date.now() + timeout; still < 2 && Date.now() < deadline; ) {
+    await frame();
+    const now = await read();
+    const drawn = quadDistance(now.visible, from) >= 0.5;
+    [last, still] = [now, drawn && quadDistance(now.visible, last.visible) < 0.01 ? still + 1 : 0];
+  }
+  return last;
+}
 
 export function readFiles(dir, files) {
   return Object.fromEntries(files.map((f) => [f, readFileSync(join(dir, f), "utf8")]));
@@ -189,21 +217,51 @@ async function findTarget(page, selector = "#target") {
 }
 
 // The handle's own session: remote object ids do not resolve in any other CDP session.
-async function contentQuad(handle) {
+export async function contentQuad(handle) {
   const { quads } = await handle.client.send("DOM.getContentQuads", {
     objectId: handle.remoteObject().objectId,
   });
   if (!quads.length) throw new Error("element has no rendered box");
-  return toPoints(quads[0]);
+  return inPage(handle.frame, toPoints(quads[0]));
+}
+
+// A frame in a process of its own reports quads in its own viewport; its iframe's quad maps them into page px.
+async function inPage(frame, quad) {
+  const parent = frame.parentFrame();
+  if (!parent || frame.client === parent.client) return quad;
+  const host = await frame.frameElement();
+  const [hostQuad, size] = await Promise.all([
+    contentQuad(host),
+    frame.evaluate(() => ({ width: innerWidth, height: innerHeight })),
+  ]);
+  return quad.map((p) => localToQuad(hostQuad, size, p));
+}
+
+/** Chrome throttles per process, so `rate` goes to the page and to each frame in a process of its own. */
+export async function throttleCpu(page, rate) {
+  if (!(rate > 1)) return;
+  const throttled = new WeakSet();
+  const throttle = (client) => {
+    if (throttled.has(client)) return;
+    throttled.add(client);
+    return client.send("Emulation.setCPUThrottlingRate", { rate });
+  };
+  page.on("frameattached", (f) => void throttle(f.client)?.catch(() => throttled.delete(f.client)));
+  page.on(
+    "framenavigated",
+    (f) => void throttle(f.client)?.catch(() => throttled.delete(f.client)),
+  );
+  await Promise.all(page.frames().map((f) => throttle(f.client)));
 }
 
 async function findHandles(ctx) {
   const found = await findTarget(ctx.page, ctx.selector);
   if (!found) throw new Error(`${ctx.selector ?? "#target"} not found in preview`);
   ctx.handles = { target: found.target, root: await found.frame.$('[data-composition-id="main"]') };
+  ctx.previewProcess = found.frame.client === ctx.page.mainFrame().client ? "page" : "own";
 }
 
-async function readQuads({ handles }) {
+async function readQuads({ handles, readMark: mark }) {
   const read = await Promise.all([
     contentQuad(handles.root),
     contentQuad(handles.target),
@@ -213,10 +271,14 @@ async function readQuads({ handles }) {
       clip: getComputedStyle(e).clipPath,
     })),
   ]);
-  const shown = await handles.target.evaluate((e) => {
-    const host = e.ownerDocument.defaultView?.frameElement;
-    return !host || host.checkVisibility({ visibilityProperty: true });
-  });
+  const shown = await handles.target.evaluate(
+    (e, name) => {
+      if (name) performance.mark(name);
+      const host = e.ownerDocument.defaultView?.frameElement;
+      return !host || host.checkVisibility({ visibilityProperty: true });
+    },
+    mark?.("to") ?? null,
+  );
   if (!shown) throw new Error("the measured preview was retired");
   return read;
 }
@@ -239,7 +301,9 @@ export async function measure(ctx) {
   const map = compositionMapper(rootQuad, COMPOSITION);
   const quad = targetQuad.map(map.toComp);
   const size = { width: box.width, height: box.height };
-  return { map, quad, size, visible: visibleQuad(quad, size, parseInset(box.clip)) };
+  const clip = parseInset(box.clip);
+  // A target cropped before the gesture is moved and resized by its whole box, as Studio draws it.
+  return { map, quad, size, clip, visible: ctx.drivesBox ? quad : visibleQuad(quad, size, clip) };
 }
 
 // Still means the same reads on STILL_FRAMES animation frames in a row with the page's network quiet.
@@ -313,14 +377,16 @@ const previewFrames = (page) =>
 
 /** A hidden preview holding the target is a shadow reload not yet promoted: the visible frame is about to go stale. */
 async function hiddenTarget(page, selector = "#target") {
-  for (const f of page.frames().filter((f) => f.url().includes("/preview"))) {
-    const host = await f.frameElement().catch(() => null);
-    const shown = await host
-      ?.evaluate((e) => e.checkVisibility({ visibilityProperty: true }))
-      .catch(() => null);
-    if (shown === false && (await f.$(selector).catch(() => null))) return true;
-  }
+  for (const f of page.frames().filter((f) => f.url().includes("/preview")))
+    if (await hiddenIn(f, selector).catch(() => false)) return true;
   return false;
+}
+
+// Async so a frame detached mid-scan rejects: puppeteer throws that synchronously, before any `.catch`.
+async function hiddenIn(frame, selector) {
+  const host = await frame.frameElement();
+  const shown = await host?.evaluate((e) => e.checkVisibility({ visibilityProperty: true }));
+  return shown === false && Boolean(await frame.$(selector));
 }
 
 // Studio's own word that the preview is about to change: a reload asked for, loading, or an undo or redo in flight.
@@ -389,26 +455,44 @@ const callTool = (page, name, args) =>
  */
 // fallow-ignore-next-line complexity
 export async function seekBound(ctx) {
+  let unmet;
   for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(50)) {
     const look = await callTool(ctx.page, "studio_look", {});
-    if (!(look?.ok && look.duration > 0)) continue;
+    if (!(look?.ok && look.duration > 0)) {
+      unmet = `studio_look duration > 0, last ${JSON.stringify(lookSummary(look))}`;
+      continue;
+    }
     const seek = await callTool(ctx.page, "studio_seek", { time: ctx.playhead });
-    if (
-      seek?.ok &&
-      seek.duration > 0 &&
-      seek.playhead === ctx.playhead &&
-      (await findTarget(ctx.page))
-    )
-      return seek;
+    if (!(seek?.ok && seek.duration > 0 && seek.playhead === ctx.playhead)) {
+      unmet = `studio_seek to ${ctx.playhead}, last ${JSON.stringify(seek)}`;
+      continue;
+    }
+    if (await findTarget(ctx.page)) return seek;
+    unmet = `#target in a shown preview, last frames ${previewFrames(ctx.page) || "none"}`;
   }
-  return null;
+  throw new Error(`studio never reported a seekable composition: ${unmet}`);
 }
 
-/** Ready once Studio's own seek tool reports the composition and the playhead landed. */
+const lookSummary = (look) =>
+  look?.ok ? { duration: look.duration, playhead: look.playhead, scene: look.sceneStatus } : look;
+
+/** Runs in the page: Studio's own word that the composition loaded, a duration from its timeline bind. */
+const compositionLoaded = async () =>
+  Boolean(window.__editBench?.has("studio_look")) &&
+  (await window.__editBench.call("studio_look", {})).duration > 0;
+
+/** Ready once Studio reports the composition loaded and its own seek tool lands the playhead. */
 export async function openStudio(ctx) {
   ctx.handles = null;
-  await ctx.page.waitForFunction(() => window.__editBench?.has("studio_seek"), { timeout: 90_000 });
-  if (!(await seekBound(ctx))) throw new Error("studio never reported a seekable composition");
+  // The whole boot shares one budget: under load the composition alone has taken over 20 s after a reload.
+  await ctx.page
+    .waitForFunction(compositionLoaded, { timeout: 90_000, polling: 100 })
+    .catch(async (error) => {
+      const look = JSON.stringify(lookSummary(await callTool(ctx.page, "studio_look", {})));
+      const message = `studio never reported the composition loaded: last ${look}`;
+      throw new Error(message, { cause: error });
+    });
+  await seekBound(ctx);
   return settled(ctx);
 }
 
@@ -690,29 +774,54 @@ function plan(gesture, pre, pressComp) {
   };
 }
 
+const WAITING_BOX = "[data-dom-edit-press-waiting]";
+const WAITING_ON_SAVE = `${WAITING_BOX}:not([data-dom-edit-press-waiting="frame"])`;
+
+/** The waiting box's quad while it is still in the page and still waiting, else null: a replay ends the wait and
+ *  may then remount the box. A waiting box in the page with no quad still throws. */
+async function liveMarkerQuad(waiting, quadOf, mark = null) {
+  let quad;
+  try {
+    quad = await quadOf(waiting);
+  } catch (error) {
+    if (await waiting.evaluate((e) => e.isConnected)) throw error;
+    return null;
+  }
+  const live = await waiting.evaluate((e, name) => {
+    if (name) performance.mark(name);
+    return e.isConnected && e.hasAttribute("data-dom-edit-press-waiting");
+  }, mark);
+  return live ? quad : null;
+}
+
 // A press made while the preview reloads waits for it: Studio draws its box at the pointer meanwhile.
-async function waitingQuad(page, map) {
-  const waiting = await page.$("[data-dom-edit-press-waiting]");
-  const quad = waiting && (await contentQuad(waiting)).map(map.toComp);
-  await waiting?.dispose();
-  return quad;
+export async function waitingQuad(page, map, quadOf = contentQuad) {
+  const waiting = await page.$(WAITING_BOX);
+  try {
+    return (waiting && (await liveMarkerQuad(waiting, quadOf))?.map(map.toComp)) ?? null;
+  } finally {
+    await waiting?.dispose();
+  }
 }
 
 /** The box as the preview shows it: the waiting marker's quad while a press waits for its replay, else the element. */
-export async function measureShown(ctx, gesture, read = measure, quadOf = contentQuad) {
+export async function measureShown(
+  ctx,
+  gesture,
+  read = measure,
+  quadOf = contentQuad,
+  pointerMoved = true,
+) {
   for (;;) {
-    const waiting = await ctx.page.$("[data-dom-edit-press-waiting]");
+    const waiting = await ctx.page.$(pointerMoved ? WAITING_BOX : WAITING_ON_SAVE);
     try {
       const m = await read(ctx);
       if (gesture === "crop") m.outline = await cropOutline(ctx, m.map);
-      const quad = waiting && (await quadOf(waiting)).map(m.map.toComp);
+      const quad =
+        waiting && (await liveMarkerQuad(waiting, quadOf, ctx.readMark?.("to")))?.map(m.map.toComp);
       // Replay removes the marker before moving the element. Do not combine a pre-replay
       // element read with a post-replay marker read into a position nobody displayed.
-      if (
-        waiting &&
-        !(await waiting.evaluate((e) => e.hasAttribute("data-dom-edit-press-waiting")))
-      )
-        continue;
+      if (waiting && !quad) continue;
       return { m: quad ? { ...m, quad, visible: quad } : m, actual: m.visible };
     } finally {
       await waiting?.dispose();
@@ -720,8 +829,8 @@ export async function measureShown(ctx, gesture, read = measure, quadOf = conten
   }
 }
 
-export async function sample(ctx, gesture, point, pointerScreen) {
-  const { m, actual } = await measureShown(ctx, gesture);
+export async function sample(ctx, gesture, point, pointerScreen, pointerMoved = true) {
+  const { m, actual } = await measureShown(ctx, gesture, measure, contentQuad, pointerMoved);
   return { m, actual, p: point(m), c: m.map.toComp(pointerScreen) };
 }
 
@@ -740,6 +849,7 @@ export async function recording(page, on) {
         frames: rec.frames,
         long: rec.long,
         mark: flag ? null : performance.mark(mark).startTime,
+        origin: performance.timeOrigin,
       };
     },
     on,
@@ -812,11 +922,11 @@ const CONTROL_PAGE = `data:text/html,<body style="margin:0;background:%23202020"
 const controls = new WeakMap();
 
 /** The case's drag schedule and per-frame reads on a blank page in the same Chrome: the machine's own frame drops. */
-export function controlDrag(browser, gesture) {
+export function controlDrag(browser, gesture, cpu = 1) {
   const byGesture = controls.get(browser) ?? new Map();
   controls.set(browser, byGesture);
   if (!byGesture.has(gesture)) {
-    const measured = measureControl(browser, gesture);
+    const measured = measureControl(browser, gesture, cpu);
     // A failed control is not cached, so one transient failure does not fail every later case.
     measured.catch(() => byGesture.get(gesture) === measured && byGesture.delete(gesture));
     byGesture.set(gesture, measured);
@@ -824,10 +934,11 @@ export function controlDrag(browser, gesture) {
   return byGesture.get(gesture);
 }
 
-async function measureControl(browser, gesture) {
+async function measureControl(browser, gesture, cpu) {
   const context = await browser.createBrowserContext();
   try {
     const page = await context.newPage();
+    await throttleCpu(page, cpu);
     await page.setViewport(VIEWPORT);
     await page.evaluateOnNewDocument(installWebMcpHost, "__editBench");
     await page.evaluateOnNewDocument(instrumentPage);
@@ -839,10 +950,7 @@ async function measureControl(browser, gesture) {
     const read = () => readQuads(ctx);
     if (gesture === "nudge") {
       await recording(page, true);
-      for (let i = 0; i < NUDGES; i++) {
-        await page.keyboard.press("ArrowRight");
-        await nextFrame(page);
-      }
+      await pressNudges(page, NUDGES);
       await nextFrame(page, 2);
       return smoothness(await recording(page, false));
     }
@@ -909,10 +1017,11 @@ export async function pointerGesture(ctx, gesture, pre, route) {
   traceBench("press", { gesture });
   await ctx.page.mouse.down();
   await nextFrame(ctx.page);
-  const s0 = await sample(ctx, gesture, g.point, press);
+  const s0 = await sample(ctx, gesture, g.point, press, false);
   traceBench("pressed", { gesture, jump: pre && quadDistance(s0.m.visible, pre.visible) });
   await recording(ctx.page, true);
   const errors = [];
+  const sampledAt = [];
   let last = s0;
   for (const p of g.path) {
     if (p.pause) {
@@ -924,8 +1033,12 @@ export async function pointerGesture(ctx, gesture, pre, route) {
       continue;
     }
     await ctx.page.mouse.move(p[0], p[1]);
-    await nextFrame(ctx.page);
+    const i = errors.length;
+    ctx.readMark = (edge) => readMark(ctx.tag, i, edge);
+    await nextFrame(ctx.page, 1, ctx.readMark("from"));
     last = await sample(ctx, gesture, g.point, p);
+    ctx.readMark = null;
+    sampledAt.push(Date.now());
     errors.push(g.error(last, s0));
   }
   const rec = await recording(ctx.page, false);
@@ -939,6 +1052,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     lastMeasure: last.m,
     pressJump: quadDistance(s0.m.visible, pre.visible),
     smooth,
+    miss: dragMiss({ errors, sampledAt, rec, tag: ctx.tag }),
     diag: {
       hit,
       actualAtRelease: last.actual,
@@ -951,13 +1065,14 @@ export async function pointerGesture(ctx, gesture, pre, route) {
 
 async function nudgeGesture(ctx, pre) {
   await recording(ctx.page, true);
-  for (let i = 0; i < NUDGES; i++) {
-    await ctx.page.keyboard.press("ArrowRight");
-    await nextFrame(ctx.page);
-  }
+  await pressNudges(ctx.page, NUDGES);
   await nextFrame(ctx.page, 2);
   const smooth = smoothness(await recording(ctx.page, false));
-  const m = await measure(ctx);
+  const m = await shownAfterKeys(
+    () => measure(ctx),
+    pre.visible,
+    () => nextFrame(ctx.page),
+  );
   const [a, b] = [centre(pre.visible), centre(m.visible)];
   return {
     errors: [dist([b[0] - a[0], b[1] - a[1]], [NUDGES, 0])],
@@ -1018,9 +1133,13 @@ export function shooter(page, evidence, shots) {
  * `drive` measures the rest. A failure keeps a screenshot, and the context always closes.
  */
 // fallow-ignore-next-line complexity
-export async function inStudio({ browser, spec, dir, files, url, evidence, shots = true }, drive) {
+export async function inStudio(
+  { browser, spec, dir, files, url, evidence, shots = true, cpu = 1 },
+  drive,
+) {
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
+  await throttleCpu(page, cpu);
   await serveFixtureAssetsLocally(page);
   const ctx = {
     page,
@@ -1028,8 +1147,10 @@ export async function inStudio({ browser, spec, dir, files, url, evidence, shots
     files,
     handles: null,
     playhead: spec.playhead ?? PLAYHEAD,
+    drivesBox: Boolean(spec.crop),
     keys: spec.keys,
     net: await watchNetwork(page),
+    tag: randomUUID().slice(0, 8),
   };
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(e.message));
@@ -1045,6 +1166,7 @@ export async function inStudio({ browser, spec, dir, files, url, evidence, shots
       await page.evaluateOnNewDocument(() => localStorage.setItem("hf-reload-debug", "1"));
     await page.evaluateOnNewDocument(installWebMcpHost, "__editBench");
     await page.evaluateOnNewDocument(instrumentPage);
+    await page.evaluateOnNewDocument(draftMarks, ctx.tag);
     if (spec.slowSaves) await page.evaluateOnNewDocument(slowSaves, spec.slowSaves);
     if (process.env.HF_SLOW_HISTORY)
       await page.evaluateOnNewDocument(slowHistory, Number(process.env.HF_SLOW_HISTORY));
@@ -1058,7 +1180,8 @@ export async function inStudio({ browser, spec, dir, files, url, evidence, shots
     pre = await settled(ctx);
     await selectTarget(ctx, pre);
     pre = await settled(ctx);
-    return await drive({ ctx, page, pre, zoom, shoot, consoleErrors, keysBefore });
+    const measured = await drive({ ctx, page, pre, zoom, shoot, consoleErrors, keysBefore });
+    return { ...measured, previewProcess: ctx.previewProcess };
   } catch (error) {
     await shoot("error").catch(() => undefined);
     throw error;
@@ -1067,9 +1190,19 @@ export async function inStudio({ browser, spec, dir, files, url, evidence, shots
   }
 }
 
+/** A crop's distance, in px, from the authored one scaled with the box: a crop follows a resize. Studio
+ *  shows a selected element uncropped, so the crop before the gesture is the fixture's. */
+function cropDrift(authored, pre, now) {
+  const first = parseInset(authored);
+  const sx = now.size.width / pre.size.width;
+  const sy = now.size.height / pre.size.height;
+  const want = { top: sy, right: sx, bottom: sy, left: sx };
+  return Math.max(...Object.keys(want).map((k) => Math.abs(now.clip[k] - first[k] * want[k])));
+}
+
 /** One case, end to end, against a Studio already serving `dir`. */
 export async function runCase(args) {
-  const control = await controlDrag(args.browser, args.spec.gesture);
+  const control = await controlDrag(args.browser, args.spec.gesture, args.cpu);
   return inStudio(args, (session) => measureCase(args, session, control));
 }
 
@@ -1085,6 +1218,7 @@ async function measureCase(
     spec.gesture === "nudge"
       ? await nudgeGesture(ctx, pre)
       : await pointerGesture(ctx, spec.gesture, pre);
+  if (drive.miss) evidence.dragMisses = [drive.miss];
   const releasedAt = Date.now();
   const save = await waitForFiles(ctx, {
     from: original,
@@ -1094,6 +1228,10 @@ async function measureCase(
   await blurPreview(page);
   await page.keyboard.press("Escape");
   const committed = await settled(ctx);
+  // Studio draws a selected element whole (uncropped): a selection the Escape left would skew every later read.
+  const leftSelected = (await overlayRect(page, "[data-dom-edit-selection-box]")).some(
+    (box) => box.w > 0 && box.h > 0,
+  );
   const frames = await stopFrames(page);
   await shoot("committed");
   const committedFiles = readFiles(dir, files);
@@ -1137,7 +1275,18 @@ async function measureCase(
       frames: drive.errors.length,
     },
     pressJump: drive.pressJump,
-    teleport: spec.gesture === "nudge" ? null : scoreTeleport(spec.gesture, frames[0] ?? []),
+    leftSelected,
+    teleport:
+      spec.gesture === "nudge"
+        ? null
+        : scoreTeleport(
+            spec.gesture,
+            (frames[0] ?? []).map((f) => (spec.crop ? { ...f, clip: undefined } : f)),
+          ),
+    // The crop shown right after the save too, not only once a reload redraws it.
+    ...(spec.crop && {
+      crop: Math.max(cropDrift(spec.crop, pre, committed), cropDrift(spec.crop, pre, reloaded)),
+    }),
     drop: quadDistance(drive.lastQuad, committed.visible),
     // Also against the box the gesture left, so a write the file drops shows here and not only as drop.
     reload: Math.max(

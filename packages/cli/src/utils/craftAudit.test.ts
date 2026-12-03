@@ -58,6 +58,7 @@ function frameAt(
     parts: shown.filter((entry) => time >= entry.from && time < entry.to).map(part),
     held: false,
     painted: true,
+    presence: 1,
     signature: `moving-${time}`,
     ...extra,
   };
@@ -110,6 +111,16 @@ describe("readingWords", () => {
     expect(readingWords("a tooth can't get in")).toBe(5);
     expect(readingWords("a tooth can’t get in")).toBe(5);
     expect(readingWords("it's 'quoted'")).toBe(2);
+  });
+
+  it("counts a number with a thousands separator or a decimal point as one word", () => {
+    expect(readingWords("1,080")).toBe(1);
+    expect(readingWords("3.5%")).toBe(1);
+    expect(readingWords("$1,200.50 saved")).toBe(2);
+    expect(readingWords("1,080억 달러")).toBe(2);
+    expect(readingWords("one, two. 3 left")).toBe(4);
+    expect(readingWords("12/40")).toBe(2);
+    expect(readingWords("売上1,080億")).toBe(3);
   });
 });
 
@@ -293,6 +304,7 @@ describe("dead_stretch", () => {
       duration: 20,
       canvas: CANVAS,
       soundSources: 1,
+      blankAllowed: true,
       stillnessJudgedElsewhere: true,
     });
     expect(result.findings.map((finding) => finding.code)).not.toContain("dead_stretch");
@@ -378,7 +390,14 @@ describe("auditCraft", () => {
       (time >= 1 && time <= 2.5) || time >= 17 ? "still" : `moving-${time}`;
     const frames = grid(20).map((time) => frameAt(time, shown, { signature: signature(time) }));
     const result = await auditCraft(
-      { frames, duration: 20, canvas: CANVAS, soundSources: 2, stillnessJudgedElsewhere: false },
+      {
+        frames,
+        duration: 20,
+        canvas: CANVAS,
+        soundSources: 2,
+        blankAllowed: true,
+        stillnessJudgedElsewhere: false,
+      },
       probeFor(shown),
     );
     expect(result).toMatchObject({ enabled: true, step: STEP, samples: 160, findings: [] });

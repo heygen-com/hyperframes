@@ -23,6 +23,9 @@ import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { readElementFades } from "@hyperframes/core/audio-fade";
 import { isHtmlElement, isImageElement, isMediaElement } from "@hyperframes/core/runtime/dom-realm";
 import { elementVolume } from "./storedVolume";
+import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core/color-grading";
+import { HF_AUDIO_CARVE_ATTR } from "@hyperframes/core/audio-carve";
+import { committedClipPath } from "../../components/editor/cropPresetStore";
 import {
   type AttrReader,
   clampPlaybackRate,
@@ -128,6 +131,10 @@ export function furthestClipEndFromDocument(doc: Document | null | undefined): n
     maxEnd = Math.max(maxEnd, start + duration);
   }
   return maxEnd;
+}
+
+export function readRootDeclaredDuration(doc: Document | null | undefined): number {
+  return readDurationAttribute(doc?.querySelector("[data-composition-id]"));
 }
 
 export function readTimelineDurationFromDocument(doc: Document | null | undefined): number {
@@ -242,8 +249,20 @@ function applyFadeMetadataFromElement(entry: TimelineElement, el: Element): void
   setOptional(entry, "fadeOut", fades.fadeOut > 0 ? fades.fadeOut : undefined);
 }
 
+export function readBadgeFields(el: Element) {
+  return {
+    colorGrading: el.getAttribute(HF_COLOR_GRADING_ATTR) ?? undefined,
+    clipPath: committedClipPath(el) ?? undefined,
+    carve: el.getAttribute(HF_AUDIO_CARVE_ATTR) ?? undefined,
+  };
+}
+
 export function applyMediaMetadataFromElement(entry: TimelineElement, el: Element): void {
   setOptional(entry, "text", readTimelineText(el));
+  const badge = readBadgeFields(el);
+  setOptional(entry, "colorGrading", badge.colorGrading);
+  setOptional(entry, "clipPath", badge.clipPath);
+  setOptional(entry, "carve", badge.carve);
   applyPlaybackMetadataFromElement(entry, el);
   applyAudioMetadataFromElement(entry, el);
   applyFadeMetadataFromElement(entry, el);
@@ -263,6 +282,7 @@ export function applyMediaMetadataFromElement(entry: TimelineElement, el: Elemen
   if (Number.isFinite(sourceDuration) && sourceDuration > 0) {
     entry.sourceDuration = sourceDuration;
   }
+  setOptional(entry, "loop", mediaEl.hasAttribute("loop") ? true : undefined);
 
   const playbackRate = mediaEl.defaultPlaybackRate;
   if (entry.playbackRate == null && Number.isFinite(playbackRate) && playbackRate > 0) {
@@ -408,12 +428,14 @@ export function runtimeAudioId(element: { domId?: string | null }): string | nul
  */
 export function deriveTimelineStoreKey(params: {
   domId?: string;
+  hfId?: string;
   selector?: string;
   selectorIndex?: number;
   sourceFile?: string;
 }): string | undefined {
-  if (!params.domId && !params.selector) return undefined;
-  return buildTimelineElementKey({ id: "", fallbackIndex: 0, ...params });
+  const domId = params.domId || params.hfId;
+  if (!domId && !params.selector) return undefined;
+  return buildTimelineElementKey({ id: "", fallbackIndex: 0, ...params, domId });
 }
 
 /**

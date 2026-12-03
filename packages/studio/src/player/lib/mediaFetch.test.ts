@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MediaFetchError, mediaUrlSourceOptions, reportMediaFetchFailure } from "./mediaFetch";
+import {
+  configureMediabunnyLogging,
+  MediaFetchError,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+} from "./mediaFetch";
 
 const URL_WITH_PATH = "http://127.0.0.1:5190/api/projects/demo/preview/clips/take-1.mp4";
 
@@ -49,6 +55,16 @@ describe("mediaUrlSourceOptions", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(abort));
 
     await expect(mediaUrlSourceOptions("probe").fetchFn(URL_WITH_PATH)).rejects.toBe(abort);
+  });
+
+  it("never retries a read that was cancelled, so a cancel is not logged as a failed fetch", () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { getRetryDelay, cancelReads } = mediaUrlSourceOptions("probe");
+
+    expect(getRetryDelay(1, new DOMException("Media reads cancelled", "AbortError"))).toBeNull();
+    cancelReads();
+    expect(getRetryDelay(1, new MediaFetchError("probe", 404, null))).toBeNull();
+    expect(errorLog).not.toHaveBeenCalled();
   });
 
   it("retries a network failure twice, then gives up and records the retries", () => {
@@ -716,19 +732,216 @@ describe("thumbnail reads", () => {
     expect(mediaUrlSourceOptions("thumbnail")).toMatchObject({ maxCacheSize: 16 * 1024 * 1024 });
     expect(mediaUrlSourceOptions("probe")).not.toHaveProperty("maxCacheSize");
   });
+
+  it("bypasses browser HTTP disk cache so concurrent Range fetches against a cached response never fail", async () => {
+    // Models Chromium's Windows Blockfile sparse cache (crbug.com/436025873): once <video> populates a cached
+    // entry for the URL, a concurrent Range fetch using default cache rejects with TypeError: Failed to fetch.
+    const cachedUrls = new Set<string>([URL_WITH_PATH]);
+    const sent = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const range = new Headers(init?.headers).get("Range");
+      if (cachedUrls.has(url) && range && init?.cache !== "no-store") {
+        throw new TypeError("Failed to fetch");
+      }
+      return new Response(new Uint8Array(64), {
+        status: 206,
+        headers: {
+          "Cache-Control": "private, no-cache",
+          "Content-Range": "bytes 0-63/1024",
+          "Content-Length": "64",
+          ETag: '"clip-v1"',
+        },
+      });
+    });
+    vi.stubGlobal("fetch", sent);
+
+    for (const reader of ["thumbnail", "probe"] as const) {
+      const options = mediaUrlSourceOptions(reader);
+      const response = await options.fetchFn(URL_WITH_PATH, { headers: { Range: "bytes=0-" } });
+      expect(response.status).toBe(206);
+      expect(options.etagOf()).toBe('"clip-v1"');
+    }
+    expect(sent).toHaveBeenCalledTimes(2);
+    for (const [, init] of sent.mock.calls) {
+      expect(init?.cache).toBe("no-store");
+    }
+  });
 });
 
-describe("reportMediaFetchFailure", () => {
-  it("writes one scrubbed line for a typed failure and nothing for anything else", () => {
+describe("configureMediabunnyLogging and reportMediaFetchFailure", () => {
+  it("demotes per-retry logs to console.warn, keeps non-retry mediabunny errors on console.error, and reports exhausted failures once as console.error", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const failure = new MediaFetchError("thumbnail", null, "TypeError");
-    failure.setRetries(2);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mb = await import("mediabunny");
+    configureMediabunnyLogging(mb);
 
+    // Recovered retry: attempt 1 fails with TypeError, attempt 2 returns 206 -> warn only, 0 console.error.
+    let attempt = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) throw new TypeError("Failed to fetch");
+        return new Response(new Uint8Array(32), {
+          status: 206,
+          headers: { "Content-Range": "bytes 0-31/32", "Content-Length": "32" },
+        });
+      }),
+    );
+    vi.useFakeTimers();
+    const recoveredInput = new mb.Input({
+      source: new mb.UrlSource(URL_WITH_PATH, mediaUrlSourceOptions("thumbnail")),
+      formats: selfContainedFormats(mb),
+    });
+    const recoveredDone = recoveredInput.getPrimaryVideoTrack().catch(() => null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await recoveredDone;
+    recoveredInput.dispose();
+
+    expect(warn.mock.calls.some((args) => args[0] === "Retrying failed fetch. Error:")).toBe(true);
+    expect(errorLog).not.toHaveBeenCalled();
+
+    // Exhausted retries: 2 retries warn, getRetryDelay stays quiet, and delivery reports once even if shared.
+    warn.mockClear();
+    errorLog.mockClear();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    const exhaustedInput = new mb.Input({
+      source: new mb.UrlSource(URL_WITH_PATH, mediaUrlSourceOptions("thumbnail")),
+      formats: selfContainedFormats(mb),
+    });
+    const exhaustedDone = exhaustedInput.getPrimaryVideoTrack().catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const failure = await exhaustedDone;
+    exhaustedInput.dispose();
+    vi.useRealTimers();
+
+    expect(failure).toBeInstanceOf(MediaFetchError);
+    expect(
+      warn.mock.calls.filter((args) => args[0] === "Retrying failed fetch. Error:"),
+    ).toHaveLength(2);
+    expect(errorLog).not.toHaveBeenCalled();
     reportMediaFetchFailure(failure);
-    reportMediaFetchFailure(new Error("Video source has no decodable video track"));
+    reportMediaFetchFailure(failure);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0]?.[0]).toBe(failure);
+    expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
+      name: "MediaFetchError",
+      reader: "thumbnail",
+      retries: 2,
+      code: "TypeError",
+      message: "thumbnail range fetch failed: network TypeError after 2 retries",
+    });
 
-    expect(warn.mock.calls).toEqual([
-      ["[Studio] thumbnail range fetch failed: network TypeError after 2 retries"],
-    ]);
+    // Non-retry mediabunny Logging._error still routes to console.error.
+    errorLog.mockClear();
+    mb.Logging._error("Unexpected demuxer failure");
+    expect(errorLog.mock.calls).toEqual([["Unexpected demuxer failure"]]);
+  });
+
+  it("classifies an empty 206 that exhausts retries as one closed MediaFetchError on delivery", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mb = await import("mediabunny");
+    configureMediabunnyLogging(mb);
+    const sent = vi.fn(
+      async () =>
+        new Response("", {
+          status: 206,
+          headers: { "Content-Range": "bytes 0-1023/1024", "Content-Length": "1024" },
+        }),
+    );
+    vi.stubGlobal("fetch", sent);
+    vi.useFakeTimers();
+    const input = new mb.Input({
+      source: new mb.UrlSource(URL_WITH_PATH, mediaUrlSourceOptions("thumbnail")),
+      formats: selfContainedFormats(mb),
+    });
+    const settled = input.getPrimaryVideoTrack().catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const failure = await settled;
+    input.dispose();
+    vi.useRealTimers();
+
+    expect(sent).toHaveBeenCalledTimes(3);
+    expect(
+      warn.mock.calls.filter(
+        (args) => args[0] === "Retrying range request that ended without delivering any data.",
+      ),
+    ).toHaveLength(2);
+    expect(errorLog).not.toHaveBeenCalled();
+    reportMediaFetchFailure(failure);
+    reportMediaFetchFailure(failure);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0]?.[0]).toBeInstanceOf(MediaFetchError);
+    expect(errorLog.mock.calls[0]?.[0]).toMatchObject({
+      name: "MediaFetchError",
+      reader: "thumbnail",
+      status: null,
+      code: "ERR_EMPTY_RESPONSE",
+      retries: 2,
+      message: "thumbnail range fetch failed: network ERR_EMPTY_RESPONSE after 2 retries",
+    });
+  });
+});
+
+describe("one source reads one address", () => {
+  const OTHER = "http://127.0.0.1:5190/api/projects/other/preview/clips/take-2.mp4";
+  const PLAYLIST = `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n${OTHER}\n#EXT-X-ENDLIST\n`;
+
+  function playlistServer() {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        asked.push(String(input));
+        return new Response(PLAYLIST, { status: 200 });
+      }),
+    );
+    return asked;
+  }
+
+  it("refuses a read of a second address without sending it, and does not retry it", async () => {
+    const sent = vi.fn(async () => new Response("", { status: 206 }));
+    vi.stubGlobal("fetch", sent);
+    const { fetchFn, getRetryDelay } = mediaUrlSourceOptions("thumbnail");
+    await fetchFn(URL_WITH_PATH);
+
+    const error = await fetchFn(OTHER).catch((e: unknown) => e);
+
+    expect(error).toMatchObject({ name: "MediaFetchError", status: null, code: "OtherAddress" });
+    expect(String((error as Error).message)).not.toContain("take-2");
+    expect(getRetryDelay(1, error)).toBeNull();
+    expect(sent).toHaveBeenCalledTimes(1);
+    await expect(fetchFn(new URL(URL_WITH_PATH))).resolves.toBeInstanceOf(Response);
+  });
+
+  it("fails a file whose content is a playlist, having read only the address it was given", async () => {
+    const asked = playlistServer();
+    const mb = await import("mediabunny");
+    const input = new mb.Input({
+      source: new mb.UrlSource(URL_WITH_PATH), // the library's own fetch: nothing but the formats stops a second read
+      formats: selfContainedFormats(mb),
+    });
+
+    const track = await input.getPrimaryVideoTrack().catch((e: unknown) => e);
+    input.dispose();
+
+    expect(track).toBeInstanceOf(Error);
+    expect(new Set(asked)).toEqual(new Set([URL_WITH_PATH]));
+  });
+
+  it("sends nothing to the address a playlist names, even when playlists are read", async () => {
+    const asked = playlistServer();
+    const mb = await import("mediabunny");
+    const input = new mb.Input({
+      source: new mb.UrlSource(URL_WITH_PATH, mediaUrlSourceOptions("thumbnail")),
+      formats: mb.ALL_FORMATS,
+    });
+
+    const track = await input.getPrimaryVideoTrack().catch((e: unknown) => e);
+    input.dispose();
+
+    expect(track).toBeInstanceOf(Error);
+    expect(new Set(asked)).toEqual(new Set([URL_WITH_PATH]));
   });
 });

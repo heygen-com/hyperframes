@@ -90,6 +90,24 @@ vi.mock("node:fs", async (importOriginal) => {
     },
   };
 });
+// Render metadata is read off the server's thread, so the same hooks watch the async open.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fsp = await importOriginal<typeof import("node:fs/promises")>();
+  const { constants } = await import("node:fs");
+  const open = async (...args: Parameters<typeof fsp.open>) => {
+    inspection.before?.("open", args[0]);
+    const result = await fsp.open(
+      args[0],
+      inspection.followLinks && typeof args[1] === "number"
+        ? args[1] & ~constants.O_NOFOLLOW
+        : args[1],
+      args[2],
+    );
+    inspection.after?.("open", args[0]);
+    return result;
+  };
+  return { ...fsp, open, default: { ...fsp, open } };
+});
 
 const roots: string[] = [];
 const publishers = new Set<ChildProcess>();
@@ -393,42 +411,46 @@ describe("durable render ownership", () => {
   });
 
   describe.each(["hardlink", "symlink"])("metadata acquisition through a %s", (link) => {
-    it.each(["file", "directory"])("ignores replaced %s metadata outside the root", (kind) => {
-      const source = fixture();
-      if (kind === "directory") sequence(join(source.root, "clip"));
-      else writeFileSync(join(source.root, "clip.mp4"), "video");
-      const metadata = join(source.root, "clip.meta.json");
-      writeFileSync(metadata, '{"durationMs":12}');
-      const outside = join(source.project.dir, "outside.json");
-      writeFileSync(
-        outside,
-        JSON.stringify({
-          durationMs: 987654,
-          kind: "directory",
-          outputName: "clip",
-          frameCount: 444,
-          size: 333,
-          audioSidecar: true,
-        }),
-      );
-      let replaced = false;
-      inspection.before = (operation, path) => {
-        if (replaced || path !== metadata || (operation !== "open" && operation !== "read")) return;
-        replaced = true;
-        unlinkSync(metadata);
-        if (link === "symlink") symlinkSync(outside, metadata);
-        else linkSync(outside, metadata);
-      };
-      const [row] = readRenderHistory(source.root);
-      expect(replaced).toBe(true);
-      expect(row).toMatchObject({ size: 5 });
-      expect(row?.durationMs).toBeUndefined();
-      if (kind === "directory")
-        expect(row).toMatchObject({ kind: "directory", frameCount: 1, audioSidecar: false });
-    });
+    it.each(["file", "directory"])(
+      "ignores replaced %s metadata outside the root",
+      async (kind) => {
+        const source = fixture();
+        if (kind === "directory") sequence(join(source.root, "clip"));
+        else writeFileSync(join(source.root, "clip.mp4"), "video");
+        const metadata = join(source.root, "clip.meta.json");
+        writeFileSync(metadata, '{"durationMs":12}');
+        const outside = join(source.project.dir, "outside.json");
+        writeFileSync(
+          outside,
+          JSON.stringify({
+            durationMs: 987654,
+            kind: "directory",
+            outputName: "clip",
+            frameCount: 444,
+            size: 333,
+            audioSidecar: true,
+          }),
+        );
+        let replaced = false;
+        inspection.before = (operation, path) => {
+          if (replaced || path !== metadata || (operation !== "open" && operation !== "read"))
+            return;
+          replaced = true;
+          unlinkSync(metadata);
+          if (link === "symlink") symlinkSync(outside, metadata);
+          else linkSync(outside, metadata);
+        };
+        const [row] = await readRenderHistory(source.root);
+        expect(replaced).toBe(true);
+        expect(row).toMatchObject({ size: 5 });
+        expect(row?.durationMs).toBeUndefined();
+        if (kind === "directory")
+          expect(row).toMatchObject({ kind: "directory", frameCount: 1, audioSidecar: false });
+      },
+    );
   });
 
-  it("keeps large valid metadata and explicit empty-directory facts compatible", () => {
+  it("keeps large valid metadata and explicit empty-directory facts compatible", async () => {
     const source = fixture();
     mkdirSync(join(source.root, "clip"));
     writeFileSync(
@@ -443,7 +465,7 @@ describe("durable render ownership", () => {
         padding: "x".repeat(1024 * 1024 + 1),
       }),
     );
-    expect(readRenderHistory(source.root)).toEqual([
+    expect(await readRenderHistory(source.root)).toEqual([
       expect.objectContaining({
         filename: "clip",
         kind: "directory",

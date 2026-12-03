@@ -1,23 +1,29 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { realFilePath, resolveWithinProject } from "@hyperframes/studio-server/safe-path";
 import { registryRoot } from "../registry/publication.js";
 import {
   changeReceivedRecordAsync,
+  fileIdentity,
   filesListedInFolder,
+  keptHashesAroundAsync,
+  mayHoldLoadedFiles,
   receivedLinesAtOrAbove,
 } from "./privateProjectFile.js";
-import { contentHashAsync, hashable, readReceivedContent } from "./receivedContent.js";
+import { contentHash, contentHashAsync, hashable, readReceivedContent } from "./receivedContent.js";
 import { isMediaFontOrImage, isMediaName } from "./receivedRender.js";
+import { walkBudget } from "./walkBudget.js";
 
 type Lines = Map<string, string[]>;
 
-/** A listed file a Studio rename, move or delete takes off its path, and its sha256 when its content is checked. */
+/** A listed file a Studio rename, move or delete takes off its path, its sha256 when checked, and where a move puts it. */
 interface Leaving {
   line: string;
   hash?: string;
   stays?: boolean;
+  identity?: string | null;
+  landsAt?: string;
 }
 
 /** Worked out while the files are on disk. A line whose file is already gone stays, as the sign it is gone. */
@@ -36,24 +42,26 @@ function caseInsensitive(folder: string): boolean {
   return swapped !== folder && existsSync(swapped);
 }
 
-/** `path` spelled as its folder lists it, so a request in another letter case or Unicode form names the listed file. */
+/** `path` spelled as its folder lists it, when the disk opens that same file under the spelling `path` asks for. */
 export function onDiskPath(path: string): string {
   const folder = realFilePath(dirname(path));
   const name = basename(path);
+  const asked = fileIdentity(join(folder, name));
+  if (asked === null) return join(folder, name);
   const folded = name.normalize("NFC").toLowerCase();
+  const sameFile = (entry: string) =>
+    entry.normalize("NFC").toLowerCase() === folded && fileIdentity(join(folder, entry)) === asked;
   try {
     const names = readdirSync(folder);
-    const found =
-      names.find((entry) => entry === name) ??
-      names.find((entry) => entry.normalize("NFC").toLowerCase() === folded);
-    return join(folder, found ?? name);
+    return join(folder, names.includes(name) ? name : (names.find(sameFile) ?? name));
   } catch {
     return join(folder, name);
   }
 }
 
-const keyIn = (folder: string, path: string) =>
-  relative(folder, path).split(sep).join("/").normalize("NFC");
+const pathIn = (folder: string, path: string) => relative(folder, path).split(sep).join("/");
+
+const keyIn = (folder: string, path: string) => pathIn(folder, path).normalize("NFC");
 
 const leavesFolder = (key: string) => key === ".." || key.startsWith("../") || isAbsolute(key);
 
@@ -118,6 +126,38 @@ async function leaving(line: string, path: string): Promise<Leaving | null> {
   return hash === null ? null : { line, hash, stays: true };
 }
 
+interface Arrival {
+  folder: string;
+  line: string;
+}
+
+function arrivalOfMovedLine(
+  root: string,
+  folder: string,
+  fromKey: string,
+  line: string,
+  to: string,
+): Arrival {
+  const rest = line
+    .split("/")
+    .slice(fromKey.split("/").length)
+    .map((segment) => `/${segment}`)
+    .join("");
+  const toKey = pathIn(folder, to);
+  if (leavesFolder(toKey)) return { folder: root, line: pathIn(root, to) + rest };
+  return { folder, line: toKey + rest };
+}
+
+function leaverStayingUntilListedWhereItLands(
+  folder: string,
+  left: Leaving,
+  arrived: Arrival,
+): Leaving {
+  const landsAt = join(arrived.folder, arrived.line);
+  const stays = left.stays === true && !isMediaName(left.line) && isMediaName(landsAt);
+  return { ...left, stays, identity: fileIdentity(join(folder, left.line)), landsAt };
+}
+
 export async function plannedReceivedChange(
   projectDir: string,
   from: string,
@@ -135,14 +175,9 @@ export async function plannedReceivedChange(
         push(change.leaving, folder, left);
         continue;
       }
-      const rest = line.normalize("NFC").slice(fromKey.length);
-      const toKey = keyIn(folder, to);
-      push(change.leaving, folder, {
-        ...left,
-        stays: left.stays === true && !isMediaName(line) && isMediaName(toKey + rest),
-      });
-      if (leavesFolder(toKey)) push(change.arriving, root, keyIn(root, to) + rest);
-      else push(change.arriving, folder, toKey + rest);
+      const arrived = arrivalOfMovedLine(root, folder, fromKey, line, to);
+      push(change.leaving, folder, leaverStayingUntilListedWhereItLands(folder, left, arrived));
+      push(change.arriving, arrived.folder, arrived.line);
     }
   }
   return change;
@@ -176,24 +211,79 @@ export async function recordReceivedArrivals(change: ReceivedChange): Promise<Re
   return { ...change, leaving, arriving };
 }
 
+const holdsLeaver = (path: string, left: Leaving) =>
+  (!!left.identity && fileIdentity(path) === left.identity) ||
+  (left.hash !== undefined && contentHash(path) === left.hash);
+
+/** Whether the file `left` lists has left its old path for the one its move planned. */
+const movedAsPlanned = (folder: string, left: Leaving): left is Leaving & { landsAt: string } =>
+  left.landsAt !== undefined &&
+  !holdsLeaver(join(folder, left.line), left) &&
+  holdsLeaver(left.landsAt, left);
+
+/** Whether a non-media file sits at its planned destination and a record lists it there by another line. */
+function listedWhereItLands(folder: string, left: Leaving): boolean {
+  if (left.landsAt === undefined || left.hash === undefined) return true;
+  if (!movedAsPlanned(folder, left)) return false;
+  const { landsAt } = left;
+  return receivedLinesAtOrAbove(dirname(landsAt)).some(({ folder: at, lines }) =>
+    lines.some((line) => join(at, line) === landsAt && (at !== folder || line !== left.line)),
+  );
+}
+
 export const dropReceivedLeavers = (change: ReceivedChange): Promise<void> =>
   dropLines(
     new Map(
       [...change.leaving].map(([folder, lines]) => [
         folder,
-        lines.flatMap((left) => (left.stays ? [] : [left.line])),
+        lines.flatMap((left) =>
+          !left.stays && listedWhereItLands(folder, left) ? [left.line] : [],
+        ),
       ]),
     ),
   );
 
-export const dropReceivedArrivals = (change: ReceivedChange): Promise<void> =>
-  dropLines(change.arriving);
+const keptHashesAtOrAbove = (folder: string): Set<string> =>
+  new Set(
+    receivedLinesAtOrAbove(folder).flatMap(({ folder: at }) => [...readReceivedContent(at).hashes]),
+  );
+
+function holdsKeptContent(path: string): boolean {
+  if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true || isMediaName(path))
+    return false;
+  const hashes = keptHashesAtOrAbove(dirname(path));
+  if (hashes.size === 0) return false;
+  const hash = contentHash(path);
+  return hash !== null && hashes.has(hash);
+}
+
+/** A refused move's new lines go, but for a path now holding received content, whichever request moved it there. */
+export function dropReceivedArrivals(change: ReceivedChange): Promise<void> {
+  const landed = new Set(
+    [...change.leaving].flatMap(([folder, lines]) =>
+      lines.filter((left) => movedAsPlanned(folder, left)).flatMap((left) => left.landsAt ?? []),
+    ),
+  );
+  const holdsReceived = (path: string) => landed.has(path) || holdsKeptContent(path);
+  return dropLines(
+    new Map(
+      [...change.arriving].map(([folder, lines]) => [
+        folder,
+        lines.filter((line) => !holdsReceived(join(folder, line))),
+      ]),
+    ),
+  );
+}
 
 /**
  * Lists in the project's own record each of `paths` that no record lists and that holds content kept as received, so
  * an undo, a redo, a restore or a save that brings such content back keeps it received through later edits.
  */
-export async function relistReceivedContent(projectDir: string, paths: string[]): Promise<void> {
+export async function relistReceivedContent(
+  projectDir: string,
+  paths: string[],
+  kept?: Set<string>,
+): Promise<void> {
   const root = registryRoot(projectDir);
   const lines: string[] = [];
   for (const path of paths) {
@@ -202,15 +292,54 @@ export async function relistReceivedContent(projectDir: string, paths: string[])
       listedLines.some((line) => line.normalize("NFC") === keyIn(folder, path)),
     );
     if (listed) continue;
-    const hashes = new Set(
-      records.flatMap(({ folder }) => [...readReceivedContent(folder).hashes]),
-    );
+    const hashes = kept ?? keptHashesAtOrAbove(dirname(path));
     if (hashes.size === 0) continue;
     const hash = await contentHashAsync(path);
     const line = keyIn(root, realFilePath(path));
     if (hash !== null && hashes.has(hash) && !leavesFolder(line)) lines.push(line);
   }
   if (lines.length > 0) await addLines(new Map([[root, lines]]));
+}
+
+const isLoadableFile = (entry: { isFile(): boolean }, path: string) =>
+  entry.isFile() && !isMediaName(path);
+
+async function loadableFilesInFolder(projectDir: string, target: string): Promise<string[] | null> {
+  const withinBudget = walkBudget();
+  const files: string[] = [];
+  const pending = [target];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    const listing = await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (listing === null || !withinBudget(listing.length)) return null;
+    for (const entry of listing) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory() && mayHoldLoadedFiles(projectDir, path)) pending.push(path);
+      else if (isLoadableFile(entry, path)) files.push(path);
+    }
+  }
+  return files;
+}
+
+/** The non-media files at or inside `target` that a render could load; null when the walk passes its limits. */
+async function loadableFilesIn(projectDir: string, target: string): Promise<string[] | null> {
+  const stat = await lstat(target).catch(() => null);
+  if (stat?.isDirectory()) return loadableFilesInFolder(projectDir, target);
+  return stat && isLoadableFile(stat, target) ? [target] : [];
+}
+
+/**
+ * Before a Studio move or delete, lists each unlisted file at or inside `target` holding received content, so the
+ * request leaves a trace. Throws when that cannot be done; the request must then be refused.
+ */
+export async function relistReceivedContentIn(projectDir: string, target: string): Promise<void> {
+  const isFolder = statSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
+  const hashes = isFolder
+    ? await keptHashesAroundAsync(target)
+    : keptHashesAtOrAbove(dirname(target));
+  if (hashes?.size === 0) return;
+  const files = hashes && (await loadableFilesIn(projectDir, target));
+  if (!files) throw new Error("Could not check every file in the folder for received content");
+  await relistReceivedContent(projectDir, files, hashes);
 }
 
 /** Lists again each file a history undo, redo or restore wrote that holds received content. */

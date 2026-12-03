@@ -13,8 +13,8 @@ export {
   type HistoryResult,
   type HistoryWindow,
   HistoryClosedError,
-  HistoryRefusedError,
 } from "./projectHistory.js";
+export { HistoryRefusedError, REFUSAL_REASONS, type RefusalReason } from "./historyRefused.js";
 export { reclaimUncopiedBlobs, type ReclaimedHistory } from "./reclaimUncopied.js";
 export { isUncopiedMedia } from "./uncopied.js";
 export { HistoryBusyError } from "./ownerLock.js";
@@ -22,11 +22,22 @@ export { onRestoredInPlace, type InPlaceOutcome } from "./blobStore.js";
 export { HistoryIdError, isHistoryId } from "./historyId.js";
 export { historyCache } from "./historyCache.js";
 export {
+  KEEP_GONE_PROJECT_HISTORY_MS,
+  LOW_DISK_FREE_BYTES,
   listProjectHistories,
   pruneGoneProjectHistories,
   type ProjectHistoryRecord,
   type PrunedHistory,
 } from "./pruneHistories.js";
+export {
+  GLOBAL_HISTORY_CAP_BYTES,
+  GLOBAL_HISTORY_FREE_SHARE,
+  computeGlobalHistoryCap,
+  pruneHistoryToGlobalCap,
+  type GlobalCapOptions,
+  type GlobalCapResult,
+  type TrimmedHistory,
+} from "./globalHistoryCap.js";
 export {
   START as HISTORY_START,
   type HistoryEntry,

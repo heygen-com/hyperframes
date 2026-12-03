@@ -5,7 +5,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from "no
 import { basename, dirname, join, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
-import { mediaInputFormatArgs } from "@hyperframes/parsers/ff-binaries";
+import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { recordFolder } from "../utils/projectRecords.js";
 
@@ -13,6 +14,13 @@ const MAX_BUFFER = 1 << 30;
 /** ffmpeg flags on every run. Inline before a spread, the ffprobe `--` contract test reads them as a probe wrapper. */
 const FFMPEG_QUIET = ["-nostdin", "-v", "error"];
 export const GUARDED_RUN_MS = 30_000;
+
+export function guardedLimitReason(err: unknown): string | undefined {
+  const { code, signal } = (err ?? {}) as { code?: unknown; signal?: unknown };
+  return code === "ETIMEDOUT" || signal === "SIGTERM"
+    ? `stopped after ${GUARDED_RUN_MS / 1000} s`
+    : undefined;
+}
 
 /** An error whose message says what to run instead; commands print `fix` as its own line. */
 export class Fix extends Error {
@@ -48,18 +56,29 @@ export function sumOf(terms: string[]): string {
   return `(${sumOf(terms.slice(0, half))})+(${sumOf(terms.slice(half))})`;
 }
 
+const STDERR_KEPT_OFF_THE_JSON_OUTPUT: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
+
 /** Runs ffmpeg and returns its stdout; `input` is piped to stdin. */
 export function runFfmpeg(args: string[], input?: Buffer, cwd?: string, timeout?: number): Buffer {
   return execFileSync(ffmpegBin(), [...FFMPEG_QUIET, ...args], {
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
+    stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT,
     ...(input ? { input } : {}),
     ...(cwd ? { cwd } : {}),
     ...(timeout ? { timeout } : {}),
   });
 }
 
+export const guardedCwd = (info: VideoInfo): string | undefined =>
+  info.guarded ? ffmpegWorkingDir() : undefined;
+
+export function ffmpegInput(path: string, { playlists = false } = {}): string[] {
+  return [...mediaInputArgs(ffmpegBin(), path, { playlists }), "-i", path];
+}
+
 export function ffmpegToFile(args: string[], out: string, input?: Buffer): string {
+  assertLiteralMediaOutput(out);
   const work = createStagingDir(dirname(out), ".ffmpeg-");
   try {
     const made = join(work, basename(out));
@@ -92,7 +111,7 @@ export interface VideoInfo {
   hdr: boolean;
   transfer?: string;
   codec: string;
-  /** A file a composition names: each run reads it with render's demuxer list and stops after {@link GUARDED_RUN_MS}. */
+  /** A file a composition names: each run stops after {@link GUARDED_RUN_MS}. */
   guarded?: boolean;
 }
 
@@ -121,12 +140,47 @@ const rate = (text: string | undefined): number => {
 /** A sound's length in seconds. */
 export function probeSeconds(path: string): number {
   if (!existsSync(path)) throw new Fix(`no file at ${path}`, "pass a sound from the project");
+  const bin = ffprobeBin();
   const text = execFileSync(
-    ffprobeBin(),
-    ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", path],
-    { maxBuffer: MAX_BUFFER, windowsHide: true },
+    bin,
+    [
+      "-v",
+      "error",
+      ...mediaInputArgs(bin, path),
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "csv=p=0",
+      "--",
+      path,
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT },
   ).toString();
   return Number(text) || 0;
+}
+
+/** The kind of each stream in a file, in order: video, audio, subtitle, data, attachment. */
+export function streamTypes(path: string): string[] {
+  const bin = ffprobeBin();
+  return execFileSync(
+    bin,
+    [
+      "-v",
+      "error",
+      ...mediaInputArgs(bin, path),
+      "-show_entries",
+      "stream=codec_type",
+      "-of",
+      "csv=p=0",
+      "--",
+      path,
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  )
+    .toString()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 /**
@@ -193,34 +247,26 @@ function startsWithMp4Header(path: string): boolean {
 /** Size (as displayed, rotation applied), clock and sound of a video; `guarded` for a file a composition names. */
 // fallow-ignore-next-line complexity
 export function probeVideo(path: string, { guarded = false } = {}): VideoInfo {
+  if (guarded) path = resolve(path);
   if (!existsSync(path)) throw new Fix(`no file at ${path}`, missingFileFix(path));
+  const bin = ffprobeBin();
+  const formats = mediaInputArgs(bin, path, { playlists: guarded });
   let json: { streams?: ProbeStream[]; format?: { duration?: string } };
   try {
-    const bin = ffprobeBin();
     json = JSON.parse(
       execFileSync(
         bin,
-        [
-          "-v",
-          "error",
-          ...(guarded ? mediaInputFormatArgs(bin, path) : []),
-          "-show_streams",
-          "-show_format",
-          "-of",
-          "json",
-          "--",
-          path,
-        ],
+        ["-v", "error", ...formats, "-show_streams", "-show_format", "-of", "json", "--", path],
         {
           maxBuffer: MAX_BUFFER,
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
-          ...(guarded ? { timeout: GUARDED_RUN_MS } : {}),
+          ...(guarded ? { timeout: GUARDED_RUN_MS, cwd: ffmpegWorkingDir() } : {}),
         },
       ).toString(),
     );
   } catch (err) {
-    const reason = ffprobeReason(err, path);
+    const reason = (guarded ? guardedLimitReason(err) : undefined) ?? ffprobeReason(err, path);
     throw new Fix(
       `ffprobe cannot read ${path}${reason ? `: ${reason}` : ""}`,
       unreadableFix(reason, startsWithMp4Header(path)),
@@ -305,8 +351,7 @@ export function videoClip(
   return {
     input: [
       ...(start > 0 ? ["-ss", String(start)] : []),
-      "-i",
-      path,
+      ...ffmpegInput(path),
       ...(seconds !== undefined ? ["-t", String(seconds)] : []),
     ],
     filters: [],

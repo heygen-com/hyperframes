@@ -27,17 +27,21 @@ export function renderJobFamily(job: RenderJobState): string | null {
   });
 }
 
-export function buildRenderDeletionPlan(
+export async function buildRenderDeletionPlan(
   owner: RenderOwner,
-  jobs: Iterable<RenderJobState>,
+  jobs: () => Iterable<RenderJobState>,
   cancelling: ReadonlySet<RenderJobState>,
 ) {
   const family = renderFamilyKey(owner);
-  for (const job of jobs) {
-    if ((job.status === "rendering" || cancelling.has(job)) && renderJobFamily(job) === family) {
-      throw new RenderIdentityError("render in progress; cancel it first", 409);
+  // Checked again in remove(): a render may start while the directory facts are read.
+  const refuseWhileRendering = () => {
+    for (const job of jobs()) {
+      if ((job.status === "rendering" || cancelling.has(job)) && renderJobFamily(job) === family) {
+        throw new RenderIdentityError("render in progress; cancel it first", 409);
+      }
     }
-  }
+  };
+  refuseWhileRendering();
   checkedRenderOutput(owner);
   const stem =
     owner.kind === "directory" ? owner.output : owner.output.replace(RENDER_FILE_PATTERN, "");
@@ -45,25 +49,28 @@ export function buildRenderDeletionPlan(
     owner.kind === "directory"
       ? [owner.output]
       : RENDER_FILE_EXTENSIONS.map((ext) => `${stem}${ext}`);
-  const candidates = [...names, `${stem}.meta.json`].map((name) => {
-    const path = checkedRenderOutput({ ...owner, output: name });
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    const directory = owner.kind === "directory" && name === owner.output;
-    if (stat && (directory ? !stat.isDirectory() : !stat.isFile())) {
-      throw new RenderIdentityError("Render target changed; refresh render history", 409);
-    }
-    if (stat && directory && !directoryRenderFacts(owner.root, owner.output)) {
-      throw new RenderIdentityError(
-        "Directory no longer qualifies as a render; refresh render history",
-        409,
-      );
-    }
-    return { path, directory, exists: stat !== undefined };
-  });
+  const candidates = await Promise.all(
+    [...names, `${stem}.meta.json`].map(async (name) => {
+      const path = checkedRenderOutput({ ...owner, output: name });
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      const directory = owner.kind === "directory" && name === owner.output;
+      if (stat && (directory ? !stat.isDirectory() : !stat.isFile())) {
+        throw new RenderIdentityError("Render target changed; refresh render history", 409);
+      }
+      if (stat && directory && !(await directoryRenderFacts(owner.root, owner.output))) {
+        throw new RenderIdentityError(
+          "Directory no longer qualifies as a render; refresh render history",
+          409,
+        );
+      }
+      return { path, directory, exists: stat !== undefined };
+    }),
+  );
   return {
     owner,
     family,
     remove() {
+      refuseWhileRendering();
       for (const candidate of candidates) {
         if (!candidate.exists) continue;
         if (candidate.directory) rmSync(candidate.path, { recursive: true, force: true });

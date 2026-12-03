@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MEDIA_INPUT_ARGS, NOT_MEDIA, startsAsMediaPlaylist } from "./mediaExtensions.js";
 import { classifyMediaColor, probeAudioTrack, probeMediaMetadata } from "./mediaMetadata.js";
@@ -188,6 +190,34 @@ describe("probeMediaMetadata", () => {
     ).toMatchObject({ frameRate: 60, variableFrameRate: true });
   });
 
+  it("reads how a file's pixels stretch and turn, for the size it shows at", async () => {
+    const asked: string[][] = [];
+    const probe = (stream: object) =>
+      probeMediaMetadata("/tmp/clip.mp4", (_path, args) => {
+        asked.push(args);
+        return {
+          status: 0,
+          stdout: JSON.stringify({ streams: [{ codec_type: "video", ...stream }] }),
+          stderr: "",
+        };
+      });
+    const size = { width: 1440, height: 1080 };
+
+    expect(
+      (await probe({ ...size, sample_aspect_ratio: "4:3", side_data_list: [{ rotation: -90 }] }))
+        .source,
+    ).toMatchObject({ ...size, sampleAspectRatio: 4 / 3, rotation: -90 });
+    expect((await probe({ ...size, tags: { rotate: "90" } })).source).toMatchObject({
+      rotation: 90,
+    });
+    const plain = (await probe({ ...size, sample_aspect_ratio: "1:1" })).source;
+    expect(plain).not.toHaveProperty("sampleAspectRatio");
+    expect(plain).not.toHaveProperty("rotation");
+    expect(asked[0]?.join(" ")).toMatch(
+      /sample_aspect_ratio.*stream_tags=alpha_mode,rotate:stream_side_data_list:format/,
+    );
+  });
+
   it("lists every stream with its flags, for a failure report", async () => {
     const metadata = await probeMediaMetadata("/tmp/clip.mov", () => ({
       status: 0,
@@ -268,6 +298,25 @@ describe("probeMediaMetadata", () => {
     }
   });
 
+  it.skipIf(!findFfBinary("ffmpeg") || !findFfBinary("ffprobe"))(
+    "stops ffprobe for a caller that has left",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-media-metadata-"));
+      const clip = join(dir, "clip.mp4");
+      try {
+        execFileSync(findFfBinary("ffmpeg")!, [
+          ...["-v", "error", "-f", "lavfi", "-i", "color=s=16x16:d=1", "-pix_fmt", "yuv420p", clip],
+        ]);
+        expect((await probeMediaMetadata(clip)).durationSeconds).toBeCloseTo(1, 0);
+        expect(await probeMediaMetadata(clip, undefined, AbortSignal.abort())).toMatchObject({
+          probeError: "ffprobe failed",
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("supports an injected async runner without requiring local ffprobe", async () => {
     vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", "/definitely/missing/ffprobe");
     const metadata = await probeMediaMetadata("/tmp/clip.mp4", async () => ({
@@ -278,6 +327,43 @@ describe("probeMediaMetadata", () => {
       stderr: "",
     }));
     expect(metadata).toMatchObject({ kind: "video", color: { codecName: "h264" } });
+  });
+
+  // fails without the fix: probeMediaMetadata reopened filePath on disk instead of inspecting the verified header.
+  it("inspects a supplied verified header without reopening the pathname on disk", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-media-metadata-head-"));
+    try {
+      const playlistOnDisk = join(dir, "clip.mp4");
+      writeFileSync(playlistOnDisk, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n");
+      const runner = vi.fn(async () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name: "h264", pix_fmt: "yuv420p" }],
+        }),
+        stderr: "",
+      }));
+      const validFromHead = await probeMediaMetadata(
+        playlistOnDisk,
+        runner,
+        undefined,
+        Buffer.from("\x00\x00\x00\x18ftypisom", "latin1"),
+      );
+      expect(validFromHead).toMatchObject({ kind: "video", color: { codecName: "h264" } });
+      expect(runner).toHaveBeenCalledTimes(1);
+
+      const mp4OnDisk = join(dir, "valid.mp4");
+      writeFileSync(mp4OnDisk, "\x00\x00\x00\x18ftypisom", "latin1");
+      const refusedFromHead = await probeMediaMetadata(
+        mp4OnDisk,
+        runner,
+        undefined,
+        Buffer.from("#EXTM3U\n"),
+      );
+      expect(refusedFromHead).toMatchObject({ kind: "video", probeError: NOT_MEDIA });
+      expect(runner).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

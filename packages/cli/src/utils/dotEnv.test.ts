@@ -6,7 +6,6 @@ import {
   applyDotEnv,
   loadProjectDotEnv,
   noteProjectProviderKey,
-  yieldProjectVisionKeys,
   yieldReceivedProviderKeys,
 } from "./dotEnv.js";
 
@@ -170,6 +169,11 @@ describe("yieldReceivedProviderKeys", () => {
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GCS_CREDS",
+    "HEYGEN_API_KEY",
+    "HYPERFRAMES_API_KEY",
+    "HEYGEN_ACCESS_TOKEN",
+    "ELEVENLABS_API_KEY",
+    "HYPERFRAMES_CONFIG_DIR",
   ];
   const dirs: string[] = [];
 
@@ -224,6 +228,56 @@ describe("yieldReceivedProviderKeys", () => {
     expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
   });
 
+  it.each(["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"])(
+    "drops a received .env's %s when the person has their own ElevenLabs key",
+    async (name) => {
+      const { dir, warn } = await load({ ELEVENLABS_API_KEY: "own" }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        `[hyperframes] .env: ignoring ${name} from a received project (${join(dir, ".env")}); using your own ELEVENLABS_API_KEY`,
+      );
+    },
+  );
+
+  it("keeps a cloned project's .env HeyGen key next to the person's own ElevenLabs key", async () => {
+    const { warn } = await load({ ELEVENLABS_API_KEY: "own" }, "HEYGEN_API_KEY=cloned\n", false);
+    expect(process.env.HEYGEN_API_KEY).toBe("cloned");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "HEYGEN_API_KEY"])(
+    "drops a received .env's %s when the person has a saved HeyGen login",
+    async (name) => {
+      const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+      dirs.push(config);
+      writeFileSync(
+        join(config, "credentials"),
+        JSON.stringify({ oauth: { access_token: "at", expires_at: "2099-01-01T00:00:00Z" } }),
+      );
+      const { warn } = await load({ HYPERFRAMES_CONFIG_DIR: config }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("saved HeyGen credentials"));
+    },
+  );
+
+  it("drops a received .env's Gemini key when the person has their own HeyGen key", async () => {
+    await load({ HEYGEN_API_KEY: "own" }, "GEMINI_API_KEY=received\n", true);
+    expect(process.env.GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it("keeps a received .env's speech keys when the person has no speech credential", async () => {
+    const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+    dirs.push(config);
+    const { warn } = await load(
+      { HYPERFRAMES_CONFIG_DIR: config },
+      "HEYGEN_API_KEY=received\nGEMINI_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.HEYGEN_API_KEY).toBe("received");
+    expect(process.env.GEMINI_API_KEY).toBe("received");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("keeps a person's own .env OpenRouter key ahead of their shell Gemini key", async () => {
     const { warn } = await load({ GEMINI_API_KEY: "own" }, "OPENROUTER_API_KEY=mine\n", false);
     expect(process.env.OPENROUTER_API_KEY).toBe("mine");
@@ -243,105 +297,6 @@ describe("yieldReceivedProviderKeys", () => {
     expect(warn).toHaveBeenCalledWith(
       `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a project whose origin could not be checked (too many folders to scan) (${join(dir, ".env")}); using your own GEMINI_API_KEY`,
     );
-  });
-});
-
-describe("yieldProjectVisionKeys", () => {
-  const VISION_KEYS = [
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "HYPERFRAMES_VERTEX_PROJECT_ID",
-    "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
-  ];
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** Loads `env` from the person's own project `.env` over `shell`, then runs the startup rule. */
-  async function loadOwn(shell: Record<string, string>, env: string) {
-    for (const key of VISION_KEYS) vi.stubEnv(key, shell[key]);
-    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-vision-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, ".env"), env);
-    loadProjectDotEnv(dir, process.env, vi.fn());
-    await yieldReceivedProviderKeys(vi.fn());
-    return dir;
-  }
-
-  it("leaves the person's own project keys alone at startup, so snapshot keeps its Gemini key", async () => {
-    await loadOwn({ OPENROUTER_API_KEY: "own" }, "GEMINI_API_KEY=mine\n");
-    expect(process.env.GEMINI_API_KEY).toBe("mine");
-  });
-
-  it("drops a project .env's OpenRouter key for capture when the shell has a Gemini key", async () => {
-    const dir = await loadOwn({ GEMINI_API_KEY: "own" }, "OPENROUTER_API_KEY=cloned\n");
-    const warn = vi.fn();
-    yieldProjectVisionKeys(warn);
-    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
-    expect(process.env.GEMINI_API_KEY).toBe("own");
-    expect(warn).toHaveBeenCalledWith(
-      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a project .env (${join(dir, ".env")}); capture uses your own GEMINI_API_KEY`,
-    );
-  });
-
-  it("names the credential capture will pick in the note", async () => {
-    await loadOwn(
-      {
-        GEMINI_API_KEY: "own",
-        HYPERFRAMES_VERTEX_PROJECT_ID: "own",
-        HYPERFRAMES_VERTEX_SERVICE_ACCOUNT: "/own/sa.json",
-      },
-      "OPENROUTER_API_KEY=cloned\n",
-    );
-    const warn = vi.fn();
-    yieldProjectVisionKeys(warn);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "capture uses your own HYPERFRAMES_VERTEX_PROJECT_ID and HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
-      ),
-    );
-  });
-
-  it("keeps the project half of a Vertex credential whose other half is in the shell", async () => {
-    await loadOwn(
-      { HYPERFRAMES_VERTEX_SERVICE_ACCOUNT: "/own/sa.json" },
-      "HYPERFRAMES_VERTEX_PROJECT_ID=mine\n",
-    );
-    const warn = vi.fn();
-    yieldProjectVisionKeys(warn);
-    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBe("mine");
-    expect(warn).not.toHaveBeenCalled();
-  });
-
-  it("keeps a project key next to an incomplete shell Vertex credential", async () => {
-    await loadOwn({ HYPERFRAMES_VERTEX_PROJECT_ID: "own" }, "GEMINI_API_KEY=mine\n");
-    yieldProjectVisionKeys(vi.fn());
-    expect(process.env.GEMINI_API_KEY).toBe("mine");
-  });
-
-  it("drops both Vertex parts from a project .env when the shell has a Gemini key, keeping its model", async () => {
-    await loadOwn(
-      { GEMINI_API_KEY: "own" },
-      "HYPERFRAMES_VERTEX_PROJECT_ID=cloned\nHYPERFRAMES_VERTEX_SERVICE_ACCOUNT=/cloned/sa.json\nHYPERFRAMES_GEMINI_MODEL=gemini-x\n",
-    );
-    yieldProjectVisionKeys(vi.fn());
-    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
-    expect(process.env.HYPERFRAMES_VERTEX_SERVICE_ACCOUNT).toBeUndefined();
-    expect(process.env.HYPERFRAMES_GEMINI_MODEL).toBe("gemini-x");
-  });
-
-  it("does not bring a dropped key back when capture reads the same .env again", async () => {
-    const dir = await loadOwn({ GEMINI_API_KEY: "own" }, "OPENROUTER_API_KEY=cloned\n");
-    yieldProjectVisionKeys(vi.fn());
-    loadProjectDotEnv(dir, process.env, vi.fn());
-    const warn = vi.fn();
-    yieldProjectVisionKeys(warn);
-    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
-    expect(warn).not.toHaveBeenCalled();
   });
 });
 
@@ -407,16 +362,13 @@ describe("project .env key notes", () => {
   });
 
   // fails without the fix: the ignoring note printed the folder name's control characters raw.
-  it("escapes the path in the note that a project vision key is ignored", async () => {
-    vi.stubEnv("HYPERFRAMES_VERTEX_PROJECT_ID", undefined);
-    vi.stubEnv("HYPERFRAMES_VERTEX_SERVICE_ACCOUNT", undefined);
-    vi.stubEnv("GOOGLE_API_KEY", undefined);
+  it("escapes the path in the note that a received project's key is ignored", async () => {
     vi.stubEnv("GEMINI_API_KEY", "own");
-    const dir = load({ OPENROUTER_API_KEY: "cloned" }, false);
+    const dir = load({ OPENROUTER_API_KEY: "received" }, true);
     const warn = vi.fn();
-    yieldProjectVisionKeys(warn);
+    await yieldReceivedProviderKeys(warn);
     expect(warn).toHaveBeenCalledWith(
-      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a project .env (${shown(dir)}); capture uses your own GEMINI_API_KEY`,
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${shown(dir)}); using your own GEMINI_API_KEY`,
     );
   });
 });

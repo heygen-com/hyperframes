@@ -1,62 +1,62 @@
 {
   "@hyperframes/aws-lambda": {
-    "packed": 80500,
-    "unpacked": 290508
+    "packed": 85447,
+    "unpacked": 298000
   },
   "@hyperframes/cli": {
-    "packed": 8577627,
-    "unpacked": 25500000
+    "packed": 9132424,
+    "unpacked": 27395789
   },
   "@hyperframes/core": {
-    "packed": 1830000,
-    "unpacked": 4639000
+    "packed": 2128159,
+    "unpacked": 5455485
   },
   "@hyperframes/engine": {
-    "packed": 510000,
-    "unpacked": 1742862
+    "packed": 527892,
+    "unpacked": 1790000
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,
     "unpacked": 170124
   },
   "@hyperframes/inspector": {
-    "packed": 933584,
-    "unpacked": 4010650
+    "packed": 976808,
+    "unpacked": 4060000
   },
   "@hyperframes/lint": {
-    "packed": 191022,
-    "unpacked": 737342
+    "packed": 203043,
+    "unpacked": 784238
   },
   "@hyperframes/parsers": {
-    "packed": 215500,
-    "unpacked": 915000
+    "packed": 232000,
+    "unpacked": 985000
   },
   "@hyperframes/player": {
-    "packed": 160300,
-    "unpacked": 549900
+    "packed": 540044,
+    "unpacked": 1712377
   },
   "@hyperframes/producer": {
-    "packed": 936000,
-    "unpacked": 3491355
+    "packed": 1065767,
+    "unpacked": 3900000
   },
   "@hyperframes/sdk": {
-    "packed": 90662,
-    "unpacked": 325069
+    "packed": 92000,
+    "unpacked": 328000
   },
   "@hyperframes/shader-transitions": {
     "packed": 212864,
     "unpacked": 825937
   },
   "@hyperframes/share": {
-    "packed": 148738,
-    "unpacked": 575775
+    "packed": 167498,
+    "unpacked": 642146
   },
   "@hyperframes/studio": {
-    "packed": 6589635,
+    "packed": 6700000,
     "unpacked": 26703858
   },
   "@hyperframes/studio-server": {
-    "packed": 188871,
-    "unpacked": 732018
+    "packed": 221697,
+    "unpacked": 843981
   }
 }

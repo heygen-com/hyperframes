@@ -13,7 +13,8 @@ export const examples: Example[] = [
 ];
 
 import { existsSync, readFileSync } from "node:fs";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { firstTemplateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { join, resolve, relative, sep } from "node:path";
 import {
   isProjectRootMissing,
@@ -56,6 +57,7 @@ import {
 } from "../utils/privateProjectFile.js";
 import { readJsonFlag } from "../utils/jsonFlag.js";
 import { trackRegistryItemAdded } from "../telemetry/events.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 
 // ── Target-path resolution ──────────────────────────────────────────────────
 // `registry-item.json` files specify `target` paths relative to the project
@@ -127,7 +129,7 @@ export function primaryInstalledTarget(item: RegistryItem): string {
 /** The id a composition file's root declares (inside its `<template>` when templated); a host must carry the same one. */
 export function compositionRootId(html: string): string | undefined {
   const { document } = parseHTML(html);
-  const content = document.querySelector("template")?.content ?? document;
+  const content = firstTemplateContent(document) ?? document;
   return (
     content.querySelector("[data-composition-id]")?.getAttribute("data-composition-id") ?? undefined
   );
@@ -137,11 +139,61 @@ function installedRootId(file: string): string | undefined {
   return existsSync(file) ? compositionRootId(readFileSync(file, "utf-8")) : undefined;
 }
 
+/**
+ * How a host mounts an installed component: its root id and length when the
+ * file is a sub-composition (a `<template>` whose root carries
+ * `data-composition-id`), or null when it is markup to paste.
+ */
+export function componentMount(html: string): { id: string; duration?: string } | null {
+  const { document } = parseHTML(html);
+  const content = firstTemplateContent(document);
+  const root = content?.querySelector("[data-composition-id]");
+  const id = root?.getAttribute("data-composition-id");
+  if (!root || !id) return null;
+  const duration =
+    document.documentElement?.getAttribute("data-composition-duration") ??
+    root.getAttribute("data-duration") ??
+    undefined;
+  return { id, ...(duration ? { duration } : {}) };
+}
+
+/** The timeline lines a paste component documents in its "Timeline integration" note. */
+export function timelineIntegrationLines(html: string): string[] {
+  const note = /Timeline integration:[^\n]*\n([\s\S]*?)-->/.exec(html)?.[1] ?? "";
+  return note
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+const quotedAttribute = (value: string): string => value.replace(/"/g, "&quot;");
+
+function componentSnippet(relativeTarget: string, installedHtml: string | undefined): string {
+  const mount = installedHtml ? componentMount(installedHtml) : null;
+  if (mount) {
+    const duration = mount.duration ? ` data-duration="${quotedAttribute(mount.duration)}"` : "";
+    // The id gives Studio a stable edit target; rename it when mounting twice.
+    const id = quotedAttribute(mount.id);
+    return `<div id="${id}" data-composition-id="${id}" data-composition-src="${quotedAttribute(relativeTarget)}"${duration}></div>`;
+  }
+  const paste = `<!-- paste the markup, <style> and <script> from ${relativeTarget} into your composition`;
+  const timeline = installedHtml ? timelineIntegrationLines(installedHtml) : [];
+  return timeline.length > 0
+    ? [
+        `${paste}, then add to your GSAP timeline:`,
+        ...timeline.map((line) => `  ${line}`),
+        "-->",
+      ].join("\n")
+    : `${paste} -->`;
+}
+
 export function buildSnippet(
   item: RegistryItem,
   relativeTarget: string,
   values: Record<string, unknown> | null = null,
   compositionId?: string,
+  /** The installed file, for components: a mount line or the paste recipe comes from it. */
+  installedHtml?: string,
 ): string {
   if (item.type === "hyperframes:block") {
     // data-start omitted — adjust to your timeline position after pasting.
@@ -156,7 +208,7 @@ export function buildSnippet(
     return `<div${id} data-composition-src="${relativeTarget}" data-duration="${item.duration}"${dims}${vars}></div>`;
   }
   if (item.type === "hyperframes:component") {
-    return `<!-- paste from ${relativeTarget} into your composition -->`;
+    return componentSnippet(relativeTarget, installedHtml);
   }
   return "";
 }
@@ -207,12 +259,13 @@ async function installOne(name: string, context: InstallContext): Promise<Instal
     if (!context.json) {
       for (const warning of result.warnings)
         console.log(`  ${c.warn("Warning:")} ${terminalText(warning)}`);
-      console.log(`  ${c.success("✓")} ${result.name}`);
+      console.log(`  ${c.success("✓")} ${terminalText(result.name)}`);
     }
     return { result };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    if (!context.json) console.log(`  ${c.error("✗")} ${name} (skipped: ${terminalText(reason)})`);
+    if (!context.json)
+      console.log(`  ${c.error("✗")} ${terminalText(name)} (skipped: ${terminalText(reason)})`);
     return { name, error: reason };
   }
 }
@@ -310,7 +363,7 @@ function assertCompatibleOrThrow(items: RegistryItem[], cliVersion?: string): st
 
 // A registry that a received hyperframes.json names serves files that came from its sender; a config that cannot be
 // read is not proven to be the person's own.
-function fromReceivedRegistry(projectDir: string, registry: string): boolean {
+export function fromReceivedRegistry(projectDir: string, registry: string): boolean {
   if (readProjectConfigWithStatus(projectDir).status === "unreadable") return true;
   return !isPublicRegistry(registry) && receivedFiles(projectDir)(PROJECT_CONFIG_FILENAME);
 }
@@ -366,6 +419,7 @@ async function installAll(
         await prepareItem(planItem, {
           destDir,
           baseUrl,
+          publicOnly: received,
           force,
           // Only the item the user named. A dependency dragged in behind it never
           // declared these variables and must not be rewritten by them.
@@ -425,37 +479,64 @@ export function describeInstallFailure(err: unknown, registry?: string): string 
   );
 }
 
-export async function runAdd(opts: RunAddArgs): Promise<RunAddResult> {
-  return (await addToProject(opts)).result;
+export function printInstalledHeader(result: RunAddResult, verb: "Added" | "Installed"): void {
+  for (const warning of result.warnings) {
+    console.warn(c.warn(`Warning: ${terminalText(warning)}`));
+  }
+  console.log("");
+  console.log(
+    `${c.success("✓")} ${terminalText(verb)} ${c.accent(terminalText(result.name))} (${terminalText(result.type)})`,
+  );
 }
 
-/** The one install path for a catalog item, shared by `add` and Studio; `item` is the requested item as installed. */
-export async function addToProject(
-  opts: RunAddArgs,
-): Promise<{ result: RunAddResult; item: RegistryItem }> {
-  const projectDir = resolve(opts.projectDir);
+export function printSnippet(snippet: string): void {
+  console.log("");
+  console.log(c.dim("Include snippet:"));
+  for (const line of snippet.split("\n")) console.log(`  ${terminalText(line)}`);
+}
 
-  // 1. Load (or write default) project config.
-  let config = loadProjectConfig(projectDir);
+export async function runAdd(opts: RunAddArgs): Promise<RunAddResult> {
+  const install = () => addToProject(opts);
+  return (await withCliWrites(resolve(opts.projectDir), `add ${opts.name}`, install)).result;
+}
+
+/** Load the project config, writing the default when an un-configured project has an index.html. */
+function loadOrInitProjectConfig(projectDir: string): ReturnType<typeof loadProjectConfig> {
+  const config = loadProjectConfig(projectDir);
   const hasConfig = existsSync(projectConfigPath(projectDir));
   if (!hasConfig && existsSync(resolve(projectDir, "index.html"))) {
     createProjectConfig(projectDir, DEFAULT_PROJECT_CONFIG);
-    config = DEFAULT_PROJECT_CONFIG;
+    return DEFAULT_PROJECT_CONFIG;
   }
+  return config;
+}
 
-  // 2. Resolve the requested item and its transitive registryDependencies.
-  //    The list comes back topologically sorted: dependencies first, the
-  //    requested item last.
+/**
+ * Resolve the requested item and its transitive registryDependencies. The list
+ * comes back topologically sorted: dependencies first, the requested item last.
+ */
+async function resolveInstallItems(
+  name: string,
+  registry: string,
+  received: ReturnType<typeof fromReceivedRegistry>,
+): Promise<{ resolved: RegistryItem[]; item: RegistryItem }> {
   let resolved: RegistryItem[];
   try {
-    resolved = await resolveItemWithDependencies(opts.name, { baseUrl: config.registry });
+    resolved = await resolveItemWithDependencies(name, {
+      baseUrl: registry,
+      publicOnly: received,
+    });
   } catch (err) {
     throw new AddError(err instanceof Error ? err.message : String(err), "unknown-item");
   }
   // `resolveItemWithDependencies` always pushes the requested item last (or throws),
   // so the final element is the item the user asked for.
   const item = resolved[resolved.length - 1]!;
+  assertNotExample(item, resolved);
+  return { resolved, item };
+}
 
+function assertNotExample(item: RegistryItem, resolved: RegistryItem[]): void {
   if (item.type === "hyperframes:example") {
     throw new AddError(
       `"${item.name}" is an example — use \`hyperframes init <dir> --example ${item.name}\` instead.`,
@@ -470,6 +551,80 @@ export async function addToProject(
       "example-type",
     );
   }
+}
+
+/** Build the include snippet for the requested item, warning when a block's root has no composition id. */
+function buildRequestedSnippet(
+  item: RegistryItem,
+  itemForInstall: RegistryItem,
+  projectDir: string,
+  variableValues: ReturnType<typeof parseVariableValues>,
+  warnings: string[],
+): ReturnType<typeof buildSnippet> {
+  const snippetTargetRel = primaryInstalledTarget(itemForInstall);
+  const snippetTargetPath = resolve(projectDir, snippetTargetRel);
+  const compositionId = installedRootId(snippetTargetPath);
+  if (item.type === "hyperframes:block" && !compositionId) {
+    warnings.push(
+      `${snippetTargetRel} declares no data-composition-id, so the snippet has none; give its root one and put the same id on the snippet`,
+    );
+  }
+  return buildSnippet(
+    item,
+    snippetTargetRel,
+    variableValues,
+    compositionId,
+    item.type === "hyperframes:component" && snippetTargetRel && existsSync(snippetTargetPath)
+      ? readFileSync(snippetTargetPath, "utf-8")
+      : undefined,
+  );
+}
+
+/** Report what landed and persist registry provenance for every installed item. */
+function recordInstalledItems(
+  projectDir: string,
+  installPlan: RegistryItem[],
+  requestedName: string,
+  source: RunAddArgs["source"],
+): void {
+  // Report what landed, not what was asked for: a failed install throws above,
+  // and the bulk `add <tag>` path re-enters here per item, so this one place
+  // covers every way an item reaches a project.
+  for (const planItem of installPlan) {
+    trackRegistryItemAdded({
+      item: planItem.name,
+      itemType: planItem.type,
+      requested: planItem.name === requestedName,
+      source: source ?? "cli",
+    });
+  }
+
+  // Persist what came from the registry. Installed files are plain composition
+  // HTML with no provenance marker, so without this a later render cannot tell
+  // a catalog block from one the user wrote — and "did the catalog item survive
+  // into the video?" stays unanswerable.
+  recordProjectRegistryItems(
+    projectDir,
+    installPlan.map((planItem) => ({
+      name: planItem.name,
+      type: planItem.type,
+      target: primaryInstalledTarget(planItem),
+    })),
+  );
+}
+
+/** The one install path for a catalog item, shared by `add` and Studio; `item` is the requested item as installed. */
+export async function addToProject(
+  opts: RunAddArgs,
+): Promise<{ result: RunAddResult; item: RegistryItem }> {
+  const projectDir = resolve(opts.projectDir);
+
+  // 1. Load (or write default) project config.
+  const config = loadOrInitProjectConfig(projectDir);
+
+  // 2. Resolve the requested item and its transitive registryDependencies.
+  const received = fromReceivedRegistry(projectDir, config.registry);
+  const { resolved, item } = await resolveInstallItems(opts.name, config.registry, received);
 
   // 3. Compatibility-gate every item we're about to install (dependencies
   //    included) before writing anything.
@@ -494,44 +649,13 @@ export async function addToProject(
     item.name,
     variableValues,
     [config.paths.blocks, config.paths.components, config.paths.assets],
-    fromReceivedRegistry(projectDir, config.registry),
+    received,
   );
-
-  // Report what landed, not what was asked for: a failed install throws above,
-  // and the bulk `add <tag>` path re-enters here per item, so this one place
-  // covers every way an item reaches a project.
-  for (const planItem of installPlan) {
-    trackRegistryItemAdded({
-      item: planItem.name,
-      itemType: planItem.type,
-      requested: planItem.name === item.name,
-      source: opts.source ?? "cli",
-    });
-  }
-
-  // Persist what came from the registry. Installed files are plain composition
-  // HTML with no provenance marker, so without this a later render cannot tell
-  // a catalog block from one the user wrote — and "did the catalog item survive
-  // into the video?" stays unanswerable.
-  recordProjectRegistryItems(
-    projectDir,
-    installPlan.map((planItem) => ({
-      name: planItem.name,
-      type: planItem.type,
-      target: primaryInstalledTarget(planItem),
-    })),
-  );
+  recordInstalledItems(projectDir, installPlan, item.name, opts.source);
 
   // 6. Build include snippet + clipboard copy for the requested item.
   const itemForInstall = installPlan[installPlan.length - 1]!;
-  const snippetTargetRel = primaryInstalledTarget(itemForInstall);
-  const compositionId = installedRootId(resolve(projectDir, snippetTargetRel));
-  if (item.type === "hyperframes:block" && !compositionId) {
-    warnings.push(
-      `${snippetTargetRel} declares no data-composition-id, so the snippet has none; give its root one and put the same id on the snippet`,
-    );
-  }
-  const snippet = buildSnippet(item, snippetTargetRel, variableValues, compositionId);
+  const snippet = buildRequestedSnippet(item, itemForInstall, projectDir, variableValues, warnings);
   const clipboardCopied = !opts.skipClipboard && snippet ? copyToClipboard(snippet) : false;
 
   if (variablesUnknown.length > 0) {
@@ -661,13 +785,9 @@ export default defineCommand({
       }
 
       if (wroteConfig) {
-        console.log(c.dim(`Wrote default ${projectConfigPath(projectDir)}`));
+        console.log(c.dim(`Wrote default ${terminalText(projectConfigPath(projectDir))}`));
       }
-      for (const warning of result.warnings) {
-        console.warn(c.warn(`Warning: ${terminalText(warning)}`));
-      }
-      console.log("");
-      console.log(`${c.success("✓")} Added ${c.accent(result.name)} (${result.type})`);
+      printInstalledHeader(result, "Added");
       const root = realpath(projectDir);
       for (const file of result.preserved) {
         console.log(
@@ -682,12 +802,12 @@ export default defineCommand({
         // Say it out loud. A component's values are baked into the file rather
         // than shown in the snippet, so without this the command looks
         // identical whether --vars worked or was thrown away.
-        console.log(`  ${c.dim(`variables applied: ${result.variablesApplied.join(", ")}`)}`);
+        console.log(
+          `  ${c.dim(`variables applied: ${terminalText(result.variablesApplied.join(", "))}`)}`,
+        );
       }
       if (result.snippet) {
-        console.log("");
-        console.log(c.dim("Include snippet:"));
-        console.log(`  ${terminalText(result.snippet)}`);
+        printSnippet(result.snippet);
         console.log("");
         console.log(
           result.clipboardCopied
@@ -712,7 +832,11 @@ export default defineCommand({
 
       let items: Awaited<ReturnType<typeof resolveItemsByTag>>;
       try {
-        items = await resolveItemsByTag(args.name, { baseUrl: config.registry, skipCache: true });
+        items = await resolveItemsByTag(args.name, {
+          baseUrl: config.registry,
+          skipCache: true,
+          publicOnly: fromReceivedRegistry(projectDir, config.registry),
+        });
       } catch {
         items = [];
       }
@@ -724,7 +848,7 @@ export default defineCommand({
       if (!json) {
         console.log("");
         console.log(
-          `${c.accent("◆")} Installing ${c.accent(String(items.length))} blocks tagged ${c.accent(args.name)}`,
+          `${c.accent("◆")} Installing ${c.accent(String(items.length))} blocks tagged ${c.accent(terminalText(args.name))}`,
         );
       }
 

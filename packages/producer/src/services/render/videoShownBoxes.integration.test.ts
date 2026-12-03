@@ -7,12 +7,11 @@ import { GSAP_CDN } from "@hyperframes/core";
 import { resolveHeadlessShellPath } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { createRenderJob, executeRenderJob, resolveRenderDebugDir } from "../renderOrchestrator.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const chromePath = resolveHeadlessShellPath();
 const CAN_RUN =
-  chromePath !== undefined &&
-  spawnSync(chromePath, ["--version"]).status === 0 &&
-  spawnSync("ffmpeg", ["-version"]).status === 0;
+  chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0 && !NO_FFMPEG;
 
 // A 64x36 film with two 128x72 clips: `still` fills it (4K in 1080p, scaled down); `zoom` grows from 16x9 to 40x22.5.
 const FILM = `<!doctype html>
@@ -48,7 +47,7 @@ describe.skipIf(!CAN_RUN)("a local render extracts each video at the size it is 
   it("halves a static clip onto its box and keeps a zooming clip's frames over its peak", async () => {
     const project = join(root, "film");
     mkdirSync(project, { recursive: true });
-    const synth = spawnSync("ffmpeg", [
+    const synth = spawnSync(FFMPEG, [
       ...["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=128x72:r=30:d=1"],
       ...["-c:v", "libx264", "-pix_fmt", "yuv420p", join(project, "clip.mp4")],
     ]);
@@ -76,7 +75,7 @@ describe.skipIf(!CAN_RUN)("a local render extracts each video at the size it is 
     const frameSize = (id: string): string => {
       const dir = join(framesRoot, readdirSync(framesRoot).find((entry) => entry.includes(id))!);
       const first = join(dir, readdirSync(dir).find((file) => file.startsWith("frame_"))!);
-      const probe = spawnSync("ffprobe", [
+      const probe = spawnSync(FFPROBE, [
         "-v",
         "error",
         "-show_entries",

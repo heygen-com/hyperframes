@@ -400,8 +400,8 @@ export class RenderIdentityStore {
 
   async history(): Promise<RenderListingRow[]> {
     const snapshot = await this.snapshot();
-    const rows = snapshot.roots
-      .flatMap(readRenderHistory)
+    const rows = (await Promise.all(snapshot.roots.map(readRenderHistory)))
+      .flat()
       .sort(
         (a, b) =>
           Number(a.kind === "directory") - Number(b.kind === "directory") ||

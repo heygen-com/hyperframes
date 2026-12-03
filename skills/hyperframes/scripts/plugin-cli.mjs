@@ -3,7 +3,7 @@
 // release in its manifest; a standalone skill install takes the newest release from npm.
 import "./lib/windows-exe-search.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,9 +18,11 @@ const manifests = [
   "gemini-extension.json",
 ];
 
-// The first release whose bin moves into HYPERFRAMES_PLUGIN_CWD. An older one would run the
-// command in the home folder.
-const CLI_FLOOR = "0.9.34";
+// The oldest release this launcher starts, for a plugin pin or any standalone selection. It stays at
+// or above the oldest release the HyperFrames Desktop app accepts, which has every protection for
+// projects received from someone else, so a pin copied from a project never runs a CLI without them.
+// Desktop's release checks read this line from the published package, so it stays a string literal.
+const CLI_FLOOR = "0.9.80";
 export const STANDALONE_CLI = `hyperframes@>=${CLI_FLOOR}`;
 
 const realOrResolved = (path) => {
@@ -74,7 +76,10 @@ function standaloneRelease(value) {
   if (!isExactRelease(value)) {
     throw new Error("--cli-version requires latest or an exact HyperFrames version.");
   }
-  if (isBelowFloor(value)) throw new Error(`This launcher runs HyperFrames ${CLI_FLOOR} or newer.`);
+  if (isBelowFloor(value))
+    throw new Error(
+      `HyperFrames ${value} lacks protections for received projects; this launcher runs ${CLI_FLOOR} or newer. Use --cli-version latest or ${CLI_FLOOR} or newer.`,
+    );
   return value;
 }
 
@@ -96,12 +101,25 @@ export function pluginVersion(pluginRoot = root, workDir = process.cwd()) {
   return undefined;
 }
 
+const statIfPresent = (path) => statSync(path, { throwIfNoEntry: false });
+
 // npm takes the package, bin links and .npmrc from the folder it starts in, so npx starts
 // in the home folder and the CLI moves into the project before it runs a command. A shared
-// folder such as the temp folder is no substitute, so there is no fallback.
-export function npmFolder(home = homedir(), pathExists = existsSync) {
-  if (home && pathExists(home)) return home;
-  throw new Error("Cannot find your home folder. Set HOME (USERPROFILE on Windows) and retry.");
+// folder such as the temp folder is no substitute, so there is no fallback, and a home
+// folder that another account owns or can write is refused.
+export function npmFolder(
+  home = homedir(),
+  statFolder = statIfPresent,
+  euid = process.geteuid?.(),
+) {
+  const stat = home && isAbsolute(home) ? statFolder(home) : undefined;
+  if (!stat?.isDirectory())
+    throw new Error("Cannot find your home folder. Set HOME (USERPROFILE on Windows) and retry.");
+  if (euid != null && (stat.uid !== euid || (stat.mode & 0o022) !== 0))
+    throw new Error(
+      `${home} belongs to another account or other accounts can write it, so npm will not start there. Run as the owner of a private home folder.`,
+    );
+  return home;
 }
 
 export function invocation(
