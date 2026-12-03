@@ -11,6 +11,7 @@ import { folderIn, makeFile } from "./output.js";
 import { selfCommand } from "./cutouts.js";
 import { isObject, type Json, jsonIn, listOf, numberText, objectOf, round } from "./json.js";
 import { besideFace } from "./layout.js";
+import { LAYOUT_FILE } from "./layoutKept.js";
 import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
 import { FACE, faceIn } from "./said.js";
@@ -18,7 +19,7 @@ import { layHere, partsOfWork, planned } from "./steps.js";
 import type { Work } from "./work.js";
 
 const LOOKS_AT = [0.25, 0.6, 1];
-const FACE_COVERED = 0.012;
+export const FACE_COVERED = 0.012;
 const SNAPSHOT_MS = 180_000;
 const execFileAsync = promisify(execFile);
 
@@ -30,7 +31,7 @@ const momentsOf = (p: Placed) =>
 /** How much of the face box each picture pair changed: null where most of the picture changed, which is an effect that
  * moves or replaces the shot on purpose. */
 // fallow-ignore-next-line complexity
-async function coveredIn(
+export async function coveredIn(
   was: string,
   now: string,
   box: number[],
@@ -242,38 +243,52 @@ const jsonOr = (text: string): Json => {
   }
 };
 
+export async function againOf(
+  work: Work,
+  id: string,
+  said: (values: string) => Ask["parts"],
+): Promise<{ part: number; ask: Ask } | null> {
+  const k = (await partsOfWork(work)).findIndex((rows) => rows.some((row) => row.id === id));
+  if (k < 0 || !work.has(`fit-ask-${k + 1}.json`)) return null;
+  const fit = objectOf(await work.json(`fit-ask-${k + 1}.json`));
+  const values = JSON.stringify(await work.json(`auto-plan-${k + 1}.json`), null, 1);
+  return {
+    part: k + 1,
+    ask: { job: "fit", parts: [...(listOf(fit.parts) as Ask["parts"]), ...said(values)] },
+  };
+}
+
 /** Step faults (optional, between look and finish): each broken effect asked of the fit again, once. What is put right
  * is placed with `place --again <id>`, and only those are looked at again. */
 export async function faultsStep(work: Work): Promise<Fixing> {
   const found = await faultsFound(work);
   const looked = await placedNow(work);
   const out: Fixing = { again: [] };
-  const parts = await partsOfWork(work);
   for (const [id, fault] of found) {
     await work.noted({ job: "fault", id, fault });
     const p = looked.find((one) => one.id === id);
     if (!p) continue;
-    const k = parts.findIndex((rows) => rows.some((row) => row.id === id));
-    const fit = objectOf(await work.json(`fit-ask-${k + 1}.json`));
-    const values = JSON.stringify(await work.json(`auto-plan-${k + 1}.json`), null, 1);
+    const again = await againOf(work, id, (values) => [
+      {
+        text: `This was rendered and ${id} (${p.effect.id}) is broken: ${fault}. The last picture is three moments of it. The values were:\n${values}\nAnswer with one object, {"params": {...}, "slots": {...}}, holding only the values that change to put that right.`,
+      },
+    ]);
+    if (!again) continue;
     const ask: Ask = {
-      job: "fit",
-      parts: [
-        ...(listOf(fit.parts) as Ask["parts"]),
-        {
-          text: `This was rendered and ${id} (${p.effect.id}) is broken: ${fault}. The last picture is three moments of it. The values were:\n${values}\nAnswer with one object, {"params": {...}, "slots": {...}}, holding only the values that change to put that right.`,
-        },
-        await imagePart(work.file(join("shots", `${id}.jpg`))),
-      ],
+      ...again.ask,
+      parts: [...again.ask.parts, await imagePart(work.file(join("shots", `${id}.jpg`)))],
     };
     await work.write(`again-ask-${id}.json`, JSON.stringify(ask));
-    out.again.push({ id, part: k + 1, ask: work.file(`again-ask-${id}.json`) });
+    out.again.push({ id, part: again.part, ask: work.file(`again-ask-${id}.json`) });
   }
   await work.write("looked.json", { left: out.again.map((one) => one.id) });
   return out;
 }
 
-async function dropFromHere(work: Work, dropped: { id: string; reason: string }[]): Promise<void> {
+export async function dropFromHere(
+  work: Work,
+  dropped: { id: string; reason: string }[],
+): Promise<void> {
   const here = objectOf(await work.json("here.json"));
   const notes = objectOf(here.notes);
   const left = objectOf(here.left_out);
@@ -349,6 +364,7 @@ export async function finishStep(
           (p) => `${p.start.toFixed(1)}-${p.end.toFixed(1)} s ${p.effect.name} (${p.effect.id})`,
         ),
         left_out: done.left_out,
+        ...(work.has(LAYOUT_FILE) ? { layout: await work.json(LAYOUT_FILE) } : {}),
       },
       null,
       2,

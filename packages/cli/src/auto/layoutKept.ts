@@ -1,0 +1,48 @@
+import { readFileSync } from "node:fs";
+import { isObject, listOf, objectOf } from "./json.js";
+import type { Work } from "./work.js";
+
+export const LAYOUT_FILE = "layout.json";
+
+export interface KeptLayout {
+  /** Effects the captions keep off. */
+  quiet: string[];
+  /** CSS rules added to an effect's own page: an occluder hidden, text made smaller. */
+  styled: Record<string, string[]>;
+}
+
+export function keptLayout(work: Work): KeptLayout {
+  if (!work.has(LAYOUT_FILE)) return { quiet: [], styled: {} };
+  const kept = objectOf(JSON.parse(readFileSync(work.file(LAYOUT_FILE), "utf8")));
+  const styled = isObject(kept.styled) ? kept.styled : {};
+  return {
+    quiet: listOf(kept.quiet).map(String),
+    styled: Object.fromEntries(
+      Object.entries(styled).map(([id, rules]) => [id, listOf(rules).map(String)]),
+    ),
+  };
+}
+
+export const quietSpans = (
+  work: Work,
+  all: { id: string; start: number; end: number }[],
+): [number, number][] => {
+  const quiet = new Set(keptLayout(work).quiet);
+  return all.filter((p) => quiet.has(p.id)).map((p) => [p.start, p.end]);
+};
+
+export const outside = <T extends { start?: unknown; end?: unknown }>(
+  said: T[],
+  spans: [number, number][],
+): T[] =>
+  said.filter(
+    (w) => !spans.some(([from, to]) => Number(w.start) < to && Number(w.end ?? w.start) > from),
+  );
+
+/** The page with the rules appended to its last style, so they win over the template's own. */
+export function withRules(page: string, rules: string[]): string {
+  if (!rules.length) return page;
+  const at = page.lastIndexOf("</style>");
+  if (at < 0) return page;
+  return `${page.slice(0, at)}\n${rules.join("\n")}\n${page.slice(at)}`;
+}

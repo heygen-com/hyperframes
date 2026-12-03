@@ -4,6 +4,9 @@ import { readFile } from "node:fs/promises";
 import { type Asker, AskError, asked } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
+import { browserFor } from "./layoutCheck.js";
+import { layoutStep } from "./layoutFix.js";
+import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
 import { cutOutOf } from "./plan.js";
 import { type Ask, readStep } from "./read.js";
@@ -20,7 +23,11 @@ import {
 import type { Work } from "./work.js";
 
 export type Event =
-  | { type: "step"; step: "read" | "plan" | "place" | "cutouts" | "look"; message: string }
+  | {
+      type: "step";
+      step: "read" | "plan" | "place" | "cutouts" | "layout" | "look";
+      message: string;
+    }
   | Layers
   | Done
   | { type: "beat"; seconds: number };
@@ -31,6 +38,8 @@ export interface RunOptions {
   note?: string;
   /** Look at the effects as they play and put right once what is broken. Default off. */
   look?: boolean;
+  /** Check each effect's layout once it is in, and put right text out of the frame or under the captions. Default on. */
+  layoutCheck?: boolean;
 }
 
 const askIn = async (file: string): Promise<Ask> => JSON.parse(await readFile(file, "utf8"));
@@ -80,6 +89,14 @@ async function runSteps(
     await work.write(name, given);
     return work.file(name);
   };
+  const fitAgain = async (
+    label: string,
+    file: string,
+    one: { id: string; part: number; ask: string },
+  ) =>
+    asked(asker, runId, work.dir, label, await askIn(one.ask), async (given, end) =>
+      placeStep(work, await write(file, given), one.part, end, one.id),
+    );
 
   emit({ type: "step", step: "read", message: "Reading what you say and choosing effects" });
   const read = await readStep(work, options.note ?? "");
@@ -140,9 +157,32 @@ async function runSteps(
       }),
     );
 
+    const browser =
+      options.layoutCheck === false ? undefined : await browserFor(work.state.project);
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
+
+    if (options.layoutCheck !== false) {
+      emit({ type: "step", step: "layout", message: "Checking each effect's layout" });
+      await work
+        .timed("layout", () =>
+          layoutStep(
+            work,
+            async ({ id, part, ask }) => {
+              await fitAgain(`fit ${part} layout`, `layout-${id}.json`, { id, part, ask });
+              return true;
+            },
+            browser,
+          ),
+        )
+        .catch(async (err: unknown) => {
+          unlessFatal(err);
+          await browser?.discard();
+          await work.noted({ job: "no layout check", fault: reasonOf(err) });
+          await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: reasonOf(err) });
+        });
+    }
 
     if (options.look === true) {
       emit({ type: "step", step: "look", message: "Looking at each effect as it plays" });
@@ -173,15 +213,7 @@ async function runSteps(
         await Promise.all(
           fixing.again.map(async ({ id, part, ask }) => {
             try {
-              await asked(
-                asker,
-                runId,
-                work.dir,
-                `fit ${part} again`,
-                await askIn(ask),
-                async (given, end) =>
-                  placeStep(work, await write(`again-${id}.json`, given), part, end, id),
-              );
+              await fitAgain(`fit ${part} again`, `again-${id}.json`, { id, part, ask });
               fixed.push(id);
             } catch (err) {
               unlessFatal(err);

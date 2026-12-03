@@ -23,6 +23,7 @@ import {
 import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
 import { livePage } from "./fit.js";
+import { keptLayout, outside, quietSpans, withRules } from "./layoutKept.js";
 import { numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
@@ -129,7 +130,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
   const page = livePage(
-    await readFile(join(at, "index.html"), "utf8"),
+    withRules(await readFile(join(at, "index.html"), "utf8"), keptLayout(work).styled[p.id] ?? []),
     `auto-${p.id}`,
     `${FOLDER}/${p.id}`,
     names,
@@ -144,6 +145,14 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
 }
 
 /** The planned style's captions, one layer across the clip, over the effects and off those that fill the frame with words. */
+export const captionsOff = (work: Work, all: Placed[]): [number, number][] =>
+  all
+    .filter(
+      (p) => isKind(p.effect.id, TITLES) || isKind(p.effect.id, TAKEOVERS) || LOW.has(p.effect.id),
+    )
+    .map((p): [number, number] => [p.start, p.end])
+    .concat(quietSpans(work, all));
+
 async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
   const style = await work.style();
   const words = await work.words();
@@ -159,12 +168,14 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
       ? (faceIn(motion, clip, opened + 0.25, closes - 0.25)?.[3] ?? whole)
       : whole;
   };
-  const bare = all
-    .filter(
-      (p) => isKind(p.effect.id, TITLES) || isKind(p.effect.id, TAKEOVERS) || LOW.has(p.effect.id),
-    )
-    .map((p): [number, number] => [p.start, p.end]);
-  const groups = captionGroups(words, await work.key(), bare, clip, style, chinAt);
+  const groups = captionGroups(
+    words,
+    await work.key(),
+    captionsOff(work, all),
+    clip,
+    style,
+    chinAt,
+  );
   if (!groups.length) return { rows: [], count: 0 };
   const from = join(work.state.library, "styles", "captions");
   const fonts = new Map(
@@ -212,7 +223,13 @@ async function laidCaptions(
   const picks = captionPicks({
     captions: work.has("captions.json") ? await work.json("captions.json") : [],
   });
-  const layers = captionLayers(preset, all, picks, words, clip.seconds);
+  const quiet = quietSpans(work, all);
+  const layers = Object.fromEntries(
+    Object.entries(captionLayers(preset, all, picks, words, clip.seconds)).map(([id, said]) => [
+      id,
+      outside(said, quiet),
+    ]),
+  );
   const place = captionPlace(faceIn(motion, clip, 0, clip.seconds), clip);
   // A clip that cuts has another chin in each shot.
   const edges = [0, ...shots, clip.seconds];
@@ -278,6 +295,7 @@ function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count:
   const key = JSON.stringify([
     all.map((p) => [p.id, p.effect.id, p.start, p.end]),
     work.has(picked) ? readFileSync(work.file(picked), "utf8") : null,
+    keptLayout(work).quiet,
   ]);
   const kept = captionsKept.get(work);
   if (kept?.key === key) return kept.laid;
