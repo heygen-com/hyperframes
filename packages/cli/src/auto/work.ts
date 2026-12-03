@@ -144,9 +144,8 @@ export class Work {
     return made;
   }
 
-  /** The hands in an effect's seconds, read at `fps` (see readMotion). */
-  handsIn(from: number, to: number, fps?: number): Promise<Motion> {
-    const key = `${from}-${to}-${fps ?? "plain"}`;
+  handsIn(from: number, to: number): Promise<Motion> {
+    const key = `${from}-${to}`;
     const kept = this.handsKept.get(key);
     if (kept) return kept;
     const reading = this.clip().then((clip) =>
@@ -158,7 +157,6 @@ export class Work {
           Math.min(to, clip.seconds),
           clip.width,
           clip.height,
-          fps,
         ),
       ),
     );
