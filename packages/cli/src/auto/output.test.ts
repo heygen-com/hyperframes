@@ -99,7 +99,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(lstatSync(join(work, "transcript.json")).isSymbolicLink()).toBe(false);
   });
 
-  it("the folder the clip is transcribed into replaces a link at its name", async () => {
+  it("the clip is transcribed into a fresh folder, never through a link at transcribed/", async () => {
     symlinkSync(outside, join(work, "transcribed"));
     const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
     const said = '{"words":[{"text":"said","start":0,"end":1}]}';
@@ -108,6 +108,19 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     );
     expect(words.map((w) => w.text)).toEqual(["said"]);
     expect(existsSync(join(outside, "transcript.json"))).toBe(false);
+  });
+
+  it("a transcribed/ folder of the person's own is left as it was", async () => {
+    mkdirSync(join(work, "transcribed"));
+    writeFileSync(join(work, "transcribed", "mine.txt"), "mine");
+    const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
+    const said = '{"words":[{"text":"said","start":0,"end":1}]}';
+    const words = await wordsOf(project, clip, join(work, "transcript.json"), async (_, into) =>
+      writeFileSync(join(into, "transcript.json"), said),
+    );
+    expect(words.map((w) => w.text)).toEqual(["said"]);
+    expect(readFileSync(join(work, "transcribed", "mine.txt"), "utf8")).toBe("mine");
+    expect(readdirSync(work).filter((f) => f.startsWith(".hf"))).toEqual([]);
   });
 
   it("a live link at the kept transcript is never read as it", async () => {

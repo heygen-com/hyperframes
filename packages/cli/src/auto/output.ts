@@ -3,7 +3,7 @@
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync, mkdirSync } from "node:fs";
-import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
+import { appendFile, copyFile, cp, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
@@ -60,6 +60,9 @@ export async function makeFile(
     throw error;
   }
 }
+
+/** A new folder in `dir` under a name nothing else has, for one step's own output; only that step removes it. */
+export const freshFolder = (dir: string): Promise<string> => mkdtemp(join(dir, ".hf"));
 
 export const writeOver = async (file: string, text: string): Promise<void> =>
   replaceFile(file, text);

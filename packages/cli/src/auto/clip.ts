@@ -9,7 +9,7 @@ import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
-import { copyOver, folderIn, isOwnFile, makeFile } from "./output.js";
+import { copyOver, freshFolder, isOwnFile, makeFile } from "./output.js";
 import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
@@ -125,20 +125,24 @@ export async function wordsOf(
   const candidates = [beside, join(project, "transcript.json")];
   for (let k = 0; k < waitSeconds * 2 && !existsSync(beside); k += 1)
     await new Promise((done) => setTimeout(done, 500));
-  let found = candidates.find((file) => existsSync(file));
+  const found = candidates.find((file) => existsSync(file));
   if (!found) {
-    const awayFromCompositions = join(dirname(kept), "transcribed");
-    await rm(awayFromCompositions, { recursive: true, force: true });
-    folderIn(dirname(kept), awayFromCompositions);
-    await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
-      refuse(
-        `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
-      ),
-    );
-    const written = join(awayFromCompositions, "transcript.json");
-    found = existsSync(written) ? written : undefined;
+    const awayFromCompositions = await freshFolder(dirname(kept));
+    try {
+      await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
+        refuse(
+          `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
+        ),
+      );
+      const written = join(awayFromCompositions, "transcript.json");
+      if (!isOwnFile(written))
+        return refuse("The clip could not be transcribed: no transcript was written.");
+      await copyOver(written, kept);
+    } finally {
+      await rm(awayFromCompositions, { recursive: true, force: true });
+    }
+    return wordsIn(kept);
   }
-  if (!found) return refuse("The clip could not be transcribed: no transcript was written.");
   await copyOver(found, kept);
   return wordsIn(kept);
 }
