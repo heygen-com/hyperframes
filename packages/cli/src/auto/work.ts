@@ -56,9 +56,10 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
-    await mkdir(workFolder(state.project, dir), { recursive: true });
-    await writeOver(join(dir, "state.json"), JSON.stringify(kept, null, 1));
-    return new Work(resolve(dir), kept, onStatus);
+    const at = resolve(workFolder(state.project, dir, { make: true }));
+    await mkdir(at, { recursive: true });
+    await writeOver(join(at, "state.json"), JSON.stringify(kept, null, 1));
+    return new Work(at, kept, onStatus);
   }
 
   static async open(
@@ -67,15 +68,15 @@ export class Work {
     project?: string,
   ): Promise<Work> {
     // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
-    workFolder(project ?? process.cwd(), dir);
-    const stateFile = ownOrMissing(join(dir, "state.json"));
+    const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
+    const stateFile = ownOrMissing(join(at, "state.json"));
     const given = await readJson(stateFile).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
-    workFolder(project ?? String(state.project), dir);
+    workFolder(project ?? String(state.project), at);
     return new Work(
-      resolve(dir),
+      at,
       {
         project: project ?? String(state.project),
         library: String(state.library),

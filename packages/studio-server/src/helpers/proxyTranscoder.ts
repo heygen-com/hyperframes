@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { type BigIntStats, existsSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { stat as statAsync, utimes } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { rm, stat as statAsync, utimes, writeFile } from "node:fs/promises";
 import os, { availableParallelism, totalmem } from "node:os";
 import {
   basename,
@@ -730,7 +730,7 @@ async function encodeInChunks(
           doneSeconds += range.lengthSeconds;
           onDone(doneSeconds);
         } finally {
-          if (existsSync(pieceTemp)) unlinkSync(pieceTemp);
+          await rm(pieceTemp, { force: true });
         }
       } finally {
         gate.release();
@@ -748,7 +748,7 @@ async function encodeInChunks(
   if (failure !== undefined) throw failure;
   const listPath = join(dirname(tempPath), `${basename(tempPath, extension)}.txt`);
   try {
-    writeFileSync(
+    await writeFile(
       listPath,
       concatListText(
         pieces.map((piece, index) => ({
@@ -760,7 +760,7 @@ async function encodeInChunks(
     await concat(listPath, tempPath);
   } catch (error) {
     if (signal.aborted) throw error;
-    removeAll(pieces);
+    await removeAll(pieces);
     if (pending.length === ranges.length) throw error;
     return await encodeInChunks(
       ranges,
@@ -774,9 +774,9 @@ async function encodeInChunks(
       onDone,
     );
   } finally {
-    rmSync(listPath, { force: true });
+    await rm(listPath, { force: true });
   }
-  removeAll(pieces);
+  await removeAll(pieces);
 }
 
 // A piece left by an earlier run is made again if it runs short; if the join refuses one, all are.
@@ -806,9 +806,7 @@ async function keptPieces(
   return kept;
 }
 
-const removeAll = (paths: string[]) => {
-  for (const path of paths) if (existsSync(path)) unlinkSync(path);
-};
+const removeAll = (paths: string[]) => Promise.all(paths.map((path) => rm(path, { force: true })));
 
 const KEYFRAME_EVERY_SECOND_ARGS = ["-force_key_frames", "expr:gte(t,n_forced*1)"];
 // Fixed recipe; changing either array means bumping PROXY_PARAMS_VERSION.
@@ -1148,7 +1146,7 @@ async function copyInPieces(ranges: ChunkRange[], outputPath: string, copy: Piec
     );
     if (withSound) await addSoundFromSource(copy, picturePath, outputPath);
   } finally {
-    if (withSound) rmSync(picturePath, { force: true });
+    if (withSound) await rm(picturePath, { force: true });
   }
 }
 
@@ -1195,7 +1193,7 @@ async function addSoundFromSource(
       signal,
     );
   } finally {
-    rmSync(soundPath, { force: true });
+    await rm(soundPath, { force: true });
   }
 }
 
@@ -1396,7 +1394,7 @@ async function transcodeToCache(
         return target;
       } finally {
         // No partial files: if anything above threw, remove what ffmpeg wrote under the temp name.
-        if (existsSync(tempPath)) unlinkSync(tempPath);
+        await rm(tempPath, { force: true });
         pathsInUse.delete(target);
         release();
       }
@@ -1405,7 +1403,7 @@ async function transcodeToCache(
       try {
         await copied?.close();
       } finally {
-        rmSync(checkedPath, { force: true });
+        await rm(checkedPath, { force: true });
       }
     }
   } finally {
@@ -1757,7 +1755,7 @@ async function makeStill(
     await spawnFfmpeg(ffmpegPath, args, TRANSCODE_STALL_MS, signal);
     await renameWithRetryAsync(tempPath, cachePath);
   } finally {
-    rmSync(tempPath, { force: true });
+    await rm(tempPath, { force: true });
   }
   maintainProxyCache(dirname(cachePath), undefined, cachePath);
   return cachePath;

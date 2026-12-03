@@ -1,7 +1,7 @@
 import { type ArgsDef, type CommandDef, parseArgs } from "citty";
 import { describe, expect, it } from "vitest";
 import { assertKnownFlags, guardSwallowedFlagValues } from "../../utils/reject-unknown-flags.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Work } from "../../auto/work.js";
@@ -53,16 +53,19 @@ describe("every step after read takes --project <dir>", () => {
   });
 
   it("opens the work folder on the project given, over the one it was read in", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const project = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const dir = join(project, ".hyperframes", "auto");
+    mkdirSync(dir, { recursive: true });
     try {
       writeFileSync(
         join(dir, "state.json"),
         JSON.stringify({ project: "/was", library: "/lib", clip: "c.mp4", run_id: "r" }),
       );
-      expect((await Work.open(dir, undefined, "/now")).state.project).toBe("/now");
-      expect((await Work.open(dir)).state.project).toBe("/was");
+      expect((await Work.open(dir, undefined, project)).state.project).toBe(project);
+      // Without --project the folder is checked against the current folder, which does not hold it.
+      await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
     }
   });
 });
