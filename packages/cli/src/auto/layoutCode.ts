@@ -1,5 +1,6 @@
 // What the layout check finds put right in code before the fit is asked again: text a little past its own box but
-// still in the frame is only noted, text past the frame is moved back in, and what is still out is made smaller, twice.
+// still in the frame is only noted, text past the frame is moved back in, a face cut off by the frame it is shown in is
+// slid back into it, and text still out is made smaller, twice.
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import type { Finding } from "./layoutCheck.js";
 
@@ -8,7 +9,14 @@ const SMALLEST = 0.65;
 // Room left between moved text and the frame's edge.
 const EDGE = 24;
 
-export type How = "noted" | "moved" | "shrunk 0.8" | "shrunk 0.65" | "asked the fit" | "taken off";
+export type How =
+  | "noted"
+  | "moved"
+  | "reframed"
+  | "shrunk 0.8"
+  | "shrunk 0.65"
+  | "asked the fit"
+  | "taken off";
 
 export interface Fixed {
   problem: string;
@@ -78,14 +86,19 @@ function ruleOf(one: Finding, round: number): [string, How] {
 
 /**
  * The CSS for code's `round` (1 or 2) at the findings still out, with what it did; null when code has nothing to try:
- * over the face, nothing it can select, or both rounds spent. Round 1 moves what is past the frame and makes the rest
- * 0.8 of its size; round 2 makes everything still out 0.65.
+ * over the face, nothing it can select, or both rounds spent. Round 1 moves what is past the frame, slides a picture
+ * whose frame cuts off the face, and makes the rest 0.8 of its size; round 2 makes text still out 0.65.
  */
 function codeFix(found: Finding[], round: number): { rules: string[]; how: How[] } | null {
   if (round > 2) return null;
   const at = found.filter((one) => one.code === "out_of_place" && one.selector);
-  if (!at.length || at.length < found.length) return null;
-  const made = at.map((one) => ruleOf(one, round));
+  const framed =
+    round === 1 ? found.filter((one) => one.code === "face_cut" && one.rules?.length) : [];
+  if (at.length + framed.length < found.length || !found.length) return null;
+  const made: [string, How][] = [
+    ...at.map((one) => ruleOf(one, round)),
+    ...framed.flatMap((one) => (one.rules ?? []).map((rule): [string, How] => [rule, "reframed"])),
+  ];
   return {
     rules: [...new Set(made.map(([rule]) => rule))],
     how: [...new Set(made.map(([, how]) => how))],
@@ -96,7 +109,9 @@ function codeFix(found: Finding[], round: number): { rules: string[]; how: How[]
 function withFix(rules: string[], added: string[]): string[] {
   const keyOf = (rule: string) => {
     const [, selector = "", property = ""] = /^(.*?) \{ ([\w-]+):/.exec(rule) ?? [];
-    return property === "zoom" || property === "translate" ? `${selector}\n${property}` : rule;
+    return ["zoom", "translate", "object-position"].includes(property)
+      ? `${selector}\n${property}`
+      : rule;
   };
   const taken = new Set(added.map(keyOf));
   return [...rules.filter((rule) => !taken.has(keyOf(rule))), ...added];
