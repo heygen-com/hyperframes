@@ -20,6 +20,7 @@ import { round } from "./json.js";
 import { type FramedAt, framesInPage } from "./layoutFrame.js";
 import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
 import { spillsInPage } from "./layoutSpill.js";
+import { type Heard, shownInPage, shownWrong } from "./layoutShown.js";
 
 const HELD_AT = 0.6;
 const TOLERANCE = 2;
@@ -56,7 +57,10 @@ export type FindingCode =
   | "over_captions"
   | "face"
   | "face_cut"
-  | "overlap";
+  | "overlap"
+  | "sample"
+  | "unsaid"
+  | "blank";
 
 export interface Finding {
   id: string;
@@ -91,6 +95,8 @@ export interface Moment {
   pictured: boolean;
   /** The library effect it is, when known. */
   effect?: string;
+  /** What is said in its seconds, for an effect whose words the model wrote: what it shows is checked against it. */
+  heard?: Heard;
 }
 
 /** The moment an effect is fully in: past its entrance, before it leaves. */
@@ -124,6 +130,7 @@ async function lookAt(
   at: number,
   shots: string,
   frames: FramedAt[],
+  painted: Set<string>,
 ): Promise<Finding[]> {
   const held = at === heldAt(one);
   const picture = one.pictured && held;
@@ -133,11 +140,14 @@ async function lookAt(
     picture ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
   );
   if (picture) await pictured(page, one.id, shots);
+  if (held)
+    await page.screenshot({ path: join(shots, `${one.id}.held.jpg`), type: "jpeg", quality: 70 });
   if (held) {
     const framed = await page.evaluate(framesInPage, `[data-composition-id="auto-${one.id}"]`);
     if (framed.length) frames.push({ id: one.id, at, start: one.start, framed });
   }
   const found = findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte);
+  if (one.heard) found.push(...(await shownFindings(page, one, at, painted)));
   found.push(...spillFindings(one.id, at, await page.evaluate(spillsInPage, SPILL_TOLERANCE)));
   if (!LAYERED.has(one.effect ?? ""))
     found.push(
@@ -149,6 +159,37 @@ async function lookAt(
     );
   return found;
 }
+
+/** What the effect shows at `at` that is not what is said; whether it shows anything is kept in `painted`. */
+async function shownFindings(
+  page: Page,
+  one: Moment,
+  at: number,
+  painted: Set<string>,
+): Promise<Finding[]> {
+  if (!one.heard) return [];
+  const shown = await page.evaluate(shownInPage, `[data-composition-id="auto-${one.id}"]`);
+  if (shown.painted) painted.add(one.id);
+  return shownWrong(shown, one.heard).map(([code, kind, text]) => ({
+    id: one.id,
+    at,
+    code,
+    kind,
+    text,
+  }));
+}
+
+/** An effect whose words the model wrote and that showed nothing at any moment. */
+const blanks = (moments: Moment[], painted: Set<string>): Finding[] =>
+  moments
+    .filter((one) => one.heard && !painted.has(one.id))
+    .map((one) => ({
+      id: one.id,
+      at: heldAt(one),
+      code: "blank" as const,
+      kind: "shows nothing at any moment: its script may have stopped",
+      text: "",
+    }));
 
 export const overlapFindings = (id: string, at: number, overlaps: Overlap[]): Finding[] =>
   overlaps
@@ -330,13 +371,14 @@ export async function checkLayout(
     await driver.initialize(false);
     const found: Finding[] = [];
     const frames: FramedAt[] = [];
+    const painted = new Set<string>();
     const looks = moments
       .flatMap((one) => momentsOf(one).map((at) => ({ one, at })))
       .sort((x, y) => x.at - y.at);
     for (const { one, at } of looks)
-      found.push(...(await lookAt(session.page, driver, one, at, shots, frames)));
+      found.push(...(await lookAt(session.page, driver, one, at, shots, frames, painted)));
     return {
-      found: worstOf(lasting(found, moments)),
+      found: [...worstOf(lasting(found, moments)), ...blanks(moments, painted)],
       frames,
       ms: { bundle: bundled - started, open: opened - bundled, look: Date.now() - opened },
     };

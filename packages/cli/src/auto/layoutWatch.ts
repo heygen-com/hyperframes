@@ -182,7 +182,7 @@ export class LayoutWatch {
 
   private drop(id: string, found: Finding[]): void {
     takenOff(this.kept, id);
-    this.dropped.push({ id, reason: `it does not fit the frame: ${said(found)}` });
+    this.dropped.push({ id, reason: `it is still wrong on screen: ${said(found)}` });
     this.kept.quiet = this.kept.quiet.filter((one) => one !== id);
     if (this.kept.moved) delete this.kept.moved[id];
     delete this.kept.pending[id];

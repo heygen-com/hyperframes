@@ -16,9 +16,7 @@ import { browserFor } from "./layoutCheck.js";
 import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
-import { UNSAID } from "./numbers.js";
-import { NO_MAIN } from "./textNull.js";
-import { filledAfter } from "./pageKept.js";
+import { SKIPPED } from "./editFit.js";
 import { cutOutOf } from "./plan.js";
 import { pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
@@ -55,6 +53,8 @@ export interface RunOptions {
   /** Check each effect's layout once it is in, and put right text out of the frame or under the captions. Default on. */
   layoutCheck?: boolean;
 }
+
+const NOT_WRITTEN = "its page could not be edited";
 
 const askIn = async (file: string): Promise<Ask> => JSON.parse(await readFile(file, "utf8"));
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
@@ -200,16 +200,20 @@ async function runSteps(
       asks.map(async (file, n) => {
         const k = n + 1;
         try {
+          const ask = await askIn(await file);
           const placing = await work.timed(`fit ${k}`, async () =>
-            asked(
-              asker,
-              runId,
-              work.dir,
-              `fit ${k}`,
-              await askIn(await file),
-              async (given, last) => placeStep(work, await write(`fit-${k}.json`, given), k, last),
-              ASK_WITHIN_MS,
-            ),
+            ask.parts.length
+              ? asked(
+                  asker,
+                  runId,
+                  work.dir,
+                  `fit ${k}`,
+                  ask,
+                  async (given, last) =>
+                    placeStep(work, await write(`fit-${k}.json`, given), k, last),
+                  ASK_WITHIN_MS,
+                )
+              : placeStep(work, await write(`fit-${k}.json`, []), k, true),
           );
           placedIn(placing);
         } catch (err) {
@@ -217,8 +221,7 @@ async function runSteps(
           const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
             id: string;
           }[][];
-          for (const row of rows[n] ?? [])
-            left.set(row.id, `its values could not be written: ${reasonOf(err)}`);
+          for (const row of rows[n] ?? []) left.set(row.id, `${NOT_WRITTEN}: ${reasonOf(err)}`);
         }
       }),
     );
@@ -226,9 +229,9 @@ async function runSteps(
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
-    // An effect taken out as its values were written leaves its seconds to be filled, once every part is placed.
+    // An effect passed on, or whose page could not be edited, leaves its seconds to be filled once every part is placed.
     const takenOut = [...left.values()].some(
-      (reason) => reason.startsWith(UNSAID) || reason.startsWith(NO_MAIN) || filledAfter(reason),
+      (reason) => reason === SKIPPED || reason.startsWith(NOT_WRITTEN),
     );
     if (noCutout.length || takenOut) {
       for (const { id, reason } of noCutout) left.set(id, reason);

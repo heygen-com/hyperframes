@@ -137,6 +137,8 @@ function givenIn(answer: Answer): Json {
         ? "the answer was cut off before any of it was written: answer shorter"
         : "the answer was empty",
     );
+  // An effect the model passes on is answered with the bare word.
+  if (/^\W*SKIP\W*$/i.test(answer.text.trim())) return "SKIP";
   try {
     return jsonIn(answer.text);
   } catch {
