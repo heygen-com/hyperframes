@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   linkSync,
@@ -43,7 +44,12 @@ vi.mock("../telemetry/events.js", async (importOriginal) => ({
   trackSkillCommandRan: (run: { skill: string; command: string }) => void commandRuns.push(run),
 }));
 
-import { pullTemplate, PullRefused, tagStyleSamplingProject, TEMPLATES } from "./templates.js";
+import templatesCmd, {
+  pullTemplate,
+  PullRefused,
+  tagStyleSamplingProject,
+  TEMPLATES,
+} from "./templates.js";
 
 const LINK = "https://signed.test/bundle.tar.gz?sig=1";
 let dir: string;
@@ -247,6 +253,31 @@ describe("pullTemplate", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "trusts no saved file list from a cache folder another account can write",
+    async () => {
+      const shared = join(dir, "shared");
+      mkdirSync(shared, { mode: 0o700 });
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(shared, "cache"));
+      vi.stubEnv("HOME", join(dir, "home"));
+      try {
+        const fetchMock = serve({});
+        const project = join(dir, "project");
+        mkdirSync(project);
+        await pullTemplate("sample", project);
+        expect(readdirSync(join(shared, "cache", "template-manifests"))).toHaveLength(1);
+
+        chmodSync(shared, 0o777);
+        fetchMock.mockClear();
+        await pullTemplate("sample", project);
+        expect(fetchMock).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+        chmodSync(shared, 0o700);
+      }
+    },
+  );
+
   it("keeps an empty folder when the pull is refused", async () => {
     serve({ status: 402 });
     mkdirSync(join(dir, "templates", "sample"), { recursive: true });
@@ -445,5 +476,79 @@ describe("tagStyleSamplingProject", () => {
     tagStyleSamplingProject(dir, pulled);
     expect(existsSync(join(dir, "hyperframes.json"))).toBe(false);
     expect(existsSync(join(pulled, "hyperframes.json"))).toBe(false);
+  });
+});
+
+describe("templates pull output for people", () => {
+  const ODD = "\u001b[2J\u0007";
+  const SHOWN = "\\x1b[2J\\x07";
+  const pull = (slug: string, into: string) =>
+    templatesCmd.run!({ args: { action: "pull", slug, dir: into }, rawArgs: [] } as never);
+
+  // fails without the fix: the slug is printed as it was typed.
+  it("shows control characters in an unknown slug as text", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(pull(`sam${ODD}ple`, dir)).rejects.toThrow();
+    const printed = error.mock.calls.flat().join("\n");
+    expect(printed).toContain(`sam${SHOWN}ple`);
+    expect(printed).not.toContain(ODD);
+  });
+
+  // fails without the fix: the folder name is printed as it is on disk.
+  it.skipIf(process.platform === "win32")(
+    "shows control characters in the pulled folder's path as text",
+    async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const project = join(dir, `pro${ODD}ject`);
+      mkdirSync(project);
+      serve({});
+      await pull("sample", project);
+      const printed = log.mock.calls.flat().join("\n");
+      expect(printed).toContain(`pro${SHOWN}ject`);
+      expect(printed).not.toContain(ODD);
+      expect(existsSync(join(project, "templates", "sample", "SKILL.md"))).toBe(true);
+    },
+  );
+});
+
+describe("templates list", () => {
+  const list = (json: boolean) =>
+    templatesCmd.run!({ args: { action: "list", json }, rawArgs: [] } as never);
+
+  // fails without the fix: `list` was refused, so there was no way to see the slugs.
+  it("lists every pinned template as JSON without the network or a sign-in", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    signedIn.value = false;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await list(true);
+    const out = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    expect(out.ok).toBe(true);
+    expect(out.templates.map((t: { slug: string }) => t.slug)).toEqual(
+      Object.keys(TEMPLATES).sort((a, b) => a.localeCompare(b)),
+    );
+    expect(out.templates).toContainEqual({
+      slug: "finance-explainer",
+      bytes: TEMPLATES["finance-explainer"]!.bytes,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("prints one line per template for people, then how to pull one", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await list(false);
+    const printed = log.mock.calls.flat().join("\n");
+    for (const slug of Object.keys(TEMPLATES)) expect(printed).toContain(slug);
+    expect(printed).toContain("templates pull <slug>");
+  });
+
+  it("still asks for a slug to pull", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      templatesCmd.run!({ args: { action: "pull", json: false }, rawArgs: [] } as never),
+    ).rejects.toThrow();
+    expect(error.mock.calls.flat().join("\n")).toContain("templates list");
   });
 });

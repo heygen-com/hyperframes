@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { classifyChromeProcesses, closeCaptureSession, readChromePids } from "./frameCapture.js";
+import {
+  classifyChromeProcesses,
+  closeCaptureSession,
+  readChromeCpuSeconds,
+  readChromePids,
+} from "./frameCapture.js";
 
 describe("classifyChromeProcesses", () => {
   it("splits CDP SystemInfo.getProcessInfo rows by type and keeps the browser pid", () => {
@@ -86,6 +91,27 @@ describe("readChromePids", () => {
     );
     // Still detached: a failed probe must not leak a CDP session per tick.
     expect(cdp.wasDetached()).toBe(true);
+  });
+
+  it("reads the CPU seconds of every Chrome process, by pid", async () => {
+    const processInfo = [
+      { type: "browser", id: 10, cpuTime: 1.5 },
+      { type: "renderer", id: 11, cpuTime: 20 },
+      { type: "GPU", id: 12, cpuTime: 4 },
+    ];
+    let detached = false;
+    const cpu = await readChromeCpuSeconds(async () => ({
+      send: async () => ({ processInfo }),
+      detach: async () => {
+        detached = true;
+      },
+    }));
+    expect([...cpu]).toEqual([
+      [10, 1.5],
+      [11, 20],
+      [12, 4],
+    ]);
+    expect(detached).toBe(true);
   });
 });
 

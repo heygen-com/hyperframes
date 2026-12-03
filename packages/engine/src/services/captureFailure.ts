@@ -43,6 +43,13 @@ export class CaptureFailure extends Error {
   }
 }
 
+// CDP can refuse a capture call outright with this exact wording; timed-out
+// variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
+// Anchored to this literal reason (not just the CDP method) so an unrelated,
+// genuinely deterministic Page.captureScreenshot error isn't swept in too.
+const TRANSIENT_SCREENSHOT_REFUSAL_PATTERN =
+  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i;
+
 const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Navigating frame was detached/i,
   /Target closed/i,
@@ -59,11 +66,7 @@ const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Composition setup did not finish/,
   /window\.__hf not ready after \d+ms/,
   /net::ERR_INSUFFICIENT_RESOURCES/,
-  // CDP can refuse a capture call outright with this exact wording; timed-out
-  // variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
-  // Anchored to this literal reason (not just the CDP method) so an unrelated,
-  // genuinely deterministic Page.captureScreenshot error isn't swept in too.
-  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i,
+  TRANSIENT_SCREENSHOT_REFUSAL_PATTERN,
 ];
 
 const PROTOCOL_TIMEOUT_PATTERNS = [
@@ -87,6 +90,7 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Cannot create a string longer than/i,
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
+  /capture memory limit reached/i,
 ];
 
 // Bun/JSC reports oversized allocations as the bare string "Out of memory".
@@ -210,6 +214,10 @@ export function classifyCaptureFailure(
 
 export function isTransientBrowserError(error: unknown): boolean {
   return classifyCaptureFailure(error).kind === "transient_browser";
+}
+
+export function isTransientScreenshotRefusal(error: unknown): boolean {
+  return TRANSIENT_SCREENSHOT_REFUSAL_PATTERN.test(messageOf(error));
 }
 
 export function isMemoryExhaustionError(error: unknown): boolean {

@@ -24,6 +24,36 @@ import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import { subscribeOverlayFrame } from "./overlayFrameLoop";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
 import { measurePreviewOverlay } from "./previewOverlayRects";
+import { currentLoadHandle } from "./previewSelection";
+import { frameFactsChanged } from "../../player/lib/frameFacts";
+
+/** A selection from the page before a reload stays where it was shown until Studio finds it on the new page. */
+function keepingPageBefore(
+  iframe: HTMLIFrameElement,
+  rects: { selection: OverlayRect | null; group: Array<OverlayRect | null> },
+  selection: DomEditSelection | null,
+  shown: OverlayRect | null,
+  members: Array<{ key: string; selection: DomEditSelection }>,
+  shownGroup: GroupOverlayItem[],
+) {
+  const before = (target: DomEditSelection | null) =>
+    !!target?.handle && currentLoadHandle(iframe, target.element) !== target.handle;
+  const kept = (
+    rect: OverlayRect | null,
+    target: DomEditSelection | null,
+    last: OverlayRect | null,
+  ) => rect ?? (before(target) ? last : null);
+  return {
+    selection: kept(rects.selection, selection, shown),
+    group: members.map(({ key, selection: member }, index) =>
+      kept(
+        rects.group[index] ?? null,
+        member,
+        shownGroup.find((item) => item.key === key)?.rect ?? null,
+      ),
+    ),
+  };
+}
 
 function childRectsEqual(a: OverlayRect[], b: OverlayRect[]): boolean {
   if (a.length !== b.length) return false;
@@ -157,22 +187,26 @@ export function useDomEditOverlayRects({
       return;
     }
     channelReadRef.current = true;
-    void measurePreviewOverlay(iframe, overlayEl, targets)
+    void measurePreviewOverlay(iframe, overlayEl, targets, "behind-drafts")
       .then((rects) => {
         const current =
           selectionRef.current === sel &&
           groupSelectionsRef.current === group &&
           hoverShown(sel, group) === hover;
         if (!rects || !current || rafPausedRef.current || iframeRef.current !== iframe) return;
-        setOverlayRect(rects.selection);
+        const [shown, shownGroup] = [overlayRectRef.current, groupOverlayItemsRef.current];
+        const measured = keepingPageBefore(iframe, rects, sel, shown, members, shownGroup);
+        setOverlayRect(measured.selection);
         setChildRects(rects.children);
         setGroupOverlayItems(
           members.flatMap(({ key, selection }, index) => {
-            const rect = rects.group[index];
+            const rect = measured.group[index];
             return rect ? [{ key, selection, element: selection.element, rect }] : [];
           }),
         );
         setHoverRect(rects.hover);
+        if (overlayRectRef.current !== shown || groupOverlayItemsRef.current !== shownGroup)
+          frameFactsChanged("geometry");
       })
       .finally(() => {
         channelReadRef.current = false;

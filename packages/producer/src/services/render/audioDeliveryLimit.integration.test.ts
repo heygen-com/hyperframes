@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { encodeAac, getFfmpegBinary, resolveHeadlessShellPath } from "@hyperframes/engine";
 import { limitDeliveryPeaks } from "./audioDeliveryLimit.js";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const ready = (path: string | undefined | null, flag: string) =>
   !!path && spawnSync(path, [flag], { encoding: "utf8" }).status === 0;
@@ -18,7 +19,7 @@ const browser = (() => {
     return null;
   }
 })();
-const CAN_RUN = ready(getFfmpegBinary(), "-version") && ready(browser, "--version");
+const CAN_RUN = !NO_FFMPEG && ready(browser, "--version");
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));

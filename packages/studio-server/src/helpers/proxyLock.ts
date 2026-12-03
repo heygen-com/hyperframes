@@ -16,6 +16,20 @@ function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
 }
 
+export function holdsACopyLock(cacheDir: string, pid: number): boolean {
+  const lockedBy = (name: string) => {
+    try {
+      return Number(readFileSync(join(cacheDir, name), "utf8"));
+    } catch {
+      return Number.NaN;
+    }
+  };
+  return (
+    processIsAlive(pid) &&
+    readdirSync(cacheDir).some((name) => name.startsWith(".lock-") && lockedBy(name) === pid)
+  );
+}
+
 export class CopyLockStalledError extends Error {
   constructor(copy: string, stallMs: number) {
     super(
@@ -64,14 +78,18 @@ function ownerIsAlive(lockPath: string): boolean {
     if (!Number.isInteger(pid) || pid <= 0) {
       return Date.now() - statSync(lockPath).mtimeMs < UNREADABLE_LOCK_MS;
     }
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code === "EPERM";
-    }
+    return processIsAlive(pid);
   } catch {
     return false;
+  }
+}
+
+export function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

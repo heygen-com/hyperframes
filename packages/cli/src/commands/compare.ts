@@ -1,3 +1,4 @@
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { tmpdir } from "node:os";
@@ -217,7 +218,7 @@ function stageHtmlVariant(variant: CompareVariantSpec): PreparedCompareVariant {
       `compare ${variant.displayPath}`,
       stageReferencedFiles(dirname(source), [source], stagedDir),
     );
-    if (notice) console.warn(c.dim(notice));
+    if (notice) console.warn(c.dim(terminalLines(notice)));
     const sourceName = basename(source);
     if (sourceName !== "index.html") {
       renameSync(join(stagedDir, sourceName), join(stagedDir, "index.html"));
@@ -275,13 +276,20 @@ function cleanupPreparedCompareVariants(variants: readonly PreparedCompareVarian
   }
 }
 
+export async function bundleCompareVariantHtml(
+  projectDir: string,
+  localizeFonts?: (html: string) => Promise<string>,
+): Promise<string> {
+  const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
+  return bundleWithLocalizedFonts(projectDir, localizeFonts);
+}
+
 async function renderCompareVariant(
   variant: PreparedCompareVariant,
   opts: { atSeconds: number; framePath: string; timeoutMs: number },
 ): Promise<{ framePath: string; renderReadyTimedOut: boolean }> {
   try {
-    const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-    const html = await bundleToSingleHtml(variant.projectDir);
+    const html = await bundleCompareVariantHtml(variant.projectDir);
     const server = await serveStaticProjectHtml(variant.projectDir, html);
     try {
       const {
@@ -410,7 +418,9 @@ export default defineCommand({
       if (parsed.json) {
         printJson(payload);
       } else {
-        console.log(`\n${c.success("◇")}  Comparison sheet saved to ${payload.sheet}`);
+        console.log(
+          `\n${c.success("◇")}  Comparison sheet saved to ${terminalText(payload.sheet)}`,
+        );
       }
     } catch (err) {
       failCaught(err, jsonRequested, (m) => `\n${c.error("✗")} Compare failed: ${m}`, printJson);

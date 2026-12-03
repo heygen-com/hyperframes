@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DrawElementCaptureError, resolveConfig, type ExtractedFrames } from "@hyperframes/engine";
-import { selectCaptureCalibrationFrames } from "./render/captureCost.js";
+import { selectCaptureCalibrationFramesToPrepare } from "./render/captureCost.js";
 import { CaptureStageError } from "./render/captureStageError.js";
 import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 
@@ -383,7 +383,7 @@ it("a drawElement retry stays on the segmented route and keeps windowing", async
 it("calibration on the windowed route injects real frames for its samples and removes them afterwards", async () => {
   await expect(render()).rejects.toThrow(REACHED);
   const calibration = state.extractions.find((e) => e.outputRoot.endsWith("calibration"));
-  expect(calibration?.frames).toEqual(selectCaptureCalibrationFrames(1200));
+  expect(calibration?.frames).toEqual(selectCaptureCalibrationFramesToPrepare(1200));
   expect(state.calibrations).toEqual([
     { folderExisted: true, frameIndex: 600, frameOnDisk: true, extractionsBefore: 1 },
   ]);

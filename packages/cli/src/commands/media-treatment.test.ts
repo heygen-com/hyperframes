@@ -665,6 +665,59 @@ describe("applyMediaTreatmentToHtml", () => {
     ).toThrow(/effects.*dithering/i);
   });
 
+  it("refuses an unknown preset and lists the valid ones", () => {
+    expect(() =>
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: { preset: "warm-sunset" } }),
+    ).toThrow(/Unknown color-grading preset "warm-sunset"\. Valid presets: .*warm-daylight/);
+    expect(() =>
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: "warm-sunset" }),
+    ).toThrow(CliUsageError);
+    expect(
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: { preset: "$look" } }).changed,
+    ).toBe(true);
+  });
+
+  it("prints a guide with the presets instead of an error when called bare", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-bare-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runCommand(mediaTreatmentCommand, { rawArgs: ["--project", project] });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("--selector");
+      expect(printed).toContain("Presets: neutral, warm-daylight");
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("shows the before and would-be attribute on a text --dry-run", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-dry-text-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    writeFileSync(join(project, "index.html"), VIDEO);
+    try {
+      await runCommand(mediaTreatmentCommand, {
+        rawArgs: [
+          "--project",
+          project,
+          "--selector",
+          "#hero",
+          "--grading",
+          '{"preset":"warm-daylight"}',
+          "--dry-run",
+        ],
+      });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("before: (none)");
+      expect(printed).toMatch(/would be: .*warm-daylight/);
+      expect(printed).toContain("Nothing written");
+      expect(readFileSync(join(project, "index.html"), "utf8")).toBe(VIDEO);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it("previews the exact grading attribute and lint verdict without --apply or writes", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-media-dry-run-"));
     const file = join(project, "index.html");
@@ -691,6 +744,28 @@ describe("applyMediaTreatmentToHtml", () => {
       expect(preview.value).toBe(written);
       expect(preview.value).toBe(applied.value);
       expect(preview.lint).toEqual(applied.lint);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: the selector is repeated as it was typed.
+  it("shows control characters in the selector of a preview as text", async () => {
+    const esc = String.fromCharCode(27);
+    const project = mkdtempSync(join(tmpdir(), "hf-media-odd-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    writeFileSync(join(project, "index.html"), VIDEO);
+    const selector = `#hero:not([title="od${esc}[2Jd\x07"])`;
+    const grading = '{"preset":"warm-daylight","intensity":0.8}';
+    try {
+      await runCommand(mediaTreatmentCommand, {
+        rawArgs: ["--project", project, "--selector", selector, "--grading", grading, "--dry-run"],
+      });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain('#hero:not([title="od\\x1b[2Jd\\x07"])');
+      expect(printed).not.toContain(`${esc}[2J`);
+      expect(printed).not.toContain("\x07");
     } finally {
       log.mockRestore();
       rmSync(project, { recursive: true, force: true });

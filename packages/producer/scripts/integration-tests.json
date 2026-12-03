@@ -5,6 +5,9 @@
   "src/regression-harness-audio.test.ts",
   "src/services/bundleScriptPolicy.test.ts",
   "src/services/coreRuntimeBrowser.test.ts",
+  "src/services/renderPageEditingPort.test.ts",
+  "src/services/runtimeLayoutWait.test.ts",
+  "src/services/hiddenClipCascade.test.ts",
   "src/services/heifImagePrep.test.ts",
   "src/services/htmlCompiler.heif.test.ts",
   "src/services/vfxDeterminism.test.ts",
@@ -29,6 +32,7 @@
   "src/services/fileServer.host.test.ts",
   "src/services/fileServer.listenError.test.ts",
   "src/services/outsideProjectAssets.test.ts",
+  "src/services/compileInWorker.test.ts",
   "src/services/healthWorker.test.ts",
   "src/services/hyperframeLint.worker.test.ts",
   "src/server.lintWorker.test.ts",
@@ -50,6 +54,7 @@
   "src/services/render/blurDifferential.once.integration.test.ts",
   "src/services/render/blurDifferential.stateful.integration.test.ts",
   "src/services/render/chromaSubsampling.integration.test.ts",
+  "src/services/render/commitAfterValidate.integration.test.ts",
   "src/services/render/deliveryRender.integration.test.ts",
   "src/services/render/firstFrameStartingState.integration.test.ts",
   "src/services/render/hlsRender.integration.test.ts",
@@ -70,5 +75,8 @@
   "src/services/render/planReferenceBackground.polling.test.ts",
   "src/services/render/deferredVideoFrames.integration.test.ts",
   "src/services/render/stages/extractVideosStage.integration.test.ts",
-  "src/services/render/videoShownBoxes.integration.test.ts"
+  "src/services/render/stages/runtimeAudio.integration.test.ts",
+  "src/services/render/stages/videoAudioProbe.test.ts",
+  "src/services/render/videoShownBoxes.integration.test.ts",
+  "src/services/render/captureEncoderPriority.integration.test.ts"
 ]
