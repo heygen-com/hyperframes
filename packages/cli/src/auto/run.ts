@@ -275,7 +275,7 @@ async function runSteps(
     await work.write("loops.json", JSON.stringify(loops));
 
     if (options.layoutCheck !== false) {
-      emit({ type: "step", step: "layout", message: "Checking the whole video" });
+      emit({ type: "step", step: "layout", message: "Final check: nothing off the frame or over the face" });
       // The one gate after the loops: past the frame, or over more than half the head, comes off and is filled.
       await work
         .timed("gate", () => lastGate(work))
