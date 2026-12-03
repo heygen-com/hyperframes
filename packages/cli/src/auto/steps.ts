@@ -14,8 +14,7 @@ import { numbersKept, rowsUnsaid, saidNumbers, UNSAID } from "./numbers.js";
 import { mainMissing, mainOf, NO_MAIN, textNulled } from "./textNull.js";
 import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
-import { handsFps, wantsHands } from "./motion.js";
-import { FPS as TRACK_FPS } from "./track.js";
+import { wantsHands } from "./motion.js";
 import {
   AGAIN_SECONDS,
   cutOutOf,
@@ -73,7 +72,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     most: mostFor(clip.seconds),
     again: AGAIN_SECONDS,
     fingers: await noFingers(chosenRows(listOf(given.placements), await work.effects()), (a, b) =>
-      work.handsIn(a, b, TRACK_FPS),
+      work.handsIn(a, b),
     ),
     shots: await work.shots(),
   };
@@ -85,7 +84,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     if (!emptied(rows, clip.seconds, EMPTY_SECONDS)) break;
     const placements = [...listOf(right.placements), spare];
     const fingers = await noFingers(chosenRows(placements, await work.effects()), (a, b) =>
-      work.handsIn(a, b, TRACK_FPS),
+      work.handsIn(a, b),
     );
     const tried = mended({ ...right, placements }, { ...rules, fingers }).given;
     if (listOf(tried.placements).length > listOf(right.placements).length) right = tried;
@@ -145,9 +144,7 @@ async function handsAhead(given: JsonObject, work: Work): Promise<void> {
     (row) => !fingers.includes(row) && wantsHands(row.effect.meta, needsOf(row.effect)),
   );
   for (const row of [...fingers, ...moving])
-    work
-      .handsIn(row.start, row.end, handsFps(row.effect.meta, fingers.includes(row)))
-      .catch(() => undefined);
+    work.handsIn(row.start, row.end).catch(() => undefined);
 }
 
 /** Step parts: the plan model's answer checked; on ok, the fit calls' inputs. */
@@ -200,9 +197,7 @@ export async function partsBegun(
   const bookOf = async (p: Placed): Promise<string> => {
     const inside = words.filter((w) => w.end > p.start && w.start < p.end);
     const hands = wantsHands(p.effect.meta, needsOf(p.effect))
-      ? await work
-          .handsIn(p.start, p.end, handsFps(p.effect.meta, ridesFingers(p.effect)))
-          .catch(() => null)
+      ? await work.handsIn(p.start, p.end).catch(() => null)
       : null;
     return [
       `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
@@ -484,19 +479,29 @@ export async function placeStep(
       .filter((p) => !hasCutout(work, p))
       .map((p) => p.id),
   );
-  for (const p of placed) {
-    if (again && p.id !== again) continue;
-    if (waiting.has(p.id)) {
-      const source = work.file(`src-${p.id}.mp4`);
-      await copyOver(await cutOf(p, clip, work.dir), source);
-      out.cutouts.push({ id: p.id, source });
-      continue;
-    }
-    try {
-      out.placed.push(await madeLive(p, work));
-    } catch (err) {
-      out.dropped.push({ id: p.id, reason: err instanceof Error ? err.message : String(err) });
-    }
+  // A part's effects are made side by side: each waits on its own seconds of the clip, not on the one before.
+  const done = await Promise.all(
+    placed
+      .filter((p) => !again || p.id === again)
+      .map(async (p) => {
+        if (waiting.has(p.id)) {
+          const source = work.file(`src-${p.id}.mp4`);
+          await copyOver(await cutOf(p, clip, work.dir), source);
+          return { cutout: { id: p.id, source } };
+        }
+        try {
+          return { live: await madeLive(p, work) };
+        } catch (err) {
+          return {
+            dropped: { id: p.id, reason: err instanceof Error ? err.message : String(err) },
+          };
+        }
+      }),
+  );
+  for (const one of done) {
+    if (one.cutout) out.cutouts.push(one.cutout);
+    if (one.live) out.placed.push(one.live);
+    if (one.dropped) out.dropped.push(one.dropped);
   }
   return { ...out, layers: await remember(work, out) };
 }
