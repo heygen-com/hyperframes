@@ -3,7 +3,7 @@ import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import type { Example } from "../_examples.js";
-import { projectArg } from "./shared.js";
+import { jsonArg, projectArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -50,6 +50,7 @@ export default defineCommand({
       type: "string",
       description: "End the round with `continue` after this many milliseconds",
     },
+    json: jsonArg,
   },
   async run({ args }) {
     const until = Number(args["until-ms"]);

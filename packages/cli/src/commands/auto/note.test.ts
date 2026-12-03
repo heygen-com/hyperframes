@@ -24,13 +24,13 @@ const NOTES = [
 ];
 
 describe.each([
-  ["auto read", readCommand],
-  ["auto run", runCommand],
-  ["auto next", nextCommand],
-])("%s --note=<text>", (path, command) => {
+  ["auto read", readCommand, []],
+  ["auto run", runCommand, []],
+  ["auto next", nextCommand, ["--work", "w"]],
+])("%s --note=<text>", (path, command, needed) => {
   const cmd = command as unknown as CommandDef<ArgsDef>;
   it.each(NOTES)("takes %j whole as the note", (note) => {
-    const raw = ["clip.mp4", "--library", "lib", `--note=${note}`];
+    const raw = ["clip.mp4", "--library", "lib", ...needed, `--note=${note}`];
     expect(() => assertKnownFlags(cmd, raw, path)).not.toThrow();
     expect(guardSwallowedFlagValues(cmd, path, raw).rawArgs).toEqual(raw);
     const args = parseArgs(raw, cmd.args as ArgsDef);
