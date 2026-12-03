@@ -348,6 +348,7 @@ function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count:
     all.map((p) => [p.id, p.effect.id, p.start, p.end]),
     work.has(picked) ? readFileSync(work.file(picked), "utf8") : null,
     keptLayout(work).quiet,
+    keptLayout(work).moved,
   ]);
   const kept = captionsKept.get(work);
   if (kept?.key === key) return kept.laid;
