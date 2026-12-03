@@ -2,11 +2,12 @@
 // drawn over, measured here; the rest asked of the look model), put right once by asking the fit again, and what stays
 // broken taken off. Then the run's account.
 import { execFile } from "node:child_process";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { type Clip, cutOf, exec, tiled } from "./clip.js";
 import { lookAsk } from "./fit.js";
+import { folderIn, makeFile } from "./output.js";
 import { selfCommand } from "./cutouts.js";
 import { isObject, type Json, jsonIn, listOf, numberText, objectOf, round } from "./json.js";
 import { besideFace } from "./layout.js";
@@ -91,22 +92,25 @@ async function faceCovered(
     const box = faceIn(motion, clip, p.start + t - 0.2, p.start + t + 0.2, FACE);
     if (!box) continue;
     const was = join(shots, `${p.id}.${k}.was.jpg`);
-    await exec("ffmpeg", [
-      "-v",
-      "error",
-      "-y",
-      "-ss",
-      numberText(t),
-      "-i",
-      await cutOf(p, clip, work.dir),
-      "-frames:v",
-      "1",
-      "-vf",
-      "scale=-2:800",
-      "-q:v",
-      "3",
-      was,
-    ]);
+    const cut = await cutOf(p, clip, work.dir);
+    await makeFile(was, (fresh) =>
+      exec("ffmpeg", [
+        "-v",
+        "error",
+        "-y",
+        "-ss",
+        numberText(t),
+        "-i",
+        cut,
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=-2:800",
+        "-q:v",
+        "3",
+        fresh,
+      ]),
+    );
     const covered = await coveredIn(was, join(shots, `${p.id}.${k}.jpg`), box, clip);
     if (covered !== null && covered > FACE_COVERED)
       return `face: it is drawn over the face: ${p.id} (${p.effect.id}) ${Math.round(covered * 100)}% at ${t.toFixed(1)} s`;
@@ -142,7 +146,7 @@ export async function lookStep(work: Work): Promise<Looking> {
   const frames = work.file("snapshots");
   const shots = work.file("shots");
   await rm(frames, { recursive: true, force: true });
-  await mkdir(shots, { recursive: true });
+  folderIn(work.dir, shots);
   const [command, args] = selfCommand([
     "snapshot",
     work.state.project,
@@ -165,18 +169,20 @@ export async function lookStep(work: Work): Promise<Looking> {
       const three = await Promise.all(
         LOOKS_AT.map(async (_, k) => {
           const file = join(shots, `${p.id}.${k}.jpg`);
-          await exec("ffmpeg", [
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            join(frames, stills[n * LOOKS_AT.length + k] ?? ""),
-            "-vf",
-            "scale=-2:800",
-            "-q:v",
-            "4",
-            file,
-          ]);
+          await makeFile(file, (fresh) =>
+            exec("ffmpeg", [
+              "-v",
+              "error",
+              "-y",
+              "-i",
+              join(frames, stills[n * LOOKS_AT.length + k] ?? ""),
+              "-vf",
+              "scale=-2:800",
+              "-q:v",
+              "4",
+              fresh,
+            ]),
+          );
           return file;
         }),
       );
