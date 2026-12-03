@@ -5,13 +5,14 @@ import { randomBytes } from "node:crypto";
 import { constants, lstatSync, mkdirSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
- * for a folder outside it the person's temp or home folder), never between `base` and `dir`. */
+ * for a folder outside it the person's temp or home folder, else the filesystem root), never between `base` and
+ * `dir`. */
 function refuseLinksBelow(base: string, dir: string): void {
   for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
     if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
@@ -93,14 +94,14 @@ export async function writeProjectFile(project: string, file: string, text: stri
 }
 
 /** The work folder before a step reads or writes it, by the one rule: inside the project the base is the project root;
- * outside it, the nearest of the temp and home folders that holds it, else the folder it is named in. */
+ * outside it, the nearest of the temp and home folders that holds it, else the filesystem root (no link at all). */
 export function workFolder(project: string, dir: string): string {
   if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
   const bases = [tmpdir(), homedir()].filter(
     (base) => isWithinProjectRoot(base, dir) && resolve(base) !== resolve(dir),
   );
   const base =
-    bases.sort((a, b) => resolve(b).length - resolve(a).length)[0] ?? dirname(resolve(dir));
+    bases.sort((a, b) => resolve(b).length - resolve(a).length)[0] ?? parse(resolve(dir)).root;
   refuseLinksBelow(base, dir);
   return dir;
 }

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -38,10 +39,11 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       mkdirSync(folder, { recursive: true });
     writeFileSync(join(outside, "kept.txt"), "kept");
   });
-  const tmp = process.env.TMPDIR;
+  const env = { TMPDIR: process.env.TMPDIR, HOME: process.env.HOME };
   afterEach(() => {
-    if (tmp === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = tmp;
+    for (const [name, value] of Object.entries(env))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -112,6 +114,13 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     symlinkSync(join(outside, below === "" ? "" : below.split("/")[0]!), linkAt);
     return join(linkAt, below.split("/").slice(1).join("/"));
   };
+  /** `name` in a folder that neither the temp nor the home folder holds, on its real path (macOS's /var is a link). */
+  const unheld = (name: string): string => {
+    const real = realpathSync(dir);
+    process.env.TMPDIR = join(real, "tmp");
+    process.env.HOME = join(real, "home");
+    return join(real, name);
+  };
   const REFUSED: [string, () => string][] = [
     [
       "the work folder itself, in the project",
@@ -129,6 +138,11 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     ["the work folder itself, outside the project", () => linked(join(dir, "elsewhere"), "auto")],
     ["its parent, outside the project", () => linked(join(dir, "elsewhere"), "e/auto")],
     ["its grandparent, outside the project", () => linked(join(dir, "far"), "f/x/auto")],
+    ["its parent, outside the project, temp and home", () => linked(unheld("away"), "a/auto")],
+    [
+      "its grandparent, outside the project, temp and home",
+      () => linked(unheld("away"), "a/x/auto"),
+    ],
   ];
 
   it.each(REFUSED)("a link at %s: resume refuses before reading the state", async (_, plant) => {
@@ -150,6 +164,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   const ACCEPTED: [string, () => [string, string]][] = [
     ["a real folder in the project", () => [work, project]],
     ["a real folder outside the project", () => [join(dir, "elsewhere", "auto"), project]],
+    ["a real folder outside the project, temp and home", () => [unheld("plain/auto"), project]],
     [
       "a folder in a temp folder reached through a link above it (as macOS's /var)",
       () => {
