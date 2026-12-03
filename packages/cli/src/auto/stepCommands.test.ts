@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -23,6 +23,20 @@ describe("stepOutput", () => {
       await expect(stepOutput("look", { work, project: dir }, () => {})).rejects.toThrow(
         StepUsageError,
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a missing --work folder in the project unmade", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const work = join(dir, ".hyperframes", "auto");
+      await expect(stepOutput("look", { work, project: dir }, () => {})).rejects.toThrow(
+        StepUsageError,
+      );
+      await expect(Work.open(work, undefined, dir)).rejects.toThrow(/not an Auto work folder/);
+      expect(existsSync(join(dir, ".hyperframes"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

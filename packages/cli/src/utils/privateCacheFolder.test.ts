@@ -31,10 +31,17 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
     expect(privateCacheFolder("models")?.dir).toBe(folder);
   });
 
-  it("says why a folder others can open is not used, with the fix that works", () => {
+  it.each([
+    ["others can open", 0o755],
+    ["others can change", 0o777],
+  ])("names the fix for a folder %s, and following it makes the folder usable", (_, mode) => {
     const folder = join(home, ".hyperframes", "catalog");
     mkdirSync(folder);
-    chmodSync(folder, 0o755);
-    expect(privateCacheProblem("catalog")).toMatch(/opened by another user account.*chmod 700/);
+    chmodSync(folder, mode);
+    expect(privateCacheFolder("catalog")).toBeUndefined();
+    expect(privateCacheProblem("catalog")).toContain(`chmod 700 ${folder}`);
+    chmodSync(folder, 0o700);
+    expect(privateCacheFolder("catalog")?.dir).toBe(folder);
+    expect(privateCacheProblem("catalog")).toBeUndefined();
   });
 });

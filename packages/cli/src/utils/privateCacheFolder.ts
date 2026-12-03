@@ -52,10 +52,11 @@ export function privateCacheFolder(
 export function privateCacheProblem(name: string): string | undefined {
   if (privateCacheFolder(name)) return undefined;
   const root = join(homedir(), ".hyperframes");
-  const foreign = foreignWritablePath(join(root, name), root);
-  if (foreign)
-    return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w) to turn this on.`;
-  return `${join(root, name)} can be opened by another user account, or is not yours. Make it yours alone (chmod 700) to turn this on.`;
+  const dir = join(root, name);
+  const foreign = foreignWritablePath(dir, root);
+  if (foreign && foreign !== dir)
+    return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w ${foreign}) to turn this on.`;
+  return `${dir} can be opened or changed by another user account, or is not yours. Make it yours alone (chmod 700 ${dir}) to turn this on.`;
 }
 
 export function privateCacheFile(folder: PrivateCacheFolder, file: string): string | undefined {

@@ -102,7 +102,8 @@ export async function writeProjectFile(project: string, file: string, text: stri
  * outside it, only below a folder no other account can open or change (the person's temp folder, by its real path, or
  * Auto's private cache folder, made only when `make` picks it). */
 export function workFolder(project: string, dir: string, { make = false } = {}): string {
-  if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
+  if (isWithinProjectRoot(project, dir))
+    return make ? folderIn(project, dir) : linkFree(project, dir);
   const temp = ownTemp();
   const at =
     temp && isWithinProjectRoot(tmpdir(), dir)
@@ -116,9 +117,10 @@ export function workFolder(project: string, dir: string, { make = false } = {}):
     throw new Refused(
       `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${cache ?? "the project"}.`,
     );
-  refuseLinksBelow(base, at);
-  return at;
+  return linkFree(base, at);
 }
+
+const linkFree = (base: string, dir: string): string => (refuseLinksBelow(base, dir), dir);
 
 function ownTemp(): string | undefined {
   if (process.platform === "win32" || !existsSync(tmpdir())) return undefined;
