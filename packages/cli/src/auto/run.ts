@@ -58,7 +58,7 @@ export interface RunOptions {
    * more than half the head comes off). Default on. */
   layoutCheck?: boolean;
   /** Once the film is whole, the model watches it as the viewer does and keeps, fixes or drops each effect, two looks
-   * at most; nothing on screen moves after. Default on. */
+   * at most; nothing on screen moves after. Off unless asked for. */
   review?: boolean;
 }
 
@@ -284,7 +284,7 @@ async function runSteps(
       await layers();
     }
 
-    const reviewing = options.review !== false;
+    const reviewing = options.review === true;
     if (reviewing) {
       emit({ type: "step", step: "look", message: "Watching the finished film" });
       await work

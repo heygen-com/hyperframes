@@ -114,6 +114,16 @@ async function trackedFor(
 }
 
 /** The effect's page for this clip: the values that follow a finger, a hand or the face filled from it. Its notes. */
+/** The video has its own captions: a template's own caption track (a "captions" switch, or words burned in as
+ * captions) is always off, whatever its fit or its edits said. */
+export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
+  const defaults = defaultsOf(template) ?? {};
+  const out = { ...params };
+  if (typeof defaults.captions === "boolean") out.captions = false;
+  if (Array.isArray(defaults.words) && /burned-in captions/i.test(template)) out.words = [];
+  return out;
+}
+
 async function composed(
   p: Placed,
   clip: Clip,
@@ -123,9 +133,12 @@ async function composed(
 ): Promise<string[]> {
   const effect = { ...p.effect, template: page };
   const size = { width: clip.width, height: clip.height };
-  const given = keptLayout(work).own_fonts.includes(p.id)
-    ? ownFonts(p.params, defaultsOf(effect.template))
-    : { ...p.params };
+  const given = ownCaptionsOff(
+    keptLayout(work).own_fonts.includes(p.id)
+      ? ownFonts(p.params, defaultsOf(effect.template))
+      : { ...p.params },
+    effect.template,
+  );
   let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, given);
   let followed: string[] = [];
   const want = wanted(effect.meta, params);
