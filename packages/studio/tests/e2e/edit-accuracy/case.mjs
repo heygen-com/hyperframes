@@ -6,7 +6,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSITION, FIXTURE_CDN, PLAYHEAD, localAsset } from "./grid.mjs";
 import { traceBench } from "./trace.mjs";
-import { dragMiss } from "./dragMiss.mjs";
+import { dragMiss, draftMarks } from "./dragMiss.mjs";
 import {
   angleOf,
   centre,
@@ -258,11 +258,10 @@ async function readQuads({ handles }) {
   const read = await Promise.all([
     contentQuad(handles.root),
     contentQuad(handles.target),
-    handles.target.evaluate((e) => ({
-      width: e.offsetWidth,
-      height: e.offsetHeight,
-      clip: getComputedStyle(e).clipPath,
-    })),
+    handles.target.evaluate((e) => {
+      performance.mark("edit-bench-read");
+      return { width: e.offsetWidth, height: e.offsetHeight, clip: getComputedStyle(e).clipPath };
+    }),
   ]);
   const shown = await handles.target.evaluate((e) => {
     const host = e.ownerDocument.defaultView?.frameElement;
@@ -1149,6 +1148,7 @@ export async function inStudio(
       await page.evaluateOnNewDocument(() => localStorage.setItem("hf-reload-debug", "1"));
     await page.evaluateOnNewDocument(installWebMcpHost, "__editBench");
     await page.evaluateOnNewDocument(instrumentPage);
+    await page.evaluateOnNewDocument(draftMarks);
     if (spec.slowSaves) await page.evaluateOnNewDocument(slowSaves, spec.slowSaves);
     if (process.env.HF_SLOW_HISTORY)
       await page.evaluateOnNewDocument(slowHistory, Number(process.env.HF_SLOW_HISTORY));

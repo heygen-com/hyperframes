@@ -15,6 +15,7 @@ const KEPT = new Set([
   "Commit",
   "Paint",
 ]);
+const BENCH_MARK = "edit-bench-";
 export const MAX_EVENTS = 1000;
 const BEFORE_MS = 50;
 const AFTER_MS = 20;
@@ -38,7 +39,11 @@ export function dragMiss({ errors, sampledAt, rec }) {
   // The trace covers the whole browser; only the page's own process (shared frames run there too) is kept.
   const inWindow = rec.trace
     .filter(
-      (e) => e.pid === anchor.pid && KEPT.has(e.name) && e.ts + (e.dur ?? 0) >= from && e.ts <= to,
+      (e) =>
+        e.pid === anchor.pid &&
+        (KEPT.has(e.name) || e.name.startsWith(BENCH_MARK)) &&
+        e.ts + (e.dur ?? 0) >= from &&
+        e.ts <= to,
     )
     .sort((a, b) => a.ts - b.ts);
   const events = inWindow
@@ -49,4 +54,27 @@ export function dragMiss({ errors, sampledAt, rec }) {
     .map((i) => ({ i, t: ms(toTrace(sampledAt[i]) - from) }));
   const cut = inWindow.length - events.length;
   return { ...kept, samples, events, ...(cut > 0 && { cut }) };
+}
+
+/** Page script: marks each draft Studio sends, the frame receiving it and the frame's reply once drawn. */
+export function draftMarks() {
+  const proto = MessagePort.prototype;
+  const post = proto.postMessage;
+  const onmessage = Object.getOwnPropertyDescriptor(proto, "onmessage");
+  const mark = (step, id) => performance.mark(`edit-bench-draft ${step} ${id}`);
+  proto.postMessage = function (message, ...rest) {
+    if (message?.kind === "draft") mark("sent", message.id);
+    else if (message?.result?.gsapSetTakesDrafts) mark("drawn", message.id);
+    return post.call(this, message, ...rest);
+  };
+  Object.defineProperty(proto, "onmessage", {
+    ...onmessage,
+    set(handler) {
+      const marked = function (event) {
+        if (event.data?.kind === "draft") mark("received", event.data.id);
+        return handler.call(this, event);
+      };
+      onmessage.set.call(this, typeof handler === "function" ? marked : handler);
+    },
+  });
 }

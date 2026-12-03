@@ -1,5 +1,6 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { MAX_EVENTS, dragMiss } from "./dragMiss.mjs";
+import { MAX_EVENTS, dragMiss, draftMarks } from "./dragMiss.mjs";
 
 // A page whose time origin is epoch 1000 ms and whose end mark ran at page time 500 ms, trace time 9_000_000 us.
 const rec = (events) => ({
@@ -42,6 +43,15 @@ describe("dragMiss", () => {
     ]);
   });
 
+  // fails without the fix: the misses' traces could not say whether the draft was sent, received or drawn late.
+  it("keeps the bench's draft and read marks in the window", () => {
+    const marks = ["edit-bench-draft sent 4", "edit-bench-draft drawn 4", "edit-bench-read"].map(
+      (name, k) => ({ name, cat: "blink.user_timing", ts: 8_895_000 + k * 1000, pid: 7, tid: 2 }),
+    );
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(marks) });
+    expect(miss.events.map((e) => e.n)).toEqual(marks.map((m) => m.name));
+  });
+
   it("keeps the newest events when the window holds too many, and counts the rest", () => {
     const many = Array.from({ length: MAX_EVENTS + 50 }, (_, k) => ({
       name: "RunTask",
@@ -63,5 +73,36 @@ describe("dragMiss", () => {
       worst: 0,
       events: null,
     });
+  });
+});
+
+describe("draftMarks", () => {
+  it("marks a draft when it is sent, received and drawn, and nothing else", () => {
+    class MessagePort {
+      postMessage(message) {
+        this.posted = message;
+      }
+      set onmessage(handler) {
+        this.handler = handler;
+      }
+    }
+    const marked = [];
+    const page = { MessagePort, performance: { mark: (name) => marked.push(name) } };
+    runInNewContext(`(${draftMarks})()`, page);
+    const studio = new page.MessagePort();
+    studio.postMessage({ id: 4, kind: "draft", params: {} });
+    studio.postMessage({ id: 5, kind: "geometry", params: {} });
+    const frame = new page.MessagePort();
+    let handled = null;
+    frame.onmessage = (event) => (handled = event.data.id);
+    frame.handler({ data: { id: 4, kind: "draft" } });
+    frame.postMessage({ id: 4, ok: true, result: { gsapSetTakesDrafts: true } });
+    expect(studio.posted.id).toBe(5);
+    expect(handled).toBe(4);
+    expect(marked).toEqual([
+      "edit-bench-draft sent 4",
+      "edit-bench-draft received 4",
+      "edit-bench-draft drawn 4",
+    ]);
   });
 });
