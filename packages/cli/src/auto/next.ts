@@ -131,7 +131,6 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const ran = (async (): Promise<Line> => {
     const done = await run(work, new MailboxAsker(mailbox), told, {
       note: String(input.note ?? ""),
-      look: false,
       layoutCheck: true,
       mailbox,
     });

@@ -20,7 +20,7 @@ import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
-const WAITS = /^(pick|write plan|layout|fit \d+|look \d+)$/;
+const WAITS = /^(pick|write plan|layout|fit \d+|look p?\d+)$/;
 
 export interface State extends Partial<LibraryVersion> {
   project: string;
