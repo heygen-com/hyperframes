@@ -2,7 +2,7 @@
 // start over what the rounds before kept, with the model calls and cut-outs the server answered in the mailbox; it ends
 // when nothing more can move without a new answer, saying what it waits on. The last round ends with the run's done.
 import { copyFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
 import { keepFramesIn } from "./clip.js";
@@ -84,10 +84,22 @@ async function reset(project: string, dir: string): Promise<void> {
 /** Whether a round keeps this file of the work folder from the rounds before. */
 export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
 
+/** The run the work folder is for, or null when it has none or it cannot be read. */
+function runIdIn(dir: string): string | null {
+  try {
+    const state: unknown = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    return isObject(state) && typeof state.run_id === "string" ? state.run_id : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One round, told as events and ended with the line the server acts on. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
   const dir = resolve(project, args.work);
+  // A new run on a project an earlier run left its folder in begins again: none of that run's answers are this one's.
+  if (args.runId && runIdIn(dir) !== args.runId) await rm(dir, { recursive: true, force: true });
   // A first round that fails leaves no folder behind, so the next one begins again rather than half begun.
   if (!existsSync(join(dir, "state.json")))
     await begun(args, project, dir).catch(async (err: unknown) => {
