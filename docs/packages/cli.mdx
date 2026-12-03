@@ -2210,6 +2210,12 @@ How it uses the machine, and when it gives up:
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
 
+Source video is decoded on the processor, except on macOS, where VideoToolbox
+decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
+`PRODUCER_LINUX_NVDEC=true` decodes SDR sources without alpha with CUDA (`-hwaccel
+cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again on
+the processor.
+
 A local render brings in images, video, audio, fonts and CSS that the project
 references from outside its folder. It leaves out scripts from outside the
 folder, warning with each one's name, because a script runs in the render's
