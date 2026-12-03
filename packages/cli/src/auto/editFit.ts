@@ -5,7 +5,7 @@ import { Script } from "node:vm";
 import { Refused } from "./refused.js";
 import { defaultsOf } from "./defaults.js";
 import { sampleTexts } from "./fit.js";
-import { isObject, type Json } from "./json.js";
+import { isObject, type Json, type JsonObject } from "./json.js";
 import { pageTexts } from "./pageText.js";
 import type { Placed } from "./plan.js";
 import { phrases, type Word } from "./words.js";
@@ -49,7 +49,7 @@ export interface EditContext {
 export function editAsk(p: Placed, context: EditContext, page: string): string {
   const length = seconds(p.end - p.start);
   return [
-    `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is replaced by a simple inline SVG icon drawn for it, or taken out when none can be drawn; all text stays inside its own box, and nothing covers the face. If the words of these seconds cannot carry this effect, answer only ${SKIP}.`,
+    `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is replaced by a simple inline SVG icon drawn for it, or taken out when none can be drawn; all text stays inside its own box, and nothing covers the face. Any caption or subtitle bar the template carries for lines spoken is taken out: the video has its own captions. If the words of these seconds cannot carry this effect, answer only ${SKIP}.`,
     `Otherwise answer only a JSON list of edits, [{"old": "...", "new": "..."}], applied in order: each "old" copied exactly from the file and found there once. Change only what must change; do not rewrite the file.`,
     `What is said (seconds from the effect's start):\n${context.words}`,
     `The frame is ${context.frame.width}x${context.frame.height} px. ${context.face}`,
@@ -67,18 +67,58 @@ export function editAgainAsk(p: Placed, context: EditContext, page: string, wron
 
 /** The answer's edits, or SKIP; an answer of any other shape is refused. */
 export function editsOf(given: Json): Edit[] | typeof SKIP {
-  if (typeof given === "string" && given.trim().toUpperCase() === SKIP) return SKIP;
+  if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
+  // {"skip": true} or {"skip": "why"} is the same answer in JSON.
+  if (isObject(given) && (given.skip === true || (typeof given.skip === "string" && given.skip)))
+    return SKIP;
+  if (isObject(given) && (given.done === true || given.ok === true)) return [];
   const list = Array.isArray(given)
     ? given
     : isObject(given) && Array.isArray(given.edits)
       ? given.edits
-      : null;
+      : isObject(given) && Array.isArray(given.edit)
+        ? given.edit
+        : null;
   if (!list) throw new Refused(`answer a JSON list of {"old", "new"} edits, or ${SKIP}`);
-  return list.map((one, k) => {
+  return editList(list);
+}
+
+const editList = (list: Json[]): Edit[] =>
+  list.map((one, k) => {
     if (!isObject(one) || typeof one.old !== "string" || typeof one.new !== "string")
       throw new Refused(`edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`);
     return { old: one.old, new: one.new };
   });
+
+/** What a fit answers for one effect: values for its row and edits to its page, both optional. */
+export interface FitAnswer {
+  params: JsonObject | null;
+  edits: Edit[];
+}
+
+/** The answer as values and edits: {"params", "edits"} (either left out), {"edit": [...]}, a bare list of edits,
+ * {"done": true} for nothing to change, or SKIP / {"skip": ...}. An answer of any other shape is refused. */
+export function answerOf(given: Json): FitAnswer | typeof SKIP {
+  if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
+  if (Array.isArray(given)) return { params: null, edits: editList(given) };
+  if (!isObject(given))
+    throw new Refused(`answer {"params": {...}, "edits": [{"old", "new"}, ...]}, or ${SKIP}`);
+  if (given.skip === true || (typeof given.skip === "string" && given.skip)) return SKIP;
+  if (given.done === true || given.ok === true) return { params: null, edits: [] };
+  const hasParams = given.params !== undefined && given.params !== null;
+  const list = given.edits ?? given.edit;
+  if (!hasParams && list === undefined)
+    throw new Refused(
+      `answer {"params": {...}, "edits": [{"old", "new"}, ...]} with either or both, or ${SKIP}`,
+    );
+  if (hasParams && !isObject(given.params))
+    throw new Refused(`"params" is an object of the effect's values by name`);
+  if (list !== undefined && list !== null && !Array.isArray(list))
+    throw new Refused(`"edits" is a list of {"old": "...", "new": "..."}`);
+  return {
+    params: isObject(given.params) ? given.params : null,
+    edits: Array.isArray(list) ? editList(list) : [],
+  };
 }
 
 const timesIn = (text: string, part: string) => {

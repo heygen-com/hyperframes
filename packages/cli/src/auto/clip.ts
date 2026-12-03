@@ -447,48 +447,46 @@ const HARDWARE = [
 const SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"]];
 let hardware = process.platform === "darwin";
 
-const KEY_BACK = 10;
 const SENT_TAIL = 0.5;
 
-/** The last keyframe at or before `t`, in seconds from the clip's start. */
-export async function keyframeBefore(file: string, t: number): Promise<number> {
-  const { stdout } = await exec("ffprobe", [
-    ...["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags"],
-    ...["-show_entries", "format=start_time", "-read_intervals"],
-    ...[`${Math.max(0, t - KEY_BACK)}%${t + 0.05}`, "-of", "json", file],
-  ]);
-  const read = objectOf(JSON.parse(String(stdout) || "{}"));
-  const zero = Number(objectOf(read.format).start_time ?? 0) || 0;
-  const keys = listOf(read.packets)
-    .map(objectOf)
-    .filter((one) => String(one.flags ?? "").includes("K"))
-    .map((one) => Number(one.pts_time) - zero)
-    .filter((at) => Number.isFinite(at) && at <= t + 1e-3);
-  return keys.length ? round(Math.max(0, Math.max(...keys)), 3) : 0;
-}
-
-/** The clip's seconds as they are stored, from the keyframe at or before `start` to a little past `end`: copied, not
- * encoded, so it is made at once. Its picture starts at the keyframe, which `start` gives. */
+/** The seconds HeyGen cuts the person out of: exactly `start` to a little past `end`, made small (720 px on the short
+ * side) so it uploads in a moment; a cut-out needs no more. Its first frame is at `start`, so the matte needs no trim. */
 export async function storedCut(
   p: { start: number; end: number },
   clip: Clip,
   into: string,
 ): Promise<{ file: string; start: number }> {
-  const start = await keyframeBefore(clip.path, p.start);
-  await makeFile(into, (part) =>
-    exec("ffmpeg", [
-      ...["-v", "error", "-y", "-ss", String(start), "-i", clip.path],
-      ...["-t", String(round(p.end + SENT_TAIL - start, 3)), "-map", "0:v:0", "-c", "copy"],
-      ...["-an", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", part],
-    ]),
-  );
+  const encode = ([decode, codec]: string[][]) =>
+    makeFile(into, (part) =>
+      exec("ffmpeg", [
+        ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start, 3))],
+        ...["-t", String(round(p.end + SENT_TAIL - p.start, 3)), "-i", clip.path],
+        ...["-map", "0:v:0", "-vf", SENT_SIZE, ...(codec ?? [])],
+        ...["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", part],
+      ]),
+    );
+  if (sentHardware)
+    try {
+      await encode(SENT_HARDWARE);
+    } catch {
+      sentHardware = false;
+    }
+  if (!sentHardware) await encode(SENT_SOFTWARE);
   const { stdout } = await exec("ffprobe", [
     ...["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", into],
   ]);
   if (!(Number(String(stdout).trim()) > 0))
-    throw new Error(`the seconds from ${start} s did not copy`);
-  return { file: into, start };
+    throw new Error(`the seconds from ${p.start} s were not made`);
+  return { file: into, start: p.start };
 }
+
+const SENT_SIZE = "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)'";
+const SENT_HARDWARE = [
+  ["-hwaccel", "videotoolbox"],
+  ["-c:v", "h264_videotoolbox", "-b:v", "2M"],
+];
+const SENT_SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"]];
+let sentHardware = process.platform === "darwin";
 
 /** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
 export const cutPart = (

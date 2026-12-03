@@ -4,20 +4,19 @@ import { readFile } from "node:fs/promises";
 import { copyOver } from "./output.js";
 import { type Clip, cutOf } from "./clip.js";
 import { Refused } from "./refused.js";
-import { defaultsOf } from "./defaults.js";
-import { sampleTexts } from "./fit.js";
 import {
   applied,
   brokenScripts,
-  editAsk,
   type EditContext,
+  answerOf,
   editFile,
-  editsOf,
   SKIP,
   SKIPPED,
   wordsSaid,
 } from "./editFit.js";
-import { pageTexts } from "./pageText.js";
+import { filledRow, rowMerged } from "./fitApply.js";
+import { loopAsk } from "./effectLoop.js";
+import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
@@ -37,7 +36,7 @@ import {
 } from "./plan.js";
 import { chosenRows, placements } from "./placements.js";
 import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
-import type { Ask } from "./read.js";
+import { type Ask, imagePart } from "./read.js";
 import { fitStyleText } from "./preset.js";
 import type { Work } from "./work.js";
 
@@ -208,18 +207,38 @@ export async function partsBegun(
       })),
     ),
   );
-  const context = await editContextOf(work);
+  const books = await fitBookOf(work);
   const asks = made.map(async (p, k) => {
-    // A page with no words of its own has nothing to edit: it is placed as it is, unasked.
-    const ask: Ask = hasWords(p.effect.template)
-      ? { job: "fit", parts: [{ text: editAsk(p, await context(p), p.effect.template) }] }
-      : { job: "fit", parts: [] };
+    // Every effect is asked: its values fit it to the person even where it has no words of its own.
+    const book = await books(p);
+    await work.write(bookFile(p.id), book);
+    const ask: Ask = {
+      job: "fit",
+      parts: [
+        { text: loopAsk(p, book.text, p.effect.template) },
+        ...(book.image ? [await imagePart(book.image)] : []),
+      ],
+    };
     await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
     return work.file(`fit-ask-${k + 1}.json`);
   });
   // Each is awaited later by its own fit; a failure is that fit's, never the process's.
   for (const one of asks) one.catch(() => undefined);
   return { asks };
+}
+
+const bookFile = (id: string) => `book-${id}.json`;
+
+/** The facts an effect's first ask was given, for the rounds after it. */
+export async function bookOf(
+  work: Work,
+  p: Placed,
+): Promise<{ text: string; image: string | null }> {
+  const book = objectOf(await work.json(bookFile(p.id)).catch(() => ({})));
+  return {
+    text: typeof book.text === "string" ? book.text : "",
+    image: typeof book.image === "string" ? book.image : null,
+  };
 }
 
 /** What every edit ask is told beside the page: the words, the head and the style, for one effect at a time. */
@@ -242,9 +261,6 @@ export async function editContextOf(work: Work): Promise<(p: Placed) => Promise<
   });
 }
 
-const hasWords = (template: string): boolean =>
-  pageTexts(template).length > 0 || sampleTexts(defaultsOf(template)).length > 0;
-
 export async function partsOfWork(work: Work): Promise<PartRow[][]> {
   return listOf(await work.json("parts.json")).map((rows) =>
     listOf(rows)
@@ -265,7 +281,8 @@ export async function planned(work: Work): Promise<Placed[]> {
   return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
 }
 
-async function closingOf(work: Work): Promise<string | null> {
+/** The last effect of the plan, which carries the logo when the brand has one. */
+export async function closingOf(work: Work): Promise<string | null> {
   if (!work.brand?.logo) return null;
   const all = await planned(work);
   return (
@@ -330,8 +347,9 @@ function onceRefused(key: string, make: () => string): string {
   }
 }
 
-/** Step place: the edits answered for one effect's page made, and the effect live on the timeline; SKIP leaves its
- * seconds to be filled. With `again`, the answer edits the page as that effect's last edits left it. */
+/** Step place: the values answered for one effect put in its row the old way, then the edits answered made to its page,
+ * and the effect live on the timeline; SKIP leaves its seconds to be filled. With `again`, the values merge over the
+ * row's own and the edits apply to the page as that effect's last edits left it. */
 export async function placeStep(
   work: Work,
   fitFile: string,
@@ -349,25 +367,36 @@ export async function placeStep(
   if (!row) throw new Refused(`Part ${k} has no ${again ?? "effect"}.`);
   const effect = (await work.effects()).get(row.effect);
   if (!effect) throw new Refused(`${row.effect} is not in the library.`);
-  const edits = editsOf(await answerIn(fitFile));
-  if (edits === SKIP) {
+  const answer = answerOf(await answerIn(fitFile));
+  if (answer === SKIP) {
     const out = { placed: [], cutouts: [], dropped: [{ id: row.id, reason: SKIPPED }] };
     return { ...out, layers: await remember(work, out) };
   }
+  const file = `auto-plan-${k}.json`;
+  const before = again && work.has(file) ? listOf(await work.json(file)).filter(isObject) : [];
+  const at = before.findIndex(
+    (r) => r.effect === row.effect && Math.abs(Number(r.start) - row.start) < 0.05,
+  );
+  const now = before[at];
   const base =
     again && work.has(editFile(row.id))
       ? await readFile(work.file(editFile(row.id)), "utf8")
       : effect.template;
   const page = onceRefused(again ? `${row.id} again` : row.id, () => {
-    const made = applied(base, edits);
+    const made = applied(base, answer.edits);
     const broken = brokenScripts(made);
     if (broken.length)
       throw new Refused(`after these edits the page's script does not parse: ${broken.join("; ")}`);
     return made;
   });
+  const filled = !answer.params
+    ? (now ?? (await rowOf(row, work)))
+    : again
+      ? await rowMerged(work, row, now, answer.params, page)
+      : await filledRow(work, row, { params: answer.params, slots: {} }, page);
   await work.write(editFile(row.id), page);
-  const made = [await rowOf(row, work)];
-  await work.write(`auto-plan-${k}.json`, made);
+  const made = at >= 0 ? before.map((one, n) => (n === at ? filled : one)) : [filled];
+  await work.write(file, made);
   const placed = (await placements(made, work)).made;
   const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
   const clip = await work.clip();
@@ -376,6 +405,11 @@ export async function placeStep(
       const source = work.file(`src-${p.id}.mp4`);
       await copyOver(await cutOf(p, clip, work.dir), source);
       out.cutouts.push({ id: p.id, source });
+      // Live until its cut-out comes over a stand-in with no one in front, so it is looked at and measured like any.
+      await madeLive(p, work).then(
+        (live) => out.placed.push(live),
+        () => undefined,
+      );
       continue;
     }
     try {

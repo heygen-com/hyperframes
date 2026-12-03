@@ -2,7 +2,7 @@
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
-import { copyFile, mkdir, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
@@ -220,8 +220,9 @@ export class Cutouts {
       await new Promise((go) => setTimeout(go, 4_000));
       return job();
     });
+    // The matte starts at the effect's own start: it is kept as HeyGen made it, its short tail never shown.
     const trimFrom = Date.now();
-    await cutPart(join(at, MATTE), sent.start, p.start, p.end, kept);
+    await rename(join(at, MATTE), kept);
     await writeOver(join(at, "job.json"), timed(stdout, cutMs, Date.now() - trimFrom));
     return kept;
   }
