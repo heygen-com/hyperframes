@@ -2,23 +2,30 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { constants, lstatSync } from "node:fs";
+import { constants, lstatSync, mkdirSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
-import { ownFolder, replaceFile } from "../media-use/lib/link-safe-write.mjs";
+import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
-/** Folder `dir` under `root`, made if missing; refused when a folder on the way is a link. */
+/** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
+ * for a folder outside it the person's temp or home folder), never between `base` and `dir`. */
+function refuseLinksBelow(base: string, dir: string): void {
+  for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Refused(
+        `${at} is a link; Auto works only in real folders. Remove the link and run again.`,
+      );
+}
+
+/** Folder `dir` under `root`, made if missing; refused when a folder between them is a link. */
 export function folderIn(root: string, dir: string): string {
   if (!isWithinProjectRoot(root, dir)) throw new Error(`${dir} is not inside ${root}`);
-  try {
-    return ownFolder(root, relative(root, dir));
-  } catch (error) {
-    throw new Refused(
-      `${error instanceof Error ? error.message : String(error)}. Remove the link and run again.`,
-    );
-  }
+  refuseLinksBelow(root, dir);
+  mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 /** Whether `file` is a real file with no other name: a link, or a file sharing its data with another name, may lead
@@ -85,13 +92,15 @@ export async function writeProjectFile(project: string, file: string, text: stri
   await writeOver(file, text);
 }
 
-/** The work folder before a step uses it: under the project, no folder on the way from it is a link; anywhere else,
- * the folder itself is not a link. */
+/** The work folder before a step reads or writes it, by the one rule: inside the project the base is the project root;
+ * outside it, the nearest of the temp and home folders that holds it, else the folder it is named in. */
 export function workFolder(project: string, dir: string): string {
   if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
-  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())
-    throw new Refused(
-      `${dir} is a link; Auto works only in a real folder. Remove the link and run again.`,
-    );
+  const bases = [tmpdir(), homedir()].filter(
+    (base) => isWithinProjectRoot(base, dir) && resolve(base) !== resolve(dir),
+  );
+  const base =
+    bases.sort((a, b) => resolve(b).length - resolve(a).length)[0] ?? dirname(resolve(dir));
+  refuseLinksBelow(base, dir);
   return dir;
 }

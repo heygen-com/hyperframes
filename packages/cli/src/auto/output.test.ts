@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -37,7 +38,12 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       mkdirSync(folder, { recursive: true });
     writeFileSync(join(outside, "kept.txt"), "kept");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const tmp = process.env.TMPDIR;
+  afterEach(() => {
+    if (tmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = tmp;
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   it.each(WORK_NAMES)(
     "a link at %s is replaced by Auto's own file, its target untouched",
@@ -85,34 +91,6 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await expect(Work.open(work)).rejects.toBeInstanceOf(Refused);
   });
 
-  it("a later step refuses a work folder reached through a linked folder before reading its state", async () => {
-    rmSync(join(project, ".hyperframes"), { recursive: true });
-    mkdirSync(join(outside, "auto"));
-    // Unreadable as state: a step that read it before checking the folder would fail on the read instead.
-    writeFileSync(join(outside, "auto", "state.json"), "not state");
-    symlinkSync(outside, join(project, ".hyperframes"));
-    await expect(Work.open(work, undefined, project)).rejects.toThrow(/is a link/);
-  });
-
-  it("a work folder whose folder name starts with two dots is still checked as inside the project", async () => {
-    mkdirSync(join(outside, "auto"));
-    writeFileSync(join(outside, "auto", "state.json"), "not state");
-    symlinkSync(outside, join(project, "..hidden"));
-    await expect(Work.open(join(project, "..hidden", "auto"), undefined, project)).rejects.toThrow(
-      /is a link/,
-    );
-  });
-
-  it("a work folder outside the project that is itself a link is refused before its state is read", async () => {
-    mkdirSync(join(outside, "auto"));
-    writeFileSync(join(outside, "auto", "state.json"), "not state");
-    symlinkSync(join(outside, "auto"), join(dir, "elsewhere"));
-    await expect(Work.open(join(dir, "elsewhere"), undefined, project)).rejects.toThrow(
-      /is a link/,
-    );
-    await expect(Work.create(join(dir, "elsewhere"), state())).rejects.toThrow(/is a link/);
-  });
-
   it("the effect published into the project refuses a staged folder holding a link", async () => {
     const staged = join(work, "made", "p1");
     mkdirSync(staged, { recursive: true });
@@ -125,11 +103,77 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(existsSync(join(published, "still.jpg"))).toBe(false);
   });
 
-  it("a work folder that is itself a link out of the project is refused", async () => {
-    rmSync(work, { recursive: true });
-    symlinkSync(outside, work);
-    await expect(Work.create(work, state())).rejects.toBeInstanceOf(Refused);
-    expect(existsSync(join(outside, "state.json"))).toBe(false);
+  // One rule for every folder: a link is allowed only at or above the trusted base (the project root, or the temp or
+  // home folder holding a folder outside it), never between the base and the work folder.
+  /** A link at `linkAt` to the outside folder, with unreadable state at `below` in it; the work folder through it. */
+  const linked = (linkAt: string, below: string): string => {
+    mkdirSync(join(outside, below), { recursive: true });
+    writeFileSync(join(outside, below, "state.json"), "not state");
+    symlinkSync(join(outside, below === "" ? "" : below.split("/")[0]!), linkAt);
+    return join(linkAt, below.split("/").slice(1).join("/"));
+  };
+  const REFUSED: [string, () => string][] = [
+    [
+      "the work folder itself, in the project",
+      () => (rmSync(work, { recursive: true }), linked(work, "auto")),
+    ],
+    [
+      "its parent, in the project",
+      () => (
+        rmSync(join(project, ".hyperframes"), { recursive: true }),
+        linked(join(project, ".hyperframes"), "h/auto")
+      ),
+    ],
+    ["its grandparent, in the project", () => linked(join(project, "deep"), "d/x/auto")],
+    ["a folder named ..hidden, in the project", () => linked(join(project, "..hidden"), "h/auto")],
+    ["the work folder itself, outside the project", () => linked(join(dir, "elsewhere"), "auto")],
+    ["its parent, outside the project", () => linked(join(dir, "elsewhere"), "e/auto")],
+    ["its grandparent, outside the project", () => linked(join(dir, "far"), "f/x/auto")],
+  ];
+
+  it.each(REFUSED)("a link at %s: resume refuses before reading the state", async (_, plant) => {
+    await expect(Work.open(plant(), undefined, project)).rejects.toThrow(/is a link/);
+  });
+
+  it.each(REFUSED)(
+    "a link at %s: create refuses and writes nothing through it",
+    async (_, plant) => {
+      await expect(Work.create(plant(), state())).rejects.toThrow(/is a link/);
+      const states = readdirSync(outside, { recursive: true }).filter((f) =>
+        String(f).endsWith("state.json"),
+      );
+      for (const f of states)
+        expect(readFileSync(join(outside, String(f)), "utf8")).toBe("not state");
+    },
+  );
+
+  const ACCEPTED: [string, () => [string, string]][] = [
+    ["a real folder in the project", () => [work, project]],
+    ["a real folder outside the project", () => [join(dir, "elsewhere", "auto"), project]],
+    [
+      "a folder in a temp folder reached through a link above it (as macOS's /var)",
+      () => {
+        mkdirSync(join(dir, "realup", "tmp"), { recursive: true });
+        symlinkSync(join(dir, "realup"), join(dir, "linkup"));
+        process.env.TMPDIR = join(dir, "linkup", "tmp");
+        return [join(dir, "linkup", "tmp", "hf", "auto"), project];
+      },
+    ],
+    [
+      "a project under a link above its root",
+      () => {
+        mkdirSync(join(dir, "realup", "p", ".hyperframes", "auto"), { recursive: true });
+        symlinkSync(join(dir, "realup"), join(dir, "linkup"));
+        const linkedProject = join(dir, "linkup", "p");
+        return [join(linkedProject, ".hyperframes", "auto"), linkedProject];
+      },
+    ],
+  ];
+
+  it.each(ACCEPTED)("%s is used for create and resume", async (_, place) => {
+    const [folder, root] = place();
+    await Work.create(folder, { ...state(), project: root });
+    expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
   });
 
   it("a folder Auto writes into or clears is refused when it is a link", () => {
