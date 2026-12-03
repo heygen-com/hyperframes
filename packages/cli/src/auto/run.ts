@@ -123,7 +123,7 @@ async function runSteps(
   );
 
   work.words().catch(() => undefined);
-  emit({ type: "step", step: "read", message: "Reading what you say and choosing effects" });
+  emit({ type: "step", step: "read", message: "Listening to what you say" });
   // The opening's cut-out may be going already: a run that stops before the plan spends nothing further on it.
   const { asks } = await (async () => {
     const read = await readStep(work, options.note ?? "", pick);
@@ -148,7 +148,7 @@ async function runSteps(
     // The cut-outs go first: they take longest, and the values are written while they are made.
     for (const p of byStart(cutOutOf(all))) cutouts.of(p).catch(() => undefined);
 
-    emit({ type: "step", step: "place", message: "Adding captions and the first effects" });
+    emit({ type: "step", step: "place", message: "Adding effects and fixing each one" });
     await layers();
     const waits: Promise<void>[] = [];
     const placedIn = (placing: Placing) => {
@@ -268,7 +268,7 @@ async function runSteps(
     await work.write("loops.json", JSON.stringify(loops));
 
     if (options.layoutCheck !== false) {
-      emit({ type: "step", step: "layout", message: "Checking each effect on screen" });
+      emit({ type: "step", step: "layout", message: "Checking the whole video" });
       // The one gate after the loops: past the frame, or over more than half the head, comes off and is filled.
       await work
         .timed("gate", () => lastGate(work))
