@@ -235,6 +235,27 @@ export async function sheet(
 }
 
 /** The seconds the clip itself cuts to another shot. */
+// A cut changes the whole picture between two frames and is gone by the next; a camera swung by hand changes it as
+// much, but over a run of frames that each score alike. So a cut is a frame scoring well above its neighbours.
+const CUT_SCORE = 0.3;
+const CUT_ABOVE = 0.15;
+const NEIGHBOUR_S = 0.05;
+const SHOT_SHORTEST = 0.4;
+
+/** The cuts among frames scored for how much of the picture changed, each [seconds, score], those under 0.15 left out. */
+export function cutsOfScores(scored: [number, number][]): number[] {
+  const cuts: number[] = [];
+  for (const [k, [t, score]] of scored.entries()) {
+    const near = [scored[k - 1], scored[k + 1]]
+      .filter((one): one is [number, number] => !!one && Math.abs(one[0] - t) <= NEIGHBOUR_S)
+      .map((one) => one[1]);
+    if (score < CUT_SCORE || score - Math.max(0, ...near) < CUT_ABOVE) continue;
+    if (t - (cuts.at(-1) ?? -Infinity) < SHOT_SHORTEST) continue;
+    cuts.push(Math.round(t * 100) / 100);
+  }
+  return cuts;
+}
+
 export async function cutsIn(small: string): Promise<number[]> {
   const { stderr } = await exec("ffmpeg", [
     "-hide_banner",
@@ -242,14 +263,20 @@ export async function cutsIn(small: string): Promise<number[]> {
     small,
     "-an",
     "-vf",
-    "scale=160:-2,select='gt(scene,0.15)',showinfo",
+    "scale=160:-2,select='gt(scene,0.15)',metadata=print",
     "-f",
     "null",
     "-",
   ]);
-  return [...stderr.matchAll(/pts_time:([\d.]+)/g)].map(
-    (m) => Math.round(Number(m[1]) * 100) / 100,
-  );
+  const scored: [number, number][] = [];
+  let at: number | null = null;
+  for (const line of stderr.split("\n")) {
+    const time = /pts_time:([\d.]+)/.exec(line);
+    if (time) at = Number(time[1]);
+    const score = /lavfi\.scene_score=([\d.]+)/.exec(line);
+    if (score && at !== null) scored.push([at, Number(score[1])]);
+  }
+  return cutsOfScores(scored);
 }
 
 const LIGHT = [6, 10] as const;
