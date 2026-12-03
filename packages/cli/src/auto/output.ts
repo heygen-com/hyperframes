@@ -2,7 +2,7 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { constants, lstatSync, mkdirSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, parse, resolve } from "node:path";
@@ -75,6 +75,16 @@ export async function appendTo(file: string, text: string): Promise<void> {
   await appendFile(ownOrMissing(file), text);
 }
 
+export function onlyRealEntries(dir: string): boolean {
+  try {
+    return readdirSync(dir, { withFileTypes: true, recursive: true }).every(
+      (entry) => entry.isDirectory() || entry.isFile(),
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** A folder copied in whole, without what `skip` names; a link in it is refused, so the copy holds only real files. */
 export async function copyRealTree(
   from: string,
@@ -84,8 +94,11 @@ export async function copyRealTree(
   await cp(from, to, {
     recursive: true,
     filter: (src) => {
-      if (lstatSync(src).isSymbolicLink())
-        throw new Refused(`${src} is a link; Auto copies a folder only as real files.`);
+      const kind = lstatSync(src);
+      if (!kind.isDirectory() && !kind.isFile())
+        throw new Refused(
+          `${src} is ${kind.isSymbolicLink() ? "a link" : "not a file or folder"}; Auto copies a folder only as real files.`,
+        );
       return !skip(src);
     },
   });
