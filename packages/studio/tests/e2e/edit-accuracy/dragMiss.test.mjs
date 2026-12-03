@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { MAX_EVENTS, dragMiss, draftMarks, markedRead } from "./dragMiss.mjs";
+import { MAX_EVENTS, dragMiss, draftMarks } from "./dragMiss.mjs";
 
 // A page whose time origin is epoch 1000 ms and whose end mark ran at page time 500 ms, trace time 9_000_000 us.
 const rec = (events) => ({
@@ -10,6 +10,7 @@ const rec = (events) => ({
 });
 // Epoch ms of page time 400 ms, which is trace time 8_900_000 us.
 const at = (pageMs) => 1000 + pageMs;
+const mark = (name, ts, pid) => ({ name, cat: "blink.user_timing", ts, pid, tid: 2 });
 
 describe("dragMiss", () => {
   it("keeps nothing for a drag whose every frame tracks", () => {
@@ -43,50 +44,62 @@ describe("dragMiss", () => {
     ]);
   });
 
-  // fails without the fix: the misses' traces could not say whether the draft was sent, received or drawn late.
-  it("keeps this run's marks and the preview renderer's events, from every process, with their pid", () => {
-    const mark = (name, ts, pid) => ({ name, cat: "blink.user_timing", ts, pid, tid: 2 });
+  // fails without the fix: an isolated preview's events and marks were dropped with every process but the page's.
+  it("keeps the preview renderer's events and this page's marks from every process, with their pid", () => {
     const events = [
-      mark("edit-bench-draft sent 4 t1", 8_895_000, 7),
-      mark("edit-bench-draft received 4 t1", 8_896_000, 9),
+      mark("edit-bench-read 0 from t1", 8_880_000, 7),
+      mark("edit-bench-draft received p1.4 t1", 8_896_000, 9),
       { name: "RunTask", ts: 8_896_500, dur: 300, pid: 9, tid: 3 },
-      mark("edit-bench-draft drawn 4 t1", 8_897_000, 9),
-      mark("edit-bench-read 0 from t1", 8_898_000, 7),
-      mark("edit-bench-draft received 9 t2", 8_896_000, 11),
+      mark("edit-bench-draft received p1.9 t2", 8_896_000, 11),
       { name: "RunTask", ts: 8_896_600, dur: 300, pid: 11, tid: 3 },
     ];
     const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
     expect(miss.events.map((e) => [e.n, e.pid])).toEqual([
-      ["edit-bench-draft sent 4", 7],
-      ["edit-bench-draft received 4", 9],
-      ["RunTask", 9],
-      ["edit-bench-draft drawn 4", 9],
       ["edit-bench-read 0 from", 7],
+      ["RunTask", 9],
     ]);
+    expect(miss.drafts.map((d) => [d.id, d.received?.pid])).toEqual([["p1.4", 9]]);
   });
 
-  // fails without the fix: a first sample read over 50 ms lost its start mark and its draft's marks.
+  // fails without the fix: a first sample read over 50 ms lost its start mark.
   it("opens the window at the scored read's start mark, however long the read took", () => {
-    const mark = (name, ts, pid) => ({ name, cat: "blink.user_timing", ts, pid, tid: 2 });
     // The first sample completes at trace time 8_900_000 us after a 70 ms read.
     const events = [
-      mark("edit-bench-draft sent 4 t1", 8_826_000, 7),
-      mark("edit-bench-draft received 4 t1", 8_827_000, 9),
-      mark("edit-bench-draft drawn 4 t1", 8_828_000, 9),
       mark("edit-bench-read 0 from t1", 8_830_000, 7),
       mark("edit-bench-read 0 to t1", 8_899_000, 7),
     ];
     const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
-    expect(miss.events.map((e) => e.n)).toEqual([
-      "edit-bench-draft sent 4",
-      "edit-bench-draft received 4",
-      "edit-bench-draft drawn 4",
-      "edit-bench-read 0 from",
-      "edit-bench-read 0 to",
+    expect(miss.events.map((e) => [e.n, e.t])).toEqual([
+      ["edit-bench-read 0 from", 50],
+      ["edit-bench-read 0 to", 119],
     ]);
   });
 
-  it("keeps this page's marks when the cap cuts the oldest events", () => {
+  // fails without the fix: the missed draft's send and reply fell outside the window and were dropped.
+  it("keeps every recorded phase of the draft the missed frame should show, wherever it fell", () => {
+    const events = [
+      mark("edit-bench-draft sent p1.2 t1", 8_600_000, 7),
+      mark("edit-bench-draft replied:applied p1.2 t1", 8_610_000, 9),
+      mark("edit-bench-draft sent p1.4 t1", 8_720_000, 7),
+      mark("edit-bench-read 0 from t1", 8_830_000, 7),
+      mark("edit-bench-read 0 to t1", 8_899_000, 7),
+      mark("edit-bench-draft replied:applied p1.4 t1", 8_925_000, 9),
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
+    // The window opens 50 ms before the read's start, at 8_780_000 us; null is a phase the trace never recorded.
+    expect(miss.drafts).toEqual([
+      {
+        id: "p1.4",
+        sent: { t: -60, pid: 7 },
+        received: null,
+        replied: { t: 145, pid: 9 },
+        result: "applied",
+        shown: true,
+      },
+    ]);
+  });
+
+  it("keeps the read marks when the cap cuts the oldest events", () => {
     const start = {
       name: "edit-bench-read 0 from t1",
       cat: "blink.user_timing",
@@ -162,43 +175,61 @@ describe("dragMiss", () => {
 });
 
 describe("draftMarks", () => {
-  it("marks a draft when it is sent, received and drawn, and nothing else", () => {
-    class MessagePort {
-      postMessage(message) {
-        this.posted = message;
-      }
-      set onmessage(handler) {
-        this.handler = handler;
-      }
+  class MessagePort {
+    postMessage(message) {
+      this.posted = message;
     }
+    set onmessage(handler) {
+      this.handler = handler;
+    }
+  }
+  const install = () => {
     const marked = [];
     const page = { MessagePort, performance: { mark: (name) => marked.push(name) } };
     runInNewContext(`(${draftMarks})("t1")`, page);
-    const studio = new page.MessagePort();
-    studio.postMessage({ id: 4, kind: "draft", params: {} });
-    studio.postMessage({ id: 5, kind: "geometry", params: {} });
+    return { page, marked };
+  };
+
+  // fails without the fix: two previews' drafts shared ids, and an empty reply was marked drawn.
+  it("marks each draft with an id both port ends carry, and what the preview's reply drew", () => {
+    const { page, marked } = install();
+    const [studioA, studioB] = [new page.MessagePort(), new page.MessagePort()];
+    studioA.postMessage({ id: 4, kind: "draft", params: {} });
+    studioB.postMessage({ id: 4, kind: "draft", params: {} });
+    studioB.postMessage({ id: 5, kind: "geometry", params: {} });
+    expect(studioB.posted).toEqual({ id: 5, kind: "geometry", params: {} });
     const frame = new page.MessagePort();
     let handled = null;
     frame.onmessage = (event) => (handled = event.data.id);
-    frame.handler({ data: { id: 4, kind: "draft" } });
-    frame.postMessage({ id: 4, ok: true, result: { gsapSetTakesDrafts: true } });
-    expect(studio.posted.id).toBe(5);
+    frame.handler({ data: { id: 4, kind: "draft", bench: "p2.4" } });
+    frame.postMessage({ id: 9, ok: true, result: {} });
+    frame.postMessage({ id: 4, ok: true, result: { drawn: 0, chromeDrawn: false } });
     expect(handled).toBe(4);
     expect(marked).toEqual([
-      "edit-bench-draft sent 4 t1",
-      "edit-bench-draft received 4 t1",
-      "edit-bench-draft drawn 4 t1",
+      "edit-bench-draft sent p1.4 t1",
+      "edit-bench-draft sent p2.4 t1",
+      "edit-bench-draft received p2.4 t1",
+      "edit-bench-draft replied:unapplied p2.4 t1",
     ]);
   });
-});
 
-describe("markedRead", () => {
-  // fails without the fix: the read mark stamped a style query, not the geometry the sample was scored on.
-  it("marks the page before the scored read starts and after it returns", async () => {
-    const order = [];
-    const page = { evaluate: async (_, name) => void order.push(name) };
-    const value = await markedRead(page, "t1", 3, async () => (order.push("read"), "quad"));
-    expect(value).toBe("quad");
-    expect(order).toEqual(["edit-bench-read 3 from t1", "read", "edit-bench-read 3 to t1"]);
+  it("tells an applied, a chrome-only and a failed reply apart", () => {
+    const { page, marked } = install();
+    const frame = new page.MessagePort();
+    frame.onmessage = () => {};
+    const replies = [
+      { ok: true, result: { drawn: 1, chromeDrawn: true } },
+      { ok: true, result: { drawn: 0, chromeDrawn: true } },
+      { ok: false, error: { code: "invalid-params" } },
+    ];
+    replies.forEach((reply, id) => {
+      frame.handler({ data: { id, kind: "draft", bench: `p1.${id}` } });
+      frame.postMessage({ id, ...reply });
+    });
+    expect(marked.filter((m) => m.includes("replied"))).toEqual([
+      "edit-bench-draft replied:applied p1.0 t1",
+      "edit-bench-draft replied:chrome-only p1.1 t1",
+      "edit-bench-draft replied:failed p1.2 t1",
+    ]);
   });
 });

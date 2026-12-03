@@ -7,7 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSITION, FIXTURE_CDN, PLAYHEAD, localAsset } from "./grid.mjs";
 import { traceBench } from "./trace.mjs";
-import { dragMiss, draftMarks, markedRead } from "./dragMiss.mjs";
+import { dragMiss, draftMarks, readMark } from "./dragMiss.mjs";
 import {
   angleOf,
   centre,
@@ -127,14 +127,20 @@ function instrumentPage() {
   }).observe({ type: "longtask" });
 }
 
-export const nextFrame = (page, n = 1) =>
+/** Waits `n` frames; `mark`, when given, is left as the last frame resolves, in the same call. */
+export const nextFrame = (page, n = 1, mark = null) =>
   page.evaluate(
-    (count) =>
+    (count, name) =>
       new Promise((r) => {
-        const tick = (left) => (left ? requestAnimationFrame(() => tick(left - 1)) : r());
+        const tick = (left) => {
+          if (left) return requestAnimationFrame(() => tick(left - 1));
+          if (name) performance.mark(name);
+          r();
+        };
         tick(count);
       }),
     n,
+    mark,
   );
 
 /** One nudge burst of `count` right-arrow presses, then a frame. Back to back: Studio saves a burst once it has had no
@@ -255,7 +261,7 @@ async function findHandles(ctx) {
   ctx.previewProcess = found.frame.client === ctx.page.mainFrame().client ? "page" : "own";
 }
 
-async function readQuads({ handles }) {
+async function readQuads({ handles, readMark: mark }) {
   const read = await Promise.all([
     contentQuad(handles.root),
     contentQuad(handles.target),
@@ -265,10 +271,14 @@ async function readQuads({ handles }) {
       clip: getComputedStyle(e).clipPath,
     })),
   ]);
-  const shown = await handles.target.evaluate((e) => {
-    const host = e.ownerDocument.defaultView?.frameElement;
-    return !host || host.checkVisibility({ visibilityProperty: true });
-  });
+  const shown = await handles.target.evaluate(
+    (e, name) => {
+      if (name) performance.mark(name);
+      const host = e.ownerDocument.defaultView?.frameElement;
+      return !host || host.checkVisibility({ visibilityProperty: true });
+    },
+    mark?.("to") ?? null,
+  );
   if (!shown) throw new Error("the measured preview was retired");
   return read;
 }
@@ -769,7 +779,7 @@ const WAITING_ON_SAVE = `${WAITING_BOX}:not([data-dom-edit-press-waiting="frame"
 
 /** The waiting box's quad while it is still in the page and still waiting, else null: a replay ends the wait and
  *  may then remount the box. A waiting box in the page with no quad still throws. */
-async function liveMarkerQuad(waiting, quadOf) {
+async function liveMarkerQuad(waiting, quadOf, mark = null) {
   let quad;
   try {
     quad = await quadOf(waiting);
@@ -777,9 +787,10 @@ async function liveMarkerQuad(waiting, quadOf) {
     if (await waiting.evaluate((e) => e.isConnected)) throw error;
     return null;
   }
-  const live = await waiting.evaluate(
-    (e) => e.isConnected && e.hasAttribute("data-dom-edit-press-waiting"),
-  );
+  const live = await waiting.evaluate((e, name) => {
+    if (name) performance.mark(name);
+    return e.isConnected && e.hasAttribute("data-dom-edit-press-waiting");
+  }, mark);
   return live ? quad : null;
 }
 
@@ -806,7 +817,8 @@ export async function measureShown(
     try {
       const m = await read(ctx);
       if (gesture === "crop") m.outline = await cropOutline(ctx, m.map);
-      const quad = waiting && (await liveMarkerQuad(waiting, quadOf))?.map(m.map.toComp);
+      const quad =
+        waiting && (await liveMarkerQuad(waiting, quadOf, ctx.readMark?.("to")))?.map(m.map.toComp);
       // Replay removes the marker before moving the element. Do not combine a pre-replay
       // element read with a post-replay marker read into a position nobody displayed.
       if (waiting && !quad) continue;
@@ -1021,10 +1033,11 @@ export async function pointerGesture(ctx, gesture, pre, route) {
       continue;
     }
     await ctx.page.mouse.move(p[0], p[1]);
-    await nextFrame(ctx.page);
-    last = await markedRead(ctx.page, ctx.tag, errors.length, () =>
-      sample(ctx, gesture, g.point, p),
-    );
+    const i = errors.length;
+    ctx.readMark = (edge) => readMark(ctx.tag, i, edge);
+    await nextFrame(ctx.page, 1, ctx.readMark("from"));
+    last = await sample(ctx, gesture, g.point, p);
+    ctx.readMark = null;
     sampledAt.push(Date.now());
     errors.push(g.error(last, s0));
   }

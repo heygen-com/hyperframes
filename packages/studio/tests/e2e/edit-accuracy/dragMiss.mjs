@@ -16,10 +16,14 @@ const KEPT = new Set([
   "Paint",
 ]);
 const BENCH_MARK = "edit-bench-";
+const DRAFT = `${BENCH_MARK}draft `;
 export const MAX_EVENTS = 1000;
 const BEFORE_MS = 50;
 const AFTER_MS = 20;
 const ms = (us) => Math.round(us / 10) / 100;
+
+/** The mark a scored read of sample `i` leaves on its `edge` ("from" or "to"), riding page calls the read makes. */
+export const readMark = (tag, i, edge) => `${BENCH_MARK}read ${i} ${edge} ${tag}`;
 
 /**
  * `errors` per sampled frame, `sampledAt` the wall-clock ms of each sample, `rec` the drag's recording (its trace, its
@@ -36,72 +40,114 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
   const toTrace = (epochMs) => anchor.ts + (epochMs - rec.origin - rec.mark) * 1000;
   const suffix = ` ${tag}`;
   const ours = (e) => e.name.startsWith(BENCH_MARK) && e.name.endsWith(suffix);
-  const readMark = (i, edge) =>
-    rec.trace.find((e) => e.name === `${BENCH_MARK}read ${i} ${edge}${suffix}`)?.ts;
+  const named = (e) => e.name.slice(0, -suffix.length);
+  // A read can retry, so its last "to" mark is where it ended.
+  const readAt = (i, edge) =>
+    rec.trace.findLast((e) => ours(e) && e.name === readMark(tag, i, edge))?.ts;
   // Opens at the earlier sample's read start, so a slow read keeps its start and the draft before it.
   const first = worst > 0 ? worst - 1 : worst;
-  const from = (readMark(first, "from") ?? toTrace(sampledAt[first])) - BEFORE_MS * 1000;
-  const to = (readMark(worst, "to") ?? toTrace(sampledAt[worst])) + AFTER_MS * 1000;
+  const from = (readAt(first, "from") ?? toTrace(sampledAt[first])) - BEFORE_MS * 1000;
+  const to = (readAt(worst, "to") ?? toTrace(sampledAt[worst])) + AFTER_MS * 1000;
+  const inWindow = (e) => e.ts + (e.dur ?? 0) >= from && e.ts <= to;
+  const at = (e) => ({ t: ms(e.ts - from), pid: e.pid });
   // The trace covers the whole browser: keep the page's process and any renderer this page's marks came from (an
   // isolated preview), and only this page's marks.
   const pids = new Set([anchor.pid, ...rec.trace.filter(ours).map((e) => e.pid)]);
-  const inWindow = rec.trace
-    .filter(
-      (e) =>
-        pids.has(e.pid) &&
-        (KEPT.has(e.name) || ours(e)) &&
-        e.ts + (e.dur ?? 0) >= from &&
-        e.ts <= to,
-    )
+  const isDraft = (e) => ours(e) && e.name.startsWith(DRAFT);
+  const traced = rec.trace
+    .filter((e) => pids.has(e.pid) && (KEPT.has(e.name) || (ours(e) && !isDraft(e))) && inWindow(e))
     .sort((a, b) => a.ts - b.ts);
-  // Over the cap, the oldest events go first; this page's marks always stay.
-  const marks = inWindow.filter(ours);
-  const rest = inWindow.filter((e) => !ours(e));
+  // Over the cap, the oldest events go first; the read marks always stay.
+  const marks = traced.filter(ours);
+  const rest = traced.filter((e) => !ours(e));
   const keptRest = rest.slice(Math.max(0, rest.length - (MAX_EVENTS - marks.length)));
-  const shown = [...marks, ...keptRest].sort((a, b) => a.ts - b.ts);
-  const events = shown.map((e) => ({
-    n: ours(e) ? e.name.slice(0, -suffix.length) : e.name,
-    t: ms(e.ts - from),
-    ...(e.dur && { d: ms(e.dur) }),
-    pid: e.pid,
-    tid: e.tid,
-  }));
+  const events = [...marks, ...keptRest]
+    .sort((a, b) => a.ts - b.ts)
+    .map((e) => ({
+      n: ours(e) ? named(e) : e.name,
+      ...at(e),
+      ...(e.dur && { d: ms(e.dur) }),
+      tid: e.tid,
+    }));
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)
     .map((i) => ({ i, t: ms(toTrace(sampledAt[i]) - from) }));
-  const cut = inWindow.length - events.length;
-  return { ...kept, samples, events, ...(cut > 0 && { cut }) };
+  const shownBy = readAt(worst, "from") ?? toTrace(sampledAt[worst]);
+  const drafts = draftsOf(rec.trace.filter(isDraft), named, inWindow, at, shownBy);
+  const cut = traced.length - events.length;
+  return { ...kept, samples, events, drafts, ...(cut > 0 && { cut }) };
 }
 
-/** Page script: marks each draft Studio sends, the frame receiving it and the frame's reply once drawn. */
+/**
+ * Every recorded phase of each draft with a phase in the window, and of the last draft sent before the worst read
+ * started (the one that frame should show), wherever the phase fell. A phase the trace never recorded is null.
+ */
+function draftsOf(marks, named, inWindow, at, shownBy) {
+  const byId = new Map();
+  for (const e of [...marks].sort((a, b) => a.ts - b.ts)) {
+    const [phase, id] = named(e).slice(DRAFT.length).split(" ");
+    const [step, result] = phase.split(":");
+    const draft = byId.get(id) ?? { id, sent: null, received: null, replied: null };
+    draft[step] = at(e);
+    if (result) draft.result = result;
+    draft.near ||= inWindow(e);
+    if (step === "sent" && e.ts <= shownBy) draft.sentAt = e.ts;
+    byId.set(id, draft);
+  }
+  const all = [...byId.values()];
+  const shown = all.filter((d) => d.sentAt != null).sort((a, b) => b.sentAt - a.sentAt)[0];
+  return all
+    .filter((d) => d.near || d === shown)
+    .map((d) => {
+      const { near: _near, sentAt: _sentAt, ...phases } = d;
+      return d === shown ? { ...phases, shown: true } : phases;
+    });
+}
+
+/**
+ * Page script: marks each draft Studio sends with an id both port ends carry (the port's serial and the request id),
+ * the preview receiving it, and the preview's reply with what it drew.
+ */
 export function draftMarks(tag) {
   const proto = MessagePort.prototype;
   const post = proto.postMessage;
   const onmessage = Object.getOwnPropertyDescriptor(proto, "onmessage");
-  const mark = (step, id) => performance.mark(`edit-bench-draft ${step} ${id} ${tag}`);
+  const serials = new WeakMap();
+  const received = new WeakMap();
+  let ports = 0;
+  const mark = (phase, id) => performance.mark(`edit-bench-draft ${phase} ${id} ${tag}`);
+  const outcome = (reply) => {
+    if (!reply.ok) return "failed";
+    if (reply.result?.drawn > 0) return "applied";
+    return reply.result?.chromeDrawn ? "chrome-only" : "unapplied";
+  };
   proto.postMessage = function (message, ...rest) {
-    if (message?.kind === "draft") mark("sent", message.id);
-    else if (message?.result?.gsapSetTakesDrafts) mark("drawn", message.id);
+    if (message?.kind === "draft") {
+      if (!serials.has(this)) serials.set(this, ++ports);
+      message = { ...message, bench: `p${serials.get(this)}.${message.id}` };
+      mark("sent", message.bench);
+    } else {
+      const bench = received.get(this)?.get(message?.id);
+      if (bench) {
+        received.get(this).delete(message.id);
+        mark(`replied:${outcome(message)}`, bench);
+      }
+    }
     return post.call(this, message, ...rest);
   };
   Object.defineProperty(proto, "onmessage", {
     ...onmessage,
     set(handler) {
       const marked = function (event) {
-        if (event.data?.kind === "draft") mark("received", event.data.id);
+        const { kind, id, bench } = event.data ?? {};
+        if (kind === "draft" && bench) {
+          if (!received.has(this)) received.set(this, new Map());
+          received.get(this).set(id, bench);
+          mark("received", bench);
+        }
         return handler.call(this, event);
       };
       onmessage.set.call(this, typeof handler === "function" ? marked : handler);
     },
   });
-}
-
-/** Runs the scored geometry `read` of sample `i` between two page marks, so the trace orders it against the drafts. */
-export async function markedRead(page, tag, i, read) {
-  const mark = (edge) =>
-    page.evaluate((name) => void performance.mark(name), `${BENCH_MARK}read ${i} ${edge} ${tag}`);
-  await mark("from");
-  const value = await read();
-  await mark("to");
-  return value;
 }
