@@ -122,7 +122,9 @@ export async function stepOutput(
   if (name === "place") partOf(args);
   const named = given(args, "project");
   const project = named ? resolve(named) : undefined;
-  const dir = workFolder(project ?? process.cwd(), resolve(needed(args, "work")));
+  const dir = workFolder(project ?? process.cwd(), resolve(needed(args, "work")), {
+    byCurrentFolder: !project,
+  });
   if (!existsSync(join(dir, "state.json")))
     throw new StepUsageError(
       `${dir} is not an Auto work folder: run \`hyperframes auto read\` first`,

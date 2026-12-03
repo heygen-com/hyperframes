@@ -60,7 +60,7 @@ export class Work {
     project?: string,
   ): Promise<Work> {
     // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
-    const at = resolve(workFolder(project ?? process.cwd(), dir));
+    const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
     const stateFile = ownOrMissing(join(at, "state.json"));
     const given = await readJson(stateFile).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),

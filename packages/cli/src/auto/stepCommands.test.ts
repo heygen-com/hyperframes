@@ -54,6 +54,54 @@ describe("stepOutput", () => {
   });
 });
 
+describe("a work folder outside the project", () => {
+  const refusal = async (attempt: () => Promise<unknown>) =>
+    attempt().then(
+      () => "",
+      (error: Error) => error.message,
+    );
+  const inside = (root: string) => join(root, ".hyperframes", "auto");
+
+  it("names --out for a new run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const state = { project: dir, library: join(dir, "lib"), clip: "c.mp4", run_id: "r" };
+      const message = await refusal(() => Work.create(join(tmpdir(), "hf-elsewhere"), state));
+      expect(message).toContain(`Leave out --out, or use ${inside(dir)}.`);
+      expect(message).not.toContain("--work");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names --project for a step given no --project, run outside the work folder's project", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      mkdirSync(inside(dir), { recursive: true });
+      const message = await refusal(() => stepOutput("look", { work: inside(dir) }, () => {}));
+      expect(message).toContain("Pass --project with the project folder that holds it.");
+      expect(message).not.toContain("--out");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names --work for a step whose --work is outside the --project given", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const project = join(dir, "p");
+      mkdirSync(project);
+      const message = await refusal(() =>
+        stepOutput("look", { work: join(dir, "w"), project }, () => {}),
+      );
+      expect(message).toContain(`Use --work ${inside(project)}.`);
+      expect(message).not.toContain("--out");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("failureOf", () => {
   it("tells a refusal, the caller's mistake and a failure apart", () => {
     expect(failureOf(new Refused("no"), "no")).toEqual({
