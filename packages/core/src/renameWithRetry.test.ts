@@ -132,7 +132,8 @@ describe("renameWithRetry", () => {
     expect(rename.calls()).toBe(3);
   });
 
-  it("copies when win32 keeps refusing the rename, and fails with the rename error if the copy fails too", async () => {
+  // Each case waits out the full backoff (about 1.3 s); three in one test came near its 5 s limit on a busy machine.
+  it("copies when win32 keeps refusing the rename", () => {
     const copied: string[] = [];
     renameWithRetry("a", "b", {
       platform: "win32",
@@ -141,13 +142,20 @@ describe("renameWithRetry", () => {
       copy: (from, to) => void copied.push(`${from}>${to}`),
     });
     expect(copied).toEqual(["a>b"]);
+  });
+
+  it("async twin copies when win32 keeps refusing the rename", async () => {
+    const copied: string[] = [];
     await renameWithRetryAsync("a", "c", {
       platform: "win32",
       copyFallback: true,
       rename: async () => failing("EPERM", 99).fn(),
       copy: async (from, to) => void copied.push(`${from}>${to}`),
     });
-    expect(copied).toEqual(["a>b", "a>c"]);
+    expect(copied).toEqual(["a>c"]);
+  });
+
+  it("fails with the rename error when the copy fallback fails too", () => {
     const broken = () => {
       throw new Error("copy denied");
     };
