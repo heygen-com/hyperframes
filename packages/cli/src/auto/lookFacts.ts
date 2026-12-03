@@ -3,6 +3,7 @@
 // the template's own. Code only measures; what the frames mean is the model's to judge.
 import { defaultsOf } from "./defaults.js";
 import { anyWords, sampleTexts } from "./fit.js";
+import { READ_LEAST } from "./layoutBounds.js";
 import { pageTexts } from "./pageText.js";
 import type { Placed } from "./plan.js";
 import type { Seen } from "./filmFrames.js";
@@ -114,9 +115,10 @@ export function wholeFacts(p: Placed, seen: Seen[], words: Word[], step: number)
   for (const [text, n] of lasting) {
     const count = text.split(/\s+/).length;
     const shown = n * step;
-    if (count >= 3 && shown < count / WORDS_A_SECOND)
+    const reading = Math.max(READ_LEAST, count / WORDS_A_SECOND);
+    if (shown < reading)
       out.push(
-        `"${text.slice(0, 80)}" (${count} words) is on screen about ${seconds(shown)} s; reading it takes about ${seconds(count / WORDS_A_SECOND)} s`,
+        `"${text.slice(0, 80)}" (${count} word${count === 1 ? "" : "s"}) is on screen about ${seconds(shown)} s; reading it takes about ${seconds(reading)} s, and words shown under ${READ_LEAST} s in all take the effect off`,
       );
   }
   const left = [...lasting.keys()].filter((text) => {

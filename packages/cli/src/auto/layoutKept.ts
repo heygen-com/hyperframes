@@ -15,7 +15,13 @@ export interface KeptLayout {
   own_fonts: string[];
   /** Effects whose words the captions moved off, and where to. */
   moved: Record<string, Spot>;
+  /** What each effect's own loop chose for the captions over its seconds; code does not move those again. */
+  chosen?: Record<string, Captions>;
 }
+
+/** Over an effect's seconds the captions stay where they run, go to the bottom of the frame, or are off. */
+export type Captions = "stay" | "low" | "off";
+export const CAPTIONS: Captions[] = ["stay", "low", "off"];
 
 /** Where captions go to keep off an effect's words: the top of the frame, or its bottom. */
 export type Spot = "high" | "low";
@@ -31,14 +37,23 @@ const spotsOf = (given: unknown): Record<string, Spot> =>
     ),
   );
 
+const chosenOf = (given: unknown): Record<string, Captions> =>
+  Object.fromEntries(
+    Object.entries(objectOf(given)).filter((pair): pair is [string, Captions] =>
+      (CAPTIONS as unknown[]).includes(pair[1]),
+    ),
+  );
+
 export function keptLayout(work: Work): KeptLayout {
-  if (!work.has(LAYOUT_FILE)) return { quiet: [], styled: {}, own_fonts: [], moved: {} };
+  if (!work.has(LAYOUT_FILE))
+    return { quiet: [], styled: {}, own_fonts: [], moved: {}, chosen: {} };
   const kept = objectOf(JSON.parse(readFileSync(work.file(LAYOUT_FILE), "utf8")));
   const styled = isObject(kept.styled) ? kept.styled : {};
   return {
     quiet: listOf(kept.quiet).map(String),
     own_fonts: listOf(kept.own_fonts).map(String),
     moved: spotsOf(kept.moved),
+    chosen: chosenOf(kept.chosen),
     styled: Object.fromEntries(
       Object.entries(styled).map(([id, rules]) => [id, listOf(rules).map(String)]),
     ),

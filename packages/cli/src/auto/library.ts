@@ -65,10 +65,6 @@ export const FILLS = new Set([
   "table-keyboard",
   "day-night",
 ]);
-// What fills the lower part of the frame, where the captions run.
-export const LOW = new Set(
-  "predict-keys predict-keys-2 table-keyboard comment-drop comment-drop-2".split(" "),
-);
 // Effects that copy a real app keep that app's own colours and letters.
 export const APPS = new Set(
   "incoming-call voice-note comment-drop comment-drop-2 predict-keys predict-keys-2 phone-type-room phone-type-room-2 chat-app-world phone-hand follow-pill follow-pill-2 phone-orbit live-cursor card-lift-carry".split(
