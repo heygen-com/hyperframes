@@ -2,7 +2,7 @@
 // live on the timeline; a cut-out put in place under its effect.
 import { readFile } from "node:fs/promises";
 import { copyOver } from "./output.js";
-import { type Clip, cutOf, sheet, tiled, between } from "./clip.js";
+import { type Clip, cutOf } from "./clip.js";
 import { Refused } from "./refused.js";
 import { defaultsOf } from "./defaults.js";
 import { sampleTexts } from "./fit.js";
@@ -20,8 +20,8 @@ import {
 import { pageTexts } from "./pageText.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
-import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
-import { numbersKept, rowsUnsaid, saidNumbers, UNSAID } from "./numbers.js";
+import type { Effect } from "./library.js";
+import { numbersKept, saidNumbers } from "./numbers.js";
 import { mostFor } from "./count.js";
 import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
@@ -31,26 +31,20 @@ import {
   cutOutOf,
   EMPTY_SECONDS,
   emptied,
-  inStyle,
+  fewest,
   mended,
-  offStyle,
-  partsOf,
   type Placed,
-  sheetText,
 } from "./plan.js";
-import { check, chosenRows, placements } from "./placements.js";
-import { lightSaid } from "./clip.js";
-import { faceIn, faceSaid, handsSaid, noFingers, ridesFingers } from "./said.js";
-import { type Ask, imagePart } from "./read.js";
+import { chosenRows, placements } from "./placements.js";
+import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
+import type { Ask } from "./read.js";
 import { fitStyleText } from "./preset.js";
 import type { Work } from "./work.js";
 
-// The parts of a handbook about making the effect, not fitting it.
-const NOT_READ =
-  /^##[ \t]*\d*\.?[ \t]*(?:Capabilities used|Files|On the hosted library|How to film|Examples|Beat map|用什么能力做|实例|Remix)[\s\S]*?(?=^## |^values \(effect\.json)/gm;
-
 export const answerIn = async (file: string): Promise<Json> => {
   const text = await readFile(file, "utf8");
+  // A bare SKIP, however it is wrapped, is an answer: the effect is passed on, not asked again.
+  if (text.replace(/[\s"'`*.]|^`{3}\w*/g, "").toUpperCase() === SKIP) return SKIP;
   try {
     return JSON.parse(text);
   } catch {
@@ -102,8 +96,18 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   const counted = numbersKept(right, rules.allowed, saidNumbers(words));
   const capped = cardsCapped(counted.given, rules.allowed);
   const filled = filledPlan(capped.given, await fillOf(work));
-  right = filled.given;
-  said = [...said, ...counted.said, ...capped.said, ...filled.said];
+  // A stretch filled in code still counts: more than the clip takes are cut down here, never refused.
+  const kept: string[] = [];
+  right = {
+    ...filled.given,
+    placements: fewest(
+      listOf(filled.given.placements).filter(isObject),
+      rules.most,
+      clip.seconds,
+      kept,
+    ),
+  };
+  said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
   await work.write("mended.json", said);
   return right;
 }
@@ -137,19 +141,6 @@ async function cutoutsApart(given: JsonObject, work: Work): Promise<JsonObject> 
   }
   return paced.given;
 }
-
-/** The template's own words and where each is kept, for a fit to set. */
-function ownTexts(template: string): string {
-  const found = sampleTexts(defaultsOf(template));
-  return found.length
-    ? `The template's own words, each at its place in params (set every one to this clip's words, or "" where it shows none): ${found
-        .slice(0, 40)
-        .map(([path, text]) => `${path.join(".")} = ${JSON.stringify(text.slice(0, 60))}`)
-        .join("; ")}`
-    : "";
-}
-
-const number = (value: number) => String(Math.round(value * 1000) / 1000);
 
 function cutAhead(made: Placed[], clip: Clip, dir: string): void {
   const first = cutOutOf(made);

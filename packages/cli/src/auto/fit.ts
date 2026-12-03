@@ -19,19 +19,6 @@ The picture has one row of three stills for each effect, in this order.
 
 ${books}`;
 
-export const lookAsk = (
-  name: string,
-  said: string,
-): string => `Three moments of the effect "${name}" on a talking-head clip, left to right. The speaker says in these seconds: ${said}
-Is there a hard fault that a viewer would call broken? Only these count:
-- "face": words or a card drawn over the eyes, nose or mouth
-- "cut": a word cut off by the frame's edge, or letters on top of other letters so they cannot be read
-- "sample": words, names, handles, numbers or people that the speaker's words do not have and that are plainly the template's sample
-- "read": words that cannot be read for what is behind them (white on a light place, dark on a dark one, behind or on top of a microphone or a hand)
-- "empty": the effect shows nothing, or an empty card, at every moment
-An effect that fills the frame, stands behind the head, or hides the clip on purpose is no fault, nor is plain or small text.
-Answer {"fault": null} or {"fault": "face|cut|sample|read|empty", "why": "ten words"}.`;
-
 /** `over` laid into `under`, object by object; a list is taken whole. */
 export function mergedInto(under: Json = {}, over: Json = {}): JsonObject {
   const out: JsonObject = { ...(isObject(under) ? under : {}) };
@@ -45,22 +32,25 @@ export function mergedInto(under: Json = {}, over: Json = {}): JsonObject {
 const NOT_WORDS =
   /font|family|ease|curve|filter|shadow|colou?r|src|path|href|icon|blend|mode|kind|type$|align|side|direction|weight|style|anchor|origin|gradient|format|^id$|font$|variant|layout|unit|from$|place|look|theme|track/i;
 const plainText = (text: string) => text.replace(/<[^>]+>/g, " ");
+const CODE =
+  /[#{}()=;]|\bpx\b|rgba?|https?:|\.(?:mp4|webm|jpe?g|png|svg|woff2?)\b|^[a-z]+\d*\.[a-zA-Z]+|^M[\d -]/;
 const wordy = (text: string) =>
   /\p{L}{2,}/u.test(text) &&
-  !/[#{}()=;]|\bpx\b|rgba?|https?:|\.(?:mp4|webm|jpe?g|png|svg|woff2?)\b|^[a-z]+\d*\.[a-zA-Z]+|^M[\d -]/.test(
-    plainText(text),
-  ) &&
+  !CODE.test(plainText(text)) &&
   (/\s|[A-Z]/.test(text) || text.length > 12);
+/** Any words at all, one short word too: what a value may put on screen. */
+export const anyWords = (text: string): boolean =>
+  /\p{L}/u.test(text) && !CODE.test(plainText(text));
 
 export type Path = (string | number)[];
 
-/** The template's own words, [[path], text] each: what a fit must replace. */
-export function sampleTexts(defaults: Json): [Path, string][] {
+/** The template's own words, [[path], text] each: what a fit must replace. `keep` says which strings are words. */
+export function sampleTexts(defaults: Json, keep = wordy): [Path, string][] {
   const out: [Path, string][] = [];
   // fallow-ignore-next-line complexity
   const walk = (value: Json, path: Path) => {
     if (typeof value === "string") {
-      if (!path.some((k) => typeof k === "string" && NOT_WORDS.test(k)) && wordy(value))
+      if (!path.some((k) => typeof k === "string" && NOT_WORDS.test(k)) && keep(value))
         out.push([path, value]);
     } else if (
       value !== null &&

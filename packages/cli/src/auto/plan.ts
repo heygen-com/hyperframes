@@ -137,17 +137,7 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       rows.push({ ...one, start: from, end: onGrid(from + end - start) });
     }
   }
-  // One too many: the one closest to its neighbours goes, a series whole stays.
-  while (rows.length > most) {
-    const room = (k: number) =>
-      Number(rows[k]!.start) -
-      Number(rows[k - 1]?.end ?? -9) +
-      (Number(rows[k + 1]?.start ?? seconds + 9) - Number(rows[k]!.end));
-    const free = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1 && !rows[k]!.series);
-    if (!free.length) break;
-    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
-    said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
-  }
+  rows = fewest(rows, most, seconds, said);
   const count = (name: Json) => rows.filter((r) => r.series === name).length;
   rows = rows.map(({ series, ...row }) => (series && count(series) > 1 ? { ...row, series } : row));
   return {
@@ -163,6 +153,29 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
     },
     said,
   };
+}
+
+/** At most `most` rows: the one closest to its neighbours goes first, the first and last stay, a series is kept whole
+ * while anything else can go. */
+export function fewest(
+  given: JsonObject[],
+  most: number,
+  seconds: number,
+  said: string[],
+): JsonObject[] {
+  const rows = [...given];
+  while (rows.length > most) {
+    const room = (k: number) =>
+      Number(rows[k]!.start) -
+      Number(rows[k - 1]?.end ?? -9) +
+      (Number(rows[k + 1]?.start ?? seconds + 9) - Number(rows[k]!.end));
+    const inside = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1);
+    const loose = inside.filter((k) => !rows[k]!.series);
+    const free = loose.length ? loose : inside.length ? inside : rows.map((_, k) => k);
+    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
+    said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
+  }
+  return rows;
 }
 
 export interface Placed {

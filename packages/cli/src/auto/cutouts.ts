@@ -2,11 +2,10 @@
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
-import { rename, rm, stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
-import type { Placed } from "./plan.js";
 
 /** How long a job waits after HeyGen took it, from how long new jobs took (one back within `REUSED` was made before): two
  * and a half to three minutes, longer for a long clip or after a slow one. */

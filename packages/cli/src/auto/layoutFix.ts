@@ -118,6 +118,7 @@ export interface Kept extends FixBook {
 }
 
 export const SHOTS = "layout-shots";
+const UNSEEN = "its words were on screen at no moment looked at, so where they sit was not checked";
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export async function checkedNow(
@@ -138,7 +139,7 @@ export async function checkedNow(
   const clip = await work.clip();
   const motion = await work.motion();
   for (const p of ps.filter(nearFace)) {
-    const at = heldAt(p);
+    const at = result.held?.[p.id] ?? heldAt(p);
     const box = faceIn(motion, clip, at - 0.2, at + 0.2, FACE_MIDDLE);
     const shot = (name: string) => join(shots, `${p.id}.${name}.jpg`);
     const covered = box
@@ -161,6 +162,14 @@ export async function checkedNow(
   );
   result.found = coveredOf(result.found, (t) => faceIn(motion, clip, t - 0.2, t + 0.2), clip);
   result.ms.face = Date.now() - faced;
+  // An effect whose words never showed is noted as not checked, not passed; a later look that sees them clears it.
+  const looked = new Set(ps.map((p) => p.id));
+  const unseen = (result.unseen ?? []).map((id) => ({ id, why: UNSEEN }));
+  const notChecked = (kept.not_checked ?? []).filter(
+    (one) => !(looked.has(one.id) && one.why === UNSEEN),
+  );
+  if (notChecked.length || unseen.length) kept.not_checked = [...notChecked, ...unseen];
+  else delete kept.not_checked;
   kept.checks.push({ effects: ps.map((p) => p.id), ...result });
   return result;
 }
@@ -184,12 +193,14 @@ export const placedNow = async (work: Work) => (await layHere(work)).live.map((o
 export const saved = (work: Work, kept: Kept) => work.write(LAYOUT_FILE, JSON.stringify(kept));
 
 /**
- * Step layout: captions under an effect's text are taken off its seconds and what hides its text is hidden. An effect
+ * Step layout: captions under an effect's text are taken off its seconds and what hides its text is hidden. With `look`
+ * (the step command's default), what code cannot put right waits in `pending` for the look round; without, an effect
  * out of the frame, out of its box or over the face gets layout-ask-<id>.json, answered with `place --again <id>`.
  */
 export async function layoutFirstStep(
   work: Work,
   prelaunched?: PrelaunchedBrowser,
+  look = false,
 ): Promise<Again[]> {
   const placed = await placedNow(work);
   const before = keptLayout(work);
@@ -213,7 +224,7 @@ export async function layoutFirstStep(
   for (const [id, found] of still) {
     kept.pending[id] = found;
     const p = placed.find((one) => one.id === id);
-    const again = p && !onlyOverlaps(found) ? await againAsk(work, p, found) : null;
+    const again = p && !look && !onlyOverlaps(found) ? await againAsk(work, p, found) : null;
     if (again) {
       kept.asks.push(again);
       kept.fixes?.[id]?.tried.push("asked the fit");
@@ -288,7 +299,7 @@ async function codeRounds(
   return still;
 }
 
-const keptOf = async (work: Work): Promise<Kept> => {
+export const keptOf = async (work: Work): Promise<Kept> => {
   const read = (await work.json(LAYOUT_FILE)) as unknown as Partial<Kept>;
   return {
     checks: read.checks ?? [],

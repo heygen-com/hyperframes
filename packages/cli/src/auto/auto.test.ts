@@ -22,7 +22,6 @@ import { g, isObject, type Json, jsonIn, objectOf } from "./json.js";
 import { Work } from "./work.js";
 import { BodyReader } from "./body.js";
 import type { Effect } from "./library.js";
-import { faultOf } from "./look.js";
 import type { Motion } from "./motion.js";
 import { emptied, partsOf, type Placed } from "./plan.js";
 import { captionLayers, type CaptionPick, type Preset, styleWrong } from "./preset.js";
@@ -158,13 +157,6 @@ describe("cutOutQueue", () => {
     expect(queue.stuck("new")).toBe(false);
     now = 140_000;
     expect(queue.stuck("new")).toBe(false);
-  });
-});
-
-describe("faultOf", () => {
-  it("reads the look model's answer", () => {
-    expect(faultOf({ fault: null })).toBeNull();
-    expect(faultOf({ fault: "face", why: "card on the mouth" })).toBe("face: card on the mouth");
   });
 });
 
