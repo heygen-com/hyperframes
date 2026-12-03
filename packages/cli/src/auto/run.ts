@@ -14,6 +14,7 @@ import {
 import type { Json } from "./json.js";
 import { appliedAnswer } from "./fitApply.js";
 import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
+import { captionsChosen } from "./captionsChosen.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
@@ -132,8 +133,8 @@ async function runSteps(
     const read = await readStep(work, options.note ?? "", pick);
     emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
     const begun = await work.timed("write plan", async () =>
-      asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given) =>
-        partsBegun(work, await write("plan.json", given)),
+      asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given, last) =>
+        partsBegun(work, await write("plan.json", given), last),
       ),
     );
     return { asks: begun.asks };
@@ -204,6 +205,9 @@ async function runSteps(
                         }
                       : [];
                 const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
+                const id = out.placed[0]?.p.id;
+                const set = action.captions && !("skip" in action) ? action.captions : null;
+                if (id && set && (await captionsChosen(work, id, set))) await layHere(work);
                 first =
                   "skip" in action
                     ? { action: "skip", result: action.skip }

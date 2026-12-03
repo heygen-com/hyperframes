@@ -13,7 +13,7 @@ import {
   stillOut,
   takenOff,
 } from "./layoutCode.js";
-import { keptLayout, LAYOUT_FILE, type Spot, SPOTS } from "./layoutKept.js";
+import { type Captions, keptLayout, LAYOUT_FILE, type Spot, SPOTS } from "./layoutKept.js";
 import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
@@ -95,6 +95,7 @@ export interface Kept extends FixBook {
   checks: unknown[];
   quiet: string[];
   moved?: Record<string, Spot>;
+  chosen?: Record<string, Captions>;
   styled: { [id: string]: string[] };
   face_not_checked: { id: string; why: string }[];
   pending: { [id: string]: Finding[] };
@@ -225,8 +226,9 @@ export async function layoutFirstStep(
   return kept.asks;
 }
 
-/** Captions over an effect's words moved to the bottom of the frame, never up onto the effect, and looked at again;
- * an effect that does not clear gets the captions out of its seconds. The ids that were over the captions. */
+/** Captions over an effect's words moved to the bottom of the frame and looked at again; an effect that does not clear
+ * gets the captions out of its seconds. An effect whose own loop chose its captions is left as it chose. The ids that
+ * were over the captions. */
 export async function captionsAway(
   work: Work,
   kept: Kept,
@@ -234,7 +236,7 @@ export async function captionsAway(
   ids: string[],
 ): Promise<string[]> {
   const moved = (kept.moved ??= {});
-  let left = ids.filter((id) => !kept.quiet.includes(id));
+  let left = ids.filter((id) => !kept.quiet.includes(id) && !kept.chosen?.[id]);
   for (const spot of SPOTS) {
     if (!left.length) break;
     for (const id of left) moved[id] = spot;

@@ -237,18 +237,20 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   return { p, live: true, notes };
 }
 
-/** The spans the captions leave alone: an effect they could find no place clear of, and one that shows the words being
- * said (`said`, its id). */
+/** The spans the captions leave alone: an effect they could find no place clear of or whose loop turned them off, and
+ * one that shows the words being said (`said`, its id) unless its loop chose them on. */
 export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [number, number][] => {
   const shown = shownOnFilm(work);
+  const chosen = keptLayout(work).chosen ?? {};
   return [
     ...quietSpans(work, all),
     ...all
-      .filter((p) => said.includes(p.id))
+      .filter((p) => said.includes(p.id) && !chosen[p.id])
       .flatMap((p): [number, number][] => {
-        // Narrowed to the seconds its frames show the words when the film shows them; the whole effect otherwise.
+        // Measured on the film: only the seconds its frames show the words, none when they never show.
+        if (!(p.id in shown)) return [[p.start, p.end]];
         const span = shown[p.id];
-        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [[p.start, p.end]];
+        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [];
       }),
   ];
 };
@@ -263,11 +265,11 @@ function shownOnFilm(work: Work): Record<string, unknown> {
   }
 }
 
-/** The spans the captions sit elsewhere in, off an effect's words: where the layout moved them down. */
+/** The spans the captions sit elsewhere in, off an effect's words: where its loop or the layout moved them. */
 export function movedSpans(work: Work, all: Placed[]): [number, number, number][] {
   const moved = keptLayout(work).moved;
   return all.flatMap((p): [number, number, number][] => {
-    const spot = moved[p.id] === "low" ? "low" : null;
+    const spot = moved[p.id] ?? null;
     return spot ? [[p.start, p.end, spotY(spot)]] : [];
   });
 }
@@ -431,6 +433,7 @@ function captionsOf(
     work.has(picked) ? readFileSync(work.file(picked), "utf8") : null,
     keptLayout(work).quiet,
     keptLayout(work).moved,
+    keptLayout(work).chosen,
     said,
     shownOnFilm(work),
   ]);

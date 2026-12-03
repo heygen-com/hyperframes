@@ -37,7 +37,7 @@ import {
 import { chosenRows, placements } from "./placements.js";
 import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
 import { type Ask, imagePart, pickedMoments } from "./read.js";
-import { seriesFilled } from "./series.js";
+import { seriesLeft } from "./series.js";
 import { fitStyleText } from "./preset.js";
 import type { Work } from "./work.js";
 
@@ -95,8 +95,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   }
   const counted = numbersKept(right, rules.allowed, saidNumbers(words));
   const capped = cardsCapped(counted.given, rules.allowed);
-  const whole = seriesFilled(capped.given, await pickedMoments(work));
-  const filled = filledPlan(whole.given, await fillOf(work));
+  const filled = filledPlan(capped.given, await fillOf(work));
   // A stretch filled in code still counts: more than the clip takes are cut down here, never refused.
   const kept: string[] = [];
   right = {
@@ -108,7 +107,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       kept,
     ),
   };
-  said = [...said, ...counted.said, ...capped.said, ...whole.said, ...filled.said, ...kept];
+  said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
   await work.write("mended.json", said);
   return right;
 }
@@ -173,13 +172,18 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
 }
 
 /** The plan checked, and each fit call's input as soon as it is written: a part whose effects follow no hand
- * does not wait for the hands read for another part. */
+ * does not wait for the hands read for another part. Before the `last` answer, a series item left out goes back. */
 export async function partsBegun(
   work: Work,
   planFile: string,
+  last = true,
 ): Promise<{ asks: Promise<string>[] }> {
   const answer = await answerIn(planFile);
   if (!isObject(answer)) throw new Refused("The plan is one JSON object.");
+  if (!work.preset && !last) {
+    const left = seriesLeft(answer, await pickedMoments(work), await work.words());
+    if (left.length) throw new Refused(`Nothing was written: ${left.join("; ")}.`);
+  }
   await handsAhead(answer, work);
   // A style's plan is taken as written: its rules are its own.
   // Nothing is sent to HeyGen for the plan's effects before this: the opening's own cut-out is the only one going.
