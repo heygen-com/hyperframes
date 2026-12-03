@@ -19,7 +19,7 @@ export interface KeptLayout {
 
 /** Where captions go to keep off an effect's words: the top of the frame, or its bottom. */
 export type Spot = "high" | "low";
-export const SPOTS: Spot[] = ["high", "low"];
+export const SPOTS: Spot[] = ["low"];
 
 /** The captions' middle at a spot, as a part of the frame's height. */
 export const spotY = (spot: Spot): number => (spot === "high" ? 0.1 : 0.9);

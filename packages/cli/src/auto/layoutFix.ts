@@ -225,8 +225,8 @@ export async function layoutFirstStep(
   return kept.asks;
 }
 
-/** Captions over an effect's words moved off them, to the top of the frame and then its bottom, each looked at again;
- * an effect neither clears gets the captions out of its seconds. The ids that were over the captions. */
+/** Captions over an effect's words moved to the bottom of the frame, never up onto the effect, and looked at again;
+ * an effect that does not clear gets the captions out of its seconds. The ids that were over the captions. */
 export async function captionsAway(
   work: Work,
   kept: Kept,
