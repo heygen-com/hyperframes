@@ -21,7 +21,7 @@ const workIn = (folder: string) =>
   }) as unknown as Work;
 
 const placed = (id: string, start: number, end: number) =>
-  ({ id, start, end, effect: { id: "not-a-library-effect" } }) as unknown as Placed;
+  ({ id, start, end, effect: { id: "not-a-library-effect", meta: {} } }) as unknown as Placed;
 
 it("keeps the captions off the seconds of an effect the layout quieted, and only those", () => {
   writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: ["p1"], styled: {} }));
@@ -41,9 +41,25 @@ it("keeps the captions off the seconds of an effect the layout quieted, and only
 
 it("gives the captions back the seconds of an effect with its own words once it is taken off", () => {
   writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: [], styled: {} }));
-  const wall = { ...placed("p4", 0.4, 6.4), effect: { id: "wall-behind" } } as unknown as Placed;
+  const wall = {
+    ...placed("p4", 0.4, 6.4),
+    effect: { id: "wall-behind", meta: {} },
+  } as unknown as Placed;
   const all = [wall, placed("p154", 15.4, 17.9)];
   expect(captionsOff(workIn(dir), all)).toEqual([[0.4, 6.4]]);
   const here = { notes: { p154: [] }, left_out: { p4: "it does not fit the frame" } };
   expect(captionsOff(workIn(dir), stayingOf(all, here))).toEqual([]);
+});
+
+it("gives way to an effect with words of its own as soon as it is planned", () => {
+  writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: [], styled: {} }));
+  const card = {
+    ...placed("p140", 14, 18),
+    effect: { id: "not-a-library-effect", meta: { text_slots: ["title"] } },
+  } as unknown as Placed;
+  const plain = {
+    ...placed("p200", 20, 22),
+    effect: { id: "not-a-library-effect", meta: { text_slots: [] } },
+  } as unknown as Placed;
+  expect(captionsOff(workIn(dir), [card, plain])).toEqual([[14, 18]]);
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
-import { findingsOf, heldAt } from "./layoutCheck.js";
+import { findingsOf, heldAt, momentsOf, worstOf } from "./layoutCheck.js";
 import { withRules } from "./layoutKept.js";
 
 const issue = (over: Partial<AnchoredLayoutIssue>): AnchoredLayoutIssue =>
@@ -159,4 +159,24 @@ it("puts added rules after the template's own, so they win", () => {
     "<style>a{}</style><template><style>#x{color:red}\n#x { zoom: 0.8; }\n</style></template>",
   );
   expect(withRules(page, [])).toBe(page);
+});
+
+describe("momentsOf", () => {
+  it("looks past the entrance, at the held moment and before the exit", () => {
+    expect(momentsOf({ start: 14, end: 18 })).toEqual([14.8, heldAt({ start: 14, end: 18 }), 17.4]);
+    expect(momentsOf({ start: 0, end: 1 })).toEqual([0.5, 0.6]);
+  });
+
+  it("keeps one finding for each thing wrong, the worst moment's", () => {
+    const at = (when: number, by: number) => ({
+      id: "p140",
+      at: when,
+      code: "out_of_place" as const,
+      kind: `spills ${by} px`,
+      text: "30",
+      selector: "#n",
+      over: { right: by },
+    });
+    expect(worstOf([at(14.8, 20), at(16.4, 60), at(17.4, 10)])).toEqual([at(16.4, 60)]);
+  });
 });

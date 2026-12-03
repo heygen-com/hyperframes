@@ -25,7 +25,7 @@ import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
 import { livePage } from "./fit.js";
 import { keptLayout, outside, quietSpans, withRules } from "./layoutKept.js";
-import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
+import { type JsonObject, listOf, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { FILLS, isKind, LOW, OWN_STILLS, TAKEOVERS, THINGS, TITLES } from "./library.js";
@@ -175,10 +175,17 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
 }
 
 /** The planned style's captions, one layer across the clip, over the effects and off those that fill the frame with words. */
+/** An effect that shows words of its own: the captions give way to it from the plan on. */
+const ownWords = (p: Placed) => listOf(p.effect.meta.text_slots).length > 0;
+
 export const captionsOff = (work: Work, all: Placed[]): [number, number][] =>
   all
     .filter(
-      (p) => isKind(p.effect.id, TITLES) || isKind(p.effect.id, TAKEOVERS) || LOW.has(p.effect.id),
+      (p) =>
+        ownWords(p) ||
+        isKind(p.effect.id, TITLES) ||
+        isKind(p.effect.id, TAKEOVERS) ||
+        LOW.has(p.effect.id),
     )
     .map((p): [number, number] => [p.start, p.end])
     .concat(quietSpans(work, all));

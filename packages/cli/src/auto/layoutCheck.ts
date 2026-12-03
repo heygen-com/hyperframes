@@ -11,6 +11,8 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { createPageDriver } from "../utils/checkBrowser.js";
+
+type PageDriver = ReturnType<typeof createPageDriver>;
 import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
@@ -56,6 +58,62 @@ export interface Moment {
 /** The moment an effect is fully in: past its entrance, before it leaves. */
 export const heldAt = (p: { start: number; end: number }): number =>
   round(p.start + Math.min(HELD_AT * (p.end - p.start), p.end - p.start - 0.1), 3);
+
+/** What is wrong with one effect at one moment; the face picture is taken at its held moment. */
+async function lookAt(
+  page: Page,
+  driver: PageDriver,
+  one: Moment,
+  at: number,
+  shots: string,
+): Promise<Finding[]> {
+  const picture = one.pictured && at === heldAt(one);
+  await seekCompositionTimeline(
+    page,
+    at,
+    picture ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
+  );
+  if (picture) await pictured(page, one.id, shots);
+  const found = findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte);
+  const spills = await page.evaluate(spillsInPage, SPILL_TOLERANCE);
+  for (const spill of spills.filter((s) => s.id === one.id))
+    found.push({
+      id: one.id,
+      at,
+      code: "out_of_place",
+      kind: `spills ${Object.entries(spill.overflow)
+        .map(([side, by]) => `${by} px past the ${side}`)
+        .join(", ")} of the box it sits in`,
+      text: spill.text,
+      selector: spill.selector,
+      over: spill.overflow,
+      inFrame: spill.inFrame,
+      line: spill.line,
+    });
+  return found;
+}
+
+/** Past the entrance, held, and before the exit: text that comes in or goes on its own is checked where it shows. */
+export function momentsOf(p: { start: number; end: number }): number[] {
+  const seconds = p.end - p.start;
+  const held = heldAt(p);
+  const early = round(p.start + Math.min(Math.max(0.5, 0.2 * seconds), seconds / 2), 3);
+  const late = round(p.end - Math.min(Math.max(0.6, 0.15 * seconds), seconds / 2), 3);
+  return [...new Set([early, held, late])].filter((at) => at > p.start && at < p.end).sort();
+}
+
+const most = (one: Finding) => Math.max(0, ...Object.values(one.over ?? {}).map(Number));
+
+/** One finding for each thing wrong, from whichever moment showed it worst. */
+export function worstOf(found: Finding[]): Finding[] {
+  const kept = new Map<string, Finding>();
+  for (const one of found) {
+    const key = `${one.id}\n${one.code}\n${one.selector ?? one.text}`;
+    const before = kept.get(key);
+    if (!before || most(one) > most(before)) kept.set(key, one);
+  }
+  return [...kept.values()];
+}
 
 const effectOf = (file: string | undefined) => /auto-(p\d+)\.html$/.exec(file ?? "")?.[1];
 const isCaptions = (file: string | undefined) =>
@@ -173,33 +231,13 @@ export async function checkLayout(
     const driver = createPageDriver(session.page, undefined, undefined, project);
     await driver.initialize(false);
     const found: Finding[] = [];
-    for (const one of [...moments].sort((a, b) => a.start - b.start)) {
-      const at = heldAt(one);
-      await seekCompositionTimeline(
-        session.page,
-        at,
-        one.pictured ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
-      );
-      if (one.pictured) await pictured(session.page, one.id, shots);
-      found.push(...findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte));
-      const spills = await session.page.evaluate(spillsInPage, SPILL_TOLERANCE);
-      for (const spill of spills.filter((s) => s.id === one.id))
-        found.push({
-          id: one.id,
-          at,
-          code: "out_of_place",
-          kind: `spills ${Object.entries(spill.overflow)
-            .map(([side, by]) => `${by} px past the ${side}`)
-            .join(", ")} of the box it sits in`,
-          text: spill.text,
-          selector: spill.selector,
-          over: spill.overflow,
-          inFrame: spill.inFrame,
-          line: spill.line,
-        });
-    }
+    const looks = moments
+      .flatMap((one) => momentsOf(one).map((at) => ({ one, at })))
+      .sort((x, y) => x.at - y.at);
+    for (const { one, at } of looks)
+      found.push(...(await lookAt(session.page, driver, one, at, shots)));
     return {
-      found,
+      found: worstOf(found),
       ms: { bundle: bundled - started, open: opened - bundled, look: Date.now() - opened },
     };
   } finally {
