@@ -8,7 +8,10 @@ const pageWith = (registers: string) => `<!doctype html><html><head></head><body
 </body></html>`;
 
 const scriptsOf = (page: string): string[] =>
-  [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((found) => found[1]!);
+  page
+    .split("<script>")
+    .slice(1)
+    .map((after) => after.split("</script>")[0]!);
 
 it("keeps every effect's timeline in the registry, however its template registers it", () => {
   const window: { __timelines?: Record<string, unknown> } = {};
