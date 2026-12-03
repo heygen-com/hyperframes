@@ -41,6 +41,15 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
     expect(privateCacheFolder("models")?.dir).toBe(folder);
   });
 
+  it("is given under folders whose names getfacl prints raw or escaped", () => {
+    const odd = join(home, "café", "new\nline");
+    mkdirSync(join(odd, ".hyperframes"), { recursive: true, mode: 0o700 });
+    process.env.HOME = odd;
+    expect(privateCacheFolder("catalog", { create: true })?.dir).toBe(
+      join(odd, ".hyperframes", "catalog"),
+    );
+  });
+
   it("gives no folder, and says so without throwing, when a file sits where a folder should", () => {
     rmSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(join(home, ".hyperframes"), "");
@@ -132,14 +141,29 @@ describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version
 );
 
 describe("linuxAclGrant", () => {
-  it("names the file whose named entry gives anyone else effective access", () => {
-    const base = "# file: /x\nuser::rwx\ngroup::r-x\nmask::r-x\nother::---\ndefault:user:bob:rwx\n";
-    expect(linuxAclGrant(base, "ada")).toBeUndefined();
-    expect(linuxAclGrant(`${base}user:bob:---\n`, "ada")).toBeUndefined();
-    expect(linuxAclGrant(`${base}user:ada:rwx\n`, "ada")).toBeUndefined();
-    expect(linuxAclGrant(`${base}user:bob:rwx\t\t#effective:---\n`, "ada")).toBeUndefined();
-    expect(linuxAclGrant(`${base}group:staff:r-x\n`, "ada")).toBe("/x");
-    const two = "# file: /a\nuser::rwx\n\n# file: /a/b\nuser:bob:--x\n";
-    expect(linuxAclGrant(two, "ada")).toBe("/a/b");
+  const block = (file: string, extra = "") =>
+    `# file: ${file}\nuser::rwx\ngroup::r-x\nmask::r-x\nother::---\n${extra}`;
+  it("names the file whose named entry gives another account effective access", () => {
+    const base = block("/x", "default:user:7:rwx\n");
+    expect(linuxAclGrant(base, "1000", ["/x"])).toBeNull();
+    expect(linuxAclGrant(`${base}user:7:---\n`, "1000", ["/x"])).toBeNull();
+    expect(linuxAclGrant(`${base}user:1000:rwx\n`, "1000", ["/x"])).toBeNull();
+    expect(linuxAclGrant(`${base}user:7:rwx\t\t#effective:---\n`, "1000", ["/x"])).toBeNull();
+    expect(linuxAclGrant(`${base}group:50:r-x\n`, "1000", ["/x"])).toBe("/x");
+    const two = `${block("/a")}\n${block("/a/b", "user:7:--x\n")}`;
+    expect(linuxAclGrant(two, "1000", ["/a/b", "/a"])).toBe("/a/b");
+  });
+
+  it("is unknown unless every folder asked about has a complete list", () => {
+    expect(linuxAclGrant("", "1000", ["/x"])).toBeUndefined();
+    expect(linuxAclGrant(block("/x"), "1000", ["/x", "/"])).toBeUndefined();
+    expect(linuxAclGrant("# file: /x\nuser::rwx\ngroup::r-x\n", "1000", ["/x"])).toBeUndefined();
+  });
+
+  it("reads the names getfacl escapes", () => {
+    const odd = "/a b/café/new\nline/back\\slash/\\012";
+    const listed = block("/a b/café/new\\012line/back\\\\slash/\\\\012", "user:7:r-x\n");
+    expect(linuxAclGrant(block("/caf\\303\\251"), "1000", ["/café"])).toBeNull();
+    expect(linuxAclGrant(listed, "1000", [odd])).toBe(odd);
   });
 });

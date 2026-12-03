@@ -136,7 +136,7 @@ function onRealBase(named: string, real: string, dir: string): string | undefine
 
 /** `dir` in Auto's cache folder, which a new work folder makes private where it was found. */
 function inCache(dir: string, make: boolean): string | undefined {
-  const cache = privateCacheFolder("auto");
+  const cache = privateCacheFolder("auto", { aclsRequired: true });
   if (!cache || !holds(cache.dir, dir) || (make && !makePrivate(cache))) return undefined;
   return existsSync(cache.dir) ? onRealBase(cache.dir, realpathSync(cache.dir), dir) : resolve(dir);
 }
@@ -152,5 +152,7 @@ function ownTemp(): string | undefined {
   const temp = realpathSync(tmpdir());
   const kind = lstatSync(temp);
   const own = kind.isDirectory() && kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
-  return own && !foreignWritablePath(temp, temp) && !aclLetsOthersIn(temp) ? temp : undefined;
+  return own && !foreignWritablePath(temp, temp) && !aclLetsOthersIn(temp, { aclsRequired: true })
+    ? temp
+    : undefined;
 }

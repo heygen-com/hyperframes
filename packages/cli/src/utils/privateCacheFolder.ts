@@ -1,6 +1,6 @@
 import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, realpathSync, rmSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   ensurePrivateCacheDir,
@@ -14,38 +14,62 @@ export interface PrivateCacheFolder {
   root: string;
 }
 
-function privateFolder(dir: string, root: string, create: boolean): PrivateCacheFolder | undefined {
+interface AclOptions {
+  aclsRequired?: boolean;
+}
+
+function privateFolder(
+  dir: string,
+  root: string,
+  create: boolean,
+  acls: AclOptions = {},
+): PrivateCacheFolder | undefined {
   try {
     const kind = lstatSync(dir, { throwIfNoEntry: false });
-    if ((kind && !kind.isDirectory()) || aclLetsOthersIn(dir)) return undefined;
+    if ((kind && !kind.isDirectory()) || aclLetsOthersIn(dir, acls)) return undefined;
     if (!create) return foreignWritablePath(dir, root) || modeOpen(dir) ? undefined : { dir, root };
+    return madePrivate(dir, root, acls);
   } catch {
     return undefined;
   }
-  return madePrivate(dir, root);
 }
 
-function madePrivate(dir: string, root: string): PrivateCacheFolder | undefined {
-  const firstNew = missingFrom(dir);
-  try {
-    const made = ensurePrivateCacheDir(dir, root);
-    closeToOthers(made);
-    return openToOthers(made) ? removed(firstNew) : { dir: made, root };
-  } catch {
-    return removed(firstNew);
-  }
-}
-
-const removed = (path: string | undefined): undefined => {
-  if (path) rmSync(path, { recursive: true, force: true });
+function madePrivate(dir: string, root: string, acls: AclOptions): PrivateCacheFolder | undefined {
+  const made: string[] = [];
+  const ready = settled(() => {
+    for (const at of missingLevels(dir)) if (madeHere(at)) made.push(at);
+    const at = ensurePrivateCacheDir(dir, root);
+    closeToOthers(at);
+    return modeOpen(at) || aclLetsOthersIn(at, acls) ? undefined : at;
+  });
+  if (ready) return { dir: ready, root };
+  for (const at of made.reverse()) settled(() => rmdirSync(at));
   return undefined;
+}
+
+const settled = <T>(run: () => T): T | undefined => {
+  try {
+    return run();
+  } catch {
+    return undefined;
+  }
 };
 
-const missingFrom = (dir: string): string | undefined => {
-  let first: string | undefined;
+const missingLevels = (dir: string): string[] => {
+  const levels: string[] = [];
   for (let at = resolve(dir); !lstatSync(at, { throwIfNoEntry: false }); at = dirname(at))
-    first = at;
-  return first;
+    levels.unshift(at);
+  return levels;
+};
+
+const madeHere = (at: string): boolean => {
+  try {
+    mkdirSync(at, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
 };
 
 export const openToOthers = (dir: string): boolean => modeOpen(dir) || aclLetsOthersIn(dir);
@@ -56,32 +80,36 @@ const modeOpen = (dir: string): boolean => {
 };
 
 /** On Linux, the folder on `dir`'s path whose access list lets another account in: null when none does, undefined
- * when getfacl fails. Elsewhere, and without getfacl (as on macOS), the mode alone decides. */
-export function aclGrant(dir: string): string | null | undefined {
-  if (process.platform !== "linux") return null;
-  const paths = ancestry(dir);
-  if (!paths) return undefined;
-  const facl = spawnSync("getfacl", ["-p", ...paths], LIST);
-  if ((facl.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
-  if (facl.status !== 0 || facl.error || facl.stderr.trim() !== "") return undefined;
-  return linuxAclGrant(facl.stdout, userInfo().username) ?? null;
+ * when that is unknown. Without getfacl only `aclsRequired` makes it unknown; elsewhere the mode alone decides. */
+export function aclGrant(
+  dir: string,
+  { aclsRequired = false }: AclOptions = {},
+): string | null | undefined {
+  if (process.platform !== "linux") return aclsRequired ? undefined : null;
+  try {
+    const paths = ancestry(dir);
+    const facl = spawnSync("getfacl", ["-p", "-n", ...paths], LIST);
+    const absent = (facl.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+    if (absent && !aclsRequired) return null;
+    if (facl.status !== 0 || facl.error || facl.stderr.trim() !== "") return undefined;
+    return linuxAclGrant(facl.stdout, String(process.getuid?.()), paths);
+  } catch {
+    return undefined;
+  }
 }
 
-export const aclLetsOthersIn = (dir: string): boolean => aclGrant(dir) !== null;
+export const aclLetsOthersIn = (dir: string, acls: AclOptions = {}): boolean =>
+  aclGrant(dir, acls) !== null;
 
 /** Whether access lists can be read here, so a folder outside the project can be shown to be the person's alone. */
 export const aclsReadable = (): boolean =>
   process.platform === "linux" && spawnSync("getfacl", ["--version"], LIST).status === 0;
 
-function ancestry(dir: string): string[] | undefined {
+function ancestry(dir: string): string[] {
   const up = (from: string): string[] =>
     dirname(from) === from ? [from] : [from, ...up(dirname(from))];
   const named = up(resolve(dir)).filter((at) => lstatSync(at, { throwIfNoEntry: false }));
-  try {
-    return [...new Set([...up(realpathSync(named[0] ?? "/")), ...named])];
-  } catch {
-    return undefined;
-  }
+  return [...new Set([...up(realpathSync(named[0] ?? "/")), ...named])];
 }
 
 const LIST: SpawnSyncOptionsWithStringEncoding = {
@@ -90,20 +118,48 @@ const LIST: SpawnSyncOptionsWithStringEncoding = {
   timeout: 5000,
 };
 
-/** `getfacl -p`: the file whose named entry gives anyone but `user` effective access (after the mask). */
-export const linuxAclGrant = (listing: string, user: string): string | undefined => {
-  let file = "";
+/** `getfacl -p -n`: the file whose named entry gives an account other than `uid` effective access (after the mask);
+ * null when none does, undefined when a file in `paths` has no complete list. */
+export const linuxAclGrant = (
+  listing: string,
+  uid: string,
+  paths: string[],
+): string | null | undefined => {
+  const lists = new Map<string, string[]>();
+  let lines: string[] = [];
   for (const line of listing.split("\n")) {
-    file = /^# file: (.*)$/.exec(line)?.[1] ?? file;
-    const entry = /^(user|group):([^:]+):([rwx-]{3})(?:\s+#effective:([rwx-]{3}))?/.exec(line);
-    if (entry && (entry[4] ?? entry[3]) !== "---" && !(entry[1] === "user" && entry[2] === user))
-      return file;
+    const file = /^# file: (.*)$/.exec(line)?.[1];
+    if (file === undefined) lines.push(line);
+    else lists.set(unescaped(file), (lines = []));
   }
-  return undefined;
+  const complete = (at: string) =>
+    ["user::", "group::", "other::"].every((base) =>
+      lists.get(at)?.some((line) => line.startsWith(base)),
+    );
+  if (!paths.every(complete)) return undefined;
+  for (const [file, entries] of lists) if (entries.some((line) => grants(line, uid))) return file;
+  return null;
 };
 
+const grants = (line: string, uid: string): boolean => {
+  const entry = /^(user|group):([^:]+):([rwx-]{3})(?:\s+#effective:([rwx-]{3}))?/.exec(line);
+  return !!entry && (entry[4] ?? entry[3]) !== "---" && !(entry[1] === "user" && entry[2] === uid);
+};
+
+const unescaped = (name: string): string =>
+  name.replace(/(?:\\[0-7]{3})+|\\\\/g, (run) =>
+    run === "\\\\"
+      ? "\\"
+      : Buffer.from(
+          run
+            .slice(1)
+            .split("\\")
+            .map((code) => Number.parseInt(code, 8)),
+        ).toString(),
+  );
+
 export const makePrivate = (folder: PrivateCacheFolder): PrivateCacheFolder | undefined => {
-  const made = privateFolder(folder.dir, folder.root, true);
+  const made = privateFolder(folder.dir, folder.root, true, { aclsRequired: true });
   return made?.dir === resolve(folder.dir) ? made : undefined;
 };
 
@@ -118,13 +174,17 @@ const closeToOthers = (dir: string): void => {
 /** The named cache folder when no other account can open or change it, else the private per-user one. */
 export function privateCacheFolder(
   name: string,
-  { fallback = name, create = false }: { fallback?: string; create?: boolean } = {},
+  {
+    fallback = name,
+    create = false,
+    ...acls
+  }: { fallback?: string; create?: boolean } & AclOptions = {},
 ): PrivateCacheFolder | undefined {
   const named = namedCacheDir(name);
-  const folder = named ? privateFolder(named, hyperframesCacheDir(), create) : undefined;
+  const folder = named ? privateFolder(named, hyperframesCacheDir(), create, acls) : undefined;
   if (folder) return folder;
   const root = join(homedir(), ".hyperframes");
-  return privateFolder(join(root, fallback), root, create);
+  return privateFolder(join(root, fallback), root, create, acls);
 }
 
 /** Why `name` has no private folder, naming the folder another account can change; undefined when it has one. */
