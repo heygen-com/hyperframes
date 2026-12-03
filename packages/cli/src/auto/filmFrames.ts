@@ -1,4 +1,4 @@
-// The film as the viewer sees it, for the editor's review: each effect's seconds and half a second either side, one frame
+// The effect as the viewer sees it, for its loop's looks: its seconds and half a second either side, one frame
 // every half second with the captions, the real cut-out and the effects beside it, and what code reads in each frame:
 // the words on screen and where, their colour and how see-through they are, the pictures shown, and how light the frame
 // and the ground under each line are. Code only measures; what the frames mean is the model's to judge.
@@ -220,7 +220,7 @@ export async function filmFrames(
   const out = new Map<string, Seen[]>();
   if (!stretches.length) return out;
   const html = await bundleWithLocalizedFonts(project);
-  const server = await serveStaticProjectHtml(project, html, "Failed to bind the review");
+  const server = await serveStaticProjectHtml(project, html, "Failed to bind the look");
   let browser: Awaited<ReturnType<typeof openSettledCompositionPage>>["browser"] | undefined;
   try {
     const session = await openSettledCompositionPage(html, server.url, {
