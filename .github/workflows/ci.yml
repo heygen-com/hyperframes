@@ -52,7 +52,7 @@ jobs:
           done
       - name: Bench
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           sysctl -n machdep.cpu.brand_string; sysctl -n hw.ncpu; sw_vers -productVersion
           films="chat sub-composition-video"
           work="$RUNNER_TEMP/bench"; mkdir -p "$work/out"
@@ -66,6 +66,7 @@ jobs:
             (cd "$tree" && bun packages/cli/src/cli.ts render "$work/$film" -o "$out") > "$work/log-$film-$tree-$label" 2>&1
             local code=$?
             end=$(now)
+            [ "$code" -eq 0 ] || { echo "-- render failed ($film $tree $label), log tail:"; tail -25 "$work/log-$film-$tree-$label"; }
             kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
             flagged=$([ -s "$work/flag-$film-$tree-$label" ] && echo yes || echo no)
             local md5
