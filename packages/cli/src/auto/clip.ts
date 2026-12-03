@@ -127,7 +127,7 @@ export async function wordsOf(
     await new Promise((done) => setTimeout(done, 500));
   const found = candidates.find((file) => existsSync(file));
   if (!found) {
-    const awayFromCompositions = await freshFolder(dirname(kept));
+    const awayFromCompositions = freshFolder(dirname(kept));
     try {
       await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
         refuse(
