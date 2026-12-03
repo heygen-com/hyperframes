@@ -257,7 +257,7 @@ describe("where the catalog vectors are read", () => {
     const cache = mkdtempSync(join(tmpdir(), "hf-cache-"));
     vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
     try {
-      mkdirSync(join(cache, "catalog"));
+      mkdirSync(join(cache, "catalog"), { mode: 0o700 });
       writeFileSync(join(cache, "catalog", "local-vectors.json"), "{}");
       writeFileSync(join(cache, "catalog", "local-vectors.bin"), "");
       expect(hasLocalVectors()).toBe(true);
@@ -274,7 +274,7 @@ describe("an empty HYPERFRAMES_CATALOG_ARTIFACT_DIR", () => {
     vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
     vi.stubEnv("HYPERFRAMES_CATALOG_ARTIFACT_DIR", "");
     try {
-      mkdirSync(join(cache, "catalog"));
+      mkdirSync(join(cache, "catalog"), { mode: 0o700 });
       writeFileSync(join(cache, "catalog", "local-vectors.json"), "{}");
       writeFileSync(join(cache, "catalog", "local-vectors.bin"), "");
       expect(hasLocalVectors()).toBe(true);

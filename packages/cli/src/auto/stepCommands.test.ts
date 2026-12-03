@@ -45,9 +45,6 @@ describe("failureOf", () => {
 
 describe("the library's version", () => {
   it("is read from manifest.json when the work folder is made, kept with it, and null when not given", async () => {
-    const temp = process.env.TMPDIR;
-    const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
-    process.env.TMPDIR = privateTemp;
     const root = mkdtempSync(join(tmpdir(), "hf-auto-"));
     try {
       const library = join(root, "library");
@@ -58,7 +55,7 @@ describe("the library's version", () => {
       );
       const state = { project: root, library, clip: "c.mp4", run_id: "r" };
       await Work.create(join(root, "work"), state);
-      const opened = await Work.open(join(root, "work"));
+      const opened = await Work.open(join(root, "work"), undefined, root);
       expect(opened.state.library_version).toBe("v00007-7cec7be648");
       expect(opened.state.library_serial).toBe(7);
       expect(libraryVersion(join(root, "none"))).toEqual({
@@ -68,9 +65,7 @@ describe("the library's version", () => {
       writeFileSync(join(library, "manifest.json"), JSON.stringify({ version: 7, serial: "7" }));
       expect(libraryVersion(library)).toEqual({ library_version: null, library_serial: null });
     } finally {
-      rmSync(privateTemp, { recursive: true, force: true });
-      if (temp === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = temp;
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

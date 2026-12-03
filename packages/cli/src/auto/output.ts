@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { constants, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
@@ -98,31 +98,32 @@ export async function writeProjectFile(project: string, file: string, text: stri
   await writeOver(file, text);
 }
 
-/** The work folder before a step reads or writes it: inside the project, below the project root; outside it, only
- * below a folder no other account can open or change (the person's temp folder, else Auto's private cache folder). */
-export function workFolder(project: string, dir: string): string {
+/** The work folder before a step reads or writes it, as the one path to use: inside the project, below its root;
+ * outside it, only below a folder no other account can open or change (the person's temp folder, by its real path, or
+ * Auto's private cache folder, made only when `make` picks it). */
+export function workFolder(project: string, dir: string, { make = false } = {}): string {
   if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
-  const base = privateBases()
-    .filter((at) => isWithinProjectRoot(at, dir))
-    .sort((a, b) => resolve(b).length - resolve(a).length)[0];
-  if (!base)
+  const temp = ownTemp();
+  const at =
+    temp && isWithinProjectRoot(tmpdir(), dir)
+      ? join(temp, relative(resolve(tmpdir()), resolve(dir)))
+      : resolve(dir);
+  const cache = process.platform === "win32" ? undefined : privateCacheFolder("auto")?.dir;
+  const base = [temp, cache]
+    .filter((b): b is string => !!b && isWithinProjectRoot(b, at))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!base || (make && base === cache && !privateCacheFolder("auto", { create: true })))
     throw new Refused(
-      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${privateBases().at(-1) ?? "the project"}.`,
+      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in the project (.hyperframes/auto) or in ${cache ?? "the project"}.`,
     );
-  refuseLinksBelow(base, dir);
-  return dir;
+  refuseLinksBelow(base, at);
+  return at;
 }
 
-function privateBases(): string[] {
-  if (process.platform === "win32") return [];
-  const cache = privateCacheFolder("auto", { create: true })?.dir;
-  return [...ownTemp(), ...(cache ? [cache] : [])];
-}
-
-function ownTemp(): string[] {
-  if (!existsSync(tmpdir())) return [];
+function ownTemp(): string | undefined {
+  if (process.platform === "win32" || !existsSync(tmpdir())) return undefined;
   const temp = realpathSync(tmpdir());
   const kind = lstatSync(temp);
   const own = kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
-  return own && !foreignWritablePath(temp, temp) ? [tmpdir(), temp] : [];
+  return own && !foreignWritablePath(temp, temp) ? temp : undefined;
 }

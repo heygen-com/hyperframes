@@ -62,8 +62,11 @@ describe("every step after read takes --project <dir>", () => {
         join(dir, "state.json"),
         JSON.stringify({ project: "/was", library: "/lib", clip: "c.mp4", run_id: "r" }),
       );
-      expect((await Work.open(dir, undefined, "/now")).state.project).toBe("/now");
-      expect((await Work.open(dir)).state.project).toBe("/was");
+      expect((await Work.open(dir, undefined, privateTemp)).state.project).toBe(privateTemp);
+      // Windows has no permission check, so a work folder outside the project needs --project there.
+      if (process.platform === "win32")
+        await expect(Work.open(dir)).rejects.toThrow(/outside a private folder/);
+      else expect((await Work.open(dir)).state.project).toBe("/was");
     } finally {
       rmSync(privateTemp, { recursive: true, force: true });
       if (temp === undefined) delete process.env.TMPDIR;

@@ -1,3 +1,4 @@
+import { chmodSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,15 +14,29 @@ export interface PrivateCacheFolder {
 }
 
 function privateFolder(dir: string, root: string, create: boolean): PrivateCacheFolder | undefined {
-  if (!create) return foreignWritablePath(dir, root) ? undefined : { dir, root };
+  if (!create)
+    return foreignWritablePath(dir, root) || openToOthers(dir) ? undefined : { dir, root };
   try {
-    return { dir: ensurePrivateCacheDir(dir, root), root };
+    const made = ensurePrivateCacheDir(dir, root);
+    closeToOthers(made);
+    return openToOthers(made) ? undefined : { dir: made, root };
   } catch {
     return undefined;
   }
 }
 
-/** The named cache folder when no other account can change it, else the private per-user one. */
+const openToOthers = (dir: string): boolean => {
+  const kind = process.getuid ? lstatSync(dir, { throwIfNoEntry: false }) : undefined;
+  return !!kind && (kind.uid !== process.getuid?.() || (kind.mode & 0o077) !== 0);
+};
+
+const closeToOthers = (dir: string): void => {
+  const kind = lstatSync(dir);
+  if (kind.uid === process.getuid?.() && (kind.mode & 0o077) !== 0)
+    chmodSync(dir, kind.mode & 0o700);
+};
+
+/** The named cache folder when no other account can open or change it, else the private per-user one. */
 export function privateCacheFolder(
   name: string,
   { fallback = name, create = false }: { fallback?: string; create?: boolean } = {},

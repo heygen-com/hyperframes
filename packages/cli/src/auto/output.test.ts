@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -253,6 +254,34 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   it("Auto's private cache folder is made open to the person alone", async () => {
     await Work.create(join(dir, "home", ".hyperframes", "auto", "r1"), state());
     expect(lstatSync(join(dir, "home", ".hyperframes", "auto")).mode & 0o077).toBe(0);
+  });
+
+  it("a temp folder named through a link is used by its real path, the one Auto reads and writes", async () => {
+    const real = folderOf(join(dir, "real-temp"), 0o700);
+    const open = folderOf(join(dir, "open"), 0o777);
+    symlinkSync(real, join(open, "temp"));
+    process.env.TMPDIR = join(open, "temp");
+    const made = await Work.create(join(open, "temp", "r1"), state());
+    expect(made.dir).toBe(join(realpathSync(real), "r1"));
+    expect((await Work.open(join(open, "temp", "r1"), undefined, project)).dir).toBe(made.dir);
+  });
+
+  it("a refused folder, and a work folder in the temp folder, leave the cache folder alone", async () => {
+    const shared = join("/tmp", `${basename(dir)}-shared`, "auto");
+    await expect(Work.create(shared, state())).rejects.toThrow(/outside a private folder/);
+    await Work.create(join(dir, "elsewhere", "auto"), state());
+    await Work.open(join(dir, "elsewhere", "auto"), undefined, project);
+    expect(existsSync(join(dir, "home", ".hyperframes"))).toBe(false);
+  });
+
+  it("a cache folder others can read is not taken on resume", async () => {
+    tempAt(join(dir, "t"));
+    mkdirSync(join(dir, "home", ".hyperframes"), { mode: 0o700 });
+    const cache = folderOf(join(dir, "home", ".hyperframes", "auto"), 0o755);
+    mkdirSync(join(cache, "r1"));
+    await expect(Work.open(join(cache, "r1"), undefined, project)).rejects.toThrow(
+      /outside a private folder/,
+    );
   });
 
   // Outside the project, only a folder no other account can open or change holds a work folder.
