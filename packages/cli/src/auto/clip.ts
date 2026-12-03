@@ -9,7 +9,7 @@ import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
-import { copyOver, isOwnFile, makeFile } from "./output.js";
+import { copyOver, folderIn, isOwnFile, makeFile } from "./output.js";
 import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
@@ -128,7 +128,8 @@ export async function wordsOf(
   let found = candidates.find((file) => existsSync(file));
   if (!found) {
     const awayFromCompositions = join(dirname(kept), "transcribed");
-    await mkdir(awayFromCompositions, { recursive: true });
+    await rm(awayFromCompositions, { recursive: true, force: true });
+    folderIn(dirname(kept), awayFromCompositions);
     await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
       refuse(
         `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,

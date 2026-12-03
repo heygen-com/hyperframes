@@ -99,6 +99,17 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(lstatSync(join(work, "transcript.json")).isSymbolicLink()).toBe(false);
   });
 
+  it("the folder the clip is transcribed into replaces a link at its name", async () => {
+    symlinkSync(outside, join(work, "transcribed"));
+    const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
+    const said = '{"words":[{"text":"said","start":0,"end":1}]}';
+    const words = await wordsOf(project, clip, join(work, "transcript.json"), async (_, into) =>
+      writeFileSync(join(into, "transcript.json"), said),
+    );
+    expect(words.map((w) => w.text)).toEqual(["said"]);
+    expect(existsSync(join(outside, "transcript.json"))).toBe(false);
+  });
+
   it("a live link at the kept transcript is never read as it", async () => {
     writeFileSync(join(outside, "words.json"), '{"words":[{"text":"outside","start":0,"end":1}]}');
     writeFileSync(join(project, "transcript.json"), '{"words":[{"text":"own","start":0,"end":1}]}');
