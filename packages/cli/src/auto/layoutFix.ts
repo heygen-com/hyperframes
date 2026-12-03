@@ -18,10 +18,8 @@ import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
 import { coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
-import { editAgainAsk, editedPage, samplesOf } from "./editFit.js";
-import { saidNumbers } from "./numbers.js";
+import { editAgainAsk, editedPage } from "./editFit.js";
 import { imagePart, type Ask } from "./read.js";
-import type { Heard } from "./layoutShown.js";
 import type { Word } from "./words.js";
 import { existsSync } from "node:fs";
 import { facesCut } from "./layoutFrame.js";
@@ -53,8 +51,8 @@ export interface LayoutDone {
 const nearFace = (p: Placed) =>
   (kindOf(p.effect.id) === TITLES || kindOf(p.effect.id) === THINGS) && !FILLS.has(p.effect.id);
 
-const momentOf = (p: Placed, words: Word[]): Moment => ({
-  heard: heardIn(p, words),
+// Code measures only where things are; what the words mean is the model's (no `heard`).
+const momentOf = (p: Placed, _words: Word[]): Moment => ({
   id: p.id,
   start: p.start,
   end: p.end,
@@ -62,17 +60,6 @@ const momentOf = (p: Placed, words: Word[]): Moment => ({
   pictured: nearFace(p),
   effect: p.effect.id,
 });
-
-/** What is said in an effect's seconds, a little either side, and its template's own sentences. */
-function heardIn(p: Placed, words: Word[]): Heard {
-  const near = words.filter((w) => w.end > p.start - 1 && w.start < p.end + 1);
-  const said = near.map((w) => w.text).join(" ");
-  return {
-    samples: samplesOf(p.effect.template, said),
-    figures: saidNumbers(near),
-    words: said.toLowerCase(),
-  };
-}
 
 export const byEffect = (found: Finding[], code: Finding["code"]) => {
   const out = new Map<string, Finding[]>();
@@ -153,6 +140,7 @@ export async function checkedNow(
         id: p.id,
         at,
         code: "face",
+        fraction: covered,
         kind: `it is drawn over the face, ${Math.round(covered * 100)}% of it`,
         text: "",
       });

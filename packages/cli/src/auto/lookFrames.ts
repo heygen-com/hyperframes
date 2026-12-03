@@ -32,6 +32,8 @@ export interface LookAt {
   end: number;
   /** The moment looked at when the effect shows no words at all, or null to look at none then. */
   otherwise: number | null;
+  /** Seconds of the clip to look at, instead of where its words show. */
+  at?: number[];
 }
 
 export interface Framed {
@@ -122,13 +124,13 @@ export async function lookFrames(
     const out: Framed[] = [];
     for (const one of effects) {
       const root = `[data-composition-id="auto-${one.id}"]`;
-      const times = readTimes(one);
+      const times = one.at?.length ? [] : readTimes(one);
       const shown: string[][] = [];
       for (const t of times) {
         await seekCompositionTimeline(page, t, QUICK_SEEK);
         shown.push((await page.evaluate(shownInPage, root)).texts);
       }
-      const found = momentsShown(times, shown);
+      const found = one.at?.length ? one.at : momentsShown(times, shown);
       const at = found.length ? found : one.otherwise === null ? [] : [one.otherwise];
       const files: string[] = [];
       for (const [k, t] of at.entries()) {

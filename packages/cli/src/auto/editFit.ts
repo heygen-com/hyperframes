@@ -71,11 +71,14 @@ export function editsOf(given: Json): Edit[] | typeof SKIP {
   // {"skip": true} or {"skip": "why"} is the same answer in JSON.
   if (isObject(given) && (given.skip === true || (typeof given.skip === "string" && given.skip)))
     return SKIP;
+  if (isObject(given) && (given.done === true || given.ok === true)) return [];
   const list = Array.isArray(given)
     ? given
     : isObject(given) && Array.isArray(given.edits)
       ? given.edits
-      : null;
+      : isObject(given) && Array.isArray(given.edit)
+        ? given.edit
+        : null;
   if (!list) throw new Refused(`answer a JSON list of {"old", "new"} edits, or ${SKIP}`);
   return list.map((one, k) => {
     if (!isObject(one) || typeof one.old !== "string" || typeof one.new !== "string")

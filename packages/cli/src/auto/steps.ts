@@ -9,7 +9,6 @@ import { sampleTexts } from "./fit.js";
 import {
   applied,
   brokenScripts,
-  editAsk,
   type EditContext,
   editFile,
   editsOf,
@@ -18,6 +17,7 @@ import {
   wordsSaid,
 } from "./editFit.js";
 import { pageTexts } from "./pageText.js";
+import { loopAsk } from "./effectLoop.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
@@ -212,7 +212,7 @@ export async function partsBegun(
   const asks = made.map(async (p, k) => {
     // A page with no words of its own has nothing to edit: it is placed as it is, unasked.
     const ask: Ask = hasWords(p.effect.template)
-      ? { job: "fit", parts: [{ text: editAsk(p, await context(p), p.effect.template) }] }
+      ? { job: "fit", parts: [{ text: loopAsk(p, await context(p), p.effect.template) }] }
       : { job: "fit", parts: [] };
     await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
     return work.file(`fit-ask-${k + 1}.json`);
