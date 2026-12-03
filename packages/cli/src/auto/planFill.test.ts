@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Effect } from "./library.js";
-import { filledPlan, shownIn } from "./planFill.js";
+import { cardsCapped, filledPlan, shownIn } from "./planFill.js";
 
 const effect = (id: string, min: number, usual: number): Effect =>
   ({ id, min, usual, max: 8 }) as unknown as Effect;
@@ -51,4 +51,30 @@ it("leaves a plan with no long empty stretch as it is, and reads the ids a plan 
   expect(
     shownIn("## titles\n\n- glass-title (1.5 to 3 s, usually 3): A title\n- outline (1 to 2 s): x"),
   ).toEqual(["glass-title", "outline"]);
+});
+
+it("cuts a card that hides the person to six seconds, and takes out one that cannot be that short", () => {
+  const cards = new Map(
+    [
+      { id: "pull-back-reveal", min: 2, usual: 3.8, max: 15, meta: {} },
+      { id: "sticky-notes-card", min: 10, usual: 10, max: 10, meta: {} },
+      { id: "glass-chart", min: 2, usual: 3, max: 9, meta: {} },
+    ].map((e) => [e.id, e as unknown as Effect]),
+  );
+  const given = {
+    placements: [
+      { effect: "pull-back-reveal", start: 2, end: 12 },
+      { effect: "sticky-notes-card", start: 18.3, end: 28.3 },
+      { effect: "glass-chart", start: 30, end: 38 },
+    ],
+  };
+  const { given: right, said } = cardsCapped(given, cards);
+  expect(right.placements).toEqual([
+    { effect: "pull-back-reveal", start: 2, end: 8 },
+    { effect: "glass-chart", start: 30, end: 38 },
+  ]);
+  expect(said).toEqual([
+    "pull-back-reveal hides the person: cut from 10 s to 6 s",
+    "sticky-notes-card hides the person for 10 s at least: taken out",
+  ]);
 });

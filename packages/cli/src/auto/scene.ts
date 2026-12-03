@@ -1,5 +1,6 @@
 // What the clip shows, for which effects can be offered at all: an effect built for two people talking is never offered
-// for a clip of one person, and one built on a cut to a second shot never for a clip of one shot.
+// for a clip of one person, one built on a cut to a second shot never for a clip of one shot, and a card that hides the
+// person for longer than a viewer waits for them never.
 import { faceBoxesAt, sampleFrames } from "../measure/face.js";
 import { probeVideo } from "../measure/media.js";
 import { objectOf } from "./json.js";
@@ -8,6 +9,23 @@ import type { Effect } from "./library.js";
 // Until each effect.json says so in footage.people / footage.shots.
 const TWO_PEOPLE = new Set(["sticky-notes-card", "paper-diagram"]);
 const TWO_SHOTS = new Set(["name-card-swap", "zoom-through-cut", "glow-caps-words"]);
+// Measured from each effect's middle frame over a talking head: the person is hidden or shrunk to a corner.
+const COVERS = new Set([
+  "letter-dive",
+  "letter-dive-2",
+  "press-front",
+  "chat-app-world",
+  "versus-doodles",
+  "typed-bar-chart",
+  "paper-diagram",
+  "sticky-notes-card",
+  "pull-back-reveal",
+  "listing-headline-card",
+  "comment-drop-2",
+  "chip-lists-rings",
+]);
+/** The longest a card that hides the person plays. */
+export const CARD_MOST = 6;
 const SAMPLES = 6;
 // Two faces in one frame twice over: one stray face on a poster or a screen is not a second person.
 const SEEN_TWICE = 2;
@@ -24,10 +42,15 @@ const needs = (effect: Effect, key: "people" | "shots", listed: Set<string>): nu
   return said > 0 ? said : listed.has(effect.id) ? 2 : 1;
 };
 
-/** Whether the effect's design has what it needs in this clip; an unknown count leaves it in. */
+export const coversPerson = (effect: Effect): boolean =>
+  objectOf(effect.meta.footage).covers === true || COVERS.has(effect.id);
+
+/** Whether the effect can be offered for this clip: its design has what it needs, and it does not hide the person
+ * longer than a card may. An unknown count of people leaves it in. */
 export const fitsScene = (effect: Effect, scene: Scene): boolean =>
   (!scene.people || needs(effect, "people", TWO_PEOPLE) <= scene.people) &&
-  needs(effect, "shots", TWO_SHOTS) <= scene.shots;
+  needs(effect, "shots", TWO_SHOTS) <= scene.shots &&
+  !(coversPerson(effect) && effect.min > CARD_MOST);
 
 /** The faces of one frame, the two face finders' boxes for one face counted once. */
 export function facesIn(boxes: number[][]): number {

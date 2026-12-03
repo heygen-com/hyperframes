@@ -4,6 +4,7 @@ import { onGrid } from "./grid.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
 import { type Effect, isKind, TITLES } from "./library.js";
 import { EMPTY_SECONDS, emptied } from "./plan.js";
+import { CARD_MOST, coversPerson } from "./scene.js";
 import type { Word } from "./words.js";
 
 const PUNCH = "punch-in";
@@ -120,5 +121,28 @@ export function filledPlan(given: JsonObject, fill: Fill): { given: JsonObject; 
     said.push(made.said);
     hole = emptied(spans(rows), fill.seconds, EMPTY_SECONDS);
   }
+  return { given: { ...given, placements: rows }, said };
+}
+
+/** The plan with each card that hides the person cut to its longest; one that cannot be that short is taken out, for
+ * the empty stretch to be filled. */
+export function cardsCapped(
+  given: JsonObject,
+  allowed: Map<string, Effect>,
+): { given: JsonObject; said: string[] } {
+  const said: string[] = [];
+  const rows = listOf(given.placements)
+    .filter(isObject)
+    .flatMap((row) => {
+      const effect = allowed.get(String(row.effect));
+      const [start, end] = [Number(row.start), Number(row.end)];
+      if (!effect || !coversPerson(effect) || end - start <= CARD_MOST + 1e-6) return [row];
+      if (effect.min > CARD_MOST) {
+        said.push(`${effect.id} hides the person for ${effect.min} s at least: taken out`);
+        return [];
+      }
+      said.push(`${effect.id} hides the person: cut from ${end - start} s to ${CARD_MOST} s`);
+      return [{ ...row, end: onGrid(start + CARD_MOST) }];
+    });
   return { given: { ...given, placements: rows }, said };
 }
