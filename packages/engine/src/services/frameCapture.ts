@@ -2085,10 +2085,10 @@ export async function pollHfReady(
   const deadline = Date.now() + timeoutMs;
   let lastDiagnosticAt = 0;
 
+  const stateExpr = `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`;
+
   while (Date.now() < deadline) {
-    const state = await page.evaluate(
-      `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`,
-    );
+    const state = await page.evaluate(stateExpr);
     if (typeof state === "string") throw new Error(state);
     if (state) return;
 
@@ -2127,6 +2127,10 @@ export async function pollHfReady(
   }
 
   const diag = await evaluateHfDiagnostic(page);
+  const stateAfterSlowLastAnswer = await page.evaluate(stateExpr);
+  if (typeof stateAfterSlowLastAnswer === "string") throw new Error(stateAfterSlowLastAnswer);
+  if (stateAfterSlowLastAnswer) return;
+
   if (diag.hasSeek && diag.duration === 0) {
     throw new Error(buildZeroDurationDiagnostic(diag, timeoutMs));
   }
