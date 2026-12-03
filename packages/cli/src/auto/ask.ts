@@ -34,7 +34,6 @@ export interface Answer {
 
 /** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
 export interface Asker {
-  /** `about` names the call within the run and how long the run waits for it. */
   ask(
     request: AskRequest,
     signal?: AbortSignal,
@@ -142,9 +141,7 @@ function givenIn(answer: Answer): Json {
         ? "the answer was cut off before any of it was written: answer shorter"
         : "the answer was empty",
     );
-  // An effect the model passes on is answered with the bare word.
   if (/^\W*SKIP\W*$/i.test(answer.text.trim())) return "SKIP";
-  // The look says so when an effect is right.
   if (/^\W*OK\W*$/i.test(answer.text.trim())) return "OK";
   try {
     return jsonIn(answer.text);

@@ -1,11 +1,9 @@
-// The captions over one effect's seconds as its own loop chose them: they stay, go to the bottom of the frame, or are
-// off. Code only carries the choice out, and moves them no more over that effect.
+// The captions over one effect's seconds as its own loop chose them; code only carries the choice out.
 import { readFileSync } from "node:fs";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { type Captions, CAPTIONS, LAYOUT_FILE } from "./layoutKept.js";
 import type { Work } from "./work.js";
 
-/** The choice in an answer, {"captions": "stay" | "low" | "off", ...}, or null when it makes none. */
 export const captionsIn = (given: Json): Captions | null => {
   if (!isObject(given) || typeof given.captions !== "string") return null;
   const said = given.captions.trim().toLowerCase();

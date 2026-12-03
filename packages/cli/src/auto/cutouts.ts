@@ -6,8 +6,9 @@ import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
-import { CUTOUT_WAIT_MS } from "./cutoutWait.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
+
+export const CUTOUT_WAIT_MS = 60_000;
 
 /** How long a job waits after HeyGen took it, from how long new jobs took (one back within `REUSED` was made before): two
  * and a half to three minutes, longer for a long clip or after a slow one. */

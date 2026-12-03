@@ -1,5 +1,4 @@
-// What an effect puts on screen at a moment, read in the page: its visible text, a block to a line, and whether it shows
-// anything at all. Checked against what is said: the template's own sentences, figures and handles nobody said.
+// What an effect shows at a moment, read in the page, checked against what is said: sentences, figures, handles unsaid.
 import { madeUpIn } from "./numbers.js";
 
 export interface Shown {

@@ -30,10 +30,6 @@ vi.mock("./layout.js", () => ({
 vi.mock("./look.js", () => ({
   FACE_COVERED: 0.012,
   coveredIn: vi.fn(async () => 0),
-  againOf: vi.fn(async (_work: Work, id: string) => ({
-    part: 1,
-    ask: { job: "fit", parts: [{ text: id }] },
-  })),
   dropFromHere: vi.fn(async (_work: Work, dropped: { id: string; reason: string }[]) => {
     calls.dropped.push(...dropped);
   }),
@@ -53,6 +49,13 @@ vi.mock("./steps.js", () => ({
   layHere: vi.fn(async () => ({
     captions: 0,
     live: live.map((p) => ({ p, live: true, notes: [] })),
+  })),
+  partsOfWork: vi.fn(async () => [live.map((p) => ({ id: p.id }))]),
+  editContextOf: vi.fn(async () => async () => ({
+    words: "",
+    face: "",
+    frame: { width: 1080, height: 1920 },
+    style: null,
   })),
 }));
 
@@ -75,6 +78,7 @@ const workAt = (folder: string): Work =>
     json: async (name: string) => JSON.parse(readFileSync(join(folder, name), "utf8")),
     clip: async () => ({ width: 1080, height: 1920 }),
     motion: async () => ({ heads: [] }),
+    words: async () => [],
   }) as unknown as Work;
 
 beforeEach(() => {
@@ -121,10 +125,11 @@ it("as two steps: code puts right what it can first, the fit is asked for the re
 
   expect(asks.map((one) => one.id)).toEqual(["p3"]);
   expect(calls.checked).toEqual([["p1", "p2", "p3"], ["p2", "p3"], ["p3"]]);
-  expect(JSON.parse(readFileSync(join(dir, "layout-ask-p3.json"), "utf8"))).toEqual({
-    job: "fit",
-    parts: [{ text: "p3" }],
-  });
+  // The fit is asked to edit the effect's page again, told what is still wrong on screen.
+  const ask = JSON.parse(readFileSync(join(dir, "layout-ask-p3.json"), "utf8"));
+  expect(ask.job).toBe("fit");
+  expect(ask.parts).toHaveLength(1);
+  expect(ask.parts[0].text).toContain('it is still wrong: "far" canvas_overflow.');
   let kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
   expect(Object.keys(kept.pending)).toEqual(["p3"]);
   expect(kept.styled).toEqual({

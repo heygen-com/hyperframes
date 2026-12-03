@@ -40,7 +40,6 @@ export function g(value: number): string {
   return String(Number(value.toPrecision(6)));
 }
 
-/** Each whole JSON object or list in `text`, in order, its brackets matched outside its strings. */
 // fallow-ignore-next-line complexity
 function wholeValues(text: string): string[] {
   const out: string[] = [];
@@ -66,13 +65,9 @@ function wholeValues(text: string): string[] {
   return out;
 }
 
-// An aside in brackets after the answer ("see [1]") is far shorter than the answer it follows.
 const ASIDE = 0.25;
 
-/**
- * The JSON in a model's answer, whatever is said around it: the last whole value, in the last fenced block when there
- * is one, as a model that corrects itself writes its answer again after the first.
- */
+/** The JSON in a model's answer: the last whole value but a short aside ("see [1]"), in the last fenced block if any. */
 export function jsonIn(text: string): Json {
   const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1] ?? "");
   const parsed: { value: Json; size: number }[] = [];

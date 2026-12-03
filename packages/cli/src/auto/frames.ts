@@ -1,7 +1,5 @@
-// Many templates keep their times in frames of the film they were measured from (`const F = n => n / 30`, then
-// `F(PARAMS.line1)`). The fit is told every time is in seconds, so a value it gives such a param is read as a frame
-// count and the beat lands in the first tenth of a second. Which values a template counts in frames, and at what rate,
-// is read from its script; the fit sees and gives seconds, and the values are turned into frames when written.
+// Templates that keep times in frames (`const F = n => n / 30`, then `F(PARAMS.line1)`): which values, and at what rate,
+// is read from the script; the fit sees and gives seconds, and the values are turned into frames when written.
 import type { Effect } from "./library.js";
 import { isObject, type Json, type JsonObject, objectOf, round } from "./json.js";
 
@@ -26,7 +24,6 @@ function argsAt(text: string, open: number): string {
   return "";
 }
 
-/** The arguments of a call, split at its own commas. */
 function splitArgs(args: string): string[] {
   const out: string[] = [];
   let depth = 0;
@@ -130,7 +127,6 @@ function holdersIn(template: string): string[] {
   return [...holders];
 }
 
-/** Whether `expr` counts the value `key` in frames, by the helpers. */
 function countsFrames(expr: string, ref: string, helpers: Helpers): boolean {
   if (helpers.divide.some((f) => callsOf(expr, f).some((args) => new RegExp(ref).test(args))))
     return true;
@@ -205,7 +201,6 @@ export function framesIn(template: string, declared: JsonObject): Frames | null 
 
 const known = new WeakMap<Effect, Frames | null>();
 
-/** The values this effect counts in frames, read once. */
 function framesOf(effect: Effect): Frames | null {
   if (!known.has(effect))
     known.set(effect, framesIn(effect.template, objectOf(effect.meta.params)));

@@ -1,10 +1,6 @@
-// The footage moved and scaled so this clip's face sits in an effect's window (a presenter card, a hole in a page): the
-// template's own numbers frame the original film's face, so code sets them from the face found in these seconds.
-// effect.json: `follows` {cam: {of: "face", as: "window", box: [x0, y0, x1, y1], frame: [w, h]}}, the box and the
-// footage's drawn size in the template's px. The value is {x, y, s}: translate(x px, y px) scale(s), origin top left.
+// The footage moved and scaled so this clip's face sits in an effect's window; the value is {x, y, s}, origin top left.
 import { isNumber, type JsonObject, listOf, round } from "./json.js";
 
-/** The face's width as a share of the window's: the head with some shoulder and air around it. */
 const FACE_SHARE = 0.5;
 /** Where the face's centre sits down the window, as a share of its height: a little above the middle, room for the chin. */
 const FACE_DOWN = 0.45;
@@ -35,7 +31,6 @@ export function faceWindow(
   if (!(wide > 0)) return null;
   const boxW = x1 - x0;
   const boxH = y1 - y0;
-  // The footage always covers the whole window: never smaller than it, never pulled off any of its edges.
   const s = Math.max((FACE_SHARE * boxW) / wide, boxW / w, boxH / h);
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
   const x = clamp(x0 + boxW / 2 - s * cx, x1 - s * w, x0);

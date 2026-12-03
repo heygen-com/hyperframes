@@ -47,7 +47,7 @@ it("uses a cut-out that comes before the deadline, and gives up on one that come
 
 it("counts the wait from the plan, not from when the effect was placed", async () => {
   const by = Date.now() + CUTOUT_WAIT_MS;
-  await vi.advanceTimersByTimeAsync(35_000);
+  await vi.advanceTimersByTimeAsync(CUTOUT_WAIT_MS - 5_000);
   const placedLate = inTime(arriving("p6.webm", 10_000), by);
   let gave: string | null | undefined;
   void placedLate.then((file) => (gave = file));
@@ -69,6 +69,6 @@ it("takes the effects off before filling the seconds they leave, and keeps going
   const layers = await withoutCutouts({} as Work, gone);
   expect(calls.order).toEqual(["drop", "fill"]);
   expect(calls.dropped).toEqual(gone);
-  expect(lateReason).toBe("its cut-out did not come within 40 s of the plan");
+  expect(lateReason).toBe("its cut-out did not come within 60 s of the plan");
   expect(layers).toEqual({ captions: 2, effects: [] });
 });

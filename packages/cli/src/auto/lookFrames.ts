@@ -1,5 +1,4 @@
-// The frames the look round sends: each effect as the finished film shows it, captions over it, at each moment one of its
-// words is on screen. The words it shows are read in the page as the layout check reads them; at most three moments.
+// The frames the look round sends: each effect as the film shows it, captions over, at up to three moments its words show.
 import { join } from "node:path";
 import {
   AUDIT_SEEK_OPTIONS,
@@ -45,7 +44,6 @@ export interface Framed {
 
 const plain = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 
-/** The moments read across an effect's seconds. */
 export function readTimes(p: { start: number; end: number }): number[] {
   const from = p.start + 0.1;
   const to = Math.max(from, p.end - BEFORE_END);
@@ -55,12 +53,8 @@ export function readTimes(p: { start: number; end: number }): number[] {
   return out;
 }
 
-/**
- * The moments to look at, from the words shown at each moment read: a stretch of words lasts while what is on screen only
- * grows (a line typed on, another line added); it ends when anything shown goes or changes. Each stretch is looked at
- * where it shows the most, the same words twice only once, and of more than `most` stretches the first, the last and
- * those evenly between.
- */
+/** The moments to look at: a stretch of words lasts while what is shown only grows; each is looked at where it shows the
+ * most, the same words once, and of more than `most` stretches the first, the last and those evenly between. */
 export function momentsShown(times: number[], shown: string[][], most = MOST_FRAMES): number[] {
   const sets = shown.map((texts) => [...new Set(texts.map(plain).filter(Boolean))]);
   const stretches: { at: number; size: number; key: string }[] = [];

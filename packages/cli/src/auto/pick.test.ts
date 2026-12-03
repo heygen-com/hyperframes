@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import type { Json } from "./json.js";
+import type { Json, JsonObject } from "./json.js";
 import type { Effect } from "./library.js";
 import {
   librarySheets,
@@ -25,7 +25,10 @@ const effect = (id: string, what = `${id} for a list`): Effect =>
 const every = Array.from({ length: 60 }, (_, k) => effect(`e${k}`));
 
 it("asks for moments and series from the words and each effect's name, look and roles, with no pictures", () => {
-  const chart = { ...effect("glass-chart", "Shows a number"), meta: { what: "Shows a number", role: ["stat"] } } as unknown as Effect;
+  const chart = {
+    ...effect("glass-chart", "Shows a number"),
+    meta: { what: "Shows a number", role: ["stat"] },
+  } as unknown as Effect;
   const ask = pickAsk([{ text: "Hello", start: 0, end: 0.5 }], [chart]);
   expect(ask.job).toBe("fit");
   expect(ask.parts).toHaveLength(1);
@@ -41,24 +44,38 @@ it("shows the library in a new order each time it is asked", () => {
     (pickAsk([], every, random).parts[0]?.text ?? "").match(/^- (e\d+):/gm);
   let n = 0;
   const first = order(() => 0.99);
-  const second = order(() => ((n = (n * 7 + 3) % 11) / 11));
+  const second = order(() => (n = (n * 7 + 3) % 11) / 11);
   expect(first).toHaveLength(every.length);
   expect(second).not.toEqual(first);
 });
 
 it("takes the ids of the moments the pick found, in order, a series' seconds kept together", () => {
-  const given: Json[] = [
-    { series: "steps", at: ["15.4-18.3", "18.8-22.7"], says: "step one, two", ids: ["e3", "nope"] },
-    { at: "0.4-2.5", says: "real talk", ids: ["e1", "e3"] },
-    { at: "5-6", says: "nothing fits", ids: ["gone"] },
-  ];
+  // Typed one by one: in one array literal, those without a series get `series?: undefined`.
+  const steps: JsonObject = {
+    series: "steps",
+    at: ["15.4-18.3", "18.8-22.7"],
+    says: "step one, two",
+    ids: ["e3", "nope"],
+  };
+  const talk: JsonObject = { at: "0.4-2.5", says: "real talk", ids: ["e1", "e3"] };
+  const none: JsonObject = { at: "5-6", says: "nothing fits", ids: ["gone"] };
+  const given: Json[] = [steps, talk, none];
   expect(momentsOf(given, every)).toEqual([
     { series: "steps", at: "15.4-18.3, 18.8-22.7", says: "step one, two", ids: ["e3"] },
     { at: "0.4-2.5", says: "real talk", ids: ["e1", "e3"] },
   ]);
-  const many = Array.from({ length: 4 }, (_, k) => ({ at: `${k}-${k + 1}`, says: "", ids: every.slice(k * 3, k * 3 + 3).map((e) => e.id) }));
+  const many = Array.from(
+    { length: 4 },
+    (_, k): JsonObject => ({
+      at: `${k}-${k + 1}`,
+      says: "",
+      ids: every.slice(k * 3, k * 3 + 3).map((e) => e.id),
+    }),
+  );
   expect(pickedOf(many, every)).toEqual(every.slice(0, 12).map((e) => e.id));
-  expect(momentsText(momentsOf(given, every))).toContain('- series "steps" at 15.4-18.3, 18.8-22.7 "step one, two": e3');
+  expect(momentsText(momentsOf(given, every))).toContain(
+    '- series "steps" at 15.4-18.3, 18.8-22.7 "step one, two": e3',
+  );
   expect(momentsText([])).toBe("");
 });
 

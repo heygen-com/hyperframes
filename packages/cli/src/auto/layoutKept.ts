@@ -11,19 +11,15 @@ export interface KeptLayout {
   quiet: string[];
   /** CSS rules added to an effect's own page: an occluder hidden, text made smaller. */
   styled: Record<string, string[]>;
-  /** Effects that keep their template's own fonts. */
   own_fonts: string[];
-  /** Effects whose words the captions moved off, and where to. */
   moved: Record<string, Spot>;
   /** What each effect's own loop chose for the captions over its seconds; code does not move those again. */
   chosen?: Record<string, Captions>;
 }
 
-/** Over an effect's seconds the captions stay where they run, go to the bottom of the frame, or are off. */
 export type Captions = "stay" | "low" | "off";
 export const CAPTIONS: Captions[] = ["stay", "low", "off"];
 
-/** Where captions go to keep off an effect's words: the top of the frame, or its bottom. */
 export type Spot = "high" | "low";
 export const SPOTS: Spot[] = ["low"];
 

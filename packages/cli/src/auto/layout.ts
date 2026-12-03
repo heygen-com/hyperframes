@@ -115,9 +115,7 @@ async function trackedFor(
   return sampled?.faces?.length ? sampled : measured(work.reader, clip.path, p.start, p.end, want);
 }
 
-/** The effect's page for this clip: the values that follow a finger, a hand or the face filled from it. Its notes. */
-/** The video has its own captions: a template's own caption track (a "captions" switch, or words burned in as
- * captions) is always off, whatever its fit or its edits said. */
+/** A template's own caption track (a "captions" switch, or burned-in words) is off: the video has its own captions. */
 export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
   const defaults = defaultsOf(template) ?? {};
   const out = { ...params };
@@ -209,7 +207,6 @@ async function composed(
   const notes = told(effect, made.notes).filter(
     (note) => !note.startsWith("still the original") && !note.startsWith(PAGE_LEFT),
   );
-  // The page as it plays, its words now final: one that shows the words being said has the captions give way.
   const said = saidShown(wordsOnScreen(made.html, made.params), await work.words(), p);
   return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
 }
@@ -250,8 +247,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   return { p, live: true, notes };
 }
 
-/** The spans the captions leave alone: an effect they could find no place clear of or whose loop turned them off, and
- * one that shows the words being said (`said`, its id) unless its loop chose them on. */
+/** The spans the captions leave alone: no clear place, turned off by the loop, or a `said` effect's words. */
 export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [number, number][] => {
   const shown = shownOnFilm(work);
   const chosen = keptLayout(work).chosen ?? {};
@@ -287,7 +283,6 @@ export function movedSpans(work: Work, all: Placed[]): [number, number, number][
   });
 }
 
-/** The groups with each one over a moved span set at that span's height. */
 export const movedGroups = <T extends { start: number; end: number; y: number }>(
   groups: T[],
   spans: [number, number, number][],

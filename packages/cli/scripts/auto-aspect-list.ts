@@ -16,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compose } from "../src/auto/compose.js";
@@ -42,7 +42,7 @@ const arg = (name: string, fallback?: string): string => {
   return value;
 };
 const library = resolve(arg("library"));
-const work = resolve(arg("work", join(tmpdir(), "hf-auto-aspect")));
+const work = resolve(arg("work", join(homedir(), ".cache", "hyperframes", "auto-aspect")));
 const jobs = Number(arg("jobs", "3"));
 const batchSize = Number(arg("batch", "12"));
 const here = dirname(fileURLToPath(import.meta.url));

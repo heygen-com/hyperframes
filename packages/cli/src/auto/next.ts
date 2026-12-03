@@ -1,6 +1,5 @@
-// `auto next`: one round of a run in a sandbox with no network (Cut Room). Every round runs the whole of run() from the
-// start over what the rounds before kept, with the model calls and cut-outs the server answered in the mailbox; it ends
-// when nothing more can move without a new answer, saying what it waits on. The last round ends with the run's done.
+// `auto next`: one round of a run in a sandbox with no network (Cut Room): the whole run() again over what was kept and
+// what the server answered, ended when nothing can move without a new answer, saying what it waits on.
 import { copyFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -20,8 +19,7 @@ const INPUT = "next.json";
 const BASE_PAGE = "base-index.html";
 const QUIET_MS = 1_500;
 const LOOK_EVERY_MS = 100;
-// What a round keeps of the rounds before: the run's inputs and what was made from the clip alone. Everything else is
-// made again from the answers, so the last round is a whole run, as Desktop's is.
+// What a round keeps of the rounds before: the run's inputs and what the clip alone made; the rest is made again.
 const KEPT =
   /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|hands-[\d.]+-[\d.]+\.json|small\.mp4|cuts\.json|cutout-.+\.webm|cut-[\d.]+-[\d.]+\.mp4|frames|clocks)$/;
 
@@ -81,7 +79,6 @@ async function reset(project: string, dir: string): Promise<void> {
     if (!keptAcrossRounds(name)) await rm(join(dir, name), { recursive: true, force: true });
 }
 
-/** Whether a round keeps this file of the work folder from the rounds before. */
 export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
 
 /** The run the work folder is for, or null when it has none or it cannot be read. */

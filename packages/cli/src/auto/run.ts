@@ -47,17 +47,14 @@ export type Event =
   | { type: "beat"; seconds: number };
 
 const BEAT_MS = 10_000;
-// An ask not answered by then costs only its own effects; the plan is waited for. A fit or a look sends a whole page
-// (and a look its frames), so it is given longer, inside the service's own limit for one ask.
+// A late ask costs only its own effects, the plan is waited for; a fit or a look sends a whole page, so waits longer.
 const ASK_WITHIN_MS = { fit: 90_000, look: 90_000, other: 50_000 } as const;
 
 export interface RunOptions {
   note?: string;
-  /** After its first edit, each effect's loop goes on: it is looked at as it plays and the model edits it again, at most
-   * four rounds or a minute. Default on; off, the first answer is the effect. */
+  /** After its first answer, each effect is looked at and edited again, at most four rounds or a minute. Default on. */
   look?: boolean;
-  /** Code measures each effect on screen: what the loop is shown, and the one gate after it (past the frame or over
-   * more than half the head comes off). Default on. */
+  /** Code measures each effect on screen, for its loop and the one gate after it. Default on. */
   layoutCheck?: boolean;
   /** Cut-outs asked of the server that started the run, not made here. */
   mailbox?: Mailbox;
@@ -96,7 +93,6 @@ async function runSteps(
 ): Promise<Done> {
   const runId = work.state.run_id;
   const left = new Map<string, string>();
-  // Told once per change: the same timeline twice is not news.
   let told = "";
   const tellLayers = (layers: Layers) => {
     const text = JSON.stringify(layers);
@@ -132,7 +128,6 @@ async function runSteps(
 
   work.words().catch(() => undefined);
   emit({ type: "step", step: "read", message: "Listening to what you say" });
-  // The opening's cut-out may be going already: a run that stops before the plan spends nothing further on it.
   const { asks } = await (async () => {
     const read = await readStep(work, options.note ?? "", pick);
     emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
@@ -207,7 +202,6 @@ async function runSteps(
             placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));
             return;
           }
-          // Round 1 of the effect's loop: its answer is made and the effect placed, as the step commands do.
           let first = { action: "done", result: "" };
           const placing = await work.timed(`fit ${k}`, async () =>
             asked(
@@ -245,7 +239,6 @@ async function runSteps(
             ),
           );
           placedIn(placing);
-          // The loop's minute starts once its first answer is on screen: the first ask is not counted in it.
           const started = await work.startedAt(`loop ${placing.placed[0]?.p.id ?? k}`);
           const live = placing.placed[0]?.p;
           if (!looping || !live || first.action === "skip" || first.action === "done") return;

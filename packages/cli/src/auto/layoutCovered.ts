@@ -1,5 +1,4 @@
-// Words the person covers more than half of are no longer worth hiding piece by piece: they are moved off the head, to
-// whichever side clears it with the least move and stays in the frame, and an effect still covered after that comes off.
+// Words the person covers more than half of are moved off the head, the least move that stays in the frame, or come off.
 import type { Finding } from "./layoutCheck.js";
 
 /** The share of an effect's words the person may cover before they are moved, not hidden. */
@@ -33,8 +32,7 @@ export function clearOf(
   return least ? { x: Math.round(least.x), y: Math.round(least.y) } : null;
 }
 
-/** The findings with words covered more than half by the person made `covered`, with the move that clears the head at
- * that moment when one fits. `headAt` gives the head's box at a time as parts of the frame. */
+/** The findings with words over half covered by the person made `covered`, with the move clearing the head when one fits. */
 export function coveredOf(
   found: Finding[],
   headAt: (t: number) => [number, number, number, number] | null,

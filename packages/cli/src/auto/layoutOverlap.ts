@@ -7,7 +7,6 @@ export interface Overlap {
   selector: string;
   /** Painted on a canvas, with the words it is drawn over or on the same one. */
   canvas?: boolean;
-  /** The text or picture it is drawn over. */
   other: string;
   picture: boolean;
   /** The share of the smaller of the two that the other covers. */
@@ -16,16 +15,12 @@ export interface Overlap {
   move?: { x: number; y: number };
 }
 
-/**
- * Runs in the page. Words in an effect drawn over other words of the same effect, or over one of its pictures (an
- * image or icon it shows as content): what is mid-fade, clipped away, or a picture the words sit inside is left out.
- * Words a canvas paints count too, a line to an item, as `recordCanvasText` (layoutWords.ts) kept them.
- */
+/** Runs in the page. Words drawn over other words or a content picture of the same effect, bar what is mid-fade, clipped
+ * or inside the picture; canvas words count too, a line to an item, as `recordCanvasText` (layoutWords.ts) kept them. */
 // fallow-ignore-next-line complexity
 export function overlapsInPage(only: string, least: number, gap: number): Overlap[] {
   type Box = { left: number; top: number; right: number; bottom: number };
-  // `owner` is what a fix acts on: a letter set on its own is moved with its word. A line painted on a canvas is its
-  // own owner: the canvas holds every line, and none can be moved apart from the rest.
+  // `owner` is what a fix acts on: a lone letter moves with its word; a canvas line is its own, unmovable apart.
   type Item = {
     el: Element;
     owner: Element;
@@ -107,8 +102,7 @@ export function overlapsInPage(only: string, least: number, gap: number): Overla
       { el, owner, rects: kept, box: hull(kept), picture, label, ...(drawn ? { drawn } : {}) },
     ];
   };
-  // A line's box runs from the font's ascent to its descent; the letters fill about its middle three fifths, so
-  // tightly set lines whose boxes touch are not counted as words over words.
+  // A line's letters fill about the middle three fifths of its box, so tightly set lines that touch are not overlaps.
   const inkOf = (el: Element): Box[] => {
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -179,7 +173,6 @@ export function overlapsInPage(only: string, least: number, gap: number): Overla
     for (const x of a.rects) for (const y of b.rects) both += areaOf(meet(x, y));
     return both;
   };
-  // The shortest move of `a` that clears `b`, inside the frame.
   const moveOf = (a: Box, b: Box): { x: number; y: number } | undefined => {
     const tries = [
       { x: b.right + gap - a.left, y: 0 },
@@ -204,8 +197,7 @@ export function overlapsInPage(only: string, least: number, gap: number): Overla
       for (const b of [...texts.slice(k + 1), ...pictures]) {
         if (!areaOf(meet(a.box, b.box)) || said.has(keyOf(a)) || keyOf(a) === keyOf(b)) continue;
         if (!(a.drawn && b.drawn) && (a.owner.contains(b.el) || b.owner.contains(a.el))) continue;
-        // Painted lines in one font set over each other are a pile; a smaller or other line laid over a word is how a
-        // layered title is drawn.
+        // Painted lines in one font over each other are a pile; another line laid over a word is a layered title.
         if (a.drawn && b.drawn && a.drawn !== b.drawn) continue;
         // The same words twice are a glow, a shadow or a depth layer; two lone letters are a word set letter by letter.
         if (!b.picture && a.label.toLowerCase() === b.label.toLowerCase()) continue;

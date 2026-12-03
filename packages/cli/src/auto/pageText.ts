@@ -1,6 +1,4 @@
-// The words a template's page shows as it is written: every element with text of its own, named by its data-slot or its
-// id. effect.json does not always list them, and a word nobody listed reaches the screen as the original film's, so the
-// fit is shown each one, and what is still the template's own after the fit is hidden or the effect taken off.
+// Every word a template's page shows, by data-slot or id: effect.json does not always list them all.
 import { escapeHtml } from "./tags.js";
 import type { Json, JsonObject } from "./json.js";
 
@@ -31,22 +29,28 @@ function closeOf(page: string, tag: string, from: number): number {
   return -1;
 }
 
+const withoutTags = (html: string): string => {
+  let text = html;
+  for (let last = ""; last !== text; ) {
+    last = text;
+    text = text.replace(/<[^>]+>/g, "");
+  }
+  return text;
+};
+
 const textOf = (inner: string): string =>
-  inner
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<[^>]+>/g, "")
+  withoutTags(inner.replace(/<br\s*\/?>/gi, " "))
     .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
     .replace(/&#39;|&apos;/g, "'")
     .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
 
-/** The body of the page, scripts and styles out. */
 const bodyOf = (template: string): string => {
   const at = template.search(/<body\b/i);
   return (at < 0 ? template : template.slice(at))
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, (s) => " ".repeat(s.length))
+    .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, (s) => " ".repeat(s.length))
     .replace(/<style\b[\s\S]*?<\/style\s*>/gi, (s) => " ".repeat(s.length));
 };
 
@@ -72,8 +76,7 @@ function textElement(body: string, m: RegExpMatchArray): PageText | null {
   return text ? { key, text, by: slot ? "slot" : "id" } : null;
 }
 
-/** Every element of the page that shows text of its own: a data-slot one with text, and an id one whose text is not
- * inside another named element. */
+/** Elements with text of their own: a data-slot one, or an id one not inside another named element. */
 export function pageTexts(template: string): PageText[] {
   const body = bodyOf(template);
   const out: PageText[] = [];
@@ -87,7 +90,6 @@ export function pageTexts(template: string): PageText[] {
 /** Words that read as a sentence: two words or more with letters, not a figure, a mark or one word. */
 const isSentence = (text: string): boolean => (text.match(/\p{L}{2,}/gu) ?? []).length >= 2;
 
-/** The page's words, as the fit is shown them. */
 export function pageWordsLine(template: string): string {
   const found = pageTexts(template);
   return found.length
@@ -106,8 +108,7 @@ const givenText = (values: JsonObject, key: string): string | null | undefined =
   return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
 };
 
-/** The sentences of the page still the template's own after the values: none given for them. One given as it is was
- * kept on purpose, as an app's own placeholder or button is. */
+/** The template's own sentences no value was given for; one given unchanged was kept on purpose. */
 export function pageLeft(template: string, values: JsonObject): PageText[] {
   return pageTexts(template).filter(
     (one) => isSentence(one.text) && givenText(values, one.key) === undefined,
@@ -156,7 +157,6 @@ export function pageWordsSet(page: string, template: string, values: JsonObject)
       given === null
         ? at[0].replace(/^<([a-z][\w-]*)/i, '<$1 data-hidden-text style="visibility:hidden"')
         : at[0];
-    // A slot's words are set where compose sets them; only an id-named element's are set here.
     const inner = given !== null && one.by === "id" ? escapeHtml(given) : out.slice(from, end);
     out = out.slice(0, at.index) + open + inner + out.slice(end);
   }

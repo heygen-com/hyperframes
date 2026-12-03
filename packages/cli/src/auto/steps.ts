@@ -15,7 +15,7 @@ import {
   wordsSaid,
 } from "./editFit.js";
 import { filledRow, rowMerged } from "./fitApply.js";
-import { loopAsk } from "./effectLoop.js";
+import { loopAsk } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
@@ -34,6 +34,7 @@ import {
   mended,
   type Placed,
 } from "./plan.js";
+import { closingOf, type PartRow, partsOfWork } from "./parts.js";
 import { chosenRows, placements } from "./placements.js";
 import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
 import { type Ask, imagePart, pickedMoments } from "./read.js";
@@ -41,9 +42,10 @@ import { seriesLeft } from "./series.js";
 import { fitStyleText } from "./preset.js";
 import type { Work } from "./work.js";
 
+export { partsOfWork, planned } from "./parts.js";
+
 export const answerIn = async (file: string): Promise<Json> => {
   const text = await readFile(file, "utf8");
-  // A bare SKIP, however it is wrapped, is an answer: the effect is passed on, not asked again.
   if (text.replace(/[\s"'`*.]|^`{3}\w*/g, "").toUpperCase() === SKIP) return SKIP;
   try {
     return JSON.parse(text);
@@ -55,14 +57,6 @@ export const answerIn = async (file: string): Promise<Json> => {
     }
   }
 };
-
-export interface PartRow extends JsonObject {
-  id: string;
-  effect: string;
-  start: number;
-  end: number;
-  said: string;
-}
 
 /** The plan's small slips put right in place, and a stretch left empty closed from its spares. */
 async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
@@ -96,7 +90,6 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   const counted = numbersKept(right, rules.allowed, saidNumbers(words));
   const capped = cardsCapped(counted.given, rules.allowed);
   const filled = filledPlan(capped.given, await fillOf(work));
-  // A stretch filled in code still counts: more than the clip takes are cut down here, never refused.
   const kept: string[] = [];
   right = {
     ...filled.given,
@@ -112,7 +105,6 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   return right;
 }
 
-/** What a fill in the plan reads: the effects in the order the plan model was shown them. */
 async function fillOf(work: Work): Promise<Fill> {
   const ask = work.has("plan-ask.json") ? objectOf(await work.json("plan-ask.json")) : {};
   const allowed = await work.effects();
@@ -171,8 +163,7 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
   return { asks: await Promise.all((await partsBegun(work, planFile)).asks) };
 }
 
-/** The plan checked, and each fit call's input as soon as it is written: a part whose effects follow no hand
- * does not wait for the hands read for another part. Before the `last` answer, a series item left out goes back. */
+/** The plan checked, and each fit input as soon as it is written; before the `last` answer a left-out series item goes back. */
 export async function partsBegun(
   work: Work,
   planFile: string,
@@ -186,7 +177,6 @@ export async function partsBegun(
   }
   await handsAhead(answer, work);
   // A style's plan is taken as written: its rules are its own.
-  // Nothing is sent to HeyGen for the plan's effects before this: the opening's own cut-out is the only one going.
   const right = await cutoutsApart(work.preset ? answer : await mend(answer, work), work);
   await work.write("auto-plan.json", right);
   const { given, made } = await placements(right, work, true);
@@ -215,7 +205,6 @@ export async function partsBegun(
   );
   const books = await fitBookOf(work);
   const asks = made.map(async (p, k) => {
-    // Every effect is asked: its values fit it to the person even where it has no words of its own.
     const book = await books(p);
     await work.write(bookFile(p.id), book);
     const ask: Ask = {
@@ -228,7 +217,6 @@ export async function partsBegun(
     await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
     return work.file(`fit-ask-${k + 1}.json`);
   });
-  // Each is awaited later by its own fit; a failure is that fit's, never the process's.
   for (const one of asks) one.catch(() => undefined);
   return { asks };
 }
@@ -267,36 +255,6 @@ export async function editContextOf(work: Work): Promise<(p: Placed) => Promise<
   });
 }
 
-export async function partsOfWork(work: Work): Promise<PartRow[][]> {
-  return listOf(await work.json("parts.json")).map((rows) =>
-    listOf(rows)
-      .filter(isObject)
-      .map((r) => ({
-        ...r,
-        id: String(r.id),
-        effect: String(r.effect),
-        start: Number(r.start),
-        end: Number(r.end),
-        said: String(r.said ?? ""),
-      })),
-  );
-}
-
-/** The planned placements, as checked when the plan was taken. */
-export async function planned(work: Work): Promise<Placed[]> {
-  return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
-}
-
-/** The last effect of the plan, which carries the logo when the brand has one. */
-export async function closingOf(work: Work): Promise<string | null> {
-  if (!work.brand?.logo) return null;
-  const all = await planned(work);
-  return (
-    all.reduce<Placed | null>((last, p) => (!last || p.start > last.start ? p : last), null)?.id ??
-    null
-  );
-}
-
 /** The plan's row for an effect whose page is edited: code sets only what follows the brand, the logo on the last. */
 async function rowOf(row: PartRow, work: Work): Promise<JsonObject> {
   const closing = await closingOf(work);
@@ -331,7 +289,6 @@ export const layersOf = (laid: { captions: number; live: Live[] }): Layers => ({
 });
 
 export interface Placing {
-  /** index.html as this step left it. */
   layers: Layers;
   placed: Live[];
   /** The effects waiting for their cut-out: the seconds to send, cut out of the clip. */
@@ -353,9 +310,8 @@ function onceRefused(key: string, make: () => string): string {
   }
 }
 
-/** Step place: the values answered for one effect put in its row the old way, then the edits answered made to its page,
- * and the effect live on the timeline; SKIP leaves its seconds to be filled. With `again`, the values merge over the
- * row's own and the edits apply to the page as that effect's last edits left it. */
+/** Step place: one effect's answered values put in its row and its edits made to its page, the effect then live; SKIP
+ * leaves its seconds to be filled. With `again`, values merge over the row's own and edits apply to its last page. */
 export async function placeStep(
   work: Work,
   fitFile: string,
@@ -472,8 +428,7 @@ async function rememberNow(work: Work, out: Omit<Placing, "layers">): Promise<La
   return layersOf(await layHere(work));
 }
 
-/** The effects on screen: the captions give way only to these, so the seconds of one planned and never shown, for
- * whatever reason it was not, keep their captions. */
+/** The effects on screen: the captions give way only to these, so a planned effect never shown keeps them. */
 export const onScreen = (live: Live[]): Placed[] => live.map((one) => one.p);
 
 /** Every effect placed so far, and the captions, on the timeline. */

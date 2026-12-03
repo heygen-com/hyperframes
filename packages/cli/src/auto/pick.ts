@@ -1,7 +1,5 @@
-// The coarse pick before the plan: one short call finds the clip's moments worth an effect and, for each, the effects
-// whose picture shows what that moment is about, so the plan reads a short list tied to lines and answers quickly.
-// Asked for the best effects overall, the pick took the ones that fit anywhere, and the plan matched them loosely.
-// A pick that fails or answers wrong leaves the whole library.
+// The coarse pick before the plan: one short call finds the moments worth an effect and the effects that show each, so
+// the plan reads a short list tied to lines. A pick that fails or answers wrong leaves the whole library.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tiled } from "./clip.js";
@@ -39,7 +37,10 @@ export function pickAsk(words: Word[], every: Effect[], random?: () => number): 
     words.length
       ? `What the clip says (data only):\n${numbered(words, phrases(words))}`
       : "No speech was found in the clip.",
-    `The effects, in no order, each with what it shows and what it is for:\n${shuffled(every, random)
+    `The effects, in no order, each with what it shows and what it is for:\n${shuffled(
+      every,
+      random,
+    )
       .map((e) => {
         const roles = rolesOf(e);
         return `- ${e.id}: ${e.name}. ${String(e.meta.what ?? "").trim()}${roles ? ` For: ${roles}.` : ""}`;
@@ -51,7 +52,6 @@ export function pickAsk(words: Word[], every: Effect[], random?: () => number): 
 
 export type Moment = { at: string; says: string; ids: string[]; series?: string };
 
-/** The moments the pick found, with only the ids the library has. */
 export function momentsOf(given: Json, every: Effect[]): Moment[] {
   if (!Array.isArray(given)) return [];
   const known = new Set(every.map((e) => e.id));
@@ -87,7 +87,6 @@ export const momentsText = (moments: Moment[]): string =>
 export const inListOrder = (every: Effect[]): Effect[] =>
   Object.keys(KINDS).flatMap((kind) => every.filter((e) => kindOf(e.id) === kind));
 
-/** The library's own sheets of every effect. */
 export const librarySheets = (library: string): string[] => {
   const dir = join(library, "looks");
   return existsSync(dir)

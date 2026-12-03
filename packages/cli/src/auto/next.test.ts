@@ -14,6 +14,7 @@ describe("keptAcrossRounds", () => {
       "small.mp4",
       "cuts.json",
       "cutout-5.5-9.7.webm",
+      "clocks",
     ])
       expect(keptAcrossRounds(name), name).toBe(true);
   });

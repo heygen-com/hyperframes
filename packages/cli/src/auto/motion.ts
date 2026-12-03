@@ -108,8 +108,7 @@ function said(hands: number[][], moves: Move[]): string {
 const lerp = (a: number[], b: number[], w: number): number[] =>
   a.map((v, i) => v + ((b[i] ?? v) - v) * w);
 
-/** The read frames between `lo` and `hi`, `w` of the way: each hand of the nearer frame moved in a straight line toward
- * the same side's hand in the other, and the same for each body part; one seen in only one frame stays where it is. */
+/** The frames between `lo` and `hi`, `w` of the way: each hand and body part on a line; one seen in one frame stays. */
 function between(body: Body, lo: number, hi: number, w: number): Body {
   const near = w < 0.5 ? lo : hi;
   const hands = (body.hands[near] ?? []).map((hand) => {
@@ -130,8 +129,7 @@ function between(body: Body, lo: number, hi: number, w: number): Body {
   return { hands: [hands], pose: [pose] };
 }
 
-/** A read at FPS filled out to the tracking rate for `seconds`, the frames between two read ones drawn between them. A
- * frame takes the body models the longest of anything here, and a hand does not turn in a fifth of a second. */
+/** A read at FPS filled out to the tracking rate for `seconds`: a hand does not turn in a fifth of a second. */
 function filledOut(body: Body, seconds: number): Body {
   const last = body.hands.length - 1;
   if (last < 0) return body;
@@ -169,7 +167,6 @@ function headsOf(pose: Tracked["pose"], at: number, fps: number): number[][] {
   return out;
 }
 
-/** The heads in a frame a second from the start, read in batches the reader takes at once. */
 export async function readHeads(reader: BodyReader, frames: Scanned["heads"]): Promise<Motion> {
   const batch = Math.round(longestRead(HEAD_FPS) * HEAD_FPS);
   const starts = Array.from(
@@ -226,7 +223,6 @@ export async function readMotion(
   return { said: said(hands, moves), hands: true, heads, moves, fingers: held };
 }
 
-/** Whether the effect rides or answers a hand. */
 export const wantsHands = (meta: JsonObject, needs: string[]): boolean =>
   needs.some((need) => need.includes("hand")) ||
   [...declared(meta).values()].some((rule) => HAND_KINDS.has(String(rule.of)));

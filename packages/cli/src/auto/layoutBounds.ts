@@ -1,8 +1,5 @@
-// The last step for every effect, whatever the model made of it: geometry, put right by code. Words past their own box
-// are made smaller until they fit (to half at most); a block past the frame is moved back in with a 5% margin, or made
-// smaller when it cannot fit; then it is measured again, and what is still past the frame is reported, and so is a move
-// that put words over other words of the same effect (the move is taken back). Last, how long the effect's words are on
-// screen at all: words a viewer cannot read in the time they show are reported too.
+// The last step for every effect: code shrinks words into their box, moves blocks back into the frame, takes back a move
+// onto other words, and reports what is still out or shows too briefly to read.
 import {
   AUDIT_SEEK_OPTIONS,
   openSettledCompositionPage,

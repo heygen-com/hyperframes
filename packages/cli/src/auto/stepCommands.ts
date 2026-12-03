@@ -130,7 +130,6 @@ async function onWork(
       return { ...done, layers: layersOf(await layHere(work)) };
     }
     case "finish":
-      // The look's answers are made first when `faults` was not run, as `run` makes them before it finishes.
       await lookFixStep(work);
       return finishStep(work);
   }

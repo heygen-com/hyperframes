@@ -155,8 +155,7 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   };
 }
 
-/** At most `most` rows: the one closest to its neighbours goes first, the first and last stay, a series is kept whole
- * while anything else can go. */
+/** At most `most` rows: the one nearest its neighbours goes first, the first and last stay, a series whole while it can. */
 export function fewest(
   given: JsonObject[],
   most: number,
@@ -322,7 +321,6 @@ const rgbOf = (hex: string) =>
     : [0, 2, 4].map((k) => parseInt(hex.slice(k, k + 2), 16));
 const apart = (a: number[], b: number[]) => Math.max(...a.map((v, k) => Math.abs(v - (b[k] ?? 0))));
 
-// A handwritten, decorative or code face is the effect's own look: the style sets headings and body only.
 const OWN_KEY = /hand|script|marker|scrawl|doodle|deco|mono|code/i;
 const OWN_FAMILY =
   /mono|code|courier|consol|menlo|hand|marker|script|caveat|kalam|gochi|indie flower|permanent|shadows into|architects|rock salt|reenie|nanum pen|gloria|sketch|comic/i;

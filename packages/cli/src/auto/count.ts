@@ -40,7 +40,6 @@ export function sentencesOf(words: Word[]): { start: number; end: number }[] {
   return out;
 }
 
-/** Effects a minute for this clip, between five and eight. */
 export function rateFor(words: Word[], shots: number[], seconds: number): number {
   if (seconds <= 0) return A_MINUTE.usual;
   const quick = clamp(
@@ -69,8 +68,7 @@ export const leastFor = (seconds: number): number => forSeconds(A_MINUTE.least, 
 export const needsCutout = (effect: Effect | undefined): boolean =>
   !!effect?.slots.includes("main_matte");
 
-/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the earliest kept; what goes is returned, for its
- * place to be filled. */
+/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the earliest kept; what goes is returned, to fill. */
 export function cutoutsSpaced(
   rows: JsonObject[],
   allowed: Map<string, Effect>,

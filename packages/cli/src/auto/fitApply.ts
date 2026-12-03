@@ -8,8 +8,8 @@ import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.j
 import { madeLive } from "./layout.js";
 import { APPS } from "./library.js";
 import { inStyle, offStyle, type Placed } from "./plan.js";
+import { closingOf, partsOfWork } from "./parts.js";
 import { placements } from "./placements.js";
-import { closingOf, partsOfWork } from "./steps.js";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
 
@@ -25,8 +25,7 @@ export interface RowOf {
 // Only names that are surely times: "to" or "end" may be a figure counted up to.
 const TIMED = /^(at|t|time|delay|when)$|(?:_at|_time|At|Time)$/;
 
-/** Times given in clip seconds put back to the effect's own: a timed value past the effect's length that falls in its
- * seconds of the clip was counted from the clip's start, and is moved to count from the effect's. */
+/** A timed value past the effect's length that falls in its seconds of the clip, moved to count from the effect's start. */
 export function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
   const length = row.end - row.start;
   if (typeof value === "number")
@@ -42,9 +41,8 @@ export function fromOwnStart(value: Json, row: { start: number; end: number }, k
   return value;
 }
 
-/** A row's values as the fit gave them, put right by code where it can be: values given at the top put inside the
- * template's objects, colours off the style put in it, sample words left emptied, text slots left out nulled, and
- * the logo on the last effect. */
+/** A row's values as the fit gave them, put right by code: top values put in the template's objects, colours off the
+ * style put in it, sample words left emptied, text slots left out nulled, and the logo on the last effect. */
 export async function filledRow(
   work: Work,
   row: RowOf,
@@ -113,8 +111,7 @@ const sameRow = (row: Json, p: { effect: { id: string } | string; start: number 
   row.effect === (typeof p.effect === "string" ? p.effect : p.effect.id) &&
   Math.abs(Number(row.start) - p.start) < 0.05;
 
-/** The plan file that holds an effect's row, its rows and where the row is: found by the part the effect is in, so
- * a part with no file of its own (skipped, or not yet placed) does not hide every part after it. */
+/** The plan file with an effect's row, found by its part: a part with no file of its own hides no part after it. */
 async function rowFileOf(
   work: Work,
   p: Placed,
@@ -138,9 +135,8 @@ async function rowFileOf(
 
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
 
-/** A later round's answer made: its values merged into the effect's row, its edits made to the page as it is now, and
- * the effect made live again. On any failure the page and the row are put back as they were and why is returned;
- * null when it was made. */
+/** A later round's answer made: values merged into the row, edits made to the page, the effect live again. On failure,
+ * the page and row are put back and why is returned; null when it was made. */
 export async function appliedAnswer(
   work: Work,
   p: Placed,

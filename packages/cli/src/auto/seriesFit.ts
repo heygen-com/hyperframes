@@ -1,5 +1,4 @@
-// A series is one thing said again, so it looks like one thing: its first item is fitted on its own, and each item after
-// it is asked only once that one is finished, with its file to match and its own place in the series to number.
+// A series looks like one thing: its first item is fitted first, and each later one is asked with that file to match.
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -59,7 +58,6 @@ export async function seriesAsked(
   const told = `${facts}\n\n${note}`;
   const ask = objectOf(JSON.parse(await readFile(askFile, "utf8")));
   const parts = Array.isArray(ask.parts) ? [...ask.parts] : [];
-  // A page with nothing of its own to say is placed unasked, series or not.
   if (!parts.length) return askFile;
   await work.write(bookName, { ...book, text: told });
   const first = objectOf(parts[0]);

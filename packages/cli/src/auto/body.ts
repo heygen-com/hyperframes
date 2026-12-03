@@ -86,6 +86,8 @@ window.bodyIn = async (name, ms, withHands) => {
 };
 </script>`;
 
+const QUIET = ["-nostdin", "-v", "error"];
+
 function fileFor(path: string, frames: string): PageFile | null {
   return servedFile(path, frames, PAGE, (asked) =>
     asked === `/${POSE_MODEL.name}`
@@ -269,7 +271,7 @@ export class BodyReader {
       this.infos.set(video, info);
     }
     const cwd = guardedCwd(info);
-    await run(ffmpegBin(), ["-nostdin", "-v", "error", ...handFrameArgs(info, t0, t1, fps, dir)], {
+    await run(ffmpegBin(), QUIET.concat(handFrameArgs(info, t0, t1, fps, dir)), {
       windowsHide: true,
       ...(cwd ? { cwd } : {}),
     });

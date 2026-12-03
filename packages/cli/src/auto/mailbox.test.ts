@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AskError, type AskRequest } from "./ask.js";
 import { busyWith, failureIn, Mailbox, MailboxAsker } from "./mailbox.js";
 
@@ -81,7 +81,14 @@ describe("MailboxAsker", () => {
   it("asks under the run's label and attempt, with how long the run waits", async () => {
     const { project, dir } = fresh();
     const asker = new MailboxAsker(new Mailbox(dir, project));
-    await settled(asker.ask(request("fit", 1), undefined, { label: "fit 3", withinMs: 50_000 }));
+    // The need carries what is left of the job's time, counted from when the job was first asked:
+    // with the clock held still, all of it.
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      await settled(asker.ask(request("fit", 1), undefined, { label: "fit 3", withinMs: 50_000 }));
+    } finally {
+      now.mockRestore();
+    }
     const need = JSON.parse(readFileSync(join(dir, "needs", "ask-fit-3-a1.json"), "utf8"));
     expect(need).toMatchObject({
       kind: "ask",

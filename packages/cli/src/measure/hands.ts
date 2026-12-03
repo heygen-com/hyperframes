@@ -143,7 +143,6 @@ export function readHands(answer: unknown): Hand[] {
 
 const FRAME_NAME = /^t\d{5}\.jpg$/;
 
-/** ffmpeg's arguments for the stretch as numbered JPEGs in `dir`, `fps` a second and WIDTH wide. */
 export const handFrameArgs = (
   info: VideoInfo,
   start: number,
@@ -164,7 +163,6 @@ export const handFrameArgs = (
   join(dir, "t%05d.jpg"),
 ];
 
-/** The frame files in `dir`, in order. */
 export const framesIn = (names: string[]): string[] =>
   names.filter((name) => FRAME_NAME.test(name)).sort();
 

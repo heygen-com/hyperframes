@@ -1,15 +1,11 @@
-// What the clip shows, for which effects can be offered at all: an effect built for two people talking is never offered
-// for a clip of one person, one built on a cut to a second shot never for a clip of one shot, and a card that hides the
-// person for longer than a viewer waits for them never.
+// What the clip shows, for which effects can be offered: enough people, enough shots, and no card hiding them too long.
 import { faceBoxesAt, sampleFrames } from "../measure/face.js";
 import { probeVideo } from "../measure/media.js";
 import { objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 
-// Until each effect.json says so in footage.people / footage.shots.
 const TWO_PEOPLE = new Set(["sticky-notes-card", "paper-diagram"]);
 const TWO_SHOTS = new Set(["name-card-swap", "zoom-through-cut", "glow-caps-words"]);
-// Measured from each effect's middle frame over a talking head: the person is hidden or shrunk to a corner.
 const COVERS = new Set([
   "letter-dive",
   "letter-dive-2",
@@ -24,16 +20,13 @@ const COVERS = new Set([
   "comment-drop-2",
   "chip-lists-rings",
 ]);
-/** The longest a card that hides the person plays. */
 export const CARD_MOST = 6;
 const SAMPLES = 6;
-// Two faces in one frame twice over: one stray face on a poster or a screen is not a second person.
 const SEEN_TWICE = 2;
 
 export interface Scene {
   /** How many people the clip shows at once, 1 or 2 (2 for two or more); 0 when not known. */
   people: number;
-  /** How many shots the clip has. */
   shots: number;
 }
 
@@ -45,8 +38,7 @@ const needs = (effect: Effect, key: "people" | "shots", listed: Set<string>): nu
 export const coversPerson = (effect: Effect): boolean =>
   objectOf(effect.meta.footage).covers === true || COVERS.has(effect.id);
 
-/** Whether the effect can be offered for this clip: its design has what it needs, and it does not hide the person
- * longer than a card may. An unknown count of people leaves it in. */
+/** Whether the effect fits this clip's people and shots and hides no one longer than a card may; unknown people pass. */
 export const fitsScene = (effect: Effect, scene: Scene): boolean =>
   (!scene.people || needs(effect, "people", TWO_PEOPLE) <= scene.people) &&
   needs(effect, "shots", TWO_SHOTS) <= scene.shots &&

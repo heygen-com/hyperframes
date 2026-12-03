@@ -47,7 +47,7 @@ const { filledGaps, withFilled } = await import("./gapFill.js");
 const { titleRow } = await import("./planFill.js");
 
 const effect = (id: string, slots: string[], min = 1.5, usual = 3): Effect =>
-  ({ id, min, usual, max: 8, meta: { text_slots: slots } }) as unknown as Effect;
+  ({ id, min, usual, max: 8, slots: [], meta: { text_slots: slots } }) as unknown as Effect;
 const library = [
   effect("punch-in", []),
   effect("three-beat-title", ["kicker", "title-line-1"]),
@@ -58,8 +58,10 @@ const words = ["So", "the", "whole", "reset", "took", "nine", "days."].map((text
   start: 33 + k * 0.6,
   end: 33.4 + k * 0.6,
 }));
+// The effects left on the video are titles: a fill beside one tries a punch-in first.
+const onVideo = effect("outline", ["text"]);
 const on = (id: string, start: number, end: number) => ({
-  p: { id, effect: library[1], start, end },
+  p: { id, effect: onVideo, start, end },
   live: true,
   notes: [],
 });

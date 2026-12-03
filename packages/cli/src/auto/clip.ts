@@ -37,11 +37,8 @@ export async function exec(
 }
 
 export interface Clip {
-  /** As index.html names it, relative to the project. */
   src: string;
-  /** The file itself. */
   path: string;
-  /** The <video> tag that plays it in index.html. */
   tag: string;
   seconds: number;
   width: number;
@@ -139,8 +136,7 @@ export async function wordsOf(
 export const between = (from: number, to: number, count: number): number[] =>
   Array.from({ length: count }, (_, k) => from + ((to - from) / count) * (k + 0.5));
 
-// The clip is decoded once, ten frames a second at 360 lines: one branch scores each frame for a cut, the other keeps
-// a frame a second for where the head is. A hard cut is one frame wide at any rate.
+// One decode, 10 fps at 360 lines, feeds both the cut scores and a frame a second for the head.
 const SCAN_FPS = 10;
 const SCAN_LINES = 360;
 export const HEAD_FPS = 1;
@@ -148,15 +144,12 @@ const HEAD_WIDTH = 480;
 
 export interface Scanned {
   cuts: number[];
-  /** A frame a second from the start, as image files in `dir`, in order. */
   heads: { dir: string; names: string[] };
 }
 
-// Pictures and readings made from the clip alone, kept for the next round of a run that runs again from the start
-// (`auto next`): the same inputs give the same bytes, so a later round copies them instead of making them again.
+// Kept across `auto next` rounds: the same inputs give the same bytes, so a later round copies them.
 let frameCache: string | null = null;
 
-/** Keep what is made from the clip alone in `dir` from now on; null stops keeping. */
 export function keepFramesIn(dir: string | null): void {
   frameCache = dir;
 }
@@ -164,7 +157,6 @@ export function keepFramesIn(dir: string | null): void {
 const keyOf = (parts: unknown[]) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24);
 
-/** The file `make` writes at `file`, copied from the cache when the same inputs made it before. */
 async function framed(key: string, file: string, make: () => Promise<void>): Promise<void> {
   if (!frameCache) return make();
   const kept = join(frameCache, `${key}.jpg`);
@@ -174,7 +166,6 @@ async function framed(key: string, file: string, make: () => Promise<void>): Pro
   await copyFile(file, kept);
 }
 
-/** A reading of the clip alone, from the cache when the same inputs made it before. */
 export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Promise<T> {
   if (!frameCache) return make();
   const kept = join(frameCache, `${keyOf(parts)}.json`);
@@ -187,7 +178,6 @@ export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Pro
 
 const sizeOf = async (file: string) => (await stat(file)).size;
 
-/** Pictures side by side, `columns` to a row, as one JPEG. */
 export async function tiled(files: string[], file: string, columns: number): Promise<void> {
   const key = frameCache
     ? keyOf([
@@ -282,8 +272,7 @@ async function sheetNow(
 }
 
 /** The seconds the clip itself cuts to another shot. */
-// A cut changes the whole picture between two frames and is gone by the next; a camera swung by hand changes it as
-// much, but over a run of frames that each score alike. So a cut is a frame scoring well above its neighbours.
+// A cut is one frame scoring well above its neighbours; a hand-held swing scores alike over many frames.
 const CUT_SCORE = 0.3;
 const CUT_ABOVE = 0.15;
 const NEIGHBOUR_S = 0.05;
@@ -303,7 +292,6 @@ export function cutsOfScores(scored: [number, number][]): number[] {
   return cuts;
 }
 
-/** The scene scores in ffmpeg's metadata log, each [seconds, score]. */
 export function scoresIn(log: string): [number, number][] {
   const scored: [number, number][] = [];
   let at: number | null = null;
@@ -368,7 +356,6 @@ export async function lightSaid(
 export const span = (p: { start: number; end: number }): string =>
   `${round(p.start)}-${round(p.end)}`;
 
-/** The clip's own seconds under an effect, at 30 fps, kept in `work`. */
 // One job per file in this process: a cut-out and its effect may ask for the same seconds at once.
 const cutting = new Map<string, Promise<string>>();
 
@@ -387,8 +374,7 @@ export function cutOf(
   return job;
 }
 
-// Re-encoding is the slow part of a cut and every effect asks for its seconds at once: two at a time leaves the CPU to
-// the rest of the run.
+// Two re-encodes at a time leave the CPU to the rest of the run.
 const ENCODES = 2;
 let encoding = 0;
 const waiting: (() => void)[] = [];
@@ -438,8 +424,7 @@ async function cutNow(
   return kept;
 }
 
-// The Mac's own encoder takes a cut off the CPU the rest of the run needs; elsewhere, or when it fails, the fastest
-// software one.
+// The Mac's hardware encoder when it works, else the fastest software one.
 const HARDWARE = [
   ["-hwaccel", "videotoolbox"],
   ["-c:v", "h264_videotoolbox", "-q:v", "65"],
@@ -449,8 +434,7 @@ let hardware = process.platform === "darwin";
 
 const SENT_TAIL = 0.5;
 
-/** The seconds HeyGen cuts the person out of: exactly `start` to a little past `end`, made small (720 px on the short
- * side) so it uploads in a moment; a cut-out needs no more. Its first frame is at `start`, so the matte needs no trim. */
+/** `start` to a little past `end` at 720 px short side for HeyGen's cut-out; its first frame is `start`, so no trim. */
 export async function storedCut(
   p: { start: number; end: number },
   clip: Clip,
@@ -473,7 +457,7 @@ export async function storedCut(
     }
   if (!sentHardware) await encode(SENT_SOFTWARE);
   const { stdout } = await exec("ffprobe", [
-    ...["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", into],
+    ...["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", into],
   ]);
   if (!(Number(String(stdout).trim()) > 0))
     throw new Error(`the seconds from ${p.start} s were not made`);

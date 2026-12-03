@@ -1,6 +1,5 @@
-// Numbers on screen come from the speech. A figure the person never said reads as a claim they made, so an effect whose
-// point is a figure is not offered when nothing is said with a number in it, and one that only dresses itself with a
-// figure hides the parts that show it when that figure was never said.
+// Numbers on screen come from the speech: an effect whose point is a figure is not offered when no number is said, and
+// one that only dresses itself with a figure hides the parts that show it when that figure was never said.
 import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 import { textNames } from "./textNull.js";
@@ -44,14 +43,11 @@ const DIGITS = /(\d[\d,]*(?:\.\d+)?)(?:\s*(k|m|bn|b|thousand|million|billion)(?!
 const PLAIN = new Set([0, 1]);
 
 interface Hides {
-  /** The params whose figure must have been said. */
   slots: string[];
-  /** What hides the figures and the charts drawn from them. */
   rules: string[];
 }
 
-/** Where an effect shows figures of its own, and what hides them, when it is still worth showing without them; an
- * effect.json can say the same with numbers: { slots, rules }. */
+/** Where an effect shows figures of its own and what hides them; an effect.json can say so in numbers: { slots, rules }. */
 const HIDES: Record<string, Hides> = {
   "chapter-card-stats": {
     slots: ["counter-value", "minutes"],
@@ -112,7 +108,6 @@ const readsOf = (m: RegExpMatchArray): number[] => {
 /** Each figure written in digits, as read plainly and with its scale ("2.4m" is 2.4 and 2,400,000). */
 const figuresIn = (text: string): number[][] => [...text.matchAll(DIGITS)].map(readsOf);
 
-/** Every value the speech says, in digits or in words. */
 export function saidNumbers(words: Word[]): Set<number> {
   const text = words.map((w) => w.text).join(" ");
   const said = new Set<number>(figuresIn(text).flat());
@@ -120,7 +115,6 @@ export function saidNumbers(words: Word[]): Set<number> {
   return said;
 }
 
-/** Whether the speech gives any figure at all. */
 export const saysANumber = (said: Set<number>): boolean => [...said].some((n) => !PLAIN.has(n));
 
 /** An effect whose point is a figure: it has nothing to show when no figure is said. */
@@ -207,14 +201,12 @@ const shownAs = (raw: Json | undefined, value: Json | undefined): string | null 
       ? String(value)
       : undefined;
 
-/** A row's values and words, as one set of names. */
 const valuesOf = (row: Json): JsonObject => {
   const one = objectOf(row);
   return { ...objectOf(one.params), ...objectOf(one.slots) };
 };
 
-/** The figures an effect whose point is a figure was given that the speech never says, or turned off for want of
- * one; only the values the fit gave are read, not the template's own. */
+/** The figures an effect whose point is a figure was given, or turned off, that the speech never says; fit values only. */
 export function figuresUnsaid(
   effect: Effect,
   answer: Json,

@@ -96,8 +96,7 @@ export interface FitAnswer {
   edits: Edit[];
 }
 
-/** The answer as values and edits: {"params", "edits"} (either left out), {"edit": [...]}, a bare list of edits,
- * {"done": true} for nothing to change, or SKIP / {"skip": ...}. An answer of any other shape is refused. */
+/** The answer as values and edits: {"params", "edits"}, {"edit": [...]}, a list of edits, {"done": true} or SKIP. */
 export function answerOf(given: Json): FitAnswer | typeof SKIP {
   if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
   if (Array.isArray(given)) return { params: null, edits: editList(given) };
@@ -142,10 +141,9 @@ export function applied(page: string, edits: Edit[]): string {
   return out;
 }
 
-/** The page's own scripts that no longer parse. */
 export function brokenScripts(page: string): string[] {
   const out: string[] = [];
-  for (const m of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+  for (const m of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)) {
     if (/\bsrc=|type="(?!text\/javascript|module)/i.test(m[1] ?? "")) continue;
     try {
       new Script(m[2] ?? "");

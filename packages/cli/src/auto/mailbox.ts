@@ -1,8 +1,5 @@
-// A run with no network of its own (Cut Room's sandbox): what Desktop does itself over the network, a model call or a
-// cut-out, is written down as a need, and the server that started the run does it and writes the answer back. Each
-// round runs the whole of run() again from the start; a need already answered is answered at once from its file, and one
-// that is not stays waiting. When nothing more can move, the round ends with the needs it is waiting on. The run is the
-// same run() Desktop runs; only who makes these calls differs.
+// A run with no network (Cut Room's sandbox) writes each model call or cut-out down as a need the server answers. Every
+// round runs run() again from the start, answers known needs from their files, and ends with the needs it waits on.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -56,15 +53,11 @@ export class Mailbox {
     private readonly project: string,
   ) {}
 
-  /** A path as the server names it: from the project's folder. */
   inProject(path: string): string {
     return relative(this.project, path);
   }
 
-  /**
-   * The need's answer once the server wrote it; until then a promise that does not settle this round. Its id is its
-   * label and how many times this round asked under that label, so the same need has the same id every round.
-   */
+  /** The need's answer once written, else a promise that does not settle this round; its id is its label and count. */
   async need(
     kind: NeedKind,
     label: string,
@@ -127,8 +120,7 @@ export function failureIn(answer: JsonObject): Error | null {
   return FATAL.has(code) ? new AskError(code as AskError["code"], message) : new Error(message);
 }
 
-// One job is one ask and its attempts, which share its words; a label asked again with other words (an effect's loop)
-// is another job. Pictures are left out: a frame shot again need not come out the same bytes.
+// One job is one ask and its attempts; a label asked again with other words is another job. Pictures are left out.
 const jobOf = (label: string, request: AskRequest) =>
   `${label}\n${request.parts.map((part) => ("text" in part ? part.text : "")).join("\n")}`;
 

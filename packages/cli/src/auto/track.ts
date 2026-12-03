@@ -2,8 +2,7 @@
 // that rides a hand rides this clip's hand and never the original film's. effect.json `follows` names the values that follow
 // something: `of` is hand (the one that moves most), other, L / R (the person's own), face, palms (the gap between two
 // hands) or a finger; `as` is the shape the template reads: path ([[t, x, y], ...] every 0.1 s), peak, frames, gap,
-// picture, loop, fling, away or window (faceWindow.ts). Positions are frame fractions from the top left; times are seconds
-// from the effect's start.
+// picture, loop, fling, away or window (faceWindow.ts). Positions are frame fractions; times are from the effect's start.
 import {
   g,
   isNumber,
@@ -525,7 +524,6 @@ export function declared(
   return out;
 }
 
-/** Whether all the effect still wants of the person is their picture, which the run's head sample can cut. */
 export function pictureOnly(meta: JsonObject, params: JsonObject): boolean {
   if (refs(params).length) return false;
   const left = [...declared(meta)].filter(([name, rule]) => !setAt(params, name) || rule.overrides);
@@ -661,8 +659,7 @@ function ring(points: number[][], shape: JsonObject, aspect: number): JsonObject
   return { ...shape, cx: round(cx, 3), cy: round(cy, 3) };
 }
 
-/** The values with every reference replaced by its path, and every value the effect says follows something set from this
- * clip; and what to tell the fit: what each value follows, and which ones nothing was found for. */
+/** The values with each reference made its path and each followed value set from this clip; and what to tell the fit. */
 // fallow-ignore-next-line complexity
 export function fill(
   meta: JsonObject,

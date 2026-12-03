@@ -1,9 +1,11 @@
-// A cut-out is made remotely and can take over a minute; the rest of the run is done long before. Past a fixed wait
-// after the plan, the effect that needs it is taken off and its seconds filled, so one slow cut-out never holds the run.
+// A cut-out made remotely can take over a minute: past a fixed wait its effect is taken off, so it never holds the run.
+import { CUTOUT_WAIT_MS } from "./cutouts.js";
 import { filledGaps } from "./gapFill.js";
 import { dropFromHere } from "./look.js";
 import { layersOf, layHere, type Layers } from "./steps.js";
 import type { Work } from "./work.js";
+
+export { CUTOUT_WAIT_MS };
 
 /** The pick, then `then` once it has answered or failed: the opening's cut-out goes before the plan is asked. */
 export const afterPick =
@@ -16,12 +18,8 @@ export const afterPick =
     }
   };
 
-/** The effects in the order they play, the opening's first. */
 export const byStart = <T extends { start: number }>(all: T[]): T[] =>
   [...all].sort((a, b) => a.start - b.start);
-
-/** The longest the run waits for a cut-out, counted from when the plan exists. */
-export const CUTOUT_WAIT_MS = 60_000;
 
 export const lateReason = `its cut-out did not come within ${CUTOUT_WAIT_MS / 1000} s of the plan`;
 

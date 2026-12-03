@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,12 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const calls = vi.hoisted(() => ({
   sent: [] as string[],
   parts: [] as unknown[][],
-  stored: new Map<number, number>(),
 }));
 
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
   execFile: vi.fn((_c: string, _a: string[], opts: { cwd: string }, done: Function) => {
     calls.sent.push(opts.cwd);
+    // HeyGen's matte, written where the job was asked to put it.
+    writeFileSync(join(opts.cwd, "matte.webm"), "");
     setTimeout(() => done(null, JSON.stringify({ ms: { upload: 5, heygen: 9, download: 2 } }), ""));
     return {
       stdout: { once: () => undefined },
@@ -24,7 +26,7 @@ vi.mock("./clip.js", async (real) => ({
   ...(await real<typeof import("./clip.js")>()),
   storedCut: vi.fn(async (p: { start: number }, _clip: unknown, into: string) => {
     writeFileSync(into, "");
-    return { file: into, start: calls.stored.get(p.start) ?? p.start };
+    return { file: into, start: p.start };
   }),
   cutPart: vi.fn(async (file: string, from: number, start: number, end: number, into: string) => {
     calls.parts.push([file.replace(/^.*hf-cutouts-early-[^/]+\//, ""), from, start, end]);
@@ -40,7 +42,6 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "hf-cutouts-early-"));
   calls.sent = [];
   calls.parts = [];
-  calls.stored = new Map();
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -75,21 +76,22 @@ it("sends the opening's cut-out once the pick answers, before the plan, and the 
   ]);
 });
 
-it("cuts an opening effect out of the opening's cut-out, sending nothing more, and lines a cut-out up with its real start", async () => {
+it("cuts an opening effect out of the opening's cut-out, sending nothing more, and keeps a cut-out as made", async () => {
   const cutouts = new Cutouts(clip, dir, () => undefined);
   const opening = cutouts.opening();
   const first = await cutouts.of(effect("p4", 0.4, 6.4));
   expect(await opening).toBe(join(dir, "cutout-0-8.webm"));
   expect(first).toBe(join(dir, "cutout-0.4-6.4.webm"));
   expect(calls.sent).toHaveLength(1);
-  expect(calls.parts).toContainEqual(["cut-out-opening/matte.webm", 0, 0, 8]);
-  expect(calls.parts).toContainEqual(["cutout-0-8.webm", 0, 0.4, 6.4]);
+  expect(calls.parts).toEqual([["cutout-0-8.webm", 0, 0.4, 6.4]]);
 
-  // Copied from the keyframe at 13.2 s, the matte's first frame is 13.2 s: the cut-out starts 0.8 s into it.
-  calls.stored.set(14, 13.2);
-  await cutouts.of(effect("p9", 14, 18));
+  // The seconds sent start at the effect's own start: the matte is kept as it came, untrimmed.
+  const later = await cutouts.of(effect("p9", 14, 18));
   expect(calls.sent).toHaveLength(2);
-  expect(calls.parts).toContainEqual(["cut-out-p9/matte.webm", 13.2, 14, 18]);
+  expect(later).toBe(join(dir, "cutout-14-18.webm"));
+  expect(existsSync(later)).toBe(true);
+  expect(existsSync(join(dir, "cut-out-p9", "matte.webm"))).toBe(false);
+  expect(calls.parts).toHaveLength(1);
   const job = JSON.parse(readFileSync(join(dir, "cut-out-p9", "job.json"), "utf8"));
   expect(Object.keys(job.ms)).toEqual(["cut", "upload", "heygen", "download", "trim"]);
   expect(job.ms.heygen).toBe(9);

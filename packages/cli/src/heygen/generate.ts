@@ -901,7 +901,6 @@ export interface Generated {
   /** What was changed or looks wrong in the result: a crop to the requested aspect, text that may have come back. */
   notes?: string[];
   charged_credits?: number;
-  /** How long each leg took, in ms: sending the files, HeyGen's job from submit to done, fetching the result. */
   ms?: { upload: number; heygen: number; download: number };
 }
 

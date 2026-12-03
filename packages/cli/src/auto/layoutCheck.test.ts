@@ -42,6 +42,8 @@ describe("findingsOf", () => {
         kind: "text_occluded",
         text: "5",
         fraction: 1,
+        // Where the covered element is, from its container's rect or else its own.
+        box: { left: 0, top: 0, right: 1, bottom: 1 },
         selector: "#sticker",
       },
     ]);

@@ -1,13 +1,10 @@
-// Where the person's head is, read off their own cut-out: the matte an outline draws its rings from is the one its words
-// ride, so the two can never part. effect.json `follows` {of: "matte", as: "crown"} names the value; code measures it on
-// every composing, whatever the fit wrote, and a stand-in matte (the cut-out not yet come) measures nothing.
+// Where the person's head is, read off their own cut-out, so an outline's rings and its words never part.
 import { exec } from "./clip.js";
 import { type JsonObject, isObject, objectOf, round } from "./json.js";
 import { Refused } from "./refused.js";
 
 const STEP = 0.1;
 const COLUMNS = 90;
-/** Alpha past half is the person. */
 const SOLID = 128;
 /** A row with fewer person pixels than this is matte noise, not the top of the head. */
 const ROW_MIN = 2;
@@ -81,9 +78,7 @@ export function matteFollowed(meta: JsonObject): [string, string][] {
   );
 }
 
-/** The params with each matte-followed value measured from `matte`, and what to tell the fit of it. A stand-in matte is
- * left unmeasured: the value is set when the cut-out comes and the effect is composed again. A real cut-out with no head
- * in it refuses the effect: the template's own sample is someone else's head and never stands in. */
+/** Matte-followed values measured from `matte`; a stand-in matte waits, and a real one with no head refuses the effect. */
 export async function matteFilled(
   meta: JsonObject,
   params: JsonObject,

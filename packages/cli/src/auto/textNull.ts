@@ -1,6 +1,4 @@
-// A model answers null for words it cannot make up, and a template's script that prints a value prints "null". No text
-// slot ever shows that, nor the template's own words in its place, which are the original film's: a word left out is
-// emptied, and an effect whose main words are left out has nothing to say and comes out.
+// Words a model left out (null, or "null" printed) show as nothing, never the template's own; no main words, no effect.
 import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 
@@ -14,7 +12,6 @@ export const isNothing = (value: Json | undefined): boolean =>
 const leftOut = (value: Json | undefined): boolean =>
   value === null || (typeof value === "string" && /^(null|undefined)$/i.test(value.trim()));
 
-/** The names of an effect's text slots, as its values name them. */
 export const textNames = (effect: Effect): string[] =>
   listOf(effect.meta.text_slots)
     .map(String)
@@ -41,7 +38,6 @@ function scrubbed(value: Json): Json {
   );
 }
 
-/** The values with every text slot left out emptied, never put back to the template's own words. */
 export function textNulled(
   effect: Effect,
   given: { params: JsonObject; slots: JsonObject },

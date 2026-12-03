@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { captionsOff } from "./layout.js";
 import { LAYOUT_FILE, outside } from "./layoutKept.js";
 import type { Placed } from "./plan.js";
@@ -16,7 +17,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const workIn = (folder: string) =>
   ({
-    has: (name: string) => name === LAYOUT_FILE,
+    has: (name: string) => existsSync(join(folder, name)),
     file: (name: string) => join(folder, name),
   }) as unknown as Work;
 
@@ -39,27 +40,39 @@ it("keeps the captions off the seconds of an effect the layout quieted, and only
   ]);
 });
 
-it("gives the captions back the seconds of an effect with its own words that is not on screen", () => {
+it("gives back the seconds of an effect showing the words said that is not on screen", () => {
   writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: [], styled: {} }));
-  const wall = {
-    ...placed("p4", 0.4, 6.4),
-    effect: { id: "wall-behind", meta: {} },
-  } as unknown as Placed;
-  const all = [wall, placed("p154", 15.4, 17.9)];
-  expect(captionsOff(workIn(dir), all)).toEqual([[0.4, 6.4]]);
+  const all = [placed("p4", 0.4, 6.4), placed("p154", 15.4, 17.9)];
+  expect(captionsOff(workIn(dir), all, ["p4"])).toEqual([[0.4, 6.4]]);
   const shown = [{ p: all[1]!, live: true, notes: [] }];
-  expect(captionsOff(workIn(dir), onScreen(shown))).toEqual([]);
+  expect(captionsOff(workIn(dir), onScreen(shown), ["p4"])).toEqual([]);
 });
 
-it("gives way to an effect with words of its own as soon as it is planned", () => {
+it("gives way to an effect showing the words said, narrowed to the seconds the film shows them", () => {
   writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: [], styled: {} }));
-  const card = {
-    ...placed("p140", 14, 18),
-    effect: { id: "not-a-library-effect", meta: { text_slots: ["title"] } },
-  } as unknown as Placed;
-  const plain = {
-    ...placed("p200", 20, 22),
-    effect: { id: "not-a-library-effect", meta: { text_slots: [] } },
-  } as unknown as Placed;
-  expect(captionsOff(workIn(dir), [card, plain])).toEqual([[14, 18]]);
+  const card = placed("p140", 14, 18);
+  const plain = placed("p200", 20, 22);
+  // Words of its own are not enough: it must be found showing the words said.
+  expect(captionsOff(workIn(dir), [card, plain])).toEqual([]);
+  expect(captionsOff(workIn(dir), [card, plain], ["p140"])).toEqual([[14, 18]]);
+  // Measured on the film: the seconds its frames show the words; null when they never show.
+  writeFileSync(join(dir, CAPTIONS_SHOWN), JSON.stringify({ p140: [15, 17.5], p200: null }));
+  expect(captionsOff(workIn(dir), [card, plain], ["p140", "p200"])).toEqual([[15, 17.5]]);
+  // Not measured: the whole effect.
+  writeFileSync(join(dir, CAPTIONS_SHOWN), JSON.stringify({ p140: [15, 17.5] }));
+  expect(captionsOff(workIn(dir), [card, plain], ["p140", "p200"])).toEqual([
+    [15, 17.5],
+    [20, 22],
+  ]);
+});
+
+it("leaves the captions to an effect's own loop once it chose them", () => {
+  const card = placed("p140", 14, 18);
+  writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: [], styled: {}, chosen: {} }));
+  expect(captionsOff(workIn(dir), [card], ["p140"])).toEqual([[14, 18]]);
+  writeFileSync(
+    join(dir, LAYOUT_FILE),
+    JSON.stringify({ quiet: [], styled: {}, chosen: { p140: "stay" } }),
+  );
+  expect(captionsOff(workIn(dir), [card], ["p140"])).toEqual([]);
 });

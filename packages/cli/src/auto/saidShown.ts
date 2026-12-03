@@ -1,12 +1,10 @@
-// An effect that shows the words being said: captions under it would only say them again, so they give way for its
-// seconds. One rule, in code: more than half of the words said in its seconds are words the effect shows.
+// An effect that shows the words being said has the captions give way: over half the words said are words it shows.
 import { defaultsOf } from "./defaults.js";
 import { anyWords, mergedInto, sampleTexts } from "./fit.js";
 import type { JsonObject } from "./json.js";
 import { pageTexts } from "./pageText.js";
 import type { Word } from "./words.js";
 
-/** How an effect's note tells the captions give way to its words. */
 export const SAID_SHOWN = "the captions give way: ";
 
 /** A text's words, lower case, without their marks: "What's" and "what’s" are one word, "60-second" two. */
@@ -26,8 +24,7 @@ const offScreen = (page: string, key: string): boolean => {
   return /\sdata-hidden-text\b|\saria-hidden="true"/.test(tag?.[0] ?? "");
 };
 
-/** The words a composed page shows, each once: its elements' own text and the words its script is given (the values
- * over its defaults), a name turned off left out. A word split over several spans is still one word here. */
+/** The words a composed page shows, each once: its own text and its script's values over defaults, bar names turned off. */
 export function wordsOnScreen(page: string, values: JsonObject): string[] {
   const texts = [
     ...pageTexts(page)
@@ -38,8 +35,7 @@ export function wordsOnScreen(page: string, values: JsonObject): string[] {
   return [...new Set(texts.flatMap(wordsOf))];
 }
 
-/** The note when more than half of the words said in the effect's seconds are words it shows, else null. Measured
- * against the words said: a short label inside a long sentence leaves the captions on. */
+/** The note when over half the words said in the effect's seconds are words it shows, else null. */
 export function saidShown(
   shown: string[],
   words: Word[],
@@ -58,7 +54,6 @@ export function saidShown(
     : null;
 }
 
-/** The effects the captions give way to for showing the words said, and why, from their notes. */
 export const saidOff = (live: { p: { id: string }; notes: string[] }[]): Record<string, string> =>
   Object.fromEntries(
     live.flatMap(({ p, notes }) => {

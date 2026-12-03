@@ -571,7 +571,13 @@ describe("BodyReader.read", () => {
     let open = 0;
     let most = 0;
     let reads = 0;
-    (reader as unknown as { readNow: () => Promise<unknown> }).readNow = async () => {
+    // The frames are made and read in Chrome by these two; neither is wanted here.
+    const inside = reader as unknown as {
+      framesOf: () => Promise<string[]>;
+      readIn: () => Promise<unknown>;
+    };
+    inside.framesOf = async () => [];
+    inside.readIn = async () => {
       open += 1;
       reads += 1;
       most = Math.max(most, open);

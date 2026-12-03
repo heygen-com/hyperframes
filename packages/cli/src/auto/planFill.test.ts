@@ -17,9 +17,12 @@ const words = Array.from({ length: 50 }, (_, k) => ({
 const fill = { allowed, words, seconds: 50, shots: [], shown: ["outline", "glass-title"] };
 const rows = (...spans: [number, number][]) =>
   spans.map(([start, end]) => ({ effect: "comment-drop", start, end }));
+// Titles on either side: the fill between them is a punch-in, the kinds taking turns.
+const titles = (...spans: [number, number][]) =>
+  spans.map(([start, end]) => ({ effect: "glass-title", start, end }));
 
 it("fills a stretch over ten seconds with a punch-in on its key word, instead of refusing the plan", () => {
-  const given = { key: [[12, 12]], placements: rows([0.4, 4.067], [18.3, 28.3], [30, 49]) };
+  const given = { key: [[12, 12]], placements: titles([0.4, 4.067], [18.3, 28.3], [30, 49]) };
   const { given: right, said } = filledPlan(given, fill);
   expect(right.placements).toContainEqual({
     effect: "punch-in",

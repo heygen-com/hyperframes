@@ -20,7 +20,6 @@ import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
-// Each time limit's start, kept across the rounds of `auto next` (see startedAt).
 const CLOCKS = "clocks";
 const WAITS = /^(pick|write plan|layout|fit \d+|look p?\d+|loop p?\d+)$/;
 
@@ -186,7 +185,6 @@ export class Work {
     return found;
   }
 
-  /** The clip decoded once for its cuts and a frame a second of its heads. */
   scan(): Promise<Scanned> {
     this.scanKept ??= this.clip().then((clip) =>
       this.timed("scan", () => scanned(clip.path, this.file("scan"))),
@@ -195,7 +193,6 @@ export class Work {
     return this.scanKept;
   }
 
-  /** The style preset this run is in, or null. */
   get preset(): Preset | null {
     if (this.presetKept === undefined) {
       const style = this.state.style;
@@ -272,10 +269,7 @@ export class Work {
     }
   }
 
-  /**
-   * When `key` first started, kept in the folder: a round of `auto next` runs again from the start, and a time limit
-   * counted from its own start would give a later round more time than the one before, and another answer.
-   */
+  /** When `key` first started, kept in the folder: each round of `auto next` starts again, and must not get more time. */
   async startedAt(key: string): Promise<number> {
     const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
     if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));

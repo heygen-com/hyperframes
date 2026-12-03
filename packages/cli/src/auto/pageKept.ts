@@ -1,6 +1,5 @@
-// What a fit's answer still leaves of the template's own: a sentence of its page nobody set, a figure its script counts
-// to by itself, the same words on every use of a series. Each is hidden where the effect still says something without
-// it, and the effect is taken off where it does not.
+// What a fit's answer leaves of the template's own (a sentence nobody set, a figure its script counts to, a series's same
+// words): hidden where the effect still says something without it, the effect taken off where it does not.
 import { isObject, type Json, type JsonObject, listOf } from "./json.js";
 import { madeUpIn, needsNumbers, UNSAID } from "./numbers.js";
 import { mainText, pageLeft, pageTexts, shownWords } from "./pageText.js";
@@ -55,8 +54,7 @@ export function countedTo(p: Placed): number | null {
   return shown ? from + shown - 1 : null;
 }
 
-/** A figure the template's script counts to that the speech never says: the effect taken off when the figure is its
- * point, its figures hidden when they only dress it. */
+/** An unsaid figure the template's script counts to: the effect taken off when it is the point, hidden when it dresses. */
 export function countedLeft(p: Placed, said: Set<number>): Kept {
   const to = countedTo(p);
   if (to === null || !madeUpIn(String(to), said).length) return { hide: [], out: null };
@@ -85,7 +83,6 @@ export function seriesRepeats(placed: Placed[]): Map<string, string> {
   return out;
 }
 
-/** The rows with the named page words of each effect turned off. */
 export function hiddenIn(
   made: JsonObject[],
   placed: Placed[],

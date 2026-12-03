@@ -32,10 +32,6 @@ vi.mock("./layout.js", () => ({
 vi.mock("./look.js", () => ({
   FACE_COVERED: 0.012,
   coveredIn: vi.fn(async () => 0),
-  againOf: vi.fn(async (_work: Work, id: string) => ({
-    part: 1,
-    ask: { job: "fit", parts: [{ text: id }] },
-  })),
   dropFromHere: vi.fn(async (_work: Work, dropped: { id: string; reason: string }[]) => {
     calls.dropped.push(...dropped);
   }),
@@ -55,6 +51,13 @@ vi.mock("./steps.js", () => ({
   layHere: vi.fn(async () => ({
     captions: 0,
     live: live.map((p) => ({ p, live: true, notes: [] })),
+  })),
+  partsOfWork: vi.fn(async () => [live.map((p) => ({ id: p.id }))]),
+  editContextOf: vi.fn(async () => async () => ({
+    words: "",
+    face: "",
+    frame: { width: 1080, height: 1920 },
+    style: null,
   })),
 }));
 
@@ -80,6 +83,7 @@ const workAt = (folder: string): Work =>
     timed: async <T>(_stage: string, run: () => Promise<T>) => run(),
     clip: async () => ({ width: 1080, height: 1920 }),
     motion: async () => ({ heads: [] }),
+    words: async () => [],
   }) as unknown as Work;
 
 beforeEach(() => {
@@ -137,12 +141,14 @@ it("puts right in code what it can before it asks the fit, and asks only for wha
   const done = await watch.done();
 
   expect(asked).toEqual(["p3"]);
-  expect([looksAt("p1"), looksAt("p2"), looksAt("p3")]).toEqual([1, 2, 4]);
+  // p1 is looked at once more with the captions moved to the bottom, where they clear its words.
+  expect([looksAt("p1"), looksAt("p2"), looksAt("p3")]).toEqual([2, 2, 4]);
   expect(done.dropped.map((one) => one.id)).toEqual(["p3"]);
   expect(calls.dropped[0]?.reason).toContain('"far" canvas_overflow');
   expect(calls.filled).toEqual([true]);
   const kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
-  expect(kept.quiet).toEqual(["p1"]);
+  expect(kept.moved).toEqual({ p1: "low" });
+  expect(kept.quiet).toEqual([]);
   expect(kept.styled).toEqual({
     p2: ["#p2-text { translate: -64px 0px; }"],
     p3: ["#p3-text { zoom: 0.65; }"],
