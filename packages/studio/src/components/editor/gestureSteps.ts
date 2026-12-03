@@ -1,4 +1,6 @@
 import {
+  drawDraftGroupOutline,
+  drawDraftOverlayRect,
   isDomEditGestureTap,
   movesGesture,
   resolveDomEditRotationGesture,
@@ -14,6 +16,8 @@ import { applyRotationDraft } from "./rotationDraft";
 import { snappedDragDelta } from "./snappedDragDelta";
 import { armRawPointerSteps } from "./rawPointerSteps";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
+import { paintChromeInFrameWhile } from "./frameDragChrome";
+import * as readout from "./domEditGestureReadoutState";
 
 type PointerLike = Pick<PointerEvent, "clientX" | "clientY" | "shiftKey" | "altKey">;
 
@@ -46,16 +50,33 @@ function drawGestureStep(
   element: HTMLElement,
   e: PointerEvent,
   opts: UseDomEditOverlayGesturesOptions,
-) {
-  if (g.kind === "rotate") return applyRotationDraft(element, rotationAt(g, e), g.plainRotation);
+): () => void {
+  if (g.kind === "rotate") {
+    const angle = rotationAt(g, e);
+    applyRotationDraft(element, angle, g.plainRotation);
+    return () => readout.updateGestureReadoutAngle(g.readout, angle, g.actualRotation);
+  }
+  // The outline moves before the draft goes out, so the frame's copy of it is this step's.
+  const scale = { editScaleX: g.editScaleX, editScaleY: g.editScaleY, angle: g.actualRotation };
+  const outline = (rect: { left: number; top: number; width: number; height: number }) =>
+    drawDraftOverlayRect(opts, { ...scale, ...rect }, g.kind === "drag");
   if (g.kind === "drag") {
     const { dx, dy } = snappedDragDelta(g, e, opts.snapGuidesRef);
+    const { originWidth: width, originHeight: height } = g;
+    const rect = { ...scale, left: g.originLeft + dx, top: g.originTop + dy, width, height };
+    outline(rect);
     if (g.pathOffsetMember) applyManualOffsetDragDraft(g.pathOffsetMember, dx, dy);
-    return;
+    return () => readout.updateGestureReadout(g.readout, rect);
   }
   const wanted = resizeSizeAt(g, e);
-  const written = applyStudioBoxSizeDraft(element, wanted);
-  resolveResizeDraftRect(g, element, null, opts.iframeRef.current, () => null, { wanted, written });
+  const written = applyStudioBoxSizeDraft(element, wanted, g.startLayout);
+  const measure = () => null;
+  const rect = resolveResizeDraftRect(g, element, null, opts.iframeRef.current, measure, {
+    wanted,
+    written,
+  });
+  outline(rect);
+  return () => readout.updateGestureReadoutSize(g.readout, rect, written);
 }
 
 /** The sealed frame's drafts for this pointer, whatever gesture is held; false once none is. */
@@ -69,17 +90,30 @@ function drawSealedRawStep(opts: UseDomEditOverlayGesturesOptions, e: PointerEve
   if (!isDomEditGestureTap(held, e)) held.travelled = true;
   if (groupG) {
     const { dx, dy } = groupDragDelta(groupG, e, opts.snapGuidesRef);
+    const shifted = groupG.originItems.map((item) => ({
+      ...item,
+      rect: { ...item.rect, left: item.rect.left + dx, top: item.rect.top + dy },
+    }));
+    drawDraftGroupOutline(opts, shifted);
     for (const member of groupG.members) applyManualOffsetDragDraft(member, dx, dy);
+    groupG.rawStep = { x: e.clientX, y: e.clientY, showReadout: () => {} };
     return true;
   }
   const element = (g?.selection ?? opts.selectionRef.current)?.element;
-  if (g && element) drawGestureStep(g, element, e, opts);
+  if (g && element)
+    g.rawStep = { x: e.clientX, y: e.clientY, showReadout: drawGestureStep(g, element, e, opts) };
   return true;
 }
 
 /** Armed at press, so a sealed gesture's first draft already goes out on the first raw update. */
 export function armSealedRawSteps(opts: UseDomEditOverlayGesturesOptions) {
   const iframe = opts.iframeRef.current;
-  if (iframe && previewFrameOpaque(iframe))
-    armRawPointerSteps(opts.gestureRef, (e) => drawSealedRawStep(opts, e));
+  if (!iframe || !previewFrameOpaque(iframe)) return;
+  armRawPointerSteps(opts.gestureRef, (e) => drawSealedRawStep(opts, e));
+  const held = opts.groupGestureRef.current ?? opts.gestureRef.current;
+  paintChromeInFrameWhile(
+    iframe,
+    opts.overlayRef.current,
+    () => (opts.groupGestureRef.current ?? opts.gestureRef.current) === held,
+  );
 }

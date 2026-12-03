@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectFrom, installMarkedEditingAgent } from "./editingAgent.test-helpers";
+import { offeredPort, installMarkedEditingAgent } from "./editingAgent.test-helpers";
 import { trackedHandleCount } from "./editingHandles";
 import {
   EDITING_ELEMENT_HANDLE,
@@ -21,7 +21,7 @@ describe("element handles over the editing port", () => {
   const ask = <T>(kind: string, params: unknown): Promise<Reply<T>> =>
     new Promise((resolve) => {
       port.onmessage = (event) => resolve(event.data);
-      port.postMessage({ v: 2, id: ++lastId, kind, params });
+      port.postMessage({ v: 1, id: ++lastId, kind, params });
     });
   const describeHandles = async (handles: string[]) =>
     (await ask<EditingElementDescription | null>("describe", { handles })).result!.elements;
@@ -39,11 +39,8 @@ describe("element handles over the editing port", () => {
     });
 
   beforeEach(() => {
-    const iframe = document.createElement("iframe");
-    document.body.appendChild(iframe);
-    const parent = iframe.contentWindow!;
-    agent = installMarkedEditingAgent(parent);
-    port = connectFrom(parent);
+    agent = installMarkedEditingAgent();
+    port = offeredPort();
   });
   afterEach(() => {
     agent.dispose();
@@ -89,11 +86,23 @@ describe("element handles over the editing port", () => {
       rect: { x: 0, y: 0, width: 0, height: 0 },
       truncated: false,
       textMarkup: true,
+      layout: { width: 0, height: 0 },
     });
     expect(root).toMatchObject({ tag: "div", selector: '[data-composition-id="card__hf1"]' });
     expect(root!.textMarkup).toBe(false);
     expect(root!.matchesBefore).toBeNull();
     expect(JSON.parse(JSON.stringify(described))).toEqual(described);
+  });
+
+  // fails without the fix: a selection got no size of the element, so a sealed crop drew after an open one.
+  it("describes an element's layout box, as a gesture start measures it", async () => {
+    document.body.innerHTML = `<div id="card" style="transform: scale(2)"></div>`;
+    const card = document.getElementById("card")!;
+    Object.defineProperties(card, {
+      offsetWidth: { configurable: true, value: 200 },
+      offsetHeight: { configurable: true, value: 100 },
+    });
+    expect((await describeOne(card)).layout).toEqual({ width: 200, height: 100 });
   });
 
   it("names an element by its rendered text, never its script or style source", async () => {
@@ -324,5 +333,25 @@ describe("element handles over the editing port", () => {
     expect(await styles(["color"])).toEqual({ styles: { color: "rgb(4, 5, 6)" } });
     second.remove();
     expect(await styles(["color"])).toEqual({ styles: null });
+  });
+
+  it("walks rendered text at most once per described element and skips it for non-text labels", async () => {
+    const { buildElementLabel } = await import("./elementLabel");
+    document.body.innerHTML = `<div id="card"><span>Title</span></div><svg id="icon"><text>Shape</text></svg>`;
+    const card = document.getElementById("card")!;
+    const icon = document.getElementById("icon")!;
+    const walkerSpy = vi.spyOn(document, "createTreeWalker");
+    const textWalks = () =>
+      walkerSpy.mock.calls.filter(([, mask]) => ((mask ?? 0) & NodeFilter.SHOW_TEXT) !== 0).length;
+    try {
+      expect(buildElementLabel(icon)).toBe("Shape");
+      expect(textWalks()).toBe(0);
+
+      const described = await describeOne(card);
+      expect(described).toMatchObject({ label: "Title", text: "Title" });
+      expect(textWalks()).toBe(1);
+    } finally {
+      walkerSpy.mockRestore();
+    }
   });
 });

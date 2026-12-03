@@ -166,7 +166,10 @@ esac
         ...push(history.push, history.total),
         FAKE_REVIEWS: JSON.stringify(reviews),
         FAKE_COMMITS: JSON.stringify(history.commits),
-        FAKE_PULL: JSON.stringify({ commits: history.listed ?? history.commits.length }),
+        FAKE_PULL: JSON.stringify({
+          ...history.byNumber,
+          commits: history.listed ?? history.commits.length,
+        }),
         FAKE_ACTIVITY: JSON.stringify(history.activity),
         FAKE_EVENTS: JSON.stringify(history.events),
         FAKE_PERMISSIONS: history.permissions,
@@ -222,6 +225,22 @@ esac
       run([], releaseSubject).status,
       1,
       "a release commit whose PR is not listed yet fails, never skips",
+    );
+    // GitHub links a merge commit to its PR seconds after the merge; the subject's own number is read at once.
+    assert.deepEqual(run([], releaseSubject, approved, { byNumber: pull() }), {
+      status: 0,
+      outputs: { sha, version: "0.9.61", source: "release-pr", ref: "release/v0.9.61" },
+    });
+    assert.deepEqual(
+      run([pull()], releaseSubject, approved, { byNumber: pull() }).outputs.ref,
+      "release/v0.9.61",
+      "the same PR from both lookups is one release",
+    );
+    assert.equal(
+      run([], releaseSubject, approved, { byNumber: pull({ merge_commit_sha: "b".repeat(40) }) })
+        .status,
+      1,
+      "a subject naming a PR merged as another commit is no release",
     );
     assert.equal(
       run([], { ...releaseSubject, HEAD_MESSAGE: "fix: name chore: release v1 in the docs" })
@@ -375,6 +394,12 @@ esac
       run([], main, approved, batched([])).status,
       1,
       "a release commit below the tip that GitHub has not linked yet fails, never skips",
+    );
+    assert.deepEqual(
+      run([], main, approved, { ...batched([]), byNumber: pull({ merge_commit_sha: release }) })
+        .outputs.sha,
+      release,
+      "a release commit below the tip is found by its subject's number before GitHub links it",
     );
     assert.equal(
       run([], main, approved, batched([pull({ merge_commit_sha: release })], 300)).status,
@@ -1182,6 +1207,59 @@ test("npm publishes only what the check read: name, version and every file", () 
     renamed.stdout,
     /would publish core\.tgz as @hyperframes\/other@1\.2\.3-alpha\.1, not @hyperframes\/core@1\.2\.3-alpha\.1/,
   );
+});
+
+// fails without the fix: a rerun after a partial publish dry-ran a version npm already held, which npm refuses.
+test("a rerun checks only the tarballs npm does not hold yet, and fails on one npm holds otherwise", () => {
+  const step = stepOf(publish, "Check what npm will publish");
+  const run = (viewResult) => {
+    const temp = mkdtempSync(join(tmpdir(), "hyperframes-npm-rerun-"));
+    try {
+      const bin = join(temp, "bin");
+      mkdirSync(bin);
+      const log = join(temp, "npm.log");
+      writeFileSync(log, "");
+      // npm refuses to dry-run a version it already holds.
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = view ]; then [ -n "$VIEW_RESULT" ] || exit 1; echo "$VIEW_RESULT"; exit 0; fi\necho "npm error code E403" >&2\nexit 1\n`,
+      );
+      chmodSync(join(bin, "npm"), 0o755);
+      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3" });
+      writeFileSync(
+        join(temp, "publish-order.tsv"),
+        `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
+      );
+      const integrity = `sha512-${createHash("sha512")
+        .update(readFileSync(join(temp, "core.tgz")))
+        .digest("base64")}`;
+      const result = runStep(step, {
+        cwd: temp,
+        path: `${bin}:${process.env.PATH}`,
+        env: {
+          VERSION: "1.2.3",
+          DIST_TAG: "latest",
+          VIEW_RESULT: viewResult === "same" ? integrity : viewResult,
+        },
+      });
+      return { ...result, calls: readFileSync(log, "utf8") };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  };
+
+  const identical = run("same");
+  assert.equal(identical.status, 0, identical.stdout + identical.stderr);
+  assert.doesNotMatch(identical.calls, /npm publish/);
+
+  const other = run("sha512-other");
+  assert.equal(other.status, 1);
+  assert.match(other.stdout, /this run did not publish it/);
+  assert.doesNotMatch(other.calls, /npm publish/);
+
+  const fresh = run("");
+  assert.equal(fresh.status, 1);
+  assert.match(fresh.calls, /npm publish .*core\.tgz --dry-run/);
 });
 
 const stepIndex = (job, name) => {

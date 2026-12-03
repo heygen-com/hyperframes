@@ -21,6 +21,8 @@ export type { StudioKeyAction, StudioKeys } from "./player/components/studioShor
 export { ShortcutsButton } from "./player/components/ShortcutsPanel";
 export { dispatchLinkShortcut } from "./hooks/linkShortcuts";
 export { onSealedCanvasCancel } from "./components/editor/useSealedCanvasKeys";
+export { onPreviewRequestMiss } from "./player/lib/previewChannel";
+export type { PreviewRequestMiss } from "./player/lib/previewChannel";
 export type { LinkShortcutCallbacks } from "./hooks/linkShortcuts";
 export type { ShortcutsButtonProps } from "./player/components/ShortcutsPanel";
 export type { ShortcutHint, ShortcutSection } from "./player/components/studioShortcuts";
@@ -63,6 +65,7 @@ export {
   previewGeometry,
   previewLayers,
   previewPointerTargets,
+  watchPreviewPointer,
   queryPreviewElements,
   type PreviewElement,
   type PreviewElementEdit,
@@ -256,7 +259,7 @@ export { useProjectFileWriter } from "./hooks/useProjectFileWriter";
 export type { UseProjectFileWriterOptions } from "./hooks/useProjectFileWriter";
 // A host's writeProjectFile throws this on a 409; catch it to know when
 // to show ExternalFileConflictBanner.
-export { StudioFileConflictError } from "./utils/studioSaveDiagnostics";
+export { StudioFileConflictError, type StudioSaveErrorKey } from "./utils/studioSaveDiagnostics";
 export { ExternalFileConflictBanner } from "./components/ExternalFileConflictBanner";
 export type {
   ExternalFileChangeCoordinatorHandle,

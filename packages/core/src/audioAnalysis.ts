@@ -569,7 +569,9 @@ function periodicity(curve: number[], hopMs: number): number {
   return best;
 }
 
-/** How much of the envelope's modulation sits at syllable rate (3–8 Hz). */
+const HELD_ENVELOPE_MAX_SPREAD_TO_MEAN = 0.1;
+
+/** How much of the envelope's modulation sits at syllable rate (3–8 Hz); 0 for an envelope that barely moves, like a held tone. */
 function syllableModulation(signal: AudioSignal): number {
   const hopMs = 10;
   const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, 25);
@@ -578,6 +580,8 @@ function syllableModulation(signal: AudioSignal): number {
   const re = Float64Array.from(rms.slice(0, size));
   const mean = re.reduce((a, b) => a + b, 0) / size;
   for (let i = 0; i < size; i++) re[i] = re[i]! - mean;
+  const spread = Math.sqrt(re.reduce((a, v) => a + v * v, 0) / size);
+  if (!(mean > 0) || spread / mean < HELD_ENVELOPE_MAX_SPREAD_TO_MEAN) return 0;
   const im = new Float64Array(size);
   fft(re, im);
   const rate = 1000 / hopMs;

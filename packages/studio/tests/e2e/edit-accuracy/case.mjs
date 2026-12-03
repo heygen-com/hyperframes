@@ -6,6 +6,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSITION, FIXTURE_CDN, PLAYHEAD, localAsset } from "./grid.mjs";
 import { traceBench } from "./trace.mjs";
+import { dragMiss } from "./dragMiss.mjs";
 import {
   angleOf,
   centre,
@@ -289,7 +290,9 @@ export async function measure(ctx) {
   const map = compositionMapper(rootQuad, COMPOSITION);
   const quad = targetQuad.map(map.toComp);
   const size = { width: box.width, height: box.height };
-  return { map, quad, size, visible: visibleQuad(quad, size, parseInset(box.clip)) };
+  const clip = parseInset(box.clip);
+  // A target cropped before the gesture is moved and resized by its whole box, as Studio draws it.
+  return { map, quad, size, clip, visible: ctx.drivesBox ? quad : visibleQuad(quad, size, clip) };
 }
 
 // Still means the same reads on STILL_FRAMES animation frames in a row with the page's network quiet.
@@ -833,6 +836,7 @@ export async function recording(page, on) {
         frames: rec.frames,
         long: rec.long,
         mark: flag ? null : performance.mark(mark).startTime,
+        origin: performance.timeOrigin,
       };
     },
     on,
@@ -1004,6 +1008,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
   traceBench("pressed", { gesture, jump: pre && quadDistance(s0.m.visible, pre.visible) });
   await recording(ctx.page, true);
   const errors = [];
+  const sampledAt = [];
   let last = s0;
   for (const p of g.path) {
     if (p.pause) {
@@ -1017,6 +1022,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     await ctx.page.mouse.move(p[0], p[1]);
     await nextFrame(ctx.page);
     last = await sample(ctx, gesture, g.point, p);
+    sampledAt.push(Date.now());
     errors.push(g.error(last, s0));
   }
   const rec = await recording(ctx.page, false);
@@ -1030,6 +1036,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     lastMeasure: last.m,
     pressJump: quadDistance(s0.m.visible, pre.visible),
     smooth,
+    miss: dragMiss({ errors, sampledAt, rec }),
     diag: {
       hit,
       actualAtRelease: last.actual,
@@ -1124,6 +1131,7 @@ export async function inStudio(
     files,
     handles: null,
     playhead: spec.playhead ?? PLAYHEAD,
+    drivesBox: Boolean(spec.crop),
     keys: spec.keys,
     net: await watchNetwork(page),
   };
@@ -1164,6 +1172,16 @@ export async function inStudio(
   }
 }
 
+/** A crop's distance, in px, from the authored one scaled with the box: a crop follows a resize. Studio
+ *  shows a selected element uncropped, so the crop before the gesture is the fixture's. */
+function cropDrift(authored, pre, now) {
+  const first = parseInset(authored);
+  const sx = now.size.width / pre.size.width;
+  const sy = now.size.height / pre.size.height;
+  const want = { top: sy, right: sx, bottom: sy, left: sx };
+  return Math.max(...Object.keys(want).map((k) => Math.abs(now.clip[k] - first[k] * want[k])));
+}
+
 /** One case, end to end, against a Studio already serving `dir`. */
 export async function runCase(args) {
   const control = await controlDrag(args.browser, args.spec.gesture, args.cpu);
@@ -1182,6 +1200,7 @@ async function measureCase(
     spec.gesture === "nudge"
       ? await nudgeGesture(ctx, pre)
       : await pointerGesture(ctx, spec.gesture, pre);
+  if (drive.miss) evidence.dragMisses = [drive.miss];
   const releasedAt = Date.now();
   const save = await waitForFiles(ctx, {
     from: original,
@@ -1191,6 +1210,10 @@ async function measureCase(
   await blurPreview(page);
   await page.keyboard.press("Escape");
   const committed = await settled(ctx);
+  // Studio draws a selected element whole (uncropped): a selection the Escape left would skew every later read.
+  const leftSelected = (await overlayRect(page, "[data-dom-edit-selection-box]")).some(
+    (box) => box.w > 0 && box.h > 0,
+  );
   const frames = await stopFrames(page);
   await shoot("committed");
   const committedFiles = readFiles(dir, files);
@@ -1234,7 +1257,18 @@ async function measureCase(
       frames: drive.errors.length,
     },
     pressJump: drive.pressJump,
-    teleport: spec.gesture === "nudge" ? null : scoreTeleport(spec.gesture, frames[0] ?? []),
+    leftSelected,
+    teleport:
+      spec.gesture === "nudge"
+        ? null
+        : scoreTeleport(
+            spec.gesture,
+            (frames[0] ?? []).map((f) => (spec.crop ? { ...f, clip: undefined } : f)),
+          ),
+    // The crop shown right after the save too, not only once a reload redraws it.
+    ...(spec.crop && {
+      crop: Math.max(cropDrift(spec.crop, pre, committed), cropDrift(spec.crop, pre, reloaded)),
+    }),
     drop: quadDistance(drive.lastQuad, committed.visible),
     // Also against the box the gesture left, so a write the file drops shows here and not only as drop.
     reload: Math.max(

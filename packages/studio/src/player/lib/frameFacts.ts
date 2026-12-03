@@ -45,11 +45,15 @@ const FRAME_READS: ReadonlySet<EditingRequestKind> = new Set<EditingRequestKind>
   "caption-words",
   "color-grading-status",
   "watch-geometry",
+  "watch-pointer",
   "audio-meter",
   "document-markup",
   "gsap-snapshot",
   "max-z-index",
   "stacking-family",
+  "motion-path-home",
+  "stage-measure",
+  "assets-unloaded",
 ]);
 
 export function frameRequestSent(kind: EditingRequestKind): void {

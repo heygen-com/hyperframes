@@ -34,6 +34,7 @@ import { announcePreviewPromoted } from "../sceneSwap";
 import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioPendingEdits";
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
+import { hostStepWithin } from "./hostStepWithin";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
@@ -109,6 +110,7 @@ type UseShadowPreviewReloadParams = Omit<
   handOverPlayback: (time: number, playing: boolean) => void;
   /** Covers the stage with the live frame so a reload holds one page; returns what drops it, null keeps two pages. */
   holdStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
+  beforePromote?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 };
 
 export function useShadowPreviewReload({
@@ -127,6 +129,7 @@ export function useShadowPreviewReload({
   onReloadFailed,
   handOverPlayback,
   holdStill,
+  beforePromote,
 }: UseShadowPreviewReloadParams) {
   const shadowIframeRef = useRef<HTMLIFrameElement | null>(null);
   const shadowProbeIntervalRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
@@ -159,6 +162,9 @@ export function useShadowPreviewReload({
   slotsRef.current = previewSlots;
   const holdStillRef = useRef(holdStill);
   holdStillRef.current = holdStill;
+  const beforePromoteRef = useRef(beforePromote);
+  beforePromoteRef.current = beforePromote;
+  const hostStepRef = useRef<{ gen: number; settled: boolean } | null>(null);
   const heldRef = useRef<HeldStill | null>(null);
   // The newest reload asked for while a still is being taken; it starts once the still is up.
   const holdingUrlRef = useRef<string | null>(null);
@@ -295,6 +301,21 @@ export function useShadowPreviewReload({
       const promotable = shadowReadyToPromote(gen);
       if (!promotable || heldOrStale(gen)) return;
       const { shadow, pending } = promotable;
+      const step = beforePromoteRef.current;
+      if (step && hostStepRef.current?.gen !== gen) {
+        hostStepRef.current = { gen, settled: false };
+        clearTimeout(readyTimerRef.current);
+        void hostStepWithin(step, shadow).then(() => {
+          if (hostStepRef.current?.gen !== gen) return;
+          hostStepRef.current = { gen, settled: true };
+          if (!shadowReadyToPromote(gen) && budgetGenRef.current === gen) {
+            armReadyTimerRef.current(gen);
+          }
+          promoteWhenReadyRef.current(gen);
+        });
+        return;
+      }
+      if (step && !hostStepRef.current?.settled) return;
       stopPendingShadow();
       // The live frame kept playing, stopped at the end or was seeked while the shadow loaded.
       const held = heldRef.current;

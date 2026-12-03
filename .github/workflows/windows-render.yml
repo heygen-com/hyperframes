@@ -511,6 +511,10 @@ jobs:
       - if: contains(matrix.packages, '@hyperframes/cli')
         uses: ./.github/actions/opencv-test-cache
 
+      - if: contains(matrix.packages, '@hyperframes/cli')
+        shell: pwsh
+        run: bun run --filter @hyperframes/inspector build
+
       - name: Prepare browser for process tests
         if: matrix.process_tests
         shell: pwsh
@@ -537,6 +541,11 @@ jobs:
         shell: pwsh
         run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
 
+      - name: Verify proxy verified input binding on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
+
       - name: Verify media src resolution on Windows
         if: matrix.once_checks
         shell: pwsh
@@ -557,12 +566,19 @@ jobs:
         shell: pwsh
         run: bunx vitest run scripts/catalog/catalog-payload-assets.file-race.test.ts scripts/catalog/catalog-payload-assets.cache-race.test.ts --maxWorkers=2
 
+      - name: Verify the deadline script's socket counts on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: node --test scripts/ci/run-with-deadline.test.mjs
+
       - name: Upload test step log
         if: always() && matrix.packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-step-log-${{ matrix.lane }}
-          path: ${{ runner.temp }}/deadline-step.log
+          path: |
+            ${{ runner.temp }}/deadline-step.log
+            ${{ runner.temp }}/deadline-memory.log
           if-no-files-found: ignore
           retention-days: 7
 

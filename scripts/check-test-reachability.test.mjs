@@ -69,6 +69,18 @@ test("workspace scripts honor Vite include and exclude instead of package member
   assert.deepEqual(check(tree), {});
 });
 
+test("a job skipped only in the merge queue still runs on a pull request", () => {
+  const tree = fixture("node --test scripts/parity.test.mjs", '"**"');
+  const job = "    if: needs.changes.outputs.code == 'true'";
+  tree[".github/workflows/ci.yml"] = tree[".github/workflows/ci.yml"].replace(
+    job,
+    `${job} && github.event_name != 'merge_group'`,
+  );
+  assert.deepEqual(check(tree), {});
+  tree[".github/workflows/ci.yml"] = tree[".github/workflows/ci.yml"].replace("!=", "==");
+  assert.match(check(tree)["scripts/parity.test.mjs"].join("\n"), /CI filters exclude/);
+});
+
 test("job dependencies can prevent an otherwise unfiltered job from running", () => {
   const tree = fixture("node --test scripts/parity.test.mjs", '"**"');
   tree[".github/workflows/ci.yml"] =

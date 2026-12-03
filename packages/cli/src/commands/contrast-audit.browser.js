@@ -1,13 +1,10 @@
 // Browser-side WCAG contrast audit, injected as a raw string so esbuild can't mangle it.
 // __contrastAuditPrepare() hides each text element's own paint (layout-neutral) and returns candidates;
 // the caller takes one screenshot, full frame or clipped to the candidates (collectContrast in checkBrowser.ts);
-// __contrastAuditFinish(png, time, candidates, region) restores paint first, then samples inside each box.
+// __contrastAuditRestoreIfPending() restores the paint, and contrast-measure.ts reads the shot in Node.
 
 // Sampling inside the box reads the exact pixels behind the glyphs; a ring outside the text misreads
 // neighbouring panels, rounded pills, blurred glass and partial decorations.
-// __contrastAuditRestoreIfPending() restores hidden paint if the screenshot or finish() throws.
-
-// The "which rect to sample" decision is mirrored and unit-tested in contrast-sample.ts.
 
 /* eslint-disable */
 window.__contrastAuditPrepare = function () {
@@ -513,167 +510,7 @@ function __contrastAuditRestoreAll() {
   window.__contrastAuditRestores = null;
 }
 
-// Safety net for the caller: if the screenshot or finish() call throws
-// between prepare() and finish(), call this to restore any still-hidden
-// paint so the next sample in the loop isn't auditing a page with stale
-// invisible text. No-op if finish() already ran normally.
+// Called right after the screenshot, and again if anything threw before that: a no-op once restored.
 window.__contrastAuditRestoreIfPending = function () {
   __contrastAuditRestoreAll();
-};
-
-window.__contrastAuditFinish = async function (imgBase64, time, candidates, region) {
-  function relLum(r, g, b) {
-    function ch(v) {
-      var s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-    }
-    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
-  }
-
-  function wcagRatio(r1, g1, b1, r2, g2, b2) {
-    var l1 = relLum(r1, g1, b1),
-      l2 = relLum(r2, g2, b2);
-    var hi = l1 > l2 ? l1 : l2,
-      lo = l1 > l2 ? l2 : l1;
-    return (hi + 0.05) / (lo + 0.05);
-  }
-
-  function median(arr) {
-    var s = arr.slice().sort(function (a, b) {
-      return a - b;
-    });
-    return s[Math.floor(s.length / 2)];
-  }
-
-  // Restore original paint first — we already have the screenshot, and we
-  // never want a decode failure below to leave the page's text invisible.
-  __contrastAuditRestoreAll();
-
-  // No image when every candidate's background is known from styles.
-  var canvas = { width: region ? region.frameWidth : 0, height: region ? region.frameHeight : 0 };
-  var px = null;
-  if (imgBase64) {
-    var img = new Image();
-    await new Promise(function (resolve) {
-      img.onload = resolve;
-      img.onerror = function () {
-        resolve();
-      };
-      img.src = "data:image/png;base64," + imgBase64;
-    });
-    if (!img.naturalWidth) return [];
-    canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth || 1920;
-    canvas.height = img.naturalHeight || 1080;
-    var ctx = canvas.getContext("2d");
-    if (!ctx) return [];
-    ctx.drawImage(img, 0, 0);
-    px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  }
-  // A clipped shot holds `region.clip` of the frame: clamp to the frame, read at the offset.
-  var w = region ? region.frameWidth : canvas.width;
-  var h = region ? region.frameHeight : canvas.height;
-  var ox = region ? region.clip.x : 0;
-  var oy = region ? region.clip.y : 0;
-
-  var out = [];
-  for (var ci = 0; ci < candidates.length; ci++) {
-    var c = candidates[ci];
-    var bbox = c.bbox;
-
-    // Sample the element's OWN box (glyphs are hidden in this screenshot),
-    // inset 1px on each side to dodge anti-aliased edge pixels, clamped to
-    // the canvas. Mirrors contrast-sample.ts's computeSampleRect.
-    var x0 = Math.max(0, Math.round(bbox.x) + 1);
-    var x1 = Math.min(w - 1, Math.round(bbox.x + bbox.w) - 1);
-    var y0 = Math.max(0, Math.round(bbox.y) + 1);
-    var y1 = Math.min(h - 1, Math.round(bbox.y + bbox.h) - 1);
-    if (x1 <= x0 || y1 <= y0) continue;
-
-    // Bounded grid, not a full scan — dense enough to catch a
-    // partially-overlapping decoration without turning a wide caption bar
-    // into thousands of samples. Mirrors contrast-sample.ts's
-    // sampleGridPoints.
-    var stepX = Math.max(1, Math.floor((x1 - x0) / 12));
-    var stepY = Math.max(1, Math.floor((y1 - y0) / 6));
-    var known = c.ownBg && c.ownBg.length >= 4 && c.ownBg[3] >= 0.99 ? c.ownBg : c.solidBg;
-    var rr = [],
-      gg = [],
-      bb = [],
-      aa = [];
-    for (var y = y0; !known && y <= y1; y += stepY) {
-      for (var x = x0; x <= x1; x += stepX) {
-        var idx = ((y - oy) * canvas.width + (x - ox)) * 4;
-        rr.push(px[idx]);
-        gg.push(px[idx + 1]);
-        bb.push(px[idx + 2]);
-        aa.push(px[idx + 3]);
-      }
-    }
-    if (!known && rr.length === 0) continue;
-
-    var bgR, bgG, bgB;
-    if (known) {
-      bgR = known[0];
-      bgG = known[1];
-      bgB = known[2];
-    } else {
-      // A transparent sampled backdrop is supplied by the downstream editor,
-      // not this composition. WCAG contrast cannot be inferred until that live
-      // video/image is known, so do not invent an opaque browser default and
-      // hard-fail an otherwise valid alpha overlay.
-      if (median(aa) < 255) continue;
-      bgR = median(rr);
-      bgG = median(gg);
-      bgB = median(bb);
-    }
-
-    // Composite foreground alpha over the measured background; a gradient's weakest stop sets the ratio.
-    var compR = 0,
-      compG = 0,
-      compB = 0,
-      ratio = Infinity;
-    var fills = c.fgStops || [c.fg];
-    for (var pi = 0; pi < fills.length; pi++) {
-      var fg = fills[pi];
-      var paintR = Math.round(fg[0] * fg[3] + bgR * (1 - fg[3]));
-      var paintG = Math.round(fg[1] * fg[3] + bgG * (1 - fg[3]));
-      var paintB = Math.round(fg[2] * fg[3] + bgB * (1 - fg[3]));
-      var paintRatio = +wcagRatio(paintR, paintG, paintB, bgR, bgG, bgB).toFixed(2);
-      if (paintRatio >= ratio) continue;
-      compR = paintR;
-      compG = paintG;
-      compB = paintB;
-      ratio = paintRatio;
-    }
-
-    // A solid text stroke is part of the visible glyph paint. Use whichever
-    // of fill or stroke provides the stronger edge contrast, rather than
-    // failing readable outlined captions based on fill alone.
-    if (c.stroke) {
-      var stroke = c.stroke;
-      var strokeR = Math.round(stroke[0] * stroke[3] + bgR * (1 - stroke[3]));
-      var strokeG = Math.round(stroke[1] * stroke[3] + bgG * (1 - stroke[3]));
-      var strokeB = Math.round(stroke[2] * stroke[3] + bgB * (1 - stroke[3]));
-      var strokeRatio = +wcagRatio(strokeR, strokeG, strokeB, bgR, bgG, bgB).toFixed(2);
-      if (strokeRatio > ratio) {
-        compR = strokeR;
-        compG = strokeG;
-        compB = strokeB;
-        ratio = strokeRatio;
-      }
-    }
-
-    out.push({
-      time: time,
-      selector: c.selector,
-      text: c.text,
-      ratio: ratio,
-      wcagAA: c.large ? ratio >= 3 : ratio >= 4.5,
-      large: c.large,
-      fg: "rgb(" + compR + "," + compG + "," + compB + ")",
-      bg: "rgb(" + bgR + "," + bgG + "," + bgB + ")",
-    });
-  }
-  return out;
 };

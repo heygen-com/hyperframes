@@ -10,6 +10,7 @@ import { isAgentDriven } from "../telemetry/agent_runtime.js";
 import { readRecord, removeRecord, writeRecord } from "./projectRecords.js";
 import { shellArg } from "./shellArg.js";
 import { projectEnvDir } from "./dotEnv.js";
+import { detectLinuxDistro } from "../browser/linuxDeps.js";
 
 // The HyperFrames desktop app, then builds named in HYPERFRAMES_DESKTOP_BUNDLE_IDS / _APP_NAMES (comma-separated).
 const list = (name: string): string[] =>
@@ -26,9 +27,10 @@ const DEFAULT_APP = "the HyperFrames desktop app";
 const STUDIO_PAGE = "https://hyperframes.studio/studio";
 const DOWNLOADS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: `${STUDIO_PAGE}/download`,
-  linux: `${STUDIO_PAGE}/download?os=linux`,
   win32: `${STUDIO_PAGE}/download?os=windows`,
 };
+const debOnDebianFamilyElseAppImage = () =>
+  `${STUDIO_PAGE}/download?os=${detectLinuxDistro().family === "debian" ? "deb" : "linux"}`;
 
 export type DownloadSource = "cli" | "browser-editor";
 
@@ -40,7 +42,7 @@ export const desktopDownloadUrl = (
   platform = process.platform,
   src: DownloadSource = "cli",
 ): string | null => {
-  const url = DOWNLOADS[platform];
+  const url = platform === "linux" ? debOnDebianFamilyElseAppImage() : DOWNLOADS[platform];
   return url ? tagged(url, src) : null;
 };
 

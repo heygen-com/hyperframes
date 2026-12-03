@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installEditingAgent } from "./editingAgent";
-import { CONNECT, connectFrom } from "./editingAgent.test-helpers";
+import { installEditingAgent, offerEditingPort } from "./editingAgent";
+import { offeredPort, parentTaking } from "./editingAgent.test-helpers";
 import { handleFor } from "./editingHandles";
 import { PREVIEW_FOR_ANOTHER_SITE_META, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
@@ -8,12 +8,6 @@ const H = "0123456789abcdef:1";
 const studioMark = document.createElement("meta");
 studioMark.name = STUDIO_PREVIEW_MARK_META;
 document.head.append(studioMark);
-
-function frameWindow(): Window {
-  const iframe = document.createElement("iframe");
-  document.body.appendChild(iframe);
-  return iframe.contentWindow!;
-}
 
 function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
@@ -25,20 +19,18 @@ function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>>
 /** Whether the agent serves the port: a port it did not take never answers. */
 function served(port: MessagePort): Promise<boolean> {
   return Promise.race([
-    ask(port, { v: 2, id: 9000, kind: "hello" }).then((reply) => reply.ok === true),
+    ask(port, { v: 1, id: 9000, kind: "hello" }).then((reply) => reply.ok === true),
     new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
   ]);
 }
 
 describe("installEditingAgent", () => {
-  let parent: Window;
   let agent: { dispose: () => void };
   let opened: MessagePort[];
 
   beforeEach(() => {
-    parent = frameWindow();
     opened = [];
-    agent = installEditingAgent(parent);
+    agent = installEditingAgent();
   });
   afterEach(() => {
     agent.dispose();
@@ -53,18 +45,19 @@ describe("installEditingAgent", () => {
     Reflect.deleteProperty(window, "__hfPreviewErrors");
   });
 
-  const connect = (source: Window | null, data: unknown = CONNECT): MessagePort => {
-    const port = connectFrom(source, data);
+  const connectedPort = (): MessagePort => {
+    const port = offeredPort();
     opened.push(port);
     return port;
   };
-  const connectedPort = (): MessagePort => connect(parent);
 
-  it("serves the port the parent sends with its connect, and posts nothing to the parent", async () => {
-    const posted = vi.fn();
-    parent.postMessage = posted as unknown as Window["postMessage"];
-    expect(await served(connectedPort())).toBe(true);
-    expect(posted).not.toHaveBeenCalled();
+  it("posts its parent one port per offer, keeps the other end and serves it", async () => {
+    const { parent, offers, ports } = parentTaking();
+    offerEditingPort(parent);
+    opened.push(...ports);
+    expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1 }]);
+    expect(ports).toHaveLength(1);
+    expect(await served(ports[0]!)).toBe(true);
   });
 
   it("serves the port before the optional plugin preload", async () => {
@@ -87,8 +80,8 @@ describe("installEditingAgent", () => {
   it("serves each later port from the parent and keeps the earlier one working", async () => {
     const old = connectedPort();
     const fresh = connectedPort();
-    expect(await ask(old, { v: 2, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
-    expect(await ask(fresh, { v: 2, id: 2, kind: "hello" })).toMatchObject({ id: 2, ok: true });
+    expect(await ask(old, { v: 1, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
+    expect(await ask(fresh, { v: 1, id: 2, kind: "hello" })).toMatchObject({ id: 2, ok: true });
   });
 
   it("closes every port it served when disposed", async () => {
@@ -99,63 +92,10 @@ describe("installEditingAgent", () => {
     await Promise.all(closed);
   });
 
-  it("serves no port from the page itself, another frame, or a connect of another shape", async () => {
-    const refused = [
-      connect(window),
-      connect(frameWindow()),
-      connect(null),
-      connect(parent, { ...CONNECT, v: 1 }),
-      connect(parent, { ...CONNECT, v: 3 }),
-      connect(parent, { ...CONNECT, source: "hf-preview" }),
-    ];
-    expect(await Promise.all(refused.map(served))).toEqual(refused.map(() => false));
-    expect(await served(connectedPort())).toBe(true);
-  });
-
-  it("closes the port of a parent connect it does not serve", async () => {
-    const port = connect(parent, { ...CONNECT, v: 1 });
-    await new Promise<void>((resolve) => port.addEventListener("close", () => resolve()));
-  });
-
-  it("serves no port when a connect carries none or more than one", async () => {
-    const a = new MessageChannel();
-    const b = new MessageChannel();
-    opened.push(a.port1, b.port1);
-    window.dispatchEvent(new MessageEvent("message", { source: parent, data: CONNECT }));
-    window.dispatchEvent(
-      new MessageEvent("message", { source: parent, data: CONNECT, ports: [a.port2, b.port2] }),
-    );
-    expect(await Promise.all([served(a.port1), served(b.port1)])).toEqual([false, false]);
-  });
-
-  it("ends the parent's connect at its own listener, so a page listener never sees the port", () => {
-    const page = vi.fn();
-    window.addEventListener("message", page, true);
-    window.addEventListener("message", page);
-    try {
-      connectedPort();
-      connect(parent, { ...CONNECT, v: 1 });
-      expect(page).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener("message", page, true);
-      window.removeEventListener("message", page);
-    }
-  });
-
-  it("keeps the parent's port when another frame asks after it", async () => {
-    const port = connectedPort();
-    connect(frameWindow());
-    connect(window);
-    expect(await ask(port, { v: 2, id: 1, kind: "hello" })).toMatchObject({ id: 1, ok: true });
-  });
-
-  it("never serves on a top-level page, where the page is its own parent", async () => {
-    const topLevel = installEditingAgent(window);
-    try {
-      expect(await served(connect(window))).toBe(false);
-    } finally {
-      topLevel.dispose();
-    }
+  it("offers no port on a top-level page, where the page is its own parent", () => {
+    const posted = vi.spyOn(window, "postMessage");
+    offerEditingPort(window);
+    expect(posted).not.toHaveBeenCalled();
   });
 
   it("never serves in a document its server answered to another site", async () => {
@@ -180,7 +120,7 @@ describe("installEditingAgent", () => {
     expect(await served(connectedPort())).toBe(true);
   });
 
-  it("stops listening for a connect once disposed", async () => {
+  it("serves no port offered once disposed", async () => {
     agent.dispose();
     expect(await served(connectedPort())).toBe(false);
   });
@@ -199,12 +139,12 @@ describe("installEditingAgent", () => {
     };
     const port = connectedPort();
 
-    expect(await ask(port, { v: 2, id: 1, kind: "hello" })).toEqual({
-      v: 2,
+    expect(await ask(port, { v: 1, id: 1, kind: "hello" })).toEqual({
+      v: 1,
       id: 1,
       ok: true,
       result: {
-        version: 2,
+        version: 1,
         kinds: [
           "hello",
           "runtime-snapshot",
@@ -232,6 +172,7 @@ describe("installEditingAgent", () => {
           "color-grading-previews",
           "color-grading-playback",
           "watch-geometry",
+          "watch-pointer",
           "audio-meter",
           "document-markup",
           "set-audio-group-attribute",
@@ -260,9 +201,10 @@ describe("installEditingAgent", () => {
           "stage-measure",
           "stage-act",
         ],
+        accepts: ["draft-chrome"],
       },
     });
-    expect((await ask(port, { v: 2, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(
+    expect((await ask(port, { v: 1, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(
       {
         playerReady: true,
         startupError: "boom",
@@ -270,10 +212,10 @@ describe("installEditingAgent", () => {
         clipParents: [["b", "a"]],
       },
     );
-    expect((await ask(port, { v: 2, id: 3, kind: "wait-for-seek" })).result).toEqual({
+    expect((await ask(port, { v: 1, id: 3, kind: "wait-for-seek" })).result).toEqual({
       waited: true,
     });
-    const loop = await ask(port, { v: 2, id: 4, kind: "set-loop-start", params: { seconds: 2 } });
+    const loop = await ask(port, { v: 1, id: 4, kind: "set-loop-start", params: { seconds: 2 } });
     expect(loop.result).toEqual({ applied: true });
     expect(setLoopStart).toHaveBeenCalledWith(2);
   });
@@ -281,25 +223,25 @@ describe("installEditingAgent", () => {
   it.each([
     [null, null, "malformed"],
     ["hello", null, "malformed"],
-    [{ v: 2, kind: "hello" }, null, "malformed"],
-    [{ v: 2, id: -1, kind: "hello" }, null, "malformed"],
-    [{ v: 2, id: 1.5, kind: "hello" }, null, "malformed"],
-    [{ v: 1, id: 5, kind: "hello" }, 5, "unsupported-version"],
+    [{ v: 1, kind: "hello" }, null, "malformed"],
+    [{ v: 1, id: -1, kind: "hello" }, null, "malformed"],
+    [{ v: 1, id: 1.5, kind: "hello" }, null, "malformed"],
+    [{ v: 2, id: 5, kind: "hello" }, 5, "unsupported-version"],
     [{ id: 6, kind: "hello" }, 6, "unsupported-version"],
-    [{ v: 2, id: 7, kind: "__proto__" }, 7, "unknown-kind"],
-    [{ v: 2, id: 8, kind: "toString" }, 8, "unknown-kind"],
-    [{ v: 2, id: 9, kind: "hello", params: { extra: 1 } }, 9, "invalid-params"],
-    [{ v: 2, id: 10, kind: "hello", params: [] }, 10, "invalid-params"],
-    [{ v: 2, id: 11, kind: "set-loop-start" }, 11, "invalid-params"],
-    [{ v: 2, id: 12, kind: "set-loop-start", params: { seconds: -1 } }, 12, "invalid-params"],
-    [{ v: 2, id: 13, kind: "set-loop-start", params: { seconds: "2" } }, 13, "invalid-params"],
-    [{ v: 2, id: 14, kind: "set-loop-start", params: { seconds: NaN } }, 14, "invalid-params"],
+    [{ v: 1, id: 7, kind: "__proto__" }, 7, "unknown-kind"],
+    [{ v: 1, id: 8, kind: "toString" }, 8, "unknown-kind"],
+    [{ v: 1, id: 9, kind: "hello", params: { extra: 1 } }, 9, "invalid-params"],
+    [{ v: 1, id: 10, kind: "hello", params: [] }, 10, "invalid-params"],
+    [{ v: 1, id: 11, kind: "set-loop-start" }, 11, "invalid-params"],
+    [{ v: 1, id: 12, kind: "set-loop-start", params: { seconds: -1 } }, 12, "invalid-params"],
+    [{ v: 1, id: 13, kind: "set-loop-start", params: { seconds: "2" } }, 13, "invalid-params"],
+    [{ v: 1, id: 14, kind: "set-loop-start", params: { seconds: NaN } }, 14, "invalid-params"],
     [
-      { v: 2, id: 15, kind: "set-loop-start", params: { seconds: 1, extra: 1 } },
+      { v: 1, id: 15, kind: "set-loop-start", params: { seconds: 1, extra: 1 } },
       15,
       "invalid-params",
     ],
-    [{ v: 2, id: 16, kind: "computed-styles", params: { selector: "p" } }, 16, "invalid-params"],
+    [{ v: 1, id: 16, kind: "computed-styles", params: { selector: "p" } }, 16, "invalid-params"],
     ...[
       { selector: "p", properties: ["font-size"] },
       { handle: H, properties: [] },
@@ -308,32 +250,32 @@ describe("installEditingAgent", () => {
       { handle: "not a handle", properties: ["font-size"] },
       { handle: H, properties: ["font-size"], extra: 1 },
     ].map((params, index) => [
-      { v: 2, id: 900 + index, kind: "authored-styles", params },
+      { v: 1, id: 900 + index, kind: "authored-styles", params },
       900 + index,
       "invalid-params",
     ]),
-    [{ v: 2, id: 910, kind: "font-faces", params: { all: true } }, 910, "invalid-params"],
-    [{ v: 2, id: 160, kind: "console-errors", params: {} }, 160, "invalid-params"],
-    [{ v: 2, id: 161, kind: "console-errors", params: { from: -1 } }, 161, "invalid-params"],
-    [{ v: 2, id: 162, kind: "console-errors", params: { from: 1.5 } }, 162, "invalid-params"],
+    [{ v: 1, id: 910, kind: "font-faces", params: { all: true } }, 910, "invalid-params"],
+    [{ v: 1, id: 160, kind: "console-errors", params: {} }, 160, "invalid-params"],
+    [{ v: 1, id: 161, kind: "console-errors", params: { from: -1 } }, 161, "invalid-params"],
+    [{ v: 1, id: 162, kind: "console-errors", params: { from: 1.5 } }, 162, "invalid-params"],
     [
-      { v: 2, id: 17, kind: "computed-styles", params: { selector: "", properties: [] } },
+      { v: 1, id: 17, kind: "computed-styles", params: { selector: "", properties: [] } },
       17,
       "invalid-params",
     ],
     [
-      { v: 2, id: 18, kind: "computed-styles", params: { selector: "p", properties: ["color;"] } },
+      { v: 1, id: 18, kind: "computed-styles", params: { selector: "p", properties: ["color;"] } },
       18,
       "invalid-params",
     ],
     [
-      { v: 2, id: 19, kind: "computed-styles", params: { selector: "p", properties: [1] } },
+      { v: 1, id: 19, kind: "computed-styles", params: { selector: "p", properties: [1] } },
       19,
       "invalid-params",
     ],
     [
       {
-        v: 2,
+        v: 1,
         id: 20,
         kind: "computed-styles",
         params: { selector: "p", properties: Array(65).fill("color") },
@@ -343,7 +285,7 @@ describe("installEditingAgent", () => {
     ],
     [
       {
-        v: 2,
+        v: 1,
         id: 21,
         kind: "computed-styles",
         params: { selector: "p".repeat(2001), properties: ["color"] },
@@ -353,7 +295,7 @@ describe("installEditingAgent", () => {
     ],
     [
       {
-        v: 2,
+        v: 1,
         id: 22,
         kind: "computed-styles",
         params: { selector: "p", properties: ["color"], extra: 1 },
@@ -369,7 +311,7 @@ describe("installEditingAgent", () => {
       { x: 1, y: 2, z: 3 },
     ].flatMap((params, index) =>
       (["elements-at-point", "pointer-targets"] as const).map((kind, k) => [
-        { v: 2, id: 30 + index * 2 + k, kind, params },
+        { v: 1, id: 30 + index * 2 + k, kind, params },
         30 + index * 2 + k,
         "invalid-params",
       ]),
@@ -390,7 +332,7 @@ describe("installEditingAgent", () => {
       { handles: ["0123456789abcdef:1"], extra: 1 },
       { handles: { 0: "0123456789abcdef:1", length: 1 } },
     ].map((params, index) => [
-      { v: 2, id: 40 + index, kind: "describe", params },
+      { v: 1, id: 40 + index, kind: "describe", params },
       40 + index,
       "invalid-params",
     ]),
@@ -401,7 +343,7 @@ describe("installEditingAgent", () => {
       { handle: "0123456789abcdef:1", selector: "p", properties: ["color"] },
       { handle: "0123456789abcdef:1", properties: ["color;"] },
     ].map((params, index) => [
-      { v: 2, id: 70 + index, kind: "computed-styles", params },
+      { v: 1, id: 70 + index, kind: "computed-styles", params },
       70 + index,
       "invalid-params",
     ]),
@@ -411,7 +353,7 @@ describe("installEditingAgent", () => {
       { handles: ["1"] },
       { handles: Array(257).fill("0123456789abcdef:1") },
     ].map((params, index) => [
-      { v: 2, id: 80 + index, kind: "ancestors", params },
+      { v: 1, id: 80 + index, kind: "ancestors", params },
       80 + index,
       "invalid-params",
     ]),
@@ -422,7 +364,7 @@ describe("installEditingAgent", () => {
       { selector: "p".repeat(2001) },
       { selector: "p", x: 1 },
     ].map((params, index) => [
-      { v: 2, id: 90 + index, kind: "query", params },
+      { v: 1, id: 90 + index, kind: "query", params },
       90 + index,
       "invalid-params",
     ]),
@@ -440,7 +382,7 @@ describe("installEditingAgent", () => {
       { handles: ["0123456789abcdef:1"], children: ["0123456789abcdef:1"] },
       { handles: ["0123456789abcdef:1"], children: "0123456789abcdef:0" },
     ].map((params, index) => [
-      { v: 2, id: 100 + index, kind: "geometry", params },
+      { v: 1, id: 100 + index, kind: "geometry", params },
       100 + index,
       "invalid-params",
     ]),
@@ -454,7 +396,7 @@ describe("installEditingAgent", () => {
       { offset: 1.5 },
       { offset: "2" },
     ].map((params, index) => [
-      { v: 2, id: 130 + index, kind: "layers", params },
+      { v: 1, id: 130 + index, kind: "layers", params },
       130 + index,
       "invalid-params",
     ]),
@@ -524,13 +466,13 @@ describe("installEditingAgent", () => {
         ],
       })),
     ].map((params, index) => [
-      { v: 2, id: 600 + index, kind: "draft", params },
+      { v: 1, id: 600 + index, kind: "draft", params },
       600 + index,
       "invalid-params",
     ]),
     ...[{}, { handles: [] }, { handles: ["1"] }, { handles: Array(257).fill(H) }].map(
       (params, index) => [
-        { v: 2, id: 170 + index, kind: "gesture-start", params },
+        { v: 1, id: 170 + index, kind: "gesture-start", params },
         170 + index,
         "invalid-params",
       ],
@@ -544,27 +486,27 @@ describe("installEditingAgent", () => {
       { combos: Array(33).fill("k") },
       { combos: [], extra: 1 },
     ].map((params, index) => [
-      { v: 2, id: 180 + index, kind: "watch-keys", params },
+      { v: 1, id: 180 + index, kind: "watch-keys", params },
       180 + index,
       "invalid-params",
     ]),
     ...[{}, { handles: ["1"] }, { handles: Array(33).fill(H) }, { handles: [], extra: 1 }].map(
       (params, index) => [
-        { v: 2, id: 900 + index, kind: "watch-geometry", params },
+        { v: 1, id: 900 + index, kind: "watch-geometry", params },
         900 + index,
         "invalid-params",
       ],
     ),
     ...[["--"], ["--a b"], ["--a;b"], ["--a:b"], ["Color"], ["-x"], ["--" + "a".repeat(255)]].map(
       (properties, index) => [
-        { v: 2, id: 60 + index, kind: "computed-styles", params: { selector: "p", properties } },
+        { v: 1, id: 60 + index, kind: "computed-styles", params: { selector: "p", properties } },
         60 + index,
         "invalid-params",
       ],
     ),
     ...[{}, { words: 3 }, { words: [-1] }, { words: [1.5] }, { words: [100_000] }].map(
       (params, index) => [
-        { v: 2, id: 190 + index, kind: "caption-words", params },
+        { v: 1, id: 190 + index, kind: "caption-words", params },
         190 + index,
         "invalid-params",
       ],
@@ -580,7 +522,7 @@ describe("installEditingAgent", () => {
       { entries: [{ group: 0, word: 0, set: { skew: 1 } }] },
       { entries: [{ group: 0, word: 0, set: [] }] },
     ].map((params, index) => [
-      { v: 2, id: 200 + index, kind: "caption-transform", params },
+      { v: 1, id: 200 + index, kind: "caption-transform", params },
       200 + index,
       "invalid-params",
     ]),
@@ -588,13 +530,13 @@ describe("installEditingAgent", () => {
     const setLoopStart = vi.fn();
     window.__hf = { setLoopStart };
     const reply = await ask(connectedPort(), request);
-    expect(reply).toMatchObject({ v: 2, id, ok: false, error: { code } });
+    expect(reply).toMatchObject({ v: 1, id, ok: false, error: { code } });
     expect(setLoopStart).not.toHaveBeenCalled();
   });
 
   describe("console errors", () => {
     const errorsFrom = async (port: MessagePort, from: number) =>
-      (await ask(port, { v: 2, id: 30, kind: "console-errors", params: { from } })).result;
+      (await ask(port, { v: 1, id: 30, kind: "console-errors", params: { from } })).result;
     let logged: unknown[][];
     beforeEach(() => {
       logged = [];
@@ -658,13 +600,13 @@ describe("installEditingAgent", () => {
     const params = { script, time: 0, sets: [], authored: [], timing: [], restore: [] };
 
     const extra = { ...params, keys: ["main"] };
-    expect(await ask(port, { v: 2, id: 1, kind: "soft-reload", params: extra })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 1, kind: "soft-reload", params: extra })).toMatchObject({
       id: 1,
       ok: false,
     });
     expect(document.body.querySelector("script")?.textContent).toBe(script);
     // The sent script registers on a local, so the frame reads its timeline empty for now.
-    expect(await ask(port, { v: 2, id: 2, kind: "soft-reload", params })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 2, kind: "soft-reload", params })).toMatchObject({
       id: 2,
       ok: true,
       result: { result: "verify-failed" },
@@ -684,19 +626,19 @@ describe("installEditingAgent", () => {
     const port = connectedPort();
 
     const extra = { names: ["intro"], holder: "frame" };
-    expect(await ask(port, { v: 2, id: 1, kind: "hold-scenes", params: extra })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 1, kind: "hold-scenes", params: extra })).toMatchObject({
       ok: false,
     });
     expect(hold).not.toHaveBeenCalled();
     const held = await ask(port, {
-      v: 2,
+      v: 1,
       id: 2,
       kind: "hold-scenes",
       params: { names: ["intro"] },
     });
     expect(held).toMatchObject({ ok: true, result: { held: true } });
     const swap = { html: "<p></p>", timeoutMs: 1000 };
-    expect(await ask(port, { v: 2, id: 3, kind: "swap-scenes", params: swap })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 3, kind: "swap-scenes", params: swap })).toMatchObject({
       ok: true,
       result: { swapped: false, reason: "Error: no scene changed" },
     });
@@ -711,11 +653,11 @@ describe("installEditingAgent", () => {
     const plan = { key: "t", after: "x", time: 0, tweens, timing: [] };
 
     const extra = { ...plan, script: "x" };
-    expect(await ask(port, { v: 2, id: 1, kind: "live-retime", params: extra })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 1, kind: "live-retime", params: extra })).toMatchObject({
       ok: false,
     });
     // No live script registers the timeline, so nothing can move.
-    expect(await ask(port, { v: 2, id: 2, kind: "live-retime", params: plan })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 2, kind: "live-retime", params: plan })).toMatchObject({
       ok: true,
       result: { result: "unchanged" },
     });
@@ -726,7 +668,7 @@ describe("installEditingAgent", () => {
     const rebinds: string[] = [];
     const port = connectedPort();
     const rebind = (id: number, params: object) =>
-      ask(port, { v: 2, id, kind: "rebind-timing", params });
+      ask(port, { v: 1, id, kind: "rebind-timing", params });
     try {
       frame.__hfForceTimelineRebind = () => rebinds.push("rebound");
       for (const [id, params] of [
@@ -761,7 +703,7 @@ describe("installEditingAgent", () => {
     const value = "translate(-50%, -50%) rotate(20deg)";
     const rotate = { angle: 20, route: "transform", value };
     const drafts = [{ handle: handleFor(spun), translate: null, size: null, rotate }];
-    expect(await ask(port, { v: 2, id: 1, kind: "draft", params: { drafts } })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 1, kind: "draft", params: { drafts } })).toMatchObject({
       ok: true,
     });
     expect(spun.style.transform).toBe(value);
@@ -776,7 +718,7 @@ describe("installEditingAgent", () => {
     const port = connectedPort();
     const size = { width: 307, height: 204 };
     const drawn = await ask(port, {
-      v: 2,
+      v: 1,
       id: 1,
       kind: "draft",
       params: { drafts: [{ handle, translate: null, size }] },
@@ -787,14 +729,14 @@ describe("installEditingAgent", () => {
     const ending = [{ handle, translate: null, size: null }];
     const props = { scaleX: 1.9, scaleY: 1.9 };
     const set = await ask(port, {
-      v: 2,
+      v: 1,
       id: 2,
       kind: "gsap-set",
       params: { handle, props, drafts: ending },
     });
     const malformed = [{ handle, translate: null, size: "none" }];
     const refused = await ask(port, {
-      v: 2,
+      v: 1,
       id: 3,
       kind: "gsap-set",
       params: { handle, props, drafts: malformed },
@@ -820,7 +762,7 @@ describe("installEditingAgent", () => {
     });
     const translate = { x: 35, y: 33, route: "gsap" };
     const drafts = [{ handle: handleFor(held), translate, size: null }];
-    expect(await ask(port, { v: 2, id: 1, kind: "draft", params: { drafts } })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 1, kind: "draft", params: { drafts } })).toMatchObject({
       ok: true,
     });
     expect(position).toEqual({ x: 35, y: 33 });
@@ -833,7 +775,7 @@ describe("installEditingAgent", () => {
       <video id="clip" data-hf-preview-video-frame style="opacity: 0"></video>`;
     const port = connectedPort();
     const ask_ = (id: number, selector: string, properties: string[]) =>
-      ask(port, { v: 2, id, kind: "computed-styles", params: { selector, properties } });
+      ask(port, { v: 1, id, kind: "computed-styles", params: { selector, properties } });
 
     expect((await ask_(1, "#title", ["color", "opacity", "--unset"])).result).toEqual({
       styles: { color: "rgb(1, 2, 3)", opacity: "0.5" },
@@ -853,7 +795,7 @@ describe("installEditingAgent", () => {
     const port = connectedPort();
     const every = (id: number, selector: string, properties: string[]) =>
       ask(port, {
-        v: 2,
+        v: 1,
         id,
         kind: "computed-styles",
         params: { selector, every: true, properties },
@@ -879,7 +821,7 @@ describe("installEditingAgent", () => {
       });
     expect(
       await ask(port, {
-        v: 2,
+        v: 1,
         id: 5,
         kind: "computed-styles",
         params: { handle: "0123456789abcdef:1", every: true, properties: ["display"] },
@@ -891,7 +833,7 @@ describe("installEditingAgent", () => {
     document.body.innerHTML = `<p id="title" style="--Brand_Color: red; --x2: 4px">Hi</p>`;
     const properties = ["--Brand_Color", "--x2", "--é"];
     const reply = await ask(connectedPort(), {
-      v: 2,
+      v: 1,
       id: 1,
       kind: "computed-styles",
       params: { selector: "#title", properties },
@@ -914,13 +856,13 @@ describe("installEditingAgent", () => {
     const patch = { selector: "#box", change: { kind: "set", props: { x: 12 } } };
 
     const applied = await ask(port, {
-      v: 2,
+      v: 1,
       id: 1,
       kind: "patch-tweens",
       params: { patches: [patch], seek: true },
     });
     const refused = await ask(port, {
-      v: 2,
+      v: 1,
       id: 2,
       kind: "patch-tweens",
       params: { patches: [{ ...patch, script: "x" }], seek: true },
@@ -935,13 +877,13 @@ describe("installEditingAgent", () => {
   it("replies failed when a handler rejects or its result cannot be cloned", async () => {
     window.__hfWaitForSeekCompletion = () => Promise.reject(new Error("seek lost"));
     const port = connectedPort();
-    expect(await ask(port, { v: 2, id: 1, kind: "wait-for-seek" })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 1, kind: "wait-for-seek" })).toMatchObject({
       id: 1,
       ok: false,
       error: { code: "failed", message: "seek lost" },
     });
     window.__clipManifest = { clips: [() => {}] } as unknown as Window["__clipManifest"];
-    expect(await ask(port, { v: 2, id: 2, kind: "runtime-snapshot" })).toMatchObject({
+    expect(await ask(port, { v: 1, id: 2, kind: "runtime-snapshot" })).toMatchObject({
       id: 2,
       ok: false,
       error: { code: "failed" },
@@ -956,7 +898,7 @@ describe("installEditingAgent", () => {
     };
     const SPACE = { key: " ", code: "Space" };
     const forwarded = (type: string, key: string, code: string, repeat = false) => ({
-      v: 2,
+      v: 1,
       event: "key",
       key: {
         type,
@@ -971,12 +913,12 @@ describe("installEditingAgent", () => {
     });
     // Port messages arrive in order, so everything sent before this reply has arrived by then.
     const received = async (port: MessagePort, seen: unknown[]) => {
-      port.postMessage({ v: 2, id: 99, kind: "hello" });
+      port.postMessage({ v: 1, id: 99, kind: "hello" });
       await vi.waitFor(() => expect(seen.at(-1)).toMatchObject({ id: 99 }));
       return seen.slice(0, -1);
     };
     const watch = (port: MessagePort, combos: string[], id = 1) =>
-      ask(port, { v: 2, id, kind: "watch-keys", params: { combos } });
+      ask(port, { v: 1, id, kind: "watch-keys", params: { combos } });
     const collect = (port: MessagePort) => {
       const seen: unknown[] = [];
       port.onmessage = (event) => seen.push(event.data);
@@ -1094,7 +1036,7 @@ describe("installEditingAgent", () => {
         const port = connectedPort();
         const { finish } = seekingVideo();
         let reply: Record<string, unknown> | null = null;
-        const pending = ask(port, { v: 2, id: 50, kind: "frame-presented" }).then((r) => {
+        const pending = ask(port, { v: 1, id: 50, kind: "frame-presented" }).then((r) => {
           reply = r;
         });
         await Promise.resolve();
@@ -1110,7 +1052,7 @@ describe("installEditingAgent", () => {
         expect(reply).toBeNull();
         rafs.shift()!(32);
         await pending;
-        expect(reply).toEqual({ v: 2, id: 50, ok: true, result: { presented: true } });
+        expect(reply).toEqual({ v: 1, id: 50, ok: true, result: { presented: true } });
       } finally {
         rafSpy.mockRestore();
       }
@@ -1127,12 +1069,12 @@ describe("installEditingAgent", () => {
           const { video, finish } = seekingVideo();
           const addSpy = vi.spyOn(video, "addEventListener");
           const removeSpy = vi.spyOn(video, "removeEventListener");
-          const pending = ask(port, { v: 2, id: 51, kind: "frame-presented" });
+          const pending = ask(port, { v: 1, id: 51, kind: "frame-presented" });
           await vi.waitFor(() =>
             expect(addSpy).toHaveBeenCalledWith("seeked", expect.any(Function), { once: true }),
           );
           finish(eventName);
-          expect(await pending).toEqual({ v: 2, id: 51, ok: true, result: { presented: true } });
+          expect(await pending).toEqual({ v: 1, id: 51, ok: true, result: { presented: true } });
           expect(removeSpy).toHaveBeenCalledWith("seeked", expect.any(Function));
           expect(removeSpy).toHaveBeenCalledWith("error", expect.any(Function));
           expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
@@ -1152,10 +1094,10 @@ describe("installEditingAgent", () => {
         const { video } = seekingVideo();
         const addSpy = vi.spyOn(video, "addEventListener");
         const removeSpy = vi.spyOn(video, "removeEventListener");
-        const pending = ask(port, { v: 2, id: 53, kind: "frame-presented" });
+        const pending = ask(port, { v: 1, id: 53, kind: "frame-presented" });
         while (addSpy.mock.calls.length === 0) await new Promise((r) => setImmediate(r));
         vi.advanceTimersByTime(4_000);
-        expect(await pending).toEqual({ v: 2, id: 53, ok: true, result: { presented: false } });
+        expect(await pending).toEqual({ v: 1, id: 53, ok: true, result: { presented: false } });
         for (const name of ["seeked", "error", "abort", "emptied"])
           expect(removeSpy).toHaveBeenCalledWith(name, expect.any(Function));
         expect(disconnect).toHaveBeenCalled();
@@ -1176,7 +1118,7 @@ describe("installEditingAgent", () => {
         const { video, finish } = seekingVideo();
         const addSpy = vi.spyOn(video, "addEventListener");
         const pending = ask(port, {
-          v: 2,
+          v: 1,
           id: 55,
           kind: "frame-presented",
           params: { waitMs: 10_000 },
@@ -1184,7 +1126,7 @@ describe("installEditingAgent", () => {
         while (addSpy.mock.calls.length === 0) await new Promise((r) => setImmediate(r));
         vi.advanceTimersByTime(6_000);
         finish("seeked");
-        expect(await pending).toEqual({ v: 2, id: 55, ok: true, result: { presented: true } });
+        expect(await pending).toEqual({ v: 1, id: 55, ok: true, result: { presented: true } });
       } finally {
         rafSpy.mockRestore();
         vi.useRealTimers();
@@ -1200,7 +1142,7 @@ describe("installEditingAgent", () => {
       const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
       try {
         const port = connectedPort();
-        void ask(port, { v: 2, id: 54, kind: "frame-presented" });
+        void ask(port, { v: 1, id: 54, kind: "frame-presented" });
         await vi.waitFor(() => expect(rafs).toHaveLength(1));
         agent.dispose();
         expect(cancelSpy).toHaveBeenCalledWith(1);
@@ -1219,12 +1161,12 @@ describe("installEditingAgent", () => {
         const { video } = seekingVideo();
         const addSpy = vi.spyOn(video, "addEventListener");
         const removeSpy = vi.spyOn(video, "removeEventListener");
-        const pending = ask(port, { v: 2, id: 52, kind: "frame-presented" });
+        const pending = ask(port, { v: 1, id: 52, kind: "frame-presented" });
         await vi.waitFor(() =>
           expect(addSpy).toHaveBeenCalledWith("seeked", expect.any(Function), { once: true }),
         );
         video.remove();
-        expect(await pending).toEqual({ v: 2, id: 52, ok: true, result: { presented: true } });
+        expect(await pending).toEqual({ v: 1, id: 52, ok: true, result: { presented: true } });
         expect(removeSpy).toHaveBeenCalledWith("seeked", expect.any(Function));
       } finally {
         rafSpy.mockRestore();

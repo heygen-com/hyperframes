@@ -608,6 +608,31 @@ describe("plan() and page motion blur (R19)", () => {
   }, 60_000);
 });
 
+describe("plan() and supersampled output", () => {
+  it("locks screenshot capture when the output resolution supersamples the page", async () => {
+    const html = FIXTURE_HTML.replace('data-height="240"', 'data-height="180"');
+    expect(html).not.toBe(FIXTURE_HTML);
+    const lockedCapture = async (name: string, outputResolution?: "landscape") => {
+      const dir = join(runRoot, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "index.html"), html, "utf-8");
+      const planDir = join(runRoot, `${name}-plan`);
+      const config = { fps: 30, width: 320, height: 180, format: "mp4", outputResolution } as const;
+      await plan(dir, config, planDir);
+      const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
+      return { captureMode: meta.captureMode, forceScreenshot: meta.forceScreenshot };
+    };
+    expect(await lockedCapture("supersampled", "landscape")).toEqual({
+      captureMode: "screenshot",
+      forceScreenshot: true,
+    });
+    expect(await lockedCapture("native-size")).toEqual({
+      captureMode: "beginframe",
+      forceScreenshot: false,
+    });
+  }, 60_000);
+});
+
 describe("buildChunkSlices", () => {
   it("produces consecutive non-overlapping ranges covering all frames", () => {
     const slices = buildChunkSlices(700, 3, 240);

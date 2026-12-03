@@ -21,7 +21,7 @@ import {
 import { extractSafeRenderErrorCode } from "./safeRenderErrorCode.js";
 
 const ROOT = `<!doctype html>
-<html><body>
+<html><head></head><body>
   <div data-composition-id="root" data-width="1920" data-height="1080" data-duration="2">
     <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="2"></div>
     <script>
