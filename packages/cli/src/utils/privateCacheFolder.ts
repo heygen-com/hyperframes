@@ -1,5 +1,5 @@
 import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, realpathSync } from "node:fs";
+import { chmodSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -19,13 +19,34 @@ function privateFolder(dir: string, root: string, create: boolean): PrivateCache
     const kind = lstatSync(dir, { throwIfNoEntry: false });
     if ((kind && !kind.isDirectory()) || aclLetsOthersIn(dir)) return undefined;
     if (!create) return foreignWritablePath(dir, root) || modeOpen(dir) ? undefined : { dir, root };
-    const made = ensurePrivateCacheDir(dir, root);
-    closeToOthers(made);
-    return openToOthers(made) ? undefined : { dir: made, root };
   } catch {
     return undefined;
   }
+  return madePrivate(dir, root);
 }
+
+function madePrivate(dir: string, root: string): PrivateCacheFolder | undefined {
+  const firstNew = missingFrom(dir);
+  try {
+    const made = ensurePrivateCacheDir(dir, root);
+    closeToOthers(made);
+    return openToOthers(made) ? removed(firstNew) : { dir: made, root };
+  } catch {
+    return removed(firstNew);
+  }
+}
+
+const removed = (path: string | undefined): undefined => {
+  if (path) rmSync(path, { recursive: true, force: true });
+  return undefined;
+};
+
+const missingFrom = (dir: string): string | undefined => {
+  let first: string | undefined;
+  for (let at = resolve(dir); !lstatSync(at, { throwIfNoEntry: false }); at = dirname(at))
+    first = at;
+  return first;
+};
 
 export const openToOthers = (dir: string): boolean => modeOpen(dir) || aclLetsOthersIn(dir);
 
@@ -34,23 +55,23 @@ const modeOpen = (dir: string): boolean => {
   return !!kind && (kind.uid !== process.getuid?.() || (kind.mode & 0o077) !== 0);
 };
 
-/** On Linux, whether an access list on `dir` or above lets another account in (or cannot be read). */
-export function aclLetsOthersIn(dir: string): boolean {
-  if (process.platform !== "linux") return false;
+/** On Linux, the folder on `dir`'s path whose access list lets another account in: null when none does, undefined
+ * when getfacl fails. Elsewhere, and without getfacl (as on macOS), the mode alone decides. */
+export function aclGrant(dir: string): string | null | undefined {
+  if (process.platform !== "linux") return null;
   const paths = ancestry(dir);
-  if (!paths) return true;
+  if (!paths) return undefined;
   const facl = spawnSync("getfacl", ["-p", ...paths], LIST);
-  if (facl.status === 0) return linuxAclsLetOthersIn(facl.stdout, userInfo().username);
-  // Without getfacl, ls shows only that a folder has an access list, so any list is refused.
-  const listed = spawnSync("/bin/ls", ["-ld", ...paths], LIST);
-  return listed.status !== 0 || !lsShowsOnlyPlainModes(listed.stdout, paths.length);
+  if ((facl.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+  if (facl.status !== 0 || facl.error || facl.stderr.trim() !== "") return undefined;
+  return linuxAclGrant(facl.stdout, userInfo().username) ?? null;
 }
 
-/** `ls -ld`: one line per folder, each mode followed by nothing but a space or an SELinux `.`. */
-export const lsShowsOnlyPlainModes = (listing: string, folders: number): boolean => {
-  const modes = listing.split("\n").filter((line) => /^[-bcdlps][-rwxsStT]{9}/.test(line));
-  return modes.length === folders && modes.every((line) => /^\S{10}[ .]/.test(line));
-};
+export const aclLetsOthersIn = (dir: string): boolean => aclGrant(dir) !== null;
+
+/** Whether access lists can be read here, so a folder outside the project can be shown to be the person's alone. */
+export const aclsReadable = (): boolean =>
+  process.platform === "linux" && spawnSync("getfacl", ["--version"], LIST).status === 0;
 
 function ancestry(dir: string): string[] | undefined {
   const up = (from: string): string[] =>
@@ -69,11 +90,17 @@ const LIST: SpawnSyncOptionsWithStringEncoding = {
   timeout: 5000,
 };
 
-export const linuxAclsLetOthersIn = (listing: string, user: string): boolean =>
-  listing.split("\n").some((line) => {
-    const found = /^(user|group):([^:]+):(?!---)[rwx-]{3}/.exec(line);
-    return !!found && !(found[1] === "user" && found[2] === user);
-  });
+/** `getfacl -p`: the file whose named entry gives anyone but `user` effective access (after the mask). */
+export const linuxAclGrant = (listing: string, user: string): string | undefined => {
+  let file = "";
+  for (const line of listing.split("\n")) {
+    file = /^# file: (.*)$/.exec(line)?.[1] ?? file;
+    const entry = /^(user|group):([^:]+):([rwx-]{3})(?:\s+#effective:([rwx-]{3}))?/.exec(line);
+    if (entry && (entry[4] ?? entry[3]) !== "---" && !(entry[1] === "user" && entry[2] === user))
+      return file;
+  }
+  return undefined;
+};
 
 export const makePrivate = (folder: PrivateCacheFolder): PrivateCacheFolder | undefined => {
   const made = privateFolder(folder.dir, folder.root, true);
@@ -112,20 +139,15 @@ export function privateCacheProblem(name: string): string | undefined {
   } catch {
     return `${dir} is not a usable folder; remove what is in its place, ${elsewhere}.`;
   }
-  const listed = aclFolder(dir);
-  if (listed)
-    return `${listed} has an access list that lets another account in, which chmod does not change. Remove that entry (setfacl -x), ${elsewhere}.`;
+  const grant = aclGrant(dir);
+  if (grant === undefined)
+    return `The access lists on the way to ${dir} could not be read (getfacl failed), so they cannot be verified. Set HYPERFRAMES_CACHE_DIR to a private folder of yours.`;
+  if (grant)
+    return `${grant} has an access list that lets another account in, which chmod does not change. Remove that entry (setfacl -x), ${elsewhere}.`;
   if (foreign && foreign !== dir)
     return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w ${quoted(foreign)}), ${elsewhere}.`;
   return `${dir} can be opened or changed by another user account, or is not yours. Make it yours alone (chmod 700 ${quoted(dir)}), ${elsewhere}.`;
 }
-
-const aclFolder = (dir: string): string | undefined => {
-  const down = (at: string): string[] => (dirname(at) === at ? [at] : [...down(dirname(at)), at]);
-  return down(resolve(dir)).find(
-    (at) => lstatSync(at, { throwIfNoEntry: false }) && aclLetsOthersIn(at),
-  );
-};
 
 export function privateCacheFile(folder: PrivateCacheFolder, file: string): string | undefined {
   const path = join(folder.dir, file);

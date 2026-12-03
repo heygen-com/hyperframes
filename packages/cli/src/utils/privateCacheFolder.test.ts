@@ -3,11 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  linuxAclsLetOthersIn,
-  privateCacheFolder,
-  privateCacheProblem,
-} from "./privateCacheFolder.js";
+import { linuxAclGrant, privateCacheFolder, privateCacheProblem } from "./privateCacheFolder.js";
 
 describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
   let home: string;
@@ -93,13 +89,42 @@ describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version
   },
 );
 
-describe("linuxAclsLetOthersIn", () => {
-  it("counts a named grant to anyone else, not the mode lines, defaults, empty grants or the person's own", () => {
-    const base = "# file: /x\nuser::rwx\ngroup::r-x\nother::---\ndefault:user:bob:rwx\n";
-    expect(linuxAclsLetOthersIn(base, "ada")).toBe(false);
-    expect(linuxAclsLetOthersIn(`${base}user:bob:---\n`, "ada")).toBe(false);
-    expect(linuxAclsLetOthersIn(`${base}user:ada:rwx\n`, "ada")).toBe(false);
-    expect(linuxAclsLetOthersIn(`${base}group:staff:r-x\n`, "ada")).toBe(true);
-    expect(linuxAclsLetOthersIn(`${base}user:bob:--x\n`, "ada")).toBe(true);
+describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version"]).status !== 0)(
+  "a new cache folder under a folder whose default access list names another account",
+  () => {
+    it("is made, closed to that account, and given", () => {
+      const home = mkdtempSync(join(tmpdir(), "hf-cache-home-"));
+      const saved = {
+        HOME: process.env.HOME,
+        HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
+      };
+      process.env.HOME = home;
+      delete process.env.HYPERFRAMES_CACHE_DIR;
+      try {
+        mkdirSync(join(home, ".hyperframes"), { mode: 0o700 });
+        spawnSync("setfacl", ["-d", "-m", "u:nobody:rwx", join(home, ".hyperframes")]);
+        const folder = join(home, ".hyperframes", "models");
+        expect(privateCacheFolder("models", { create: true })?.dir).toBe(folder);
+        expect(lstatSync(folder).mode & 0o077).toBe(0);
+      } finally {
+        for (const [name, value] of Object.entries(saved))
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  },
+);
+
+describe("linuxAclGrant", () => {
+  it("names the file whose named entry gives anyone else effective access", () => {
+    const base = "# file: /x\nuser::rwx\ngroup::r-x\nmask::r-x\nother::---\ndefault:user:bob:rwx\n";
+    expect(linuxAclGrant(base, "ada")).toBeUndefined();
+    expect(linuxAclGrant(`${base}user:bob:---\n`, "ada")).toBeUndefined();
+    expect(linuxAclGrant(`${base}user:ada:rwx\n`, "ada")).toBeUndefined();
+    expect(linuxAclGrant(`${base}user:bob:rwx\t\t#effective:---\n`, "ada")).toBeUndefined();
+    expect(linuxAclGrant(`${base}group:staff:r-x\n`, "ada")).toBe("/x");
+    const two = "# file: /a\nuser::rwx\n\n# file: /a/b\nuser:bob:--x\n";
+    expect(linuxAclGrant(two, "ada")).toBe("/a/b");
   });
 });

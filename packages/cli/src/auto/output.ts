@@ -10,7 +10,12 @@ import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
-import { aclLetsOthersIn, makePrivate, privateCacheFolder } from "../utils/privateCacheFolder.js";
+import {
+  aclLetsOthersIn,
+  aclsReadable,
+  makePrivate,
+  privateCacheFolder,
+} from "../utils/privateCacheFolder.js";
 import { Refused } from "./refused.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
@@ -105,7 +110,7 @@ export function workFolder(project: string, dir: string, { make = false } = {}):
   if (isWithinProjectRoot(project, dir))
     return make ? folderIn(project, dir) : linkFree(project, dir);
   const inProject = join(project, ".hyperframes", "auto");
-  if (!checkable())
+  if (!verifiesOutsideFolders())
     throw new Refused(
       `${dir} is outside the project; on this system Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`,
     );
@@ -118,9 +123,9 @@ export function workFolder(project: string, dir: string, { make = false } = {}):
   return found;
 }
 
-// Only Linux can tell that a folder outside the project is the person's alone: stock macOS cannot report a failed
-// access-list read, and Windows permissions are not checked.
-const checkable = (): boolean => process.platform === "linux";
+// Only Linux with readable access lists can tell that a folder outside the project is the person's alone: stock macOS
+// cannot report a failed access-list read, and Windows permissions are not checked.
+export const verifiesOutsideFolders = aclsReadable;
 
 /** `dir` on the checked real path `real` of base `named`, given by either name, with no link below the base. */
 function onRealBase(named: string, real: string, dir: string): string | undefined {

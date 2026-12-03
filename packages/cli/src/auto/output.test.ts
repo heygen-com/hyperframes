@@ -18,7 +18,14 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, wordsOf } from "./clip.js";
-import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
+import {
+  copyRealTree,
+  folderIn,
+  makeFile,
+  verifiesOutsideFolders,
+  workFolder,
+  writeProjectFile,
+} from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -31,6 +38,13 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   let outside: string;
   let work: string;
   const kept = () => readFileSync(join(outside, "kept.txt"), "utf8");
+  // A folder outside the project is taken only where it can be shown to be the person's alone (Linux with getfacl).
+  const verified = verifiesOutsideFolders();
+  const itVerified = it.runIf(verified);
+  const here = <T extends [string, ...unknown[]]>(rows: T[]): T[] =>
+    rows.filter(
+      ([name]) => verified || name.includes("in the project") || name.includes("project under"),
+    );
   const state = () => ({ project, library: join(dir, "library"), clip: "clip.mp4", run_id: "r" });
 
   beforeEach(() => {
@@ -191,11 +205,14 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     ["its grandparent, outside the project", () => linked(join(dir, "far"), "f/x/auto")],
   ];
 
-  it.each(REFUSED)("a link at %s: resume refuses before reading the state", async (_, plant) => {
-    await expect(Work.open(plant(), undefined, project)).rejects.toThrow(/is a link/);
-  });
+  it.each(here(REFUSED))(
+    "a link at %s: resume refuses before reading the state",
+    async (_, plant) => {
+      await expect(Work.open(plant(), undefined, project)).rejects.toThrow(/is a link/);
+    },
+  );
 
-  it.each(REFUSED)(
+  it.each(here(REFUSED))(
     "a link at %s: create refuses and writes nothing through it",
     async (_, plant) => {
       await expect(Work.create(plant(), state())).rejects.toThrow(/is a link/);
@@ -234,7 +251,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     ],
   ];
 
-  it.each(ACCEPTED)("%s is used for create and resume", async (_, place) => {
+  it.each(here(ACCEPTED))("%s is used for create and resume", async (_, place) => {
     const [folder, root] = place();
     await Work.create(folder, { ...state(), project: root });
     expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
@@ -256,31 +273,37 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     },
   );
 
-  it("Auto's private cache folder is made open to the person alone", async () => {
+  itVerified("Auto's private cache folder is made open to the person alone", async () => {
     tempAt(join(dir, "t"));
     await Work.create(join(dir, "home", ".hyperframes", "auto", "r1"), state());
     expect(lstatSync(join(dir, "home", ".hyperframes", "auto")).mode & 0o077).toBe(0);
   });
 
-  it("a temp folder named through a link is used by its real path, the one Auto reads and writes", async () => {
-    const real = folderOf(join(dir, "real-temp"), 0o700);
-    const open = folderOf(join(dir, "open"), 0o777);
-    symlinkSync(real, join(open, "temp"));
-    process.env.TMPDIR = join(open, "temp");
-    const made = await Work.create(join(open, "temp", "r1"), state());
-    expect(made.dir).toBe(join(realpathSync(real), "r1"));
-    expect((await Work.open(join(open, "temp", "r1"), undefined, project)).dir).toBe(made.dir);
-  });
+  itVerified(
+    "a temp folder named through a link is used by its real path, the one Auto reads and writes",
+    async () => {
+      const real = folderOf(join(dir, "real-temp"), 0o700);
+      const open = folderOf(join(dir, "open"), 0o777);
+      symlinkSync(real, join(open, "temp"));
+      process.env.TMPDIR = join(open, "temp");
+      const made = await Work.create(join(open, "temp", "r1"), state());
+      expect(made.dir).toBe(join(realpathSync(real), "r1"));
+      expect((await Work.open(join(open, "temp", "r1"), undefined, project)).dir).toBe(made.dir);
+    },
+  );
 
-  it("a refused folder, and a work folder in the temp folder, leave the cache folder alone", async () => {
-    const shared = join("/tmp", `${basename(dir)}-shared`, "auto");
-    await expect(Work.create(shared, state())).rejects.toThrow(/outside a private folder/);
-    await Work.create(join(dir, "elsewhere", "auto"), state());
-    await Work.open(join(dir, "elsewhere", "auto"), undefined, project);
-    expect(existsSync(join(dir, "home", ".hyperframes"))).toBe(false);
-  });
+  itVerified(
+    "a refused folder, and a work folder in the temp folder, leave the cache folder alone",
+    async () => {
+      const shared = join("/tmp", `${basename(dir)}-shared`, "auto");
+      await expect(Work.create(shared, state())).rejects.toThrow(/outside a private folder/);
+      await Work.create(join(dir, "elsewhere", "auto"), state());
+      await Work.open(join(dir, "elsewhere", "auto"), undefined, project);
+      expect(existsSync(join(dir, "home", ".hyperframes"))).toBe(false);
+    },
+  );
 
-  it("a cache folder others can read is not taken on resume", async () => {
+  itVerified("a cache folder others can read is not taken on resume", async () => {
     tempAt(join(dir, "t"));
     mkdirSync(join(dir, "home", ".hyperframes"), { mode: 0o700 });
     const cache = folderOf(join(dir, "home", ".hyperframes", "auto"), 0o755);
@@ -290,7 +313,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     );
   });
 
-  it("a named cache folder is the one made, written and reopened", async () => {
+  itVerified("a named cache folder is the one made, written and reopened", async () => {
     tempAt(join(dir, "t"));
     process.env.HYPERFRAMES_CACHE_DIR = folderOf(join(dir, "named"), 0o700);
     const made = await Work.create(join(dir, "named", "auto", "r1"), state());
@@ -298,33 +321,39 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect((await Work.open(made.dir, undefined, project)).dir).toBe(made.dir);
   });
 
-  it("a cache folder that cannot be made where it was found is refused, not swapped for another", async () => {
-    tempAt(join(dir, "t"));
-    process.env.HYPERFRAMES_CACHE_DIR = folderOf(join(dir, "named"), 0o700);
-    writeFileSync(join(dir, "named", "auto"), "");
-    chmodSync(join(dir, "named", "auto"), 0o600);
-    await expect(Work.create(join(dir, "named", "auto", "r1"), state())).rejects.toThrow(
-      /outside a private folder/,
-    );
-    expect(existsSync(join(dir, "home", ".hyperframes", "auto"))).toBe(false);
-  });
+  itVerified(
+    "a cache folder that cannot be made where it was found is refused, not swapped for another",
+    async () => {
+      tempAt(join(dir, "t"));
+      process.env.HYPERFRAMES_CACHE_DIR = folderOf(join(dir, "named"), 0o700);
+      writeFileSync(join(dir, "named", "auto"), "");
+      chmodSync(join(dir, "named", "auto"), 0o600);
+      await expect(Work.create(join(dir, "named", "auto", "r1"), state())).rejects.toThrow(
+        /outside a private folder/,
+      );
+      expect(existsSync(join(dir, "home", ".hyperframes", "auto"))).toBe(false);
+    },
+  );
 
-  it("an unusable HYPERFRAMES_CACHE_DIR does not stop a work folder in the temp folder", async () => {
-    writeFileSync(join(dir, "cache-file"), "");
-    process.env.HYPERFRAMES_CACHE_DIR = join(dir, "cache-file");
-    const made = await Work.create(join(dir, "elsewhere", "auto"), state());
-    expect((await Work.open(made.dir, undefined, project)).dir).toBe(made.dir);
-  });
+  itVerified(
+    "an unusable HYPERFRAMES_CACHE_DIR does not stop a work folder in the temp folder",
+    async () => {
+      writeFileSync(join(dir, "cache-file"), "");
+      process.env.HYPERFRAMES_CACHE_DIR = join(dir, "cache-file");
+      const made = await Work.create(join(dir, "elsewhere", "auto"), state());
+      expect((await Work.open(made.dir, undefined, project)).dir).toBe(made.dir);
+    },
+  );
 
   it("a temp folder that is not a folder is not a base", () => {
     writeFileSync(join(dir, "temp-file"), "");
     process.env.TMPDIR = join(dir, "temp-file");
     expect(() => workFolder(project, join(dir, "temp-file", "auto"))).toThrow(
-      /outside a private folder/,
+      /is outside the project/,
     );
   });
 
-  it("a cache folder reached through a link is used by its real path", async () => {
+  itVerified("a cache folder reached through a link is used by its real path", async () => {
     tempAt(join(dir, "t"));
     folderOf(join(dir, "real"), 0o700);
     symlinkSync(join(dir, "real"), join(dir, "named"));
@@ -337,7 +366,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   });
 
   const setfacl = spawnSync("setfacl", ["--version"]).status === 0;
-  it.skipIf(process.platform !== "linux" || !setfacl)(
+  it.skipIf(!verified || !setfacl)(
     "a temp folder whose access list lets another account in is not a base; inherited defaults alone are fine",
     () => {
       const temp = tempAt(join(dir, "acl"));
@@ -348,7 +377,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     },
   );
 
-  it.skipIf(process.platform !== "linux" || !setfacl)(
+  it.skipIf(!verified || !setfacl)(
     "a cache folder whose real path runs through a folder with an access list for others is refused, unmade",
     async () => {
       tempAt(join(dir, "t"));
@@ -385,8 +414,8 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
 
   it.each(NOT_PRIVATE)("%s: create and resume refuse it, making nothing", async (_, place) => {
     const folder = place();
-    await expect(Work.create(folder, state())).rejects.toThrow(/outside a private folder/);
-    await expect(Work.open(folder, undefined, project)).rejects.toThrow(/outside a private folder/);
+    await expect(Work.create(folder, state())).rejects.toThrow(/is outside the project/);
+    await expect(Work.open(folder, undefined, project)).rejects.toThrow(/is outside the project/);
     expect(existsSync(folder)).toBe(false);
   });
 
@@ -427,6 +456,6 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     const made = await Work.create(work, state());
     await made.write("plan-ask.json", "{}");
     await made.noted({ k: "note" });
-    expect((await Work.open(work)).state.project).toBe(project);
+    expect((await Work.open(work, undefined, project)).state.project).toBe(project);
   });
 });
