@@ -229,12 +229,40 @@ function publish(identity: Identity): { record: Identity; created: boolean } {
       linkSync(temporary, final);
       created = true;
     } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      const code = errorCode(error);
+      if (code && NO_HARD_LINK_CODES.has(code)) created = createExclusively(final, identity);
+      else if (code !== "EEXIST") throw error;
     }
   } finally {
     unlinkSync(temporary);
   }
   return { record: readIdentity(final), created };
+}
+
+// exFAT/FAT32 and some network shares cannot hard-link; an exclusive create keeps first-writer-wins.
+const NO_HARD_LINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"]);
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+function createExclusively(final: string, identity: Identity): boolean {
+  let fd: number;
+  try {
+    fd = openSync(final, "wx", 0o600);
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") return false;
+    throw error;
+  }
+  try {
+    writeFileSync(fd, JSON.stringify(identity) + "\n");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return true;
 }
 
 function writableRegistry(root: string, create: boolean): string {
@@ -266,9 +294,8 @@ function mergeRootIdentities(snapshot: IdentitySnapshot, root: string): void {
   const registry = registryPath(root, false);
   if (!registry) return;
   for (const name of readdirSync(registry)) {
-    if (/^\..+\.tmp$/.test(name)) continue;
-    if (!/^[a-f0-9]{64}\.json$/.test(name))
-      throw new RenderIdentityError("Unknown identity record");
+    // Only record-shaped names are identities; OS litter (.DS_Store, Thumbs.db) and staging files are not.
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
     const record = readIdentity(join(registry, name));
     snapshot.reservedIds.add(record.id);
     if (record.root !== root) {

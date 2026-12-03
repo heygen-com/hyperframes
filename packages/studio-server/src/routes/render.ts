@@ -23,11 +23,7 @@ import { parseRenderRange } from "../helpers/renderRange.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
 import { directoryZipResponse } from "../helpers/renderZipStream.js";
 import { contentDispositionHeader } from "../helpers/contentDisposition.js";
-import {
-  RenderIdentityError,
-  RenderIdentityStore,
-  type RenderOwner,
-} from "../helpers/renderIdentityStore.js";
+import { RenderIdentityStore, type RenderOwner } from "../helpers/renderIdentityStore.js";
 import {
   buildRenderDeletionPlan,
   checkedRenderOutput,
@@ -126,11 +122,13 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
   const cancellingJobs = new Set<RenderJobState>();
   const CANCEL_SETTLE_MS = 45_000;
   const identities = new RenderIdentityStore(async () => {
-    return (await adapter.listProjects()).map((project) => {
+    // An unsafe sibling root is left out rather than failing every project; the
+    // routes still refuse the root of the project a request targets.
+    return (await adapter.listProjects()).flatMap((project) => {
       const root = adapter.rendersDir(project);
-      if (!isLinkFreeWithinProject(renderRootAnchor(project.dir, root), root))
-        throw new RenderIdentityError("forbidden", 403);
-      return root;
+      if (isLinkFreeWithinProject(renderRootAnchor(project.dir, root), root)) return [root];
+      console.warn(`[studio-server] skipping unsafe render root for project ${project.id}`);
+      return [];
     });
   });
 
