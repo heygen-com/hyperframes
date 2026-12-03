@@ -11,6 +11,7 @@ import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
 import { UNSAID } from "./numbers.js";
 import { NO_MAIN } from "./textNull.js";
+import { filledAfter } from "./pageKept.js";
 import { cutOutOf } from "./plan.js";
 import { pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
@@ -211,7 +212,7 @@ async function runSteps(
     await Promise.all(waits);
     // An effect taken out as its values were written leaves its seconds to be filled, once every part is placed.
     const takenOut = [...left.values()].some(
-      (reason) => reason.startsWith(UNSAID) || reason.startsWith(NO_MAIN),
+      (reason) => reason.startsWith(UNSAID) || reason.startsWith(NO_MAIN) || filledAfter(reason),
     );
     if (noCutout.length || takenOut) {
       for (const { id, reason } of noCutout) left.set(id, reason);

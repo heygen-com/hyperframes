@@ -1,5 +1,6 @@
 // Steps parts, place and cutout: the plan checked and cut into the parts each fit takes; a fit checked and its effects put
 // live on the timeline; a cut-out put in place under its effect.
+import { countedLeft, hiddenIn, ownWordsLeft, seriesRepeats } from "./pageKept.js";
 import { readFile } from "node:fs/promises";
 import { copyOver } from "./output.js";
 import { type Clip, cutOf, sheet, tiled, between } from "./clip.js";
@@ -453,14 +454,18 @@ export async function placeStep(
     wrong = checkedRows(clip, placed);
   }
   if (wrong.length && !last) throw new Refused(wrong.join("\n"));
+  const kept = await templateKept(work, file, made, placed);
+  placed = kept.placed;
+  if (kept.out.size) await saidMended(work, kept.out, rows);
+  const takenOff = new Map([...takenOut, ...kept.out]);
   const out: Omit<Placing, "layers"> = {
     placed: [],
     cutouts: [],
     dropped: placed
-      .filter((p) => takenOut.has(p.id) && (!again || p.id === again))
-      .map((p) => ({ id: p.id, reason: takenOut.get(p.id) ?? "" })),
+      .filter((p) => takenOff.has(p.id) && (!again || p.id === again))
+      .map((p) => ({ id: p.id, reason: takenOff.get(p.id) ?? "" })),
   };
-  placed = placed.filter((p) => !takenOut.has(p.id));
+  placed = placed.filter((p) => !takenOff.has(p.id));
   const waiting = new Set(
     cutOutOf(placed)
       .filter((p) => !hasCutout(work, p))
@@ -481,6 +486,34 @@ export async function placeStep(
     }
   }
   return { ...out, layers: await remember(work, out) };
+}
+
+/** What the answer still leaves of the templates' own, put right: words and figures hidden where the effect says
+ * enough without them, and the effects to take off where it does not, by id with why. */
+async function templateKept(
+  work: Work,
+  file: string,
+  made: JsonObject[],
+  placed: Placed[],
+): Promise<{ placed: Placed[]; out: Map<string, string> }> {
+  const said = saidNumbers(await work.words());
+  const hide = new Map<string, string[]>();
+  const out = new Map<string, string>();
+  for (const p of placed) {
+    for (const kept of [ownWordsLeft(p), countedLeft(p, said)]) {
+      if (kept.out && !out.has(p.id)) out.set(p.id, kept.out);
+      if (kept.hide.length) hide.set(p.id, [...(hide.get(p.id) ?? []), ...kept.hide]);
+    }
+  }
+  let now = placed;
+  if (hide.size) {
+    const rows = hiddenIn(made, placed, hide);
+    made.splice(0, made.length, ...rows);
+    await work.write(file, made);
+    now = (await placements(made, work)).made;
+  }
+  for (const [id, why] of seriesRepeats(now.filter((p) => !out.has(p.id)))) out.set(id, why);
+  return { placed: now, out };
 }
 
 /** Each effect taken out once its values were written, told beside the plan's own mending. */

@@ -4,6 +4,7 @@ import { Refused } from "./refused.js";
 import { compose, ComposeError } from "./compose.js";
 import { isObject, type Json, type JsonObject, listOf, numberText } from "./json.js";
 import { type Effect, holds, reads } from "./library.js";
+import { PAGE_LEFT } from "./pageText.js";
 import { lastsWithin, onGrid } from "./grid.js";
 import { mixed, type Placed, planWrong } from "./plan.js";
 import { noFingers } from "./said.js";
@@ -185,7 +186,9 @@ export function check(p: Placed, clip: Clip): string[] {
     );
     return [
       ...emptied,
-      ...told(effect, made.notes).filter((n) => n.startsWith(LEFT) || n.startsWith("slot ")),
+      ...told(effect, made.notes).filter(
+        (n) => n.startsWith(LEFT) || n.startsWith(PAGE_LEFT) || n.startsWith("slot "),
+      ),
     ];
   } catch (err) {
     if (err instanceof ComposeError || err instanceof SoundError) return [err.message];
