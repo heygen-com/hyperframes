@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, sep } from "node:path";
 import {
@@ -17,9 +17,9 @@ function fileInTheWay(dir: string, root: string): string | undefined {
   let at = root;
   for (const name of ["", ...relative(root, dir).split(sep).filter(Boolean)]) {
     at = join(at, name);
-    const stat = lstatSync(at, { throwIfNoEntry: false });
+    const stat = statSync(at, { throwIfNoEntry: false });
     if (!stat) return undefined;
-    if (!stat.isDirectory() && !stat.isSymbolicLink()) return at;
+    if (!stat.isDirectory()) return at;
   }
   return undefined;
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +32,25 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(privateCacheProblem("models")).toBe(
         `${file} is a file, not a folder. Move it aside to turn this on.`,
       );
+    });
+
+    it("names ~/.hyperframes when it is a link to a file", () => {
+      const dir = home();
+      const target = join(dir, "elsewhere");
+      writeFileSync(target, "not a folder", { mode: 0o644 });
+      symlinkSync(target, join(dir, ".hyperframes"));
+      expect(privateCacheFolder("models")).toBeUndefined();
+      expect(privateCacheProblem("models")).toBe(
+        `${join(dir, ".hyperframes")} is a file, not a folder. Move it aside to turn this on.`,
+      );
+    });
+
+    it("follows ~/.hyperframes when it is a link to a private folder", () => {
+      const dir = home();
+      const target = join(dir, "real-cache");
+      mkdirSync(target, { mode: 0o700 });
+      symlinkSync(target, join(dir, ".hyperframes"));
+      expect(privateCacheProblem("models")).toBeUndefined();
     });
 
     it("has no problem with a private ~/.hyperframes folder", () => {
