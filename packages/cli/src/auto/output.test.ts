@@ -38,7 +38,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   let outside: string;
   let work: string;
   const kept = () => readFileSync(join(outside, "kept.txt"), "utf8");
-  // A folder outside the project is taken only where it can be shown to be the person's alone (Linux with getfacl).
+  // A folder outside the project is taken only where the mode shows it is the person's alone (Linux).
   const verified = verifiesOutsideFolders();
   const itVerified = it.runIf(verified);
   const here = <T extends [string, ...unknown[]]>(rows: T[]): T[] =>
@@ -353,6 +353,39 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     );
   });
 
+  itVerified(
+    "the refusal names Auto's cache folder only when that folder passes the same check",
+    () => {
+      tempAt(join(dir, "t"));
+      mkdirSync(join(dir, "home", ".hyperframes"), { mode: 0o700 });
+      const cache = join(dir, "home", ".hyperframes", "auto");
+      const refusal = () => {
+        try {
+          workFolder(project, join(dir, "plain", "auto"));
+        } catch (error) {
+          return (error as Error).message;
+        }
+      };
+      expect(refusal()).toContain(`or in ${cache}.`);
+      chmodSync(join(dir, "home", ".hyperframes"), 0o777);
+      expect(refusal()).not.toContain(cache);
+      expect(refusal()).toContain(join(project, ".hyperframes", "auto"));
+    },
+  );
+
+  itVerified("a base path that cannot be looked at is refused plainly, not with its error", () => {
+    const temp = tempAt(join(dir, "t"));
+    writeFileSync(join(temp, "file"), "");
+    let thrown: unknown;
+    try {
+      workFolder(project, join(temp, "file", "sub", "r1"), { make: true });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Refused);
+    expect((thrown as Error).message).toMatch(/outside a private folder of yours/);
+  });
+
   itVerified("a cache folder reached through a link is used by its real path", async () => {
     tempAt(join(dir, "t"));
     folderOf(join(dir, "real"), 0o700);
@@ -367,7 +400,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
 
   const setfacl = spawnSync("setfacl", ["--version"]).status === 0;
   it.skipIf(!verified || !setfacl)(
-    "a temp folder whose access list lets another account in is not a base; inherited defaults alone are fine",
+    "a temp folder whose access list names another account is not a base (its mode shows it); defaults alone are fine",
     () => {
       const temp = tempAt(join(dir, "acl"));
       spawnSync("setfacl", ["-d", "-m", "u:nobody:rwx", temp]);
@@ -378,14 +411,18 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   );
 
   it.skipIf(!verified || !setfacl)(
-    "a cache folder whose real path runs through a folder with an access list for others is refused, unmade",
+    "a cache folder whose real path runs through a folder another account may write is refused, unmade",
     async () => {
       tempAt(join(dir, "t"));
       const shared = folderOf(join(dir, "shared"), 0o700);
       mkdirSync(join(shared, "inner", "real"), { recursive: true, mode: 0o700 });
       symlinkSync(join(shared, "inner", "real"), join(dir, "named"));
-      spawnSync("setfacl", ["-m", "u:nobody:r-x", shared]);
       process.env.HYPERFRAMES_CACHE_DIR = join(dir, "named");
+      spawnSync("setfacl", ["-m", "u:nobody:r-x", shared]);
+      const made = await Work.create(join(dir, "named", "auto", "r1"), state());
+      rmSync(join(shared, "inner", "real", "auto"), { recursive: true });
+      expect(made.dir).toBe(join(realpathSync(shared), "inner", "real", "auto", "r1"));
+      spawnSync("setfacl", ["-m", "u:nobody:rwx", shared]);
       await expect(Work.create(join(dir, "named", "auto", "r1"), state())).rejects.toThrow(
         /outside a private folder/,
       );

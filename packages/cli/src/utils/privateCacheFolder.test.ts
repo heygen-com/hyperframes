@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  realpathSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -12,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { linuxAclGrant, privateCacheFolder, privateCacheProblem } from "./privateCacheFolder.js";
+import { privateCacheFolder, privateCacheProblem } from "./privateCacheFolder.js";
 
 describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
   let home: string;
@@ -41,7 +42,7 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
     expect(privateCacheFolder("models")?.dir).toBe(folder);
   });
 
-  it("is given under folders whose names getfacl prints raw or escaped", () => {
+  it("is given under folders with non-ASCII or newline names", () => {
     const odd = join(home, "café", "new\nline");
     mkdirSync(join(odd, ".hyperframes"), { recursive: true, mode: 0o700 });
     process.env.HOME = odd;
@@ -79,91 +80,98 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
   });
 });
 
-describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version"]).status !== 0)(
-  "a cache folder an access list opens",
-  () => {
-    it("is named in the problem, which says chmod does not clear it", () => {
-      const home = mkdtempSync(join(tmpdir(), "hf-cache-home-"));
-      const env = {
-        HOME: process.env.HOME,
-        HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
-      };
-      process.env.HOME = home;
-      delete process.env.HYPERFRAMES_CACHE_DIR;
-      try {
-        mkdirSync(join(home, ".hyperframes", "catalog"), { recursive: true, mode: 0o700 });
-        spawnSync("setfacl", ["-m", "u:nobody:r-x", join(home, ".hyperframes")]);
-        expect(privateCacheFolder("catalog")).toBeUndefined();
-        const problem = privateCacheProblem("catalog");
-        expect(problem).toContain(`${join(home, ".hyperframes")} has an access list`);
-        expect(problem).not.toContain("chmod 700");
-        symlinkSync(home, `${home}-alias`);
-        process.env.HOME = `${home}-alias`;
-        expect(privateCacheProblem("catalog")).toContain(
-          `${join(realpathSync(home), ".hyperframes")} has an access list`,
-        );
-      } finally {
-        rmSync(`${home}-alias`, { force: true });
-        for (const [name, value] of Object.entries(env))
-          if (value === undefined) delete process.env[name];
-          else process.env[name] = value;
-        rmSync(home, { recursive: true, force: true });
-      }
-    });
-  },
-);
+const acls =
+  process.platform === "linux" &&
+  spawnSync("setfacl", ["--version"]).status === 0 &&
+  spawnSync("getfacl", ["--version"]).status === 0;
+const listOf = (folder: string) =>
+  spawnSync("getfacl", ["-p", folder], { encoding: "utf8" }).stdout;
 
-describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version"]).status !== 0)(
-  "a new cache folder under a folder whose default access list names another account",
-  () => {
-    it("is made, closed to that account, and given", () => {
-      const home = mkdtempSync(join(tmpdir(), "hf-cache-home-"));
-      const saved = {
-        HOME: process.env.HOME,
-        HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
-      };
-      process.env.HOME = home;
-      delete process.env.HYPERFRAMES_CACHE_DIR;
-      try {
-        mkdirSync(join(home, ".hyperframes"), { mode: 0o700 });
-        spawnSync("setfacl", ["-d", "-m", "u:nobody:rwx", join(home, ".hyperframes")]);
-        const folder = join(home, ".hyperframes", "models");
-        expect(privateCacheFolder("models", { create: true })?.dir).toBe(folder);
-        expect(lstatSync(folder).mode & 0o077).toBe(0);
-      } finally {
-        for (const [name, value] of Object.entries(saved))
-          if (value === undefined) delete process.env[name];
-          else process.env[name] = value;
-        rmSync(home, { recursive: true, force: true });
-      }
-    });
-  },
-);
-
-describe("linuxAclGrant", () => {
-  const block = (file: string, extra = "") =>
-    `# file: ${file}\nuser::rwx\ngroup::r-x\nmask::r-x\nother::---\n${extra}`;
-  it("names the file whose named entry gives another account effective access", () => {
-    const base = block("/x", "default:user:7:rwx\n");
-    expect(linuxAclGrant(base, "1000", ["/x"])).toBeNull();
-    expect(linuxAclGrant(`${base}user:7:---\n`, "1000", ["/x"])).toBeNull();
-    expect(linuxAclGrant(`${base}user:1000:rwx\n`, "1000", ["/x"])).toBeNull();
-    expect(linuxAclGrant(`${base}user:7:rwx\t\t#effective:---\n`, "1000", ["/x"])).toBeNull();
-    expect(linuxAclGrant(`${base}group:50:r-x\n`, "1000", ["/x"])).toBe("/x");
-    const two = `${block("/a")}\n${block("/a/b", "user:7:--x\n")}`;
-    expect(linuxAclGrant(two, "1000", ["/a/b", "/a"])).toBe("/a/b");
+// Linux caps every named access-list entry by the group bits (the mask), so the mode alone decides. Skipped without the
+// acl tools.
+describe.skipIf(!acls)("access lists on Linux, capped by the mode", () => {
+  let home: string;
+  const saved = {
+    HOME: process.env.HOME,
+    HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
+  };
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "hf-cache-acl-"));
+    process.env.HOME = home;
+    delete process.env.HYPERFRAMES_CACHE_DIR;
+    mkdirSync(join(home, ".hyperframes"), { mode: 0o700 });
+  });
+  afterEach(() => {
+    for (const [name, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    rmSync(home, { recursive: true, force: true });
   });
 
-  it("is unknown unless every folder asked about has a complete list", () => {
-    expect(linuxAclGrant("", "1000", ["/x"])).toBeUndefined();
-    expect(linuxAclGrant(block("/x"), "1000", ["/x", "/"])).toBeUndefined();
-    expect(linuxAclGrant("# file: /x\nuser::rwx\ngroup::r-x\n", "1000", ["/x"])).toBeUndefined();
+  it("a named entry shows in the mode; the hint's chmod 700 leaves it no access", () => {
+    const folder = join(home, ".hyperframes", "catalog");
+    mkdirSync(folder, { mode: 0o700 });
+    spawnSync("setfacl", ["-m", "u:nobody:rwx", folder]);
+    expect(lstatSync(folder).mode & 0o070).toBe(0o070);
+    expect(privateCacheFolder("catalog")).toBeUndefined();
+    expect(privateCacheProblem("catalog")).toContain(`chmod 700 '${folder}'`);
+    chmodSync(folder, 0o700);
+    expect(listOf(folder)).toMatch(/^user:nobody:rwx\s+#effective:---$/m);
+    expect(privateCacheFolder("catalog")?.dir).toBe(folder);
   });
 
-  it("reads the names getfacl escapes", () => {
-    const odd = "/a b/café/new\nline/back\\slash/\\012";
-    const listed = block("/a b/café/new\\012line/back\\\\slash/\\\\012", "user:7:r-x\n");
-    expect(linuxAclGrant(block("/caf\\303\\251"), "1000", ["/café"])).toBeNull();
-    expect(linuxAclGrant(listed, "1000", [odd])).toBe(odd);
+  it("a folder made under a default entry for another account gets mask --- and is given", () => {
+    spawnSync("setfacl", ["-d", "-m", "u:nobody:rwx", join(home, ".hyperframes")]);
+    const folder = join(home, ".hyperframes", "models");
+    expect(privateCacheFolder("models", { create: true })?.dir).toBe(folder);
+    expect(lstatSync(folder).mode & 0o077).toBe(0);
+    expect(listOf(folder)).toMatch(/^mask::---$/m);
+  });
+
+  it("a folder above that another account may only read is fine; one it may write is refused", () => {
+    const root = join(home, ".hyperframes");
+    mkdirSync(join(root, "catalog"), { mode: 0o700 });
+    spawnSync("setfacl", ["-m", "u:nobody:r-x", root]);
+    expect(privateCacheFolder("catalog")?.dir).toBe(join(root, "catalog"));
+    spawnSync("setfacl", ["-m", "u:nobody:rwx", root]);
+    expect(privateCacheFolder("catalog")).toBeUndefined();
+    expect(privateCacheProblem("catalog")).toContain(`chmod go-w '${root}'`);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a refused cache folder", () => {
+  let home: string;
+  const saved = {
+    HOME: process.env.HOME,
+    HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
+  };
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "hf-cache-refused-"));
+    process.env.HOME = home;
+    delete process.env.HYPERFRAMES_CACHE_DIR;
+  });
+  afterEach(() => {
+    for (const [name, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("is checked before anything is made, and nothing already there is removed", () => {
+    const root = join(home, ".hyperframes");
+    mkdirSync(join(root, "models"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(root, "models", "theirs.bin"), "kept");
+    chmodSync(home, 0o777);
+    expect(privateCacheFolder("models", { create: true })).toBeUndefined();
+    expect(privateCacheFolder("catalog", { create: true })).toBeUndefined();
+    expect(readFileSync(join(root, "models", "theirs.bin"), "utf8")).toBe("kept");
+    expect(existsSync(join(root, "catalog"))).toBe(false);
+  });
+
+  it("whose path cannot be looked at gives no folder and a plain hint, never a throw", () => {
+    symlinkSync(join(home, "loop"), join(home, "loop"));
+    process.env.HOME = join(home, "loop");
+    expect(privateCacheFolder("catalog", { create: true })).toBeUndefined();
+    expect(privateCacheProblem("catalog")).toMatch(/not a usable folder.*HYPERFRAMES_CACHE_DIR/);
   });
 });

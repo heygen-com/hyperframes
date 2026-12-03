@@ -10,12 +10,7 @@ import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
-import {
-  aclLetsOthersIn,
-  aclsReadable,
-  makePrivate,
-  privateCacheFolder,
-} from "../utils/privateCacheFolder.js";
+import { makePrivate, openToOthers, privateCacheFolder } from "../utils/privateCacheFolder.js";
 import { Refused } from "./refused.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
@@ -109,23 +104,38 @@ export async function writeProjectFile(project: string, file: string, text: stri
 export function workFolder(project: string, dir: string, { make = false } = {}): string {
   if (isWithinProjectRoot(project, dir))
     return make ? folderIn(project, dir) : linkFree(project, dir);
-  const inProject = join(project, ".hyperframes", "auto");
-  if (!verifiesOutsideFolders())
-    throw new Refused(
-      `${dir} is outside the project; on this system Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`,
-    );
-  const temp = ownTemp();
-  const found = (temp && onRealBase(tmpdir(), temp, dir)) || inCache(dir, make);
-  if (!found)
-    throw new Refused(
-      `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in ${inProject} or in ${privateCacheFolder("auto")?.dir ?? "Auto's cache folder"}.`,
-    );
-  return found;
+  const base = outsideBase(project, dir, make);
+  if ("refusal" in base) throw new Refused(base.refusal);
+  return base.path;
 }
 
-// Only Linux with readable access lists can tell that a folder outside the project is the person's alone: stock macOS
-// cannot report a failed access-list read, and Windows permissions are not checked.
-export const verifiesOutsideFolders = aclsReadable;
+// Only on Linux does the mode bound every grant (an access list's named entries are capped by the group bits); macOS
+// and Windows access lists are not, so there Auto keeps its work in the project.
+export const verifiesOutsideFolders = (): boolean => process.platform === "linux";
+
+/** `dir` below a base verified by owner and mode alone, or the whole refusal; never throws. */
+function outsideBase(
+  project: string,
+  dir: string,
+  make: boolean,
+): { path: string } | { refusal: string } {
+  const inProject = join(project, ".hyperframes", "auto");
+  if (!verifiesOutsideFolders())
+    return {
+      refusal: `${dir} is outside the project; on this system Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`,
+    };
+  try {
+    const temp = ownTemp();
+    const path = (temp && onRealBase(tmpdir(), temp, dir)) || inCache(dir, make);
+    if (path) return { path };
+  } catch (error) {
+    if (error instanceof Refused) return { refusal: error.message };
+  }
+  const cache = privateCacheFolder("auto")?.dir;
+  return {
+    refusal: `${dir} is outside the project and outside a private folder of yours. Pass --project <folder>, or keep the work folder in ${inProject}${cache ? ` or in ${cache}` : ""}.`,
+  };
+}
 
 /** `dir` on the checked real path `real` of base `named`, given by either name, with no link below the base. */
 function onRealBase(named: string, real: string, dir: string): string | undefined {
@@ -136,7 +146,7 @@ function onRealBase(named: string, real: string, dir: string): string | undefine
 
 /** `dir` in Auto's cache folder, which a new work folder makes private where it was found. */
 function inCache(dir: string, make: boolean): string | undefined {
-  const cache = privateCacheFolder("auto", { aclsRequired: true });
+  const cache = privateCacheFolder("auto");
   if (!cache || !holds(cache.dir, dir) || (make && !makePrivate(cache))) return undefined;
   return existsSync(cache.dir) ? onRealBase(cache.dir, realpathSync(cache.dir), dir) : resolve(dir);
 }
@@ -150,9 +160,6 @@ const linkFree = (base: string, dir: string): string => (refuseLinksBelow(base, 
 function ownTemp(): string | undefined {
   if (!existsSync(tmpdir())) return undefined;
   const temp = realpathSync(tmpdir());
-  const kind = lstatSync(temp);
-  const own = kind.isDirectory() && kind.uid === process.getuid?.() && (kind.mode & 0o077) === 0;
-  return own && !foreignWritablePath(temp, temp) && !aclLetsOthersIn(temp, { aclsRequired: true })
-    ? temp
-    : undefined;
+  const own = lstatSync(temp).isDirectory() && !openToOthers(temp);
+  return own && !foreignWritablePath(temp, temp) ? temp : undefined;
 }
