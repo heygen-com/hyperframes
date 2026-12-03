@@ -25,7 +25,7 @@ function privateFolder(dir: string, root: string, create: boolean): PrivateCache
   }
 }
 
-const openToOthers = (dir: string): boolean => {
+export const openToOthers = (dir: string): boolean => {
   const kind = process.getuid ? lstatSync(dir, { throwIfNoEntry: false }) : undefined;
   return !!kind && (kind.uid !== process.getuid?.() || (kind.mode & 0o077) !== 0);
 };
@@ -52,8 +52,10 @@ export function privateCacheFolder(
 export function privateCacheProblem(name: string): string | undefined {
   if (privateCacheFolder(name)) return undefined;
   const root = join(homedir(), ".hyperframes");
-  const foreign = foreignWritablePath(join(root, name), root) ?? join(root, name);
-  return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w) to turn this on.`;
+  const foreign = foreignWritablePath(join(root, name), root);
+  if (foreign)
+    return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w) to turn this on.`;
+  return `${join(root, name)} can be opened by another user account, or is not yours. Make it yours alone (chmod 700) to turn this on.`;
 }
 
 export function privateCacheFile(folder: PrivateCacheFolder, file: string): string | undefined {

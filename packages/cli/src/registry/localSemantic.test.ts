@@ -18,6 +18,7 @@ import {
   fetchLocalVectors,
   hasLocalVectors,
   isMediaVectorRow,
+  localVectorNames,
   mediaSemanticRanking,
   vectorPairAgrees,
 } from "./localSemantic.js";
@@ -264,6 +265,28 @@ describe("where the catalog vectors are read", () => {
     } finally {
       vi.unstubAllEnvs();
       rmSync(cache, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a catalog folder others can open", () => {
+  it("is neither found nor read", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-home-"));
+    const catalog = join(home, ".hyperframes", "catalog");
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", "");
+    vi.stubEnv("HYPERFRAMES_CATALOG_ARTIFACT_DIR", "");
+    vi.stubEnv("HOME", home);
+    try {
+      mkdirSync(join(home, ".hyperframes"), { mode: 0o700 });
+      mkdirSync(catalog);
+      chmodSync(catalog, 0o755);
+      writeFileSync(join(catalog, "local-vectors.json"), '{"names":["a"]}');
+      writeFileSync(join(catalog, "local-vectors.bin"), "");
+      expect(hasLocalVectors()).toBe(false);
+      expect(localVectorNames(catalog)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

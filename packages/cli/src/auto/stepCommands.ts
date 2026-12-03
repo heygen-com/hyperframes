@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { faultsStep, finishStep, lookStep } from "./look.js";
+import { workFolder } from "./output.js";
 import { readStep } from "./read.js";
 import { Refused } from "./refused.js";
 import { cutoutStep, type Placing, placeStep, partsStep } from "./steps.js";
@@ -68,7 +69,7 @@ async function readOutput(args: StepArgs, status: (message: string) => void): Pr
   try {
     return {
       run_id: work.state.run_id,
-      work: dir,
+      work: work.dir,
       ...(await readStep(work, given(args, "note") ?? "")),
     };
   } finally {
@@ -119,13 +120,14 @@ export async function stepOutput(
 ): Promise<object> {
   if (name === "read") return readOutput(args, status);
   if (name === "place") partOf(args);
-  const dir = resolve(needed(args, "work"));
+  const named = given(args, "project");
+  const project = named ? resolve(named) : undefined;
+  const dir = workFolder(project ?? process.cwd(), resolve(needed(args, "work")));
   if (!existsSync(join(dir, "state.json")))
     throw new StepUsageError(
       `${dir} is not an Auto work folder: run \`hyperframes auto read\` first`,
     );
-  const project = given(args, "project");
-  const work = await Work.open(dir, status, project && resolve(project));
+  const work = await Work.open(dir, status, project);
   try {
     return await onWork(name, args, work);
   } finally {

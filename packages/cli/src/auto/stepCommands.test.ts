@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -18,9 +18,31 @@ describe("stepOutput", () => {
   it("takes a --work that read did not make for the caller's mistake, not the model's", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
     try {
-      await expect(stepOutput("look", { work: dir }, () => {})).rejects.toThrow(StepUsageError);
+      const work = join(dir, ".hyperframes", "auto");
+      mkdirSync(work, { recursive: true });
+      await expect(stepOutput("look", { work, project: dir }, () => {})).rejects.toThrow(
+        StepUsageError,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the --work folder before looking for its state", async () => {
+    const shared = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const temp = process.env.TMPDIR;
+    const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
+    process.env.TMPDIR = privateTemp;
+    try {
+      chmodSync(shared, 0o1777);
+      await expect(
+        stepOutput("look", { work: join(shared, "w"), project: join(shared, "p") }, () => {}),
+      ).rejects.toThrow(/outside a private folder/);
+    } finally {
+      rmSync(privateTemp, { recursive: true, force: true });
+      if (temp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = temp;
+      rmSync(shared, { recursive: true, force: true });
     }
   });
 });

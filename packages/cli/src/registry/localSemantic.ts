@@ -14,11 +14,10 @@
 
 // Vector metadata validation is intentionally defensive at this file boundary.
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { foreignWritablePath } from "@hyperframes/core/cache-dir";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { privateCacheFolder } from "../utils/privateCacheFolder.js";
+import { openToOthers, privateCacheFolder } from "../utils/privateCacheFolder.js";
 
 import { cosine, loadLocalEmbedder } from "./localEmbedder.js";
 import { LOCAL_MODEL_DIMENSIONS, isLocalModelReady } from "./localModel.js";
@@ -82,12 +81,8 @@ const developmentVectorDirectory = () =>
   process.env["HYPERFRAMES_CATALOG_ARTIFACT_DIR"] || undefined;
 
 /** Where the bundled vector set lives, overridable for development. */
-function localVectorDirectory(): string {
-  return (
-    developmentVectorDirectory() ??
-    privateCacheFolder("catalog")?.dir ??
-    join(homedir(), ".hyperframes", "catalog")
-  );
+function localVectorDirectory(): string | undefined {
+  return developmentVectorDirectory() ?? privateCacheFolder("catalog")?.dir;
 }
 
 const writableVectorDirectory = (): string | undefined =>
@@ -95,8 +90,11 @@ const writableVectorDirectory = (): string | undefined =>
 
 function readVectorFile(directory: string, file: string): Buffer {
   const path = join(directory, file);
-  if (!developmentVectorDirectory() && foreignWritablePath(path, directory))
-    throw new Error(`${path} can be changed by another user account`);
+  if (
+    !developmentVectorDirectory() &&
+    (foreignWritablePath(path, directory) || openToOthers(directory))
+  )
+    throw new Error(`${path} can be opened or changed by another user account`);
   return readFileSync(path);
 }
 
@@ -209,21 +207,23 @@ export async function fetchLocalVectors(
   }
 }
 
-export function hasLocalVectors(directory = localVectorDirectory()): boolean {
+export function hasLocalVectors(directory = localVectorDirectory()): directory is string {
   return (
+    directory !== undefined &&
     existsSync(join(directory, "local-vectors.bin")) &&
     existsSync(join(directory, "local-vectors.json"))
   );
 }
 
-function hasMediaVectors(directory = localVectorDirectory()): boolean {
+function hasMediaVectors(directory = localVectorDirectory()): directory is string {
   return (
+    directory !== undefined &&
     existsSync(join(directory, "media-vectors.bin")) &&
     existsSync(join(directory, "media-vectors.json"))
   );
 }
 
-function loadLocalVectors(directory = localVectorDirectory()): LocalVectorSet {
+function loadLocalVectors(directory: string): LocalVectorSet {
   const meta = JSON.parse(
     readVectorFile(directory, "local-vectors.json").toString("utf-8"),
   ) as LocalVectorMetadata;
@@ -244,7 +244,7 @@ function loadLocalVectors(directory = localVectorDirectory()): LocalVectorSet {
   return { names: meta.names, dimensions: meta.dimensions, vectors };
 }
 
-function loadMediaVectors(directory = localVectorDirectory()): LocalVectorSet & {
+function loadMediaVectors(directory: string): LocalVectorSet & {
   rows: MediaVectorRow[];
 } {
   const meta = JSON.parse(

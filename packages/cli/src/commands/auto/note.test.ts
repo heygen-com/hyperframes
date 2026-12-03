@@ -56,7 +56,7 @@ describe("every step after read takes --project <dir>", () => {
     const temp = process.env.TMPDIR;
     const privateTemp = mkdtempSync(join(tmpdir(), "hf-private-"));
     process.env.TMPDIR = privateTemp;
-    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const dir = mkdtempSync(join(privateTemp, "hf-auto-"));
     try {
       writeFileSync(
         join(dir, "state.json"),

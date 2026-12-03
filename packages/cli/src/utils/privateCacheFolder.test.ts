@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { privateCacheFolder } from "./privateCacheFolder.js";
+import { privateCacheFolder, privateCacheProblem } from "./privateCacheFolder.js";
 
 describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
   let home: string;
@@ -29,5 +29,12 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
     expect(privateCacheFolder("models", { create: true })?.dir).toBe(folder);
     expect(lstatSync(folder).mode & 0o077).toBe(0);
     expect(privateCacheFolder("models")?.dir).toBe(folder);
+  });
+
+  it("says why a folder others can open is not used, with the fix that works", () => {
+    const folder = join(home, ".hyperframes", "catalog");
+    mkdirSync(folder);
+    chmodSync(folder, 0o755);
+    expect(privateCacheProblem("catalog")).toMatch(/opened by another user account.*chmod 700/);
   });
 });
