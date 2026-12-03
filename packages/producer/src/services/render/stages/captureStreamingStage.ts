@@ -82,6 +82,7 @@ import {
   withWorkerPageErrors,
 } from "../perfSummary.js";
 import { createStallClock } from "../stallClock.js";
+import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
@@ -384,6 +385,7 @@ export interface CaptureStreamingStageInput {
    * Same append-in-place contract as the disk-capture stage.
    */
   dedupPerfs: CapturePerfSummary[];
+  openAttempt?: OpenStallAttempt;
 }
 
 /** Drain-side safety-net counters for the worker-encode loop (telemetry). */
@@ -818,6 +820,7 @@ export async function runCaptureStreamingStage(
 
   let streamingEncoder: StreamingEncoder | null = null;
   let streamingEncoderClosed = false;
+  input.openAttempt?.();
 
   try {
     streamingEncoder = await spawnCaptureEncoder(
@@ -938,11 +941,6 @@ export async function runCaptureStreamingStage(
         const captureLabel = input.parallelCaptureLabel ?? "worker";
         let watchdogArmed = false;
         const stallController = new AbortController();
-        const forwardParentAbort = () => stallController.abort();
-        if (abortSignal) {
-          if (abortSignal.aborted) stallController.abort();
-          else abortSignal.addEventListener("abort", forwardParentAbort, { once: true });
-        }
         const stallTimeoutMs = resolveCaptureStallTimeoutMs();
         let lastCapturedFrames = 0;
         const quiet = createStallClock();
@@ -964,9 +962,7 @@ export async function runCaptureStreamingStage(
             captureLabel === "BeginFrame",
             cfg,
           );
-        const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
-        const stallTimer = setInterval(() => {
-          if (!watchdogArmed || quiet.idle(pollMs) <= budget()) return;
+        const trip = () => {
           stalled = true;
           const stallErr = new ParallelCaptureStallError({
             variant: "drain",
@@ -978,7 +974,15 @@ export async function runCaptureStreamingStage(
           });
           parallelReorder.abort(stallErr);
           stallController.abort();
+        };
+        const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
+        const stallTimer = setInterval(() => {
+          if (watchdogArmed && quiet.idle(pollMs) > budget()) trip();
         }, pollMs);
+        const attemptSignal = input.openAttempt?.(abortSignal) ?? abortSignal;
+        const cancelOrStall = () => (abortSignal?.aborted ? stallController.abort() : trip());
+        if (attemptSignal?.aborted) cancelOrStall();
+        else attemptSignal?.addEventListener("abort", cancelOrStall, { once: true });
 
         try {
           workerResults = await executeParallelCapture(
@@ -1102,7 +1106,7 @@ export async function runCaptureStreamingStage(
           throw poolFailure(err, probeSession);
         } finally {
           clearInterval(stallTimer);
-          abortSignal?.removeEventListener("abort", forwardParentAbort);
+          attemptSignal?.removeEventListener("abort", cancelOrStall);
         }
         if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
         break;
@@ -1188,6 +1192,7 @@ export async function runCaptureStreamingStage(
           await withinInitBudget(completeDeferredDrawElementInit(session), session);
           assertNotAborted();
           lastBrowserConsole = session.browserConsoleBuffer;
+          input.openAttempt?.();
 
           if (session.workerEncodeEnabled) {
             // Worker-encode pipeline: depth-2. Frame N's in-page Worker encodes
@@ -1286,6 +1291,7 @@ export async function runCaptureStreamingStage(
           resume.from = resume.written;
           resumes++;
           resumed = true;
+          input.openAttempt?.();
         } finally {
           attemptClosed = true;
           // Keep the latest console buffer for success and cleanup-error summaries.
