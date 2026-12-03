@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -79,7 +88,13 @@ describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version
         const problem = privateCacheProblem("catalog");
         expect(problem).toContain(`${join(home, ".hyperframes")} has an access list`);
         expect(problem).not.toContain("chmod 700");
+        symlinkSync(home, `${home}-alias`);
+        process.env.HOME = `${home}-alias`;
+        expect(privateCacheProblem("catalog")).toContain(
+          `${join(realpathSync(home), ".hyperframes")} has an access list`,
+        );
       } finally {
+        rmSync(`${home}-alias`, { force: true });
         for (const [name, value] of Object.entries(env))
           if (value === undefined) delete process.env[name];
           else process.env[name] = value;

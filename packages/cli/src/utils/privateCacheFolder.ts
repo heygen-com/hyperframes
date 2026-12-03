@@ -78,7 +78,7 @@ function ancestry(dir: string): string[] | undefined {
     dirname(from) === from ? [from] : [from, ...up(dirname(from))];
   const named = up(resolve(dir)).filter((at) => lstatSync(at, { throwIfNoEntry: false }));
   try {
-    return [...new Set([...named, ...up(realpathSync(named[0] ?? "/"))])];
+    return [...new Set([...up(realpathSync(named[0] ?? "/")), ...named])];
   } catch {
     return undefined;
   }
