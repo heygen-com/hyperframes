@@ -76,7 +76,7 @@ export async function readStep(
     work.words(),
     work.timed("stills", async () =>
       sheet(
-        await work.small(),
+        clip.path,
         between(0, clip.seconds, Math.max(5, Math.round(clip.seconds / STILL_EVERY))),
         picture,
         5,

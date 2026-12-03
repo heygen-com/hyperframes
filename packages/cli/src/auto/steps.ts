@@ -171,18 +171,20 @@ export async function partsBegun(
   const clip = await work.clip();
   const words = await work.words();
   const motion = await work.motion();
-  const small = await work.small();
   const stills = new Map<string, string[]>();
   await Promise.all(
     made.map(async (p) =>
-      stills.set(p.id, await sheet(small, between(p.start, p.end, 3), work.file(`${p.id}.jpg`), 3)),
+      stills.set(
+        p.id,
+        await sheet(clip.path, between(p.start, p.end, 3), work.file(`${p.id}.jpg`), 3),
+      ),
     ),
   );
   const lights = new Map(
     await Promise.all(
       made.map(
         async (p) =>
-          [p.id, await lightSaid(small, (p.start + p.end) / 2, clip).catch(() => "")] as const,
+          [p.id, await lightSaid(clip.path, (p.start + p.end) / 2, clip).catch(() => "")] as const,
       ),
     ),
   );

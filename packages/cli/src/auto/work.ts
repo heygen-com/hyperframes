@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
 import { selfCommand } from "./cutouts.js";
-import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
+import { type Clip, clipOf, cutsIn, refuse, wordsOf } from "./clip.js";
 import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
@@ -30,7 +30,6 @@ export interface State extends Partial<LibraryVersion> {
 export class Work {
   private clipKept: Clip | null = null;
   private wordsKept: Promise<Word[]> | null = null;
-  private smallKept: Promise<string> | null = null;
   private motionKept: Motion | null = null;
   private readonly handsKept = new Map<string, Promise<Motion>>();
   private readerKept: BodyReader | null = null;
@@ -138,8 +137,7 @@ export class Work {
       }
     }
     const clip = await this.clip();
-    const small = await this.small();
-    const made = await this.timed("heads", () => readHeads(this.reader, small, clip.seconds));
+    const made = await this.timed("heads", () => readHeads(this.reader, clip.path, clip.seconds));
     await this.write("motion.json", made);
     this.motionKept = made;
     return made;
@@ -168,18 +166,10 @@ export class Work {
 
   async shots(): Promise<number[]> {
     if (this.has("cuts.json")) return listOf(await this.json("cuts.json")).map(Number);
-    const small = await this.small();
-    const found = await this.timed("shots", () => cutsIn(small));
+    const clip = await this.clip();
+    const found = await this.timed("shots", () => cutsIn(clip.path));
     await this.write("cuts.json", found);
     return found;
-  }
-
-  small(): Promise<string> {
-    this.smallKept ??= this.clip().then((clip) =>
-      this.timed("small", () => smallOf(clip, this.dir)),
-    );
-    this.smallKept.catch(() => (this.smallKept = null));
-    return this.smallKept;
   }
 
   /** The style preset this run is in, or null. */

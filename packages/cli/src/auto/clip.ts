@@ -139,37 +139,9 @@ export async function wordsOf(
 export const between = (from: number, to: number, count: number): number[] =>
   Array.from({ length: count }, (_, k) => from + ((to - from) / count) * (k + 0.5));
 
-const SMALL_FPS = 10;
-
-/** The clip small and at ten frames a second, for stills, cuts and heads: made once. */
-export async function smallOf(clip: Clip, work: string): Promise<string> {
-  const kept = join(work, "small.mp4");
-  if (isOwnFile(kept)) return kept;
-  await makeFile(kept, (part) =>
-    exec("ffmpeg", [
-      "-v",
-      "error",
-      "-y",
-      "-hwaccel",
-      "auto",
-      "-i",
-      clip.path,
-      "-an",
-      "-vf",
-      `fps=${SMALL_FPS},scale=-2:360`,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-crf",
-      "18",
-      "-g",
-      String(SMALL_FPS),
-      part,
-    ]),
-  );
-  return kept;
-}
+// Cuts are looked for ten times a second: a hard cut is one frame wide at any rate, and a tenth of the frames decode
+// the clip at its own size faster than a smaller copy of it can be written first.
+const CUT_FPS = 10;
 
 /** Pictures side by side, `columns` to a row, as one JPEG. */
 export async function tiled(files: string[], file: string, columns: number): Promise<void> {
@@ -256,14 +228,15 @@ export function cutsOfScores(scored: [number, number][]): number[] {
   return cuts;
 }
 
-export async function cutsIn(small: string): Promise<number[]> {
+/** The cuts in the clip, read from the clip itself. */
+export async function cutsIn(clip: string): Promise<number[]> {
   const { stderr } = await exec("ffmpeg", [
     "-hide_banner",
     "-i",
-    small,
+    clip,
     "-an",
     "-vf",
-    "scale=160:-2,select='gt(scene,0.15)',metadata=print",
+    `fps=${CUT_FPS},scale=160:-2,select='gt(scene,0.15)',metadata=print`,
     "-f",
     "null",
     "-",
@@ -283,7 +256,7 @@ const LIGHT = [6, 10] as const;
 
 /** How light and how busy each part of the picture is in an effect's middle, for where its words go and in which colour. */
 export async function lightSaid(
-  small: string,
+  video: string,
   middle: number,
   clip: { width: number; height: number },
 ): Promise<string> {
@@ -295,7 +268,7 @@ export async function lightSaid(
     "-ss",
     String(round(middle)),
     "-i",
-    small,
+    video,
     "-frames:v",
     "1",
     "-vf",
