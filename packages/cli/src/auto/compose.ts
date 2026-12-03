@@ -98,6 +98,7 @@ function propertiesSet(page: string, params: JsonObject): string {
       CUSTOM_PROPERTY.test(pair[0]) &&
       typeof pair[1] === "string" &&
       PLAIN_CSS_VALUE.test(pair[1]) &&
+      !pair[1].includes("/*") &&
       closed(pair[1]),
   );
   if (!set.length) return page;

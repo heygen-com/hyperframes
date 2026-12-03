@@ -2557,9 +2557,12 @@ async function sendAgainOnceFree(api: Hono, replay: () => Request): Promise<Resp
   return null;
 }
 
+const heldToTheEnd = new WeakSet<object>();
+
 function heldFileAnswer(c: RouteContext, error: unknown) {
   const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code === "EBUSY") return c.json({ error: "file in use", why: "busy" }, 423);
+  if (code === "EBUSY" || heldToTheEnd.has(error as object))
+    return c.json({ error: "file in use", why: "busy" }, 423);
   if (code === "EPERM" || code === "EACCES") {
     return c.json({ error: "permission denied", why: "permission" }, 403);
   }
@@ -2591,7 +2594,10 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const again = await waiting.finally(() => {
       if (heldEdits.get(project) === waiting) heldEdits.delete(project);
     });
-    if (!again) throw held;
+    if (!again) {
+      if (held instanceof Object) heldToTheEnd.add(held);
+      throw held;
+    }
     c.res = again;
   });
 

@@ -627,6 +627,63 @@ globalThis.gsap.to("p", { x: 1 });
     expect(globalTimeline.autoRemoveChildren).toBe(true);
   });
 
+  const scenePage = () =>
+    parseHTML(
+      `<html><head><meta name="hf-scene-parts" content="{}"></head><body><div data-composition-id="scene"><p>x</p></div></body></html>`,
+    ).document;
+  const runningTween = () => ({ totalProgress: () => 0 });
+
+  it("reads each earlier animation a bounded number of times, however many the script starts", () => {
+    const children: object[] = Array.from({ length: 300 }, runningTween);
+    let reads = 0;
+    const counted = (list: object[]) =>
+      new Proxy(list, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    const to = () => {
+      const tween = runningTween();
+      children.push(tween);
+      return tween;
+    };
+    const gsap = {
+      globalTimeline: { autoRemoveChildren: true, getChildren: () => counted([...children]) },
+      to,
+    };
+    const fakeWindow: Record<string, unknown> = { document: scenePage(), __timelines: {}, gsap };
+    const wrapped = wrapScopedCompositionScript(
+      `for (let i = 0; i < 300; i++) gsap.to("p", { x: 1 });`,
+      "scene",
+    );
+    new Function("window", "gsap", wrapped)(fakeWindow, gsap);
+    expect((fakeWindow.__hfSceneAnimations as Record<string, object[]>).scene).toHaveLength(300);
+    // 300 children before and 600 after: a lookup per child stays near 900 reads, a scan per child passes 100,000.
+    expect(reads).toBeLessThanOrEqual(2 * (300 + 600));
+  });
+
+  it("records only what the script started when it also removes or moves an earlier animation", () => {
+    const [first, second, third] = [runningTween(), runningTween(), runningTween()];
+    const children: object[] = [first, second, third];
+    const started = runningTween();
+    const gsap = {
+      globalTimeline: { autoRemoveChildren: true, getChildren: () => [...children] },
+      // As the library does: a kill leaves the timeline, and adding a child again moves it to the end.
+      killFirst: () => void children.splice(children.indexOf(first), 1),
+      addSecondAgain: () => void children.push(...children.splice(children.indexOf(second), 1)),
+      to: () => (children.push(started), started),
+    };
+    const fakeWindow: Record<string, unknown> = { document: scenePage(), __timelines: {}, gsap };
+    const wrapped = wrapScopedCompositionScript(
+      `gsap.killFirst(); gsap.addSecondAgain(); gsap.to("p", { x: 1 });`,
+      "scene",
+    );
+    new Function("window", "gsap", wrapped)(fakeWindow, gsap);
+    expect(children).toEqual([third, second, started]);
+    expect(fakeWindow.__hfSceneAnimations).toEqual({ scene: [started] });
+  });
+
   it("scopes each selector in a GSAP target array to the composition root", () => {
     const { document } = parseHTML(`
       <div data-composition-id="scene">

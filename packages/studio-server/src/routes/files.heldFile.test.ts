@@ -157,15 +157,16 @@ describe.runIf(process.platform === "win32")("a file another program holds open 
   });
 });
 
-/** Windows refusing every replace of `file` (EBUSY, as a scanner's open handle does) for `ms`. */
-function holdFor(file: string, ms: number) {
+/** Windows refusing every replace of `file` for `ms`: EBUSY as a scanner's open handle does, or EPERM as a holder that
+ * denies delete access does. */
+function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
   const platform = process.platform;
   const realRenameSync = vi.mocked(fs.renameSync).getMockImplementation()!;
   const releaseAt = Date.now() + ms;
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
   vi.mocked(fs.renameSync).mockImplementation((from, to) => {
     if (to === file && Date.now() < releaseAt) {
-      throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      throw Object.assign(new Error(`${code}: the file is held`), { code, path: from, dest: to });
     }
     return realRenameSync(from, to);
   });
@@ -269,6 +270,32 @@ describe("an element edit while Windows briefly holds the file", () => {
     expect(readFileSync(file, "utf8")).toBe(`${edited}<p id="gone">tag</p>`);
     expect(reported).toEqual(["EBUSY"]);
   }, 15_000);
+
+  // fails without the fix: the give-up after only EPERM holds was worded as a read-only file (403 permission).
+  it("answers 423 busy when the hold that outlasts the wait refuses with EPERM", async () => {
+    const { file, remove } = fixture("held.html");
+    writeFileSync(file, `${edited}<p id="gone">tag</p>`);
+    holdFor(file, 60_000, "EPERM");
+    expect(await answered(await remove("gone"))).toEqual({ status: 423, why: "busy" });
+    expect(readFileSync(file, "utf8")).toBe(`${edited}<p id="gone">tag</p>`);
+  }, 15_000);
+
+  it.skipIf(process.getuid?.() === 0)(
+    "answers 403 permission when a held file turns read-only during the wait",
+    async () => {
+      const { file, remove } = fixture("held.html");
+      writeFileSync(file, `${edited}<p id="gone">tag</p>`);
+      holdFor(file, 60_000, "EPERM");
+      const held = vi.mocked(fs.renameSync).getMockImplementation()!;
+      vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+        if (to === file) chmodSync(file, 0o444);
+        return held(from, to);
+      });
+      cleanups.push(() => chmodSync(file, 0o644));
+      expect(await answered(await remove("gone"))).toEqual({ status: 403, why: "permission" });
+    },
+    15_000,
+  );
 
   it.skipIf(process.getuid?.() === 0)(
     "refuses a read-only file at once, without waiting",
