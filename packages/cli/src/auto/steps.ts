@@ -312,7 +312,7 @@ async function put(rows: PartRow[], list: Json[], work: Work): Promise<JsonObjec
     if (style && off.length) params = inStyle(style, params, off);
     const left = samplesLeft(params, slots, defaults);
     if (left.length) params = emptied1(params, left);
-    if (effect) ({ params, slots } = textNulled(effect, { params, slots }, defaults));
+    if (effect) ({ params, slots } = textNulled(effect, { params, slots }));
     return {
       effect: row.effect,
       start: row.start,

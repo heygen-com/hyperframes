@@ -1,6 +1,6 @@
 // A model answers null for words it cannot make up, and a template's script that prints a value prints "null". No text
-// slot ever shows that: a word left out falls back to the template's own, or its element is emptied, and an effect
-// whose main words are left out has nothing to say and comes out.
+// slot ever shows that, nor the template's own words in its place, which are the original film's: a word left out is
+// emptied, and an effect whose main words are left out has nothing to say and comes out.
 import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 
@@ -28,11 +28,6 @@ export const mainOf = (effect: Effect): string | null =>
     ? effect.meta.main_text
     : (textNames(effect)[0] ?? null);
 
-const ownText = (effect: Effect, defaults: JsonObject | null, name: string): boolean => {
-  const own = defaults?.[name] ?? objectOf(objectOf(effect.meta.params)[name]).default;
-  return typeof own === "string" && !isNothing(own);
-};
-
 /** Words printed for nothing inside a value, emptied: a list of words keeps its shape. */
 function scrubbed(value: Json): Json {
   if (typeof value === "string") return leftOut(value) ? "" : value;
@@ -46,21 +41,18 @@ function scrubbed(value: Json): Json {
   );
 }
 
-/** The values with every text slot left out put back to the template's own words, or emptied where it has none. */
+/** The values with every text slot left out emptied, never put back to the template's own words. */
 export function textNulled(
   effect: Effect,
   given: { params: JsonObject; slots: JsonObject },
-  defaults: JsonObject | null,
 ): { params: JsonObject; slots: JsonObject } {
   const params = objectOf(scrubbed(given.params));
   const slots = { ...given.slots };
   const inPage = (name: string) => effect.template.includes(`data-slot="${name}"`);
   for (const name of new Set([...textNames(effect), ...Object.keys(given.slots)])) {
     if (!leftOut(params[name]) && !leftOut(slots[name])) continue;
-    delete params[name];
-    delete slots[name];
-    if (ownText(effect, defaults, name)) continue;
     params[name] = "";
+    delete slots[name];
     if (inPage(name)) slots[name] = "";
   }
   return { params, slots };
