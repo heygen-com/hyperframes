@@ -5,6 +5,7 @@ import { copyFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
+import { keepFramesIn } from "./clip.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
@@ -14,6 +15,7 @@ import { Work } from "./work.js";
 import type { Layers } from "./steps.js";
 
 const MAILBOX = "mailbox";
+const FRAMES = "frames";
 const INPUT = "next.json";
 const BASE_PAGE = "base-index.html";
 const QUIET_MS = 1_500;
@@ -21,7 +23,7 @@ const LOOK_EVERY_MS = 100;
 // What a round keeps of the rounds before: the run's inputs and what was made from the clip alone. Everything else is
 // made again from the answers, so the last round is a whole run, as Desktop's is.
 const KEPT =
-  /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|hands-[\d.]+-[\d.]+\.json|small\.mp4|cuts\.json|cutout-.+\.webm)$/;
+  /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|hands-[\d.]+-[\d.]+\.json|small\.mp4|cuts\.json|cutout-.+\.webm|cut-[\d.]+-[\d.]+\.mp4|frames)$/;
 
 export type Line =
   | {
@@ -94,6 +96,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     });
   await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
+  keepFramesIn(join(dir, FRAMES));
   const mailbox = new Mailbox(join(dir, MAILBOX), project);
   const work = await Work.open(dir, () => {}, project);
   let layers: Layers | null = null;

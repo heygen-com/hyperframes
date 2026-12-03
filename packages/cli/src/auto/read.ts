@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
-import { between, sheet } from "./clip.js";
+import { between, readOnce, sheet } from "./clip.js";
 import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import { inListOrder, librarySheets, pickAsk, pickedSheets } from "./pick.js";
 import { needsNumbers, saidNumbers, saysANumber } from "./numbers.js";
@@ -58,7 +58,7 @@ export async function readStep(
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
   const library = work.state.library;
-  const people = peopleIn(clip.path);
+  const people = readOnce(["people", clip.path, clip.seconds], () => peopleIn(clip.path));
   const picking =
     pick && !work.preset
       ? work.words().then(async (said) => {

@@ -35,7 +35,7 @@ import {
   sheetText,
 } from "./plan.js";
 import { check, chosenRows, placements } from "./placements.js";
-import { lightSaid } from "./clip.js";
+import { lightSaid, readOnce } from "./clip.js";
 import { faceIn, faceSaid, handsSaid, noFingers, ridesFingers } from "./said.js";
 import { type Ask, imagePart } from "./read.js";
 import { fitStyleText } from "./preset.js";
@@ -188,7 +188,12 @@ export async function partsBegun(
     await Promise.all(
       made.map(
         async (p) =>
-          [p.id, await lightSaid(small, (p.start + p.end) / 2, clip).catch(() => "")] as const,
+          [
+            p.id,
+            await readOnce(["light", small, (p.start + p.end) / 2, clip.width, clip.height], () =>
+              lightSaid(small, (p.start + p.end) / 2, clip),
+            ).catch(() => ""),
+          ] as const,
       ),
     ),
   );
