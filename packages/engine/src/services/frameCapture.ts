@@ -2390,6 +2390,7 @@ export async function pollSubCompositionTimelines(
   const deadline = start + timeoutMs;
   let ready = false;
   let scriptFailureBail = false;
+  let lastAnswerOutlastedDeadline = false;
   // A page error is given its grace from when it first appeared, not from when the poll began.
   let errorSeenAt: number | undefined;
   for (;;) {
@@ -2409,7 +2410,10 @@ export async function pollSubCompositionTimelines(
         )));
     if (ready || shouldStop?.()) break;
     const now = Date.now();
-    if (now >= deadline) break;
+    if (now >= deadline) {
+      lastAnswerOutlastedDeadline = true;
+      break;
+    }
     const graceMs = failures.length > 0 ? scriptFailureGraceMs : scriptErrorGraceMs;
     if (failed.length > 0) errorSeenAt ??= now;
     const sinceFailure = failures.length > 0 ? now - start : now - (errorSeenAt ?? now);
@@ -2427,6 +2431,7 @@ export async function pollSubCompositionTimelines(
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
+  if (lastAnswerOutlastedDeadline) ready = Boolean(await page.evaluate(expression));
   // Skipped known ids still count: if one is still unregistered, report the timeout again.
   const pendingIds =
     ready && knownUnregisteredIds.length === 0 ? [] : await listUnregisteredTimelineIds(page);
