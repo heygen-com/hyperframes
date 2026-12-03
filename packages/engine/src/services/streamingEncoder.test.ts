@@ -290,6 +290,18 @@ describe("buildStreamingArgs", () => {
     });
   });
 
+  it.each([
+    ["alpha", "yuva420p", SDR_RGB_TO_TAGGED_BT709_FILTER],
+    ["opaque", "yuv420p", SDR_CAPTURE_TO_BT709_FILTER],
+  ])("tags %s WebM BT.709 and converts its frames to it", (_name, pixelFormat, filter) => {
+    const args = buildStreamingArgs({ ...baseVp9, pixelFormat }, "/tmp/out.webm");
+
+    expect(args[args.indexOf("-vf") + 1]).toBe(filter);
+    for (const flag of ["-colorspace:v", "-color_primaries:v", "-color_trc:v"])
+      expect(args[args.indexOf(flag) + 1]).toBe("bt709");
+    expect(args[args.indexOf("-color_range") + 1]).toBe("tv");
+  });
+
   describe("fps rational forwarding", () => {
     // Regression for the fps fraction-syntax feature: both `-framerate`
     // (input timestamping) and `-r` (output framerate) must carry the
