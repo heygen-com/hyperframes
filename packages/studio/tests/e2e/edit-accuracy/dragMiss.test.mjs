@@ -65,6 +65,78 @@ describe("dragMiss", () => {
     ]);
   });
 
+  // fails without the fix: a first sample read over 50 ms lost its start mark and its draft's marks.
+  it("opens the window at the scored read's start mark, however long the read took", () => {
+    const mark = (name, ts, pid) => ({ name, cat: "blink.user_timing", ts, pid, tid: 2 });
+    // The first sample completes at trace time 8_900_000 us after a 70 ms read.
+    const events = [
+      mark("edit-bench-draft sent 4 t1", 8_826_000, 7),
+      mark("edit-bench-draft received 4 t1", 8_827_000, 9),
+      mark("edit-bench-draft drawn 4 t1", 8_828_000, 9),
+      mark("edit-bench-read 0 from t1", 8_830_000, 7),
+      mark("edit-bench-read 0 to t1", 8_899_000, 7),
+    ];
+    const miss = dragMiss({ errors: [9], sampledAt: [at(400)], rec: rec(events), tag: "t1" });
+    expect(miss.events.map((e) => e.n)).toEqual([
+      "edit-bench-draft sent 4",
+      "edit-bench-draft received 4",
+      "edit-bench-draft drawn 4",
+      "edit-bench-read 0 from",
+      "edit-bench-read 0 to",
+    ]);
+  });
+
+  it("keeps this page's marks when the cap cuts the oldest events", () => {
+    const start = {
+      name: "edit-bench-read 0 from t1",
+      cat: "blink.user_timing",
+      ts: 8_880_000,
+      pid: 7,
+      tid: 2,
+    };
+    const many = Array.from({ length: MAX_EVENTS }, (_, k) => ({
+      name: "RunTask",
+      ts: 8_890_000 + k,
+      dur: 1,
+      pid: 7,
+      tid: 1,
+    }));
+    const miss = dragMiss({
+      errors: [9],
+      sampledAt: [at(400)],
+      rec: rec([start, ...many]),
+      tag: "t1",
+    });
+    expect(miss.events).toHaveLength(MAX_EVENTS);
+    expect(miss.events[0].n).toBe("edit-bench-read 0 from");
+    expect(miss.cut).toBe(1);
+  });
+
+  it("cuts nothing from a window under the cap that holds marks", () => {
+    const start = {
+      name: "edit-bench-read 0 from t1",
+      cat: "blink.user_timing",
+      ts: 8_880_000,
+      pid: 7,
+      tid: 2,
+    };
+    const tasks = Array.from({ length: 600 }, (_, k) => ({
+      name: "RunTask",
+      ts: 8_890_000 + k,
+      dur: 1,
+      pid: 7,
+      tid: 1,
+    }));
+    const miss = dragMiss({
+      errors: [9],
+      sampledAt: [at(400)],
+      rec: rec([start, ...tasks]),
+      tag: "t1",
+    });
+    expect(miss.events).toHaveLength(601);
+    expect(miss.cut).toBeUndefined();
+  });
+
   it("keeps the newest events when the window holds too many, and counts the rest", () => {
     const many = Array.from({ length: MAX_EVENTS + 50 }, (_, k) => ({
       name: "RunTask",

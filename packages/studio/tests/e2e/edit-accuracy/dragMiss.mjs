@@ -34,12 +34,16 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
   const kept = { errors: errors.map((e) => Math.round(e * 100) / 100), worst };
   if (!anchor || rec.origin == null || rec.mark == null) return { ...kept, events: null };
   const toTrace = (epochMs) => anchor.ts + (epochMs - rec.origin - rec.mark) * 1000;
-  const from = toTrace((sampledAt[worst - 1] ?? sampledAt[worst]) - BEFORE_MS);
-  const to = toTrace(sampledAt[worst] + AFTER_MS);
-  // The trace covers the whole browser: keep the page's process and any renderer this page's marks came from (an
-  // isolated preview), and only this page's marks.
   const suffix = ` ${tag}`;
   const ours = (e) => e.name.startsWith(BENCH_MARK) && e.name.endsWith(suffix);
+  const readMark = (i, edge) =>
+    rec.trace.find((e) => e.name === `${BENCH_MARK}read ${i} ${edge}${suffix}`)?.ts;
+  // Opens at the earlier sample's read start, so a slow read keeps its start and the draft before it.
+  const first = worst > 0 ? worst - 1 : worst;
+  const from = (readMark(first, "from") ?? toTrace(sampledAt[first])) - BEFORE_MS * 1000;
+  const to = (readMark(worst, "to") ?? toTrace(sampledAt[worst])) + AFTER_MS * 1000;
+  // The trace covers the whole browser: keep the page's process and any renderer this page's marks came from (an
+  // isolated preview), and only this page's marks.
   const pids = new Set([anchor.pid, ...rec.trace.filter(ours).map((e) => e.pid)]);
   const inWindow = rec.trace
     .filter(
@@ -50,7 +54,12 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
         e.ts <= to,
     )
     .sort((a, b) => a.ts - b.ts);
-  const events = inWindow.slice(-MAX_EVENTS).map((e) => ({
+  // Over the cap, the oldest events go first; this page's marks always stay.
+  const marks = inWindow.filter(ours);
+  const rest = inWindow.filter((e) => !ours(e));
+  const keptRest = rest.slice(Math.max(0, rest.length - (MAX_EVENTS - marks.length)));
+  const shown = [...marks, ...keptRest].sort((a, b) => a.ts - b.ts);
+  const events = shown.map((e) => ({
     n: ours(e) ? e.name.slice(0, -suffix.length) : e.name,
     t: ms(e.ts - from),
     ...(e.dur && { d: ms(e.dur) }),
