@@ -660,6 +660,7 @@ function watchStall(phase: string, rule: StageStallRule) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let inTail = false;
   let failedWith: unknown;
+  let stall: RenderStageStalledError | undefined;
   const activityMoved = (): boolean => {
     const activity = rule.activity?.();
     if (activity === lastActivity) return false;
@@ -674,12 +675,13 @@ function watchStall(phase: string, rule: StageStallRule) {
   const tripped = new Promise<never>((_, reject) => {
     const trip = (current: number) => {
       const error = new RenderStageStalledError(phase, budgetMs, current, detail());
-      if (attempt && !attempt.signal.aborted) {
-        attempt.abort(error);
+      if (attempt && !stall) {
+        stall = error;
+        if (!attempt.signal.aborted) attempt.abort(error);
         return restartWindow(rule.noProgressMs);
       }
       clearInterval(timer);
-      failedWith = attempt?.signal.reason ?? error;
+      failedWith = stall ?? error;
       reject(error);
     };
     timer = setInterval(() => {
@@ -688,7 +690,10 @@ function watchStall(phase: string, rule: StageStallRule) {
         inTail = true;
         return restartWindow(rule.tailMs ?? rule.noProgressMs);
       }
-      if (current !== last) return restartWindow(rule.noProgressMs);
+      if (current !== last) {
+        stall = undefined;
+        return restartWindow(rule.noProgressMs);
+      }
       if (activityMoved()) return silence.reset();
       if (silence.idle(pollMs) >= budgetMs) trip(current);
     }, pollMs);
@@ -696,12 +701,13 @@ function watchStall(phase: string, rule: StageStallRule) {
   const openAttempt: OpenStallAttempt = (parent) => {
     if (failedWith !== undefined) return AbortSignal.abort(failedWith);
     attempt = new AbortController();
+    stall = undefined;
     inTail = false;
     rule.attemptOpened?.();
     restartWindow(rule.firstProgressMs);
     return parent ? AbortSignal.any([parent, attempt.signal]) : attempt.signal;
   };
-  const stalledBy = (): unknown => (attempt?.signal.aborted ? attempt.signal.reason : undefined);
+  const stalledBy = (): unknown => stall;
   return { tripped, openAttempt, stalledBy, stop: () => clearInterval(timer) };
 }
 
