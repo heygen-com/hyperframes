@@ -20,6 +20,7 @@ import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
 import { againOf, coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
 import { facesCut } from "./layoutFrame.js";
 import { faceIn } from "./said.js";
+import { coveredOf } from "./layoutCovered.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
@@ -131,6 +132,7 @@ export async function checkedNow(
   result.found.push(
     ...facesCut(result.frames ?? [], (t) => faceIn(motion, clip, t - 0.2, t + 0.2, FACE_WHOLE)),
   );
+  result.found = coveredOf(result.found, (t) => faceIn(motion, clip, t - 0.2, t + 0.2), clip);
   result.ms.face = Date.now() - faced;
   kept.checks.push({ effects: ps.map((p) => p.id), ...result });
   return result;
@@ -138,7 +140,7 @@ export async function checkedNow(
 
 export const misplaced = (found: Finding[]) => {
   const out = byEffect(found, "out_of_place");
-  for (const code of ["face", "face_cut", "overlap"] as const)
+  for (const code of ["face", "face_cut", "overlap", "covered"] as const)
     for (const [id, more] of byEffect(found, code)) out.set(id, [...(out.get(id) ?? []), ...more]);
   return out;
 };

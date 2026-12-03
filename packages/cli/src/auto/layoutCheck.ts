@@ -51,6 +51,7 @@ const QUICK_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFo
 
 export type FindingCode =
   | "occluded"
+  | "covered"
   | "out_of_place"
   | "over_captions"
   | "face"
@@ -74,8 +75,11 @@ export interface Finding {
   line?: number;
   /** CSS for the effect's page that puts it right, when code can. */
   rules?: string[];
-  /** For words drawn over other words or a picture of the same effect: the move that clears them, if one fits. */
+  /** For words drawn over other words or a picture of the same effect, or covered by the person: the move that clears
+   * them, if one fits. */
   move?: { x: number; y: number };
+  /** For words the person covers: where the element moved is, in the frame's pixels. */
+  box?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface Moment {
@@ -227,7 +231,14 @@ export function findingsOf(
       !behindPerson
     ) {
       const selector = localTo(issue.containerSelector);
-      out.push({ ...base, code: "occluded", fraction, ...(selector ? { selector } : {}) });
+      const { left, top, right, bottom } = issue.containerRect ?? issue.rect;
+      out.push({
+        ...base,
+        code: "occluded",
+        fraction,
+        box: { left, top, right, bottom },
+        ...(selector ? { selector } : {}),
+      });
     } else if (own && OUT_OF_PLACE.has(issue.code) && text) {
       const selector = localTo(issue.selector);
       const frame =

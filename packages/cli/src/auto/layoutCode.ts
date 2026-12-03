@@ -115,7 +115,12 @@ const offOf = (one: Finding): string | null =>
   one.move ? `translate: ${one.move.x}px ${one.move.y}px;` : null;
 
 function ruleOf(one: Finding, round: number): [string, How] {
-  const move = round !== 1 ? null : one.code === "overlap" ? offOf(one) : moveOf(one);
+  const move =
+    round !== 1
+      ? null
+      : one.code === "overlap" || one.code === "covered"
+        ? offOf(one)
+        : moveOf(one);
   if (move) return [`${one.selector} { ${move} }`, "moved"];
   const size = round === 1 ? SMALLER : SMALLEST;
   return [`${one.selector} { zoom: ${size}; }`, round === 1 ? "shrunk 0.8" : "shrunk 0.65"];
@@ -133,8 +138,12 @@ function codeFix(
   swapped: boolean,
 ): { rules: string[]; how: How[] } | null {
   if (round > FONT_ROUND || (round === FONT_ROUND && !swapped)) return null;
+  // Words the person covers are moved once, never made smaller: still covered, the effect comes off.
+  if (found.some((one) => one.code === "covered" && (round !== 1 || !one.move))) return null;
   const at = found.filter(
-    (one) => (one.code === "out_of_place" || one.code === "overlap") && one.selector,
+    (one) =>
+      (one.code === "out_of_place" || one.code === "overlap" || one.code === "covered") &&
+      one.selector,
   );
   const framed =
     round === 1 ? found.filter((one) => one.code === "face_cut" && one.rules?.length) : [];
@@ -187,6 +196,7 @@ export function takenOff(book: FixBook, id: string): void {
   fixed.outcome = "taken off";
 }
 
-/** Words drawn over the effect's own words or pictures are not the fit's to answer: what code cannot clear comes off. */
+/** Words drawn over the effect's own words or pictures, or covered by the person, are not the fit's to answer: what
+ * code cannot clear comes off. */
 export const onlyOverlaps = (found: Finding[]): boolean =>
-  found.length > 0 && found.every((one) => one.code === "overlap");
+  found.length > 0 && found.every((one) => one.code === "overlap" || one.code === "covered");
