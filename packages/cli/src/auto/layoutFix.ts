@@ -75,7 +75,6 @@ interface Kept {
   quiet: string[];
   styled: { [id: string]: string[] };
   face_not_checked: { id: string; why: string }[];
-  /** Out of place after the first check: checked again by `layoutAgainStep`. */
   pending: { [id: string]: Finding[] };
   asks: Again[];
   asked?: string[];
@@ -132,10 +131,8 @@ const placedNow = async (work: Work) => (await layHere(work)).live.map((one) => 
 const saved = (work: Work, kept: Kept) => work.write(LAYOUT_FILE, JSON.stringify(kept));
 
 /**
- * Step layout: each effect checked at the moment it is fully in, and the face check on those beside the face. Captions
- * under an effect's text are taken off its seconds; what hides its text is hidden. Text out of the frame or out of its
- * box, or an effect over the face, gets layout-ask-<id>.json: the fit asked again, its answer placed with
- * `place --again <id>`, then `layoutAgainStep`.
+ * Step layout: captions under an effect's text are taken off its seconds and what hides its text is hidden. An effect
+ * out of the frame, out of its box or over the face gets layout-ask-<id>.json, answered with `place --again <id>`.
  */
 export async function layoutFirstStep(
   work: Work,
@@ -170,7 +167,6 @@ export async function layoutFirstStep(
   return kept.asks;
 }
 
-/** Text still out of place made smaller, unless the effect is over the face: the effects that were. */
 function shrinking(kept: Kept, still: Map<string, Finding[]>): string[] {
   const shrunk: string[] = [];
   for (const [id, found] of still) {
@@ -196,11 +192,7 @@ const keptOf = async (work: Work): Promise<Kept> => {
   };
 };
 
-/**
- * What the first check found out of place, checked again once the fit was asked: text still out of place is made
- * smaller, and an effect still wrong after that is taken off. `fixed`: the effects the fit answered for, when known;
- * the rest are not checked again but go straight on.
- */
+/** `fixed`: the effects the fit answered for, when known; the rest go straight to being made smaller or taken off. */
 export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<LayoutDone> {
   if (!work.has(LAYOUT_FILE)) return { dropped: [] };
   const kept = await keptOf(work);
@@ -237,7 +229,6 @@ export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<Lay
   return { dropped };
 }
 
-/** Both layout steps with the fit asked between them; an account error from the fit stops the run. */
 export async function layoutStep(
   work: Work,
   fitAgain: (again: Again) => Promise<boolean>,
