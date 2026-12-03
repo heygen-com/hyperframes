@@ -31,6 +31,14 @@ export const quietSpans = (
   return all.filter((p) => quiet.has(p.id)).map((p) => [p.start, p.end]);
 };
 
+export const outside = <T extends { start?: unknown; end?: unknown }>(
+  said: T[],
+  spans: [number, number][],
+): T[] =>
+  said.filter(
+    (w) => !spans.some(([from, to]) => Number(w.start) < to && Number(w.end ?? w.start) > from),
+  );
+
 /** The page with the rules appended to its last style, so they win over the template's own. */
 export function withRules(page: string, rules: string[]): string {
   if (!rules.length) return page;
