@@ -65,7 +65,7 @@ describe("every step after read takes --project <dir>", () => {
       expect((await Work.open(dir, undefined, privateTemp)).state.project).toBe(privateTemp);
       // Windows has no permission check, so a work folder outside the project needs --project there.
       if (process.platform === "win32")
-        await expect(Work.open(dir)).rejects.toThrow(/outside a private folder/);
+        await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
       else expect((await Work.open(dir)).state.project).toBe("/was");
     } finally {
       rmSync(privateTemp, { recursive: true, force: true });

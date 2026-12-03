@@ -51,7 +51,7 @@ describe("stepOutput", () => {
       chmodSync(shared, 0o1777);
       await expect(
         stepOutput("look", { work: join(shared, "w"), project: join(shared, "p") }, () => {}),
-      ).rejects.toThrow(/outside a private folder/);
+      ).rejects.toThrow(/is outside the project/);
     } finally {
       rmSync(privateTemp, { recursive: true, force: true });
       if (temp === undefined) delete process.env.TMPDIR;

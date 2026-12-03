@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +64,34 @@ describe.skipIf(process.platform === "win32")("privateCacheFolder", () => {
     expect(privateCacheProblem("catalog")).toBeUndefined();
   });
 });
+
+describe.skipIf(process.platform !== "linux" || spawnSync("setfacl", ["--version"]).status !== 0)(
+  "a cache folder an access list opens",
+  () => {
+    it("is named in the problem, which says chmod does not clear it", () => {
+      const home = mkdtempSync(join(tmpdir(), "hf-cache-home-"));
+      const env = {
+        HOME: process.env.HOME,
+        HYPERFRAMES_CACHE_DIR: process.env.HYPERFRAMES_CACHE_DIR,
+      };
+      process.env.HOME = home;
+      delete process.env.HYPERFRAMES_CACHE_DIR;
+      try {
+        mkdirSync(join(home, ".hyperframes", "catalog"), { recursive: true, mode: 0o700 });
+        spawnSync("setfacl", ["-m", "u:nobody:r-x", join(home, ".hyperframes")]);
+        expect(privateCacheFolder("catalog")).toBeUndefined();
+        const problem = privateCacheProblem("catalog");
+        expect(problem).toContain(`${join(home, ".hyperframes")} has an access list`);
+        expect(problem).not.toContain("chmod 700");
+      } finally {
+        for (const [name, value] of Object.entries(env))
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  },
+);
 
 describe("linuxAclsLetOthersIn", () => {
   it("counts a named grant to anyone else, not the mode lines, defaults, empty grants or the person's own", () => {

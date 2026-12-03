@@ -43,8 +43,14 @@ export function aclLetsOthersIn(dir: string): boolean {
   if (facl.status === 0) return linuxAclsLetOthersIn(facl.stdout, userInfo().username);
   // Without getfacl, ls shows only that a folder has an access list, so any list is refused.
   const listed = spawnSync("/bin/ls", ["-ld", ...paths], LIST);
-  return listed.status !== 0 || /^\S{10}\+/m.test(listed.stdout);
+  return listed.status !== 0 || !lsShowsOnlyPlainModes(listed.stdout, paths.length);
 }
+
+/** `ls -ld`: one line per folder, each mode followed by nothing but a space or an SELinux `.`. */
+export const lsShowsOnlyPlainModes = (listing: string, folders: number): boolean => {
+  const modes = listing.split("\n").filter((line) => /^[-bcdlps][-rwxsStT]{9}/.test(line));
+  return modes.length === folders && modes.every((line) => /^\S{10}[ .]/.test(line));
+};
 
 function ancestry(dir: string): string[] | undefined {
   const up = (from: string): string[] =>
@@ -106,10 +112,20 @@ export function privateCacheProblem(name: string): string | undefined {
   } catch {
     return `${dir} is not a usable folder; remove what is in its place, ${elsewhere}.`;
   }
+  const listed = aclFolder(dir);
+  if (listed)
+    return `${listed} has an access list that lets another account in, which chmod does not change. Remove that entry (setfacl -x), ${elsewhere}.`;
   if (foreign && foreign !== dir)
     return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w ${quoted(foreign)}), ${elsewhere}.`;
   return `${dir} can be opened or changed by another user account, or is not yours. Make it yours alone (chmod 700 ${quoted(dir)}), ${elsewhere}.`;
 }
+
+const aclFolder = (dir: string): string | undefined => {
+  const down = (at: string): string[] => (dirname(at) === at ? [at] : [...down(dirname(at)), at]);
+  return down(resolve(dir)).find(
+    (at) => lstatSync(at, { throwIfNoEntry: false }) && aclLetsOthersIn(at),
+  );
+};
 
 export function privateCacheFile(folder: PrivateCacheFolder, file: string): string | undefined {
   const path = join(folder.dir, file);
