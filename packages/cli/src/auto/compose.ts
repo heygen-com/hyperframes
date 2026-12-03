@@ -67,27 +67,41 @@ function withoutClipAudio(page: string, path: string): string {
 }
 
 const CUSTOM_PROPERTY = /^--[\w-]+$/;
-const PLAIN_CSS_VALUE = /^[^;{}<>\\\n]*$/;
+const PLAIN_CSS_VALUE = /^[^;{}<>\\\n]+$/;
+const STYLE_COMMENT = /(\/\*[\s\S]*?\*\/)/;
 
-function propertiesSet(page: string, values: JsonObject): string {
-  const set = Object.entries(values).filter(
+const count = (text: string, char: string) => text.split(char).length - 1;
+const closed = (value: string) =>
+  count(value, "(") === count(value, ")") &&
+  count(value, '"') % 2 === 0 &&
+  count(value, "'") % 2 === 0;
+
+function declaredAs(css: string, name: string, value: string): string {
+  const declaration = new RegExp(
+    `(?<![\\w-])(${escapeRe(name)}\\s*:)(?:"[^"\\n]*"|'[^'\\n]*'|[^;{}"'])*?(?=\\s*(?:;|}|$))`,
+    "g",
+  );
+  return css
+    .split(STYLE_COMMENT)
+    .map((part, k) =>
+      k % 2 ? part : part.replace(declaration, (_whole, at: string) => `${at}${value}`),
+    )
+    .join("");
+}
+
+function propertiesSet(page: string, params: JsonObject): string {
+  const set = Object.entries(params).filter(
     (pair): pair is [string, string] =>
-      CUSTOM_PROPERTY.test(pair[0]) && typeof pair[1] === "string" && PLAIN_CSS_VALUE.test(pair[1]),
+      CUSTOM_PROPERTY.test(pair[0]) &&
+      typeof pair[1] === "string" &&
+      PLAIN_CSS_VALUE.test(pair[1]) &&
+      closed(pair[1]),
   );
   if (!set.length) return page;
   return page.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
-    (_, open: string, css: string, close: string) => {
-      const declared = set.reduce(
-        (text, [name, value]) =>
-          text.replace(
-            new RegExp(`(?<![\\w-])(${escapeRe(name)}\\s*:)[^;}]*?(?=\\s*(?:;|}|$))`, "g"),
-            (_whole, at: string) => `${at}${value}`,
-          ),
-        css,
-      );
-      return open + declared + close;
-    },
+    (_, open: string, css: string, close: string) =>
+      open + set.reduce((text, [name, value]) => declaredAs(text, name, value), css) + close,
   );
 }
 
@@ -239,8 +253,8 @@ export function compose(
       .filter(([key]) => inPage.has(key))
       .map(([key, text]) => [key, escapeHtml(text)]),
   );
-  for (const key of inPage.keys()) if (values[key] === null && !shown.has(key)) shown.set(key, "");
-  page = filledText(propertiesSet(page, values), shown);
+  for (const key of inPage.keys()) if (params[key] === null && !shown.has(key)) shown.set(key, "");
+  page = filledText(propertiesSet(page, params), shown);
   const declared = objectOf(effect.meta.params);
   for (const key of Object.keys(slots))
     if (
