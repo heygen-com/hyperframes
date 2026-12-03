@@ -64,7 +64,12 @@ export class Mailbox {
    * The need's answer once the server wrote it; until then a promise that does not settle this round. Its id is its
    * label and how many times this round asked under that label, so the same need has the same id every round.
    */
-  async need(kind: NeedKind, label: string, body: JsonObject): Promise<JsonObject> {
+  async need(
+    kind: NeedKind,
+    label: string,
+    body: JsonObject,
+    budget?: { job: string; ms: number },
+  ): Promise<JsonObject> {
     const base = `${kind}-${slug(label)}`;
     const n = (this.seen.get(base) ?? 0) + 1;
     this.seen.set(base, n);
@@ -76,13 +81,33 @@ export class Mailbox {
       if (!isObject(given)) throw new Error(`the answer to ${id} is not an object`);
       return given;
     }
+    // A job's time runs over all its attempts, as Desktop's does: each need is given what is left of it.
+    const within = budget ? budget.ms - (Date.now() - (await this.since(budget.job))) : null;
+    if (within !== null && within <= 0)
+      throw new Error(`no answer came within ${(budget?.ms ?? 0) / 1000} s`);
     await mkdir(join(this.dir, "needs"), { recursive: true });
     await writeOver(
       join(this.dir, "needs", `${id}.json`),
-      JSON.stringify({ id, kind, label, ...body }),
+      JSON.stringify({
+        id,
+        kind,
+        label,
+        ...body,
+        ...(within !== null ? { within_ms: within } : {}),
+      }),
     );
     this.waiting.set(id, kind);
     return new Promise<JsonObject>(() => {});
+  }
+
+  /** When `job` was first asked, kept across rounds. */
+  private async since(job: string): Promise<number> {
+    const file = join(this.dir, "since", `${slug(job)}.txt`);
+    if (existsSync(file)) return Number(readFileSync(file, "utf8"));
+    const now = Date.now();
+    await mkdir(join(this.dir, "since"), { recursive: true });
+    await writeOver(file, String(now));
+    return now;
   }
 
   /** Whether the round can move no further: something waits on the server and no local work has gone on for `quietMs`. */
@@ -112,10 +137,8 @@ export class MailboxAsker implements Asker {
     const answer = await this.mailbox.need(
       "ask",
       `${about?.label ?? request.job} a${request.attempt}`,
-      {
-        request: request as unknown as JsonObject,
-        ...(about?.withinMs ? { within_ms: about.withinMs } : {}),
-      },
+      { request: request as unknown as JsonObject },
+      about?.withinMs ? { job: about.label, ms: about.withinMs } : undefined,
     );
     const failed = failureIn(answer);
     if (failed) throw failed;
