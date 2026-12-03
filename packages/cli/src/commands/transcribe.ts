@@ -259,7 +259,6 @@ function reportRunFailure(
   failCommand(1, err.cause);
 }
 
-/** The engine that failed may never have started the spinner (HeyGen's does not): then the line goes to stderr. */
 function failureShown(
   spin: Spinner | null,
   line: (show: (text: string) => string) => string,
