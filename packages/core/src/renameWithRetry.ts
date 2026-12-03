@@ -66,8 +66,8 @@ function isFilledFolder(path: string): boolean {
   }
 }
 
-// Windows' permission list refuses the replace with EPERM/EACCES as a holder does, and no wait clears it. Such a file
-// refuses an open for writing too; a held one opens or refuses with EBUSY. A target that can't be looked at keeps waiting.
+// Windows' permission list refuses the replace with EPERM/EACCES as a holder does, and no wait clears it. Such a
+// file refuses an open for writing too; a held one opens or refuses EBUSY. A target that can't be looked at waits.
 function isProtectedFile(path: string): boolean {
   try {
     if (!lstatSync(path).isFile()) return false;
