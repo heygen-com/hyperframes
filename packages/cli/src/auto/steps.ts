@@ -325,6 +325,20 @@ export interface Placing {
   dropped: { id: string; reason: string }[];
 }
 
+// Edits that do not apply go back to the model once; a second miss takes the effect off.
+const editsRefused = new Set<string>();
+function onceRefused(key: string, make: () => string): string {
+  try {
+    return make();
+  } catch (err) {
+    if (!(err instanceof Refused) || !editsRefused.has(key)) {
+      editsRefused.add(key);
+      throw err;
+    }
+    throw new Error(err.message);
+  }
+}
+
 /** Step place: the edits answered for one effect's page made, and the effect live on the timeline; SKIP leaves its
  * seconds to be filled. With `again`, the answer edits the page as that effect's last edits left it. */
 export async function placeStep(
@@ -353,10 +367,13 @@ export async function placeStep(
     again && work.has(editFile(row.id))
       ? await readFile(work.file(editFile(row.id)), "utf8")
       : effect.template;
-  const page = applied(base, edits);
-  const broken = brokenScripts(page);
-  if (broken.length)
-    throw new Refused(`after these edits the page's script does not parse: ${broken.join("; ")}`);
+  const page = onceRefused(again ? `${row.id} again` : row.id, () => {
+    const made = applied(base, edits);
+    const broken = brokenScripts(made);
+    if (broken.length)
+      throw new Refused(`after these edits the page's script does not parse: ${broken.join("; ")}`);
+    return made;
+  });
   await work.write(editFile(row.id), page);
   const made = [await rowOf(row, work)];
   await work.write(`auto-plan-${k}.json`, made);
