@@ -23,3 +23,16 @@ export function timelineElementsChanged(
     return !prior || !sameInEveryField(prior, element);
   });
 }
+
+/** `next` with each element that reads the same as before kept as its prior object, matched by key, so memoized
+ * clips skip a render when only another clip changed. */
+export function keepUnchangedElements(
+  previous: TimelineElement[],
+  next: TimelineElement[],
+): TimelineElement[] {
+  const prior = new Map(previous.map((el) => [el.key ?? el.id, el]));
+  return next.map((el) => {
+    const before = prior.get(el.key ?? el.id);
+    return before && sameInEveryField(before, el) ? before : el;
+  });
+}
