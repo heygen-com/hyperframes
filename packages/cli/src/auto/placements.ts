@@ -125,7 +125,10 @@ export async function placements(given: Json, work: Work, whole = false): Promis
     wrong.push(
       ...(preset
         ? styleWrong(preset, made, captionPicks(plan), words, clip.seconds)
-        : [...mixed(made, clip.seconds), ...planWrong(plan, await work.styles(), made, words)]),
+        : [
+            ...mixed(made, clip.seconds),
+            ...planWrong(plan, await work.styles(), made, words, work.brand !== null),
+          ]),
     );
   if (wrong.length) throw new Refused(`Nothing was written: ${wrong.join("; ")}.`);
   return { given: plan, made: made.map((each) => ({ ...each, id: idOf(each.start) })) };

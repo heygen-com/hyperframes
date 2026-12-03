@@ -2,7 +2,8 @@
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
 import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
   copyOver,
   copyRealTree,
@@ -53,6 +54,7 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte")) await copyOver(cutoutAt(work, p), join(at, MATTE));
+  if (work.brand) await brandFilesIn(at, p.params, work.brand);
   return at;
 }
 
@@ -130,7 +132,13 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
   const page = livePage(
-    withRules(await readFile(join(at, "index.html"), "utf8"), keptLayout(work).styled[p.id] ?? []),
+    withRules(
+      withBrandFaces(
+        await readFile(join(at, "index.html"), "utf8"),
+        work.brand ? brandFaces(work.brand) : "",
+      ),
+      keptLayout(work).styled[p.id] ?? [],
+    ),
     `auto-${p.id}`,
     `${FOLDER}/${p.id}`,
     names,
@@ -175,7 +183,7 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
         async ([, , , name]) =>
           [
             name,
-            `data:font/woff2;base64,${(await readFile(join(from, "fonts", name))).toString("base64")}`,
+            `data:font/woff2;base64,${(await readFile(resolve(from, "fonts", name))).toString("base64")}`,
           ] as const,
       ),
     ),

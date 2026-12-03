@@ -13,6 +13,7 @@ import {
   samplesLeft,
   sampleTexts,
 } from "./fit.js";
+import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
@@ -262,10 +263,23 @@ export async function planned(work: Work): Promise<Placed[]> {
   return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
 }
 
+/** The id of the effect on the last line, which alone may show the brand's logo. */
+async function closingOf(work: Work): Promise<string | null> {
+  if (!work.brand?.logo) return null;
+  const all = await planned(work);
+  return (
+    all.reduce<Placed | null>((last, p) => (!last || p.start > last.start ? p : last), null)?.id ??
+    null
+  );
+}
+
 /** A part's rows as the fit answered them, put right by code where it can be. */
 async function put(rows: PartRow[], list: Json[], work: Work): Promise<JsonObject[]> {
   const style = await work.style();
   const effects = await work.effects();
+  const closing = await closingOf(work);
+  const logoFor = (row: PartRow) =>
+    row.id === closing ? effects.get(row.effect)?.meta : undefined;
   return rows.map((row, n) => {
     const one = objectOf(list[n]);
     const effect = effects.get(row.effect);
@@ -280,7 +294,7 @@ async function put(rows: PartRow[], list: Json[], work: Work): Promise<JsonObjec
       start: row.start,
       end: row.end,
       ...(row.series ? { series: row.series } : {}),
-      params,
+      params: withLogo(params, logoFor(row), work.brand),
       slots,
     };
   });

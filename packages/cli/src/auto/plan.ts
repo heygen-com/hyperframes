@@ -56,11 +56,12 @@ export function stylesFrom(given: Json): Style[] {
 export const mostFor = (seconds: number): number =>
   Math.max(1, Math.round((A_MINUTE[1] * seconds) / 60));
 
-export const planText = (styles: Style[]): string =>
+export const planText = (styles: Style[], own?: string): string =>
   [
     `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5}, ...]}, seconds of the clip; "series" first names them all, or is [].`,
     `First read the whole of it and see its parts: the hook, each claim, each list, each number, the last line. Then:`,
-    `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
+    own ??
+      `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
     `"key" names the words the captions make big, by the number of the first and the last (1 to ${KEY_WORDS} words said without a pause): the number, the name, the turn, what the sentence is about. About one in seven words, never more than ${Math.round(KEY_SHARE * 100)} of 100, and none in the seconds of a title or a takeover, which the captions leave alone.`,
     `"series" is the first thing to look for: a place the talk comes back to the same kind of thing (day one, week two, week three; step one, two and three said as sentences of their own; a number, then another number). Give all of one series one name and the same effect, each on its own seconds, so they look alike: the viewer sees it is the same thing again. A series may carry two to four effects and its effect is one that can hold each of its words. A list said in one breath is one effect that shows it all, not a series. Only when the talk never comes back to the same kind of thing does the plan have none.`,
   ].join("\n\n");
@@ -242,9 +243,10 @@ export function planWrong(
   styles: Style[],
   made: Placed[],
   words: Word[],
+  own = false,
 ): string[] {
   const wrong: string[] = [];
-  if (!styles.some((s) => s.id === given.style))
+  if (!(own && isObject(given.style)) && !styles.some((s) => s.id === given.style))
     wrong.push(
       `"style" is one of ${styles.map((s) => s.id).join(", ")}, not ${JSON.stringify(given.style ?? null)}`,
     );

@@ -1,6 +1,7 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +13,7 @@ import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
+import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
@@ -34,6 +36,7 @@ export class Work {
   private presetKept: Preset | null | undefined = undefined;
   private effectsKept: Promise<Map<string, Effect>> | null = null;
   private stylesKept: Promise<Style[]> | null = null;
+  private brandKept: Brand | null = null;
   private readonly checkedKept = new Map<string, { text: string; made: Promise<Placed[]> }>();
 
   constructor(
@@ -215,10 +218,21 @@ export class Work {
     return made;
   }
 
-  /** The style the plan chose for this video. */
+  /** The project's brand kit as `read` found it, or null. */
+  get brand(): Brand | null {
+    if (!this.brandKept && this.has(BRAND_FILE)) {
+      const kept = objectOf(JSON.parse(readFileSync(this.file(BRAND_FILE), "utf8")));
+      this.brandKept = brandOf(this.state.project, String(kept.id), objectOf(kept.spec));
+    }
+    return this.brandKept;
+  }
+
+  /** The style the plan chose for this video, or made from the project's brand. */
   async style(): Promise<Style | null> {
     const chosen = this.has("chosen.json") ? objectOf(await this.json("chosen.json")) : {};
-    return (await this.styles()).find((s) => s.id === chosen.style) ?? null;
+    const styles = await this.styles();
+    if (this.brand) return ownStyle(chosen.style ?? null, this.brand, styles);
+    return styles.find((s) => s.id === chosen.style) ?? null;
   }
 
   async key(): Promise<number[][]> {
