@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getFfprobeBinary, resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { FFMPEG, HAS_FFMPEG } from "./frameLevelsTestFixtures.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const FFPROBE = getFfprobeBinary();
 const WIDTH = 160;
@@ -109,7 +109,7 @@ async function render(name: string, chromaSubsampling?: "420" | "444"): Promise<
   return output;
 }
 
-describe.skipIf(!HAS_FFMPEG)("chromaSubsampling through a real render", () => {
+describe.skipIf(NO_FFMPEG)("chromaSubsampling through a real render", () => {
   let output444: string;
   let outputDefault: string;
 

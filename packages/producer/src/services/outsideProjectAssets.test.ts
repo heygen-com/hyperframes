@@ -28,6 +28,7 @@ import { createFileServer } from "./fileServer.js";
 import { plan } from "./distributed/plan.js";
 import { materializePlanV2Target, planV2, readPlanV2Manifest } from "./distributed/planV2.js";
 import { toExternalAssetKey } from "../utils/paths.js";
+import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
 
 const tool = vi.hoisted(() => ({ calls: [] as string[], clip: "" }));
 
@@ -76,7 +77,6 @@ vi.mock("../utils/urlDownloader.js", async (importOriginal) => ({
   },
 }));
 
-const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
@@ -84,7 +84,7 @@ const PNG_1X1 = Buffer.from(
 const roots: string[] = [];
 
 beforeAll(() => {
-  if (!HAS_FFMPEG) return;
+  if (NO_FFMPEG) return;
   tool.clip = join(mkdtempSync(join(tmpdir(), "hf-outside-clip-")), "clip.mp4");
   const made = spawnSync("ffmpeg", [
     ...["-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=30", "-t", "1"],
@@ -248,7 +248,7 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 const config = { fps: 30 as const, width: 320, height: 240, format: "mp4" as const };
 const FFMPEG_WORK = { timeout: 30_000 };
 
-describe.skipIf(!HAS_FFMPEG)("render servers keep markup inside the project", FFMPEG_WORK, () => {
+describe.skipIf(NO_FFMPEG)("render servers keep markup inside the project", FFMPEG_WORK, () => {
   it("in-process: copies, serves and opens nothing from outside by default", async () => {
     const { projectDir, outsideDir, secretKey } = outsideProject(true);
     tool.calls.length = 0;
@@ -464,7 +464,7 @@ function outsideScriptsProject() {
   return { root, projectDir, secretKey, tool: key("tool.js"), css: key("look.css") };
 }
 
-describe.skipIf(!HAS_FFMPEG)("outside scripts in a trusted local render", FFMPEG_WORK, () => {
+describe.skipIf(NO_FFMPEG)("outside scripts in a trusted local render", FFMPEG_WORK, () => {
   it("are left out with a warning naming the flag, while media and CSS still come in", async () => {
     const { root, projectDir, secretKey, tool, css } = outsideScriptsProject();
     const { result, compiledDir, serve, warnings } = await compileInProcess(projectDir, true);
@@ -502,7 +502,7 @@ describe.skipIf(!HAS_FFMPEG)("outside scripts in a trusted local render", FFMPEG
 });
 
 // These sources skip the earlier filters on purpose: each reader must refuse them on its own.
-describe.skipIf(!HAS_FFMPEG)("render readers open nothing outside the project", () => {
+describe.skipIf(NO_FFMPEG)("render readers open nothing outside the project", () => {
   const escaping = (file: string) => [
     `data:x/../../outside/${file}`,
     `BLOB:a/../../outside/${file}`,

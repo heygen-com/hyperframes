@@ -40,6 +40,7 @@ import {
 import { planV2BlobPath } from "./planV2Layout.js";
 import { LocalPlanV2ArtifactPublisher, type PlanV2ArtifactPublisher } from "./planV2Publisher.js";
 import { buildPlanVideosJson, isPlanAudioArtifactPath, type PlanVideosJson } from "./shared.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 // Frozen public reader/materializer from base 5e50ac1; execute it rather than imitating its hash rules.
 const legacySource = readFileSync(
@@ -1157,8 +1158,6 @@ describe("Plan v2 artifact publisher", () => {
 });
 
 describe("Plan v2 planning", () => {
-  const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
-
   it("reuses a digest taken earlier in the plan instead of rehashing the file", () => {
     const planDir = createV1Plan(tempPath("hf-plan-v2-digests-"));
     const asset = join(planDir, "compiled", "asset.txt");
@@ -1170,7 +1169,7 @@ describe("Plan v2 planning", () => {
     );
   });
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "publishes the compiled tree while the audio mixes, with the serial manifest",
     async () => {
       const root = tempPath("hf-plan-v2-overlap-");
@@ -1263,7 +1262,7 @@ describe("Plan v2 planning", () => {
     60_000,
   );
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "cuts the audio into one slice per chunk when chunks carry their audio",
     async () => {
       const root = tempPath("hf-plan-v2-audio-slices-");

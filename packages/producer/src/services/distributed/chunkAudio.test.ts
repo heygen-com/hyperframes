@@ -11,6 +11,7 @@ import {
   muxChunkWithAudio,
   writeChunkAudioSlices,
 } from "./chunkAudio.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const FPS = { num: 30, den: 1 };
 
@@ -84,9 +85,7 @@ describe("chunksWithSubRange", () => {
   });
 });
 
-const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
-
-describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
+describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
   let root: string;
 
   beforeAll(() => {

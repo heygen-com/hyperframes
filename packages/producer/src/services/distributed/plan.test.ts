@@ -63,6 +63,7 @@ import { buildSyntheticRenderJob } from "./shared.js";
 import { assemble } from "./assemble.js";
 import { constrainAacTruePeak } from "../render/audioPadTrim.js";
 import { limitDeliveryPeaks } from "../render/audioDeliveryLimit.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 function ffmpegOrThrow(args: string[]): void {
   const ffmpeg = spawnSync(getFfmpegBinary(), ["-nostdin", "-loglevel", "error", ...args]);
@@ -980,9 +981,7 @@ describe("plan() — golden planDir + planHash determinism", () => {
   // variant generates a 1s silent wav via `ffmpeg`, references it from
   // the composition, and runs plan() — exercising the audio-mix path
   // that produced the original bug.
-  const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
-
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "plan.json.planHash matches recompute on an audio-bearing composition",
     async () => {
       const audioProjectDir = join(runRoot, "project-with-audio");
@@ -1035,7 +1034,7 @@ describe("plan() — golden planDir + planHash determinism", () => {
     TIMEOUT_MS,
   );
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "plans a video-bearing project to the same planHash from different plan folders",
     async () => {
       const videoProjectDir = join(runRoot, "project-with-video");

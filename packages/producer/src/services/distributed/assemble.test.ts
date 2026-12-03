@@ -41,13 +41,12 @@ import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
 import { assemble, cfrEncodeArgs, cfrRateControlArgs } from "./assemble.js";
 import type { DistributedFormat } from "./shared.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 let runRoot: string;
-let hasFfmpeg = false;
 
 beforeAll(() => {
   runRoot = mkdtempSync(join(tmpdir(), "hf-assemble-test-"));
-  hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
 });
 
 afterAll(() => {
@@ -259,6 +258,18 @@ function buildAudioFixture(): { planDir: string; chunkPaths: string[]; audioPath
   return { planDir, chunkPaths, audioPath };
 }
 
+/** Whether the top-level `moov` box comes before `mdat` (faststart applied). */
+function moovBeforeMdat(bytes: Uint8Array): boolean {
+  for (let cursor = 0; cursor + 8 <= bytes.length; ) {
+    const size = new DataView(bytes.buffer, bytes.byteOffset).getInt32(cursor);
+    const fourcc = String.fromCharCode(...bytes.subarray(cursor + 4, cursor + 8));
+    if (fourcc === "moov") return true;
+    if (fourcc === "mdat" || size <= 0) return false;
+    cursor += size;
+  }
+  return false;
+}
+
 function diskKb(path: string): number {
   return Number(spawnSync("du", ["-sk", path]).stdout.toString().split("\t")[0]);
 }
@@ -266,8 +277,7 @@ function diskKb(path: string): number {
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
 
-  it("rejects a WAV file in place of the planned M4A sidecar", async () => {
-    if (!hasFfmpeg) return;
+  it.skipIf(NO_FFMPEG)("rejects a WAV file in place of the planned M4A sidecar", async () => {
     const { planDir, chunkPaths, audioPath } = buildAudioFixture();
     const wav = spawnSync("ffmpeg", [
       "-v",
@@ -287,8 +297,7 @@ describe("assemble()", () => {
     expect(existsSync(output)).toBe(false);
   });
 
-  it("rejects an input list in place of an encoded chunk", async () => {
-    if (!hasFfmpeg) return;
+  it.skipIf(NO_FFMPEG)("rejects an input list in place of an encoded chunk", async () => {
     const chunks = [
       { index: 0, startFrame: 0, endFrame: 5 },
       { index: 1, startFrame: 5, endFrame: 10 },
@@ -303,16 +312,10 @@ describe("assemble()", () => {
     expect(existsSync(output)).toBe(false);
   });
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "concat-copies two mp4 chunks and applies faststart",
+    // fallow-ignore-next-line complexity
     async () => {
-      if (!hasFfmpeg) {
-        console.warn(
-          "[assemble.test] skipping mp4 concat test — ffmpeg not available on this host",
-        );
-        return;
-      }
-
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 5 },
         { index: 1, startFrame: 5, endFrame: 10 },
@@ -369,38 +372,14 @@ describe("assemble()", () => {
       // ── faststart applied ──────────────────────────────────────────────
       // Bun.file is async; resolve before asserting.
       const buf = await Bun.file(outputPath).arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let cursor = 0;
-      let moovBeforeMdat = false;
-      while (cursor + 8 <= bytes.length) {
-        const size =
-          (bytes[cursor]! << 24) |
-          (bytes[cursor + 1]! << 16) |
-          (bytes[cursor + 2]! << 8) |
-          bytes[cursor + 3]!;
-        const fourcc = String.fromCharCode(
-          bytes[cursor + 4]!,
-          bytes[cursor + 5]!,
-          bytes[cursor + 6]!,
-          bytes[cursor + 7]!,
-        );
-        if (fourcc === "moov") {
-          moovBeforeMdat = true;
-          break;
-        }
-        if (fourcc === "mdat") break;
-        if (size <= 0) break;
-        cursor += size;
-      }
-      expect(moovBeforeMdat).toBe(true);
+      expect(moovBeforeMdat(new Uint8Array(buf))).toBe(true);
     },
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "cleans private staging after a failed concat without deleting existing scratch data",
     async () => {
-      if (!hasFfmpeg) return;
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 5 },
         { index: 1, startFrame: 5, endFrame: 10 },
@@ -445,16 +424,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "single-chunk render stamps exact r_frame_rate on the output container",
     async () => {
-      if (!hasFfmpeg) {
-        console.warn(
-          "[assemble.test] skipping single-chunk r_frame_rate test — ffmpeg not available on this host",
-        );
-        return;
-      }
-
       // Reproducer for the single-chunk pass-through regression: when
       // `chunkPaths.length === 1`, assemble must still stamp an exact
       // `r_frame_rate` matching the planDir's rational (here 30/1), not
@@ -488,11 +460,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "muxes audio with frame-count-derived duration when audio.m4a is present",
     async () => {
-      if (!hasFfmpeg) return;
-
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 6 },
         { index: 1, startFrame: 6, endFrame: 12 },
@@ -533,11 +503,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "muxes padded short audio without shifting the first video frame",
     async () => {
-      if (!hasFfmpeg) return;
-
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 6 },
         { index: 1, startFrame: 6, endFrame: 12 },
@@ -575,10 +543,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG || process.platform === "win32")(
     "keeps local disk under the chunks plus one copy of the output",
     async () => {
-      if (!hasFfmpeg || process.platform === "win32") return;
       const { planDir, chunkPaths, audioPath } = buildAudioFixture();
       const outputPath = join(planDir, "output.mp4");
       // Every intermediate is complete when its ffmpeg exits, so the disk
@@ -607,10 +574,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "writes the same video and audio packets as separate concat, mux and faststart passes",
     async () => {
-      if (!hasFfmpeg) return;
       const { planDir, chunkPaths, audioPath } = buildAudioFixture();
       const outputPath = join(planDir, "output.mp4");
       await assemble(planDir, chunkPaths, audioPath, outputPath);
@@ -655,14 +621,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "cfr:true re-encodes for exact avg_frame_rate matching r_frame_rate",
     async () => {
-      if (!hasFfmpeg) {
-        console.warn("[assemble.test] skipping cfr test — ffmpeg not available on this host");
-        return;
-      }
-
       // Opt-in CFR: the re-encode pass with `-fps_mode cfr -r <fps>` must
       // land the stream's `avg_frame_rate` on the requested rational
       // exactly, not a PTS-derived fraction. Default `cfr=false` path is
@@ -758,13 +719,9 @@ describe("assemble()", () => {
     ]);
   });
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "cfr:true output size follows the locked crf",
     async () => {
-      if (!hasFfmpeg) {
-        console.warn("[assemble.test] skipping cfr crf test — ffmpeg not available on this host");
-        return;
-      }
       const sizeAt = async (crf: number) => {
         const chunks: ChunkSliceJson[] = [{ index: 0, startFrame: 0, endFrame: 10 }];
         const planDir = buildPlanDir("mp4", chunks, 10, false);
@@ -784,7 +741,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "cfr:true rejects non-mp4 formats with a clear error",
     async () => {
       const chunks: ChunkSliceJson[] = [{ index: 0, startFrame: 0, endFrame: 5 }];
@@ -809,10 +766,6 @@ describe("assemble()", () => {
       // in the multi-chunk branch; the single-chunk remux path runs first
       // here, then we hit the cfr guard. Since the remux is real, only
       // run this test when ffmpeg is present.
-      if (!hasFfmpeg) {
-        console.warn("[assemble.test] skipping cfr-non-mp4 test — ffmpeg not available");
-        return;
-      }
       const chunkPath = join(planDir, "chunk-0.webm");
       // Build a real 5-frame webm chunk so the concat step succeeds and
       // the cfr guard is what actually trips.
@@ -860,13 +813,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "cfr:true rejects h265 chunks with a clear error",
     async () => {
-      if (!hasFfmpeg) {
-        console.warn("[assemble.test] skipping cfr-h265 test — ffmpeg not available");
-        return;
-      }
       // The cfr re-encode hardcodes `-c:v libx264`; pairing it with h265
       // chunks would silently transcode them to h264. Assemble must throw
       // a typed error instead of producing a wrong-codec deliverable. We
@@ -893,7 +842,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "merges png-sequence chunk directories with continuous global numbering",
     () => {
       const chunks: ChunkSliceJson[] = [
@@ -962,11 +911,6 @@ describe("assemble()", () => {
   it.each(["mov", "webm"] as const)(
     "keeps render provenance on a no-audio %s render",
     async (format) => {
-      if (!hasFfmpeg) {
-        console.warn(`[assemble.test] skipping ${format} provenance test — ffmpeg not available`);
-        return;
-      }
-
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 5 },
         { index: 1, startFrame: 5, endFrame: 10 },
@@ -993,10 +937,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "refuses a chunk that is a playlist of other files",
     async () => {
-      if (!hasFfmpeg) return;
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 5 },
         { index: 1, startFrame: 5, endFrame: 10 },
@@ -1018,10 +961,9 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it(
+  it.skipIf(NO_FFMPEG)(
     "stops ffmpeg at FFMPEG_PROCESS_TIMEOUT_MS and says it timed out",
     async () => {
-      if (!hasFfmpeg) return;
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 5 },
         { index: 1, startFrame: 5, endFrame: 10 },

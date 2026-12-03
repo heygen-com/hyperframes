@@ -1,12 +1,12 @@
 /** A render that dies after its film validated still leaves that film at the output. Needs Chrome + ffmpeg. */
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { getFfmpegBinary, resolveConfig } from "@hyperframes/engine";
+import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 vi.mock("./perfSummary.js", async (original) => ({
   ...(await original<typeof import("./perfSummary.js")>()),
@@ -16,8 +16,6 @@ vi.mock("./perfSummary.js", async (original) => ({
   },
 }));
 
-const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
-
 const COMPOSITION = `<!DOCTYPE html>
 <html><head><style>body { margin: 0; background: #224; }</style></head>
 <body>
@@ -26,7 +24,7 @@ const COMPOSITION = `<!DOCTYPE html>
 </body></html>
 `;
 
-describe.skipIf(!HAS_FFMPEG)("a render that dies after its film validated", () => {
+describe.skipIf(NO_FFMPEG)("a render that dies after its film validated", () => {
   const root = mkdtempSync(join(tmpdir(), "hf-commit-after-validate-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 

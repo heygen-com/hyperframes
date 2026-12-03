@@ -8,6 +8,7 @@ import {
   compareAudioEnvelopes,
   computeAudioResidualRmsDb,
 } from "./audioRegression.js";
+import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
 
 describe("compareAudioEnvelopes", () => {
   it("treats silent-vs-silent audio as a perfect match", () => {
@@ -27,9 +28,8 @@ describe("compareAudioEnvelopes", () => {
 // regression harness only runs in environments where ffmpeg is present
 // (`Dockerfile.test`, dev boxes with apt's ffmpeg), so an absent ffmpeg
 // is a developer-laptop fact, not a producer regression.
-const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"], { encoding: "utf-8" }).status === 0;
 
-describe.skipIf(!HAS_FFMPEG)("computeAudioResidualRmsDb", () => {
+describe.skipIf(NO_FFMPEG)("computeAudioResidualRmsDb", () => {
   let tmp: string;
 
   beforeAll(() => {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getFfmpegBinary, muxVideoWithAudio } from "@hyperframes/engine";
 import { padOrTrimAudioToVideoFrameCount } from "./audioPadTrim.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -34,17 +35,7 @@ function measureLoudness(path: string): { integratedLufs: number; truePeakDbfs: 
   return { integratedLufs: Number(integrated), truePeakDbfs: Number(truePeak) };
 }
 
-const hasFfmpeg = (() => {
-  try {
-    execFileSync(getFfmpegBinary(), ["-version"], { stdio: "ignore" });
-    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-describe.skipIf(!hasFfmpeg)("audio pad real-media packet contract", () => {
+describe.skipIf(NO_FFMPEG)("audio pad real-media packet contract", () => {
   it("normalizes a tiny raw-ADTS pad without an oversized terminal packet", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-pad-"));
     dirs.push(dir);
