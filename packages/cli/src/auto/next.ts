@@ -23,7 +23,7 @@ const LOOK_EVERY_MS = 100;
 // What a round keeps of the rounds before: the run's inputs and what was made from the clip alone. Everything else is
 // made again from the answers, so the last round is a whole run, as Desktop's is.
 const KEPT =
-  /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|hands-[\d.]+-[\d.]+\.json|small\.mp4|cuts\.json|cutout-.+\.webm|cut-[\d.]+-[\d.]+\.mp4|frames)$/;
+  /^(state\.json|transcript\.json|next\.json|base-index\.html|mailbox|motion\.json|hands-[\d.]+-[\d.]+\.json|small\.mp4|cuts\.json|cutout-.+\.webm|cut-[\d.]+-[\d.]+\.mp4|frames|clocks)$/;
 
 export type Line =
   | {

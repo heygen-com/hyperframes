@@ -20,6 +20,8 @@ import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
+// Each time limit's start, kept across the rounds of `auto next` (see startedAt).
+const CLOCKS = "clocks";
 const WAITS = /^(pick|write plan|layout|fit \d+|look p?\d+|loop p?\d+)$/;
 
 export interface State extends Partial<LibraryVersion> {
@@ -267,6 +269,19 @@ export class Work {
         `${JSON.stringify({ stage, seconds: round((Date.now() - from) / 1000, 1), at: new Date().toISOString() })}\n`,
       );
     }
+  }
+
+  /**
+   * When `key` first started, kept in the folder: a round of `auto next` runs again from the start, and a time limit
+   * counted from its own start would give a later round more time than the one before, and another answer.
+   */
+  async startedAt(key: string): Promise<number> {
+    const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
+    if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));
+    const now = Date.now();
+    await mkdir(this.file(CLOCKS), { recursive: true });
+    await writeOver(this.file(name), String(now));
+    return now;
   }
 
   async noted(line: JsonObject): Promise<void> {

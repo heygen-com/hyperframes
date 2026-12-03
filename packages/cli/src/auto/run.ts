@@ -222,7 +222,7 @@ async function runSteps(
           );
           placedIn(placing);
           // The loop's minute starts once its first answer is on screen: the first ask is not counted in it.
-          const started = Date.now();
+          const started = await work.startedAt(`loop ${placing.placed[0]?.p.id ?? k}`);
           const live = placing.placed[0]?.p;
           if (!looping || !live || first.action === "skip" || first.action === "done") return;
           const book = await bookOf(work, live);
