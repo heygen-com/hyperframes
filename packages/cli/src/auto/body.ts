@@ -2,14 +2,18 @@
 // build `measure hands` uses, run in the CLI's headless Chrome on a page answered from disk. The skeleton backs the hands
 // (the hand landmarker loses a fist, a hand seen from behind or one moving fast; the skeleton still has the wrist) and
 // gives the head (nose and ears) where a face detector misses one turned away.
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { Browser, HTTPRequest, Page } from "puppeteer-core";
 import { trustedCacheRoot } from "@hyperframes/core/cache-dir";
 import {
   answerWith,
-  handFrames,
+  framesIn,
+  handFrameArgs,
   MEDIAPIPE_DIR,
   MEDIAPIPE_FILES,
   type PageFile,
@@ -17,7 +21,7 @@ import {
   type Served,
   servedFile,
 } from "../measure/hands.js";
-import { probeVideo } from "../measure/media.js";
+import { ffmpegBin, guardedCwd, probeVideo, type VideoInfo } from "../measure/media.js";
 import { ensurePinnedFiles } from "../measure/pinnedFiles.js";
 import { isNumber, isObject, round } from "./json.js";
 import type { HandSeen, Pose } from "./track.js";
@@ -110,6 +114,7 @@ export interface Body {
 }
 
 const LANES = 2;
+const run = promisify(execFile);
 
 interface Lane {
   opening: Promise<Browser> | null;
@@ -127,6 +132,7 @@ export class BodyReader {
   }));
   private models: Promise<void> | null = null;
   private readonly kept = new Map<string, Promise<Body>>();
+  private readonly infos = new Map<string, VideoInfo>();
   private closed = false;
   private closeBrowser: ((browser: Browser) => Promise<void>) | null = null;
 
@@ -196,7 +202,7 @@ export class BodyReader {
         return await this.readIn(
           lane,
           dir,
-          handFrames(probeVideo(video), t0, t1, fps, dir),
+          await this.framesOf(video, t0, t1, fps, dir),
           fps,
           hands,
         );
@@ -247,6 +253,27 @@ export class BodyReader {
     } finally {
       await page.close().catch(() => undefined);
     }
+  }
+
+  // Made off the event loop: a run reads hands while its fits are answered, written and looked at.
+  private async framesOf(
+    video: string,
+    t0: number,
+    t1: number,
+    fps: number,
+    dir: string,
+  ): Promise<string[]> {
+    let info = this.infos.get(video);
+    if (!info) {
+      info = probeVideo(video);
+      this.infos.set(video, info);
+    }
+    const cwd = guardedCwd(info);
+    await run(ffmpegBin(), ["-nostdin", "-v", "error", ...handFrameArgs(info, t0, t1, fps, dir)], {
+      windowsHide: true,
+      ...(cwd ? { cwd } : {}),
+    });
+    return framesIn(await readdir(dir));
   }
 
   async close(): Promise<void> {

@@ -478,19 +478,29 @@ export async function placeStep(
       .filter((p) => !hasCutout(work, p))
       .map((p) => p.id),
   );
-  for (const p of placed) {
-    if (again && p.id !== again) continue;
-    if (waiting.has(p.id)) {
-      const source = work.file(`src-${p.id}.mp4`);
-      await copyOver(await cutOf(p, clip, work.dir), source);
-      out.cutouts.push({ id: p.id, source });
-      continue;
-    }
-    try {
-      out.placed.push(await madeLive(p, work));
-    } catch (err) {
-      out.dropped.push({ id: p.id, reason: err instanceof Error ? err.message : String(err) });
-    }
+  // A part's effects are made side by side: each waits on its own seconds of the clip, not on the one before.
+  const done = await Promise.all(
+    placed
+      .filter((p) => !again || p.id === again)
+      .map(async (p) => {
+        if (waiting.has(p.id)) {
+          const source = work.file(`src-${p.id}.mp4`);
+          await copyOver(await cutOf(p, clip, work.dir), source);
+          return { cutout: { id: p.id, source } };
+        }
+        try {
+          return { live: await madeLive(p, work) };
+        } catch (err) {
+          return {
+            dropped: { id: p.id, reason: err instanceof Error ? err.message : String(err) },
+          };
+        }
+      }),
+  );
+  for (const one of done) {
+    if (one.cutout) out.cutouts.push(one.cutout);
+    if (one.live) out.placed.push(one.live);
+    if (one.dropped) out.dropped.push(one.dropped);
   }
   return { ...out, layers: await remember(work, out) };
 }

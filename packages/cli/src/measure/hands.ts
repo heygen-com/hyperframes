@@ -143,6 +143,31 @@ export function readHands(answer: unknown): Hand[] {
 
 const FRAME_NAME = /^t\d{5}\.jpg$/;
 
+/** ffmpeg's arguments for the stretch as numbered JPEGs in `dir`, `fps` a second and WIDTH wide. */
+export const handFrameArgs = (
+  info: VideoInfo,
+  start: number,
+  end: number,
+  fps: number,
+  dir: string,
+): string[] => [
+  "-y",
+  "-ss",
+  start.toFixed(3),
+  ...ffmpegInput(info.path, { playlists: info.guarded }),
+  "-t",
+  (end - start).toFixed(3),
+  "-vf",
+  `fps=${fps}:round=near,scale=${WIDTH}:-2`,
+  "-q:v",
+  "3",
+  join(dir, "t%05d.jpg"),
+];
+
+/** The frame files in `dir`, in order. */
+export const framesIn = (names: string[]): string[] =>
+  names.filter((name) => FRAME_NAME.test(name)).sort();
+
 /**
  * The stretch as numbered JPEGs in `dir`, `fps` a second and WIDTH wide. Returns their names in order.
  */
@@ -153,26 +178,8 @@ export function handFrames(
   fps: number,
   dir: string,
 ): string[] {
-  runFfmpeg(
-    [
-      "-y",
-      "-ss",
-      start.toFixed(3),
-      ...ffmpegInput(info.path, { playlists: info.guarded }),
-      "-t",
-      (end - start).toFixed(3),
-      "-vf",
-      `fps=${fps}:round=near,scale=${WIDTH}:-2`,
-      "-q:v",
-      "3",
-      join(dir, "t%05d.jpg"),
-    ],
-    undefined,
-    guardedCwd(info),
-  );
-  return readdirSync(dir)
-    .filter((name) => FRAME_NAME.test(name))
-    .sort();
+  runFfmpeg(handFrameArgs(info, start, end, fps, dir), undefined, guardedCwd(info));
+  return framesIn(readdirSync(dir));
 }
 
 // No such host exists: the page is answered from disk before Chrome looks one up.
