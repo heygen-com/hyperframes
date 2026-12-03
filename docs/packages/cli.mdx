@@ -2127,6 +2127,12 @@ Each step prints one JSON object: `{"ok":true,…}`, or
 question should be told. `--last` takes an answer that would be refused, when
 it came from the last model there is.
 
+A step after `read` takes the project and the library from `--project` and
+`--library` when given. Without them it uses the ones `read` recorded in the
+work folder, but only when the work folder lies inside that project and the
+library lies inside it too; otherwise it stops and asks for the flag, since a
+work folder that came with someone else's project could name any folder.
+
 ## Render to a file
 
 ### `render`

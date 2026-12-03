@@ -233,7 +233,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   it.each(ACCEPTED)("%s is used for create and resume", async (_, place) => {
     const [folder, root] = place();
     await Work.create(folder, { ...state(), project: root });
-    expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
+    expect((await Work.open(folder, undefined, root, state().library)).state.project).toBe(root);
   });
 
   it("a folder Auto writes into or clears is refused when it is a link", () => {
@@ -273,6 +273,8 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     const made = await Work.create(work, state());
     await made.write("plan-ask.json", "{}");
     await made.noted({ k: "note" });
-    expect((await Work.open(work)).state.project).toBe(project);
+    expect((await Work.open(work, undefined, undefined, state().library)).state.project).toBe(
+      project,
+    );
   });
 });

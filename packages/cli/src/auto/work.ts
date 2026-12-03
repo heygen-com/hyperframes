@@ -2,8 +2,9 @@
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { BodyReader } from "./body.js";
 import { selfCommand } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
@@ -57,6 +58,7 @@ export class Work {
     dir: string,
     onStatus?: (message: string) => void,
     project?: string,
+    library?: string,
   ): Promise<Work> {
     // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
     workFolder(project ?? process.cwd(), dir);
@@ -65,15 +67,17 @@ export class Work {
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
-    workFolder(project ?? String(state.project), dir);
+    const root = project === undefined ? keptProject(dir, state.project) : resolve(project);
+    workFolder(root, dir);
+    const style = typeof state.style === "string" ? keptStyle(state.style) : undefined;
     return new Work(
       resolve(dir),
       {
-        project: project ?? String(state.project),
-        library: String(state.library),
+        project: root,
+        library: library === undefined ? keptLibrary(root, state.library) : resolve(library),
         clip: String(state.clip),
         run_id: String(state.run_id ?? ""),
-        ...(typeof state.style === "string" ? { style: state.style } : {}),
+        ...(style ? { style } : {}),
         library_version: typeof state.library_version === "string" ? state.library_version : null,
         library_serial: typeof state.library_serial === "number" ? state.library_serial : null,
       },
@@ -241,6 +245,28 @@ export class Work {
   async noted(line: JsonObject): Promise<void> {
     await appendTo(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
   }
+}
+
+function keptProject(dir: string, named: Json | undefined): string {
+  if (typeof named !== "string" || !isAbsolute(named) || !isWithinProjectRoot(named, resolve(dir)))
+    throw new Error(
+      `${dir} does not lie in the project its state.json names; give the project with --project`,
+    );
+  return resolve(named);
+}
+
+function keptLibrary(project: string, named: Json | undefined): string {
+  if (typeof named !== "string" || !isWithinProjectRoot(project, resolve(project, named)))
+    throw new Error(
+      `the library in the work folder's state.json is not inside ${project}; give the library with --library`,
+    );
+  return resolve(project, named);
+}
+
+function keptStyle(named: string): string {
+  if (!/^[\w][\w.-]*$/.test(named) || named.includes(".."))
+    throw new Error(`the style in the work folder's state.json is not a preset's name: ${named}`);
+  return named;
 }
 
 const execFileAsync = promisify(execFile);
