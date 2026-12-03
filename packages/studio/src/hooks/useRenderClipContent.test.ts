@@ -20,7 +20,8 @@ import { usePlayerStore, type TimelineElement } from "../player/store/playerStor
 import { buildCompositionThumbnailUrl } from "../player/components/CompositionThumbnail";
 import { compositionCardThumbnailUrl } from "../components/sidebar/CompositionsTab";
 import { normalizeCompositionSrc } from "./useRenderClipContent";
-import { useRenderClipContent } from "./useRenderClipContent";
+import { StoreRevisionThumbnail, useRenderClipContent } from "./useRenderClipContent";
+import { thumbnailRevisionOf } from "../player/store/thumbnailSlice";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -104,7 +105,20 @@ describe("useRenderClipContent", () => {
       root.render(React.createElement(Harness));
     });
     act(() => root.unmount());
-    return unwrapPeakMarks(content);
+    return drawnThumbnail(unwrapPeakMarks(content));
+  }
+
+  /** The thumbnail a StoreRevisionThumbnail draws, at the revision the store holds now. */
+  function drawnThumbnail(node: ReactNode): ReactNode {
+    if (!isValidElement<{ revisionOf: string }>(node) || node.type !== StoreRevisionThumbnail) {
+      return node;
+    }
+    const { revisionOf, ...props } = node.props;
+    const { thumbnailRevisions } = usePlayerStore.getState();
+    return React.createElement(CompositionThumbnail, {
+      ...(props as React.ComponentProps<typeof CompositionThumbnail>),
+      contentRevision: thumbnailRevisionOf(thumbnailRevisions, revisionOf),
+    });
   }
 
   it("keeps one renderer while the timeline's elements change, so no clip redraws for it", () => {

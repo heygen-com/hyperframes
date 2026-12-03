@@ -76,6 +76,7 @@
   "src/services/render/deferredVideoFrames.integration.test.ts",
   "src/services/render/stages/extractVideosStage.integration.test.ts",
   "src/services/render/stages/runtimeAudio.integration.test.ts",
+  "src/services/render/stages/videoAudioProbe.test.ts",
   "src/services/render/videoShownBoxes.integration.test.ts",
   "src/services/render/captureEncoderPriority.integration.test.ts"
 ]

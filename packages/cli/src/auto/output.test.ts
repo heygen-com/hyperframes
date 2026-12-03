@@ -11,11 +11,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, wordsOf } from "./clip.js";
+import { pool } from "./library.js";
 import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
@@ -264,6 +266,57 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     writeFileSync(join(template, "index.html"), "<p></p>");
     symlinkSync(join(outside, "kept.txt"), join(template, "assets", "still.jpg"));
     await expect(copyRealTree(template, join(work, "made", "p1"))).rejects.toBeInstanceOf(Refused);
+  });
+
+  it("an effect template holding a pipe is refused, and nothing is copied from it", async () => {
+    const template = join(dir, "template");
+    mkdirSync(template, { recursive: true });
+    writeFileSync(join(template, "index.html"), "<p></p>");
+    execFileSync("mkfifo", [join(template, "feed.jpg")]);
+    const made = join(work, "made", "p1");
+    await expect(copyRealTree(template, made)).rejects.toBeInstanceOf(Refused);
+    expect(existsSync(join(made, "feed.jpg"))).toBe(false);
+  });
+
+  describe("the library offers only effects made of real files", () => {
+    const library = () => join(dir, "library");
+    const effect = (name: string): string => {
+      const folder = join(library(), name);
+      mkdirSync(join(folder, "template", "assets"), { recursive: true });
+      writeFileSync(join(folder, "effect.json"), "{}");
+      writeFileSync(join(folder, "SKILL.md"), "# effect");
+      writeFileSync(
+        join(folder, "template", "index.html"),
+        '<video data-footage-slot="main"></video>',
+      );
+      return folder;
+    };
+    const offered = () => pool(library(), { width: 1080, height: 1920 }, true).map((e) => e.id);
+
+    it("an effect of real files is offered", () => {
+      effect("real");
+      expect(offered()).toEqual(["real"]);
+    });
+
+    it.each([
+      ["a linked assets folder", "template/assets"],
+      ["a link below assets", "template/assets/still.jpg"],
+      ["a linked template page", "template/index.html"],
+      ["a linked handbook", "SKILL.md"],
+    ])("an effect holding %s is not offered, and its target is untouched", (_, at) => {
+      effect("real");
+      const folder = effect("linked");
+      rmSync(join(folder, at), { recursive: true, force: true });
+      symlinkSync(join(outside, at.endsWith("assets") ? "" : "kept.txt"), join(folder, at));
+      expect(offered()).toEqual(["real"]);
+      expect(kept()).toBe("kept");
+    });
+
+    it("an effect holding a pipe is not offered", () => {
+      effect("real");
+      execFileSync("mkfifo", [join(effect("piped"), "template", "assets", "still.jpg")]);
+      expect(offered()).toEqual(["real"]);
+    });
   });
 
   it("a made file (an ffmpeg output) replaces a link at its name", async () => {
