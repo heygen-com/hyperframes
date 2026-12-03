@@ -1,6 +1,7 @@
 // The effects library Auto chooses from: one folder per effect with effect.json, SKILL.md and template/index.html. The
 // library is passed in (--library); this file never knows where it came from.
 import { fitsShape } from "./aspect.js";
+import { framesLine, shownRule } from "./frames.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
@@ -287,9 +288,12 @@ export function handbook(effect: Effect): string {
     `== handbook of ${effect.id}: ${effect.name} ==`,
     effect.skill,
     `values (effect.json params):\n${Object.entries(params)
-      .map(([name, rule]) => `- ${name}: ${pyDumps(rule)}`)
+      .map(([name, rule]) => `- ${name}: ${pyDumps(shownRule(effect, name, rule))}`)
       .join("\n")}`,
     `text slots: ${pyList(listOf(effect.meta.text_slots))}`,
     `still the original film's words until you set them: ${left.join(", ") || "none"}`,
-  ].join("\n\n");
+    framesLine(effect),
+  ]
+    .filter((line) => line !== null)
+    .join("\n\n");
 }
