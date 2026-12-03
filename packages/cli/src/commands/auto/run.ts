@@ -2,7 +2,6 @@ import { terminalLines, terminalText } from "@hyperframes/core";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { AskError, HttpAsker } from "../../auto/ask.js";
-import { PlanDirectAsker } from "../../auto/planDirect.js";
 import { Refused } from "../../auto/refused.js";
 import { type Event, run } from "../../auto/run.js";
 import { Work } from "../../auto/work.js";
@@ -93,7 +92,7 @@ export default defineCommand({
         },
         (message) => console.error(terminalText(message)),
       );
-      await run(work, new PlanDirectAsker(new HttpAsker()), tell, {
+      await run(work, new HttpAsker(), tell, {
         note: String(args.note ?? ""),
         look: args.look !== false,
         layoutCheck: args["layout-check"] !== false,
