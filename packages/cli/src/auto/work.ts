@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
 import { selfCommand } from "./cutouts.js";
-import { type Clip, clipOf, cutsIn, refuse, wordsOf } from "./clip.js";
+import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
 import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
@@ -33,6 +33,7 @@ export class Work {
   private motionKept: Motion | null = null;
   private readonly handsKept = new Map<string, Promise<Motion>>();
   private readerKept: BodyReader | null = null;
+  private scanKept: Promise<Scanned> | null = null;
   private presetKept: Preset | null | undefined = undefined;
   private effectsKept: Promise<Map<string, Effect>> | null = null;
   private stylesKept: Promise<Style[]> | null = null;
@@ -136,8 +137,8 @@ export class Work {
         return kept;
       }
     }
-    const clip = await this.clip();
-    const made = await this.timed("heads", () => readHeads(this.reader, clip.path, clip.seconds));
+    const { heads } = await this.scan();
+    const made = await this.timed("heads", () => readHeads(this.reader, heads));
     await this.write("motion.json", made);
     this.motionKept = made;
     return made;
@@ -168,10 +169,18 @@ export class Work {
 
   async shots(): Promise<number[]> {
     if (this.has("cuts.json")) return listOf(await this.json("cuts.json")).map(Number);
-    const clip = await this.clip();
-    const found = await this.timed("shots", () => cutsIn(clip.path));
+    const found = (await this.scan()).cuts;
     await this.write("cuts.json", found);
     return found;
+  }
+
+  /** The clip decoded once for its cuts and a frame a second of its heads. */
+  scan(): Promise<Scanned> {
+    this.scanKept ??= this.clip().then((clip) =>
+      this.timed("scan", () => scanned(clip.path, this.file("scan"))),
+    );
+    this.scanKept.catch(() => (this.scanKept = null));
+    return this.scanKept;
   }
 
   /** The style preset this run is in, or null. */

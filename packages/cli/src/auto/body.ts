@@ -186,50 +186,66 @@ export class BodyReader {
   /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second, on the less busy Chrome. */
   read(video: string, t0: number, t1: number, fps: number, hands = true): Promise<Body> {
     const key = [video, t0.toFixed(2), t1.toFixed(2), fps, hands].join("|");
+    return this.queued(key, async (lane) => {
+      if (t1 <= t0 || t1 - t0 > longestRead(fps) + 1e-6)
+        throw new Error(
+          `the body is read ${longestRead(fps)} s at a time at ${fps} frames a second`,
+        );
+      const dir = mkdtempSync(join(tmpdir(), "hf-body-"));
+      try {
+        return await this.readIn(
+          lane,
+          dir,
+          handFrames(probeVideo(video), t0, t1, fps, dir),
+          fps,
+          hands,
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  /** The same, for frames already made: `names` in `dir`, `fps` a second. */
+  readFrames(dir: string, names: string[], fps: number, hands = true): Promise<Body> {
+    const key = [dir, names[0], names.length, fps, hands].join("|");
+    return this.queued(key, (lane) => this.readIn(lane, dir, names, fps, hands));
+  }
+
+  private queued(key: string, run: (lane: Lane) => Promise<Body>): Promise<Body> {
     const kept = this.kept.get(key);
     if (kept) return kept;
     const lane = this.lanes.reduce((a, b) => (b.waiting < a.waiting ? b : a));
     lane.waiting += 1;
-    const run = lane.queue
-      .then(() => this.readNow(lane, video, t0, t1, fps, hands))
-      .finally(() => (lane.waiting -= 1));
-    lane.queue = run.catch(() => undefined);
-    this.kept.set(key, run);
-    run.catch(() => this.kept.delete(key));
-    return run;
+    const done = lane.queue.then(() => run(lane)).finally(() => (lane.waiting -= 1));
+    lane.queue = done.catch(() => undefined);
+    this.kept.set(key, done);
+    done.catch(() => this.kept.delete(key));
+    return done;
   }
 
-  private async readNow(
+  private async readIn(
     lane: Lane,
-    video: string,
-    t0: number,
-    t1: number,
+    dir: string,
+    names: string[],
     fps: number,
     hands: boolean,
   ): Promise<Body> {
-    if (t1 <= t0 || t1 - t0 > longestRead(fps) + 1e-6)
-      throw new Error(`the body is read ${longestRead(fps)} s at a time at ${fps} frames a second`);
-    const dir = mkdtempSync(join(tmpdir(), "hf-body-"));
+    const page = await this.page(lane, dir);
     try {
-      const names = handFrames(probeVideo(video), t0, t1, fps, dir);
-      const page = await this.page(lane, dir);
-      try {
-        await page.evaluate("loadBody()");
-        const out: Body = { hands: [], pose: [] };
-        for (const [k, name] of names.entries()) {
-          const answer: unknown = await page.evaluate(
-            `bodyIn(${JSON.stringify(name)}, ${Math.trunc((k * 1000) / fps)}, ${hands})`,
-          );
-          const frame = isObject(answer) ? answer : {};
-          out.hands.push(readHands(frame.hands));
-          out.pose.push(poseOf(frame.pose));
-        }
-        return out;
-      } finally {
-        await page.close().catch(() => undefined);
+      await page.evaluate("loadBody()");
+      const out: Body = { hands: [], pose: [] };
+      for (const [k, name] of names.entries()) {
+        const answer: unknown = await page.evaluate(
+          `bodyIn(${JSON.stringify(name)}, ${Math.trunc((k * 1000) / fps)}, ${hands})`,
+        );
+        const frame = isObject(answer) ? answer : {};
+        out.hands.push(readHands(frame.hands));
+        out.pose.push(poseOf(frame.pose));
       }
+      return out;
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      await page.close().catch(() => undefined);
     }
   }
 

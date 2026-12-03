@@ -1,7 +1,7 @@
 // The person's clip as the project has it: its size and length, its words, its shots, and stills of it.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
@@ -139,9 +139,18 @@ export async function wordsOf(
 export const between = (from: number, to: number, count: number): number[] =>
   Array.from({ length: count }, (_, k) => from + ((to - from) / count) * (k + 0.5));
 
-// Cuts are looked for ten times a second: a hard cut is one frame wide at any rate, and a tenth of the frames decode
-// the clip at its own size faster than a smaller copy of it can be written first.
-const CUT_FPS = 10;
+// The clip is decoded once, ten frames a second at 360 lines: one branch scores each frame for a cut, the other keeps
+// a frame a second for where the head is. A hard cut is one frame wide at any rate.
+const SCAN_FPS = 10;
+const SCAN_LINES = 360;
+export const HEAD_FPS = 1;
+const HEAD_WIDTH = 480;
+
+export interface Scanned {
+  cuts: number[];
+  /** A frame a second from the start, as image files in `dir`, in order. */
+  heads: { dir: string; names: string[] };
+}
 
 /** Pictures side by side, `columns` to a row, as one JPEG. */
 export async function tiled(files: string[], file: string, columns: number): Promise<void> {
@@ -228,28 +237,34 @@ export function cutsOfScores(scored: [number, number][]): number[] {
   return cuts;
 }
 
-/** The cuts in the clip, read from the clip itself. */
-export async function cutsIn(clip: string): Promise<number[]> {
-  const { stderr } = await exec("ffmpeg", [
-    "-hide_banner",
-    "-i",
-    clip,
-    "-an",
-    "-vf",
-    `fps=${CUT_FPS},scale=160:-2,select='gt(scene,0.15)',metadata=print`,
-    "-f",
-    "null",
-    "-",
-  ]);
+/** The scene scores in ffmpeg's metadata log, each [seconds, score]. */
+export function scoresIn(log: string): [number, number][] {
   const scored: [number, number][] = [];
   let at: number | null = null;
-  for (const line of stderr.split("\n")) {
+  for (const line of log.split("\n")) {
     const time = /pts_time:([\d.]+)/.exec(line);
     if (time) at = Number(time[1]);
     const score = /lavfi\.scene_score=([\d.]+)/.exec(line);
     if (score && at !== null) scored.push([at, Number(score[1])]);
   }
-  return cutsOfScores(scored);
+  return scored;
+}
+
+/** The cuts in the clip and a frame a second for its heads, from one decode of the clip, the frames kept in `dir`. */
+export async function scanned(clip: string, dir: string): Promise<Scanned> {
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const { stderr } = await exec("ffmpeg", [
+    ...["-hide_banner", "-i", clip, "-an", "-filter_complex"],
+    `[0:v]fps=${SCAN_FPS},scale=-2:${SCAN_LINES},split=2[a][b];` +
+      // The first frame always passes, so a clip with no cut still gives the scores' output a frame to open on.
+      `[a]scale=160:-2,select='gt(scene,0.15)+eq(n,0)',metadata=print[cuts];` +
+      `[b]fps=${HEAD_FPS}:round=near,scale=${HEAD_WIDTH}:-2[heads]`,
+    ...["-map", "[cuts]", "-f", "null", "-"],
+    ...["-map", "[heads]", "-q:v", "3", join(dir, "t%05d.jpg")],
+  ]);
+  const names = (await readdir(dir)).filter((name) => /^t\d{5}\.jpg$/.test(name)).sort();
+  return { cuts: cutsOfScores(scoresIn(stderr)), heads: { dir, names } };
 }
 
 const LIGHT = [6, 10] as const;

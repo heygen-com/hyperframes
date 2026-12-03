@@ -3,6 +3,7 @@
 import { faceBoxes, faceSummary } from "../measure/face.js";
 import { probeVideo } from "../measure/media.js";
 import type { Body, BodyReader } from "./body.js";
+import { HEAD_FPS, type Scanned } from "./clip.js";
 import { longestRead } from "./body.js";
 import { g, isObject, type Json, type JsonObject, listOf, objectOf, round } from "./json.js";
 import {
@@ -22,7 +23,6 @@ import {
 
 // Enough frames a second to see that a hand is up or moving; the seconds an effect plays on are measured closely later.
 const FPS = 5;
-const HEAD_FPS = 1;
 const GAP_SECONDS = 0.5;
 const MOVES = 40;
 
@@ -136,14 +136,19 @@ function headsOf(pose: Tracked["pose"], at: number, fps: number): number[][] {
   return out;
 }
 
-export async function readHeads(
-  reader: BodyReader,
-  clip: string,
-  seconds: number,
-): Promise<Motion> {
-  const spans = windows(0, seconds, HEAD_FPS);
-  const read = await Promise.all(spans.map(([a, b]) => reader.read(clip, a, b, HEAD_FPS, false)));
-  const heads = spans.flatMap(([at], n) => headsOf(read[n]!.pose, at, HEAD_FPS));
+/** The heads in a frame a second from the start, read in batches the reader takes at once. */
+export async function readHeads(reader: BodyReader, frames: Scanned["heads"]): Promise<Motion> {
+  const batch = Math.round(longestRead(HEAD_FPS) * HEAD_FPS);
+  const starts = Array.from(
+    { length: Math.ceil(frames.names.length / batch) },
+    (_, k) => k * batch,
+  );
+  const read = await Promise.all(
+    starts.map((k) =>
+      reader.readFrames(frames.dir, frames.names.slice(k, k + batch), HEAD_FPS, false),
+    ),
+  );
+  const heads = starts.flatMap((k, n) => headsOf(read[n]!.pose, k / HEAD_FPS, HEAD_FPS));
   return { said: NOT_READ, hands: false, heads, moves: [], fingers: [] };
 }
 
