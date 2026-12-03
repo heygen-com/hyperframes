@@ -329,27 +329,42 @@ async function cutNow(
   kept: string,
 ): Promise<string> {
   if (isOwnFile(kept) && (await stat(kept)).size > 0) return kept;
-  await oneOfFew(() =>
+  const encode = ([decode, codec]: string[][]) =>
     makeFile(kept, (part) =>
       exec("ffmpeg", [
+        ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start))],
         ...[
-          "-v",
-          "error",
-          "-y",
-          "-ss",
-          String(round(p.start)),
           "-t",
           String(round(p.end - p.start)),
           "-i",
           clip.path,
+          "-r",
+          String(FPS),
+          ...(codec ?? []),
         ],
-        ...["-r", String(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"],
         ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
       ]),
-    ),
-  );
+    );
+  await oneOfFew(async () => {
+    if (hardware)
+      try {
+        return await encode(HARDWARE);
+      } catch {
+        hardware = false;
+      }
+    return encode(SOFTWARE);
+  });
   return kept;
 }
+
+// The Mac's own encoder takes a cut off the CPU the rest of the run needs; elsewhere, or when it fails, the fastest
+// software one.
+const HARDWARE = [
+  ["-hwaccel", "videotoolbox"],
+  ["-c:v", "h264_videotoolbox", "-q:v", "65"],
+];
+const SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"]];
+let hardware = process.platform === "darwin";
 
 const KEY_BACK = 10;
 const SENT_TAIL = 0.5;
