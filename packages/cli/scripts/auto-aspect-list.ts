@@ -251,6 +251,14 @@ const outOf = (found: Finding[], p: string) =>
       ...(f.over ? { over: f.over } : {}),
     }));
 
+function keptSeen(file: string): Seen[] | null {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Seen[];
+  } catch {
+    return null;
+  }
+}
+
 async function lookAtBatch(
   shape: Shape,
   batch: Effect[],
@@ -263,7 +271,8 @@ async function lookAtBatch(
     "seen",
     `${shape.name.replace(":", "x")}-${batch.map((e) => e.id).join(",")}.json`,
   );
-  if (existsSync(kept)) return JSON.parse(readFileSync(kept, "utf8")) as Seen[];
+  const before = keptSeen(kept);
+  if (before) return before;
   try {
     const { moments, placed } = project(shape, batch, dir, clips);
     const shots = join(dir, "shots");

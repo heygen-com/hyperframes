@@ -116,7 +116,7 @@ async function trackedFor(
 }
 
 /** A template's own caption track (a "captions" switch, or burned-in words) is off: the video has its own captions. */
-export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
+function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
   const defaults = defaultsOf(template) ?? {};
   const out = { ...params };
   if (typeof defaults.captions === "boolean") out.captions = false;
@@ -275,7 +275,7 @@ function shownOnFilm(work: Work): Record<string, unknown> {
 }
 
 /** The spans the captions sit elsewhere in, off an effect's words: where its loop or the layout moved them. */
-export function movedSpans(work: Work, all: Placed[]): [number, number, number][] {
+function movedSpans(work: Work, all: Placed[]): [number, number, number][] {
   const moved = keptLayout(work).moved;
   return all.flatMap((p): [number, number, number][] => {
     const spot = moved[p.id] ?? null;
@@ -283,7 +283,7 @@ export function movedSpans(work: Work, all: Placed[]): [number, number, number][
   });
 }
 
-export const movedGroups = <T extends { start: number; end: number; y: number }>(
+const movedGroups = <T extends { start: number; end: number; y: number }>(
   groups: T[],
   spans: [number, number, number][],
 ): T[] =>

@@ -37,7 +37,7 @@ import { type Ask, imagePart } from "./read.js";
 import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
-export const LOOP_MS = 60_000;
+const LOOP_MS = 60_000;
 /** A round is not begun with less time than this left. */
 const ROUND_LEAST_MS = 8_000;
 /** Looks running at once, each a browser: more only queue. */

@@ -43,7 +43,7 @@ export function crownIn(alpha: Uint8Array, columns: number, rows: number): numbe
 }
 
 /** Every STEP s of the matte: [t, centre x, top, half width]; null when the head is found too seldom. */
-export async function crownTrack(
+async function crownTrack(
   matte: string,
   seconds: number,
   aspect: number,
@@ -70,7 +70,7 @@ export async function crownTrack(
 }
 
 /** The values the effect says follow its matte, by name and shape. */
-export function matteFollowed(meta: JsonObject): [string, string][] {
+function matteFollowed(meta: JsonObject): [string, string][] {
   return Object.entries(objectOf(meta.follows)).flatMap(([name, rule]) =>
     isObject(rule) && rule.of === "matte"
       ? [[name, String(rule.as ?? "")] as [string, string]]

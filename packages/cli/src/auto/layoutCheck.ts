@@ -200,7 +200,7 @@ async function whenShown(page: Page, one: Moment, words: Words): Promise<number[
 }
 
 /** Three moments over the seconds its words show: just in, held, and late, the middle one for its pictures. */
-export function shownMoments(shown: number[]): { at: number[]; held: number } {
+function shownMoments(shown: number[]): { at: number[]; held: number } {
   const pick = (share: number) => shown[Math.round(share * (shown.length - 1))] ?? 0;
   return { at: [...new Set([pick(0.2), pick(0.6), pick(1)])], held: pick(0.6) };
 }

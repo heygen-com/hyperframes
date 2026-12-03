@@ -46,7 +46,7 @@ export interface EditContext {
 }
 
 /** The one goal, the facts of these seconds, and the page. */
-export function editAsk(p: Placed, context: EditContext, page: string): string {
+function editAsk(p: Placed, context: EditContext, page: string): string {
   const length = seconds(p.end - p.start);
   return [
     `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is replaced by a simple inline SVG icon drawn for it, or taken out when none can be drawn; all text stays inside its own box, and nothing covers the face. Any caption or subtitle bar the template carries for lines spoken is taken out: the video has its own captions. If the words of these seconds cannot carry this effect, answer only ${SKIP}.`,

@@ -29,7 +29,7 @@ vi.mock("./clip.js", async (real) => ({
     return { file: into, start: p.start };
   }),
   cutPart: vi.fn(async (file: string, from: number, start: number, end: number, into: string) => {
-    calls.parts.push([file.replace(/^.*hf-cutouts-early-[^/]+\//, ""), from, start, end]);
+    calls.parts.push([file.replace(/^.*hf-cutouts-early-[^/\\]+[/\\]/, ""), from, start, end]);
     writeFileSync(into, "");
   }),
 }));

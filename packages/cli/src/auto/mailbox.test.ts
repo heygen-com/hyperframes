@@ -40,7 +40,7 @@ describe("Mailbox", () => {
       id: "cutout-p4",
       kind: "cutout",
       label: "p4",
-      input: "work/a.mp4",
+      input: join("work", "a.mp4"),
     });
   });
 

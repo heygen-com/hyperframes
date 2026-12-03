@@ -2,7 +2,7 @@
 import type { Finding } from "./layoutCheck.js";
 
 /** The share of an effect's words the person may cover before they are moved, not hidden. */
-export const COVERED = 0.5;
+const COVERED = 0.5;
 // Room left between moved words and the head, and between them and the frame's edge.
 const GAP = 16;
 const EDGE = 24;
@@ -10,7 +10,7 @@ const EDGE = 24;
 type Box = { left: number; top: number; right: number; bottom: number };
 
 /** The least move that takes `text` clear of `head` and keeps it in a `width` by `height` frame, or null. */
-export function clearOf(
+function clearOf(
   text: Box,
   head: Box,
   width: number,

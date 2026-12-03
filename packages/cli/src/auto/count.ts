@@ -5,7 +5,7 @@ import { type JsonObject } from "./json.js";
 import type { Effect } from "./library.js";
 import type { Word } from "./words.js";
 
-export const A_MINUTE = { least: 5, usual: 6.5, most: 8 } as const;
+const A_MINUTE = { least: 5, usual: 6.5, most: 8 } as const;
 const QUICK_WORDS_A_SECOND = 2.5;
 const SENTENCE_PAUSE = 0.8;
 const LONG_SENTENCE = 8;
@@ -20,7 +20,7 @@ const forSeconds = (rate: number, seconds: number) =>
   Math.max(1, Math.round((rate * seconds) / 60));
 
 /** The clip's sentences as spans: a sentence closes on its own stop or on a pause. */
-export function sentencesOf(words: Word[]): { start: number; end: number }[] {
+function sentencesOf(words: Word[]): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = [];
   let from: number | null = null;
   let last = 0;
@@ -40,7 +40,7 @@ export function sentencesOf(words: Word[]): { start: number; end: number }[] {
   return out;
 }
 
-export function rateFor(words: Word[], shots: number[], seconds: number): number {
+function rateFor(words: Word[], shots: number[], seconds: number): number {
   if (seconds <= 0) return A_MINUTE.usual;
   const quick = clamp(
     (words.length / seconds - QUICK_WORDS_A_SECOND) / QUICK_WORDS_A_SECOND,

@@ -41,11 +41,11 @@ import type { Work } from "./work.js";
 
 export const OK = "OK";
 /** The answers, {"<id>": answer}, as the step commands are given them. */
-export const LOOK_FILE = "look.json";
+const LOOK_FILE = "look.json";
 const LOOK_SHOTS = "look-shots";
 
-export const lookAskFile = (id: string): string => `look-ask-${id}.json`;
-export const lookAnswerFile = (id: string): string => `look-${id}.json`;
+const lookAskFile = (id: string): string => `look-ask-${id}.json`;
+const lookAnswerFile = (id: string): string => `look-${id}.json`;
 
 const seconds = (value: number) => String(Math.round(value * 100) / 100);
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
@@ -60,7 +60,7 @@ const foundText = (p: Placed, found: Finding[]) =>
     .join("; ");
 
 /** The look's question: the frames, what to look for, what code found, and the page to edit. */
-export function lookText(
+function lookText(
   p: Placed,
   context: EditContext,
   page: string,
@@ -85,7 +85,7 @@ export function lookText(
 }
 
 /** The look's answer: OK, or the edits; an answer of any other shape is refused. */
-export function lookAnswerOf(given: Json): Edit[] | typeof OK {
+function lookAnswerOf(given: Json): Edit[] | typeof OK {
   const wrong = `answer only ${OK}, or a JSON list of {"old", "new"} edits`;
   if (typeof given === "string") {
     if (/^\W*OK\W*$/i.test(given.trim())) return OK;

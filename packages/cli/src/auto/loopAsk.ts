@@ -4,7 +4,7 @@ export const MOST_ROUNDS = 4;
 
 export const seconds = (value: number) => String(Math.round(value * 100) / 100);
 
-export const CAPTIONS_SAID = `The video has its own captions. Over this effect's seconds they are yours to set, in any answer, as "captions": "stay" (where they run now), "low" (at the bottom of the frame) or "off" (none while it plays); code does as you say and moves them no more. Captions never cover the effect's words and are never moved onto the effect: where they would be, set them low, or off when low is on it too. An effect that shows in large type the words being said (a quote, a sentence typed out) has them off; a label of a word or two leaves them on. Set nothing and they stay, unless code finds them over the effect's words.`;
+const CAPTIONS_SAID = `The video has its own captions. Over this effect's seconds they are yours to set, in any answer, as "captions": "stay" (where they run now), "low" (at the bottom of the frame) or "off" (none while it plays); code does as you say and moves them no more. Captions never cover the effect's words and are never moved onto the effect: where they would be, set them low, or off when low is on it too. An effect that shows in large type the words being said (a quote, a sentence typed out) has them off; a label of a word or two leaves them on. Set nothing and they stay, unless code finds them over the effect's words.`;
 
 /** The ask of one round: the goal, the facts (the effect's book: handbook, timed words, stills, head, light, its own
  * texts and where they sit in params, style), what has happened so far, and the page as it is now. */

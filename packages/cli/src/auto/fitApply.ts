@@ -26,7 +26,7 @@ export interface RowOf {
 const TIMED = /^(at|t|time|delay|when)$|(?:_at|_time|At|Time)$/;
 
 /** A timed value past the effect's length that falls in its seconds of the clip, moved to count from the effect's start. */
-export function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
+function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
   const length = row.end - row.start;
   if (typeof value === "number")
     return TIMED.test(key) &&

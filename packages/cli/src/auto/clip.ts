@@ -292,7 +292,7 @@ export function cutsOfScores(scored: [number, number][]): number[] {
   return cuts;
 }
 
-export function scoresIn(log: string): [number, number][] {
+function scoresIn(log: string): [number, number][] {
   const scored: [number, number][] = [];
   let at: number | null = null;
   for (const line of log.split("\n")) {

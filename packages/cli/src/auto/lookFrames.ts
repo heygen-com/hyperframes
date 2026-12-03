@@ -55,7 +55,7 @@ export function readTimes(p: { start: number; end: number }): number[] {
 
 /** The moments to look at: a stretch of words lasts while what is shown only grows; each is looked at where it shows the
  * most, the same words once, and of more than `most` stretches the first, the last and those evenly between. */
-export function momentsShown(times: number[], shown: string[][], most = MOST_FRAMES): number[] {
+function momentsShown(times: number[], shown: string[][], most = MOST_FRAMES): number[] {
   const sets = shown.map((texts) => [...new Set(texts.map(plain).filter(Boolean))]);
   const stretches: { at: number; size: number; key: string }[] = [];
   let best: { at: number; size: number; key: string } | null = null;

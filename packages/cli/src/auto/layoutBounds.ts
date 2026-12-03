@@ -45,7 +45,7 @@ export interface Bound {
 
 /** Runs in the page: every shown piece of words in the effect, where it is, its box and its block. */
 // fallow-ignore-next-line complexity
-export function boundsInPage(rootSelector: string): Bound[] {
+function boundsInPage(rootSelector: string): Bound[] {
   const root = document.querySelector(rootSelector);
   if (!root) return [];
   const area = innerWidth * innerHeight;
@@ -147,7 +147,7 @@ const height = (r: Rect) => r.bottom - r.top;
 const g = (value: number) => String(Math.round(value * 1000) / 1000);
 
 /** The font made smaller so the words fit their box, to half at most; null when they fit. */
-export function fontFix(one: Bound): number | null {
+function fontFix(one: Bound): number | null {
   if (!one.box || !one.font) return null;
   const over = {
     x: Math.max(0, one.box.left - one.words.left) + Math.max(0, one.words.right - one.box.right),
@@ -161,7 +161,7 @@ export function fontFix(one: Bound): number | null {
 }
 
 /** A block moved back into the frame with a margin, made smaller first if it cannot fit: [scale, dx, dy]. */
-export function frameFix(
+function frameFix(
   r: Rect,
   frame: { width: number; height: number },
 ): [number, number, number] | null {

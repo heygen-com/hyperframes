@@ -63,7 +63,7 @@ export interface Stretch {
 }
 
 /** The moments of a stretch: every half second from half a second before it to half a second after, at most 16. */
-export function timesOf(s: Stretch, seconds: number): number[] {
+function timesOf(s: Stretch, seconds: number): number[] {
   const from = Math.max(0.05, s.start - AROUND);
   const to = Math.min(seconds - 0.05, s.end + AROUND);
   const step = Math.max(EVERY, (to - from) / (MOST_FRAMES - 1));
@@ -82,7 +82,7 @@ interface Read {
 
 /** Runs in the page: the visible lines of the effect and of the captions, in frame px, and the effect's pictures. */
 // fallow-ignore-next-line complexity
-export function readInPage(effectSel: string, captionSel: string): Read {
+function readInPage(effectSel: string, captionSel: string): Read {
   const W = window.innerWidth;
   const H = window.innerHeight;
   const opacityOf = (el: Element, top: Element): number | null => {
@@ -162,7 +162,7 @@ const lum = ([r, g, b]: number[]) =>
 
 /** The contrast of a line against the ground under it: the ground is the frame's light in its box, the text its colour
  * laid over that ground as see-through as it is. */
-export function contrastOf(line: Line, ground: number): number {
+function contrastOf(line: Line, ground: number): number {
   const a = line.colour[3];
   const under = linear(ground);
   const text = a * lum(line.colour) + (1 - a) * under;
