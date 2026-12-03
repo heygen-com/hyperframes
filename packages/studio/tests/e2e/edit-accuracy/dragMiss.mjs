@@ -87,8 +87,8 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
 
 /**
  * Every recorded phase of each draft with a phase in the window, and of the page's last draft sent before the worst
- * read started (when a mark says when), wherever the phase fell. A phase the trace never recorded is null. That last send is a timing fact
- * only: it may be another preview's, or carry only chrome.
+ * read started (when a mark says when), wherever the phase fell. A phase the trace never recorded is null. That last
+ * send is a timing fact only: it may be another preview's, or carry only chrome.
  */
 function draftsOf(marks, named, inWindow, at, readStart) {
   const byId = new Map();
