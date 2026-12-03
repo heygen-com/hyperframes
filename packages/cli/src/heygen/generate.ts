@@ -790,8 +790,8 @@ export async function voiceFor(
 const VOICES_FIX =
   "run `npx hyperframes media-use voices` for the voice ids this account can use, or pass a language: --voice English";
 
-/** A language `--voice` (English, zh-CN) picks HeyGen's first public voice in it, kept per account, type and language
- *  in a project; anything else is a voice id looked up before any paid call, and refused, never swapped, if unknown. */
+/** A language `--voice` (English, zh-CN) picks HeyGen's first public voice in it, kept per account, type, language
+ *  and project outside the project; anything else is a voice id looked up first, and refused, never swapped, if unknown. */
 export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Promise<PickedVoice> {
   if (!r.voice) {
     const listed = (await publicVoices("English", 6))
@@ -820,9 +820,14 @@ export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Pro
     );
   const project = projectOf(dirname(resolve(r.out)));
   const request = idempotencyKey("voice-pick", [r.type, language.toLowerCase(), scope]);
-  const picked = `the first public ${language} voice HeyGen listed, kept for --voice ${language} in this project; pass --voice <voice id> to choose another`;
+  const another = "pass --voice <voice id> to choose another";
   const kept = keptVoice(project, request);
-  if (kept) return { ...kept, picked };
+  if (kept)
+    return {
+      ...kept,
+      picked: `the voice this account picked earlier for --voice ${language} in this project, kept in its own config folder; ${another}`,
+    };
+  const picked = `the first public ${language} voice HeyGen listed, kept for --voice ${language} in this project; ${another}`;
   const [voice] = await publicVoices(language, 1);
   const named = voice?.language?.toLowerCase() === language.toLowerCase();
   if (!voice || (!named && voice.language?.toLowerCase() === "multilingual"))

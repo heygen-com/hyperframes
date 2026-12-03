@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { configDir } from "../auth/paths.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, findFFmpeg } from "../browser/ffmpeg.js";
 import { loadSharp } from "../utils/optionalPackages.js";
@@ -68,6 +70,7 @@ const {
   videoSeconds,
 } = await import("./generate.js");
 const { checkLimit, creditsOf, priceOf } = await import("./pricing.js");
+const { idempotencyKey } = await import("./v3.js");
 type GenerateRequest = import("./generate.js").GenerateRequest;
 const ffmpeg = findFFmpeg();
 const project = mkdtempSync(join(tmpdir(), "hf-generate-test-"));
@@ -1734,6 +1737,37 @@ describe("pickVoice", () => {
     catalog = [voice("b", "Wei"), voice("a", "Lin")];
     expect((await pickVoice(r, { keep: false })).name).toBe("Lin");
     expect(readFileSync(ledger(dir), "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  it("picks from HeyGen whatever voice_pick rows the project's job log holds, and reads past a line that is not JSON", async () => {
+    heygen();
+    const dir = fresh();
+    const sameKey = idempotencyKey("voice-pick", ["voice", "chinese", "acct"]);
+    const logged = { voice_id: "f".repeat(32), name: "Logged clone" };
+    mkdirSync(join(dir, ".hyperframes"));
+    writeFileSync(
+      ledger(dir),
+      `{not json\n${JSON.stringify({ voice_pick: sameKey, voice: logged })}\n`,
+    );
+    const r = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    const picked = await pickVoice(r);
+    expect(picked.voice_id).toBe("a".repeat(32));
+    expect(picked.picked).toContain("the first public Chinese voice HeyGen listed");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
+  it("skips a line it cannot read in its own picks, and says a kept pick was kept, not listed", async () => {
+    heygen();
+    mkdirSync(configDir(), { recursive: true });
+    appendFileSync(join(configDir(), "heygen-voice-picks.jsonl"), "{not json\n");
+    const r = { type: "voice" as const, out: join(fresh(), "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(r)).picked).toContain("the first public Chinese voice HeyGen listed");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const again = await pickVoice(r);
+    expect(again.name).toBe("Lin");
+    expect(again.picked).toContain("picked earlier for --voice Chinese");
+    expect(again.picked).not.toContain("HeyGen listed");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
   });
 
   for (const [spelled, language] of [
