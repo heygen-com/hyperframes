@@ -16,6 +16,7 @@ import { OrderedRenderEventPublisher } from "./render/renderEventPublisher.js";
 // scripted: "stall" lands three frames then hangs until its signal aborts; a pace lands every frame.
 type AttemptScript =
   | "stall"
+  | "dead"
   | "spread"
   | { firstFrameAfterMs: number; frameEveryMs: number; tailMs?: number };
 const capture = vi.hoisted(() => ({
@@ -27,6 +28,7 @@ const capture = vi.hoisted(() => ({
   shaderTransitions: false,
   blocked: 0,
   probeMs: 0,
+  sequentialDead: false,
 }));
 
 // The 250 ms memory sampler is a faked interval: left running it is the next timer on every jump.
@@ -53,7 +55,7 @@ function listFrames(tasks: WorkerTask[]): ScriptedFrame[] {
 // "spread" lands the first frame of each worker's range, leaving four missing ranges.
 function landedFrames(script: AttemptScript, frames: ScriptedFrame[]): ScriptedFrame[] {
   if (script === "spread") return frames.filter((frame) => frame.index % 10 === 0);
-  return frames.slice(0, script === "stall" ? 3 : frames.length);
+  return frames.slice(0, script === "stall" || script === "dead" ? 3 : frames.length);
 }
 
 function writeFrame(frame: ScriptedFrame, extension: string): void {
@@ -122,6 +124,8 @@ async function runScriptedAttempt(
     onProgress({ capturedFrames: captured, totalFrames: frames.length, activeWorkers: 1 });
     if (pace) await wait(pace.frameEveryMs - 1_000);
   }
+  // Chrome that stops answering a screenshot leaves the call pending whether or not the attempt is aborted.
+  if (script === "dead") await block(new Promise<never>(() => {}));
   if (!pace) await neverSettlesUntilAborted(signal);
   await holdTail(script);
   return [];
@@ -139,7 +143,10 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
     verifyDiskDrawElementSamples: async () => {},
     getCapturePerfSummary: () => ({}),
     // Sequential disk: three quick frames, then every frame takes 70 s.
-    captureFrame: (_session: unknown, index: number) => wait(index < 3 ? 1_000 : 70_000),
+    captureFrame: (_session: unknown, index: number) =>
+      index >= 3 && capture.sequentialDead
+        ? block(new Promise<never>(() => {}))
+        : wait(index < 3 ? 1_000 : 70_000),
     executeParallelCapture: (
       _url: string,
       _workDir: string,
@@ -214,6 +221,14 @@ vi.mock("./render/captureCost.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/captureCost.js")>()),
   resolveRenderWorkerCount: () => capture.workerCount,
 }));
+vi.mock("./render/stages/captureEncoder.js", () => ({
+  spawnCaptureEncoder: async () => ({
+    writeFrame: async () => true,
+    close: async () => ({ success: true, durationMs: 0, drainWaitMs: 0 }),
+    getExitStatus: () => "running",
+    getExitError: () => undefined,
+  }),
+}));
 vi.mock("./render/stages/captureHdrStage.js", () => ({
   runCaptureHdrStage: (input: { abortSignal: AbortSignal }) => {
     capture.hdrSignal = input.abortSignal;
@@ -262,6 +277,7 @@ function resetCapture(): void {
   capture.workerCount = 4;
   capture.blocked = 0;
   capture.probeMs = 0;
+  capture.sequentialDead = false;
 }
 // A worker's first render pays a one-time start-up cost: tens of ms on an idle host, up to 6 s on a loaded CI
 // runner. One finished render here pays it outside the tests, so each test's 5 s covers only its own rule.
@@ -422,6 +438,31 @@ it("fails a sequential disk capture at the first frame after its window ran out"
   capture.workerCount = 1;
   const outcome = startRender();
   await runFor(3_000 + 70_000 + 5_000, outcome);
+  expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+it("fails a disk capture whose worker Chrome never answers, even after the attempt is aborted", async () => {
+  capture.scripts = ["dead", "dead", "dead"];
+  const outcome = startRender();
+  await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
+  expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+// fails without the fix: the streaming watchdog tripped, then waited forever on a worker Chrome never answered.
+it("fails a streaming capture whose worker Chrome never answers, even after the attempt is aborted", async () => {
+  vi.stubEnv("HF_DE_PARALLEL_STREAM", "true");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  capture.scripts = ["dead", "dead", "dead"];
+  const outcome = startRender(undefined, "mp4");
+  await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
+  expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+});
+
+it("fails a sequential disk capture whose frame Chrome never answers", async () => {
+  capture.workerCount = 1;
+  capture.sequentialDead = true;
+  const outcome = startRender();
+  await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
   expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
 });
 

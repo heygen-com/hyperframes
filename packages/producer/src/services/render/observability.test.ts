@@ -287,6 +287,36 @@ describe("RenderObservabilityRecorder", () => {
     });
   });
 
+  // fails without the fix: a capture that answered after its stage had failed opened a fresh attempt.
+  it("gives an attempt opened after the stage stalled out an already aborted signal", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-late-attempt",
+    });
+    let open: ((parent?: AbortSignal) => AbortSignal) | undefined;
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        open = openAttempt;
+        openAttempt();
+        return new Promise<void>(() => {});
+      },
+      { stall: { progress: () => 0, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(25_000);
+    const error = await caught;
+    expect(error).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+    const late = open?.();
+    expect(late?.aborted).toBe(true);
+    expect(late?.reason).toBe(error);
+    vi.useRealTimers();
+  });
+
   it("tells the stall rule each time a capture attempt opens", async () => {
     const recorder = new RenderObservabilityRecorder({
       pipelineStartMs: Date.now(),
