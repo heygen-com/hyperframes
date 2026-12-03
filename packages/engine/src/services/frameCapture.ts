@@ -2085,10 +2085,10 @@ export async function pollHfReady(
   const deadline = Date.now() + timeoutMs;
   let lastDiagnosticAt = 0;
 
+  const stateExpr = `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`;
+
   while (Date.now() < deadline) {
-    const state = await page.evaluate(
-      `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`,
-    );
+    const state = await page.evaluate(stateExpr);
     if (typeof state === "string") throw new Error(state);
     if (state) return;
 
@@ -2126,7 +2126,16 @@ export async function pollHfReady(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 
+  // The clock is read only between answers, so one slow answer from a busy page
+  // can carry the loop past the deadline with a stale "not ready". Ask once more
+  // before failing, after the state read so the two cannot disagree: a page that
+  // holds its main thread for longer than the timeout and becomes ready in its
+  // next task used to fail here with a state line that said it was ready.
   const diag = await evaluateHfDiagnostic(page);
+  const finalState = await page.evaluate(stateExpr);
+  if (typeof finalState === "string") throw new Error(finalState);
+  if (finalState) return;
+
   if (diag.hasSeek && diag.duration === 0) {
     throw new Error(buildZeroDurationDiagnostic(diag, timeoutMs));
   }
