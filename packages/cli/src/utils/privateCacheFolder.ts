@@ -13,7 +13,6 @@ export interface PrivateCacheFolder {
   root: string;
 }
 
-/** The first path from `root` down to `dir` that is there but not a folder, so nothing can be made under it. */
 function fileInTheWay(dir: string, root: string): string | undefined {
   let at = root;
   for (const name of ["", ...relative(root, dir).split(sep).filter(Boolean)]) {

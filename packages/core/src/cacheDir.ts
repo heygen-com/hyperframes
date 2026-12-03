@@ -25,8 +25,7 @@ const anotherAccountCanWrite = (stat: Stats, uid: number, insideRoot: boolean) =
     (stat.mode & GROUP_OR_WORLD_WRITE) !== 0 &&
     (insideRoot || !stickyFolder(stat)));
 
-// A path under a file does not exist either: ENOTDIR answers as ENOENT does.
-const absent = (error: unknown) =>
+const absentOrUnderAFile = (error: unknown) =>
   error instanceof Error &&
   "code" in error &&
   (error.code === "ENOENT" || error.code === "ENOTDIR");
@@ -35,7 +34,7 @@ function lstatIfPresent(path: string): Stats | undefined {
   try {
     return lstatSync(path, { throwIfNoEntry: false });
   } catch (error) {
-    if (!absent(error)) throw error;
+    if (!absentOrUnderAFile(error)) throw error;
     return undefined;
   }
 }
@@ -44,7 +43,7 @@ function resolvedPath(path: string): string {
   try {
     return realpathSync(path);
   } catch (error) {
-    if (!absent(error)) throw error;
+    if (!absentOrUnderAFile(error)) throw error;
     const parent = dirname(path);
     return parent === path ? path : join(resolvedPath(parent), relative(parent, path));
   }
