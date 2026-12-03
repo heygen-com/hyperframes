@@ -35,6 +35,7 @@ const { state, REACHED } = vi.hoisted(() => ({
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/engine")>()),
   assertConfiguredFfmpegBinariesExist: () => {},
+  resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
   resolveBrowserGpuMode: async () => "software",
   createVideoFrameInjector: (table: FrameLookupTable | null) => {
     state.tables.push(table);

@@ -141,6 +141,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
   return {
     ...engine,
     assertConfiguredFfmpegBinariesExist: () => {},
+    resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
     resolveBrowserGpuMode: async () => "software",
     createCaptureSession: async () => {
       capture.streamSessions += 1;
