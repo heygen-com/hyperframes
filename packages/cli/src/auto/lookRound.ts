@@ -70,7 +70,7 @@ export function lookText(
   const moments = at.map((t) => `${seconds(Math.max(0, t - p.start))} s`).join(", ");
   return [
     `This is how the effect "${p.effect.name}" looks in the finished film: ${at.length === 1 ? "one frame" : `${at.length} frames`}, at ${moments} from its start, each a moment its words are on screen, with the film's captions over it as the viewer sees them. It plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip; the file below is its own page, whose timeline starts at 0 with it.`,
-    `Does it look right? Look for words piled on each other, words cut off by the frame or by their box, words run together with no space between them, the effect covering the face, words that repeat what the captions say at the same moment, words that are hard to read against what is behind them, and a picture or icon that does not match what is said. A picture or icon that does not fit is replaced with a simple inline SVG icon that fits what is said, or removed if none can be drawn.`,
+    `Does it look right? Look for words piled on each other, words cut off by the frame or by their box, words run together with no space between them, the effect covering the face, words that repeat what the captions say at the same moment, words that are hard to read against what is behind them, a picture or icon that does not match what is said, and a caption or subtitle bar of the template's own (the video has its own captions: take it out). A picture or icon that does not fit is replaced with a simple inline SVG icon that fits what is said, or removed if none can be drawn.`,
     found.length
       ? `The check on screen also found these, to put right in the same edits: ${foundText(p, found)}.`
       : null,

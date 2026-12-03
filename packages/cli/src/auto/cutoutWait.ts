@@ -21,7 +21,7 @@ export const byStart = <T extends { start: number }>(all: T[]): T[] =>
   [...all].sort((a, b) => a.start - b.start);
 
 /** The longest the run waits for a cut-out, counted from when the plan exists. */
-export const CUTOUT_WAIT_MS = 40_000;
+export const CUTOUT_WAIT_MS = 60_000;
 
 export const lateReason = `its cut-out did not come within ${CUTOUT_WAIT_MS / 1000} s of the plan`;
 

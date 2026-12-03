@@ -49,7 +49,7 @@ export interface EditContext {
 export function editAsk(p: Placed, context: EditContext, page: string): string {
   const length = seconds(p.end - p.start);
   return [
-    `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is replaced by a simple inline SVG icon drawn for it, or taken out when none can be drawn; all text stays inside its own box, and nothing covers the face. If the words of these seconds cannot carry this effect, answer only ${SKIP}.`,
+    `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is replaced by a simple inline SVG icon drawn for it, or taken out when none can be drawn; all text stays inside its own box, and nothing covers the face. Any caption or subtitle bar the template carries for lines spoken is taken out: the video has its own captions. If the words of these seconds cannot carry this effect, answer only ${SKIP}.`,
     `Otherwise answer only a JSON list of edits, [{"old": "...", "new": "..."}], applied in order: each "old" copied exactly from the file and found there once. Change only what must change; do not rewrite the file.`,
     `What is said (seconds from the effect's start):\n${context.words}`,
     `The frame is ${context.frame.width}x${context.frame.height} px. ${context.face}`,
@@ -67,7 +67,10 @@ export function editAgainAsk(p: Placed, context: EditContext, page: string, wron
 
 /** The answer's edits, or SKIP; an answer of any other shape is refused. */
 export function editsOf(given: Json): Edit[] | typeof SKIP {
-  if (typeof given === "string" && given.trim().toUpperCase() === SKIP) return SKIP;
+  if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
+  // {"skip": true} or {"skip": "why"} is the same answer in JSON.
+  if (isObject(given) && (given.skip === true || (typeof given.skip === "string" && given.skip)))
+    return SKIP;
   const list = Array.isArray(given)
     ? given
     : isObject(given) && Array.isArray(given.edits)
