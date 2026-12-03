@@ -1,9 +1,9 @@
 // A part's values and words: what the fit is asked, and its answer put right by code where code can (a value given at the
 // top that the template keeps inside an object, the template's own sample words left in).
-import { runInNewContext } from "node:vm";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { Refused } from "./refused.js";
 import { clone, isObject, type Json, type JsonObject } from "./json.js";
+import { literalAt } from "./literal.js";
 
 export const fitAsk = (
   rows: JsonObject[],
@@ -43,39 +43,12 @@ export function mergedInto(under: Json = {}, over: Json = {}): JsonObject {
   return out;
 }
 
-/** The template's DEFAULTS as an object, read without running the template; null when it cannot be. */
-// fallow-ignore-next-line complexity
+/** The template's DEFAULTS as an object, read as data: none of the template runs. Null when it is not plain data. */
 export function defaultsOf(template: string): JsonObject | null {
   const at = /\bDEFAULTS\s*=\s*(?:Object\.freeze\()?\{/.exec(template);
   if (!at) return null;
-  const from = at.index + at[0].length - 1;
-  let depth = 0;
-  let quote = "";
-  for (let k = from; k < template.length; k += 1) {
-    const c = template[k];
-    if (quote) {
-      if (c === "\\") k += 1;
-      else if (c === quote) quote = "";
-    } else if (c === '"' || c === "'" || c === "`") quote = c;
-    else if (c === "/" && template[k + 1] === "/") k = template.indexOf("\n", k);
-    else if (c === "/" && template[k + 1] === "*") k = template.indexOf("*/", k) + 1;
-    else if (c === "{") depth += 1;
-    else if (c === "}" && (depth -= 1) === 0) {
-      try {
-        // The literal alone, with only Math: a template's defaults are data written as code.
-        const value: unknown = JSON.parse(
-          JSON.stringify(
-            runInNewContext(`(${template.slice(from, k + 1)})`, { Math }, { timeout: 200 }),
-          ),
-        );
-        return isObject(value) ? value : null;
-      } catch {
-        return null;
-      }
-    }
-    if (k < 0) return null;
-  }
-  return null;
+  const value = literalAt(template, at.index + at[0].length - 1);
+  return isObject(value) ? value : null;
 }
 
 const NOT_WORDS =
