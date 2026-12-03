@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { type Asker, AskError, asked } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
+import { CUTOUT_WAIT_MS, inTime, lateReason, withoutCutouts } from "./cutoutWait.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { browserFor } from "./layoutCheck.js";
 import { LayoutWatch } from "./layoutWatch.js";
@@ -141,6 +142,8 @@ async function runSteps(
       )
     : null;
   const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus);
+  const cutoutsBy = Date.now() + CUTOUT_WAIT_MS;
+  const noCutout: { id: string; reason: string }[] = [];
   try {
     // The cut-outs go first: they take longest, and the values are written while they are made.
     for (const p of cutOutOf(all)) cutouts.of(p).catch(() => undefined);
@@ -160,16 +163,16 @@ async function runSteps(
         const p = all.find((one) => one.id === id);
         if (!p) continue;
         waits.push(
-          cutouts
-            .of(p)
-            .then((file) => cutoutStep(work, id, file))
-            .then((done) => {
+          inTime(cutouts.of(p), cutoutsBy)
+            .then(async (file) => {
+              if (file === null) return void noCutout.push({ id, reason: lateReason });
+              const done = await cutoutStep(work, id, file);
               for (const one of done.dropped) left.set(one.id, one.reason);
               tellLayers(done.layers);
               watch?.look(done.placed.map((one) => one.p.id));
             })
             .catch((err: unknown) => {
-              left.set(id, `its cut-out did not come: ${reasonOf(err)}`);
+              noCutout.push({ id, reason: `its cut-out did not come: ${reasonOf(err)}` });
             }),
         );
       }
@@ -204,6 +207,10 @@ async function runSteps(
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
+    if (noCutout.length) {
+      for (const { id, reason } of noCutout) left.set(id, reason);
+      tellLayers(await withoutCutouts(work, noCutout));
+    }
 
     if (watch) {
       emit({ type: "step", step: "layout", message: "Checking each effect's layout" });
