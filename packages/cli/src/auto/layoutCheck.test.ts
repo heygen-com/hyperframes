@@ -120,6 +120,32 @@ describe("findingsOf", () => {
     ]);
     expect(found.map((one) => one.code)).toEqual(["over_captions"]);
   });
+
+  it("tells p1 from p10, and the captions from another effect, by the whole id", () => {
+    const captions = (container: string) =>
+      issue({
+        code: "content_overlap",
+        sourceFile: "compositions/auto-captions.html",
+        text: "x",
+        containerSelector: container,
+      });
+    expect(findingsOf("p1", 3, [captions("#auto-p10 > div")])).toEqual([]);
+    expect(findingsOf("p1", 3, [captions("#auto-p1 > div")]).map((one) => one.code)).toEqual([
+      "over_captions",
+    ]);
+    const own = (container: string) =>
+      issue({
+        code: "content_overlap",
+        sourceFile: "compositions/auto-p1.html",
+        text: "x",
+        containerSelector: container,
+      });
+    expect(findingsOf("p1", 3, [own("#auto-p10 > div")])).toEqual([]);
+    expect(findingsOf("p1", 3, [own("#auto-p1-wrap > div")])).toEqual([]);
+    expect(findingsOf("p1", 3, [own("#auto-captions-layer > div")]).map((one) => one.code)).toEqual(
+      ["over_captions"],
+    );
+  });
 });
 
 it("looks at an effect once it is fully in, and before it leaves", () => {

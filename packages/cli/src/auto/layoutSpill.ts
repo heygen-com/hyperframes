@@ -27,16 +27,20 @@ export function spillsInPage(tolerance: number): Spill[] {
         alphaOf(style.getPropertyValue(`border-${side}-color`)) > 0.1,
     );
   };
+  // From the effect's own root down, one child step at a time, so the rule matches no other text in the effect.
   const pathOf = (el: Element, root: Element): string => {
     const steps: string[] = [];
-    for (let at: Element | null = el; at && at !== root; at = at.parentElement) {
-      if (at.id) return [`#${CSS.escape(at.id)}`, ...steps].join(" > ");
+    for (let at: Element | null = el; at; at = at.parentElement) {
+      if (at.id && at !== root) return [`#${CSS.escape(at.id)}`, ...steps].join(" > ");
+      const authored = at.getAttribute("data-hf-authored-id");
+      if (authored) return [`#${CSS.escape(authored)}`, ...steps].join(" > ");
+      if (at === root) return "";
       const same = [...(at.parentElement?.children ?? [])].filter(
         (one) => one.tagName === at?.tagName,
       );
       steps.unshift(`${at.tagName.toLowerCase()}:nth-of-type(${same.indexOf(at) + 1})`);
     }
-    return steps.join(" > ");
+    return "";
   };
   const out: Spill[] = [];
   const seen = new Set<Element>();

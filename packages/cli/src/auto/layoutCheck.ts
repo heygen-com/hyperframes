@@ -102,7 +102,7 @@ export function findingsOf(
 }
 
 const isCaptionsSelector = (selector: string | undefined) =>
-  /^#auto-(?!p\d+(?![\w-]))[\w-]+/.test(selector ?? "");
+  /^#auto-(?!p\d+(?:-wrap)?(?![\w-]))[\w-]+/.test(selector ?? "");
 
 export interface Checked {
   found: Finding[];
