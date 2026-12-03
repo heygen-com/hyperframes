@@ -70,59 +70,84 @@ async function restyled(work: Work, placed: Placed[], ids: Iterable<string>): Pr
   }
 }
 
+interface Kept {
+  checks: unknown[];
+  quiet: string[];
+  styled: { [id: string]: string[] };
+  face_not_checked: { id: string; why: string }[];
+  /** Out of place after the first check: checked again by `layoutAgainStep`. */
+  pending: { [id: string]: Finding[] };
+  asks: Again[];
+  asked?: string[];
+  shrunk?: string[];
+  dropped?: { id: string; reason: string }[];
+}
+
+const SHOTS = "layout-shots";
+const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+async function checkedNow(
+  work: Work,
+  kept: Kept,
+  ps: Placed[],
+  browser?: PrelaunchedBrowser,
+): Promise<Checked> {
+  const shots = work.file(SHOTS);
+  const result = await checkLayout(work.state.project, ps.map(momentOf), shots, browser);
+  const faced = Date.now();
+  const clip = await work.clip();
+  const motion = await work.motion();
+  for (const p of ps.filter(nearFace)) {
+    const at = heldAt(p);
+    const box = faceIn(motion, clip, at - 0.2, at + 0.2, FACE_MIDDLE);
+    const shot = (name: string) => join(shots, `${p.id}.${name}.jpg`);
+    const covered = box
+      ? await coveredIn(shot("was"), shot("now"), box, clip).catch((err: unknown) => {
+          kept.face_not_checked.push({ id: p.id, why: reasonOf(err) });
+          return null;
+        })
+      : null;
+    if (covered !== null && covered > FACE_COVERED)
+      result.found.push({
+        id: p.id,
+        at,
+        code: "face",
+        kind: `it is drawn over the face, ${Math.round(covered * 100)}% of it`,
+        text: "",
+      });
+  }
+  result.ms.face = Date.now() - faced;
+  kept.checks.push({ effects: ps.map((p) => p.id), ...result });
+  return result;
+}
+
+const misplaced = (found: Finding[]) => {
+  const out = byEffect(found, "out_of_place");
+  for (const [id, faces] of byEffect(found, "face"))
+    out.set(id, [...(out.get(id) ?? []), ...faces]);
+  return out;
+};
+
+const placedNow = async (work: Work) => (await layHere(work)).live.map((one) => one.p);
+const saved = (work: Work, kept: Kept) => work.write(LAYOUT_FILE, JSON.stringify(kept));
+
 /**
  * Step layout: each effect checked at the moment it is fully in, and the face check on those beside the face. Captions
- * under an effect's text are taken off its seconds; what hides its text is hidden; text out of the frame or out of its
- * box, or an effect over the face, is asked of the fit again once, then text is made smaller, then the effect is taken
- * off.
+ * under an effect's text are taken off its seconds; what hides its text is hidden. Text out of the frame or out of its
+ * box, or an effect over the face, gets layout-ask-<id>.json: the fit asked again, its answer placed with
+ * `place --again <id>`, then `layoutAgainStep`.
  */
-export async function layoutStep(
+export async function layoutFirstStep(
   work: Work,
-  fitAgain: (again: Again) => Promise<boolean>,
   prelaunched?: PrelaunchedBrowser,
-): Promise<LayoutDone> {
-  const project = work.state.project;
-  const placedNow = async () => (await layHere(work)).live.map((one) => one.p);
-  let placed = await placedNow();
-  const kept = keptLayout(work);
-  const unchecked: { id: string; why: string }[] = [];
-  const record: Record<string, unknown> = { checks: [] as unknown[], face_not_checked: unchecked };
-  const shots = work.file("layout-shots");
-  await rm(shots, { recursive: true, force: true });
-  folderIn(work.dir, shots);
-  const clip = await work.clip();
-  const checked = async (ps: Placed[], browser?: PrelaunchedBrowser): Promise<Checked> => {
-    const result = await checkLayout(project, ps.map(momentOf), shots, browser);
-    const faced = Date.now();
-    const motion = await work.motion();
-    for (const p of ps.filter(nearFace)) {
-      const at = heldAt(p);
-      const box = faceIn(motion, clip, at - 0.2, at + 0.2, FACE_MIDDLE);
-      const shot = (name: string) => join(shots, `${p.id}.${name}.jpg`);
-      const covered = box
-        ? await coveredIn(shot("was"), shot("now"), box, clip).catch((err: unknown) => {
-            unchecked.push({ id: p.id, why: err instanceof Error ? err.message : String(err) });
-            return null;
-          })
-        : null;
-      if (covered !== null && covered > FACE_COVERED)
-        result.found.push({
-          id: p.id,
-          at,
-          code: "face",
-          kind: `it is drawn over the face, ${Math.round(covered * 100)}% of it`,
-          text: "",
-        });
-    }
-    result.ms.face = Date.now() - faced;
-    (record.checks as unknown[]).push({ effects: ps.map((p) => p.id), ...result });
-    return result;
-  };
-  const save = () => work.write(LAYOUT_FILE, { ...record, ...kept });
-
-  const first = await checked(placed, prelaunched);
-  const quiet = new Set([...kept.quiet, ...byEffect(first.found, "over_captions").keys()]);
-  kept.quiet = [...quiet];
+): Promise<Again[]> {
+  const placed = await placedNow(work);
+  const before = keptLayout(work);
+  const kept: Kept = { checks: [], ...before, face_not_checked: [], pending: {}, asks: [] };
+  await rm(work.file(SHOTS), { recursive: true, force: true });
+  folderIn(work.dir, work.file(SHOTS));
+  const first = await checkedNow(work, kept, placed, prelaunched);
+  kept.quiet = [...new Set([...before.quiet, ...byEffect(first.found, "over_captions").keys()])];
   const hidden = new Set<string>();
   for (const [id, found] of byEffect(first.found, "occluded")) {
     const rules = found
@@ -132,39 +157,21 @@ export async function layoutStep(
     kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...rules])];
     hidden.add(id);
   }
-  await save();
+  await saved(work, kept);
   await restyled(work, placed, hidden);
-  const misplaced = (found: Finding[]) => {
-    const out = byEffect(found, "out_of_place");
-    for (const [id, faces] of byEffect(found, "face"))
-      out.set(id, [...(out.get(id) ?? []), ...faces]);
-    return out;
-  };
-  const wrongAt = misplaced(first.found);
+  for (const [id, found] of misplaced(first.found)) {
+    kept.pending[id] = found;
+    const p = placed.find((one) => one.id === id);
+    const again = p ? await againAsk(work, p, found) : null;
+    if (again) kept.asks.push(again);
+  }
+  await saved(work, kept);
+  if (kept.quiet.length || hidden.size) await layHere(work);
+  return kept.asks;
+}
 
-  const asked: string[] = [];
-  await Promise.all(
-    [...wrongAt].map(async ([id, found]) => {
-      const p = placed.find((one) => one.id === id);
-      const again = p ? await againAsk(work, p, found) : null;
-      const fixed = again
-        ? await fitAgain(again).catch((err: unknown) => {
-            if (err instanceof AskError) throw err;
-            return false;
-          })
-        : false;
-      if (fixed) asked.push(id);
-    }),
-  );
-  record.asked = asked;
-  placed = await placedNow();
-  const recheck = async (ids: string[]): Promise<Map<string, Finding[]>> => {
-    const ps = placed.filter((p) => ids.includes(p.id));
-    return ps.length ? misplaced((await checked(ps)).found) : new Map<string, Finding[]>();
-  };
-  const rechecked = await recheck(asked);
-  const still = new Map([...wrongAt].filter(([id]) => !asked.includes(id)));
-  for (const [id, found] of rechecked) still.set(id, found);
+/** Text still out of place made smaller, unless the effect is over the face: the effects that were. */
+function shrinking(kept: Kept, still: Map<string, Finding[]>): string[] {
   const shrunk: string[] = [];
   for (const [id, found] of still) {
     const rules = found
@@ -174,9 +181,46 @@ export async function layoutStep(
     kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...rules])];
     shrunk.push(id);
   }
-  record.shrunk = shrunk;
-  await save();
+  kept.shrunk = shrunk;
+  return shrunk;
+}
+
+const keptOf = async (work: Work): Promise<Kept> => {
+  const read = (await work.json(LAYOUT_FILE)) as unknown as Partial<Kept>;
+  return {
+    checks: read.checks ?? [],
+    ...keptLayout(work),
+    face_not_checked: read.face_not_checked ?? [],
+    pending: read.pending ?? {},
+    asks: read.asks ?? [],
+  };
+};
+
+/**
+ * What the first check found out of place, checked again once the fit was asked: text still out of place is made
+ * smaller, and an effect still wrong after that is taken off. `fixed`: the effects the fit answered for, when known;
+ * the rest are not checked again but go straight on.
+ */
+export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<LayoutDone> {
+  if (!work.has(LAYOUT_FILE)) return { dropped: [] };
+  const kept = await keptOf(work);
+  const pending = new Map(Object.entries(kept.pending));
+  if (!pending.size) return { dropped: [] };
+  let placed = await placedNow(work);
+  const recheck = async (ids: string[]): Promise<Map<string, Finding[]>> => {
+    const ps = placed.filter((p) => ids.includes(p.id));
+    return ps.length
+      ? misplaced((await checkedNow(work, kept, ps)).found)
+      : new Map<string, Finding[]>();
+  };
+  const asked = (fixed ?? [...pending.keys()]).filter((id) => pending.has(id));
+  kept.asked = asked;
+  const still = new Map([...pending].filter(([id]) => !asked.includes(id)));
+  for (const [id, found] of await recheck(asked)) still.set(id, found);
+  const shrunk = shrinking(kept, still);
+  await saved(work, kept);
   await restyled(work, placed, shrunk);
+  placed = await placedNow(work);
   const last = await recheck(shrunk);
   const dropped = [...still]
     .filter(([id]) => !shrunk.includes(id) || last.has(id))
@@ -184,10 +228,31 @@ export async function layoutStep(
       id,
       reason: `it does not fit the frame: ${said(last.get(id) ?? found)}`,
     }));
-  record.dropped = dropped;
+  kept.dropped = dropped;
   kept.quiet = kept.quiet.filter((id) => !dropped.some((one) => one.id === id));
-  await save();
+  kept.pending = {};
+  await saved(work, kept);
   if (dropped.length) await dropFromHere(work, dropped);
-  else if (kept.quiet.length || Object.keys(kept.styled).length) await layHere(work);
+  else if (shrunk.length || asked.length) await layHere(work);
   return { dropped };
+}
+
+/** Both layout steps with the fit asked between them; an account error from the fit stops the run. */
+export async function layoutStep(
+  work: Work,
+  fitAgain: (again: Again) => Promise<boolean>,
+  prelaunched?: PrelaunchedBrowser,
+): Promise<LayoutDone> {
+  const asks = await layoutFirstStep(work, prelaunched);
+  const fixed: string[] = [];
+  await Promise.all(
+    asks.map(async (again) => {
+      const ok = await fitAgain(again).catch((err: unknown) => {
+        if (err instanceof AskError) throw err;
+        return false;
+      });
+      if (ok) fixed.push(again.id);
+    }),
+  );
+  return layoutAgainStep(work, fixed);
 }

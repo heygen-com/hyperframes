@@ -6,10 +6,20 @@ import { basename, join, resolve } from "node:path";
 import { faultsStep, finishStep, lookStep } from "./look.js";
 import { readStep } from "./read.js";
 import { Refused } from "./refused.js";
-import { cutoutStep, type Placing, placeStep, partsStep } from "./steps.js";
+import { layoutAgainStep, layoutFirstStep } from "./layoutFix.js";
+import { cutoutStep, layersOf, layHere, type Placing, placeStep, partsStep } from "./steps.js";
 import { Work } from "./work.js";
 
-export const STEPS = ["read", "parts", "place", "cutout", "look", "faults", "finish"] as const;
+export const STEPS = [
+  "read",
+  "parts",
+  "place",
+  "cutout",
+  "layout",
+  "look",
+  "faults",
+  "finish",
+] as const;
 export type StepName = (typeof STEPS)[number];
 export type StepArgs = Readonly<Record<string, unknown>>;
 
@@ -76,6 +86,11 @@ async function readOutput(args: StepArgs, status: (message: string) => void): Pr
   }
 }
 
+async function layoutOutput(work: Work, recheck: boolean): Promise<object> {
+  const done = recheck ? await layoutAgainStep(work) : { asks: await layoutFirstStep(work) };
+  return { ...done, layers: layersOf(await layHere(work)) };
+}
+
 async function onWork(
   name: Exclude<StepName, "read">,
   args: StepArgs,
@@ -96,6 +111,8 @@ async function onWork(
     }
     case "cutout":
       return shown(await cutoutStep(work, needed(args, "id"), resolve(needed(args, "file"))));
+    case "layout":
+      return layoutOutput(work, args.recheck === true);
     case "look": {
       const looking = await lookStep(work);
       return {
