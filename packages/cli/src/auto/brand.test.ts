@@ -1,8 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { brandFaces, brandOf, kitIn, ownStyle, withBrandFaces, withLogo } from "./brand.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  brandFaces,
+  brandOf,
+  brandSpecOf,
+  kitIn,
+  ownStyle,
+  withBrandFaces,
+  withLogo,
+} from "./brand.js";
 import type { Style } from "./plan.js";
 
 let project = "";
@@ -70,6 +78,32 @@ describe("kitIn", () => {
     expect(kitIn(project)?.spec).toEqual(spec);
     writeKit({ brand_kit_id: "../k1", spec });
     expect(kitIn(project)).toBeNull();
+  });
+});
+
+describe("brandSpecOf", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("reads the kit from the host's gateway with its key, never a login, and takes no kit from a refusal", async () => {
+    vi.stubEnv("HEYGEN_API_URL", "http://127.0.0.1:4599");
+    vi.stubEnv("HEYGEN_API_KEY", "host-key");
+    vi.stubEnv("HF_AUTO_API_URL", "");
+    vi.stubEnv("HEYGEN_ACCESS_TOKEN", "");
+    const asked: { url: string; headers: Headers }[] = [];
+    let status = 200;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      asked.push({ url, headers: new Headers(init.headers) });
+      return new Response(JSON.stringify({ doc: { spec: { ...spec, audio: [1] } } }), { status });
+    });
+    expect(await brandSpecOf("k1")).toEqual(spec);
+    expect(asked[0]?.url).toBe("http://127.0.0.1:4599/v1/brand-kits/k1");
+    expect(asked[0]?.headers.get("x-api-key")).toBe("host-key");
+    expect(asked[0]?.headers.get("authorization")).toBeNull();
+    status = 401;
+    expect(await brandSpecOf("k1")).toBeNull();
   });
 });
 
