@@ -245,9 +245,9 @@ export class Work {
 
 const execFileAsync = promisify(execFile);
 
-/** The CLI's own transcribe, run as a command so its model and progress stay its own. */
+/** The CLI's own transcribe on HeyGen's speech model, run as a command; with no HeyGen sign-in it fails and says so. */
 export async function transcribe(project: string, clip: string, into: string): Promise<void> {
-  const [command, args] = selfCommand(["transcribe", clip, "--dir", into]);
+  const [command, args] = selfCommand(["transcribe", clip, "--dir", into, "--engine", "heygen"]);
   await execFileAsync(command, args, {
     cwd: project,
     timeout: 600_000,
