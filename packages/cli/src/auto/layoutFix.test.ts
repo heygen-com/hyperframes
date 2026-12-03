@@ -11,6 +11,7 @@ const calls = vi.hoisted(() => ({
   checked: [] as string[][],
   remade: [] as string[],
   dropped: [] as { id: string; reason: string }[],
+  filled: [] as boolean[],
 }));
 
 vi.mock("./layoutCheck.js", async (real) => ({
@@ -19,6 +20,9 @@ vi.mock("./layoutCheck.js", async (real) => ({
     calls.checked.push(moments.map((one) => one.id));
     return { found: calls.checks.shift() ?? [], ms: { bundle: 0, open: 0, look: 0 } };
   }),
+}));
+vi.mock("./gapFill.js", () => ({
+  filledGaps: vi.fn(async () => void calls.filled.push(true)),
 }));
 vi.mock("./layout.js", () => ({
   madeLive: vi.fn(async (p: Placed) => void calls.remade.push(p.id)),
@@ -79,6 +83,7 @@ beforeEach(() => {
   calls.checked = [];
   calls.remade = [];
   calls.dropped = [];
+  calls.filled = [];
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -91,26 +96,58 @@ const out = (id: string, text: string): Finding => ({
   selector: `#${id}-text`,
 });
 
-it("as two steps: the first writes the asks and what is pending, the second checks them all again", async () => {
+const past = (id: string, over: Finding["over"]): Finding => ({
+  ...out(id, "wide"),
+  over,
+  frame: true,
+});
+const spill = (id: string, by: number): Finding => ({
+  ...out(id, "30"),
+  kind: `spills ${by} px past the right of the box it sits in`,
+  over: { right: by },
+  inFrame: true,
+  line: 100,
+});
+
+it("as two steps: code puts right what it can first, the fit is asked for the rest, and each way is kept", async () => {
   const { layoutAgainStep, layoutFirstStep } = await import("./layoutFix.js");
-  calls.checks = [[out("p2", "wide"), out("p3", "far")], [out("p3", "far")], [out("p3", "far")]];
+  calls.checks = [
+    [spill("p1", 20), past("p2", { right: 40 }), out("p3", "far")],
+    [out("p3", "far")],
+    [out("p3", "far")],
+    [out("p3", "far")],
+  ];
   const asks = await layoutFirstStep(workAt(dir));
 
-  expect(asks.map((one) => one.id)).toEqual(["p2", "p3"]);
-  expect(JSON.parse(readFileSync(join(dir, "layout-ask-p2.json"), "utf8"))).toEqual({
+  expect(asks.map((one) => one.id)).toEqual(["p3"]);
+  expect(calls.checked).toEqual([["p1", "p2", "p3"], ["p2", "p3"], ["p3"]]);
+  expect(JSON.parse(readFileSync(join(dir, "layout-ask-p3.json"), "utf8"))).toEqual({
     job: "fit",
-    parts: [{ text: "p2" }],
+    parts: [{ text: "p3" }],
   });
-  expect(Object.keys(JSON.parse(readFileSync(join(dir, "layout.json"), "utf8")).pending)).toEqual([
-    "p2",
-    "p3",
-  ]);
+  let kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  expect(Object.keys(kept.pending)).toEqual(["p3"]);
+  expect(kept.styled).toEqual({
+    p2: ["#p2-text { translate: -64px 0px; }"],
+    p3: ["#p3-text { zoom: 0.65; }"],
+  });
+  expect(kept.noted).toEqual({ p1: ['"30" spills 20 px past the right of the box it sits in'] });
 
   const done = await layoutAgainStep(workAt(dir));
-  expect(calls.checked).toEqual([["p1", "p2", "p3"], ["p2", "p3"], ["p3"]]);
+  expect(calls.checked.at(-1)).toEqual(["p3"]);
   expect(done.dropped.map((one) => one.id)).toEqual(["p3"]);
-  const kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
   expect(kept.pending).toEqual({});
-  expect(kept.shrunk).toEqual(["p3"]);
+  expect(
+    Object.fromEntries(
+      Object.entries(kept.fixes as Record<string, { tried: string[]; outcome: string }>).map(
+        ([id, one]) => [id, [one.tried.join(", "), one.outcome]],
+      ),
+    ),
+  ).toEqual({
+    p1: ["noted", "noted"],
+    p2: ["moved", "fixed"],
+    p3: ["shrunk 0.8, shrunk 0.65, asked the fit, taken off", "taken off"],
+  });
   expect(await layoutAgainStep(workAt(dir))).toEqual({ dropped: [] });
 });

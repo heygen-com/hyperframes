@@ -3,6 +3,8 @@ export interface Spill {
   text: string;
   selector: string;
   overflow: Record<string, number>;
+  inFrame: boolean;
+  line: number;
 }
 
 /**
@@ -85,6 +87,12 @@ export function spillsInPage(tolerance: number): Spill[] {
         text: (el.textContent ?? "").trim().slice(0, 80),
         selector: pathOf(el, effect),
         overflow: Object.fromEntries(over.map(([side, by]) => [side, Math.round(by)])),
+        inFrame:
+          text.left >= 0 &&
+          text.top >= 0 &&
+          text.right <= window.innerWidth &&
+          text.bottom <= window.innerHeight,
+        line: Math.round(Math.min(...rects.map((r) => r.height))),
       });
   }
   return out;

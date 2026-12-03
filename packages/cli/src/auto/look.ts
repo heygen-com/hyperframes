@@ -11,7 +11,7 @@ import { folderIn, makeFile } from "./output.js";
 import { selfCommand } from "./cutouts.js";
 import { isObject, type Json, jsonIn, listOf, numberText, objectOf, round } from "./json.js";
 import { besideFace } from "./layout.js";
-import { LAYOUT_FILE } from "./layoutKept.js";
+import { FILLED_FILE, LAYOUT_FILE } from "./layoutKept.js";
 import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
 import { FACE, faceIn } from "./said.js";
@@ -364,6 +364,7 @@ export async function finishStep(
           (p) => `${p.start.toFixed(1)}-${p.end.toFixed(1)} s ${p.effect.name} (${p.effect.id})`,
         ),
         left_out: done.left_out,
+        ...(work.has(FILLED_FILE) ? { filled: await work.json(FILLED_FILE) } : {}),
         ...(work.has(LAYOUT_FILE) ? { layout: await work.json(LAYOUT_FILE) } : {}),
       },
       null,

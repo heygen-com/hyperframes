@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { isObject, listOf, objectOf } from "./json.js";
 import type { Work } from "./work.js";
 
+/** The stretches filled after an effect was taken off, and why. */
+export const FILLED_FILE = "filled.json";
 export const LAYOUT_FILE = "layout.json";
 
 export interface KeptLayout {

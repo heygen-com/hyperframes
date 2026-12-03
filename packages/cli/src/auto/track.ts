@@ -522,6 +522,26 @@ export function declared(
   return out;
 }
 
+/** Whether all the effect still wants of the person is their picture, which the run's head sample can cut. */
+export function pictureOnly(meta: JsonObject, params: JsonObject): boolean {
+  if (refs(params).length) return false;
+  const left = [...declared(meta)].filter(([name, rule]) => !setAt(params, name) || rule.overrides);
+  return left.length > 0 && left.every(([, rule]) => rule.of === "face" && rule.as === "picture");
+}
+
+/** The face in `start` to `end` s from the run's head sample ([t, nose x, nose y, ear to ear]), for `portrait`. */
+export function headsTracked(heads: number[][], start: number, end: number): Tracked {
+  const faces = heads
+    .filter(([t = 0]) => t >= start - 0.5 && t <= end + 0.5)
+    .map(([t = 0, x = 0, y = 0, w = 0]) => [
+      round(Math.max(0, t - start), 3),
+      x,
+      y,
+      round(w * 1.2, 4),
+    ]);
+  return { seconds: round(end - start, 3), fps: 1, hands: null, faces, failed: {}, pose: null };
+}
+
 /** Which of "hands" and "face" this effect needs measured, for the values left to it and the references written. */
 export function wanted(meta: JsonObject, params: JsonObject): Set<string> {
   const kinds = new Set(refs(params));

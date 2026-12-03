@@ -6,6 +6,7 @@ import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, sheet } from "./clip.js";
 import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import { inListOrder, librarySheets, pickAsk, pickedSheets } from "./pick.js";
+import { fitsScene, peopleIn } from "./scene.js";
 import {
   A_MINUTE,
   EMPTY_SECONDS,
@@ -56,10 +57,12 @@ export async function readStep(
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
   const library = work.state.library;
+  const people = peopleIn(clip.path);
   const picking =
     pick && !work.preset
       ? work.words().then(async (said) => {
-          const every = pool(library, clip, said.length > 0);
+          const scene = { people: await people, shots: Number.POSITIVE_INFINITY };
+          const every = pool(library, clip, said.length > 0).filter((e) => fitsScene(e, scene));
           const ask = pickAsk(said, every);
           await work.write("pick-ask.json", JSON.stringify(ask));
           return work.timed("pick", () => pick(ask, every)).catch(() => null);
@@ -108,7 +111,9 @@ export async function readStep(
     await work.write("plan-ask.json", JSON.stringify(ask));
     return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
   }
-  const all = pool(library, clip, words.length > 0);
+  const scene = { people: await people, shots: shots.length + 1 };
+  await work.write("scene.json", scene);
+  const all = pool(library, clip, words.length > 0).filter((e) => fitsScene(e, scene));
   const every = picked ? inListOrder(all.filter((e) => picked.includes(e.id))) : all;
   const looks =
     (picked && (await pickedSheets(library, every, work.dir))) || librarySheets(library);

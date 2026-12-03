@@ -62,6 +62,24 @@ describe("jsonIn", () => {
     expect(jsonIn('ok [{"x": 2}] thanks')).toEqual([{ x: 2 }]);
   });
 
+  it("takes the answer a model wrote again after correcting itself, not both", () => {
+    const again =
+      '[{"effect":"pull-back-reveal","start":29.8,"end":34,"params":{"outAt":1.28,"backAt":3,"backDur":0.5,"request":"make videos people want to post","status":"Edit ready \u00b7 0:04","filename":"final-video.mp4","attachments":[],"placeholder":"","pick":1}}]\n\nCorrection: the output must follow the required shape, so here is the final answer.\n\n[{"params":{"outAt":1.28,"backAt":3,"backDur":0.5,"request":"make videos people want to post","status":"Edit ready \u00b7 0:04","filename":"final-video.mp4","attachments":[],"placeholder":"","pick":1},"slots":{"request":"make videos people want to post","attachments":[],"status":"Edit ready \u00b7 0:04","filename":"final-video.mp4","placeholder":""}}]';
+    expect(jsonIn(again)).toEqual([
+      expect.objectContaining({ slots: expect.objectContaining({ filename: "final-video.mp4" }) }),
+    ]);
+    const corrected =
+      '[{"params":{"count":"1","unit":"video","count_y":0.52,"count_size":0.16,"t_in":0.6,"t_count":0.63,"t_out":2.4},"slots":{"count":"1","unit":"video"}}]\n\nHmm, the clip never states a count of posts except "almost every day", so I\'m correcting this to a spoken number only if present. Final answer:\n\n[{"params":{"count":null,"unit":null,"t_in":0.6,"t_out":2.4},"slots":{"count":null,"unit":null}}]';
+    expect(jsonIn(corrected)).toEqual([
+      {
+        params: { count: null, unit: null, t_in: 0.6, t_out: 2.4 },
+        slots: { count: null, unit: null },
+      },
+    ]);
+    expect(jsonIn('```json\n{"a": 1}\n```\nFixed:\n```json\n{"a": 2}\n```')).toEqual({ a: 2 });
+    expect(jsonIn('[{"x": "a ] b"}] as asked (see [1])')).toEqual([{ x: "a ] b" }]);
+  });
+
   it("throws when there is none", () => {
     expect(() => jsonIn("no json here")).toThrow();
   });

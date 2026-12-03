@@ -16,6 +16,7 @@ import {
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import { APPS, type Effect, handbook, WITHOUT } from "./library.js";
+import { filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
 import {
@@ -92,6 +93,21 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
     const tried = mended({ ...right, placements }, { ...rules, fingers }).given;
     if (listOf(tried.placements).length > listOf(right.placements).length) right = tried;
   }
+  const ask = work.has("plan-ask.json") ? objectOf(await work.json("plan-ask.json")) : {};
+  const filled = filledPlan(right, {
+    allowed: rules.allowed,
+    words,
+    seconds: clip.seconds,
+    shots: rules.shots,
+    shown: [
+      ...new Set([
+        ...shownIn(String(objectOf(listOf(ask.parts)[0] ?? null).text ?? "")),
+        ...rules.allowed.keys(),
+      ]),
+    ],
+  });
+  right = filled.given;
+  said = [...said, ...filled.said];
   await work.write("mended.json", said);
   return right;
 }
@@ -135,6 +151,15 @@ async function handsAhead(given: JsonObject, work: Work): Promise<void> {
 
 /** Step parts: the plan model's answer checked; on ok, the fit calls' inputs. */
 export async function partsStep(work: Work, planFile: string): Promise<{ asks: string[] }> {
+  return { asks: await Promise.all((await partsBegun(work, planFile)).asks) };
+}
+
+/** The plan checked, and each fit call's input as soon as it is written: a part whose effects follow no hand
+ * does not wait for the hands read for another part. */
+export async function partsBegun(
+  work: Work,
+  planFile: string,
+): Promise<{ asks: Promise<string>[] }> {
   const answer = await answerIn(planFile);
   if (!isObject(answer)) throw new Refused("The plan is one JSON object.");
   await handsAhead(answer, work);
@@ -163,35 +188,31 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
       ),
     ),
   );
-  const books = new Map<string, string>();
-  await Promise.all(
-    made.map(async (p) => {
-      const inside = words.filter((w) => w.end > p.start && w.start < p.end);
-      books.set(
-        p.id,
-        [
-          `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
-          `words, as word@seconds from the effect's start: ${inside.map((w) => `${w.text}@${Math.max(0, w.start - p.start).toFixed(2)}`).join(" ")}`,
-          `stills of these seconds: at clip seconds ${(stills.get(p.id) ?? []).join(", ")}`,
-          faceSaid(faceIn(motion, clip, p.start, p.end)),
-          wantsHands(p.effect.meta, needsOf(p.effect)) &&
-            handsSaid(await work.handsIn(p.start, p.end), p),
-          WITHOUT[p.effect.id],
-          lights.get(p.id),
-          !inside.length &&
-            `Nothing is said in these seconds; the words that come next: ${words
-              .filter((w) => w.start >= p.start)
-              .slice(0, 14)
-              .map((w) => w.text)
-              .join(" ")}`,
-          ownTexts(p.effect.template),
-          handbook(p.effect).replace(NOT_READ, ""),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-      );
-    }),
-  );
+  const bookOf = async (p: Placed): Promise<string> => {
+    const inside = words.filter((w) => w.end > p.start && w.start < p.end);
+    const hands = wantsHands(p.effect.meta, needsOf(p.effect))
+      ? await work.handsIn(p.start, p.end).catch(() => null)
+      : null;
+    return [
+      `== ${p.id}: ${p.effect.id} on ${p.start} to ${p.end} s (${number(p.end - p.start)} s) ==`,
+      `words, as word@seconds from the effect's start: ${inside.map((w) => `${w.text}@${Math.max(0, w.start - p.start).toFixed(2)}`).join(" ")}`,
+      `stills of these seconds: at clip seconds ${(stills.get(p.id) ?? []).join(", ")}`,
+      faceSaid(faceIn(motion, clip, p.start, p.end)),
+      hands && handsSaid(hands, p),
+      WITHOUT[p.effect.id],
+      lights.get(p.id),
+      !inside.length &&
+        `Nothing is said in these seconds; the words that come next: ${words
+          .filter((w) => w.start >= p.start)
+          .slice(0, 14)
+          .map((w) => w.text)
+          .join(" ")}`,
+      ownTexts(p.effect.template),
+      handbook(p.effect).replace(NOT_READ, ""),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  };
   const style = await work.style();
   const preset = work.preset;
   const wears = preset
@@ -199,16 +220,27 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
     : style
       ? sheetText(style, await captionBand(work))
       : null;
-  const groups = partsOf(made, made.length);
-  const asks: string[] = [];
   const said = (p: Placed) =>
     words
       .filter((w) => w.end > p.start && w.start < p.end)
       .map((w) => w.text)
       .join(" ");
-  const parts: PartRow[][] = [];
-  for (const [k, rows] of groups.entries()) {
-    const some = rows.map((row) => made[row]!);
+  const groups = partsOf(made, made.length).map((rows) => rows.map((row) => made[row]!));
+  await work.write(
+    "parts.json",
+    groups.map((some) =>
+      some.map((p) => ({
+        id: p.id,
+        effect: p.effect.id,
+        start: p.start,
+        end: p.end,
+        ...(p.series ? { series: p.series } : {}),
+        said: said(p),
+      })),
+    ),
+  );
+  const asks = groups.map(async (some, k) => {
+    const books = await Promise.all(some.map(bookOf));
     const jpg = work.file(`plan-${k + 1}.jpg`);
     await tiled(
       some.map((p) => work.file(`${p.id}.jpg`)),
@@ -221,22 +253,13 @@ export async function partsStep(work: Work, planFile: string): Promise<{ asks: s
       end: p.end,
       ...(p.series ? { series: p.series } : {}),
     }));
-    const text = fitAsk(asked, some.map((p) => books.get(p.id) ?? "").join("\n\n"), wears);
+    const text = fitAsk(asked, books.join("\n\n"), wears);
     const ask: Ask = { job: "fit", parts: [{ text }, await imagePart(jpg)] };
     await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
-    asks.push(work.file(`fit-ask-${k + 1}.json`));
-    parts.push(
-      some.map((p) => ({
-        id: p.id,
-        effect: p.effect.id,
-        start: p.start,
-        end: p.end,
-        ...(p.series ? { series: p.series } : {}),
-        said: said(p),
-      })),
-    );
-  }
-  await work.write("parts.json", parts);
+    return work.file(`fit-ask-${k + 1}.json`);
+  });
+  // Each is awaited later by its own fit; a failure is that fit's, never the process's.
+  for (const one of asks) one.catch(() => undefined);
   return { asks };
 }
 
@@ -456,7 +479,7 @@ export async function cutoutStep(work: Work, id: string, file: string): Promise<
 let remembering: Promise<unknown> = Promise.resolve();
 
 /** What is on the timeline and what was left out, kept in the work folder; index.html laid again with all of it. */
-function remember(work: Work, out: Omit<Placing, "layers">): Promise<Layers> {
+export function remember(work: Work, out: Omit<Placing, "layers">): Promise<Layers> {
   const next = remembering.then(() => rememberNow(work, out));
   remembering = next.catch(() => undefined);
   return next;
@@ -478,6 +501,12 @@ async function rememberNow(work: Work, out: Omit<Placing, "layers">): Promise<La
   return layersOf(await layHere(work));
 }
 
+/** The planned effects not taken off: the captions give back the seconds of one taken off. */
+export const stayingOf = (all: Placed[], here: JsonObject): Placed[] => {
+  const left = objectOf(here.left_out);
+  return all.filter((p) => !(p.id in left));
+};
+
 /** Every effect placed so far, and the captions, on the timeline. */
 export async function layHere(work: Work): Promise<{ captions: number; live: Live[] }> {
   const here = work.has("here.json") ? objectOf(await work.json("here.json")) : {};
@@ -493,6 +522,6 @@ export async function layHere(work: Work): Promise<{ captions: number; live: Liv
     for (const p of made)
       if (p.id in notes) live.push({ p, live: true, notes: listOf(notes[p.id]).map(String) });
   }
-  const captions = await layLive(live, await planned(work), work);
+  const captions = await layLive(live, stayingOf(await planned(work), here), work);
   return { captions, live };
 }

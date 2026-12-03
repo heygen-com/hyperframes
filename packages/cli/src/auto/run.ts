@@ -16,7 +16,7 @@ import {
   type Layers,
   layersOf,
   layHere,
-  partsStep,
+  partsBegun,
   type Placing,
   placeStep,
   planned,
@@ -126,7 +126,7 @@ async function runSteps(
   emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
   const { asks } = await work.timed("write plan", async () =>
     asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given) =>
-      partsStep(work, await write("plan.json", given)),
+      partsBegun(work, await write("plan.json", given)),
     ),
   );
   const all = await planned(work);
@@ -184,7 +184,7 @@ async function runSteps(
               runId,
               work.dir,
               `fit ${k}`,
-              await askIn(file),
+              await askIn(await file),
               async (given, last) => placeStep(work, await write(`fit-${k}.json`, given), k, last),
               ASK_WITHIN_MS,
             ),

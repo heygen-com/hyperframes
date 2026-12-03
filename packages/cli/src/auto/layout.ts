@@ -25,7 +25,7 @@ import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
 import { livePage } from "./fit.js";
 import { keptLayout, outside, quietSpans, withRules } from "./layoutKept.js";
-import { numberText, objectOf, readJson, round } from "./json.js";
+import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { FILLS, isKind, LOW, OWN_STILLS, TAKEOVERS, THINGS, TITLES } from "./library.js";
@@ -34,7 +34,15 @@ import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
 import { faceIn } from "./said.js";
 import { escapeHtml } from "./tags.js";
-import { declared, fill, portrait, wanted } from "./track.js";
+import {
+  declared,
+  fill,
+  headsTracked,
+  pictureOnly,
+  portrait,
+  type Tracked,
+  wanted,
+} from "./track.js";
 import type { Work } from "./work.js";
 
 const FOLDER = "effects";
@@ -58,6 +66,20 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   return at;
 }
 
+/** What the effect follows in its seconds; a picture of the face alone is cut from the run's head sample, unread. */
+async function trackedFor(
+  work: Work,
+  clip: Clip,
+  p: Placed,
+  params: JsonObject,
+  want: Set<string>,
+): Promise<Tracked> {
+  const sampled = pictureOnly(p.effect.meta, params)
+    ? headsTracked((await work.motion()).heads, p.start, p.end)
+    : null;
+  return sampled?.faces?.length ? sampled : measured(work.reader, clip.path, p.start, p.end, want);
+}
+
 /** The effect's page for this clip: the values that follow a finger, a hand or the face filled from it. Its notes. */
 async function composed(p: Placed, clip: Clip, work: Work, folder: string): Promise<string[]> {
   const effect = p.effect;
@@ -66,7 +88,7 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
   let followed: string[] = [];
   const want = wanted(effect.meta, params);
   if (want.size) {
-    const tracked = await measured(work.reader, clip.path, p.start, p.end, want);
+    const tracked = await trackedFor(work, clip, p, params, want);
     const slots = [...declared(effect.meta)]
       .filter(([name, rule]) => rule.as === "picture" && !(name in params))
       .map(([name]) => name);

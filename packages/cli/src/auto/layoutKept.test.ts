@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { captionsOff } from "./layout.js";
 import { LAYOUT_FILE, outside } from "./layoutKept.js";
 import type { Placed } from "./plan.js";
+import { stayingOf } from "./steps.js";
 import type { Work } from "./work.js";
 
 let dir = "";
@@ -36,4 +37,13 @@ it("keeps the captions off the seconds of an effect the layout quieted, and only
     "before",
     "under p10",
   ]);
+});
+
+it("gives the captions back the seconds of an effect with its own words once it is taken off", () => {
+  writeFileSync(join(dir, LAYOUT_FILE), JSON.stringify({ quiet: [], styled: {} }));
+  const wall = { ...placed("p4", 0.4, 6.4), effect: { id: "wall-behind" } } as unknown as Placed;
+  const all = [wall, placed("p154", 15.4, 17.9)];
+  expect(captionsOff(workIn(dir), all)).toEqual([[0.4, 6.4]]);
+  const here = { notes: { p154: [] }, left_out: { p4: "it does not fit the frame" } };
+  expect(captionsOff(workIn(dir), stayingOf(all, here))).toEqual([]);
 });

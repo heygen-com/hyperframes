@@ -1,7 +1,9 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { checkLayout, type Checked, type Finding, heldAt, type Moment } from "./layoutCheck.js";
+import { coded, type FixBook, said, sorted, stillOut, takenOff } from "./layoutCode.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
+import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
 import { againOf, coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
@@ -12,7 +14,6 @@ import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
-export const SMALLER = 0.8;
 // Forehead to nose: a card on the chin line or a frame drawn round the head leaves the face readable; one across the eyes does not.
 const FACE_MIDDLE = { side: 0.2, up: 0.45, down: 0.1 };
 
@@ -38,9 +39,6 @@ const momentOf = (p: Placed): Moment => ({
   matte: p.effect.slots.includes("main_matte"),
   pictured: nearFace(p),
 });
-
-export const said = (found: Finding[]) =>
-  found.map((one) => (one.text ? `"${one.text}" ${one.kind}` : one.kind)).join("; ");
 
 export const byEffect = (found: Finding[], code: Finding["code"]) => {
   const out = new Map<string, Finding[]>();
@@ -69,7 +67,7 @@ export async function restyled(work: Work, placed: Placed[], ids: Iterable<strin
   }
 }
 
-export interface Kept {
+export interface Kept extends FixBook {
   checks: unknown[];
   quiet: string[];
   styled: { [id: string]: string[] };
@@ -77,7 +75,6 @@ export interface Kept {
   pending: { [id: string]: Finding[] };
   asks: Again[];
   asked?: string[];
-  shrunk?: string[];
   dropped?: { id: string; reason: string }[];
   not_checked?: { id: string; why: string }[];
 }
@@ -156,29 +153,51 @@ export async function layoutFirstStep(
   }
   await saved(work, kept);
   await restyled(work, placed, hidden);
-  for (const [id, found] of misplaced(first.found)) {
+  const still = await codeRounds(work, kept, placed, misplaced(first.found));
+  for (const [id, found] of still) {
     kept.pending[id] = found;
     const p = placed.find((one) => one.id === id);
     const again = p ? await againAsk(work, p, found) : null;
-    if (again) kept.asks.push(again);
+    if (again) {
+      kept.asks.push(again);
+      kept.fixes?.[id]?.tried.push("asked the fit");
+    }
   }
   await saved(work, kept);
-  if (kept.quiet.length || hidden.size) await layHere(work);
+  if (kept.quiet.length || hidden.size || kept.shrunk?.length) await layHere(work);
   return kept.asks;
 }
 
-function shrinking(kept: Kept, still: Map<string, Finding[]>): string[] {
-  const shrunk: string[] = [];
-  for (const [id, found] of still) {
-    const rules = found
-      .filter((one) => one.code === "out_of_place" && one.selector)
-      .map((one) => `${one.selector} { zoom: ${SMALLER}; }`);
-    if (!rules.length || found.some((one) => one.code === "face")) continue;
-    kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...rules])];
-    shrunk.push(id);
+/** One round of code at what is still wrong: the effects it changed. What is no longer wrong leaves `still`. */
+function codeRound(kept: Kept, still: Map<string, Finding[]>, round: number): string[] {
+  const tried: string[] = [];
+  for (const [id, all] of [...still]) {
+    const out = stillOut(kept, id, all);
+    if (!out.length) still.delete(id);
+    else if (coded(kept, id, out, round)) tried.push(id);
   }
-  kept.shrunk = shrunk;
-  return shrunk;
+  return tried;
+}
+
+/** Code's two rounds at what the first look found wrong, each looked at again: what is still wrong, for the fit. */
+async function codeRounds(
+  work: Work,
+  kept: Kept,
+  placed: Placed[],
+  wrong: Map<string, Finding[]>,
+): Promise<Map<string, Finding[]>> {
+  const still = new Map(wrong);
+  for (const round of [1, 2]) {
+    const tried = codeRound(kept, still, round);
+    if (!tried.length) break;
+    await saved(work, kept);
+    await restyled(work, placed, tried);
+    const ps = (await placedNow(work)).filter((p) => tried.includes(p.id));
+    const seen = misplaced((await checkedNow(work, kept, ps)).found);
+    for (const id of tried) still.set(id, seen.get(id) ?? []);
+  }
+  for (const [id, all] of [...still]) if (!stillOut(kept, id, all).length) still.delete(id);
+  return still;
 }
 
 const keptOf = async (work: Work): Promise<Kept> => {
@@ -189,6 +208,9 @@ const keptOf = async (work: Work): Promise<Kept> => {
     face_not_checked: read.face_not_checked ?? [],
     pending: read.pending ?? {},
     asks: read.asks ?? [],
+    ...(read.shrunk ? { shrunk: read.shrunk } : {}),
+    ...(read.noted ? { noted: read.noted } : {}),
+    ...(read.fixes ? { fixes: read.fixes } : {}),
   };
 };
 
@@ -198,7 +220,7 @@ export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<Lay
   const kept = await keptOf(work);
   const pending = new Map(Object.entries(kept.pending));
   if (!pending.size) return { dropped: [] };
-  let placed = await placedNow(work);
+  const placed = await placedNow(work);
   const recheck = async (ids: string[]): Promise<Map<string, Finding[]>> => {
     const ps = placed.filter((p) => ids.includes(p.id));
     return ps.length
@@ -208,23 +230,23 @@ export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<Lay
   const asked = (fixed ?? [...pending.keys()]).filter((id) => pending.has(id));
   kept.asked = asked;
   const still = new Map([...pending].filter(([id]) => !asked.includes(id)));
-  for (const [id, found] of await recheck(asked)) still.set(id, found);
-  const shrunk = shrinking(kept, still);
-  await saved(work, kept);
-  await restyled(work, placed, shrunk);
-  placed = await placedNow(work);
-  const last = await recheck(shrunk);
-  const dropped = [...still]
-    .filter(([id]) => !shrunk.includes(id) || last.has(id))
-    .map(([id, found]) => ({
-      id,
-      reason: `it does not fit the frame: ${said(last.get(id) ?? found)}`,
-    }));
+  for (const [id, found] of await recheck(asked)) {
+    const { out } = sorted(found);
+    if (out.length) still.set(id, out);
+  }
+  for (const id of asked) if (!still.has(id) && kept.fixes?.[id]) kept.fixes[id].outcome = "fixed";
+  const dropped = [...still].map(([id, found]) => ({
+    id,
+    reason: `it does not fit the frame: ${said(found)}`,
+  }));
+  for (const { id } of dropped) takenOff(kept, id);
   kept.dropped = dropped;
   kept.quiet = kept.quiet.filter((id) => !dropped.some((one) => one.id === id));
   kept.pending = {};
   await saved(work, kept);
-  if (dropped.length) await dropFromHere(work, dropped);
-  else if (shrunk.length || asked.length) await layHere(work);
+  if (dropped.length) {
+    await dropFromHere(work, dropped);
+    await filledGaps(work).catch(() => []);
+  } else if (asked.length) await layHere(work);
   return { dropped };
 }

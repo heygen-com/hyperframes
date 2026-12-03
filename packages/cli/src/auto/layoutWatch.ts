@@ -1,5 +1,6 @@
 // The layout of each effect checked as soon as it is in, while the others are still being made: what is out of the
-// frame is asked of the fit again at once, and only the effects that changed are looked at again.
+// frame is put right in code first (moved, then made smaller twice), the fit is asked again only for what code could
+// not put right, and only the effects that changed are looked at again.
 import { rmSync } from "node:fs";
 import { AskError } from "./ask.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
@@ -14,19 +15,20 @@ import {
   misplaced,
   placedNow,
   restyled,
-  said,
   saved,
   SHOTS,
-  SMALLER,
 } from "./layoutFix.js";
+import { coded, said, stillOut, takenOff } from "./layoutCode.js";
 import { keptLayout } from "./layoutKept.js";
+import { filledGaps } from "./gapFill.js";
 import { dropFromHere } from "./look.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
-type Why = "fixed" | "shrunk";
+/** What was last done to an effect still to be looked at: a round of code, or the fit asked again. */
+type Why = 1 | 2 | "asked";
 
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
 
@@ -110,55 +112,63 @@ export class LayoutWatch {
       await saved(this.work, this.kept);
       await restyled(this.work, placed, hidden);
     }
-    for (const [id, out] of misplaced(found)) {
-      this.kept.pending[id] = out;
+    for (const [id, all] of misplaced(found)) {
       const p = placed.find((one) => one.id === id);
-      if (p) await this.ask(p, out);
+      if (p) await this.next(p, all, 0);
     }
+  }
+
+  /** The next thing to try for an effect `done` steps in that still has `all` wrong. */
+  private async next(p: Placed, all: Finding[], done: 0 | Why): Promise<void> {
+    const out = stillOut(this.kept, p.id, all);
+    if (!out.length) {
+      delete this.kept.pending[p.id];
+      return;
+    }
+    this.kept.pending[p.id] = out;
+    const round = done === "asked" ? 3 : done + 1;
+    if (coded(this.kept, p.id, out, round)) return this.restyle(p.id, round as Why);
+    if (done !== "asked") return this.ask(p, out);
+    this.drop(p.id, out);
+  }
+
+  private async restyle(id: string, round: Why): Promise<void> {
+    await saved(this.work, this.kept);
+    await restyled(this.work, await placedNow(this.work), [id]);
+    this.again.set(id, round);
+    this.kick();
   }
 
   private async ask(p: Placed, found: Finding[]): Promise<void> {
     const again = await againAsk(this.work, p, found);
-    if (!again) return this.shrinkOrDrop(p.id, found);
+    if (!again) return this.drop(p.id, found);
     this.kept.asks.push(again);
+    this.kept.fixes?.[p.id]?.tried.push("asked the fit");
     const asked: Promise<void> = this.fitAgain(again)
       .catch((err: unknown) => {
         if (err instanceof AskError) this.fatal ??= err;
         return false;
       })
       .then(async (fixed) => {
-        if (!fixed) return this.shrinkOrDrop(p.id, found);
-        this.again.set(p.id, "fixed");
+        if (!fixed) return this.drop(p.id, found);
+        this.again.set(p.id, "asked");
         this.kick();
       })
       .finally(() => this.asking.delete(asked));
     this.asking.add(asked);
   }
 
-  private async shrinkOrDrop(id: string, found: Finding[]): Promise<void> {
-    const rules = found
-      .filter((one) => one.code === "out_of_place" && one.selector)
-      .map((one) => `${one.selector} { zoom: ${SMALLER}; }`);
-    if (!rules.length || found.some((one) => one.code === "face")) return this.drop(id, found);
-    this.kept.styled[id] = [...new Set([...(this.kept.styled[id] ?? []), ...rules])];
-    this.kept.shrunk = [...(this.kept.shrunk ?? []), id];
-    await saved(this.work, this.kept);
-    await restyled(this.work, await placedNow(this.work), [id]);
-    this.again.set(id, "shrunk");
-    this.kick();
-  }
-
   private async lookedAgain(again: Map<string, Why>, found: Finding[]): Promise<void> {
     const still = misplaced(found.filter((one) => again.has(one.id)));
+    const placed = await placedNow(this.work);
     for (const [id, why] of again) {
-      const out = still.get(id);
-      if (!out) delete this.kept.pending[id];
-      else if (why === "fixed") await this.shrinkOrDrop(id, out);
-      else this.drop(id, out);
+      const p = placed.find((one) => one.id === id);
+      if (p) await this.next(p, still.get(id) ?? [], why);
     }
   }
 
   private drop(id: string, found: Finding[]): void {
+    takenOff(this.kept, id);
     this.dropped.push({ id, reason: `it does not fit the frame: ${said(found)}` });
     this.kept.quiet = this.kept.quiet.filter((one) => one !== id);
     delete this.kept.pending[id];
@@ -175,8 +185,10 @@ export class LayoutWatch {
     this.kept.dropped = this.dropped;
     this.kept.pending = {};
     await saved(this.work, this.kept);
-    if (this.dropped.length) await dropFromHere(this.work, this.dropped);
-    else if (this.laidAgain || this.kept.asks.length) await layHere(this.work);
+    if (this.dropped.length) {
+      await dropFromHere(this.work, this.dropped);
+      await filledGaps(this.work).catch(() => []);
+    } else if (this.laidAgain || this.kept.asks.length) await layHere(this.work);
     return { dropped: this.dropped };
   }
 }

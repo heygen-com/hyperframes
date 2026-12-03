@@ -12,6 +12,7 @@ import {
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { createPageDriver } from "../utils/checkBrowser.js";
 import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
+import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { round } from "./json.js";
 import { spillsInPage } from "./layoutSpill.js";
@@ -35,6 +36,12 @@ export interface Finding {
   /** The element to act on, as a selector inside the effect's own page; absent when it is outside it. */
   selector?: string;
   fraction?: number;
+  /** Pixels past the frame (`frame`) or past the box the text sits in, by side. */
+  over?: LayoutOverflow;
+  frame?: boolean;
+  /** For text past its box: whether it is still all in the frame, and its line's height. */
+  inFrame?: boolean;
+  line?: number;
 }
 
 export interface Moment {
@@ -80,7 +87,14 @@ export function findingsOf(
       out.push({ ...base, code: "occluded", fraction, ...(selector ? { selector } : {}) });
     } else if (own && OUT_OF_PLACE.has(issue.code) && text) {
       const selector = localTo(issue.selector);
-      out.push({ ...base, code: "out_of_place", ...(selector ? { selector } : {}) });
+      const frame =
+        issue.overflow && (issue.code === "canvas_overflow" || issue.code === "outside_safe_zone");
+      out.push({
+        ...base,
+        code: "out_of_place",
+        ...(selector ? { selector } : {}),
+        ...(frame ? { over: issue.overflow, frame: true } : {}),
+      });
     } else if (
       own &&
       issue.code === "content_overlap" &&
@@ -179,6 +193,9 @@ export async function checkLayout(
             .join(", ")} of the box it sits in`,
           text: spill.text,
           selector: spill.selector,
+          over: spill.overflow,
+          inFrame: spill.inFrame,
+          line: spill.line,
         });
     }
     return {
