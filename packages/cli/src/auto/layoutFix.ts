@@ -102,6 +102,8 @@ export interface Kept extends FixBook {
   asked?: string[];
   dropped?: { id: string; reason: string }[];
   not_checked?: { id: string; why: string }[];
+  /** The rules code wrote last to put words in their boxes and blocks in the frame. */
+  bounds?: { [id: string]: string[] };
 }
 
 export const SHOTS = "layout-shots";

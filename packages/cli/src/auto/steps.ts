@@ -376,6 +376,11 @@ export async function placeStep(
       const source = work.file(`src-${p.id}.mp4`);
       await copyOver(await cutOf(p, clip, work.dir), source);
       out.cutouts.push({ id: p.id, source });
+      // Live until its cut-out comes over a stand-in with no one in front, so it is looked at and measured like any.
+      await madeLive(p, work).then(
+        (live) => out.placed.push(live),
+        () => undefined,
+      );
       continue;
     }
     try {

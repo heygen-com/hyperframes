@@ -59,6 +59,30 @@ const AVATAR = "assets/effect-avatar.jpg";
 export const cutoutAt = (work: Work, p: { start: number; end: number }): string =>
   work.file(`cutout-${span(p)}.webm`);
 
+/** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
+async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
+  const file = work.file(`stand-in-${span(p)}.webm`);
+  if (existsSync(file)) return file;
+  await makeFile(file, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi"],
+      ...["-i", `color=c=black@0:s=${clip.width}x${clip.height}:r=10:d=${round(p.end - p.start)}`],
+      ...[
+        "-vf",
+        "format=yuva420p",
+        "-c:v",
+        "libvpx-vp9",
+        "-pix_fmt",
+        "yuva420p",
+        "-auto-alt-ref",
+        "0",
+      ],
+      fresh,
+    ]),
+  );
+  return file;
+}
+
 /** The effect's folder: its template, this clip's seconds, its cut-out where it has one. */
 async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   const at = join(folderIn(work.dir, join(work.dir, "made")), p.id);
@@ -66,7 +90,11 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await copyRealTree(join(p.effect.folder, "template"), at);
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
-  if (p.effect.slots.includes("main_matte")) await copyOver(cutoutAt(work, p), join(at, MATTE));
+  if (p.effect.slots.includes("main_matte"))
+    await copyOver(
+      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
+      join(at, MATTE),
+    );
   if (work.brand) await brandFilesIn(at, p.params, work.brand);
   return at;
 }

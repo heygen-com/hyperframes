@@ -23,9 +23,11 @@ import {
   checkedNow,
   type Kept,
   placedNow,
+  restyled,
   saved,
   SHOTS,
 } from "./layoutFix.js";
+import { fixedBounds } from "./layoutBounds.js";
 import { keptLayout } from "./layoutKept.js";
 import { madeLive } from "./layout.js";
 import { dropFromHere } from "./look.js";
@@ -326,23 +328,35 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
   const { found } = await checkedNow(work, kept, placed);
   const over = [...byEffect(found, "over_captions").keys()];
   if (over.length) await captionsAway(work, kept, placed, over);
+  // Words past their box or blocks past the frame are put right in code, the last step for every effect.
+  const bounded = await work.timed("bounds", () => fixedBounds(work.state.project, placed));
   const dropped: { id: string; reason: string }[] = [];
   for (const p of placed) {
-    const mine = found.filter((one) => one.id === p.id);
-    const out = mine.find((one) => one.code === "out_of_place" && one.kind === "canvas_overflow");
-    const head = mine.find((one) => one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED);
-    const why = out ?? head;
+    const out = bounded.out.get(p.id);
+    const head = found.find(
+      (one) => one.id === p.id && one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED,
+    );
+    const why = out
+      ? `"${out.text}" is still ${out.px} px past the frame after code moved it in and made it smaller`
+      : head
+        ? measured(p, [head])
+        : null;
     if (!why) continue;
-    dropped.push({ id: p.id, reason: `on screen, ${measured(p, [why])}` });
+    dropped.push({ id: p.id, reason: `on screen, ${why}` });
     takenOff(kept, p.id);
     kept.quiet = kept.quiet.filter((one) => one !== p.id);
     if (kept.moved) delete kept.moved[p.id];
   }
+  const fixed = [...bounded.rules.keys()].filter((id) => !dropped.some((one) => one.id === id));
+  for (const id of fixed)
+    kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...(bounded.rules.get(id) ?? [])])];
+  kept.bounds = Object.fromEntries(bounded.rules);
   kept.dropped = dropped;
   await saved(work, kept);
+  await restyled(work, placed, fixed);
   if (dropped.length) {
     await dropFromHere(work, dropped);
     await filledGaps(work).catch(() => []);
-  } else if (over.length) await layHere(work);
+  } else if (over.length || fixed.length) await layHere(work);
   return dropped;
 }
