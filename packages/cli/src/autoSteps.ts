@@ -11,6 +11,7 @@ import {
   StepUsageError,
   stepOutput,
 } from "./auto/stepCommands.js";
+import { type NextArgs, nextRound } from "./auto/next.js";
 import { terminalText } from "./media-use/lib/terminal-text.mjs";
 
 const OPTIONS = {
@@ -30,6 +31,9 @@ const OPTIONS = {
   id: { type: "string" },
   file: { type: "string" },
   json: { type: "boolean" },
+  transcript: { type: "string" },
+  brand: { type: "string" },
+  "until-ms": { type: "string" },
 } as const;
 
 const isStep = (name: string | undefined): name is StepName => STEPS.some((step) => step === name);
@@ -51,6 +55,7 @@ function useNamedCli(named: string | undefined): void {
 
 async function main(argv: string[]): Promise<number> {
   const [name, ...rest] = argv;
+  if (name === "next") return next(rest);
   try {
     if (!isStep(name)) throw new StepUsageError(`the step is one of ${STEPS.join(", ")}`);
     const { values, positionals } = flagsOf(rest);
@@ -61,6 +66,37 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   } catch (err) {
     console.log(JSON.stringify(failureOf(err, messageOf(err))));
+    return 1;
+  }
+}
+
+const roundOf = (args: string[]): NextArgs => {
+  const { values, positionals } = flagsOf(args);
+  if (!values.work) throw new StepUsageError("--work is needed");
+  const until = Number(values["until-ms"]);
+  return {
+    work: values.work,
+    project: values.project,
+    clip: positionals[0],
+    library: values.library,
+    runId: values["run-id"],
+    transcript: values.transcript,
+    note: values.note,
+    brand: values.brand,
+    ...(until > 0 ? { untilMs: until } : {}),
+  };
+};
+
+/** One round of a run whose model calls and cut-outs the server makes: events, then the line the server acts on. */
+async function next(args: string[]): Promise<number> {
+  try {
+    const round = roundOf(args);
+    useNamedCli(process.env.HF_AUTO_CLI);
+    const line = await nextRound(round, (event) => console.log(JSON.stringify(event)));
+    console.log(JSON.stringify(line));
+    return line.type === "error" ? 1 : 0;
+  } catch (err) {
+    console.log(JSON.stringify({ type: "error", code: "usage", message: messageOf(err) }));
     return 1;
   }
 }

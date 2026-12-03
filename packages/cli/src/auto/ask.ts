@@ -34,7 +34,12 @@ export interface Answer {
 
 /** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
 export interface Asker {
-  ask(request: AskRequest, signal?: AbortSignal): Promise<Answer>;
+  /** `about` names the call within the run and how long the run waits for it. */
+  ask(
+    request: AskRequest,
+    signal?: AbortSignal,
+    about?: { label: string; withinMs?: number },
+  ): Promise<Answer>;
 }
 
 /** A failure the person has to act on: the run stops with it. */
@@ -67,7 +72,7 @@ const textOr = (value: unknown): string | null => (typeof value === "string" ? v
 const numberOr = <T extends number | null>(value: unknown, fallback: T): number | T =>
   isNumber(value) ? value : fallback;
 
-function answerOf(body: unknown): Answer {
+export function answerOf(body: unknown): Answer {
   if (!isObject(body) || typeof body.text !== "string")
     throw new AskError("service_error", "the Auto service answered without text");
   const usage = objectOf(body.usage);
@@ -167,7 +172,10 @@ export async function asked<T>(
         `${JSON.stringify({ job: label, attempt, ...line, ok: false })}\n`,
       );
     const answer: Answer = await asker
-      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused }, signal)
+      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused }, signal, {
+        label,
+        ...(withinMs ? { withinMs } : {}),
+      })
       .catch(async (err: unknown) => {
         const late = signal?.aborted && !(err instanceof AskError);
         const thrown = late ? new Error(`no answer came within ${(withinMs ?? 0) / 1000} s`) : err;

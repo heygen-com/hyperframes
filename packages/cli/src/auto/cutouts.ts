@@ -2,11 +2,12 @@
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
-import { rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { type Clip, cutOf, exec } from "./clip.js";
 import { span } from "./clip.js";
 import { folderIn, makeFile, writeOver } from "./output.js";
+import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
 import type { Placed } from "./plan.js";
 
 /** How long a job waits after HeyGen took it, from how long new jobs took (one back within `REUSED` was made before): two
@@ -65,6 +66,7 @@ export class Cutouts {
     private readonly clip: Clip,
     private readonly workDir: string,
     private readonly onStatus: (message: string) => void,
+    private readonly mailbox: Mailbox | null = null,
   ) {}
 
   /** Ends every job still going and sends no more: a run that has ended spends nothing further. */
@@ -93,17 +95,8 @@ export class Cutouts {
       )
     )
       return kept;
-    // The job writes into this folder from another process: it starts empty and real, inside the work folder.
     const at = join(this.workDir, `cut-out-${p.id}`);
-    await rm(at, { recursive: true, force: true });
-    folderIn(this.workDir, at);
-    const cut = await cutOf(p, this.clip, this.workDir);
-    // A file that does not play holds HeyGen up for a minute before it is refused.
-    const { stderr } = await exec("ffmpeg", ["-v", "error", "-i", cut, "-f", "null", "-"]);
-    if (stderr) throw new Error(`the seconds of ${p.id} do not play: ${stderr.slice(0, 200)}`);
-    await makeFile(join(at, "clip.mp4"), (fresh) =>
-      exec("ffmpeg", ["-v", "error", "-y", "-i", cut, "-c", "copy", fresh]),
-    );
+    const cut = await busyWith(() => this.cutInto(p, at));
     const size = (await stat(cut)).size / 1e6;
     const from = Date.now();
     const minutes = (t: number) =>
@@ -111,6 +104,7 @@ export class Cutouts {
     this.onStatus(
       `Sending ${minutes(p.start)} to ${minutes(p.end)} of your clip (${size.toFixed(1)} MB) to HeyGen to cut you out, for ${p.effect.name}`,
     );
+    if (this.mailbox) return this.fromServer(p, at, kept);
     let silent = false;
     const job = () =>
       new Promise<string>((done, fail) => {
@@ -185,6 +179,40 @@ export class Cutouts {
     });
     await writeOver(join(at, "job.json"), stdout);
     await rename(join(at, MATTE), kept);
+    return kept;
+  }
+
+  /** The effect's seconds cut out of the clip into `at`, checked to play. */
+  private async cutInto(p: Placed, at: string): Promise<string> {
+    // The job writes into this folder from another process: it starts empty and real, inside the work folder.
+    await rm(at, { recursive: true, force: true });
+    folderIn(this.workDir, at);
+    const cut = await cutOf(p, this.clip, this.workDir);
+    // A file that does not play holds HeyGen up for a minute before it is refused.
+    const { stderr } = await exec("ffmpeg", ["-v", "error", "-i", cut, "-f", "null", "-"]);
+    if (stderr) throw new Error(`the seconds of ${p.id} do not play: ${stderr.slice(0, 200)}`);
+    await makeFile(join(at, "clip.mp4"), (fresh) =>
+      exec("ffmpeg", ["-v", "error", "-y", "-i", cut, "-c", "copy", fresh]),
+    );
+    return cut;
+  }
+
+  /** The cut-out asked of the server that started the run: it writes the matte where the need says. */
+  private async fromServer(p: Placed, at: string, kept: string): Promise<string> {
+    // Outside the job's folder, which each round empties before it cuts the seconds again.
+    const made = join(this.mailbox!.dir, "made", `${p.id}-${span(p)}.webm`);
+    await mkdir(dirname(made), { recursive: true });
+    const answer = await this.mailbox!.need("cutout", p.id, {
+      input: this.mailbox!.inProject(join(at, "clip.mp4")),
+      out: this.mailbox!.inProject(made),
+      start: p.start,
+      end: p.end,
+      effect: p.effect.id,
+    });
+    const failed = failureIn(answer);
+    if (failed) throw failed;
+    await writeOver(join(at, "job.json"), JSON.stringify(answer));
+    await copyFile(made, kept);
     return kept;
   }
 }

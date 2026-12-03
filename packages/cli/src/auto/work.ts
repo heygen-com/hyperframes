@@ -6,6 +6,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
+import { busyWith } from "./mailbox.js";
 import { selfCommand } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
 import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
@@ -17,6 +18,9 @@ import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
+
+// Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
+const WAITS = /^(pick|write plan|layout|fit \d+|look \d+)$/;
 
 export interface State extends Partial<LibraryVersion> {
   project: string;
@@ -250,7 +254,7 @@ export class Work {
   async timed<T>(stage: string, work: () => Promise<T>): Promise<T> {
     const from = Date.now();
     try {
-      return await work();
+      return await (WAITS.test(stage) ? work() : busyWith(work));
     } finally {
       await appendTo(
         this.file("times.jsonl"),

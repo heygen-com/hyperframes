@@ -8,6 +8,7 @@ import { browserFor } from "./layoutCheck.js";
 import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
+import type { Mailbox } from "./mailbox.js";
 import { cutOutOf } from "./plan.js";
 import { pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
@@ -43,6 +44,8 @@ export interface RunOptions {
   look?: boolean;
   /** Check each effect's layout once it is in, and put right text out of the frame or under the captions. Default on. */
   layoutCheck?: boolean;
+  /** Cut-outs asked of the server that started the run, not made here. */
+  mailbox?: Mailbox;
 }
 
 const askIn = async (file: string): Promise<Ask> => JSON.parse(await readFile(file, "utf8"));
@@ -134,13 +137,13 @@ async function runSteps(
     ? new LayoutWatch(
         work,
         async ({ id, part, ask }) => {
-          await fitAgain(`fit ${part} layout`, `layout-${id}.json`, { id, part, ask });
+          await fitAgain(`fit ${part} layout ${id}`, `layout-${id}.json`, { id, part, ask });
           return true;
         },
         await launching,
       )
     : null;
-  const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus);
+  const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus, options.mailbox ?? null);
   try {
     // The cut-outs go first: they take longest, and the values are written while they are made.
     for (const p of cutOutOf(all)) cutouts.of(p).catch(() => undefined);
@@ -253,7 +256,7 @@ async function runSteps(
         await Promise.all(
           fixing.again.map(async ({ id, part, ask }) => {
             try {
-              await fitAgain(`fit ${part} again`, `again-${id}.json`, { id, part, ask });
+              await fitAgain(`fit ${part} again ${id}`, `again-${id}.json`, { id, part, ask });
               fixed.push(id);
             } catch (err) {
               unlessFatal(err);
