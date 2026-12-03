@@ -73,16 +73,16 @@ function isFilledFolder(path: string): boolean {
 
 function isFileItsPermissionListForbidsWriting(path: string): boolean {
   try {
-    if (!lstatSync(path).isFile()) return false;
-  } catch {
-    return false;
-  }
-  try {
-    closeSync(openSync(path, "r+"));
+    closeSync(openSync(path, "r+", 0o600));
     return false;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "EPERM" || code === "EACCES";
+    if (code !== "EPERM" && code !== "EACCES") return false;
+  }
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
   }
 }
 
