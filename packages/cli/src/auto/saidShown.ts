@@ -1,5 +1,5 @@
 // An effect that shows the words being said: captions under it would only say them again, so they give way for its
-// seconds. One rule, in code: more than half of the words the effect shows are words said in its seconds.
+// seconds. One rule, in code: more than half of the words said in its seconds are words the effect shows.
 import { defaultsOf } from "./defaults.js";
 import { anyWords, mergedInto, sampleTexts } from "./fit.js";
 import type { JsonObject } from "./json.js";
@@ -38,20 +38,23 @@ export function wordsOnScreen(page: string, values: JsonObject): string[] {
   return [...new Set(texts.flatMap(wordsOf))];
 }
 
-/** The note when more than half of the words the effect shows are said in its seconds, else null. Measured against
- * the words shown, not the words said: a title of two said words gives way however long the sentence around it. */
+/** The note when more than half of the words said in the effect's seconds are words it shows, else null. Measured
+ * against the words said: a short label inside a long sentence leaves the captions on. */
 export function saidShown(
   shown: string[],
   words: Word[],
   p: { start: number; end: number },
 ): string | null {
-  if (!shown.length) return null;
-  const said = new Set(
-    words.filter((w) => w.end > p.start && w.start < p.end).flatMap((w) => wordsOf(w.text)),
-  );
-  const same = shown.filter((word) => said.has(word));
-  return same.length * 2 > shown.length
-    ? `${SAID_SHOWN}${same.length} of the ${shown.length} words it shows are said in its seconds`
+  const on = new Set(shown);
+  const said = [
+    ...new Set(
+      words.filter((w) => w.end > p.start && w.start < p.end).flatMap((w) => wordsOf(w.text)),
+    ),
+  ];
+  if (!on.size || !said.length) return null;
+  const same = said.filter((word) => on.has(word));
+  return same.length * 2 > said.length
+    ? `${SAID_SHOWN}${same.length} of the ${said.length} words said in its seconds are on it`
     : null;
 }
 
