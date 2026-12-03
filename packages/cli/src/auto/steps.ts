@@ -539,11 +539,9 @@ async function rememberNow(work: Work, out: Omit<Placing, "layers">): Promise<La
   return layersOf(await layHere(work));
 }
 
-/** The planned effects not taken off: the captions give back the seconds of one taken off. */
-export const stayingOf = (all: Placed[], here: JsonObject): Placed[] => {
-  const left = objectOf(here.left_out);
-  return all.filter((p) => !(p.id in left));
-};
+/** The effects on screen: the captions give way only to these, so the seconds of one planned and never shown, for
+ * whatever reason it was not, keep their captions. */
+export const onScreen = (live: Live[]): Placed[] => live.map((one) => one.p);
 
 /** Every effect placed so far, and the captions, on the timeline. */
 export async function layHere(work: Work): Promise<{ captions: number; live: Live[] }> {
@@ -560,6 +558,6 @@ export async function layHere(work: Work): Promise<{ captions: number; live: Liv
     for (const p of made)
       if (p.id in notes) live.push({ p, live: true, notes: listOf(notes[p.id]).map(String) });
   }
-  const captions = await layLive(live, stayingOf(await planned(work), here), work);
+  const captions = await layLive(live, onScreen(live), work);
   return { captions, live };
 }
