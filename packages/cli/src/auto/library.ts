@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
+import { onlyRealEntries } from "./output.js";
 import { SLOT_TAG, tags, TEXT_SLOT_TAG } from "./tags.js";
 
 export interface Effect {
@@ -160,6 +161,8 @@ export function pool(
   for (const entry of readdirSync(library, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const folder = join(library, entry.name);
+    // An effect's files are read for the plan and copied into the project, so one holding a link is never offered.
+    if (!onlyRealEntries(folder)) continue;
     const meta = read(join(folder, "effect.json"));
     const skill = read(join(folder, "SKILL.md"));
     const template = read(join(folder, "template", "index.html"));
