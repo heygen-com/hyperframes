@@ -1,7 +1,7 @@
 // The layout of each effect checked as soon as it is in, while the others are still being made: what is out of the
 // frame or drawn over its own words is put right in code first (moved, then made smaller twice), the fit is asked again
-// only for what code could not put right and is not words over words, and only the effects that changed are looked at
-// again.
+// only for what code could not put right and is not words over words (with the look round on, all of that is left to
+// it), and only the effects that changed are looked at again.
 import { rmSync } from "node:fs";
 import { AskError } from "./ask.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
@@ -55,7 +55,8 @@ export class LayoutWatch {
 
   constructor(
     private readonly work: Work,
-    private readonly fitAgain: (again: Again) => Promise<boolean>,
+    /** The fit asked again for what code could not put right; null leaves that in `pending` for the look round. */
+    private readonly fitAgain: ((again: Again) => Promise<boolean>) | null,
     private browser?: PrelaunchedBrowser,
   ) {
     this.kept = { checks: [], ...keptLayout(work), face_not_checked: [], pending: {}, asks: [] };
@@ -141,6 +142,7 @@ export class LayoutWatch {
     const round = done === "asked" ? FONT_ROUND + 1 : done + 1;
     const swapped = swappedFonts(p.params, defaultsOf(p.effect.template)).length > 0;
     if (coded(this.kept, p.id, out, round, swapped)) return this.restyle(p.id, round as Why);
+    if (!this.fitAgain) return;
     if (done !== "asked" && !onlyOverlaps(out)) return this.ask(p, out);
     this.drop(p.id, out);
   }
@@ -157,7 +159,7 @@ export class LayoutWatch {
     if (!again) return this.drop(p.id, found);
     this.kept.asks.push(again);
     this.kept.fixes?.[p.id]?.tried.push("asked the fit");
-    const asked: Promise<void> = this.fitAgain(again)
+    const asked: Promise<void> = (this.fitAgain?.(again) ?? Promise.resolve(false))
       .catch((err: unknown) => {
         if (err instanceof AskError) this.fatal ??= err;
         return false;
@@ -197,7 +199,8 @@ export class LayoutWatch {
     await this.browser?.discard();
     if (this.fatal) throw this.fatal;
     this.kept.dropped = this.dropped;
-    this.kept.pending = {};
+    // Without the fit asked again, what is still wrong waits for the look round.
+    if (this.fitAgain) this.kept.pending = {};
     await saved(this.work, this.kept);
     if (this.dropped.length) {
       await dropFromHere(this.work, this.dropped);

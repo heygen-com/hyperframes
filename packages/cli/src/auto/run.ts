@@ -11,11 +11,12 @@ import {
   lateReason,
   withoutCutouts,
 } from "./cutoutWait.js";
-import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
+import type { Json } from "./json.js";
 import { browserFor } from "./layoutCheck.js";
 import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
-import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
+import { type Done, finishStep } from "./look.js";
+import { lookAnswerOf, lookFixStep, lookStep } from "./lookRound.js";
 import { SKIPPED } from "./editFit.js";
 import type { Mailbox } from "./mailbox.js";
 import { cutOutOf } from "./plan.js";
@@ -49,7 +50,8 @@ const ASK_WITHIN_MS = 50_000;
 
 export interface RunOptions {
   note?: string;
-  /** Look at the effects as they play and put right once what is broken. Default off. */
+  /** Look once at every fitted effect as the film shows it, and let the model put right what is wrong: the one fix
+   * round after the fit. Default on; off, the fit is asked again for what the layout check finds. */
   look?: boolean;
   /** Check each effect's layout once it is in, and put right text out of the frame or under the captions. Default on. */
   layoutCheck?: boolean;
@@ -154,13 +156,16 @@ async function runSteps(
     throw err;
   });
   const all = await planned(work);
+  const look = options.look !== false;
   const watch = launching
     ? new LayoutWatch(
         work,
-        async ({ id, part, ask }) => {
-          await fitAgain(`fit ${part} layout ${id}`, `layout-${id}.json`, { id, part, ask });
-          return true;
-        },
+        look
+          ? null
+          : async ({ id, part, ask }) => {
+              await fitAgain(`fit ${part} layout ${id}`, `layout-${id}.json`, { id, part, ask });
+              return true;
+            },
         await launching,
       )
     : null;
@@ -252,59 +257,44 @@ async function runSteps(
         });
     }
 
-    if (options.look === true) {
-      emit({ type: "step", step: "look", message: "Looking at each effect as it plays" });
-      // Looked at, put right once, and looked at again: finish takes off what is still broken.
-      for (const again of [false, true]) {
-        const looking = await work
-          .timed(`look ${again ? 2 : 1}`, () => lookStep(work))
-          .catch(async (err: unknown) => {
-            await work.noted({ job: "no look", fault: reasonOf(err) });
-            return null;
-          });
-        if (!looking) break;
-        const asks = listOf(objectOf(await work.json("look-ask.json")).asks).filter(isObject);
-        const answers: JsonObject = {};
-        await Promise.all(
-          asks.map(async (one) => {
-            const id = String(one.id);
-            const ask: Ask = { job: "look", parts: listOf(one.parts) as Ask["parts"] };
-            await asked(
-              asker,
-              runId,
-              work.dir,
-              `look ${id}`,
-              ask,
-              async (given) => {
-                answers[id] = given;
-              },
-              ASK_WITHIN_MS,
-            ).catch(unlessFatal);
-          }),
-        );
-        await work.write("look.json", answers);
-        if (again) break;
-        const fixing = await faultsStep(work);
-        const fixed: string[] = [];
-        await Promise.all(
-          fixing.again.map(async ({ id, part, ask }) => {
-            try {
-              await fitAgain(`fit ${part} again ${id}`, `again-${id}.json`, { id, part, ask });
-              fixed.push(id);
-            } catch (err) {
-              unlessFatal(err);
-            }
-          }),
-        );
-        // Only what was put right is looked at again: what could not be stays as it was, and is not taken off.
-        await work.write("looked.json", { left: fixed });
-        if (fixed.length) await layers();
-        else {
-          await work.write("look.json", {});
-          await work.write("faces.json", []);
-          break;
-        }
-      }
+    if (look) {
+      emit({ type: "step", step: "look", message: "Looking at each effect as it will play" });
+      // Every fitted effect looked at once, all at the same time; the answers made, checked once more, and what is still
+      // wrong taken off. A look that fails leaves the effects as they are, and what the layout check found decides.
+      const answers: Record<string, Json> = {};
+      const looking = await work
+        .timed("look", () => lookStep(work))
+        .catch(async (err: unknown) => {
+          await work.noted({ job: "no look", fault: reasonOf(err) });
+          return null;
+        });
+      await Promise.all(
+        (looking?.asks ?? []).map(async (one) => {
+          await work
+            .timed(`look ${one.id}`, async () =>
+              asked(
+                asker,
+                runId,
+                work.dir,
+                `look ${one.id}`,
+                await askIn(one.ask),
+                async (given) => {
+                  lookAnswerOf(given);
+                  answers[one.id] = given;
+                },
+                ASK_WITHIN_MS,
+              ),
+            )
+            .catch(unlessFatal);
+        }),
+      );
+      await work
+        .timed("look fix", () => lookFixStep(work, answers, options.layoutCheck !== false))
+        .catch(async (err: unknown) => {
+          unlessFatal(err);
+          await work.noted({ job: "look fix failed", fault: reasonOf(err) });
+        });
+      await layers();
     }
 
     const done = await finishStep(

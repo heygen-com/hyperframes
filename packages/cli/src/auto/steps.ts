@@ -26,7 +26,15 @@ import { mostFor } from "./count.js";
 import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
-import { AGAIN_SECONDS, cutOutOf, EMPTY_SECONDS, emptied, mended, type Placed } from "./plan.js";
+import {
+  AGAIN_SECONDS,
+  cutOutOf,
+  EMPTY_SECONDS,
+  emptied,
+  fewest,
+  mended,
+  type Placed,
+} from "./plan.js";
 import { chosenRows, placements } from "./placements.js";
 import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
 import type { Ask } from "./read.js";
@@ -35,6 +43,8 @@ import type { Work } from "./work.js";
 
 export const answerIn = async (file: string): Promise<Json> => {
   const text = await readFile(file, "utf8");
+  // A bare SKIP, however it is wrapped, is an answer: the effect is passed on, not asked again.
+  if (text.replace(/[\s"'`*.]|^`{3}\w*/g, "").toUpperCase() === SKIP) return SKIP;
   try {
     return JSON.parse(text);
   } catch {
@@ -86,8 +96,18 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   const counted = numbersKept(right, rules.allowed, saidNumbers(words));
   const capped = cardsCapped(counted.given, rules.allowed);
   const filled = filledPlan(capped.given, await fillOf(work));
-  right = filled.given;
-  said = [...said, ...counted.said, ...capped.said, ...filled.said];
+  // A stretch filled in code still counts: more than the clip takes are cut down here, never refused.
+  const kept: string[] = [];
+  right = {
+    ...filled.given,
+    placements: fewest(
+      listOf(filled.given.placements).filter(isObject),
+      rules.most,
+      clip.seconds,
+      kept,
+    ),
+  };
+  said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
   await work.write("mended.json", said);
   return right;
 }

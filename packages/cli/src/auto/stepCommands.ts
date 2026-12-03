@@ -3,7 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { faultsStep, finishStep, lookStep } from "./look.js";
+import { finishStep } from "./look.js";
+import { lookFixStep, lookStep } from "./lookRound.js";
 import { readStep } from "./read.js";
 import { Refused } from "./refused.js";
 import { layoutAgainStep, layoutFirstStep } from "./layoutFix.js";
@@ -86,8 +87,10 @@ async function readOutput(args: StepArgs, status: (message: string) => void): Pr
   }
 }
 
-async function layoutOutput(work: Work, recheck: boolean): Promise<object> {
-  const done = recheck ? await layoutAgainStep(work) : { asks: await layoutFirstStep(work) };
+async function layoutOutput(work: Work, recheck: boolean, look: boolean): Promise<object> {
+  const done = recheck
+    ? await layoutAgainStep(work)
+    : { asks: await layoutFirstStep(work, undefined, look) };
   return { ...done, layers: layersOf(await layHere(work)) };
 }
 
@@ -112,18 +115,22 @@ async function onWork(
     case "cutout":
       return shown(await cutoutStep(work, needed(args, "id"), resolve(needed(args, "file"))));
     case "layout":
-      return layoutOutput(work, args.recheck === true);
+      return layoutOutput(work, args.recheck === true, args.look !== false);
     case "look": {
       const looking = await lookStep(work);
       return {
         ask: looking.ask,
-        effects: looking.asks.map((one) => one.id),
-        faults: looking.faults,
+        effects: looking.asks.map(({ id, ask }) => ({ id, ask })),
+        not_looked: looking.not_looked,
       };
     }
-    case "faults":
-      return faultsStep(work);
+    case "faults": {
+      const done = await lookFixStep(work);
+      return { ...done, layers: layersOf(await layHere(work)) };
+    }
     case "finish":
+      // The look's answers are made first when `faults` was not run, as `run` makes them before it finishes.
+      await lookFixStep(work);
       return finishStep(work);
   }
 }

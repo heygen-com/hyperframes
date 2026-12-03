@@ -32,6 +32,7 @@ import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
+import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
 import { FILLS, isKind, LOW, OWN_STILLS, THINGS, TITLES } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
@@ -153,7 +154,9 @@ async function composed(
   const notes = told(effect, made.notes).filter(
     (note) => !note.startsWith("still the original") && !note.startsWith(PAGE_LEFT),
   );
-  return [...ridden, ...followed, ...notes];
+  // The page as it plays, its words now final: one that shows the words being said has the captions give way.
+  const said = saidShown(wordsOnScreen(made.html, made.params), await work.words(), p);
+  return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
 }
 
 export interface Live {
@@ -192,8 +195,12 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   return { p, live: true, notes };
 }
 
-/** The spans the captions leave alone: only an effect they could find no place clear of. */
-export const captionsOff = (work: Work, all: Placed[]): [number, number][] => quietSpans(work, all);
+/** The spans the captions leave alone: an effect they could find no place clear of, and one that shows the words being
+ * said (`said`, its id). */
+export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [number, number][] => [
+  ...quietSpans(work, all),
+  ...all.filter((p) => said.includes(p.id)).map((p): [number, number] => [p.start, p.end]),
+];
 
 /** The spans the captions sit elsewhere in, off an effect's words: where the layout moved them, and high from the start
  * over an effect that sits at the captions' own height. */
@@ -215,7 +222,11 @@ export const movedGroups = <T extends { start: number; end: number; y: number }>
     return span ? { ...group, y: span[2] } : group;
   });
 
-async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
+async function laidPlanned(
+  all: Placed[],
+  work: Work,
+  said: string[],
+): Promise<{ rows: string[]; count: number }> {
   const style = await work.style();
   const words = await work.words();
   if (!style || !words.length) return { rows: [], count: 0 };
@@ -231,7 +242,7 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
       : whole;
   };
   const groups = movedGroups(
-    captionGroups(words, await work.key(), captionsOff(work, all), clip, style, chinAt),
+    captionGroups(words, await work.key(), captionsOff(work, all, said), clip, style, chinAt),
     movedSpans(work, all),
   );
   if (!groups.length) return { rows: [], count: 0 };
@@ -273,6 +284,7 @@ async function laidCaptions(
   preset: Preset,
   all: Placed[],
   work: Work,
+  said: string[],
 ): Promise<{ rows: string[]; count: number }> {
   const clip = await work.clip();
   const words = await work.words();
@@ -281,7 +293,7 @@ async function laidCaptions(
   const picks = captionPicks({
     captions: work.has("captions.json") ? await work.json("captions.json") : [],
   });
-  const quiet = quietSpans(work, all);
+  const quiet = captionsOff(work, all, said);
   const layers = Object.fromEntries(
     Object.entries(captionLayers(preset, all, picks, words, clip.seconds)).map(([id, said]) => [
       id,
@@ -347,7 +359,11 @@ const captionsKept = new WeakMap<
   { key: string; laid: Promise<{ rows: string[]; count: number }> }
 >();
 
-function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
+function captionsOf(
+  all: Placed[],
+  work: Work,
+  said: string[],
+): Promise<{ rows: string[]; count: number }> {
   const preset = work.preset;
   const picked = preset ? "captions.json" : "chosen.json";
   const key = JSON.stringify([
@@ -355,10 +371,11 @@ function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count:
     work.has(picked) ? readFileSync(work.file(picked), "utf8") : null,
     keptLayout(work).quiet,
     keptLayout(work).moved,
+    said,
   ]);
   const kept = captionsKept.get(work);
   if (kept?.key === key) return kept.laid;
-  const laid = preset ? laidCaptions(preset, all, work) : laidPlanned(all, work);
+  const laid = preset ? laidCaptions(preset, all, work, said) : laidPlanned(all, work, said);
   captionsKept.set(work, { key, laid });
   laid.catch(() => captionsKept.delete(work));
   return laid;
@@ -367,7 +384,9 @@ function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count:
 export async function layLive(given: Live[], all: Placed[], work: Work): Promise<number> {
   const clip = await work.clip();
   const preset = work.preset;
-  const captions = await captionsOf(all, work);
+  const shown = new Set(all.map((p) => p.id));
+  const said = Object.keys(saidOff(given)).filter((id) => shown.has(id));
+  const captions = await captionsOf(all, work, said);
   const rows = [...given]
     .sort((a, b) => a.p.start - b.p.start)
     .map(({ p }) =>

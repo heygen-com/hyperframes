@@ -144,6 +144,8 @@ function givenIn(answer: Answer): Json {
     );
   // An effect the model passes on is answered with the bare word.
   if (/^\W*SKIP\W*$/i.test(answer.text.trim())) return "SKIP";
+  // The look says so when an effect is right.
+  if (/^\W*OK\W*$/i.test(answer.text.trim())) return "OK";
   try {
     return jsonIn(answer.text);
   } catch {
