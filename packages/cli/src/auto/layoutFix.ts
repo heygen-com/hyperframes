@@ -1,14 +1,26 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { checkLayout, type Checked, type Finding, heldAt, type Moment } from "./layoutCheck.js";
-import { coded, type FixBook, said, sorted, stillOut, takenOff } from "./layoutCode.js";
-import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
+import { defaultsOf } from "./defaults.js";
+import {
+  coded,
+  FONT_ROUND,
+  onlyOverlaps,
+  swappedFonts,
+  type FixBook,
+  said,
+  sorted,
+  stillOut,
+  takenOff,
+} from "./layoutCode.js";
+import { keptLayout, LAYOUT_FILE, type Spot, SPOTS } from "./layoutKept.js";
 import { filledGaps } from "./gapFill.js";
 import { madeLive } from "./layout.js";
 import { FILLS, kindOf, THINGS, TITLES } from "./library.js";
 import { againOf, coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
 import { facesCut } from "./layoutFrame.js";
 import { faceIn } from "./said.js";
+import { coveredOf } from "./layoutCovered.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
@@ -41,6 +53,7 @@ const momentOf = (p: Placed): Moment => ({
   end: p.end,
   matte: p.effect.slots.includes("main_matte"),
   pictured: nearFace(p),
+  effect: p.effect.id,
 });
 
 export const byEffect = (found: Finding[], code: Finding["code"]) => {
@@ -73,6 +86,7 @@ export async function restyled(work: Work, placed: Placed[], ids: Iterable<strin
 export interface Kept extends FixBook {
   checks: unknown[];
   quiet: string[];
+  moved?: Record<string, Spot>;
   styled: { [id: string]: string[] };
   face_not_checked: { id: string; why: string }[];
   pending: { [id: string]: Finding[] };
@@ -118,6 +132,7 @@ export async function checkedNow(
   result.found.push(
     ...facesCut(result.frames ?? [], (t) => faceIn(motion, clip, t - 0.2, t + 0.2, FACE_WHOLE)),
   );
+  result.found = coveredOf(result.found, (t) => faceIn(motion, clip, t - 0.2, t + 0.2), clip);
   result.ms.face = Date.now() - faced;
   kept.checks.push({ effects: ps.map((p) => p.id), ...result });
   return result;
@@ -125,9 +140,8 @@ export async function checkedNow(
 
 export const misplaced = (found: Finding[]) => {
   const out = byEffect(found, "out_of_place");
-  for (const code of ["face", "face_cut"] as const)
-    for (const [id, faces] of byEffect(found, code))
-      out.set(id, [...(out.get(id) ?? []), ...faces]);
+  for (const code of ["face", "face_cut", "overlap", "covered"] as const)
+    for (const [id, more] of byEffect(found, code)) out.set(id, [...(out.get(id) ?? []), ...more]);
   return out;
 };
 
@@ -148,7 +162,7 @@ export async function layoutFirstStep(
   await rm(work.file(SHOTS), { recursive: true, force: true });
   folderIn(work.dir, work.file(SHOTS));
   const first = await checkedNow(work, kept, placed, prelaunched);
-  kept.quiet = [...new Set([...before.quiet, ...byEffect(first.found, "over_captions").keys()])];
+  await captionsAway(work, kept, placed, [...byEffect(first.found, "over_captions").keys()]);
   const hidden = new Set<string>();
   for (const [id, found] of byEffect(first.found, "occluded")) {
     const rules = found
@@ -164,7 +178,7 @@ export async function layoutFirstStep(
   for (const [id, found] of still) {
     kept.pending[id] = found;
     const p = placed.find((one) => one.id === id);
-    const again = p ? await againAsk(work, p, found) : null;
+    const again = p && !onlyOverlaps(found) ? await againAsk(work, p, found) : null;
     if (again) {
       kept.asks.push(again);
       kept.fixes?.[id]?.tried.push("asked the fit");
@@ -175,18 +189,50 @@ export async function layoutFirstStep(
   return kept.asks;
 }
 
+/** Captions over an effect's words moved off them, to the top of the frame and then its bottom, each looked at again;
+ * an effect neither clears gets the captions out of its seconds. The ids that were over the captions. */
+export async function captionsAway(
+  work: Work,
+  kept: Kept,
+  placed: Placed[],
+  ids: string[],
+): Promise<string[]> {
+  const moved = (kept.moved ??= {});
+  let left = ids.filter((id) => !kept.quiet.includes(id));
+  for (const spot of SPOTS) {
+    if (!left.length) break;
+    for (const id of left) moved[id] = spot;
+    await saved(work, kept);
+    await layHere(work);
+    const ps = placed.filter((p) => left.includes(p.id));
+    const over = byEffect((await checkedNow(work, kept, ps)).found, "over_captions");
+    left = left.filter((id) => over.has(id));
+  }
+  for (const id of left) delete moved[id];
+  kept.quiet = [...new Set([...kept.quiet, ...left])];
+  await saved(work, kept);
+  return ids;
+}
+
 /** One round of code at what is still wrong: the effects it changed. What is no longer wrong leaves `still`. */
-function codeRound(kept: Kept, still: Map<string, Finding[]>, round: number): string[] {
+function codeRound(
+  kept: Kept,
+  still: Map<string, Finding[]>,
+  round: number,
+  placed: Placed[],
+): string[] {
   const tried: string[] = [];
   for (const [id, all] of [...still]) {
     const out = stillOut(kept, id, all);
+    const p = placed.find((one) => one.id === id);
+    const swapped = p ? swappedFonts(p.params, defaultsOf(p.effect.template)).length > 0 : false;
     if (!out.length) still.delete(id);
-    else if (coded(kept, id, out, round)) tried.push(id);
+    else if (coded(kept, id, out, round, swapped)) tried.push(id);
   }
   return tried;
 }
 
-/** Code's two rounds at what the first look found wrong, each looked at again: what is still wrong, for the fit. */
+/** Code's rounds at what the first look found wrong, each looked at again: what is still wrong, for the fit. */
 async function codeRounds(
   work: Work,
   kept: Kept,
@@ -194,8 +240,8 @@ async function codeRounds(
   wrong: Map<string, Finding[]>,
 ): Promise<Map<string, Finding[]>> {
   const still = new Map(wrong);
-  for (const round of [1, 2]) {
-    const tried = codeRound(kept, still, round);
+  for (let round = 1; round <= FONT_ROUND; round += 1) {
+    const tried = codeRound(kept, still, round, placed);
     if (!tried.length) break;
     await saved(work, kept);
     await restyled(work, placed, tried);
@@ -249,6 +295,7 @@ export async function layoutAgainStep(work: Work, fixed?: string[]): Promise<Lay
   for (const { id } of dropped) takenOff(kept, id);
   kept.dropped = dropped;
   kept.quiet = kept.quiet.filter((id) => !dropped.some((one) => one.id === id));
+  for (const { id } of dropped) if (kept.moved) delete kept.moved[id];
   kept.pending = {};
   await saved(work, kept);
   if (dropped.length) {

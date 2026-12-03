@@ -11,14 +11,34 @@ export interface KeptLayout {
   quiet: string[];
   /** CSS rules added to an effect's own page: an occluder hidden, text made smaller. */
   styled: Record<string, string[]>;
+  /** Effects that keep their template's own fonts. */
+  own_fonts: string[];
+  /** Effects whose words the captions moved off, and where to. */
+  moved: Record<string, Spot>;
 }
 
+/** Where captions go to keep off an effect's words: the top of the frame, or its bottom. */
+export type Spot = "high" | "low";
+export const SPOTS: Spot[] = ["high", "low"];
+
+/** The captions' middle at a spot, as a part of the frame's height. */
+export const spotY = (spot: Spot): number => (spot === "high" ? 0.1 : 0.9);
+
+const spotsOf = (given: unknown): Record<string, Spot> =>
+  Object.fromEntries(
+    Object.entries(objectOf(given)).filter(
+      (pair): pair is [string, Spot] => pair[1] === "high" || pair[1] === "low",
+    ),
+  );
+
 export function keptLayout(work: Work): KeptLayout {
-  if (!work.has(LAYOUT_FILE)) return { quiet: [], styled: {} };
+  if (!work.has(LAYOUT_FILE)) return { quiet: [], styled: {}, own_fonts: [], moved: {} };
   const kept = objectOf(JSON.parse(readFileSync(work.file(LAYOUT_FILE), "utf8")));
   const styled = isObject(kept.styled) ? kept.styled : {};
   return {
     quiet: listOf(kept.quiet).map(String),
+    own_fonts: listOf(kept.own_fonts).map(String),
+    moved: spotsOf(kept.moved),
     styled: Object.fromEntries(
       Object.entries(styled).map(([id, rules]) => [id, listOf(rules).map(String)]),
     ),

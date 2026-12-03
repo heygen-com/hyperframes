@@ -151,3 +151,30 @@ it("as two steps: code puts right what it can first, the fit is asked for the re
   });
   expect(await layoutAgainStep(workAt(dir))).toEqual({ dropped: [] });
 });
+
+it("as two steps: words over the effect's own words get no ask, and come off at the second step if code could not clear them", async () => {
+  const { layoutAgainStep, layoutFirstStep } = await import("./layoutFix.js");
+  const over: Finding = {
+    id: "p1",
+    at: 2,
+    code: "overlap",
+    kind: 'is drawn over its picture "logo-app", 30% of them',
+    text: "Before nine",
+    selector: "#lab_app",
+    fraction: 0.3,
+    move: { x: 0, y: 76 },
+  };
+  calls.checks = [[over], [over], [over], [over]];
+  expect(await layoutFirstStep(workAt(dir))).toEqual([]);
+  let kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  expect(Object.keys(kept.pending)).toEqual(["p1"]);
+  expect(kept.styled).toEqual({
+    p1: ["#lab_app { translate: 0px 76px; }", "#lab_app { zoom: 0.65; }"],
+  });
+
+  const done = await layoutAgainStep(workAt(dir), []);
+  expect(done.dropped.map((one) => one.id)).toEqual(["p1"]);
+  expect(calls.filled).toEqual([true]);
+  kept = JSON.parse(readFileSync(join(dir, "layout.json"), "utf8"));
+  expect(kept.fixes.p1.tried).toEqual(["moved", "shrunk 0.65", "taken off"]);
+});

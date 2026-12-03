@@ -105,8 +105,8 @@ function said(hands: number[][], moves: Move[]): string {
   return `Hands seen, in seconds of the clip: ${shown}. Fast hand moves: ${fast}.`;
 }
 
-const thinned = (body: Body): Body => {
-  const step = Math.round(TRACK_FPS / FPS);
+const thinned = (body: Body, fps: number): Body => {
+  const step = Math.max(1, Math.round(fps / FPS));
   return {
     hands: body.hands.filter((_, k) => k % step === 0),
     pose: body.pose.filter((_, k) => k % step === 0),
@@ -147,7 +147,9 @@ export async function readHeads(
   return { said: NOT_READ, hands: false, heads, moves: [], fingers: [] };
 }
 
-/** The hands, heads and raised fingers from `from` to `to` s of the clip, a few frames a second. */
+/** The hands, heads and raised fingers from `from` to `to` s of the clip, a few frames a second. Read at `fps`: the
+ * tracking rate only for an effect whose values follow a hand or a finger, as that read is the one they are measured
+ * from; every other read is a third of the frames, since a frame takes the body models the longest of anything here. */
 export async function readMotion(
   reader: BodyReader,
   clip: string,
@@ -155,10 +157,11 @@ export async function readMotion(
   to: number,
   width: number,
   height: number,
+  fps: number = FPS,
 ): Promise<Motion> {
-  const spans = windows(from, to, TRACK_FPS);
+  const spans = windows(from, to, fps);
   const read = await Promise.all(
-    spans.map(([a, b]) => reader.read(clip, a, b, TRACK_FPS).then(thinned)),
+    spans.map(([a, b]) => reader.read(clip, a, b, fps).then((body) => thinned(body, fps))),
   );
   let hands: number[][] = [];
   let moves: Move[] = [];
@@ -190,10 +193,17 @@ export async function readMotion(
   return { said: said(hands, moves), hands: true, heads, moves, fingers: held };
 }
 
+/** Whether the effect's values follow a hand: those are measured at the tracking rate. */
+export const tracksHands = (meta: JsonObject): boolean =>
+  [...declared(meta).values()].some((rule) => HAND_KINDS.has(String(rule.of)));
+
 /** Whether the effect rides or answers a hand. */
 export const wantsHands = (meta: JsonObject, needs: string[]): boolean =>
-  needs.some((need) => need.includes("hand")) ||
-  [...declared(meta).values()].some((rule) => HAND_KINDS.has(String(rule.of)));
+  needs.some((need) => need.includes("hand")) || tracksHands(meta);
+
+/** The rate an effect's hands are read at: the tracking rate when its values are measured from them. */
+export const handsFps = (meta: JsonObject, fingers: boolean): number =>
+  fingers || tracksHands(meta) ? TRACK_FPS : FPS;
 
 /** The fingers held up in an effect's seconds, in the order they rise: {name: [[t, x, y], ...]} for the seconds each is up. */
 async function fingersIn(

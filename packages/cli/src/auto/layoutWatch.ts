@@ -1,6 +1,7 @@
 // The layout of each effect checked as soon as it is in, while the others are still being made: what is out of the
-// frame is put right in code first (moved, then made smaller twice), the fit is asked again only for what code could
-// not put right, and only the effects that changed are looked at again.
+// frame or drawn over its own words is put right in code first (moved, then made smaller twice), the fit is asked again
+// only for what code could not put right and is not words over words, and only the effects that changed are looked at
+// again.
 import { rmSync } from "node:fs";
 import { AskError } from "./ask.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
@@ -9,6 +10,7 @@ import {
   type Again,
   againAsk,
   byEffect,
+  captionsAway,
   checkedNow,
   type Kept,
   type LayoutDone,
@@ -18,7 +20,16 @@ import {
   saved,
   SHOTS,
 } from "./layoutFix.js";
-import { coded, said, stillOut, takenOff } from "./layoutCode.js";
+import {
+  coded,
+  FONT_ROUND,
+  onlyOverlaps,
+  said,
+  stillOut,
+  swappedFonts,
+  takenOff,
+} from "./layoutCode.js";
+import { defaultsOf } from "./defaults.js";
 import { keptLayout } from "./layoutKept.js";
 import { filledGaps } from "./gapFill.js";
 import { dropFromHere } from "./look.js";
@@ -28,7 +39,7 @@ import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
 /** What was last done to an effect still to be looked at: a round of code, or the fit asked again. */
-type Why = 1 | 2 | "asked";
+type Why = 1 | 2 | 3 | "asked";
 
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
 
@@ -96,8 +107,9 @@ export class LayoutWatch {
 
   private async firstLook(ids: string[], all: Finding[], placed: Placed[]): Promise<void> {
     const found = all.filter((one) => ids.includes(one.id));
-    const quiet = [...byEffect(found, "over_captions").keys()];
-    this.kept.quiet = [...new Set([...this.kept.quiet, ...quiet])];
+    const quiet = await captionsAway(this.work, this.kept, placed, [
+      ...byEffect(found, "over_captions").keys(),
+    ]);
     const hidden: string[] = [];
     for (const [id, covered] of byEffect(found, "occluded")) {
       const rules = covered
@@ -126,9 +138,10 @@ export class LayoutWatch {
       return;
     }
     this.kept.pending[p.id] = out;
-    const round = done === "asked" ? 3 : done + 1;
-    if (coded(this.kept, p.id, out, round)) return this.restyle(p.id, round as Why);
-    if (done !== "asked") return this.ask(p, out);
+    const round = done === "asked" ? FONT_ROUND + 1 : done + 1;
+    const swapped = swappedFonts(p.params, defaultsOf(p.effect.template)).length > 0;
+    if (coded(this.kept, p.id, out, round, swapped)) return this.restyle(p.id, round as Why);
+    if (done !== "asked" && !onlyOverlaps(out)) return this.ask(p, out);
     this.drop(p.id, out);
   }
 
@@ -171,6 +184,7 @@ export class LayoutWatch {
     takenOff(this.kept, id);
     this.dropped.push({ id, reason: `it does not fit the frame: ${said(found)}` });
     this.kept.quiet = this.kept.quiet.filter((one) => one !== id);
+    if (this.kept.moved) delete this.kept.moved[id];
     delete this.kept.pending[id];
   }
 

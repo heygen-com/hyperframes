@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
-import { findingsOf, heldAt, momentsOf, worstOf } from "./layoutCheck.js";
+import { findingsOf, heldAt, lasting, momentsOf, overlapFindings, worstOf } from "./layoutCheck.js";
 import { withRules } from "./layoutKept.js";
 
 const issue = (over: Partial<AnchoredLayoutIssue>): AnchoredLayoutIssue =>
@@ -178,5 +178,60 @@ describe("momentsOf", () => {
       over: { right: by },
     });
     expect(worstOf([at(14.8, 20), at(16.4, 60), at(17.4, 10)])).toEqual([at(16.4, 60)]);
+  });
+});
+
+describe("overlapFindings", () => {
+  const seen = [
+    {
+      id: "p373",
+      text: "03",
+      selector: "#n5",
+      other: "Then I hit",
+      picture: false,
+      share: 0.42,
+      move: { x: 0, y: 90 },
+    },
+    {
+      id: "p525",
+      text: "Before nine",
+      selector: "#lab_app",
+      other: "logo-app",
+      picture: true,
+      share: 0.3,
+    },
+    { id: "p373", text: "WEEK", selector: "", other: "x", picture: false, share: 0.5 },
+  ];
+
+  it("names what the words are drawn over, with the move that clears them, for that effect's own words only", () => {
+    expect(overlapFindings("p373", 37.9, seen)).toEqual([
+      {
+        id: "p373",
+        at: 37.9,
+        code: "overlap",
+        kind: 'is drawn over its words "Then I hit", 42% of them',
+        text: "03",
+        selector: "#n5",
+        fraction: 0.42,
+        move: { x: 0, y: 90 },
+      },
+    ]);
+    expect(overlapFindings("p525", 55, seen)[0]?.kind).toBe(
+      'is drawn over its picture "logo-app", 30% of them',
+    );
+  });
+
+  it("keeps words over words seen at two moments, and drops one seen only in an entrance or a swap", () => {
+    const at = (when: number, selector: string) => ({
+      ...overlapFindings("p373", when, seen)[0]!,
+      selector,
+    });
+    const moments = [{ id: "p373", start: 37, end: 41 }];
+    const found = [at(37.8, "#n5"), at(39.4, "#n5"), at(37.8, "#t1")];
+    expect(lasting(found, moments).map((one) => [one.selector, one.at])).toEqual([
+      ["#n5", 37.8],
+      ["#n5", 39.4],
+    ]);
+    expect(worstOf(lasting(found, moments))).toHaveLength(1);
   });
 });

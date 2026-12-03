@@ -18,17 +18,45 @@ import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { round } from "./json.js";
 import { type FramedAt, framesInPage } from "./layoutFrame.js";
+import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
 import { spillsInPage } from "./layoutSpill.js";
 
 const HELD_AT = 0.6;
 const TOLERANCE = 2;
 const SPILL_TOLERANCE = 4;
 const OCCLUDED = 0.15;
+// Words cover this share of the smaller of the two before they count as drawn over each other.
+const OVERLAP = 0.12;
+const OVERLAP_GAP = 16;
+// Effects whose words are set over each other or over their pictures by design.
+// Measured over the library rendered with filled slots, each looked at by eye.
+const LAYERED = new Set([
+  "3d-title-note",
+  "flash-burst-sticker",
+  "hands-reveal-text",
+  "neon-price-counter",
+  "pink-card-syringe",
+  "predict-keys",
+  "price-versus",
+  "quote-neon-word",
+  "rank-badge-title",
+  "recolor-title-demo",
+  "red-slab-title",
+  "serif-overlap-stack",
+  "two-side-typed-notes",
+]);
 const READY_MS = 45_000;
 const OUT_OF_PLACE = new Set(["outside_safe_zone", "canvas_overflow", "container_overflow"]);
 const QUICK_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFontsMs: 0 };
 
-export type FindingCode = "occluded" | "out_of_place" | "over_captions" | "face" | "face_cut";
+export type FindingCode =
+  | "occluded"
+  | "covered"
+  | "out_of_place"
+  | "over_captions"
+  | "face"
+  | "face_cut"
+  | "overlap";
 
 export interface Finding {
   id: string;
@@ -47,6 +75,11 @@ export interface Finding {
   line?: number;
   /** CSS for the effect's page that puts it right, when code can. */
   rules?: string[];
+  /** For words drawn over other words or a picture of the same effect, or covered by the person: the move that clears
+   * them, if one fits. */
+  move?: { x: number; y: number };
+  /** For words the person covers: where the element moved is, in the frame's pixels. */
+  box?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface Moment {
@@ -56,6 +89,8 @@ export interface Moment {
   matte: boolean;
   /** A picture is taken at the moment too, for the face check. */
   pictured: boolean;
+  /** The library effect it is, when known. */
+  effect?: string;
 }
 
 /** The moment an effect is fully in: past its entrance, before it leaves. */
@@ -63,6 +98,25 @@ export const heldAt = (p: { start: number; end: number }): number =>
   round(p.start + Math.min(HELD_AT * (p.end - p.start), p.end - p.start - 0.1), 3);
 
 /** What is wrong with one effect at one moment; the face picture is taken at its held moment. */
+type Spilled = Awaited<ReturnType<typeof spillsInPage>>[number];
+
+const spillFindings = (id: string, at: number, spills: Spilled[]): Finding[] =>
+  spills
+    .filter((spill) => spill.id === id)
+    .map((spill) => ({
+      id,
+      at,
+      code: "out_of_place",
+      kind: `spills ${Object.entries(spill.overflow)
+        .map(([side, by]) => `${by} px past the ${side}`)
+        .join(", ")} of the box it sits in`,
+      text: spill.text,
+      selector: spill.selector,
+      over: spill.overflow,
+      inFrame: spill.inFrame,
+      line: spill.line,
+    }));
+
 async function lookAt(
   page: Page,
   driver: PageDriver,
@@ -84,23 +138,31 @@ async function lookAt(
     if (framed.length) frames.push({ id: one.id, at, start: one.start, framed });
   }
   const found = findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte);
-  const spills = await page.evaluate(spillsInPage, SPILL_TOLERANCE);
-  for (const spill of spills.filter((s) => s.id === one.id))
-    found.push({
-      id: one.id,
-      at,
-      code: "out_of_place",
-      kind: `spills ${Object.entries(spill.overflow)
-        .map(([side, by]) => `${by} px past the ${side}`)
-        .join(", ")} of the box it sits in`,
-      text: spill.text,
-      selector: spill.selector,
-      over: spill.overflow,
-      inFrame: spill.inFrame,
-      line: spill.line,
-    });
+  found.push(...spillFindings(one.id, at, await page.evaluate(spillsInPage, SPILL_TOLERANCE)));
+  if (!LAYERED.has(one.effect ?? ""))
+    found.push(
+      ...overlapFindings(
+        one.id,
+        at,
+        await page.evaluate(overlapsInPage, one.id, OVERLAP, OVERLAP_GAP),
+      ),
+    );
   return found;
 }
+
+export const overlapFindings = (id: string, at: number, overlaps: Overlap[]): Finding[] =>
+  overlaps
+    .filter((o) => o.id === id && o.selector)
+    .map((o) => ({
+      id,
+      at,
+      code: "overlap" as const,
+      kind: `is drawn over ${o.picture ? "its picture" : "its words"} "${o.other}", ${Math.round(o.share * 100)}% of them`,
+      text: o.text,
+      selector: o.selector,
+      fraction: o.share,
+      ...(o.move ? { move: o.move } : {}),
+    }));
 
 /** Past the entrance, held, and before the exit: text that comes in or goes on its own is checked where it shows. */
 export function momentsOf(p: { start: number; end: number }): number[] {
@@ -111,7 +173,25 @@ export function momentsOf(p: { start: number; end: number }): number[] {
   return [...new Set([early, held, late])].filter((at) => at > p.start && at < p.end).sort();
 }
 
-const most = (one: Finding) => Math.max(0, ...Object.values(one.over ?? {}).map(Number));
+const most = (one: Finding) =>
+  Math.max(100 * (one.fraction ?? 0), ...Object.values(one.over ?? {}).map(Number));
+
+/** Words over words at one moment only are an entrance, an exit or a swap: kept when seen at two moments or more. */
+export function lasting(
+  found: Finding[],
+  moments: { id: string; start: number; end: number }[],
+): Finding[] {
+  const looks = new Map(moments.map((one) => [one.id, momentsOf(one).length]));
+  const times = new Map<string, Set<number>>();
+  const keyOf = (one: Finding) => `${one.id}\n${one.selector}`;
+  for (const one of found.filter((f) => f.code === "overlap"))
+    times.set(keyOf(one), (times.get(keyOf(one)) ?? new Set()).add(one.at));
+  return found.filter(
+    (one) =>
+      one.code !== "overlap" ||
+      (times.get(keyOf(one))?.size ?? 0) >= Math.min(2, looks.get(one.id) ?? 1),
+  );
+}
 
 /** One finding for each thing wrong, from whichever moment showed it worst. */
 export function worstOf(found: Finding[]): Finding[] {
@@ -151,7 +231,14 @@ export function findingsOf(
       !behindPerson
     ) {
       const selector = localTo(issue.containerSelector);
-      out.push({ ...base, code: "occluded", fraction, ...(selector ? { selector } : {}) });
+      const { left, top, right, bottom } = issue.containerRect ?? issue.rect;
+      out.push({
+        ...base,
+        code: "occluded",
+        fraction,
+        box: { left, top, right, bottom },
+        ...(selector ? { selector } : {}),
+      });
     } else if (own && OUT_OF_PLACE.has(issue.code) && text) {
       const selector = localTo(issue.selector);
       const frame =
@@ -249,7 +336,7 @@ export async function checkLayout(
     for (const { one, at } of looks)
       found.push(...(await lookAt(session.page, driver, one, at, shots, frames)));
     return {
-      found: worstOf(found),
+      found: worstOf(lasting(found, moments)),
       frames,
       ms: { bundle: bundled - started, open: opened - bundled, look: Date.now() - opened },
     };

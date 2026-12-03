@@ -5,6 +5,21 @@ import { dropFromHere } from "./look.js";
 import { layersOf, layHere, type Layers } from "./steps.js";
 import type { Work } from "./work.js";
 
+/** The pick, then `then` once it has answered or failed: the opening's cut-out goes before the plan is asked. */
+export const afterPick =
+  <A extends unknown[], R>(pick: (...args: A) => Promise<R>, then: () => void) =>
+  async (...args: A): Promise<R> => {
+    try {
+      return await pick(...args);
+    } finally {
+      then();
+    }
+  };
+
+/** The effects in the order they play, the opening's first. */
+export const byStart = <T extends { start: number }>(all: T[]): T[] =>
+  [...all].sort((a, b) => a.start - b.start);
+
 /** The longest the run waits for a cut-out, counted from when the plan exists. */
 export const CUTOUT_WAIT_MS = 40_000;
 

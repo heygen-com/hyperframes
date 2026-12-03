@@ -6,7 +6,12 @@ import type { Effect } from "./library.js";
 import type { Placed } from "./plan.js";
 import type { Work } from "./work.js";
 
-const calls = vi.hoisted(() => ({ live: [] as unknown[], parts: [] as unknown[][], trims: 0 }));
+const calls = vi.hoisted(() => ({
+  live: [] as unknown[],
+  parts: [] as unknown[][],
+  trims: 0,
+  cutFrom: [] as unknown[][],
+}));
 
 vi.mock("./steps.js", () => ({
   layHere: vi.fn(async () => ({ captions: 0, live: calls.live })),
@@ -17,7 +22,12 @@ vi.mock("./layout.js", () => ({
   madeLive: vi.fn(async (p: Placed) => ({ p, live: true, notes: [] })),
   cutoutAt: vi.fn(() => "cut.webm"),
 }));
-vi.mock("./clip.js", () => ({ exec: vi.fn(async () => void (calls.trims += 1)) }));
+vi.mock("./clip.js", () => ({
+  cutPart: vi.fn(async (...args: unknown[]) => {
+    calls.trims += 1;
+    calls.cutFrom.push(args.slice(0, 4));
+  }),
+}));
 vi.mock("./placements.js", () => ({
   placements: vi.fn(async (rows: Record<string, unknown>[], work: Work) => ({
     made: rows.map((row) => ({
@@ -82,6 +92,7 @@ beforeEach(() => {
   calls.live = [on("p1", 2, 31.4), on("p2", 46.5, 49)];
   calls.parts = [];
   calls.trims = 0;
+  calls.cutFrom = [];
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -111,4 +122,26 @@ it("takes a title of one text line, not one already on the video, and keeps the 
   const other = { ...old, from: 0, to: 12 };
   const now = { ...old, added: "glass-title", why: "b" };
   expect(withFilled([old, other], [now])).toEqual([other, now]);
+});
+
+it("opens with a punch-in from the opening's own cut-out when the first effect is taken off", async () => {
+  calls.live = [on("p2", 8.6, 20)];
+  writeFileSync(join(dir, "cutout-0-8.webm"), "");
+  const opening = ["Okay", "so", "here", "is", "the", "plan"].map((text, k) => ({
+    text,
+    start: 0.4 + k * 0.5,
+    end: 0.8 + k * 0.5,
+  }));
+  const filled = await filledGaps({ ...work(), words: async () => opening } as unknown as Work);
+  expect(filled[0]).toEqual(
+    expect.objectContaining({
+      from: 0,
+      to: 8.6,
+      added: "punch-in",
+      word: "is",
+      start: 1.5,
+      end: 3.7,
+    }),
+  );
+  expect(calls.cutFrom[0]?.slice(1)).toEqual([0, 1.5, 3.7]);
 });

@@ -139,37 +139,9 @@ export async function wordsOf(
 export const between = (from: number, to: number, count: number): number[] =>
   Array.from({ length: count }, (_, k) => from + ((to - from) / count) * (k + 0.5));
 
-const SMALL_FPS = 10;
-
-/** The clip small and at ten frames a second, for stills, cuts and heads: made once. */
-export async function smallOf(clip: Clip, work: string): Promise<string> {
-  const kept = join(work, "small.mp4");
-  if (isOwnFile(kept)) return kept;
-  await makeFile(kept, (part) =>
-    exec("ffmpeg", [
-      "-v",
-      "error",
-      "-y",
-      "-hwaccel",
-      "auto",
-      "-i",
-      clip.path,
-      "-an",
-      "-vf",
-      `fps=${SMALL_FPS},scale=-2:360`,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-crf",
-      "18",
-      "-g",
-      String(SMALL_FPS),
-      part,
-    ]),
-  );
-  return kept;
-}
+// Cuts are looked for ten times a second: a hard cut is one frame wide at any rate, and a tenth of the frames decode
+// the clip at its own size faster than a smaller copy of it can be written first.
+const CUT_FPS = 10;
 
 // Pictures and readings made from the clip alone, kept for the next round of a run that runs again from the start
 // (`auto next`): the same inputs give the same bytes, so a later round copies them instead of making them again.
@@ -301,28 +273,56 @@ async function sheetNow(
 }
 
 /** The seconds the clip itself cuts to another shot. */
-export async function cutsIn(small: string): Promise<number[]> {
+// A cut changes the whole picture between two frames and is gone by the next; a camera swung by hand changes it as
+// much, but over a run of frames that each score alike. So a cut is a frame scoring well above its neighbours.
+const CUT_SCORE = 0.3;
+const CUT_ABOVE = 0.15;
+const NEIGHBOUR_S = 0.05;
+const SHOT_SHORTEST = 0.4;
+
+/** The cuts among frames scored for how much of the picture changed, each [seconds, score], those under 0.15 left out. */
+export function cutsOfScores(scored: [number, number][]): number[] {
+  const cuts: number[] = [];
+  for (const [k, [t, score]] of scored.entries()) {
+    const near = [scored[k - 1], scored[k + 1]]
+      .filter((one): one is [number, number] => !!one && Math.abs(one[0] - t) <= NEIGHBOUR_S)
+      .map((one) => one[1]);
+    if (score < CUT_SCORE || score - Math.max(0, ...near) < CUT_ABOVE) continue;
+    if (t - (cuts.at(-1) ?? -Infinity) < SHOT_SHORTEST) continue;
+    cuts.push(Math.round(t * 100) / 100);
+  }
+  return cuts;
+}
+
+/** The cuts in the clip, read from the clip itself. */
+export async function cutsIn(clip: string): Promise<number[]> {
   const { stderr } = await exec("ffmpeg", [
     "-hide_banner",
     "-i",
-    small,
+    clip,
     "-an",
     "-vf",
-    "scale=160:-2,select='gt(scene,0.15)',showinfo",
+    `fps=${CUT_FPS},scale=160:-2,select='gt(scene,0.15)',metadata=print`,
     "-f",
     "null",
     "-",
   ]);
-  return [...stderr.matchAll(/pts_time:([\d.]+)/g)].map(
-    (m) => Math.round(Number(m[1]) * 100) / 100,
-  );
+  const scored: [number, number][] = [];
+  let at: number | null = null;
+  for (const line of stderr.split("\n")) {
+    const time = /pts_time:([\d.]+)/.exec(line);
+    if (time) at = Number(time[1]);
+    const score = /lavfi\.scene_score=([\d.]+)/.exec(line);
+    if (score && at !== null) scored.push([at, Number(score[1])]);
+  }
+  return cutsOfScores(scored);
 }
 
 const LIGHT = [6, 10] as const;
 
 /** How light and how busy each part of the picture is in an effect's middle, for where its words go and in which colour. */
 export async function lightSaid(
-  small: string,
+  video: string,
   middle: number,
   clip: { width: number; height: number },
 ): Promise<string> {
@@ -334,7 +334,7 @@ export async function lightSaid(
     "-ss",
     String(round(middle)),
     "-i",
-    small,
+    video,
     "-frames:v",
     "1",
     "-vf",
@@ -372,31 +372,108 @@ export function cutOf(
   return job;
 }
 
+// Re-encoding is the slow part of a cut and every effect asks for its seconds at once: two at a time leaves the CPU to
+// the rest of the run.
+const ENCODES = 2;
+let encoding = 0;
+const waiting: (() => void)[] = [];
+
+async function oneOfFew<T>(run: () => Promise<T>): Promise<T> {
+  if (encoding >= ENCODES) await new Promise<void>((go) => waiting.push(go));
+  encoding += 1;
+  try {
+    return await run();
+  } finally {
+    encoding -= 1;
+    waiting.shift()?.();
+  }
+}
+
 async function cutNow(
   p: { start: number; end: number },
   clip: Clip,
   kept: string,
 ): Promise<string> {
   if (isOwnFile(kept) && (await stat(kept)).size > 0) return kept;
-  await makeFile(kept, (part) =>
-    exec("ffmpeg", [
-      ...[
-        "-v",
-        "error",
-        "-y",
-        "-ss",
-        String(round(p.start)),
-        "-t",
-        String(round(p.end - p.start)),
-        "-i",
-        clip.path,
-      ],
-      ...["-r", String(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16"],
-      ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
-    ]),
+  await oneOfFew(() =>
+    makeFile(kept, (part) =>
+      exec("ffmpeg", [
+        ...[
+          "-v",
+          "error",
+          "-y",
+          "-ss",
+          String(round(p.start)),
+          "-t",
+          String(round(p.end - p.start)),
+          "-i",
+          clip.path,
+        ],
+        ...["-r", String(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"],
+        ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
+      ]),
+    ),
   );
   return kept;
 }
+
+const KEY_BACK = 10;
+const SENT_TAIL = 0.5;
+
+/** The last keyframe at or before `t`, in seconds from the clip's start. */
+export async function keyframeBefore(file: string, t: number): Promise<number> {
+  const { stdout } = await exec("ffprobe", [
+    ...["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags"],
+    ...["-show_entries", "format=start_time", "-read_intervals"],
+    ...[`${Math.max(0, t - KEY_BACK)}%${t + 0.05}`, "-of", "json", file],
+  ]);
+  const read = objectOf(JSON.parse(String(stdout) || "{}"));
+  const zero = Number(objectOf(read.format).start_time ?? 0) || 0;
+  const keys = listOf(read.packets)
+    .map(objectOf)
+    .filter((one) => String(one.flags ?? "").includes("K"))
+    .map((one) => Number(one.pts_time) - zero)
+    .filter((at) => Number.isFinite(at) && at <= t + 1e-3);
+  return keys.length ? round(Math.max(0, Math.max(...keys)), 3) : 0;
+}
+
+/** The clip's seconds as they are stored, from the keyframe at or before `start` to a little past `end`: copied, not
+ * encoded, so it is made at once. Its picture starts at the keyframe, which `start` gives. */
+export async function storedCut(
+  p: { start: number; end: number },
+  clip: Clip,
+  into: string,
+): Promise<{ file: string; start: number }> {
+  const start = await keyframeBefore(clip.path, p.start);
+  await makeFile(into, (part) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", "-ss", String(start), "-i", clip.path],
+      ...["-t", String(round(p.end + SENT_TAIL - start, 3)), "-map", "0:v:0", "-c", "copy"],
+      ...["-an", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", part],
+    ]),
+  );
+  const { stdout } = await exec("ffprobe", [
+    ...["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", into],
+  ]);
+  if (!(Number(String(stdout).trim()) > 0))
+    throw new Error(`the seconds from ${start} s did not copy`);
+  return { file: into, start };
+}
+
+/** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
+export const cutPart = (
+  file: string,
+  fileStart: number,
+  start: number,
+  end: number,
+  into: string,
+) =>
+  exec("ffmpeg", [
+    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
+    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
+    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
+    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
+  ]);
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {

@@ -3,7 +3,14 @@
 import { readFile } from "node:fs/promises";
 import { type Asker, AskError, asked } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
-import { CUTOUT_WAIT_MS, inTime, lateReason, withoutCutouts } from "./cutoutWait.js";
+import {
+  afterPick,
+  byStart,
+  CUTOUT_WAIT_MS,
+  inTime,
+  lateReason,
+  withoutCutouts,
+} from "./cutoutWait.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { browserFor } from "./layoutCheck.js";
 import { LayoutWatch } from "./layoutWatch.js";
@@ -12,6 +19,7 @@ import { type Done, faultsStep, finishStep, lookStep } from "./look.js";
 import type { Mailbox } from "./mailbox.js";
 import { UNSAID } from "./numbers.js";
 import { NO_MAIN } from "./textNull.js";
+import { filledAfter } from "./pageKept.js";
 import { cutOutOf } from "./plan.js";
 import { pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
@@ -112,29 +120,39 @@ async function runSteps(
       async (given, end) => placeStep(work, await write(file, given), one.part, end, one.id),
       ASK_WITHIN_MS,
     );
-  const pick: Pick = (ask, every) =>
-    asked(
-      asker,
-      runId,
-      work.dir,
-      "pick",
-      ask,
-      async (given) => pickedOf(given, every),
-      ASK_WITHIN_MS,
-    );
+  const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus, options.mailbox ?? null);
+  const pick: Pick = afterPick(
+    (ask, every) =>
+      asked(
+        asker,
+        runId,
+        work.dir,
+        "pick",
+        ask,
+        async (given) => pickedOf(given, every),
+        ASK_WITHIN_MS,
+      ),
+    () => void cutouts.opening().catch(() => undefined),
+  );
 
   work.words().catch(() => undefined);
   emit({ type: "step", step: "read", message: "Reading what you say and choosing effects" });
-  const read = await readStep(work, options.note ?? "", pick);
-  const launching =
-    options.layoutCheck === false ? null : browserFor(work.state.project).catch(() => undefined);
-
-  emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
-  const { asks } = await work.timed("write plan", async () =>
-    asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given) =>
-      partsBegun(work, await write("plan.json", given)),
-    ),
-  );
+  // The opening's cut-out may be going already: a run that stops before the plan spends nothing further on it.
+  const { asks, launching } = await (async () => {
+    const read = await readStep(work, options.note ?? "", pick);
+    const browser =
+      options.layoutCheck === false ? null : browserFor(work.state.project).catch(() => undefined);
+    emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
+    const begun = await work.timed("write plan", async () =>
+      asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given) =>
+        partsBegun(work, await write("plan.json", given)),
+      ),
+    );
+    return { asks: begun.asks, launching: browser };
+  })().catch((err: unknown) => {
+    cutouts.stop();
+    throw err;
+  });
   const all = await planned(work);
   const watch = launching
     ? new LayoutWatch(
@@ -146,12 +164,11 @@ async function runSteps(
         await launching,
       )
     : null;
-  const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus, options.mailbox ?? null);
   const cutoutsBy = Date.now() + CUTOUT_WAIT_MS;
   const noCutout: { id: string; reason: string }[] = [];
   try {
     // The cut-outs go first: they take longest, and the values are written while they are made.
-    for (const p of cutOutOf(all)) cutouts.of(p).catch(() => undefined);
+    for (const p of byStart(cutOutOf(all))) cutouts.of(p).catch(() => undefined);
 
     emit({ type: "step", step: "place", message: "Adding captions and the first effects" });
     await layers();
@@ -214,7 +231,7 @@ async function runSteps(
     await Promise.all(waits);
     // An effect taken out as its values were written leaves its seconds to be filled, once every part is placed.
     const takenOut = [...left.values()].some(
-      (reason) => reason.startsWith(UNSAID) || reason.startsWith(NO_MAIN),
+      (reason) => reason.startsWith(UNSAID) || reason.startsWith(NO_MAIN) || filledAfter(reason),
     );
     if (noCutout.length || takenOut) {
       for (const { id, reason } of noCutout) left.set(id, reason);

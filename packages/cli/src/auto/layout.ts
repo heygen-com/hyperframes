@@ -23,13 +23,15 @@ import {
 } from "./captions.js";
 import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
+import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
-import { keptLayout, outside, quietSpans, withRules } from "./layoutKept.js";
-import { type JsonObject, listOf, numberText, objectOf, readJson, round } from "./json.js";
+import { ownFonts } from "./layoutCode.js";
+import { keptLayout, outside, quietSpans, spotY, withRules } from "./layoutKept.js";
+import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { figuresHidden, saidNumbers } from "./numbers.js";
-import { FILLS, isKind, LOW, OWN_STILLS, TAKEOVERS, THINGS, TITLES } from "./library.js";
+import { FILLS, isKind, LOW, OWN_STILLS, THINGS, TITLES } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -85,7 +87,10 @@ async function trackedFor(
 async function composed(p: Placed, clip: Clip, work: Work, folder: string): Promise<string[]> {
   const effect = p.effect;
   const size = { width: clip.width, height: clip.height };
-  let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, { ...p.params });
+  const given = keptLayout(work).own_fonts.includes(p.id)
+    ? ownFonts(p.params, defaultsOf(effect.template))
+    : { ...p.params };
+  let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, given);
   let followed: string[] = [];
   const want = wanted(effect.meta, params);
   if (want.size) {
@@ -181,21 +186,28 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   return { p, live: true, notes };
 }
 
-/** The planned style's captions, one layer across the clip, over the effects and off those that fill the frame with words. */
-/** An effect that shows words of its own: the captions give way to it from the plan on. */
-const ownWords = (p: Placed) => listOf(p.effect.meta.text_slots).length > 0;
+/** The spans the captions leave alone: only an effect they could find no place clear of. */
+export const captionsOff = (work: Work, all: Placed[]): [number, number][] => quietSpans(work, all);
 
-export const captionsOff = (work: Work, all: Placed[]): [number, number][] =>
-  all
-    .filter(
-      (p) =>
-        ownWords(p) ||
-        isKind(p.effect.id, TITLES) ||
-        isKind(p.effect.id, TAKEOVERS) ||
-        LOW.has(p.effect.id),
-    )
-    .map((p): [number, number] => [p.start, p.end])
-    .concat(quietSpans(work, all));
+/** The spans the captions sit elsewhere in, off an effect's words: where the layout moved them, and high from the start
+ * over an effect that sits at the captions' own height. */
+export function movedSpans(work: Work, all: Placed[]): [number, number, number][] {
+  const moved = keptLayout(work).moved;
+  return all.flatMap((p): [number, number, number][] => {
+    const spot = moved[p.id] ?? (LOW.has(p.effect.id) ? "high" : null);
+    return spot ? [[p.start, p.end, spotY(spot)]] : [];
+  });
+}
+
+/** The groups with each one over a moved span set at that span's height. */
+export const movedGroups = <T extends { start: number; end: number; y: number }>(
+  groups: T[],
+  spans: [number, number, number][],
+): T[] =>
+  groups.map((group) => {
+    const span = spans.find(([from, to]) => group.start < to && group.end > from);
+    return span ? { ...group, y: span[2] } : group;
+  });
 
 async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
   const style = await work.style();
@@ -212,13 +224,9 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
       ? (faceIn(motion, clip, opened + 0.25, closes - 0.25)?.[3] ?? whole)
       : whole;
   };
-  const groups = captionGroups(
-    words,
-    await work.key(),
-    captionsOff(work, all),
-    clip,
-    style,
-    chinAt,
+  const groups = movedGroups(
+    captionGroups(words, await work.key(), captionsOff(work, all), clip, style, chinAt),
+    movedSpans(work, all),
   );
   if (!groups.length) return { rows: [], count: 0 };
   const from = join(work.state.library, "styles", "captions");

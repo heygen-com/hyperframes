@@ -29,32 +29,24 @@ const commentDrop = {
   usual: 2,
   max: 4,
 } as unknown as Effect;
-const defaults: JsonObject = {
-  keyword: "EDIT",
-  handle: "your.handle",
-  reply: "Sending you the link.",
-};
-
-it("never shows null, the word null or undefined: a left-out word falls back to the template's own", () => {
-  const { params, slots } = textNulled(
-    commentDrop,
-    {
-      params: {
-        keyword: "EDIT",
-        handle: null,
-        reply: "null",
-        reply_words: [
-          { text: "I'll", t: 2.2 },
-          { text: "undefined", t: 2.4 },
-          { text: null, t: 2.6 },
-        ],
-      },
-      slots: { keyword: "EDIT", handle: null, reply: "null" },
+it("never shows null, the word null or undefined, nor the template's own words in its place", () => {
+  const { params, slots } = textNulled(commentDrop, {
+    params: {
+      keyword: "EDIT",
+      handle: null,
+      reply: "null",
+      reply_words: [
+        { text: "I'll", t: 2.2 },
+        { text: "undefined", t: 2.4 },
+        { text: null, t: 2.6 },
+      ],
     },
-    defaults,
-  );
+    slots: { keyword: "EDIT", handle: null, reply: "null" },
+  });
   expect(params).toEqual({
     keyword: "EDIT",
+    handle: "",
+    reply: "",
     reply_words: [
       { text: "I'll", t: 2.2 },
       { text: "", t: 2.4 },
@@ -62,15 +54,14 @@ it("never shows null, the word null or undefined: a left-out word falls back to 
     ],
   });
   expect(slots).toEqual({ keyword: "EDIT" });
-  expect(JSON.stringify(params)).not.toMatch(/null|undefined/);
+  expect(JSON.stringify(params)).not.toMatch(/null|undefined|your\.handle|Sending you/);
 });
 
 it("empties a left-out word the template has none of its own for, in its element too", () => {
-  const { params, slots } = textNulled(
-    commentDrop,
-    { params: { badge: null }, slots: { badge: "null", reply: "Thanks" } },
-    null,
-  );
+  const { params, slots } = textNulled(commentDrop, {
+    params: { badge: null },
+    slots: { badge: "null", reply: "Thanks" },
+  });
   expect(params).toEqual({ badge: "" });
   expect(slots).toEqual({ badge: "", reply: "Thanks" });
   const page = compose(
