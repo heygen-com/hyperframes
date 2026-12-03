@@ -1,7 +1,7 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
-import { mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
@@ -48,7 +48,7 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
-    await mkdir(workFolder(state.project, dir), { recursive: true, mode: 0o700 });
+    workFolder(state.project, dir, { make: true });
     await writeOver(join(dir, "state.json"), JSON.stringify(kept, null, 1));
     return new Work(resolve(dir), kept, onStatus);
   }

@@ -11,30 +11,54 @@ import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
-/** The one rule for every folder Auto reads or writes: between a trusted `base` and `dir` no folder is a link, and
- * under a base anyone may write in (as /tmp) every folder is the person's own, writable by them alone. */
-function refuseBelow(base: string, dir: string): void {
+/** The one rule for every folder Auto reads or writes, walked down from a trusted `base` to `dir`: no folder is a link,
+ * and below a folder anyone may write in (as /tmp) every folder is the person's own, the work folder private. */
+function refuseBelow(base: string, dir: string, make = false): void {
   const uid = process.getuid?.();
-  const shared = writableByAll(base, uid);
-  for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at)) {
-    const kind = lstatSync(at, { throwIfNoEntry: false });
-    if (!kind) continue;
-    if (kind.isSymbolicLink())
-      throw new Refused(
-        `${at} is a link; Auto works only in real folders. Remove the link and run again.`,
-      );
-    if (shared && !yoursAlone(kind, uid))
-      throw new Refused(
-        `${at} can be changed by another user account; under a shared folder Auto works only in folders that are yours alone.`,
-      );
+  let shared = openToOthers(statSync(base, { throwIfNoEntry: false }), uid);
+  const levels = levelsBelow(base, dir);
+  for (const at of levels) {
+    const kind = lstatSync(at, { throwIfNoEntry: false }) ?? (make ? madeAlone(at) : undefined);
+    if (!kind) return;
+    refuseLevel(at, kind, shared && !yoursAlone(kind, uid, at === levels.at(-1)));
+    shared ||= openToOthers(kind, uid);
   }
 }
 
-const writableByAll = (base: string, uid: number | undefined): boolean =>
-  uid !== undefined && ((statSync(base, { throwIfNoEntry: false })?.mode ?? 0) & 0o002) !== 0;
+function levelsBelow(base: string, dir: string): string[] {
+  const levels: string[] = [];
+  for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
+    levels.unshift(at);
+  return levels;
+}
 
-const yoursAlone = (kind: Stats, uid: number | undefined): boolean =>
-  kind.uid === uid && (kind.mode & 0o022) === 0;
+function refuseLevel(at: string, kind: Stats, open: boolean): void {
+  if (kind.isSymbolicLink())
+    throw new Refused(
+      `${at} is a link; Auto works only in real folders. Remove the link and run again.`,
+    );
+  if (open)
+    throw new Refused(
+      `${at} is not yours alone; under a shared folder every folder down to the work folder must be yours and writable only by you, and the work folder private (chmod 700).`,
+    );
+}
+
+const openToOthers = (kind: Stats | undefined, uid: number | undefined): boolean =>
+  uid !== undefined && !!kind && (kind.mode & 0o1002) !== 0;
+
+const yoursAlone = (kind: Stats, uid: number | undefined, last: boolean): boolean =>
+  kind.uid === uid && (kind.mode & (last ? 0o077 : 0o022)) === 0;
+
+/** `at` made by this call alone: a folder that appears there first is refused, never taken over. */
+export function madeAlone(at: string): Stats {
+  try {
+    mkdirSync(at, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new Refused(`${at} appeared while Auto was making it; run again.`);
+  }
+  return lstatSync(at);
+}
 
 /** Folder `dir` under `root`, made if missing; refused when a folder between them is a link. */
 export function folderIn(root: string, dir: string): string {
@@ -117,14 +141,15 @@ export async function writeProjectFile(project: string, file: string, text: stri
 export function workFolder(
   project: string,
   dir: string,
-  systemTemp = process.platform === "win32" ? [] : ["/tmp"],
+  { make = false, systemTemp = process.platform === "win32" ? [] : ["/tmp"] } = {},
 ): string {
-  if (isWithinProjectRoot(project, dir)) return folderIn(project, dir);
-  const bases = [tmpdir(), homedir(), ...systemTemp].filter(
-    (base) => isWithinProjectRoot(base, dir) && resolve(base) !== resolve(dir),
-  );
+  const bases = isWithinProjectRoot(project, dir)
+    ? [project]
+    : [tmpdir(), homedir(), ...systemTemp].filter(
+        (base) => isWithinProjectRoot(base, dir) && resolve(base) !== resolve(dir),
+      );
   const base =
     bases.sort((a, b) => resolve(b).length - resolve(a).length)[0] ?? parse(resolve(dir)).root;
-  refuseBelow(base, dir);
+  refuseBelow(base, dir, make);
   return dir;
 }

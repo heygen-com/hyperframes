@@ -17,7 +17,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, wordsOf } from "./clip.js";
-import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
+import {
+  copyRealTree,
+  folderIn,
+  madeAlone,
+  makeFile,
+  workFolder,
+  writeProjectFile,
+} from "./output.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -38,7 +45,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     outside = join(dir, "outside");
     work = join(project, ".hyperframes", "auto");
     for (const folder of [work, outside, join(dir, "library")])
-      mkdirSync(folder, { recursive: true });
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
     writeFileSync(join(outside, "kept.txt"), "kept");
   });
   const env = { TMPDIR: process.env.TMPDIR, HOME: process.env.HOME };
@@ -242,44 +249,73 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     const systemTemp = unheld("system-tmp");
     symlinkSync(join(dir, "private", "tmp"), systemTemp);
     const folder = join(systemTemp, "x", "auto");
-    expect(workFolder(project, folder, [systemTemp])).toBe(folder);
+    expect(workFolder(project, folder, { systemTemp: [systemTemp] })).toBe(folder);
   });
 
   it("a link below the system temp folder is still refused", () => {
     const systemTemp = unheld("system-tmp");
     mkdirSync(systemTemp);
-    expect(() =>
-      workFolder(project, linked(join(systemTemp, "x"), "x/auto"), [systemTemp]),
-    ).toThrow(/is a link/);
+    const folder = linked(join(systemTemp, "x"), "x/auto");
+    expect(() => workFolder(project, folder, { systemTemp: [systemTemp] })).toThrow(/is a link/);
   });
 
-  /** A folder anyone may write in, as /tmp, that neither the temp nor the home folder holds. */
-  const sharedTemp = (): string => {
+  /** A folder of `mode` that neither the temp nor the home folder holds, given to Auto as the system temp folder. */
+  const base = (mode = 0o1777): [string, { systemTemp: string[] }] => {
     const systemTemp = unheld("system-tmp");
     mkdirSync(systemTemp);
-    chmodSync(systemTemp, 0o1777);
-    return systemTemp;
+    chmodSync(systemTemp, mode);
+    return [systemTemp, { systemTemp: [systemTemp] }];
   };
+  const folderOf = (at: string, mode: number): string => (mkdirSync(at), chmodSync(at, mode), at);
 
   it("under a shared folder, a folder anyone may write in is refused", () => {
-    const systemTemp = sharedTemp();
-    mkdirSync(join(systemTemp, "x"));
-    chmodSync(join(systemTemp, "x"), 0o777);
-    expect(() => workFolder(project, join(systemTemp, "x", "auto"), [systemTemp])).toThrow(
-      /can be changed by another user account/,
-    );
+    const [shared, bases] = base();
+    const folder = join(folderOf(join(shared, "x"), 0o777), "auto");
+    expect(() => workFolder(project, folder, bases)).toThrow(/not yours alone/);
   });
 
-  it("under a shared folder, the person's own folder, and one Auto made, are used", async () => {
-    const systemTemp = sharedTemp();
-    mkdirSync(join(systemTemp, "mine"));
-    chmodSync(join(systemTemp, "mine"), 0o755);
-    const mine = join(systemTemp, "mine", "auto");
-    expect(workFolder(project, mine, [systemTemp])).toBe(mine);
-    const made = join(systemTemp, "made", "auto");
+  it.each([
+    ["anyone may write in", 0o1777],
+    ["is sticky", 0o1755],
+  ])(
+    "below a folder inside the base that %s, a folder anyone may write in is refused",
+    (_, mode) => {
+      const [plain, bases] = base(0o755);
+      const open = folderOf(join(plain, "open"), mode);
+      const folder = join(folderOf(join(open, "x"), 0o777), "auto");
+      expect(() => workFolder(project, folder, bases)).toThrow(/not yours alone/);
+    },
+  );
+
+  it("under a shared folder, the person's own folder holds a private work folder Auto makes", () => {
+    const [shared, bases] = base();
+    const folder = join(folderOf(join(shared, "mine"), 0o755), "auto");
     const umask = process.umask(0o002);
-    await Work.create(made, state()).finally(() => process.umask(umask));
-    expect(workFolder(project, made, [systemTemp])).toBe(made);
+    try {
+      expect(workFolder(project, folder, { ...bases, make: true })).toBe(folder);
+    } finally {
+      process.umask(umask);
+    }
+    expect(lstatSync(folder).mode & 0o777).toBe(0o700);
+  });
+
+  it("under a shared folder, a folder Auto made on an earlier run is used again", () => {
+    const [shared, bases] = base();
+    const folder = join(shared, "made", "auto");
+    workFolder(project, folder, { ...bases, make: true });
+    expect(workFolder(project, folder, { ...bases, make: true })).toBe(folder);
+    expect(workFolder(project, folder, bases)).toBe(folder);
+  });
+
+  it("a folder that appears while Auto makes it is refused, never taken over", () => {
+    const [shared] = base();
+    expect(() => madeAlone(folderOf(join(shared, "theirs"), 0o700))).toThrow(/appeared/);
+  });
+
+  it("under a shared folder, resume refuses a work folder others can read", () => {
+    const [shared, bases] = base();
+    const folder = folderOf(join(folderOf(join(shared, "w"), 0o755), "auto"), 0o755);
+    expect(() => workFolder(project, folder, bases)).toThrow(/not yours alone/);
   });
 
   it("a work folder under /tmp on this Mac is used", async (context) => {
@@ -324,6 +360,15 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     symlinkSync(outside, join(project, "compositions"));
     await expect(writeProjectFile(project, page, "<p>made</p>")).rejects.toBeInstanceOf(Refused);
     expect(existsSync(join(outside, "auto-p1.html"))).toBe(false);
+  });
+
+  it("a new work folder in the project is made private, and an older open one still resumes", async () => {
+    const fresh = join(project, "fresh", "auto");
+    await Work.create(fresh, state());
+    expect(lstatSync(fresh).mode & 0o777).toBe(0o700);
+    chmodSync(work, 0o755);
+    await Work.create(work, state());
+    expect((await Work.open(work, undefined, project)).state.project).toBe(project);
   });
 
   it("a work folder of real files opens as before", async () => {
