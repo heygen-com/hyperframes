@@ -204,7 +204,6 @@ function selectorFromDomLookup(
   return method === "getElementById" ? `#${value}` : value;
 }
 
-/** `new Image()`, or `createElement` of a named tag that is not media. */
 function madeAsNonMedia(node: acorn.Expression | acorn.Super | null | undefined): boolean {
   if (node?.type === "NewExpression") {
     return node.callee.type === "Identifier" && node.callee.name === "Image";
@@ -264,7 +263,6 @@ export function extractMediaSrcMutations(script: string): MediaSrcMutation[] {
   }
 }
 
-/** A source write whose target no lookup names, so it may be media (an element from a loop or a list). */
 export function hasUntracedSrcWrite(script: string): boolean {
   try {
     return srcWrites(script).some(
