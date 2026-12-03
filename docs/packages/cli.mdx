@@ -2323,6 +2323,11 @@ screenshot session, dropping an interleaved render to one worker, instead of
 failing the render; it stays opt-in until its error rate matches the disk
 path's.
 
+On Windows, `PRODUCER_WINDOWS_BEGINFRAME=true` asks for BeginFrame capture with the
+bundled `chrome-headless-shell`, as on Linux. It is opt-in while it is measured on
+more GPUs and drivers. A render checks BeginFrame when the browser starts and falls
+back to screenshot capture if it fails, and the render summary names the path used.
+
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
 switched off. If a render fails preflight asking for tens of GB of temporary
@@ -2337,6 +2342,7 @@ stores frames too: free disk, render to mp4, or undo the switch.
 | `PRODUCER_ENABLE_STREAMING_ENCODE`               | `true`  | `false` sends every render to the disk path                                             |
 | `HF_CAPTURE_PARALLEL_STREAM`                     | on for BeginFrame | `true` also streams multi-worker screenshot capture; `false` disables the router entirely |
 | `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` | `false` | `true` restores the duration ceiling below                                              |
+| `PRODUCER_WINDOWS_BEGINFRAME`                    | `false` | `true` asks for BeginFrame capture on Windows, with screenshot capture as the fallback   |
 | `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless the flag above is `true`, including the `0` ("never") setting |
 
 #### Segmented capture

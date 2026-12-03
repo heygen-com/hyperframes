@@ -673,6 +673,30 @@ describe("assertWebGpuAdapterAvailable", () => {
 });
 
 describe("browser launch capture-mode contract", () => {
+  // fails without the fix: Windows never requested BeginFrame, so every Windows render took the slower screenshot
+  // path even where chrome-headless-shell's BeginFrame works.
+  it("requests BeginFrame on Windows with chrome-headless-shell when PRODUCER_WINDOWS_BEGINFRAME is on", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-browser-fingerprint-"));
+    const chromePath = join(dir, "chrome-headless-shell");
+    writeFileSync(chromePath, "");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const mode = () =>
+        _createBrowserLaunchFingerprintForTests(["--enable-begin-frame-control"], {
+          chromePath,
+          forceScreenshot: false,
+        }).requestedCaptureMode;
+      expect(mode()).toBe("screenshot");
+      vi.stubEnv("PRODUCER_WINDOWS_BEGINFRAME", "true");
+      expect(mode()).toBe("beginframe");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("derives BeginFrame from the actual launch flags, not forceScreenshot alone", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-browser-fingerprint-"));
     const chromePath = join(dir, "chrome-headless-shell");

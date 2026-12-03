@@ -21,6 +21,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { availableParallelism } from "os";
 import { join } from "path";
+import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
   MEDIA_RENDER_ID_ATTR,
@@ -1583,7 +1584,6 @@ export async function createCaptureSession(
   // which hangs on a BeginFrame browser, and the GPU path doesn't need BeginFrame
   // because the compositor runs freely on a screenshot-launched browser).
   const headlessShell = resolveHeadlessShellPath(config);
-  const isLinux = process.platform === "linux";
   const forceScreenshot = config?.forceScreenshot ?? DEFAULT_CONFIG.forceScreenshot;
   const useDrawElement = config?.useDrawElement ?? false;
   const drawElementTransparent = useDrawElement && capturesAlpha(options);
@@ -1631,7 +1631,7 @@ export async function createCaptureSession(
   );
   const preMode: CaptureMode =
     headlessShell &&
-    isLinux &&
+    beginFrameRunsOn() &&
     !effectiveForceScreenshot &&
     !supersampling &&
     !drawElementTransparent

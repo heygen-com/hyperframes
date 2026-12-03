@@ -119,6 +119,7 @@ import {
   getDrawElementVerificationDetails,
   augmentProtocolTimeoutError,
   augmentPageNavigationTimeoutError,
+  beginFrameRunsOn,
   createCacheLease,
   displaySize,
   type ChromaSubsampling,
@@ -1156,7 +1157,7 @@ export function buildMissingFrameRetryBatches(
 /**
  * The capture mode this render will REPORT, pre-capture.
  *
- * BeginFrame is Linux-only. Both real entry points enforce that —
+ * BeginFrame runs where `beginFrameRunsOn` allows. Both real entry points enforce that —
  * `frameCapture`'s preMode (`headlessShell && isLinux && !forceScreenshot`) and
  * `browserManager`'s requestedCaptureMode (`process.platform === "linux"`) —
  * but the observability field derived the mode from `forceScreenshot` alone,
@@ -1189,7 +1190,7 @@ export function resolveObservedCaptureMode(
   forceScreenshot: boolean,
   platform: NodeJS.Platform = process.platform,
 ): "screenshot" | "beginframe" {
-  return forceScreenshot || platform !== "linux" ? "screenshot" : "beginframe";
+  return forceScreenshot || !beginFrameRunsOn(platform) ? "screenshot" : "beginframe";
 }
 
 /**
@@ -2893,7 +2894,7 @@ export function resolveParallelCaptureMode(args: {
 }): "screenshot" | "beginframe" {
   const supersampling = (args.deviceScaleFactor ?? 1) !== 1;
   const headlessShell = args.headlessShellPath !== undefined;
-  return headlessShell && args.platform === "linux" && !args.forceScreenshot && !supersampling
+  return headlessShell && beginFrameRunsOn(args.platform) && !args.forceScreenshot && !supersampling
     ? "beginframe"
     : "screenshot";
 }

@@ -3905,6 +3905,17 @@ describe("resolveParallelCaptureMode", () => {
       "beginframe",
     );
   });
+
+  it("reports beginframe on Windows when PRODUCER_WINDOWS_BEGINFRAME turns it on, as the engine runs it", () => {
+    vi.stubEnv("PRODUCER_WINDOWS_BEGINFRAME", "true");
+    try {
+      expect(resolveParallelCaptureMode({ ...beginframe, platform: "win32" })).toBe("beginframe");
+      expect(resolveObservedCaptureMode(false, "win32")).toBe("beginframe");
+      expect(resolveParallelCaptureMode({ ...beginframe, platform: "darwin" })).toBe("screenshot");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("shouldWindowVideoFrames", () => {

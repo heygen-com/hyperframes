@@ -9,6 +9,7 @@
 import { explainChromeLaunchFailure } from "./chromeStartup.js";
 import { withHyperframesBrowserMarker } from "@hyperframes/core/browser-marker";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
+import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   inAgentSandbox,
   machServiceDenied,
@@ -884,10 +885,7 @@ function createBrowserLaunchFingerprint(
   // enabled, then mislabel the result as an unsupported Chromium build.
   const beginFrameControlEnabled = chromeArgs.includes("--enable-begin-frame-control");
   const requestedCaptureMode: CaptureMode =
-    headlessShell &&
-    process.platform === "linux" &&
-    !launchConfig.forceScreenshot &&
-    beginFrameControlEnabled
+    headlessShell && beginFrameRunsOn() && !launchConfig.forceScreenshot && beginFrameControlEnabled
       ? "beginframe"
       : "screenshot";
   return {
@@ -1318,7 +1316,7 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
     chromeArgs.push("--disable-gpu-compositing");
   }
 
-  // BeginFrame flags — only when using chrome-headless-shell on Linux
+  // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
   if (options.captureMode !== "screenshot") {
     chromeArgs.push(
       "--deterministic-mode",
