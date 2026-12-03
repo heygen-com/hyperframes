@@ -15,6 +15,7 @@ import type { Json } from "./json.js";
 import { appliedAnswer } from "./fitApply.js";
 import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
 import { captionsChosen } from "./captionsChosen.js";
+import { inSeries, leadPage, seriesAsked, seriesNote } from "./seriesFit.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
@@ -175,11 +176,30 @@ async function runSteps(
         );
       }
     };
+    // An item of a series after its first is asked once the first is finished, to match it.
+    const partRows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
+      id: string;
+    }[][];
+    const finished = new Map<string, () => void>();
+    const finishedBy = new Map(
+      partRows.map((rows) => {
+        const id = rows[0]?.id ?? "";
+        return [id, new Promise<void>((done) => finished.set(id, done))] as const;
+      }),
+    );
     await Promise.all(
       asks.map(async (file, n) => {
         const k = n + 1;
+        const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
         try {
-          const ask = await askIn(await file);
+          const place = own ? inSeries(all, own) : null;
+          let asking = await file;
+          if (own && place && place.lead.id !== own.id) {
+            await finishedBy.get(place.lead.id);
+            const note = seriesNote(own, place, await leadPage(work, place.lead));
+            asking = await seriesAsked(work, own, asking, note);
+          }
+          const ask = await askIn(asking);
           if (!ask.parts.length) {
             placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));
             return;
@@ -256,6 +276,8 @@ async function runSteps(
             id: string;
           }[][];
           for (const row of rows[n] ?? []) left.set(row.id, `${NOT_WRITTEN}: ${reasonOf(err)}`);
+        } finally {
+          finished.get(partRows[n]?.[0]?.id ?? "")?.();
         }
       }),
     );
@@ -275,7 +297,11 @@ async function runSteps(
     await work.write("loops.json", JSON.stringify(loops));
 
     if (options.layoutCheck !== false) {
-      emit({ type: "step", step: "layout", message: "Final check: nothing off the frame or over the face" });
+      emit({
+        type: "step",
+        step: "layout",
+        message: "Final check: nothing off the frame or over the face",
+      });
       // The one gate after the loops: past the frame, or over more than half the head, comes off and is filled.
       await work
         .timed("gate", () => lastGate(work))

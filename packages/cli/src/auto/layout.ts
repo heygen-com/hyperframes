@@ -38,6 +38,7 @@ import { FILLS, isKind, OWN_STILLS, THINGS, TITLES } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
+import { matteFilled } from "./matteTrack.js";
 import { faceIn } from "./said.js";
 import { escapeHtml } from "./tags.js";
 import {
@@ -177,6 +178,18 @@ async function composed(
       if (ok) for (const slot of slots) params[slot] = AVATAR;
     }
     [params, followed] = fill(effect.meta, params, tracked, clip.height / clip.width);
+  }
+  if (effect.slots.includes("main_matte")) {
+    const [fromMatte, said] = await matteFilled(
+      effect.meta,
+      params,
+      join(folder, MATTE),
+      existsSync(cutoutAt(work, p)),
+      round(p.end - p.start),
+      clip.height / clip.width,
+    );
+    params = fromMatte;
+    followed = [...followed, ...said];
   }
   const made = compose(
     effect,

@@ -2,7 +2,8 @@
 // that rides a hand rides this clip's hand and never the original film's. effect.json `follows` names the values that follow
 // something: `of` is hand (the one that moves most), other, L / R (the person's own), face, palms (the gap between two
 // hands) or a finger; `as` is the shape the template reads: path ([[t, x, y], ...] every 0.1 s), peak, frames, gap,
-// picture, loop, fling or away. Positions are frame fractions from the top left; times are seconds from the effect's start.
+// picture, loop, fling, away or window (faceWindow.ts). Positions are frame fractions from the top left; times are seconds
+// from the effect's start.
 import {
   g,
   isNumber,
@@ -13,6 +14,8 @@ import {
   objectOf,
   round,
 } from "./json.js";
+import { faceWindow } from "./faceWindow.js";
+import { Refused } from "./refused.js";
 
 export type HandBox = number[];
 export interface Hands {
@@ -742,7 +745,10 @@ export function fill(
     else if (shape === "gap") made = gap(tracked);
     else if (shape === "frames") made = frames(tracked, of, Number(rule.margin || 0));
     else if (shape === "away") made = tracked.pose ? away(tracked) : null;
-    else if (shape === "peak") {
+    else if (shape === "window") {
+      made = faceWindow(tracked.faces, rule, aspect);
+      if (!made) throw new Refused(`${name} frames the face in a window, and ${why(tracked, of)}`);
+    } else if (shape === "peak") {
       const tapped = peakAt(tracked, of);
       made = tapped ? tapped[0] : null;
       const point = objectOf(rule.point);
