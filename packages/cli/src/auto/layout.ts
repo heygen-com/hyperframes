@@ -243,16 +243,24 @@ export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [nu
   const shown = shownOnFilm(work);
   return [
     ...quietSpans(work, all),
-    ...all
-      .filter((p) => said.includes(p.id))
-      .flatMap((p): [number, number][] => {
-        // Measured on the film: only the seconds its frames show the words, none when they never show.
-        if (!(p.id in shown)) return [[p.start, p.end]];
-        const span = shown[p.id];
-        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [];
-      }),
+    ...all.flatMap((p): [number, number][] => {
+      // Measured on the film: only the seconds its frames show the words being said, none when they never show.
+      if (!(p.id in shown)) return said.includes(p.id) ? [[p.start, p.end]] : [];
+      return spansIn(shown[p.id]);
+    }),
   ];
 };
+
+/** A measured value as spans: one [from, to] pair, a list of them, or none. */
+function spansIn(value: unknown): [number, number][] {
+  if (!Array.isArray(value)) return [];
+  if (value.length === 2 && value.every((v) => typeof v === "number")) {
+    return [[Number(value[0]), Number(value[1])]];
+  }
+  return value
+    .filter((v): v is unknown[] => Array.isArray(v) && v.length === 2)
+    .map((v): [number, number] => [Number(v[0]), Number(v[1])]);
+}
 
 function shownOnFilm(work: Work): Record<string, unknown> {
   try {
