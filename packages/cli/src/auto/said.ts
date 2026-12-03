@@ -15,7 +15,10 @@ export function faceIn(
   to: number,
   { side, up, down } = HEAD,
 ): [number, number, number, number] | null {
-  const heads = motion.heads.filter(([t = 0]) => t >= from - 0.2 && t <= to + 0.2);
+  const near = (margin: number) =>
+    motion.heads.filter(([t = 0]) => t >= from - margin && t <= to + margin);
+  const close = near(0.2);
+  const heads = close.length ? close : near(0.6);
   if (!heads.length) return null;
   const wide =
     heads.map((h) => h[3] ?? 0).sort((a, b) => a - b)[Math.floor(heads.length * 0.75)] ?? 0;
@@ -59,20 +62,38 @@ function fingersUp(motion: Motion): number[][] {
 }
 
 export function fingersSaid(motion: Motion): string {
+  if (!motion.hands) return "";
   const up = fingersUp(motion);
   return up.length
     ? `Fingers are held up in: ${up.map(([from, to, most]) => `${from}-${to} s (up to ${most})`).join(", ")}. An effect that labels raised fingers goes only there.`
     : "No fingers are held up to count anywhere in the clip: an effect that labels raised fingers has nothing to ride.";
 }
 
-const ridesFingers = (effect: Effect): boolean =>
+export const ridesFingers = (effect: Effect): boolean =>
   Object.values(objectOf(effect.meta.follows)).some((rule) =>
     FINGER_NAMES.has(String(objectOf(rule).of)),
   );
 
-/** Whether an effect that rides raised fingers has none up in these seconds. */
-export const noFingers = (motion: Motion) => {
-  const up = fingersUp(motion);
-  return (effect: Effect, from: number, to: number): boolean =>
-    ridesFingers(effect) && !up.some(([a = 0, b = 0]) => a < to - 0.3 && b > from + 0.3);
-};
+/** Whether a finger effect has no finger up in its seconds; the hands are read only where `rows` place one. */
+export async function noFingers(
+  rows: { effect: Effect; start: number; end: number }[],
+  handsIn: (from: number, to: number) => Promise<Motion>,
+): Promise<(effect: Effect, from: number, to: number) => boolean> {
+  const asked = rows.filter(
+    (row) => ridesFingers(row.effect) && row.start >= 0 && row.start < row.end,
+  );
+  const read = await Promise.all(
+    asked.map((row) =>
+      handsIn(row.start, row.end).then(
+        (motion) => ({ row, motion }),
+        () => null,
+      ),
+    ),
+  );
+  const riding = read.filter((one) => one !== null).map((one) => one.row);
+  const up = read.flatMap((one) => (one ? fingersUp(one.motion) : []));
+  return (effect, from, to) =>
+    ridesFingers(effect) &&
+    riding.some((row) => row.start <= from + 1e-6 && row.end >= to - 1e-6) &&
+    !up.some(([a = 0, b = 0]) => a < to - 0.3 && b > from + 0.3);
+}

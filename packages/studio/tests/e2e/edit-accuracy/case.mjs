@@ -6,6 +6,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSITION, FIXTURE_CDN, PLAYHEAD, localAsset } from "./grid.mjs";
 import { traceBench } from "./trace.mjs";
+import { dragMiss } from "./dragMiss.mjs";
 import {
   angleOf,
   centre,
@@ -835,6 +836,7 @@ export async function recording(page, on) {
         frames: rec.frames,
         long: rec.long,
         mark: flag ? null : performance.mark(mark).startTime,
+        origin: performance.timeOrigin,
       };
     },
     on,
@@ -1006,6 +1008,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
   traceBench("pressed", { gesture, jump: pre && quadDistance(s0.m.visible, pre.visible) });
   await recording(ctx.page, true);
   const errors = [];
+  const sampledAt = [];
   let last = s0;
   for (const p of g.path) {
     if (p.pause) {
@@ -1019,6 +1022,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     await ctx.page.mouse.move(p[0], p[1]);
     await nextFrame(ctx.page);
     last = await sample(ctx, gesture, g.point, p);
+    sampledAt.push(Date.now());
     errors.push(g.error(last, s0));
   }
   const rec = await recording(ctx.page, false);
@@ -1032,6 +1036,7 @@ export async function pointerGesture(ctx, gesture, pre, route) {
     lastMeasure: last.m,
     pressJump: quadDistance(s0.m.visible, pre.visible),
     smooth,
+    miss: dragMiss({ errors, sampledAt, rec }),
     diag: {
       hit,
       actualAtRelease: last.actual,
@@ -1195,6 +1200,7 @@ async function measureCase(
     spec.gesture === "nudge"
       ? await nudgeGesture(ctx, pre)
       : await pointerGesture(ctx, spec.gesture, pre);
+  if (drive.miss) evidence.dragMisses = [drive.miss];
   const releasedAt = Date.now();
   const save = await waitForFiles(ctx, {
     from: original,

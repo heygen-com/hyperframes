@@ -48,6 +48,7 @@ import {
   initializeSession,
   isMemoryExhaustionError,
   isTransientBrowserError,
+  PageNotReadyError,
   probeBeginFrameLiveness,
   resolveProjectRelativeSrc,
   videoAudioId,
@@ -547,6 +548,7 @@ async function probeStep<T>(step: string, call: () => Promise<T>): Promise<T> {
     if (
       error instanceof Error &&
       !error.message.startsWith(STOPPED) &&
+      !(error instanceof PageNotReadyError) &&
       !isMemoryExhaustionError(error)
     )
       error.message = `${STOPPED}${step}: ${error.message}`;

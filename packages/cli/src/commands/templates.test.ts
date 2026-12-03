@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   linkSync,
@@ -251,6 +252,31 @@ describe("pullTemplate", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "trusts no saved file list from a cache folder another account can write",
+    async () => {
+      const shared = join(dir, "shared");
+      mkdirSync(shared, { mode: 0o700 });
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(shared, "cache"));
+      vi.stubEnv("HOME", join(dir, "home"));
+      try {
+        const fetchMock = serve({});
+        const project = join(dir, "project");
+        mkdirSync(project);
+        await pullTemplate("sample", project);
+        expect(readdirSync(join(shared, "cache", "template-manifests"))).toHaveLength(1);
+
+        chmodSync(shared, 0o777);
+        fetchMock.mockClear();
+        await pullTemplate("sample", project);
+        expect(fetchMock).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+        chmodSync(shared, 0o700);
+      }
+    },
+  );
 
   it("keeps an empty folder when the pull is refused", async () => {
     serve({ status: 402 });
