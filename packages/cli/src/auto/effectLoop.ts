@@ -5,16 +5,9 @@
 // more than half the head is taken off, and its seconds filled.
 import { join } from "node:path";
 import { Refused } from "./refused.js";
-import {
-  applied,
-  brokenScripts,
-  type Edit,
-  type EditContext,
-  editedPage,
-  editFile,
-} from "./editFit.js";
+import { applied, brokenScripts, type Edit, editedPage, editFile } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
-import { isObject, type Json } from "./json.js";
+import { isObject, type Json, type JsonObject } from "./json.js";
 import { type Finding, heldAt } from "./layoutCheck.js";
 import { takenOff } from "./layoutCode.js";
 import {
@@ -28,6 +21,7 @@ import {
   SHOTS,
 } from "./layoutFix.js";
 import { fixedBounds } from "./layoutBounds.js";
+import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout } from "./layoutKept.js";
 import { madeLive } from "./layout.js";
 import { dropFromHere } from "./look.js";
@@ -49,7 +43,13 @@ const LOOKS_AT_ONCE = 3;
 const HEAD_COVERED = 0.5;
 const LOOK_SHOTS = "loop-shots";
 
-export type Action = { edit: Edit[] } | { look: number[] } | { done: true } | { skip: string };
+/** What the model answers to fill an effect: values for its params, edits to its page, either or both. */
+export interface Answer {
+  params: JsonObject | null;
+  edits: Edit[];
+}
+
+export type Action = { apply: Answer } | { look: number[] } | { done: true } | { skip: string };
 
 const seconds = (value: number) => String(Math.round(value * 100) / 100);
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
@@ -61,7 +61,7 @@ const editsIn = (list: Json[]): Edit[] =>
     return { old: one.old, new: one.new };
   });
 
-const ACTIONS = `answer one JSON object: {"edit": [{"old", "new"}]}, {"look": [seconds]}, {"done": true} or {"skip": "why"}`;
+const ACTIONS = `answer one JSON object: {"params": {...}, "edits": [{"old", "new"}]} (either or both), {"look": [seconds]}, {"done": true} or {"skip": "why"}`;
 
 /** The model's action, read loosely: SKIP, {"skip": true}, OK, DONE, a bare list of edits all count. */
 // fallow-ignore-next-line complexity
@@ -72,13 +72,20 @@ export function actionOf(given: Json): Action {
     if (/^\W*(done|ok)\W*$/i.test(word)) return { done: true };
     throw new Refused(ACTIONS);
   }
-  if (Array.isArray(given)) return given.length ? { edit: editsIn(given) } : { done: true };
+  if (Array.isArray(given))
+    return given.length ? { apply: { params: null, edits: editsIn(given) } } : { done: true };
   if (!isObject(given)) throw new Refused(ACTIONS);
   const skip = given.skip ?? given.SKIP;
   if (skip === true || (typeof skip === "string" && skip.trim()))
     return { skip: typeof skip === "string" ? skip : "skipped" };
-  const edits = given.edit ?? given.edits;
-  if (Array.isArray(edits)) return edits.length ? { edit: editsIn(edits) } : { done: true };
+  const edits = given.edits ?? given.edit;
+  const params = isObject(given.params) ? given.params : null;
+  if (Array.isArray(edits) || params) {
+    const list = Array.isArray(edits) ? editsIn(edits) : [];
+    return list.length || (params && Object.keys(params).length)
+      ? { apply: { params, edits: list } }
+      : { done: true };
+  }
   const look = given.look;
   if (Array.isArray(look) || typeof look === "number" || look === true) {
     const at = (Array.isArray(look) ? look : typeof look === "number" ? [look] : [])
@@ -92,28 +99,27 @@ export function actionOf(given: Json): Action {
   throw new Refused(ACTIONS);
 }
 
-/** The ask of one round: the goal, the facts, what has happened so far, and the page as it is now. */
+/** The ask of one round: the goal, the facts (the effect's book: handbook, timed words, stills, head, light, its own
+ * texts and where they sit in params, style), what has happened so far, and the page as it is now. */
 export function loopAsk(
   p: Placed,
-  context: EditContext,
+  facts: string,
   page: string,
   history: string[] = [],
   left = MOST_ROUNDS,
 ): string {
   return [
     `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${seconds(p.end - p.start)} s long; the file's timeline starts at 0 with it.`,
-    `Goal: edit this file so the effect shows what the speaker says in these seconds.`,
-    `What is said (seconds from the effect's start):\n${context.words}`,
-    `The frame is ${context.frame.width}x${context.frame.height} px. ${context.face}`,
-    context.style,
+    `Goal: fill this effect so it shows what the speaker says in these seconds, fitted to the person on screen.`,
+    facts,
     `The video has its own captions.`,
     `You work in rounds, one action a round; ${left === 1 ? "this is your last round" : `${left} rounds are left, this one included`}. Answer only one JSON object:
-{"edit": [{"old": "...", "new": "..."}]} : edits to the file, applied in order, each "old" copied exactly from the file and found there once. After your first edit you are shown how it plays.
+{"params": {...}, "edits": [{"old": "...", "new": "..."}, ...]} : values for the effect's params as its handbook names them (values that follow the face or a hand are set by code from tracking), and/or edits to the file, applied in order, each "old" copied exactly from the file and found there once. Either may be left out. After your first answer you are shown how it plays.
 {"look": [seconds, ...]} : frames at these seconds from the effect's start (at most ${MOST_LOOKED}; [] lets code choose the moments its words show), as the film shows them with its captions, and what code measures in them: text past the frame or past its box, in px; words over words; how much of the head it covers.
-{"done": true} : it is right as the file is now.
+{"done": true} : it is right as it is now.
 {"skip": "why"} : these words cannot carry this effect; it is taken off and its seconds are filled.`,
     history.length ? `So far:\n${history.join("\n")}` : null,
-    `The file${history.length ? ", as it is now" : ""}:\n${page}`,
+    `The file${history.length ? ", as it is now (params are applied when it is composed)" : ""}:\n${page}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -212,8 +218,9 @@ export interface Looped {
 export async function loopOn(
   work: Work,
   p: Placed,
-  context: EditContext,
+  book: { text: string; image: string | null },
   ask: (ask: Ask, withinMs: number) => Promise<Action>,
+  apply: (answer: Answer) => Promise<string | null>,
   first: { action: string; result: string },
   started: number,
   lookFirst: boolean,
@@ -246,8 +253,8 @@ export async function loopOn(
     round += 1;
     const page = await editedPage(work, p);
     const parts: Ask["parts"] = [
-      { text: loopAsk(p, context, page, history, MOST_ROUNDS - round + 1) },
-      ...(await Promise.all(pictures.map(imagePart))),
+      { text: loopAsk(p, book.text, page, history, MOST_ROUNDS - round + 1) },
+      ...(await Promise.all([...(book.image ? [book.image] : []), ...pictures].map(imagePart))),
     ];
     let action: Action;
     try {
@@ -274,8 +281,8 @@ export async function loopOn(
       continue;
     }
     pictures = [];
-    const failed = await editedBy(work, p, action.edit);
-    const what = `you made ${action.edit.length} edit${action.edit.length === 1 ? "" : "s"}`;
+    const failed = await apply(action.apply);
+    const what = answered(action.apply);
     if (failed) {
       out.rounds.push({ action: what, result: `not made: ${failed}` });
       history.push(
@@ -289,6 +296,18 @@ export async function loopOn(
   }
   return out;
 }
+
+/** An answer said back in the history. */
+export const answered = (answer: Answer): string => {
+  const params = answer.params ? Object.keys(answer.params) : [];
+  const n = answer.edits.length;
+  return [
+    params.length ? `you set ${params.join(", ")}` : null,
+    n ? `you made ${n} edit${n === 1 ? "" : "s"}` : null,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+};
 
 /** Edits made to the effect's page as it is now, and the effect made live again; a page they do not apply to stays. */
 export async function editedBy(work: Work, p: Placed, edits: Edit[]): Promise<string | null> {
@@ -312,9 +331,20 @@ export async function editedBy(work: Work, p: Placed, edits: Edit[]): Promise<st
   }
 }
 
-/** The one gate after every loop: past the frame, or over more than half the head, comes off and its seconds are
- * filled. Captions under an effect's words move off them, as before. */
+/** The one gate after every loop. First the code fixes, as each effect once had them while it went live: words over
+ * its own words moved or made smaller and its own fonts given back, captions under its words moved high then low,
+ * words the person covers moved off the head (or hidden when covered less), each looked at again (no model is asked).
+ * Then captions under an effect's words move off them, and words past their box or blocks past the frame are put
+ * right in code, the last step. What is still past the frame, over more than half the head, or more than half behind
+ * the person comes off and its seconds are filled. */
 export async function lastGate(work: Work): Promise<{ id: string; reason: string }[]> {
+  const live = await placedNow(work);
+  if (live.length) {
+    const watch = new LayoutWatch(work, null);
+    watch.look(live.map((p) => p.id));
+    await work.timed("code fixes", () => watch.done());
+  }
+  // Read after the watch has saved, so its rules, moved captions and quiet effects are what the gate builds on.
   const kept: Kept = {
     checks: [],
     ...keptLayout(work),
@@ -334,7 +364,10 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
   for (const p of placed) {
     const out = bounded.out.get(p.id);
     const head = found.find(
-      (one) => one.id === p.id && one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED,
+      (one) =>
+        one.id === p.id &&
+        // Over more than half the head, or words still more than half behind the person after code moved them.
+        ((one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED) || one.code === "covered"),
     );
     const why = out
       ? `"${out.text}" is still ${out.px} px past the frame after code moved it in and made it smaller`

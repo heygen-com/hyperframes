@@ -5,7 +5,7 @@ import { Script } from "node:vm";
 import { Refused } from "./refused.js";
 import { defaultsOf } from "./defaults.js";
 import { sampleTexts } from "./fit.js";
-import { isObject, type Json } from "./json.js";
+import { isObject, type Json, type JsonObject } from "./json.js";
 import { pageTexts } from "./pageText.js";
 import type { Placed } from "./plan.js";
 import { phrases, type Word } from "./words.js";
@@ -80,11 +80,45 @@ export function editsOf(given: Json): Edit[] | typeof SKIP {
         ? given.edit
         : null;
   if (!list) throw new Refused(`answer a JSON list of {"old", "new"} edits, or ${SKIP}`);
-  return list.map((one, k) => {
+  return editList(list);
+}
+
+const editList = (list: Json[]): Edit[] =>
+  list.map((one, k) => {
     if (!isObject(one) || typeof one.old !== "string" || typeof one.new !== "string")
       throw new Refused(`edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`);
     return { old: one.old, new: one.new };
   });
+
+/** What a fit answers for one effect: values for its row and edits to its page, both optional. */
+export interface FitAnswer {
+  params: JsonObject | null;
+  edits: Edit[];
+}
+
+/** The answer as values and edits: {"params", "edits"} (either left out), {"edit": [...]}, a bare list of edits,
+ * {"done": true} for nothing to change, or SKIP / {"skip": ...}. An answer of any other shape is refused. */
+export function answerOf(given: Json): FitAnswer | typeof SKIP {
+  if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
+  if (Array.isArray(given)) return { params: null, edits: editList(given) };
+  if (!isObject(given))
+    throw new Refused(`answer {"params": {...}, "edits": [{"old", "new"}, ...]}, or ${SKIP}`);
+  if (given.skip === true || (typeof given.skip === "string" && given.skip)) return SKIP;
+  if (given.done === true || given.ok === true) return { params: null, edits: [] };
+  const hasParams = given.params !== undefined && given.params !== null;
+  const list = given.edits ?? given.edit;
+  if (!hasParams && list === undefined)
+    throw new Refused(
+      `answer {"params": {...}, "edits": [{"old", "new"}, ...]} with either or both, or ${SKIP}`,
+    );
+  if (hasParams && !isObject(given.params))
+    throw new Refused(`"params" is an object of the effect's values by name`);
+  if (list !== undefined && list !== null && !Array.isArray(list))
+    throw new Refused(`"edits" is a list of {"old": "...", "new": "..."}`);
+  return {
+    params: isObject(given.params) ? given.params : null,
+    edits: Array.isArray(list) ? editList(list) : [],
+  };
 }
 
 const timesIn = (text: string, part: string) => {

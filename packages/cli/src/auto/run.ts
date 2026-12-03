@@ -12,7 +12,8 @@ import {
   withoutCutouts,
 } from "./cutoutWait.js";
 import type { Json } from "./json.js";
-import { actionOf, lastGate, type Looped, loopOn } from "./effectLoop.js";
+import { appliedAnswer } from "./fitApply.js";
+import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
@@ -21,7 +22,7 @@ import { pickedOf } from "./pick.js";
 import { type Ask, type Pick, readStep } from "./read.js";
 import {
   cutoutStep,
-  editContextOf,
+  bookOf,
   type Layers,
   layersOf,
   layHere,
@@ -139,7 +140,6 @@ async function runSteps(
   });
   const all = await planned(work);
   const looping = options.look !== false && options.layoutCheck !== false;
-  const context = await editContextOf(work);
   const loops: Looped[] = [];
   const skipped: { id: string; reason: string }[] = [];
   const cutoutsBy = Date.now() + CUTOUT_WAIT_MS;
@@ -195,15 +195,18 @@ async function runSteps(
                 const answer: Json =
                   "skip" in action
                     ? "SKIP"
-                    : "edit" in action
-                      ? action.edit.map((one) => ({ old: one.old, new: one.new }))
+                    : "apply" in action
+                      ? {
+                          params: action.apply.params ?? {},
+                          edits: action.apply.edits.map((one) => ({ old: one.old, new: one.new })),
+                        }
                       : [];
                 const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
                 first =
                   "skip" in action
                     ? { action: "skip", result: action.skip }
-                    : "edit" in action
-                      ? { action: `you made ${action.edit.length} edits`, result: "made" }
+                    : "apply" in action
+                      ? { action: answered(action.apply), result: "made" }
                       : "look" in action
                         ? { action: "you asked to look", result: "placed as the file is" }
                         : first;
@@ -215,12 +218,12 @@ async function runSteps(
           placedIn(placing);
           const live = placing.placed[0]?.p;
           if (!looping || !live || first.action === "skip" || first.action === "done") return;
-          const facts = await context(live);
+          const book = await bookOf(work, live);
           const looped = await work.timed(`loop ${live.id}`, () =>
             loopOn(
               work,
               live,
-              facts,
+              book,
               (one, within) =>
                 asked(
                   asker,
@@ -231,6 +234,7 @@ async function runSteps(
                   async (given) => actionOf(given),
                   within,
                 ),
+              (answer) => appliedAnswer(work, live, answer),
               first,
               started,
               true,
