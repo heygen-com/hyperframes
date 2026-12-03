@@ -2115,17 +2115,33 @@ folder, for a server that makes the model calls itself:
 | Step | Reads | Writes |
 | --- | --- | --- |
 | `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out work/` | the project | `plan-ask.json` |
-| `auto parts --plan work/plan.json --work work/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
-| `auto place --fit work/fit-<k>.json --work work/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
-| `auto cutout --id <id> --file <webm> --work work/` | a cut-out of `source` | that effect in `index.html` |
-| `auto look --work work/` | the project | `look-ask.json`: one look call per effect |
-| `auto faults --work work/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit work/again-<id>.json` |
-| `auto finish --work work/` | `look.json`, if any | the `done` event |
+| `auto parts --plan work/plan.json --work work/ [--project <dir>] [--library <dir>]` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit work/fit-<k>.json --work work/ [--last] [--project <dir>] [--library <dir>]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work work/ [--project <dir>] [--library <dir>]` | a cut-out of `source` | that effect in `index.html` |
+| `auto look --work work/ [--project <dir>] [--library <dir>]` | the project | `look-ask.json`: one look call per effect |
+| `auto faults --work work/ [--project <dir>] [--library <dir>]` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit work/again-<id>.json` |
+| `auto finish --work work/ [--project <dir>] [--library <dir>]` | `look.json`, if any | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
 question should be told. `--last` takes an answer that would be refused, when
 it came from the last model there is.
+
+A step after `read` takes the project and the library from `--project` and
+`--library` when given. Without `--project` it uses the project `read`
+recorded only when the work folder is that project's `.hyperframes/auto`.
+Without `--library` it uses the recorded library only when it is a real folder
+inside the project. Otherwise the step stops and asks for the flag, since a
+work folder that came with someone else's project could name any folder.
+
+The same steps also ship as one bundled file, `auto-steps.mjs`, run as
+`node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
+snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an
+absolute path (a `.js` file runs under the same Node) or as a program name.
+Without it, the bundle uses `hyperframes`. A program name is looked up only in
+absolute `PATH` folders outside the project. The CLI must lie outside the
+project and work folders, and a `.cmd` or `.bat` file is refused. When no CLI
+qualifies, the step stops with a message instead of starting one by bare name.
 
 ## Render to a file
 

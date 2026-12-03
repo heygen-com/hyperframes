@@ -22,6 +22,12 @@ export const projectArg = {
   description: "The project folder, where index.html is (default: the one `auto read` was given)",
 } as const;
 
+export const libraryArg = {
+  type: "string",
+  description:
+    "The effects library folder (default: the one `auto read` was given, when it is inside the project)",
+} as const;
+
 export const jsonArg = {
   type: "boolean",
   description: "Accepted for symmetry; output is always JSON",

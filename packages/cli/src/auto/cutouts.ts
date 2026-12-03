@@ -3,7 +3,7 @@
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
 import { rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { type Clip, cutOf, exec } from "./clip.js";
 import { span } from "./clip.js";
 import { folderIn, makeFile, writeOver } from "./output.js";
@@ -37,17 +37,29 @@ export function cutOutQueue(now = Date.now) {
   };
 }
 
-let cli: [string, string[]] | null = null;
+let cli: ((projectFolders: string[]) => [string, string[]]) | null = null;
+let projectFolders: string[] = [];
+let found: [string, string[]] | null = null;
 
-export const useCli = (command: string, args: string[] = []): void => {
-  cli = [command, args];
+export const useCli = (find: (projectFolders: string[]) => [string, string[]]): void => {
+  cli = find;
+  found = null;
+};
+
+export const useProjectFolders = (...folders: string[]): void => {
+  projectFolders = folders;
+  found = null;
 };
 
 /** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. */
-export const selfCommand = (args: string[]): [string, string[]] =>
-  cli
-    ? [cli[0], [...cli[1], ...args]]
-    : [process.execPath, [...process.execArgv, process.argv[1] ?? "", ...args]];
+export const selfCommand = (args: string[]): [string, string[]] => {
+  if (!cli) return [process.execPath, [...process.execArgv, process.argv[1] ?? "", ...args]];
+  found ??= cli(projectFolders);
+  const [command, lead] = found;
+  if (!isAbsolute(command))
+    throw new Error(`the CLI is started only by absolute path, not ${command}`);
+  return [command, [...lead, ...args]];
+};
 
 const TAKEN_MS = 25_000;
 const TAKEN_MB_MS = 1_000;

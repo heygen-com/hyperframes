@@ -1,6 +1,6 @@
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
+import { jsonArg, libraryArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -15,7 +15,7 @@ export default defineCommand({
     description:
       "Snapshot each placed effect at three moments, check the face is not drawn over, and write look-ask.json: one look call's input per effect. Offline",
   },
-  args: { work: workArg, project: projectArg, json: jsonArg },
+  args: { work: workArg, project: projectArg, library: libraryArg, json: jsonArg },
   async run({ args }) {
     await runStep("look", args);
   },

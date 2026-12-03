@@ -3,7 +3,7 @@
 // broken taken off. Then the run's account.
 import { execFile } from "node:child_process";
 import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { type Clip, cutOf, exec, tiled } from "./clip.js";
 import { lookAsk } from "./fit.js";
@@ -149,7 +149,7 @@ export async function lookStep(work: Work): Promise<Looking> {
   folderIn(work.dir, shots);
   const [command, args] = selfCommand([
     "snapshot",
-    work.state.project,
+    resolve(work.state.project),
     "--at",
     some.flatMap(momentsOf).join(","),
     "--no-end",

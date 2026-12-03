@@ -55,7 +55,7 @@ describe("the library's version", () => {
       );
       const state = { project: root, library, clip: "c.mp4", run_id: "r" };
       await Work.create(join(root, "work"), state);
-      const opened = await Work.open(join(root, "work"));
+      const opened = await Work.open(join(root, "work"), undefined, root);
       expect(opened.state.library_version).toBe("v00007-7cec7be648");
       expect(opened.state.library_serial).toBe(7);
       expect(libraryVersion(join(root, "none"))).toEqual({
