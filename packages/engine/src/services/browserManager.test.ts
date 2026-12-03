@@ -2027,6 +2027,53 @@ describe("browser pool", () => {
     // The acquire should still resolve (the launch completed before drain closed it)
     await acquirePromise.catch(() => {});
   });
+
+  // fails without the fix: a probe that ran out of time while other browsers started on the same GPU sent the
+  // render to screenshot capture, though a second probe with more time passes.
+  it.skipIf(process.platform !== "linux")(
+    "relaunches and probes once more when the BeginFrame probe times out, and keeps BeginFrame capture",
+    async () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const page = (goto: () => Promise<unknown>) => ({
+        mainFrame: () => ({}),
+        goto: vi.fn(goto),
+        createCDPSession: vi.fn().mockResolvedValue({
+          send: vi.fn(async (_method: string, params?: { screenshot?: unknown }) =>
+            params?.screenshot ? { screenshotData: png.toString("base64") } : {},
+          ),
+          detach: vi.fn().mockResolvedValue(undefined),
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      });
+      const slow = makeMockBrowser();
+      vi.mocked(slow.newPage).mockResolvedValue(
+        page(() => new Promise<never>(() => {})) as unknown as Page,
+      );
+      const ready = makeMockBrowser();
+      vi.mocked(ready.newPage).mockResolvedValue(page(async () => null) as unknown as Page);
+      launchFn.mockReset().mockResolvedValueOnce(slow).mockResolvedValueOnce(ready);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const acquired = acquireBrowser(["--no-sandbox", "--enable-begin-frame-control"], {
+          enableBrowserPool: false,
+        });
+        await vi.advanceTimersByTimeAsync(3_000);
+        const lease = await acquired;
+
+        expect(lease.captureMode).toBe("beginframe");
+        expect(lease.browser).toBe(ready);
+        expect(launchFn).toHaveBeenCalledTimes(2);
+        expect(launchFn.mock.calls[1]?.[0]?.args).toContain("--enable-begin-frame-control");
+        expect(slow.close).toHaveBeenCalled();
+        expect(warn.mock.calls.join("\n")).toContain("retrying once with a longer budget");
+        await lease.release();
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    },
+  );
 });
 
 describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first start", () => {
