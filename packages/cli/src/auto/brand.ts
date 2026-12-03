@@ -106,11 +106,16 @@ export function brandOf(project: string, block: string): Brand {
   return { name, text: block, fonts: facesIn(project, block), logo: logoIn(project, block) };
 }
 
-const families = (brand: Brand) => new Set(brand.fonts.map((face) => face.family));
+// A code or typewriter face reads as code: never a video's headings, body or captions.
+const MONO = /\b(mono|code|consol\w*|courier|menlo|monaco)\b/i;
+
+/** The brand's families that have files here and can set headings, body and captions. */
+const families = (brand: Brand) =>
+  new Set(brand.fonts.map((face) => face.family).filter((family) => !MONO.test(family)));
 
 /** What the plan is told in place of the styles to choose from: make the video's own style from the brand. */
 export const brandPlanText = (brand: Brand, styles: Style[]): string =>
-  `"style" is not one to choose: it is this video's own, made from ${brand.name}'s brand kit below, one object {"id": "brand", "look": "one sentence", "motion": "how things move", "fonts": ["<heading family>", "<body family>"], "colours": {"words": "#rrggbb", "accent": "#rrggbb", "paper": "#rrggbb", "ink": "#rrggbb"}, "captions": {"lead": {"font": "<family>", "weight": 600, "size": 56, "wide": 0.56}, "key": {"font": "<family>", "weight": 900, "size": 100, "wide": 0.64, "track": -0.035, "colour": "accent"}}}. Its accent is the brand's main colour and words on the picture stay readable. Fonts are only ${families(brand).size ? `these, which the project has files for: ${[...families(brand)].join(", ")}` : "the base styles' own, since the project has no font files for the brand"}. Its motion and caption sizes come from the closest of these styles, which show the shape:\n${JSON.stringify(styles.map(({ faces: _faces, ...style }) => style))}\n${brand.text}`;
+  `"style" is not one to choose: it is this video's own, made from ${brand.name}'s brand kit below, one object {"id": "brand", "look": "one sentence", "motion": "how things move", "fonts": ["<heading family>", "<body family>"], "colours": {"words": "#rrggbb", "accent": "#rrggbb", "paper": "#rrggbb", "ink": "#rrggbb"}, "captions": {"lead": {"font": "<family>", "weight": 600, "size": 56, "wide": 0.56}, "key": {"font": "<family>", "weight": 900, "size": 100, "wide": 0.64, "track": -0.035, "colour": "accent"}}}. Its accent is the brand's main colour and words on the picture stay readable. Fonts are only ${families(brand).size ? `these, which the project has files for: ${[...families(brand)].join(", ")}` : "the base styles' own, since the project has no font files for the brand's heading and body faces (a code face is never one)"}. Its motion and caption sizes come from the closest of these styles, which show the shape:\n${JSON.stringify(styles.map(({ faces: _faces, ...style }) => style))}\n${brand.text}`;
 
 const rgbOf = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
 const apart = (one: string, two: string) => {

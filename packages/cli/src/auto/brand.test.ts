@@ -111,14 +111,15 @@ describe("the plan's brand style", () => {
     return brandOf(project, brandIn(DESKTOP).block ?? "");
   };
 
-  it("hands the plan the kit's lines and the fonts it may use", () => {
+  it("hands the plan the kit's lines, and never a code face as a font it may use", () => {
     const said = brandPlanText(brand(), styles);
     expect(said).toContain("made from HeyGen's brand kit below");
-    expect(said).toContain("which the project has files for: TT Norms Pro Mono");
+    expect(said).not.toContain("which the project has files for");
+    expect(said).toContain("the base styles' own");
     expect(said).toContain("Type: display: ABC Solar Display 700");
   });
 
-  it("keeps the plan's colours and fonts with files, and takes the rest from the style nearest the brand's primary", () => {
+  it("keeps the brand's colours but the nearest style's fonts when its only font file is a code face", () => {
     const own = ownStyle(
       {
         look: "HeyGen look",
@@ -133,24 +134,35 @@ describe("the plan's brand style", () => {
       styles,
     );
     expect(own?.motion).toBe("pink motion");
-    expect(own?.fonts).toEqual(["TT Norms Pro Mono"]);
+    expect(own?.fonts).toEqual(["Inter"]);
     expect(own?.colours).toEqual({
       words: "#ffffff",
       accent: "#00c3ff",
       paper: "#f6f5f1",
       ink: "#171717",
     });
-    expect(own?.captions.lead).toEqual({ font: "TT Norms Pro Mono", weight: 500, size: 56 });
+    expect(own?.captions.lead).toEqual({ font: "Inter", weight: 500, size: 56 });
     expect(own?.captions.key).toEqual({ font: "Inter", weight: 900, size: 90, colour: "accent" });
-    expect(own?.faces).toEqual([
-      [
-        "TT Norms Pro Mono",
-        500,
-        "normal",
-        join(project, KIT, "TT-Norms-Pro-Mono-400-font-1-woff2-4e84716aa81f.woff2"),
-      ],
-      ["Inter", 900, "normal", "Inter-900.woff2"],
-    ]);
+  });
+
+  it("sets headings and captions in the brand's heading face when its file is here", () => {
+    const display = `${KIT}/ABC-Solar-Display-700.woff2`;
+    files(`${KIT}/TT-Norms-Pro-Mono-400-font-1-woff2-4e84716aa81f.woff2`, display);
+    const block = (brandIn(DESKTOP).block ?? "").replace(
+      "Font files (paths from this project's folder): ",
+      `Font files (paths from this project's folder): ABC Solar Display 700: ${display}; `,
+    );
+    const own = ownStyle(
+      {
+        fonts: ["TT Norms Pro Mono", "ABC Solar Display"],
+        captions: { key: { font: "ABC Solar Display" }, lead: { font: "TT Norms Pro Mono" } },
+      },
+      brandOf(project, block),
+      styles,
+    );
+    expect(own?.fonts).toEqual(["ABC Solar Display"]);
+    expect(own?.captions.key?.font).toBe("ABC Solar Display");
+    expect(own?.captions.lead?.font).toBe("Inter");
   });
 
   it("is the nearest base style when the plan gave no object", () => {

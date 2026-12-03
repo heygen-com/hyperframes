@@ -302,7 +302,7 @@ export function partsOf(made: Placed[], most: number): number[][] {
 }
 
 export const sheetText = (style: Style, band: [number, number] | null): string =>
-  `The video's style, the same on every effect: ${style.look} Motion: ${style.motion}. Colours: words on the picture ${style.colours.words}, the one accent ${style.colours.accent}, a card or paper ${style.colours.paper} with ink ${style.colours.ink}. Set every colour and font value the handbook has, the template's own included, to these, plain black, white or grey, and the fonts ${style.fonts.map((f) => `"${f}"`).join(" and ")}; only what copies a real app (a phone's call, a message) keeps its own. Rows of one series get the same values, only their words, numbers and times differ.${band ? ` Captions run in y ${band[0]} to ${band[1]} of the frame: keep words and cards out of it.` : ""}`;
+  `The video's style, the same on every effect: ${style.look} Motion: ${style.motion}. Colours: words on the picture ${style.colours.words}, the one accent ${style.colours.accent}, a card or paper ${style.colours.paper} with ink ${style.colours.ink}. Set every colour value the handbook has, the template's own included, to these, plain black, white or grey, and every heading and body font to ${style.fonts.map((f) => `"${f}"`).join(" and ")}; a handwritten, decorative or code font keeps the template's own, and only what copies a real app (a phone's call, a message) keeps its own colours. Rows of one series get the same values, only their words, numbers and times differ.${band ? ` Captions run in y ${band[0]} to ${band[1]} of the frame: keep words and cards out of it.` : ""}`;
 
 const HEX = /#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?\b/gi;
 const NEUTRAL = 24;
@@ -311,6 +311,12 @@ const rgbOf = (hex: string) =>
     ? [...hex].map((c) => parseInt(c + c, 16))
     : [0, 2, 4].map((k) => parseInt(hex.slice(k, k + 2), 16));
 const apart = (a: number[], b: number[]) => Math.max(...a.map((v, k) => Math.abs(v - (b[k] ?? 0))));
+
+// A handwritten, decorative or code face is the effect's own look: the style sets headings and body only.
+const OWN_KEY = /hand|script|marker|scrawl|doodle|deco|mono|code/i;
+const OWN_FAMILY =
+  /mono|code|courier|consol|menlo|hand|marker|script|caveat|kalam|gochi|indie flower|permanent|shadows into|architects|rock salt|reenie|nanum pen|gloria|sketch|comic/i;
+const ownFace = (key: string, value: string) => OWN_KEY.test(key) || OWN_FAMILY.test(value);
 
 /** The colours and fonts a row has that its video's style has not. */
 export function offStyle(style: Style, params: Json): string[] {
@@ -334,7 +340,12 @@ export function offStyle(style: Style, params: Json): string[] {
       )
         off.add(whole);
     }
-    if (value && isFont(key, under) && !style.fonts.some((f) => plain(value).startsWith(plain(f))))
+    if (
+      value &&
+      isFont(key, under) &&
+      !ownFace(key, value) &&
+      !style.fonts.some((f) => plain(value).startsWith(plain(f)))
+    )
       off.add(value);
   };
   walk(params, "", "");
