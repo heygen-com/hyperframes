@@ -1,16 +1,9 @@
 // The plan for the whole video: one style for the captions and every effect, the words the captions make big, which
 // effects are the same thing again, and where each effect plays. Its small slips are put right here; what needs thought
 // is refused with the reason, for the plan to be asked again.
-import {
-  isObject,
-  type Json,
-  type JsonObject,
-  listOf,
-  numberText,
-  objectOf,
-  round,
-} from "./json.js";
+import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
+import { onGrid } from "./grid.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Word } from "./words.js";
 
@@ -23,7 +16,6 @@ const EMPTY_MOST = 15;
 const OPENS_BY = 1.5;
 export const AGAIN_SECONDS = 60;
 export const TAKEOVER_SHARE = 0.35;
-const FPS = 30;
 
 export interface Style {
   id: string;
@@ -63,8 +55,6 @@ export function stylesFrom(given: Json): Style[] {
 
 export const mostFor = (seconds: number): number =>
   Math.max(1, Math.round((A_MINUTE[1] * seconds) / 60));
-export const onGrid = (seconds: number): number =>
-  Math.round((Math.round(seconds * FPS) / FPS) * 1000) / 1000;
 
 export const planText = (styles: Style[]): string =>
   [
@@ -144,7 +134,10 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
     );
     if (same && start - Number(same.end) < again) drop(`again within ${again} s`);
     else if (fingers(effect, start, end)) drop("no finger is held up");
-    else rows.push({ ...one, start: round(start), end: round(end) });
+    else {
+      const from = onGrid(start);
+      rows.push({ ...one, start: from, end: onGrid(from + end - start) });
+    }
   }
   // One too many: the one closest to its neighbours goes, a series whole stays.
   while (rows.length > most) {

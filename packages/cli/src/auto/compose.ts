@@ -3,6 +3,7 @@
 // the text slots filled, and the sound clips placed. No I/O: what a page is given can be read and tested as text.
 import { g, isObject, type Json, type JsonObject, objectOf, round } from "./json.js";
 import { composeSeconds, type Effect, leftoverText, pyDumps } from "./library.js";
+import { lastsWithin } from "./grid.js";
 import * as sounds from "./sounds.js";
 import {
   CLIP_AUDIO_TAG,
@@ -116,7 +117,7 @@ export function compose(
       `${effect.name} puts things behind the person, so it needs them cut out of these seconds.`,
     );
   const { min, max } = composeSeconds(effect);
-  if (!(min <= clip.seconds && clip.seconds <= max + 1e-6))
+  if (!lastsWithin(clip.seconds, min, max))
     throw new ComposeError(
       `${effect.name} runs on ${g(min)} to ${g(max)} s; this is ${g(clip.seconds)} s.`,
     );
