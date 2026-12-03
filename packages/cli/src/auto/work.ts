@@ -48,7 +48,7 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
-    await mkdir(workFolder(state.project, dir), { recursive: true });
+    await mkdir(workFolder(state.project, dir), { recursive: true, mode: 0o700 });
     await writeOver(join(dir, "state.json"), JSON.stringify(kept, null, 1));
     return new Work(resolve(dir), kept, onStatus);
   }

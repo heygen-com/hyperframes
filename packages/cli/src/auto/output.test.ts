@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -252,18 +253,45 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     ).toThrow(/is a link/);
   });
 
-  it.runIf(lstatSync("/tmp").isSymbolicLink())(
-    "a work folder under /tmp on this Mac is used",
-    async () => {
-      const folder = mkdtempSync("/tmp/hf-auto-");
-      try {
-        unheld("x");
-        await Work.create(join(folder, "auto"), state());
-      } finally {
-        rmSync(folder, { recursive: true, force: true });
-      }
-    },
-  );
+  /** A folder anyone may write in, as /tmp, that neither the temp nor the home folder holds. */
+  const sharedTemp = (): string => {
+    const systemTemp = unheld("system-tmp");
+    mkdirSync(systemTemp);
+    chmodSync(systemTemp, 0o1777);
+    return systemTemp;
+  };
+
+  it("under a shared folder, a folder anyone may write in is refused", () => {
+    const systemTemp = sharedTemp();
+    mkdirSync(join(systemTemp, "x"));
+    chmodSync(join(systemTemp, "x"), 0o777);
+    expect(() => workFolder(project, join(systemTemp, "x", "auto"), [systemTemp])).toThrow(
+      /can be changed by another user account/,
+    );
+  });
+
+  it("under a shared folder, the person's own folder, and one Auto made, are used", async () => {
+    const systemTemp = sharedTemp();
+    mkdirSync(join(systemTemp, "mine"));
+    chmodSync(join(systemTemp, "mine"), 0o755);
+    const mine = join(systemTemp, "mine", "auto");
+    expect(workFolder(project, mine, [systemTemp])).toBe(mine);
+    const made = join(systemTemp, "made", "auto");
+    const umask = process.umask(0o002);
+    await Work.create(made, state()).finally(() => process.umask(umask));
+    expect(workFolder(project, made, [systemTemp])).toBe(made);
+  });
+
+  it("a work folder under /tmp on this Mac is used", async (context) => {
+    if (!lstatSync("/tmp", { throwIfNoEntry: false })?.isSymbolicLink()) return context.skip();
+    const folder = mkdtempSync("/tmp/hf-auto-");
+    try {
+      unheld("x");
+      await Work.create(join(folder, "auto"), state());
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
 
   it("a folder Auto writes into or clears is refused when it is a link", () => {
     symlinkSync(outside, join(work, "made"));

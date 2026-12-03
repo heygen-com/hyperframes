@@ -2,7 +2,7 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { constants, lstatSync, mkdirSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, type Stats, statSync } from "node:fs";
 import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, parse, resolve } from "node:path";
@@ -11,21 +11,35 @@ import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
-/** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root, or
- * for a folder outside it the person's temp or home folder, else the filesystem root), never between `base` and
- * `dir`. */
-function refuseLinksBelow(base: string, dir: string): void {
-  for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
-    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
+/** The one rule for every folder Auto reads or writes: between a trusted `base` and `dir` no folder is a link, and
+ * under a base anyone may write in (as /tmp) every folder is the person's own, writable by them alone. */
+function refuseBelow(base: string, dir: string): void {
+  const uid = process.getuid?.();
+  const shared = writableByAll(base, uid);
+  for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at)) {
+    const kind = lstatSync(at, { throwIfNoEntry: false });
+    if (!kind) continue;
+    if (kind.isSymbolicLink())
       throw new Refused(
         `${at} is a link; Auto works only in real folders. Remove the link and run again.`,
       );
+    if (shared && !yoursAlone(kind, uid))
+      throw new Refused(
+        `${at} can be changed by another user account; under a shared folder Auto works only in folders that are yours alone.`,
+      );
+  }
 }
+
+const writableByAll = (base: string, uid: number | undefined): boolean =>
+  uid !== undefined && ((statSync(base, { throwIfNoEntry: false })?.mode ?? 0) & 0o002) !== 0;
+
+const yoursAlone = (kind: Stats, uid: number | undefined): boolean =>
+  kind.uid === uid && (kind.mode & 0o022) === 0;
 
 /** Folder `dir` under `root`, made if missing; refused when a folder between them is a link. */
 export function folderIn(root: string, dir: string): string {
   if (!isWithinProjectRoot(root, dir)) throw new Error(`${dir} is not inside ${root}`);
-  refuseLinksBelow(root, dir);
+  refuseBelow(root, dir);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -111,6 +125,6 @@ export function workFolder(
   );
   const base =
     bases.sort((a, b) => resolve(b).length - resolve(a).length)[0] ?? parse(resolve(dir)).root;
-  refuseLinksBelow(base, dir);
+  refuseBelow(base, dir);
   return dir;
 }
