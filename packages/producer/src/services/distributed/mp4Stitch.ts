@@ -4,11 +4,11 @@
 
 import { createReadStream, createWriteStream, mkdirSync, rmSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { renameWithRetry } from "@hyperframes/engine";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 
 // ── Box reading ─────────────────────────────────────────────────────────────
 
@@ -471,10 +471,16 @@ export function fileRange(path: string): ReadRange {
 }
 
 /** Copies chunk `index`'s mdat payload to `out`; a payload cut short fails, as an S3 copy would. */
-async function copyPayload(path: string, layout: Mp4Layout, index: number, out: Writable) {
+async function copyPayload(
+  path: string,
+  layout: Mp4Layout,
+  index: number,
+  out: Writable,
+  signal?: AbortSignal,
+) {
   const { payloadStart, payloadEnd } = layout;
   const payload = createReadStream(path, { start: payloadStart, end: payloadEnd - 1 });
-  await pipeline(payload, out, { end: false });
+  await pipeline(payload, out, { end: false, ...(signal && { signal }) });
   if (payload.bytesRead !== payloadEnd - payloadStart) {
     throw new Error(
       `[mp4Stitch] chunk ${index} mdat holds ${payload.bytesRead} of ${payloadEnd - payloadStart} payload bytes`,
@@ -483,12 +489,14 @@ async function copyPayload(path: string, layout: Mp4Layout, index: number, out: 
 }
 
 /** Local join: the header, then `audioPath`'s and each chunk's payload. Like the ffmpeg join, it
- * writes in a work folder beside `outputPath` and renames only a finished file there. */
+ * writes in a work folder beside `outputPath` and renames only a finished, uncancelled file there. */
 export async function writeStitchedMp4(
   chunkPaths: readonly string[],
   outputPath: string,
   audioPath?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   const sourcePaths = audioPath ? [audioPath, ...chunkPaths] : chunkPaths;
   const layouts = await Promise.all(sourcePaths.map((path) => readMp4Layout(fileRange(path))));
   const header = audioPath
@@ -499,10 +507,16 @@ export async function writeStitchedMp4(
   const out = createWriteStream(join(workDir, "out.mp4"));
   try {
     out.write(header);
-    for (const [i, path] of sourcePaths.entries()) await copyPayload(path, layouts[i]!, i, out);
+    for (const [i, path] of sourcePaths.entries())
+      await copyPayload(path, layouts[i]!, i, out, signal);
     out.end();
     await finished(out);
-    renameWithRetry(join(workDir, "out.mp4"), outputPath);
+    await publishUnlessCancelled(join(workDir, "out.mp4"), outputPath, {
+      ...(signal && { signal }),
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
   } finally {
     out.destroy();
     rmSync(workDir, { recursive: true, force: true });

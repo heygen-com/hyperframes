@@ -153,6 +153,7 @@ export async function assemble(
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
+  options?.abortSignal?.throwIfAborted();
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();
@@ -167,7 +168,12 @@ export async function assemble(
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
     await assertChunksShareColour(chunkPaths, "mov", options?.abortSignal);
-    await writeStitchedMp4(chunkPaths, outputPath, separateAudio ? audioPath : undefined);
+    await writeStitchedMp4(
+      chunkPaths,
+      outputPath,
+      separateAudio ? audioPath : undefined,
+      options?.abortSignal,
+    );
     return {
       ...referenceBackgroundResult(plan[REFERENCE_BACKGROUND_FIELD]),
       outputPath,
