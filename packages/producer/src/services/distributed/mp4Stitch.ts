@@ -499,6 +499,7 @@ export async function writeStitchedMp4(
   signal?.throwIfAborted();
   const sourcePaths = audioPath ? [audioPath, ...chunkPaths] : chunkPaths;
   const layouts = await Promise.all(sourcePaths.map((path) => readMp4Layout(fileRange(path))));
+  signal?.throwIfAborted();
   const header = audioPath
     ? buildStitchedHeader(layouts.slice(1), layouts[0])
     : buildStitchedHeader(layouts);
@@ -518,7 +519,7 @@ export async function writeStitchedMp4(
     signal?.throwIfAborted();
     throw error;
   } finally {
-    out.destroy();
+    if (!out.closed) await new Promise((resolve) => out.destroy().once("close", resolve));
     rmSync(workDir, { recursive: true, force: true });
   }
 }

@@ -47,8 +47,8 @@ import {
   resolveConfig,
   runFfmpeg,
   appendSoftwareEncoderThreadsArg,
-  renameWithRetry,
 } from "@hyperframes/engine";
+import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { fpsToFfmpegArg } from "@hyperframes/core";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { formatExportFrameName } from "../../utils/paths.js";
@@ -214,7 +214,7 @@ export async function assemble(
     const finalPath = join(workDir, `output.${format}`);
     const audio = audioPath !== null && existsSync(audioPath) ? audioPath : null;
     await writeJoined(ctx, videoSources, audio, finalPath);
-    renameWithRetry(finalPath, outputPath);
+    await publishUnlessCancelled(finalPath, outputPath, { signal: ctx.signal });
     log.info("[assemble] stage timings", {
       ...stageMs,
       chunks: chunkPaths.length,
