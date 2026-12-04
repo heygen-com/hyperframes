@@ -498,4 +498,144 @@ describe("TimelineClip", () => {
     );
     act(() => root.unmount());
   });
+
+  it("does not open the tooltip on pointerdown followed by non-keyboard focus", async () => {
+    const { host, root } = renderClip({
+      element: {
+        id: "drag-clip",
+        label: "Long Clip Title That Should Not Flash On Click",
+        tag: "div",
+        start: 0,
+        duration: 2,
+        track: 0,
+      },
+      tabIndex: 0,
+    });
+    const clipButton = host.querySelector<HTMLButtonElement>(".timeline-clip")!;
+    setScrollMetrics(host.querySelector(".timeline-clip__name")!, 220, 80);
+
+    const protoMatches = HTMLElement.prototype.matches;
+    const matchesSpy = vi.spyOn(clipButton, "matches").mockImplementation(function (
+      this: HTMLButtonElement,
+      selector: string,
+    ) {
+      if (selector === ":focus-visible") return false;
+      return protoMatches.call(this, selector);
+    });
+
+    act(() => {
+      clipButton.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      clipButton.focus();
+    });
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(clipButton.getAttribute("title")).toBe(
+      "Long Clip Title That Should Not Flash On Click • 0.0s to 2.0s",
+    );
+
+    matchesSpy.mockRestore();
+    act(() => clipButton.blur());
+    await act(async () => clipButton.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      "Long Clip Title That Should Not Flash On Click • 0.0s to 2.0s",
+    );
+    act(() => root.unmount());
+  });
+
+  it("dismisses the controlled tooltip when pressing Escape on both video and audio clips", async () => {
+    const videoClip = renderClip({
+      element: {
+        id: "esc-video",
+        label: "Long Video Clip Dismissed By Escape",
+        tag: "video",
+        start: 0,
+        duration: 2,
+        track: 0,
+      },
+      tabIndex: 0,
+    });
+    const videoButton = videoClip.host.querySelector<HTMLButtonElement>(".timeline-clip")!;
+    setScrollMetrics(videoClip.host.querySelector(".timeline-clip__name")!, 220, 80);
+
+    await act(async () => videoButton.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      "Long Video Clip Dismissed By Escape • 0.0s to 2.0s",
+    );
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(videoButton.getAttribute("aria-describedby")).toBeNull();
+    expect(videoButton.getAttribute("title")).toBe(
+      "Long Video Clip Dismissed By Escape • 0.0s to 2.0s",
+    );
+    act(() => videoClip.root.unmount());
+
+    const audioClip = renderClip({
+      element: {
+        id: "esc-audio",
+        label: "Long Audio Clip Dismissed By Escape",
+        tag: "audio",
+        start: 0,
+        duration: 2,
+        track: 1,
+      },
+      tabIndex: 0,
+    });
+    const audioButton = audioClip.host.querySelector<HTMLButtonElement>(".timeline-clip")!;
+    setScrollMetrics(audioClip.host.querySelector(".timeline-clip__label")!, 220, 80);
+
+    await act(async () => audioButton.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      "Long Audio Clip Dismissed By Escape • 0.0s to 2.0s",
+    );
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(audioButton.getAttribute("aria-describedby")).toBeNull();
+    act(() => audioClip.root.unmount());
+  });
+
+  it("clears the pending hover timer when unmounted before the hover delay fires", () => {
+    vi.useFakeTimers();
+    try {
+      const { host, root } = renderClip({
+        element: {
+          id: "unmount-timer",
+          label: "Long Clip Unmounted Mid Hover",
+          tag: "div",
+          start: 0,
+          duration: 2,
+          track: 0,
+        },
+        tabIndex: 0,
+      });
+      const clipButton = host.querySelector<HTMLButtonElement>(".timeline-clip")!;
+      setScrollMetrics(host.querySelector(".timeline-clip__name")!, 220, 80);
+
+      act(() => {
+        clipButton.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+      });
+      expect(vi.getTimerCount()).toBe(1);
+
+      act(() => root.unmount());
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

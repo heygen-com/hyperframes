@@ -110,8 +110,11 @@ function useTruncatedClipTooltip(
     onHoverEnd();
   };
 
-  const handleFocus = () => {
+  const handleFocus = (e: React.FocusEvent<HTMLButtonElement>) => {
     clearHoverTimer();
+    if (!e.currentTarget.matches(":focus-visible")) {
+      return;
+    }
     setShowFullName(isTruncated());
   };
 
@@ -125,6 +128,7 @@ function useTruncatedClipTooltip(
     clipRef,
     labelRef,
     nameRef,
+    closeTooltip,
     handlePointerEnter,
     handlePointerLeave,
     handleFocus,
@@ -175,6 +179,7 @@ export const TimelineClip = memo(function TimelineClip({
     clipRef,
     labelRef,
     nameRef,
+    closeTooltip,
     handlePointerEnter,
     handlePointerLeave,
     handleFocus,
@@ -366,9 +371,21 @@ export const TimelineClip = memo(function TimelineClip({
     </button>
   );
   return hasPeakTooltip ? (
-    <ClipPeakTooltip truncatedLabel={showFullName ? tooltipLabel : null}>{clip}</ClipPeakTooltip>
+    <ClipPeakTooltip
+      truncatedLabel={showFullName ? tooltipLabel : null}
+      onDismissTruncated={closeTooltip}
+    >
+      {clip}
+    </ClipPeakTooltip>
   ) : (
-    <Tooltip label={tooltipLabel} open={showFullName} anchor={() => clipRef.current}>
+    <Tooltip
+      label={tooltipLabel}
+      open={showFullName}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeTooltip();
+      }}
+      anchor={() => clipRef.current}
+    >
       {clip}
     </Tooltip>
   );

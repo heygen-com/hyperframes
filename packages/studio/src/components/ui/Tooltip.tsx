@@ -30,11 +30,11 @@ interface TooltipProps {
   lines?: number;
   /** A shortcut such as `keyHint(...)` returns, drawn as key chips after the label and read after it. */
   shortcut?: string;
-  /** Controlled open state. When passed without `onOpenChange`, skips the Trigger wrapper span. */
+  /** Controlled open state. */
   open?: boolean;
-  /** Controlled open-change handler; keeps Trigger-driven hover/focus when provided with `open`. */
+  /** Controlled open-change handler (for example, dismissing on Escape). */
   onOpenChange?: (open: boolean) => void;
-  /** Positioning anchor when using controlled `open` without a Trigger wrapper. */
+  /** External positioning anchor; skips the Trigger wrapper span so the child keeps its exact DOM parent. */
   anchor?: Element | null | (() => Element | null);
 }
 
@@ -95,7 +95,7 @@ export function Tooltip({
   ) : (
     label
   );
-  const useTrigger = controlledOpen === undefined || controlledOnOpenChange !== undefined;
+  const useTrigger = anchor === undefined;
   const open = controlledOpen ?? internalOpen;
   const onOpenChange = controlledOnOpenChange ?? setInternalOpen;
   const describedChild = cloneElement(children, {
