@@ -2116,6 +2116,8 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
           "rawvideo",
           "-",
         ]);
+        expect(rgba.status).toBe(0);
+        expect(rgba.stdout).toHaveLength(4);
         const delivered = [...rgba.stdout];
         const worst = Math.max(
           ...delivered.map((v, i) => Math.abs(v - [0xc8, 0x3c, 0x28, 0x80][i]!)),

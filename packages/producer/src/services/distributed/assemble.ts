@@ -2,6 +2,7 @@ import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
   type ReferenceBackgroundResult,
+  runFfprobe,
 } from "@hyperframes/engine";
 /**
  * Activity C of the distributed render pipeline.
@@ -165,6 +166,7 @@ export async function assemble(
 
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
+    await assertChunksShareColour(chunkPaths, options?.abortSignal);
     await writeStitchedMp4(chunkPaths, outputPath, separateAudio ? audioPath : undefined);
     return {
       ...referenceBackgroundResult(plan[REFERENCE_BACKGROUND_FIELD]),
@@ -201,6 +203,7 @@ export async function assemble(
   };
 
   try {
+    await assertChunksShareColour(chunkPaths, ctx.signal);
     const videoSources = cfrEncoder ? [await reencodeCfr(ctx, chunkPaths, cfrEncoder)] : chunkPaths;
     const finalPath = join(workDir, `output.${format}`);
     const audio = audioPath !== null && existsSync(audioPath) ? audioPath : null;
@@ -391,6 +394,33 @@ async function writeJoined(
   );
   if (!muxResult.success) {
     throw encoderFailureError("[assemble] audio mux failed", muxResult);
+  }
+}
+
+const COLOUR_ENTRIES = "stream=color_space,color_transfer,color_primaries,color_range";
+
+/** A join keeps one chunk's colour tags for all, so chunks tagged differently would shift colour at the seam. */
+async function assertChunksShareColour(
+  chunkPaths: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  const probe = ["-select_streams", "v:0", "-show_entries", COLOUR_ENTRIES, "-of", "csv=p=0"];
+  // expected: a chunk ffprobe cannot read is left to the join, which names that failure itself
+  const colours = await Promise.all(
+    chunkPaths.map((path) =>
+      runFfprobe(path, probe, signal).then(
+        (out) => out.trim(),
+        () => null,
+      ),
+    ),
+  );
+  const first = colours[0];
+  const index = colours.findIndex((colour) => colour !== null && colour !== first);
+  if (first != null && index !== -1) {
+    throw new Error(
+      `[assemble] chunk ${index} is colour-tagged ${colours[index]} but chunk 0 is ${first}; ` +
+        "its worker runs another HyperFrames version. Render every chunk with the plan's version.",
+    );
   }
 }
 

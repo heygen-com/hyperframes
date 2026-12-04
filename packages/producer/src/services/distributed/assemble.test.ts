@@ -135,7 +135,12 @@ function makeMp4Chunk(outputPath: string, frameCount: number, size = "160x120"):
  * metadata handling belongs to the muxer, not the codec, and h264-in-mov keeps
  * the test fast and portable across CI ffmpeg builds.
  */
-function makeTaggedChunk(outputPath: string, frameCount: number, format: "mov" | "webm"): void {
+function makeTaggedChunk(
+  outputPath: string,
+  frameCount: number,
+  format: "mov" | "webm",
+  colourTags: readonly string[] = [],
+): void {
   const codec =
     format === "webm"
       ? ["-c:v", "libvpx-vp9", "-b:v", "200k"]
@@ -156,6 +161,7 @@ function makeTaggedChunk(outputPath: string, frameCount: number, format: "mov" |
     "yuv420p",
     "-vframes",
     String(frameCount),
+    ...colourTags,
     ...renderProvenanceArgs(outputPath),
     "-y",
     outputPath,
@@ -930,6 +936,28 @@ describe("assemble()", () => {
         renderer: PROVENANCE_RENDERER_NAME,
         version: PROVENANCE_VERSION,
       });
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "refuses to join chunks whose colour tags differ, as from workers on two versions",
+    async () => {
+      const chunks: ChunkSliceJson[] = [
+        { index: 0, startFrame: 0, endFrame: 5 },
+        { index: 1, startFrame: 5, endFrame: 10 },
+      ];
+      const planDir = buildPlanDir("webm", chunks, 10, false);
+      const tagged = join(planDir, "chunk-0.webm");
+      const untagged = join(planDir, "chunk-1.webm");
+      const bt709 = ["-colorspace:v", "bt709", "-color_primaries:v", "bt709"];
+      makeTaggedChunk(tagged, 5, "webm", [...bt709, "-color_trc:v", "bt709", "-color_range", "tv"]);
+      makeTaggedChunk(untagged, 5, "webm");
+
+      await expect(
+        assemble(planDir, [tagged, untagged], null, join(planDir, "output.webm")),
+      ).rejects.toThrow(/chunk 1 is colour-tagged/);
+      expect(existsSync(join(planDir, "output.webm"))).toBe(false);
     },
     TIMEOUT_MS,
   );
