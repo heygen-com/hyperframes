@@ -213,6 +213,21 @@ export function overPairs(moments: Bound[][]): Map<string, string> {
   return pairs;
 }
 
+const tagged = (id: string) => (b: Bound) => ({ ...b, selector: `auto-${id} ${b.selector}` });
+
+/** Words a move put over other words, its effect's own or `others` on screen at each moment; null when none. */
+export function madeOver(
+  id: string,
+  before: Bound[][],
+  after: Bound[][],
+  others: Bound[][],
+): string | null {
+  const withOthers = (moments: Bound[][]) =>
+    moments.map((list, k) => [...list.map(tagged(id)), ...(others[k] ?? [])]);
+  const was = overPairs(withOthers(before));
+  return [...overPairs(withOthers(after))].find(([key]) => !was.has(key))?.[1] ?? null;
+}
+
 /** The same words in the same place in `later`, within the tolerance: not moving. */
 export function still(b: Bound, later: Bound[]): boolean {
   const same = later.find((one) => one.selector === b.selector);
@@ -281,6 +296,18 @@ export async function fixedBounds(
     };
     const measure = async (one: { id: string; start: number; end: number }) =>
       (await byMoment(one)).flat();
+    // The words of every other effect on screen at the same moments, so a move is judged against them too.
+    const beside = async (one: { id: string; start: number; end: number }) => {
+      const all: Bound[][] = [];
+      for (const t of momentsOf(one)) {
+        const list: Bound[] = [];
+        for (const other of effects)
+          if (other.id !== one.id && other.start <= t && t < other.end)
+            list.push(...(await at(other.id, t)).map(tagged(other.id)));
+        all.push(list);
+      }
+      return all;
+    };
     const inPage = async (id: string, css: string[]) =>
       page.evaluate(
         (mark: string, root: string, list: string[]) => {
@@ -333,14 +360,13 @@ export async function fixedBounds(
           `${block} { translate: ${g(dx)}px ${g(dy)}px !important;${scale < 1 ? ` scale: ${g(scale)} !important; transform-box: fill-box; transform-origin: center;` : ""} }`,
         );
       if (css.length) await inPage(one.id, css);
-      // c) measured again with the rules in. A move that put words over other words of the effect is taken back:
-      // the effect stays as it was, and what is past the frame is reported.
+      // c) measured again with the rules in. A move that put words over other words, its own or another effect's on
+      // screen then, is taken back: the effect stays as it was, and what is past the frame is reported.
       let after = await byMoment(one);
       if (moves.size) {
-        const was = overPairs(before);
-        const made = [...overPairs(after)].find(([key]) => !was.has(key));
+        const made = madeOver(one.id, before, after, await beside(one));
         if (made) {
-          crowded.set(one.id, made[1]);
+          crowded.set(one.id, made);
           css.splice(fonted);
           await inPage(one.id, css);
           after = await byMoment(one);
