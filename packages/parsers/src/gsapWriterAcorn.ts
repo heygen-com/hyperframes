@@ -114,6 +114,20 @@ function propKeyName(prop: Node): string | undefined {
   return prop?.key?.name ?? prop?.key?.value;
 }
 
+function spreadEntry(prop: Node, source: string): string | null {
+  return prop?.type === "SpreadElement" ? source.slice(prop.start, prop.end) : null;
+}
+
+function isMethodLike(prop: Node): boolean {
+  return Boolean(prop.method || prop.kind === "get" || prop.kind === "set");
+}
+
+function keptPropKey(prop: Node, drop: (key: string) => boolean): string | null {
+  if (!isObjectProperty(prop)) return null;
+  const key = propKeyName(prop);
+  return typeof key === "string" && !drop(key) ? key : null;
+}
+
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   for (const prop of varsArgNode.properties ?? []) {
@@ -226,15 +240,15 @@ function preservedEntries(
   const entries: string[] = [];
   const keys = new Set<string>();
   for (const prop of objNode.properties ?? []) {
-    if (prop?.type === "SpreadElement") {
-      entries.push(source.slice(prop.start, prop.end));
+    const spread = spreadEntry(prop, source);
+    if (spread !== null) {
+      entries.push(spread);
       continue;
     }
-    if (!isObjectProperty(prop)) continue;
-    const key = propKeyName(prop);
-    if (typeof key !== "string" || drop(key)) continue;
+    const key = keptPropKey(prop, drop);
+    if (key === null) continue;
     keys.add(key);
-    if (!(key in overrides) && (prop.method || prop.kind === "get" || prop.kind === "set")) {
+    if (!(key in overrides) && isMethodLike(prop)) {
       entries.push(source.slice(prop.start, prop.end));
       continue;
     }
@@ -886,14 +900,14 @@ function preservedVarsEntries(varsNode: Node, source: string): string[] {
   const entries: string[] = [];
   if (varsNode?.type !== "ObjectExpression") return entries;
   for (const prop of varsNode.properties ?? []) {
-    if (prop?.type === "SpreadElement") {
-      entries.push(source.slice(prop.start, prop.end));
+    const spread = spreadEntry(prop, source);
+    if (spread !== null) {
+      entries.push(spread);
       continue;
     }
-    if (!isObjectProperty(prop)) continue;
-    const key = propKeyName(prop);
-    if (typeof key !== "string" || !NON_EDITABLE_VAR_KEYS.has(key)) continue;
-    if (prop.method || prop.kind === "get" || prop.kind === "set") {
+    const key = keptPropKey(prop, (k) => !NON_EDITABLE_VAR_KEYS.has(k));
+    if (key === null) continue;
+    if (isMethodLike(prop)) {
       entries.push(source.slice(prop.start, prop.end));
       continue;
     }
