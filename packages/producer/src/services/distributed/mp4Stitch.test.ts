@@ -421,18 +421,23 @@ describe("writeStitchedMp4", () => {
     const paths = [join(dir, "gone.mp4"), write("b.mp4", fakeChunk(1, [video([480])]).file)];
     let releaseReads = () => {};
     const readsHeld = new Promise<void>((resolve) => (releaseReads = resolve));
+    let readHeld = () => {};
+    const secondReadHeld = new Promise<void>((resolve) => (readHeld = resolve));
     let open = 0;
     const realOpen = fsPromises.open;
     const opened = spyOn(fsPromises, "open").mockImplementation(async (...args) => {
-      const handle = await realOpen(...args).catch((error: unknown) => {
+      if (String(args[0]).endsWith("gone.mp4")) {
+        await secondReadHeld;
         setImmediate(releaseReads);
-        throw error;
-      });
+        return realOpen(...args);
+      }
+      const handle = await realOpen(...args);
       open += 1;
       const read = handle.read.bind(handle);
       const close = handle.close.bind(handle);
       return Object.assign(handle, {
         read: async (...readArgs: Parameters<typeof read>) => {
+          readHeld();
           await readsHeld;
           return read(...readArgs);
         },

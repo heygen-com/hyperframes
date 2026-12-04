@@ -1808,7 +1808,7 @@ export async function buildLocalExecutionPlan(
   //       with `.plan-work/` already gone (the controller can also
   //       prune before transit), so their recomputed hash would not
   //       match if .plan-work/* were included on the controller side.
-  removeWorkDir(workDir, log);
+  rmSync(workDir, { recursive: true, force: true });
 
   // A caller may reuse an existing planDir. freezePlan overwrites these four
   // files, so remove stale versions before the preliminary measurement; the
