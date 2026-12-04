@@ -10,6 +10,7 @@
   "files": [
     "dist/",
     "terraform/",
+    "!terraform/*.test.ts",
     "Dockerfile",
     "README.md"
   ],
