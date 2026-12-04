@@ -34,6 +34,7 @@ const OPTIONS = {
   transcript: { type: "string" },
   brand: { type: "string" },
   "until-ms": { type: "string" },
+  stay: { type: "boolean" },
 } as const;
 
 const isStep = (name: string | undefined): name is StepName => STEPS.some((step) => step === name);
@@ -84,6 +85,7 @@ const roundOf = (args: string[]): NextArgs => {
     note: values.note,
     brand: values.brand,
     ...(until > 0 ? { untilMs: until } : {}),
+    stay: values.stay === true,
   };
 };
 
