@@ -56,7 +56,6 @@ function lateTimes(value: Json, length: number, key: string, path: string, out: 
       lateTimes(one, length, name, `${path}.${name}`, out);
 }
 
-/** The last time a fit gives, in seconds from the effect's start: when what it times last happens. */
 export function latestTime(params: JsonObject): number {
   let latest = 0;
   const walk = (value: Json, key: string): void => {

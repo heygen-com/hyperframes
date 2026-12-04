@@ -1,6 +1,8 @@
 // What each effect's fit is told on its first ask, beside the goal, the actions and the page: its seconds and words, three
 // stills, the head, the hands, the light, the template's own words, its handbook, the style and the switches it carries.
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { between, lightSaid, sheet } from "./clip.js";
 import { defaultsOf } from "./defaults.js";
@@ -91,32 +93,52 @@ function occluderLine(effect: Effect): string {
   return `params.${key}: "${now}" keeps ${how}; set "${off}" to switch it off and put the card on top if the keyed cut-out looks dirty in a frame.${options.length ? ` Allowed: ${options.map((o) => `"${o}"`).join(", ")}.` : ""}`;
 }
 
-/** The seconds free after an effect, for its fit to finish what it shows in: none for one cut out, whose cut-out is of its
- * own seconds, or when less than half a second is free. */
+/** None for one cut out: its cut-out is of its own seconds only. */
 export function roomLine(p: Placed, room: number, words: Word[]): string | null {
   if (cutOutOf([p]).length || room - p.end < 0.5) return null;
   const after = words.filter((w) => w.start >= p.end && w.start < room);
   return `Nothing else plays until ${number(room - p.start)} s from its start: when what it shows needs longer than ${number(p.end - p.start)} s to play out, time it as it needs, up to then, and the effect is made as long as its last time and its way out.${after.length ? ` Words said in those seconds: ${after.map((w) => `${w.text}@${(w.start - p.start).toFixed(2)}`).join(" ")}` : ""}`;
 }
 
-/** What an effect's fit is given: the facts, its three stills and its reference picture (null when there is none). */
-export interface Book {
-  text: string;
-  image: string | null;
-  look: string | null;
-}
-
-/** The library's picture of the effect in its own reference film, when it has one. */
 export function lookOf(effect: Effect): string | null {
   const file = join(dirname(effect.folder), "looks", `${effect.id}.jpg`);
   return existsSync(file) ? file : null;
 }
 
-export const LOOK_SAID =
-  "The picture after the stills is this effect in its own reference film: how big, bold and clear it is made to look. Make it look that good on this clip, laid out for this frame.";
+const exec = promisify(execFile);
+
+async function besideLook(stills: string, look: string, file: string): Promise<string> {
+  await exec("ffmpeg", [
+    ...["-v", "error", "-y", "-i", stills, "-i", look],
+    ...["-filter_complex", "[1:v][0:v]scale=w=-2:h=rh[l];[0:v][l]hstack=inputs=2"],
+    ...["-frames:v", "1", "-q:v", "4", file],
+  ]);
+  return file;
+}
+
+/** The stills with the reference on their right, the one there is alone, or none. */
+async function pictureOf(stills: string | null, look: string | null, file: string) {
+  if (!stills || !look) return stills ?? look;
+  return besideLook(stills, look, file).catch(() => stills);
+}
+
+const LOOK_SAID =
+  "how big, bold and clear it is made to look. Make it look that good on this clip, laid out for this frame.";
+
+export function picturesSaid(stills: string[] | null, from: number, look: boolean): string | null {
+  const shots = stills?.length
+    ? `${stills.length} stills of these seconds, left to right, at ${stills.map((t) => number(Math.max(0, Number(t) - from))).join(", ")} s from the effect's start`
+    : null;
+  if (!look) return shots && `The picture is ${shots}.`;
+  return shots
+    ? `The picture is ${shots}, and last, on their right, this effect in its own reference film: ${LOOK_SAID}`
+    : `The picture is this effect in its own reference film: ${LOOK_SAID}`;
+}
 
 /** Per effect, the facts its fit is given on its first ask, and the picture of its three stills (null when none was made). */
-export async function fitBookOf(work: Work): Promise<(p: Placed) => Promise<Book>> {
+export async function fitBookOf(
+  work: Work,
+): Promise<(p: Placed) => Promise<{ text: string; image: string | null }>> {
   const clip = await work.clip();
   const words = await work.words();
   const motion = await work.motion();
@@ -140,6 +162,8 @@ export async function fitBookOf(work: Work): Promise<(p: Placed) => Promise<Book
     ]);
     const box = faceIn(motion, clip, p.start, p.end);
     const look = lookOf(p.effect);
+    const both = work.file(`${p.id}-look.jpg`);
+    const shown = await pictureOf(stills ? image : null, look, both);
     const text = [
       `== ${p.id}: ${p.effect.id}, ${number(p.end - p.start)} s long (clip seconds ${p.start} to ${p.end}). Every time in its params and its file counts from 0 at its own start, never from the clip's. ==`,
       inside.length
@@ -150,9 +174,7 @@ export async function fitBookOf(work: Work): Promise<(p: Placed) => Promise<Book
             .map((w) => w.text)
             .join(" ")}`,
       roomLine(p, room, words),
-      look && LOOK_SAID,
-      stills &&
-        `The picture is ${stills.length} stills of these seconds, left to right, at ${stills.map((t) => number(Math.max(0, Number(t) - p.start))).join(", ")} s from the effect's start.`,
+      picturesSaid(shown === look ? null : stills, p.start, shown === look || shown === both),
       [faceSaid(box), headBox(box, clip.width, clip.height)].filter(Boolean).join(" "),
       hands && handsSaid(hands, p),
       WITHOUT[p.effect.id],
@@ -165,6 +187,6 @@ export async function fitBookOf(work: Work): Promise<(p: Placed) => Promise<Book
     ]
       .filter(Boolean)
       .join("\n\n");
-    return { text, image: stills ? image : null, look };
+    return { text, image: shown };
   };
 }

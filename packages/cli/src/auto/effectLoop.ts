@@ -34,8 +34,7 @@ import { faceIn } from "./said.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
-import { layHere, picturesOf } from "./steps.js";
-import type { Book } from "./fitBook.js";
+import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
 const LOOP_MS = 60_000;
@@ -212,7 +211,7 @@ export interface Looped {
 export async function loopOn(
   work: Work,
   p: Placed,
-  book: Book,
+  book: { text: string; image: string | null },
   ask: (ask: Ask, withinMs: number) => Promise<Action>,
   apply: (answer: Answer) => Promise<string | null>,
   first: { action: string; result: string },
@@ -257,7 +256,7 @@ export async function loopOn(
           MOST_ROUNDS - round + 1,
         ),
       },
-      ...(await Promise.all([...picturesOf(book), ...pictures].map(imagePart))),
+      ...(await Promise.all([...(book.image ? [book.image] : []), ...pictures].map(imagePart))),
     ];
     let action: Action;
     try {

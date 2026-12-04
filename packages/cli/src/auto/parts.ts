@@ -31,7 +31,6 @@ export async function planned(work: Work): Promise<Placed[]> {
   return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
 }
 
-/** How far an effect may run: to the next effect's start, the next shot change or the clip's end, whichever comes first. */
 export async function roomOf(
   work: Work,
   row: { id: string; start: number; end: number },

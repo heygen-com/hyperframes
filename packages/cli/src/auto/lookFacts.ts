@@ -47,7 +47,6 @@ const share = (part: number, whole: number) => Math.round((part / Math.max(1, wh
 /** Each two of the effect's lines that run into each other: over a fifth of the smaller one is under the other. */
 export function runInto(lines: Seen["lines"]): string[] {
   const out: string[] = [];
-  // A letter drawn on its own may lean on the next by design; words and lines may not.
   const worded = lines.filter((line) => line.text.trim().length > 1);
   worded.forEach((a, k) => {
     for (const b of worded.slice(k + 1)) {
@@ -119,10 +118,7 @@ export function frameFacts(
 export function wholeFacts(p: Placed, seen: Seen[], words: Word[], step: number): string[] {
   const own = ownOf(p.effect.template);
   const said = plain(
-    words
-      .filter((w) => w.end > p.start && w.start < p.end)
-      .map((w) => w.text)
-      .join(" "),
+    words.flatMap((w) => (w.end > p.start && w.start < p.end ? [w.text] : [])).join(" "),
   );
   const inside = seen.filter((one) => one.at >= p.start && one.at < p.end);
   const lasting = new Map<string, number>();

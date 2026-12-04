@@ -3,8 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frameFacts, runInto } from "./lookFacts.js";
-import { lookOf } from "./fitBook.js";
-import { picturesOf } from "./steps.js";
+import { lookOf, picturesSaid } from "./fitBook.js";
 import type { Effect } from "./library.js";
 import type { Placed } from "./plan.js";
 import type { Seen } from "./filmFrames.js";
@@ -45,16 +44,21 @@ it("says each line's type as a share of the frame's height", () => {
   expect(frameFacts(p, one, 0, null)).toContain("65 px type (6% of the frame's height)");
 });
 
-it("finds the effect's reference picture beside the library and sends it after the stills", () => {
+it("finds the effect's reference picture beside the library and says it is right of the stills", () => {
   const library = mkdtempSync(join(tmpdir(), "library-"));
   mkdirSync(join(library, "looks"));
   writeFileSync(join(library, "looks", "fur-3d-title.jpg"), "");
   const of = (id: string) => ({ id, folder: join(library, id) }) as unknown as Effect;
   expect(lookOf(of("fur-3d-title"))).toBe(join(library, "looks", "fur-3d-title.jpg"));
   expect(lookOf(of("no-picture"))).toBeNull();
-  expect(picturesOf({ text: "", image: "stills.jpg", look: "look.jpg" })).toEqual([
-    "stills.jpg",
-    "look.jpg",
-  ]);
-  expect(picturesOf({ text: "", image: null, look: "look.jpg" })).toEqual(["look.jpg"]);
+  expect(picturesSaid(["46.6", "47.8"], 46.5, true)).toMatch(
+    /^The picture is 2 stills of these seconds, left to right, at 0\.1, 1\.3 s from the effect's start, and last, on their right, this effect in its own reference film/,
+  );
+  expect(picturesSaid(null, 46.5, true)).toMatch(
+    /^The picture is this effect in its own reference film/,
+  );
+  expect(picturesSaid(["46.6"], 46.5, false)).toBe(
+    "The picture is 1 stills of these seconds, left to right, at 0.1 s from the effect's start.",
+  );
+  expect(picturesSaid(null, 46.5, false)).toBeNull();
 });

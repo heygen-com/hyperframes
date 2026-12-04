@@ -40,11 +40,9 @@ function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""
   return value;
 }
 
-/** Seconds an effect gets after its last timed part, for its way out. */
 export const OUT_S = 0.4;
 
-/** The end a fit's times ask for, so the effect plays out: its last time and its way out, while the seconds after it are
- * free (`room`) and it composes that long. One with a cut-out keeps the plan's end, as its cut-out is of those seconds. */
+/** One with a cut-out keeps the plan's end: its cut-out is of those seconds only. */
 export async function endFor(
   row: { start: number; end: number },
   params: JsonObject,
@@ -57,7 +55,6 @@ export async function endFor(
   return Math.max(row.end, onGrid(Math.min(wanted, await room(), longest)));
 }
 
-/** The row made as long as the fit's times ask, where there is room. */
 export async function playedOut<T extends RowOf>(
   work: Work,
   row: T,
