@@ -3500,7 +3500,6 @@ function drawEntry(entry: ColorGradingEntry): boolean {
   const injectedFrameSource = isRenderFrameImage(source);
   if (injectedFrameSource) keepCanvasAboveSource(entry, source);
   syncSourceAppearance(entry, source, injectedFrameSource);
-  // A source its clip hides shows nothing: no upload or passes until it shows again.
   if (!entry.sourceVisibleForCanvas) {
     entry.canvas.style.visibility = "hidden";
     releaseSeeks(entry);
