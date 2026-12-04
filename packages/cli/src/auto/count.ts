@@ -5,7 +5,7 @@ import { type JsonObject } from "./json.js";
 import type { Effect } from "./library.js";
 import type { Word } from "./words.js";
 
-const A_MINUTE = { least: 5, usual: 6.5, most: 8 } as const;
+const A_MINUTE = { least: 5, usual: 6.5, most: 10 } as const;
 const QUICK_WORDS_A_SECOND = 2.5;
 const SENTENCE_PAUSE = 0.8;
 const LONG_SENTENCE = 8;
@@ -70,7 +70,14 @@ export const leastFor = (seconds: number): number => forSeconds(A_MINUTE.least, 
 export const needsCutout = (effect: Effect | undefined): boolean =>
   !!effect?.slots.includes("main_matte");
 
-/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the earliest kept; what goes is returned, to fill. */
+/** What a row is worth keeping when there are too many: on a line the video is about, then striking (a cut-out). */
+export const worthIn =
+  (allowed: Map<string, Effect>) =>
+  (row: JsonObject): number =>
+    (row.point === true ? 2 : 0) +
+    (row.effect !== PUNCH && needsCutout(allowed.get(String(row.effect))) ? 1 : 0);
+
+/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the most worth kept; what goes is returned, to fill. */
 export function cutoutsSpaced(
   rows: JsonObject[],
   allowed: Map<string, Effect>,
@@ -78,10 +85,12 @@ export function cutoutsSpaced(
   const ranked = rows
     .filter((r) => needsCutout(allowed.get(String(r.effect))))
     .sort((a, b) => Number(a.start) - Number(b.start));
-  // The plan's own effects take the cut-outs before a punch-in the plan was filled with.
+  const worth = worthIn(allowed);
   const kept = new Set(
     [...ranked]
-      .sort((a, b) => Number(a.effect === "punch-in") - Number(b.effect === "punch-in"))
+      .sort(
+        (a, b) => Number(a.effect === PUNCH) - Number(b.effect === PUNCH) || worth(b) - worth(a),
+      )
       .slice(0, MOST_CUTOUTS),
   );
   const gone = ranked.filter((r) => !kept.has(r));

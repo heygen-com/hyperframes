@@ -65,3 +65,19 @@ it("fills a late opening from the clip's start", () => {
   expect(holeIn([row("calendar-sticker", 3), row("follow", 12)], 20)).toEqual([0, 3]);
   expect(holeIn([row("hook", 1), row("follow", 12)], 20)).toBeNull();
 });
+
+it("leaves out a plain effect off the point before a striking one or one on the point", () => {
+  const plan = [
+    row("hook", 0.5),
+    row("plain-card", 6),
+    row("walk-through-text", 12),
+    { ...row("plain-title", 18), point: true },
+    row("other-card", 24),
+    row("follow", 30),
+  ];
+  const worth = (r: { effect: unknown; point?: unknown }) =>
+    (r.point === true ? 2 : 0) + (r.effect === "walk-through-text" ? 1 : 0);
+  const said: string[] = [];
+  const kept = fewest(plan, 4, 34, said, undefined, worth).map((r) => r.effect);
+  expect(kept).toEqual(["hook", "walk-through-text", "plain-title", "follow"]);
+});

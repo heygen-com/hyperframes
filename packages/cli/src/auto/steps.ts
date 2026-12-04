@@ -21,7 +21,7 @@ import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 import { numbersKept, saidNumbers } from "./numbers.js";
-import { mostFor } from "./count.js";
+import { mostFor, worthIn } from "./count.js";
 import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
@@ -103,6 +103,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
           .filter(isObject)
           .map((r) => String(r.effect)),
       ),
+      worthIn(rules.allowed),
     ),
   };
   said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];

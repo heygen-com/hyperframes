@@ -3,7 +3,7 @@
 // is refused with the reason, for the plan to be asked again.
 import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
-import { effectsCounted, mostFor } from "./count.js";
+import { effectsCounted, mostFor, worthIn } from "./count.js";
 import { onGrid } from "./grid.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Word } from "./words.js";
@@ -55,7 +55,7 @@ export function stylesFrom(given: Json): Style[] {
 
 export const planText = (styles: Style[], own?: string): string =>
   [
-    `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5}, ...]}, seconds of the clip; "series" first names them all, or is [].`,
+    `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5, "point": true}, ...]}, seconds of the clip; "series" first names them all, or is []. "point": true marks the two or three placements on the lines the video is most about.`,
     `First read the whole of it and see its parts: the hook, each claim, each list, each number, the last line. Then:`,
     own ??
       `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
@@ -137,7 +137,7 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       rows.push({ ...one, start: from, end: onGrid(from + end - start) });
     }
   }
-  rows = fewest(rows, most, seconds, said);
+  rows = fewest(rows, most, seconds, said, undefined, worthIn(allowed));
   const count = (name: Json) => rows.filter((r) => r.series === name).length;
   rows = rows.map(({ series, ...row }) => (series && count(series) > 1 ? { ...row, series } : row));
   return {
@@ -155,13 +155,14 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   };
 }
 
-/** At most `most` rows: no stretch left empty while another can go, code's additions before the plan's picks. */
+/** At most `most` rows: no stretch left empty, code's additions before the plan's picks, then the least worth. */
 export function fewest(
   given: JsonObject[],
   most: number,
   seconds: number,
   said: string[],
   picked: Set<string> = new Set(given.map((r) => String(r.effect))),
+  worth: (row: JsonObject) => number = () => 0,
 ): JsonObject[] {
   const rows = [...given];
   while (effectsCounted(rows) > most) {
@@ -176,7 +177,9 @@ export function fewest(
     const pool = closed.length ? closed : free;
     const added = pool.filter((k) => !picked.has(String(rows[k]!.effect)));
     const [gone] = rows.splice(
-      (added.length ? added : pool).sort((a, b) => room(a) - room(b))[0]!,
+      (added.length ? added : pool).sort(
+        (a, b) => worth(rows[a]!) - worth(rows[b]!) || room(a) - room(b),
+      )[0]!,
       1,
     );
     said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
