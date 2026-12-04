@@ -109,7 +109,6 @@ import {
   chromeMajorCeiling,
   scaleProtocolTimeoutForComposition,
   captureMemoryRetryWorkers,
-  CaptureFailure,
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
@@ -224,6 +223,7 @@ import { findRenderHdrAutoPromotionTrigger, resolveEffectiveHdrMode } from "./re
 import {
   buildRenderPerfSummary,
   MixedCaptureModesError,
+  pushCapturedModes,
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withObservedCapture,
@@ -1508,11 +1508,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
-          for (const result of workerResults)
-            if (result.captureMode) options.capturedModes?.add(result.captureMode);
+          pushCapturedModes(workerResults, options.capturedModes);
         } catch (error) {
-          if (error instanceof CaptureFailure)
-            for (const mode of error.capturedModes) options.capturedModes?.add(mode);
+          pushCapturedModes(error, options.capturedModes);
           throw error;
         } finally {
           await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir);
@@ -5660,6 +5658,7 @@ async function executeRenderPipeline(input: {
                 assertNotAborted,
                 onProgress,
                 dedupPerfs,
+                capturedModes,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot

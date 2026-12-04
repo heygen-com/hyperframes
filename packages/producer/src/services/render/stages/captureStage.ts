@@ -529,6 +529,7 @@ async function runSequentialDiskCapture(
         probeSession = null;
       }
       await ensureSessionReady(session, initBudget);
+      input.capturedModes?.add(session.captureMode);
       assertAttemptActive();
       lastBrowserConsole = session.browserConsoleBuffer;
 
@@ -661,7 +662,6 @@ async function captureSessionFrames(
   const { job, framesDir, dedupPerfs, assertNotAborted, onProgress } = input;
   const rangeFrames = rangeEnd - rangeStart;
   const reportFrame = (fileIndex: number): void => {
-    input.capturedModes?.add(session.captureMode);
     job.framesRendered = fileIndex + 1;
     checkDiskProjection(fileIndex + 1);
     // Keep status cadence identical to the streaming sequential path; the

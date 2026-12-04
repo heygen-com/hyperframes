@@ -77,6 +77,7 @@ import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
 import {
+  pushCapturedModes,
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withWorkerPageErrors,
@@ -385,6 +386,7 @@ export interface CaptureStreamingStageInput {
    * Same append-in-place contract as the disk-capture stage.
    */
   dedupPerfs: CapturePerfSummary[];
+  capturedModes?: Set<string>;
   openAttempt?: OpenStallAttempt;
 }
 
@@ -1045,6 +1047,7 @@ export async function runCaptureStreamingStage(
             },
           );
         } catch (err) {
+          pushCapturedModes(err, input.capturedModes);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1112,6 +1115,7 @@ export async function runCaptureStreamingStage(
         break;
       }
       pushWorkerDedupPerfs(workerResults, dedupPerfs);
+      pushCapturedModes(workerResults, input.capturedModes);
       const workerPageErrors: string[] = [];
       pushWorkerPageErrors(workerResults, workerPageErrors);
       if (parallelGuardRan) {
@@ -1190,6 +1194,7 @@ export async function runCaptureStreamingStage(
           // until the injector exists (attached by prepareCaptureSessionForReuse
           // above) — complete it now so drawElement runs VERIFIED on video comps.
           await withinInitBudget(completeDeferredDrawElementInit(session), session);
+          input.capturedModes?.add(session.captureMode);
           assertNotAborted();
           lastBrowserConsole = session.browserConsoleBuffer;
           input.openAttempt?.();
