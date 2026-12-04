@@ -1387,6 +1387,33 @@ describe("GSAP rules", () => {
       expect(message).not.toContain("0000");
     });
 
+    it("errors on a call() or add() placed before 0", async () => {
+      for (const [line, expected] of [
+        ["tl.call(() => {}, [], -0.3);", "A GSAP call() of () => {} starts at -0.3s."],
+        ["tl.add(intro, -1);", "A GSAP add() of intro starts at -1s."],
+        [
+          'tl.call(cue, null, "-=0.5");',
+          'A GSAP call() of cue starts at -0.5s (position "-=0.5").',
+        ],
+      ]) {
+        const result = await lintTimeline(`
+    ${line}
+    tl.to("#word", { opacity: 1, duration: 1 }, 1);`);
+        const findings = negativePosition(result);
+        expect(findings, line).toHaveLength(1);
+        expect(findings[0]?.message).toContain(expected);
+      }
+    });
+
+    it("does not flag a label added with add(), or a call() at or after 0", async () => {
+      const result = await lintTimeline(`
+    tl.add("intro", -1);
+    tl.call(cue, [], 0.5);
+    tl.to("#word", { opacity: 1, duration: 1 }, 1);
+    tl.call(cue, [], "-=0.5");`);
+      expect(negativePosition(result)).toHaveLength(0);
+    });
+
     it("does not flag positions at or after 0", async () => {
       const result = await lintTimeline(`
     tl.to("#dot", { y: 3, duration: 1 }, 0);
