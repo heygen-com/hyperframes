@@ -3500,6 +3500,11 @@ function drawEntry(entry: ColorGradingEntry): boolean {
   const injectedFrameSource = isRenderFrameImage(source);
   if (injectedFrameSource) keepCanvasAboveSource(entry, source);
   syncSourceAppearance(entry, source, injectedFrameSource);
+  if (!entry.sourceVisibleForCanvas) {
+    entry.canvas.style.visibility = "hidden";
+    releaseSeeks(entry);
+    return false;
+  }
   const placed = placeCanvas(entry, source, sourceSize);
   if (!placed) return false;
   const { layout, uv } = placed;
@@ -3510,12 +3515,16 @@ function drawEntry(entry: ColorGradingEntry): boolean {
     markDrawn(entry);
     return true;
   } catch (err) {
-    entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
-    entry.canvas.style.display = "none";
-    restoreSourceElement(entry);
-    swallow("runtime.colorGrading.drawEntry", err);
+    failDraw(entry, err);
     return false;
   }
+}
+
+function failDraw(entry: ColorGradingEntry, err: unknown): void {
+  entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
+  entry.canvas.style.display = "none";
+  restoreSourceElement(entry);
+  swallow("runtime.colorGrading.drawEntry", err);
 }
 
 function previewDimensions(
