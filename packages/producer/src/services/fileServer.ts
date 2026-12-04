@@ -14,6 +14,7 @@ import { serve } from "@hono/node-server";
 import {
   answerOwnLoopbackHostOnly,
   boundedPageText,
+  resolveCaptureOverrides,
   settleOnBrowserSafePort,
   type CaptureOverrides,
 } from "@hyperframes/engine";
@@ -459,8 +460,8 @@ function buildRenderModeScript(
 ): string {
   const renderFps = resolveRenderFpsConfig(fps);
   const seekMode = overrides?.strictBoundarySeek === true ? "strict-boundary" : "preview-phase";
-  const seekStep = Math.max(1 / 600, overrides?.seekStep || 1 / 120);
-  const seekOffsetFraction = Math.max(0, Math.min(0.95, overrides?.seekOffsetFraction || 0.5));
+  const seekStep = Math.max(1 / 600, overrides?.seekStep ?? 1 / 120);
+  const seekOffsetFraction = Math.max(0, Math.min(0.95, overrides?.seekOffsetFraction ?? 0.5));
   return `(function() {
   var __realSetTimeout =
     window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalSetTimeout === "function"
@@ -817,7 +818,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   // Default scripts: Hyperframe runtime in <head>, render mode in </body>
   const headScripts = options.headScripts ?? [getVerifiedHyperframeRuntimeSource()];
   const bodyScripts = options.bodyScripts ?? [
-    buildRenderModeScript(options.fps, options.captureOverrides),
+    buildRenderModeScript(options.fps, resolveCaptureOverrides(options.captureOverrides)),
     HF_BRIDGE_SCRIPT,
   ];
 

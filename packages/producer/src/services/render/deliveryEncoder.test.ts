@@ -144,7 +144,7 @@ describe("computeSegmentPlanHash", () => {
     motionBlur: "",
     pageMotionBlur: undefined,
     captureQuality: undefined,
-    captureConfig: segmentCaptureConfig(resolveConfig()),
+    captureConfig: segmentCaptureConfig(resolveConfig(), {}),
     forceDrawElement: false,
     forcedScreenshot: false,
   };

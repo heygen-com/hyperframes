@@ -367,6 +367,11 @@ function captureOverridesFromEnv(
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
+/** A caller's capture switches, else the environment's, read the way resolveConfig reads them. */
+export function resolveCaptureOverrides(given?: CaptureOverrides): CaptureOverrides | undefined {
+  return given ?? captureOverridesFromEnv((key) => process.env[key]);
+}
+
 /** Default configuration — sensible for Hyperframes compositions. */
 export const DEFAULT_CONFIG: EngineConfig = {
   fps: 30,
