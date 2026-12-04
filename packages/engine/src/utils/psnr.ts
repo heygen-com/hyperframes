@@ -36,8 +36,8 @@ export async function psnrDb(a: Buffer, b: Buffer): Promise<number> {
 
 /**
  * The drawElement self-verify PSNR floor (dB). A requested floor (HF_DE_VERIFY_MIN_DB, via the config) applies
- * within [10, 60]; out-of-range or unset falls back to 32 — the threshold every prior eval used to separate real
- * compositor damage from encoder noise.
+ * within [10, 60]; out-of-range or unset falls back to 32, which separates real compositor damage from encoder
+ * noise.
  */
 export function resolveDeVerifyMinDb(requested: number | undefined): number {
   const raw = requested ?? 32;
