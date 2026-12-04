@@ -14,6 +14,7 @@ import {
   defaultExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   validateEngineConfigSnapshot,
+  parseEngineConfigSnapshot,
   resolveRestrictPageNetwork,
 } from "./config.js";
 import type { EngineConfig } from "./config.js";
@@ -1008,6 +1009,43 @@ describe("validateEngineConfigSnapshot fps", () => {
 
   it("rejects an fps outside the distributed set", () => {
     expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), fps: 50 })).toThrow(/fps/);
+  });
+});
+
+describe("captureOverrides", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("reads each capture switch from the environment once, with its own on value", () => {
+    vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
+    vi.stubEnv("HF_FAST_CAPTURE_ROOT_PROPS", "false");
+    vi.stubEnv("HF_FAST_CAPTURE_3D", "true");
+    vi.stubEnv("HF_DE_VERIFY_MIN_DB", "40");
+    vi.stubEnv("HF_STATIC_DEDUP_SAMPLES", "not-a-number");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_MODE", "strict-boundary");
+    expect(resolveConfig().captureOverrides).toEqual({
+      forceDrawElement: true,
+      rootProps: false,
+      threeD: true,
+      verifyMinDb: 40,
+      strictBoundarySeek: true,
+    });
+  });
+
+  it("carries capture switches through a config snapshot and refuses a malformed one", () => {
+    const config = { ...resolveConfig(), captureOverrides: { rootProps: false, verifySamples: 2 } };
+    expect(parseEngineConfigSnapshot(JSON.parse(JSON.stringify(config))).captureOverrides).toEqual({
+      rootProps: false,
+      verifySamples: 2,
+    });
+    for (const captureOverrides of [
+      { rootProps: "false" },
+      { verifySamples: true },
+      { other: true },
+    ]) {
+      expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), captureOverrides })).toThrow(
+        /captureOverrides/,
+      );
+    }
   });
 });
 

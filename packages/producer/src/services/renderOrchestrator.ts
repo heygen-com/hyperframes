@@ -4007,6 +4007,7 @@ async function executeRenderPipeline(input: {
           port: 0,
           preHeadScripts: [VIRTUAL_TIME_SHIM],
           fps: job.config.fps,
+          captureOverrides: cfg.captureOverrides,
           allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
           includeOutsideScripts: job.config.includeOutsideScripts,
         });
@@ -4327,7 +4328,7 @@ async function executeRenderPipeline(input: {
     // concurrent control that absorbs secular drift (content mix, version-
     // correlated populations, hardware). A plain before/after cannot
     // attribute a fleet perf shift to this change; this can.
-    const deShortBandRoute = process.env.HF_DE_SHORT_BAND_ROUTE === "true";
+    const deShortBandRoute = cfg.captureOverrides?.shortBandRoute === true;
     // "Would ANY multi-worker resolution be inverted?" — if workers resolve
     // to 1 naturally the outcome is identical either way.
     const WOULD_RESOLVE_MULTI_WORKER = 2;
@@ -4344,7 +4345,7 @@ async function executeRenderPipeline(input: {
       supersampling: deviceScaleFactor !== 1,
       probeDeGated: isProbeDeGated(probeSession),
       experimentalParallelDeOptIn:
-        process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE === "true" ||
+        cfg.captureOverrides?.drawElementOptIn === true ||
         // Verified parallel DE streaming (opt-in) wants its parallelism kept.
         process.env.HF_DE_PARALLEL_STREAM === "true",
     };
@@ -4434,7 +4435,7 @@ async function executeRenderPipeline(input: {
       supersampling: deviceScaleFactor !== 1,
       probeDeGated: isProbeDeGated(probeSession) || probeNeedsScreenshotFrames(probeSession),
       experimentalParallelDeOptIn:
-        process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE === "true" ||
+        cfg.captureOverrides?.drawElementOptIn === true ||
         process.env.HF_DE_PARALLEL_STREAM === "true",
       routerEnabled: deParallelRouterEnabled,
       // Router pins 3 workers for the streaming path; don't pin when a
@@ -4882,7 +4883,7 @@ async function executeRenderPipeline(input: {
       routeDropsScreenshotFrames ||
       shouldClampDefaultDrawElement({
         useDrawElement: cfg.useDrawElement,
-        fastCaptureExplicitOptIn: process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE === "true",
+        fastCaptureExplicitOptIn: cfg.captureOverrides?.drawElementOptIn === true,
         useStreamingEncode,
         workerCount,
         deParallelStreamVerified,
@@ -5409,7 +5410,7 @@ async function executeRenderPipeline(input: {
         const segmentFrames = resolveSegmentFrames(process.env);
         // One binding for the hash and the encoder so the two cannot drift.
         const segmentImageFormat = captureOptions.format || "jpeg";
-        const forceDrawElement = process.env.HF_FORCE_DRAWELEMENT === "1";
+        const forceDrawElement = cfg.captureOverrides?.forceDrawElement === true;
         const segmentCacheHash = (forcedScreenshot: boolean) =>
           computeSegmentPlanHash({
             compositionHash: compositionHash ?? "",
@@ -5934,7 +5935,7 @@ async function executeRenderPipeline(input: {
           if (
             cfg.useDrawElement &&
             !capturePlan.forceScreenshot &&
-            process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE !== "true"
+            cfg.captureOverrides?.drawElementOptIn !== true
           ) {
             cfg.useDrawElement = false;
             deClampReason = deClampReason ?? "disk_path";
