@@ -9,6 +9,42 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.16"
+  description="Released - 2026-12-04"
+  tags={["Release", "CLI", "Engine", "Lint"]}
+>
+Auto now keeps what matters, swaps instead of deleting, and no longer stops at the round after its first fit. A cancelled render publishes no output, and lint raises fewer false warnings.
+
+## Features
+
+- **Producer:** Chunk capture notes say how many frames are captured ([7f731dd4a7](https://github.com/heygen-com/hyperframes/commit/7f731dd4a77b0aabd6e8115682c76e2378716a21), [#9399](https://github.com/heygen-com/hyperframes/pull/9399)).
+- **CLI:** Auto keeps what matters, swaps instead of deleting, retakes sooner, and lets effects play out ([292f13b98d](https://github.com/heygen-com/hyperframes/commit/292f13b98dc2d2c0fdbd05dd524f6e1bc6f76b0b), [#9385](https://github.com/heygen-com/hyperframes/pull/9385)).
+
+## Fixes
+
+- **CLI:** Auto next takes the per-effect look picture as its own ([519c590534](https://github.com/heygen-com/hyperframes/commit/519c5905346d01026031635301fc8835bb941499), [#9431](https://github.com/heygen-com/hyperframes/pull/9431)).
+- **Lint:** Repeated fromTo warning skips tweens whose immediateRender is not a literal ([ad7b61c559](https://github.com/heygen-com/hyperframes/commit/ad7b61c5594a3f722eebe37bf1e1e7e5f3109dd6), [#9413](https://github.com/heygen-com/hyperframes/pull/9413)).
+- **Lint:** Determinism checks skip an inlined Three.js build, as they skip inlined GSAP ([8128f0f1ad](https://github.com/heygen-com/hyperframes/commit/8128f0f1adf5d0bd50b1dea9e5de60b9c425a499), [#9417](https://github.com/heygen-com/hyperframes/pull/9417)).
+- **Producer:** A chunk with mixed capture modes is captured again in screenshot mode ([163b6beda5](https://github.com/heygen-com/hyperframes/commit/163b6beda5eda040537a3e5da71165b466b509bd), [#9389](https://github.com/heygen-com/hyperframes/pull/9389)).
+- **Studio Server:** Long media clips cannot hold every connection to the host ([3ff21ebacb](https://github.com/heygen-com/hyperframes/commit/3ff21ebacb873d7983627f8e9da430b669cf650c), [#9397](https://github.com/heygen-com/hyperframes/pull/9397)).
+- **Producer:** A cancel during a distributed join never publishes and stops sooner ([76a442fc57](https://github.com/heygen-com/hyperframes/commit/76a442fc57c552b4356a1202cc4f7427230b57f0), [#9391](https://github.com/heygen-com/hyperframes/pull/9391)).
+- **Producer:** A cancel during an mp4 stitch publishes no output ([61c3c9fad6](https://github.com/heygen-com/hyperframes/commit/61c3c9fad6190d86109eab18ca2604fa68f32a7b), [#9366](https://github.com/heygen-com/hyperframes/pull/9366)).
+
+## Internal
+
+- **Engine:** Headless shell cases run in process, so a slow process start cannot time them out ([f6b58a6930](https://github.com/heygen-com/hyperframes/commit/f6b58a693027769382dd539dec91fa2b890236c7), [#9419](https://github.com/heygen-com/hyperframes/pull/9419)).
+- **Engine:** The byte-rate WAV test has time for its ffmpeg runs on Windows ([2334d91a49](https://github.com/heygen-com/hyperframes/commit/2334d91a490e1c116e3d0b5ee2006a29a38fe128), [#9422](https://github.com/heygen-com/hyperframes/pull/9422)).
+- Regression shards load BuildKit from the Actions cache instead of pulling it per job ([1f814a3387](https://github.com/heygen-com/hyperframes/commit/1f814a338751d8baf992aa6c79c4d419a8ac1803), [#9425](https://github.com/heygen-com/hyperframes/pull/9425)).
+- **CLI:** Skills git-folder test writes its two remote repos as files instead of starting git ([904f787aa6](https://github.com/heygen-com/hyperframes/commit/904f787aa66ea572f2f516869d4a69decaff9dda), [#9424](https://github.com/heygen-com/hyperframes/pull/9424)).
+- **CLI:** Received-rule parity caps the folder walk instead of making 20,001 folders ([66e8e7a2bd](https://github.com/heygen-com/hyperframes/commit/66e8e7a2bde37dac0eee39c4ee2c739f0cd3e3e7), [#9421](https://github.com/heygen-com/hyperframes/pull/9421)).
+- **CLI:** The Ctrl-C profile test reads its ready file only once complete ([28c43c6f36](https://github.com/heygen-com/hyperframes/commit/28c43c6f36bc37c98ff56bee1ecd8926e682e8dc), [#9418](https://github.com/heygen-com/hyperframes/pull/9418)).
+- **Producer:** Ship shared code once, cutting the package by a third ([c7488dd7cf](https://github.com/heygen-com/hyperframes/commit/c7488dd7cf281a522c69727859ff70b2b7710964), [#9410](https://github.com/heygen-com/hyperframes/pull/9410)).
+- **Engine:** The extraction cache tests pass in any order ([f320d64c21](https://github.com/heygen-com/hyperframes/commit/f320d64c2133de2eb7fe47b040eb9ade9da578d7), [#9394](https://github.com/heygen-com/hyperframes/pull/9394)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.15...v0.10.16).
+</Update>
+
+<Update
   label="HyperFrames v0.10.15"
   description="Released - 2026-12-04"
   tags={["Release", "CLI", "Engine", "Studio Server"]}
