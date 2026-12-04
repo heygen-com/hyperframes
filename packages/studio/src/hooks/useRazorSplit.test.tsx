@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TimelineElement } from "../player";
+import { usePlayerStore, type TimelineElement } from "../player";
 import { useRazorSplit } from "./useRazorSplit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,6 +93,55 @@ describe("useRazorSplit mutation versions", () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+});
+
+describe("useRazorSplit failure toasts", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("a refused cut keeps its words and tells the host why, as closed codes", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/files/")) return jsonResponse({ content: "<div></div>", version: '"v0"' });
+      return jsonResponse({ error: "file in use", why: "busy" }, 423);
+    });
+    const showToast = vi.fn();
+    const clip = { id: "clip", domId: "clip", tag: "div", start: 0, duration: 4, track: 0 };
+    usePlayerStore.setState({ elements: [clip] });
+    let razor: ReturnType<typeof useRazorSplit> | undefined;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    function Harness() {
+      razor = useRazorSplit({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        showToast,
+        writeProjectFile: vi.fn(),
+        recordEdit: vi.fn(),
+        reloadPreview: vi.fn(),
+      });
+      return null;
+    }
+
+    await act(async () => root.render(React.createElement(Harness)));
+    await act(async () => {
+      await razor?.handleRazorSplit(clip, 2);
+      await razor?.handleRazorSplitAll(2);
+    });
+
+    const failure = {
+      operation: "razor",
+      error_class: "StudioSaveHttpError",
+      error_key: "http",
+      server_why: "busy",
+      block_reason: undefined,
+    };
+    expect(showToast.mock.calls).toEqual([
+      ["Cut failed: file in use", "error", failure],
+      ["Cut failed: file in use", "error", failure],
+    ]);
+    act(() => root.unmount());
+    usePlayerStore.setState({ elements: [] });
   });
 });
 
