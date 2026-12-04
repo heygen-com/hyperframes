@@ -102,8 +102,8 @@ export type RenderChunkV2Event = RenderChunkEvent;
 /** Activity C: fetch planDir + all chunks + audio, assemble, upload final. */
 export interface AssembleEvent {
   Action: "assemble";
-  /** S3 URIs of every chunk, ordered by chunk index. Length must equal `chunkCount`. */
-  ChunkS3Uris: string[];
+  /** S3 URIs of every chunk, ordered by chunk index, for callers that send no `ChunkResults`. */
+  ChunkS3Uris?: string[];
   /** S3 URI of the planDir's audio artifact if the composition has audio; `null` otherwise. */
   AudioS3Uri: string | null;
   /** Final output S3 URI (`s3://bucket/key.mp4`). */
@@ -120,7 +120,7 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
-  ChunkResults?: Pick<RenderChunkLambdaResult, "CaptureMode">[];
+  ChunkResults?: Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "CaptureMode">[];
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
   PlanV2ArtifactS3Prefix: string;

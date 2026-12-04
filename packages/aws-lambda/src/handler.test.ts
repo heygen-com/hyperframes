@@ -713,9 +713,12 @@ describe("handler dispatch", () => {
     if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
       throw new Error("expected v2");
     const assemble = (
-      chunkS3Uris: string[],
+      chunkS3Uris: string[] | undefined,
       audioS3Uri: string | null = null,
-      chunkResults?: { CaptureMode?: "beginframe" | "screenshot" | "drawelement" }[],
+      chunkResults?: {
+        ChunkS3Uri?: string;
+        CaptureMode?: "beginframe" | "screenshot" | "drawelement";
+      }[],
     ) =>
       handler(
         {
@@ -769,8 +772,8 @@ describe("handler dispatch", () => {
       "s3://bucket/renders/f/chunks/0001.mp4",
     ];
     const results = [
-      { CaptureMode: "beginframe" as const },
-      { CaptureMode: "screenshot" as const },
+      { ChunkS3Uri: chunks[0], CaptureMode: "beginframe" as const },
+      { ChunkS3Uri: chunks[1], CaptureMode: "screenshot" as const },
     ];
     await expect(assemble(chunks, null, results)).rejects.toMatchObject({
       name: "MixedCaptureModesError",
@@ -786,11 +789,39 @@ describe("handler dispatch", () => {
       "s3://bucket/renders/f/chunks/0000.mp4",
       "s3://bucket/renders/f/chunks/0001.mp4",
     ];
-    const refusal = await assemble(chunks, null, [{}, { CaptureMode: "beginframe" }]).catch(
-      (error: unknown) => error,
-    );
+    const records = [
+      { ChunkS3Uri: chunks[0] },
+      { ChunkS3Uri: chunks[1], CaptureMode: "beginframe" as const },
+    ];
+    const refusal = await assemble(chunks, null, records).catch((error: unknown) => error);
     expect(refusal).not.toMatchObject({ name: "MixedCaptureModesError" });
     expect(s3.ops.length).toBeGreaterThan(opsBefore);
+  });
+
+  const namedChunks = [
+    { ChunkS3Uri: "s3://bucket/renders/f/chunks/0000-a1.mp4", CaptureMode: "beginframe" as const },
+    { ChunkS3Uri: "s3://bucket/renders/f/chunks/0001-b2.mp4", CaptureMode: "beginframe" as const },
+  ];
+
+  it("reads the chunk objects its checked records name, in their order, when it gets only records", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    await assemble(undefined, null, namedChunks).catch(() => undefined);
+    const read = s3.ops
+      .slice(opsBefore)
+      .map((operation) => operation.uri)
+      .filter((uri) => uri.includes("/chunks/"));
+    expect([...new Set(read)]).toEqual(namedChunks.map((chunk) => chunk.ChunkS3Uri));
+  });
+
+  it("refuses, without reading a chunk, chunk URIs that differ from its checked records", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const swapped = [namedChunks[1]!.ChunkS3Uri, namedChunks[0]!.ChunkS3Uri];
+    await expect(assemble(swapped, null, namedChunks)).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+    expect(s3.ops.length).toBe(opsBefore);
   });
 
   it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)(

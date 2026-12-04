@@ -48,6 +48,7 @@ import {
   cfrEncodeArgs,
   cfrRateControlArgs,
 } from "./assemble.js";
+import { assembleV2 } from "./planV2Execution.js";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import type { DistributedFormat } from "./shared.js";
 import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
@@ -347,6 +348,24 @@ describe("assertChunksShareCaptureMode", () => {
 
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
+
+  it("reports a cancel through the v2 entry point before it reads the plan", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("render cancelled"));
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4"], join(runRoot, "never.mp4"), {
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow("render cancelled");
+  });
+
+  it("refuses mixed chunk modes through the v2 entry point before it reads the plan", async () => {
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+  });
 
   it("reports a cancel that came first, not the chunks' mixed modes", async () => {
     const controller = new AbortController();

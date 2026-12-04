@@ -126,7 +126,7 @@ export async function handler(event: LambdaEvent, deps?: HandlerDeps): Promise<L
   if ((event as { Action?: unknown }).Action === "stitchParts") {
     return await handleStitchParts(event as StitchPartsEvent, deps);
   }
-  const unwrapped = unwrapEvent(event);
+  const unwrapped = withChunkUris(unwrapEvent(event));
   validatePlanProtocolShape(unwrapped);
   validateEventS3Uris(unwrapped);
   primeRuntimeEnv();
@@ -207,6 +207,29 @@ function normalizeTerminalErrorName(error: unknown): void {
 // configurations and prevents infinite loops on malformed input.
 const MAX_ENVELOPE_DEPTH = 4;
 
+/** An assemble event with the chunk list it joins: named by its checked records, else an older caller's URIs. */
+type ResolvedAssembleEvent = AssembleEvent & { ChunkS3Uris: string[] };
+type HandlerEvent = PlanEvent | AudioEvent | RenderChunkEvent | ResolvedAssembleEvent;
+
+function withChunkUris(
+  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
+): HandlerEvent {
+  if (event.Action !== "assemble") return event;
+  const named = event.ChunkResults?.map((chunk) => chunk?.ChunkS3Uri);
+  if (named === undefined) return { ...event, ChunkS3Uris: event.ChunkS3Uris ?? [] };
+  const given = event.ChunkS3Uris;
+  const agrees =
+    !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
+  if (!agrees || !named.every((uri): uri is string => typeof uri === "string")) {
+    const error = new Error(
+      "[handler] assemble chunk URIs differ from the chunk results they come from",
+    );
+    error.name = "CHUNK_RESULTS_MISMATCH";
+    throw error;
+  }
+  return { ...event, ChunkS3Uris: named };
+}
+
 export function unwrapEvent(
   event: LambdaEvent,
 ): PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent {
@@ -240,9 +263,7 @@ function isLambdaAction(value: string): value is LambdaAction {
 // This is the single fail-closed boundary for the wire union. Keeping all
 // forbidden locator combinations together makes mixed-protocol input auditable.
 // fallow-ignore-next-line complexity
-function validatePlanProtocolShape(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): void {
+function validatePlanProtocolShape(event: HandlerEvent): void {
   const raw = event as unknown as Record<string, unknown>;
   const protocol = raw.PlanProtocol;
   if (protocol !== undefined && protocol !== "v2") {
@@ -286,9 +307,7 @@ function logEvent(payload: Record<string, unknown>): void {
  */
 // Keep event variants together so logs share one redaction and summarization boundary.
 // fallow-ignore-next-line complexity
-function summarizeEvent(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): Record<string, unknown> {
+function summarizeEvent(event: HandlerEvent): Record<string, unknown> {
   switch (event.Action) {
     case "plan":
       return {
@@ -654,7 +673,7 @@ async function uploadChunkOutput(
 // keeping the steps local makes its temporary-storage ownership explicit.
 // fallow-ignore-next-line complexity
 async function handleAssemble(
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
   assertChunksShareCaptureMode(event.ChunkResults?.map((chunk) => chunk.CaptureMode));
@@ -723,7 +742,7 @@ async function handleAssemble(
 }
 async function stitchChunksInS3(
   s3: S3Client,
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   plan: PlanV2Manifest,
   started: number,
   lambda?: LambdaClient,
@@ -892,9 +911,7 @@ async function downloadChunkObjects(
 /** Collect every S3 URI that the handler will touch for a given event. */
 // This is an exhaustive event-union projection used only for safe log summaries.
 // fallow-ignore-next-line complexity
-function getEventS3Uris(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): string[] {
+function getEventS3Uris(event: HandlerEvent): string[] {
   switch (event.Action) {
     case "plan":
     case "audio":
@@ -967,9 +984,7 @@ async function handleStitchParts(
  * Skipped when `HYPERFRAMES_RENDER_BUCKET` is unset so existing deployments
  * without the env var continue to work.
  */
-function validateEventS3Uris(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): void {
+function validateEventS3Uris(event: HandlerEvent): void {
   assertAllowedBuckets(getEventS3Uris(event));
 }
 

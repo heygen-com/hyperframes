@@ -156,8 +156,7 @@ export async function assemble(
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
-  options?.abortSignal?.throwIfAborted();
-  assertChunksShareCaptureMode(options?.chunkCaptureModes);
+  assertAssembleMayStart(options);
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();
@@ -239,6 +238,15 @@ export async function assemble(
 }
 
 /** Frames captured in different modes do not match, so one output never joins them. */
+/** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
+export function assertAssembleMayStart(options?: {
+  abortSignal?: AbortSignal;
+  chunkCaptureModes?: readonly (string | null | undefined)[];
+}): void {
+  options?.abortSignal?.throwIfAborted();
+  assertChunksShareCaptureMode(options?.chunkCaptureModes);
+}
+
 export function assertChunksShareCaptureMode(
   modes: readonly (string | null | undefined)[] = [],
 ): void {

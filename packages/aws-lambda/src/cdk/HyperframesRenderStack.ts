@@ -378,7 +378,6 @@ export class HyperframesRenderStack extends Construct {
         "PlanV2ManifestS3Uri.$": "$.Plan.PlanV2ManifestS3Uri",
         "PlanV2ArtifactS3Prefix.$": "$.Plan.PlanV2ArtifactS3Prefix",
         "PlanHash.$": "$.Plan.PlanHash",
-        "ChunkS3Uris.$": "$.Render.Chunks[*].ChunkS3Uri",
         "ChunkResults.$": "$.Render.Chunks",
         "AudioS3Uri.$": "$.Render.Audio.AudioS3Uri",
         "OutputS3Uri.$": "$.OutputS3Uri",

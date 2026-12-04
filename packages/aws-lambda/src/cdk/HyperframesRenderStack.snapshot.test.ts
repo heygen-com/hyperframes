@@ -316,7 +316,7 @@ describe("HyperframesRenderStack — snapshot", () => {
         "SeparateAudio.$": "$.Payload.SeparateAudio",
       });
       expect(sentPayload(definition.States.AssembleV2)).toMatchObject({
-        "ChunkS3Uris.$": "$.Render.Chunks[*].ChunkS3Uri",
+        "ChunkResults.$": "$.Render.Chunks",
       });
     }
   });
@@ -476,6 +476,44 @@ describe("HyperframesRenderStack — snapshot", () => {
       const assemble = sentPayload(requireRecord(v2.AssembleV2, "AssembleV2 state"));
       expect(assemble["ChunkResults.$"]).toBe("$.Render.Chunks");
       expect(JSON.stringify(assemble)).not.toContain("CaptureMode");
+    }
+  });
+
+  it("fits the assemble input for 256 chunks with long keys under the 256 KiB task limit, in CDK and SAM", () => {
+    const key = (name: string) => `s3://bucket/${"k".repeat(420)}/${name}`;
+    const state = {
+      Plan: {
+        PlanV2ManifestS3Uri: key("plan.json"),
+        PlanV2ArtifactS3Prefix: key("plan/"),
+        PlanHash: "f".repeat(64),
+        Format: "mp4",
+      },
+      Render: {
+        Chunks: Array.from({ length: 256 }, (_, index) => ({
+          Action: "renderChunk",
+          ChunkS3Uri: key(`chunks/${String(index).padStart(4, "0")}-0123456789ab.mp4`),
+          ChunkIndex: index,
+          Sha256: "e".repeat(64),
+          FramesEncoded: 240,
+          CaptureMode: "beginframe",
+          DurationMs: 123456,
+        })),
+        Audio: { AudioS3Uri: key("audio.aac") },
+      },
+      OutputS3Uri: key("output.mp4"),
+    };
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const payload = sentPayload(
+        requireRecord(getV2TaskStates(definition).AssembleV2, "AssembleV2"),
+      );
+      const input = Object.fromEntries(
+        Object.entries(payload).map(([field, value]) =>
+          field.endsWith(".$")
+            ? [field.slice(0, -2), atPath(state, String(value))]
+            : [field, value],
+        ),
+      );
+      expect(Buffer.byteLength(JSON.stringify(input))).toBeLessThan(262_144);
     }
   });
 
@@ -728,6 +766,18 @@ function sentPayload(state: unknown): Record<string, unknown> {
         : [key, value],
     ),
   );
+}
+
+/** A Step Functions path such as `$.Render.Chunks[*].ChunkS3Uri`, read from `state`. */
+function atPath(state: unknown, path: string): unknown {
+  return path
+    .slice(2)
+    .split(".")
+    .reduce<unknown>((value, step) => {
+      const read = (from: unknown, name: string) => (isRecord(from) ? from[name] : undefined);
+      if (Array.isArray(value)) return value.map((item) => read(item, step));
+      return step.endsWith("[*]") ? read(value, step.slice(0, -3)) : read(value, step);
+    }, state);
 }
 
 /** The state named `name` in one of the v2 Parallel's branches. */
