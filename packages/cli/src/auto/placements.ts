@@ -1,17 +1,13 @@
 // The rows of a plan or a fit, read and checked against the library and the clip: what a model wrote is never trusted as is.
-import { type Clip } from "./clip.js";
 import { Refused } from "./refused.js";
-import { compose, ComposeError } from "./compose.js";
 import { defaultsOf } from "./defaults.js";
 import { isObject, type Json, type JsonObject, listOf, numberText } from "./json.js";
 import { type Effect, holds, reads } from "./library.js";
-import { PAGE_LEFT } from "./pageText.js";
 import { valuesWrong } from "./paramCheck.js";
 import { lastsWithin, onGrid } from "./grid.js";
 import { mixed, type Placed, planWrong } from "./plan.js";
 import { noFingers } from "./said.js";
 import { captionPicks, styleWrong, wordsIn } from "./preset.js";
-import { SoundError } from "./sounds.js";
 import type { Work } from "./work.js";
 
 export const MATTE = "matte.webm";
@@ -160,48 +156,4 @@ export function told(effect: Effect, notes: string[]): string[] {
     if (note && !note.startsWith("this clip has no sound")) out.push(note);
   }
   return out;
-}
-
-/** What compose says of the words and values, with nothing tracked or cut out: the template's own words that are left,
- * slots it does not read, and values it refuses. */
-export function check(p: Placed, clip: Clip): string[] {
-  const effect = p.effect;
-  const emptied = [
-    ...Object.entries(p.params)
-      .filter(([key, value]) => value === null && holds(effect, key))
-      .map(
-        ([key]) =>
-          `${key} holds several values, so null stops the template's script: leave it out, or set its parts`,
-      ),
-    ...Object.keys(p.slots)
-      .filter((key) => holds(effect, key))
-      .map(
-        (key) =>
-          `${key} holds several values, so a text slot of that name stops the template's script: set its parts in params (such as ${key}.text) and leave the slot out`,
-      ),
-  ];
-  try {
-    const made = compose(
-      effect,
-      {
-        path: "clip.mp4",
-        seconds: Math.round((p.end - p.start) * 1000) / 1000,
-        width: clip.width,
-        height: clip.height,
-        sourceIn: p.start,
-        ...(effect.slots.includes("main_matte") ? { matte: MATTE } : {}),
-      },
-      p.slots,
-      p.params,
-    );
-    return [
-      ...emptied,
-      ...told(effect, made.notes).filter(
-        (n) => n.startsWith(LEFT) || n.startsWith(PAGE_LEFT) || n.startsWith("slot "),
-      ),
-    ];
-  } catch (err) {
-    if (err instanceof ComposeError || err instanceof SoundError) return [err.message];
-    throw err;
-  }
 }

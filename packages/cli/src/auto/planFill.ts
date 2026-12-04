@@ -204,6 +204,46 @@ export function titleRow(
   return null;
 }
 
+function punchIn(fill: Fill, from: number, to: number, word: Word): JsonObject | null {
+  if (!fill.allowed.get(PUNCH)) return null;
+  const at = Math.max(from, word.start - LEAD);
+  const end = onGrid(Math.min(to, at + PUNCH_SECONDS));
+  return end && end <= OPENING_S + 1e-3
+    ? { effect: PUNCH, start: onGrid(at), end, slots: {} }
+    : null;
+}
+
+function freeUntil(from: number, rows: JsonObject[], fill: Fill): number {
+  const next = rows.find((r) => Number(r.start) > from);
+  const cut = fill.shots.find((t) => t > from + 0.1);
+  return Math.min(Number(next?.start ?? fill.seconds), cut ?? fill.seconds);
+}
+
+const wordIn = (fill: Fill, key: number[][], from: number, to: number): Word | undefined =>
+  keyWordIn(fill.words, key, from, to) ?? fill.words.find((w) => w.start >= from && w.start < to);
+
+function putBack(
+  gone: JsonObject,
+  rows: JsonObject[],
+  fill: Fill,
+  effects: Effect[],
+  key: number[][],
+): { row: JsonObject | null; said: string } {
+  const from = Number(gone.start);
+  const to = freeUntil(from, rows, fill);
+  if (rows.some((r) => Number(r.start) < to && Number(r.end) > from))
+    return { row: null, said: "" };
+  const word = wordIn(fill, key, from, to);
+  if (!word) return { row: null, said: `${from} to ${to} s left empty: nothing is said there` };
+  const used = new Set(rows.map((r) => String(r.effect)));
+  const punched = punchIn(fill, from, to, word);
+  const titled = () => titleRow(from, to, word, fill.words, effects, used);
+  const row =
+    fillKindAt(besides(rows), from) === "punch" ? (punched ?? titled()) : (titled() ?? punched);
+  if (!row) return { row: null, said: `${from} to ${to} s left empty: no title fits` };
+  return { row, said: `${from} to ${to} s: ${String(row.effect)} on "${word.text}" in its place` };
+}
+
 /** The plan with at most `MOST_CUTOUTS` effects waiting on a cut-out, each taken out put back as a title on
  * its seconds' own words or a punch-in the opening's cut-out can carry, the kinds taking turns. */
 export function cutoutsPaced(given: JsonObject, fill: Fill): { given: JsonObject; said: string[] } {
@@ -219,40 +259,9 @@ export function cutoutsPaced(given: JsonObject, fill: Fill): { given: JsonObject
   const said = [...spaced.said];
   const effects = fill.shown.flatMap((id) => fill.allowed.get(id) ?? []);
   for (const gone of spaced.gone) {
-    const from = Number(gone.start);
-    const next = rows.find((r) => Number(r.start) > from);
-    const cut = fill.shots.find((t) => t > from + 0.1);
-    const to = Math.min(Number(next?.start ?? fill.seconds), cut ?? fill.seconds);
-    if (rows.some((r) => Number(r.start) < to && Number(r.end) > from)) continue;
-    const word =
-      keyWordIn(fill.words, key, from, to) ??
-      fill.words.find((w) => w.start >= from && w.start < to);
-    if (!word) {
-      said.push(`${from} to ${to} s left empty: nothing is said there`);
-      continue;
-    }
-    const used = new Set(rows.map((r) => String(r.effect)));
-    const punch = fill.allowed.get(PUNCH);
-    const punchEnd =
-      punch && onGrid(Math.min(to, Math.max(from, word.start - LEAD) + PUNCH_SECONDS));
-    const punched =
-      punch && punchEnd && punchEnd <= OPENING_S + 1e-3
-        ? {
-            effect: PUNCH,
-            start: onGrid(Math.max(from, word.start - LEAD)),
-            end: punchEnd,
-            slots: {},
-          }
-        : null;
-    const titled = () => titleRow(from, to, word, fill.words, effects, used);
-    const row =
-      fillKindAt(besides(rows), from) === "punch" ? (punched ?? titled()) : (titled() ?? punched);
-    if (!row) {
-      said.push(`${from} to ${to} s left empty: no title fits`);
-      continue;
-    }
-    rows = [...rows, row].sort((a, b) => Number(a.start) - Number(b.start));
-    said.push(`${from} to ${to} s: ${String(row.effect)} on "${word.text}" in its place`);
+    const put = putBack(gone, rows, fill, effects, key);
+    if (put.said) said.push(put.said);
+    if (put.row) rows = [...rows, put.row].sort((x, y) => Number(x.start) - Number(y.start));
   }
   return { given: { ...given, placements: rows }, said };
 }

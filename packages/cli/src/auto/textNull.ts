@@ -3,7 +3,6 @@ import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.j
 import { defaultsOf } from "./defaults.js";
 import type { Effect } from "./library.js";
 
-export const NO_MAIN = "its main words were left out";
 const NOTHING = /^(null|undefined)?$/i;
 
 /** Whether a value shows no words: null, empty, or the words a script prints for nothing. */

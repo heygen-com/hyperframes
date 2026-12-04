@@ -6,7 +6,7 @@ import { applied, brokenScripts, editedPage, editFile, type FitAnswer } from "./
 import { emptied1, inPlace, mergedInto, samplesLeft } from "./fit.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { madeLive } from "./layout.js";
-import { APPS } from "./library.js";
+import { APPS, type Effect } from "./library.js";
 import { inStyle, offStyle, type Placed } from "./plan.js";
 import { closingOf, partsOfWork } from "./parts.js";
 import { TIMED, valuesWrong } from "./paramCheck.js";
@@ -51,6 +51,43 @@ export function answerWrong(
   return valuesWrong(defaults, placed, {}, row.end - row.start);
 }
 
+type Given = { params: JsonObject; slots: JsonObject };
+
+const same = (a: Json | undefined, b: Json | undefined) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Text the edits changed is the model's own: only the template's sample words left as they were are emptied. */
+function untouchedBy(
+  page: string | undefined,
+  template: string | undefined,
+  defaults: JsonObject | null,
+): (name: string) => boolean {
+  if (!page || template === undefined) return () => true;
+  const edited = page !== template ? defaultsOf(page) : null;
+  return (name) => {
+    const own = defaults?.[name];
+    return same(own, edited?.[name] ?? own) && (typeof own !== "string" || page.includes(own));
+  };
+}
+
+const putBack = (to: JsonObject, from: JsonObject, name: string) => {
+  if (name in from) to[name] = from[name] ?? null;
+  else delete to[name];
+};
+
+function nulledUnlessEdited(
+  effect: Effect,
+  given: Given,
+  untouched: (name: string) => boolean,
+): Given {
+  const nulled = textNulled(effect, given);
+  for (const name of new Set([...Object.keys(nulled.params), ...Object.keys(nulled.slots)])) {
+    if (untouched(name)) continue;
+    putBack(nulled.params, given.params, name);
+    putBack(nulled.slots, given.slots, name);
+  }
+  return nulled;
+}
+
 /** A row's values as the fit gave them, put right by code: top values put in the template's objects, colours off the
  * style put in it, sample words left emptied, text slots left out nulled, and the logo on the last effect. */
 export async function filledRow(
@@ -67,29 +104,10 @@ export async function filledRow(
   let { params, slots } = inPlace(objectOf(fromOwnStart(given.params, row)), given.slots, defaults);
   const off = style && !APPS.has(row.effect) ? offStyle(style, params) : [];
   if (style && off.length) params = inStyle(style, params, off);
-  // Text the edits changed is the model's own: only the template's sample words left as they were are emptied.
-  const edited = page && effect && page !== effect.template ? defaultsOf(page) : null;
-  const same = (a: Json | undefined, b: Json | undefined) =>
-    JSON.stringify(a) === JSON.stringify(b);
-  const untouched = (name: string) =>
-    !page ||
-    !effect ||
-    (same(defaults?.[name], edited?.[name] ?? defaults?.[name]) &&
-      (typeof defaults?.[name] !== "string" || page.includes(defaults[name])));
+  const untouched = untouchedBy(page, effect?.template, defaults);
   const left = samplesLeft(params, slots, defaults).filter(([path]) => untouched(String(path[0])));
   if (left.length) params = emptied1(params, left);
-  if (effect) {
-    const was = { params, slots };
-    const nulled = textNulled(effect, { params, slots });
-    for (const name of new Set([...Object.keys(nulled.params), ...Object.keys(nulled.slots)])) {
-      if (untouched(name)) continue;
-      if (name in was.params) nulled.params[name] = was.params[name] ?? null;
-      else delete nulled.params[name];
-      if (name in was.slots) nulled.slots[name] = was.slots[name] ?? null;
-      else delete nulled.slots[name];
-    }
-    ({ params, slots } = nulled);
-  }
+  if (effect) ({ params, slots } = nulledUnlessEdited(effect, { params, slots }, untouched));
   return {
     effect: row.effect,
     start: row.start,
