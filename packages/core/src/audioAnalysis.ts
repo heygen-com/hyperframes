@@ -327,10 +327,18 @@ function isOnsetPeak(
   return value >= sum / count + 0.05 * top;
 }
 
+function maxInArray(values: readonly number[], initial: number): number {
+  let max = initial;
+  for (let i = 0; i < values.length; i++) {
+    max = Math.max(max, values[i]!);
+  }
+  return max;
+}
+
 export function onsets(signal: AudioSignal, options: OnsetOptions = {}): Onsets {
   const { method = "spectral-flux", band, threshold = 0.1, minGapMs = 30, hopMs = 5 } = options;
   const curve = noveltyCurve(signal, method, hopMs, band);
-  const top = Math.max(0, ...curve);
+  const top = maxInArray(curve, 0);
   if (top <= 0) return { method, events: [] };
   const gap = Math.max(1, Math.round(minGapMs / hopMs));
   const context = Math.max(gap, Math.round(100 / hopMs));
@@ -525,7 +533,9 @@ export function loudness(signal: AudioSignal): Loudness {
     }
   return {
     lufsIntegrated,
-    lufsShortTermMax: shortTerm.length ? Math.round(Math.max(...shortTerm) * 10) / 10 : null,
+    lufsShortTermMax: shortTerm.length
+      ? Math.round(maxInArray(shortTerm, Number.NEGATIVE_INFINITY) * 10) / 10
+      : null,
     samplePeakDb: Math.round(toDb(samplePeak) * 10) / 10,
     truePeakDb: Math.round(toDb(Math.max(0, ...signal.channels.map(truePeak))) * 10) / 10,
     clipping: { count, firstAt },
