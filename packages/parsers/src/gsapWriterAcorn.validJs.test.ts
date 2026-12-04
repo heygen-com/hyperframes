@@ -8,6 +8,7 @@ import {
   removePropertyFromAnimation,
   setArcPathInScript,
   updateAnimationInScript,
+  updateKeyframeInScript,
 } from "./gsapWriterAcorn.js";
 
 const timeline = `const tl = gsap.timeline({ paused: true });\n`;
@@ -190,6 +191,61 @@ describe("GSAP writer keeps valid timelines valid", () => {
     const [[, , vars]] = timelineCalls(out) as [[string, string, Record<string, unknown>]];
     expect(vars).toMatchObject({ opacity: 0.5, motionPath: expect.anything() });
     expect(Object.keys(vars)).not.toContain("x");
+  });
+
+  it("keeps a grouped position it reads back when it changes the duration", () => {
+    const script = `${timeline}let ticks = 0;\ntl.to("#a", { x: 10, duration: 1 }, (ticks++, 2));`;
+    const out = update(`let ticks = 0;\ntl.to("#a", { x: 10, duration: 1 }, (ticks++, 2));`, {
+      duration: 3,
+      position: onlyTween(script).position,
+    });
+    expect(timelineCalls(out)).toEqual([["to", "#a", { x: 10, duration: 3 }, 2]]);
+  });
+
+  it("keeps a grouped keyframe value it carries over in an ease-only keyframe edit", () => {
+    const tween = `let ticks = 0;\ntl.to("#a", { keyframes: { "0%": { x: (ticks++, 10), y: 0 }, "100%": { x: 20, y: 0 } }, duration: 1 }, 0);`;
+    const script = timeline + tween;
+    const anim = onlyTween(script);
+    const out = updateKeyframeInScript(
+      script,
+      anim.id,
+      0,
+      anim.keyframes!.keyframes[0]!.properties,
+      "none",
+    );
+    compiles(out);
+    const [[, , vars]] = timelineCalls(out) as [
+      [string, string, { keyframes: Record<string, unknown> }],
+    ];
+    expect(vars.keyframes["0%"]).toEqual({ x: 10, y: 0, ease: "none" });
+  });
+
+  it("keeps a grouped endpoint when it converts a tween to keyframes", () => {
+    const script = `${timeline}let ticks = 0;\ntl.to("#a", { x: (ticks++, 10), duration: 1 }, 0);`;
+    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
+    compiles(out);
+    const [[, , vars]] = timelineCalls(out) as [
+      [string, string, { keyframes: Record<string, { x?: unknown }> }],
+    ];
+    expect(Object.values(vars.keyframes).map((frame) => frame.x)).toContain(10);
+  });
+
+  it.each([
+    ["between x and y", "{ x: 100, ...rest, y: 50 }"],
+    ["before x and y", "{ ...rest, x: 100, y: 50 }"],
+    ["after x and y", "{ x: 100, y: 50, ...rest }"],
+  ])("lets the arc path it adds win over a spread %s that holds its own", (_label, vars) => {
+    const script = `${timeline}const rest = { opacity: 0.5, motionPath: { path: [{ x: 20, y: 20 }] } };\ntl.to("#a", ${vars}, 0);`;
+    const out = setArcPathInScript(script, onlyTween(script).id, {
+      enabled: true,
+      autoRotate: false,
+      segments: [],
+    });
+    const [[, , arcVars]] = timelineCalls(out) as [
+      [string, string, { opacity: number; motionPath: { path: { x: number; y: number }[] } }],
+    ];
+    expect(arcVars.opacity).toBe(0.5);
+    expect(arcVars.motionPath.path.at(-1)).toEqual({ x: 100, y: 50 });
   });
 
   it("removes a keyframe in parentheses from an array of keyframes", () => {

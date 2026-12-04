@@ -22,6 +22,7 @@ import {
   buildMotionPathObjectCode,
   mergePercentageKeyframes,
   plainPercentKey,
+  rawValueCode,
   scriptJson,
   tweenMethodCode,
 } from "./gsapSerialize.js";
@@ -60,7 +61,7 @@ type Node = any;
 // Object]", so keep this richer JSON fallback for that path. Keyframe values are
 // always number|string and use the shared serializeValue (recast parity).
 function valueToCode(value: unknown): string {
-  if (typeof value === "string" && value.startsWith("__raw:")) return value.slice(6);
+  if (typeof value === "string" && value.startsWith("__raw:")) return rawValueCode(value.slice(6));
   if (typeof value === "string") return scriptJson(value);
   if (typeof value === "number") return Number.isNaN(value) ? "0" : String(value);
   if (typeof value === "boolean") return String(value);
@@ -2418,13 +2419,17 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Attached to the `{` itself: an x/y removal can start right after it and would drop text attached there.
-  const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
-    const k = isObjectProperty(p) ? propKeyName(p) : undefined;
-    return k !== "x" && k !== "y";
-  });
-  const sep = survivesRemoval ? ", " : "";
-  ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
+  // After the last spread, so the new path wins over one inside it; else on the `{`, where no x/y removal reaches.
+  const lastSpread = (vars.properties ?? []).findLast((p: Node) => p.type === "SpreadElement");
+  if (lastSpread) {
+    ms.appendLeft(lastSpread.end, `, motionPath: ${motionPathCode}`);
+  } else {
+    const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
+      const k = isObjectProperty(p) ? propKeyName(p) : undefined;
+      return k !== "x" && k !== "y";
+    });
+    ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${survivesRemoval ? ", " : ""}`);
+  }
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
   removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
   return true;

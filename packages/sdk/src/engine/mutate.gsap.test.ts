@@ -426,6 +426,19 @@ describe("setGsapKeyframe", () => {
     expect(newScript).toContain('"0%"');
     expect(newScript).toContain("opacity: 0");
   });
+
+  it("ease-only update keeps a grouped value the keyframe carries over valid", () => {
+    const parsed = fresh(KF_SCRIPT.replace('"0%": { opacity: 0 }', '"0%": { opacity: (0, 0.2) }'));
+    const result = applyOp(parsed, {
+      type: "setGsapKeyframe",
+      animationId: `[data-hf-id="hf-box"]-to-0-visual`,
+      keyframeIndex: 0,
+      ease: "power2.out",
+    });
+    const newScript = String(result.forward[0]?.value ?? "");
+    expect(() => new Function("gsap", "window", newScript)).not.toThrow();
+    expect(newScript).toContain("opacity: (0, 0.2)");
+  });
 });
 
 describe("removeGsapKeyframe", () => {

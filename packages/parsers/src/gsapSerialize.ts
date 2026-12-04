@@ -6,6 +6,7 @@
  * isomorphic core layer that the barrel and browser code depend on. AST
  * parsing of GSAP source lives in the Node-only `./gsapParser` module.
  */
+import { parseExpressionAt } from "acorn";
 import type { Keyframe, KeyframeProperties, ValidationResult } from "./types.js";
 import type { PropertyGroupName } from "./gsapConstants";
 
@@ -353,10 +354,19 @@ export function tweenMethodCode(method: string): GsapMethod {
   return method as GsapMethod;
 }
 
-export function serializeValue(value: unknown): string {
-  if (typeof value === "string" && value.startsWith("__raw:")) {
-    return value.slice(6);
+/** A raw source expression as code; a comma expression keeps its group, or its commas split the list around it. */
+export function rawValueCode(raw: string): string {
+  try {
+    if (parseExpressionAt(raw, 0, { ecmaVersion: "latest" }).type !== "SequenceExpression")
+      return raw;
+  } catch {
+    return raw;
   }
+  return `(${raw})`;
+}
+
+export function serializeValue(value: unknown): string {
+  if (typeof value === "string" && value.startsWith("__raw:")) return rawValueCode(value.slice(6));
   if (typeof value === "string") return scriptJson(value);
   return String(value);
 }
