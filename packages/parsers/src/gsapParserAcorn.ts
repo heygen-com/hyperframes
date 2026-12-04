@@ -13,6 +13,7 @@ import * as acornWalk from "acorn-walk";
 import type {
   ArcPathConfig,
   GsapAnimation,
+  GsapChildBeforeZero,
   GsapKeyframesData,
   GsapMethod,
   GsapPercentageKeyframe,
@@ -1750,7 +1751,7 @@ function resolveLabelPosition(
 
 /** Resolve a single tween's unresolved start time against the live cursor/labels. */
 function resolveAnimStart(
-  anim: Omit<GsapAnimation, "id">,
+  anim: Pick<GsapAnimation, "implicitPosition" | "position">,
   cursor: number,
   prevStart: number,
   labels: Map<string, number>,
@@ -1766,10 +1767,20 @@ function resolveAnimStart(
   return cursor;
 }
 
+/** A `tl.call()` or `tl.add()` child placed at an explicit position. */
+interface TimelineChildDef {
+  method: "call" | "add";
+  child: string;
+  position: string | number;
+  order: number;
+}
+
+// Returns the call() and add() children that start before 0. They don't move the cursor or "<".
 function resolveTimelinePositions(
   anims: Omit<GsapAnimation, "id">[],
   labelDefs: AddLabelDef[] = [],
-): void {
+  childDefs: TimelineChildDef[] = [],
+): GsapChildBeforeZero[] {
   let cursor = 0;
   let prevStart = 0;
   // Once a tween's start or duration is unknown, the timeline end is unknown:
@@ -1791,12 +1802,25 @@ function resolveTimelinePositions(
     labels.set(def.name, Math.max(0, value));
   };
 
+  const beforeZero: GsapChildBeforeZero[] = [];
+  let childIdx = 0;
+  const sortedChildren = [...childDefs].sort((a, b) => a.order - b.order);
+  const placeChildren = (upTo: number): void => {
+    while (childIdx < sortedChildren.length && sortedChildren[childIdx]!.order <= upTo) {
+      const { method, child, position } = sortedChildren[childIdx++]!;
+      if (!cursorKnown && typeof position !== "number") continue;
+      const start = resolveAnimStart({ position }, cursor, prevStart, labels);
+      if (start != null && start < 0) beforeZero.push({ method, child, position, start });
+    }
+  };
+
   anims.forEach((anim, i) => {
     // Apply any addLabel calls authored before this tween.
     while (labelIdx < sortedLabels.length && sortedLabels[labelIdx]!.order <= i) {
       defineLabel(sortedLabels[labelIdx]!);
       labelIdx++;
     }
+    placeChildren(i);
 
     // A global `gsap.set(...)` is off-timeline: applied once at load, not
     // sequenced on the master timeline. It has no position arg, so pin it to 0
@@ -1822,19 +1846,12 @@ function resolveTimelinePositions(
 
   // Any trailing addLabel calls (define for completeness; no tweens follow).
   while (labelIdx < sortedLabels.length) defineLabel(sortedLabels[labelIdx++]!);
+  placeChildren(Infinity);
+  return beforeZero;
 }
 
-/**
- * Collect `tl.addLabel(name, position)` calls and compute each one's `order` —
- * the count of tween calls that precede it in source order — so positions can
- * be interleaved against the sorted animation list in resolveTimelinePositions.
- */
-function collectAddLabelDefs(
-  ast: any,
-  ref: TimelineRef,
-  scope: ScopeBindings,
-  sortedCalls: TweenCallInfo[],
-): AddLabelDef[] {
+/** How many tween calls precede a timeline call in source order. */
+function tweensBefore(sortedCalls: TweenCallInfo[]): (node: any) => number {
   // Clones from the same expansion share __hfSiteStart (see tagTimelineCalls), so a
   // label and a sibling tween can tie on site; __hfOrder is the tie-break, matching
   // the source order tagTimelineCalls stamped them in.
@@ -1852,6 +1869,29 @@ function collectAddLabelDefs(
     if (site !== labelSite) return site > labelSite;
     return (order ?? -Infinity) > (labelOrder ?? -Infinity);
   };
+  return (node) => {
+    // Same coordinate space as callSiteStart: a call cloned into an inlined
+    // helper keeps the declaration's own offset unless tagTimelineCalls stamped it.
+    const labelStart: number | undefined = node.__hfSiteStart ?? node.callee.property?.start;
+    const labelOrder: number | undefined = node.__hfOrder;
+    if (labelStart === undefined) return sortedCalls.length;
+    const order = callKeys.findIndex((k) => comesAfter(k.site, k.order, labelStart, labelOrder));
+    return order === -1 ? sortedCalls.length : order;
+  };
+}
+
+/**
+ * Collect `tl.addLabel(name, position)` calls and compute each one's `order` —
+ * the count of tween calls that precede it in source order — so positions can
+ * be interleaved against the sorted animation list in resolveTimelinePositions.
+ */
+function collectAddLabelDefs(
+  ast: any,
+  ref: TimelineRef,
+  scope: ScopeBindings,
+  sortedCalls: TweenCallInfo[],
+): AddLabelDef[] {
+  const orderOf = tweensBefore(sortedCalls);
   const defs: AddLabelDef[] = [];
   acornWalk.simple(ast, {
     // fallow-ignore-next-line complexity
@@ -1874,16 +1914,33 @@ function collectAddLabelDefs(
       const posVal = resolveNode(node.arguments?.[1], scope);
       const position =
         typeof posVal === "number" || typeof posVal === "string" ? posVal : undefined;
-      // Same coordinate space as callSiteStart: a label cloned into an inlined
-      // helper keeps the declaration's own offset unless tagTimelineCalls stamped it.
-      const labelStart: number | undefined = node.__hfSiteStart ?? callee.property?.start;
-      const labelOrder: number | undefined = node.__hfOrder;
-      let order = sortedCalls.length;
-      if (labelStart !== undefined) {
-        order = callKeys.findIndex((k) => comesAfter(k.site, k.order, labelStart, labelOrder));
-        if (order === -1) order = sortedCalls.length;
-      }
-      defs.push({ name, position, order });
+      defs.push({ name, position, order: orderOf(node) });
+    },
+  });
+  return defs;
+}
+
+function collectTimelineChildDefs(
+  ast: any,
+  ref: TimelineRef,
+  scope: ScopeBindings,
+  sortedCalls: TweenCallInfo[],
+  script: string,
+): TimelineChildDef[] {
+  const orderOf = tweensBefore(sortedCalls);
+  const defs: TimelineChildDef[] = [];
+  acornWalk.simple(ast, {
+    CallExpression(node: any) {
+      const method = node.callee?.property?.name;
+      if (method !== "call" && method !== "add") return;
+      if (!isTimelineRootedCall(node, ref)) return;
+      const [childNode] = node.arguments ?? [];
+      // tl.add("name", position) adds a label, which never moves other children.
+      if (!childNode || typeof resolveNode(childNode, scope) === "string") return;
+      const position = resolveNode(node.arguments[method === "call" ? 2 : 1], scope);
+      if (typeof position !== "number" && typeof position !== "string") return;
+      const child = script.slice(childNode.start, childNode.end).replace(/\s+/g, " ");
+      defs.push({ method, child, position, order: orderOf(node) });
     },
   });
   return defs;
@@ -2037,11 +2094,13 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     }
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
+    const childrenBeforeZero: GsapChildBeforeZero[] = [];
     const rawAnims = readTimelineAnimations(
       { ast, script, scope, identifierBindings, targetBindings },
       ref,
       detection.defaults,
       true,
+      childrenBeforeZero,
     );
     const animations = assignStableIds(rawAnims);
 
@@ -2067,6 +2126,7 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     }
 
     const result: ParsedGsap = { animations, timelineVar, preamble, postamble };
+    if (childrenBeforeZero.length > 0) result.childrenBeforeZero = childrenBeforeZero;
     if (detection.timelineCount > 1) result.multipleTimelines = true;
     if (detection.timelineCount > 0 && detection.ref === null)
       result.unsupportedTimelinePattern = true;
@@ -2090,6 +2150,7 @@ export function readTimelineAnimations(
   ref: TimelineRef,
   defaults: TimelineDefaults | undefined,
   withGlobalSets: boolean,
+  childrenBeforeZero?: GsapChildBeforeZero[],
 ): Omit<GsapAnimation, "id">[] {
   const { ast, script, scope, identifierBindings, targetBindings } = context;
   const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
@@ -2103,7 +2164,15 @@ export function readTimelineAnimations(
   // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
   // enrichment; the write path keeps source untouched for round-trip parity).
   seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
-  resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
+  const childDefs = childrenBeforeZero
+    ? collectTimelineChildDefs(ast, ref, scope, calls, script)
+    : [];
+  const beforeZero = resolveTimelinePositions(
+    rawAnims,
+    collectAddLabelDefs(ast, ref, scope, calls),
+    childDefs,
+  );
+  childrenBeforeZero?.push(...beforeZero);
   // Honesty pass (read path only): make staggered collection tweens read as
   // real per-element motion instead of a flat no-op. Done after positions so
   // duration is settled; before ids so the annotation is part of the id.
