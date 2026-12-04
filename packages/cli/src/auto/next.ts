@@ -92,7 +92,7 @@ const OWN = new RegExp(
     String.raw`(?:asks|times|notes)\.jsonl`,
     String.raw`(?:brand|chosen|scene|here|plan|plan-ask|pick-ask|picked|mended|parts|filled|layout|report|loops|looked|look|look-ask|review|captions|captions-shown|captions-review|faces|auto-plan)\.json`,
     String.raw`start\.md|clip\.jpg|scan|made|snapshots|shots|(?:layout|loop|look|review|caption)-shots`,
-    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}\.jpg`,
+    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}(?:-look)?\.jpg`,
     String.raw`(?:book|layout|layout-ask|look|look-ask|again|again-ask)-${P}\.json|review-ask-\d+-${P}\.json`,
     String.raw`edit-${P}\.html|src-${P}\.mp4|cut-out-${P}|stand-in-${N}-${N}\.webm`,
   ].join("|")})$`,
