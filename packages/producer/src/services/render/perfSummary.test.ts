@@ -188,4 +188,9 @@ describe("withObservedCapture", () => {
     const fellBack = { captureMode: "screenshot" } as CapturePerfSummary;
     expect(withObservedCapture(capture, [fellBack]).captureMode).toBe("screenshot");
   });
+
+  it("reports the mode a failed capture's sessions ran, though no session returned perf", () => {
+    const capture = { forceScreenshot: false, captureMode: "beginframe" as const };
+    expect(withObservedCapture(capture, [], ["screenshot"]).captureMode).toBe("screenshot");
+  });
 });

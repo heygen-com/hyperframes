@@ -76,8 +76,9 @@ export class MixedCaptureModesError extends Error {
 export function observedCaptureMode(
   perfs: ReadonlyArray<CapturePerfSummary>,
   fallback: RenderCaptureObservability["captureMode"],
+  captured: Iterable<string> = [],
 ): RenderCaptureObservability["captureMode"] {
-  const modes = perfs.map((perf) => perf.captureMode);
+  const modes = [...perfs.map((perf) => perf.captureMode), ...captured];
   if (modes.includes("screenshot")) return "screenshot";
   return modes.includes("beginframe") ? "beginframe" : fallback;
 }
@@ -86,9 +87,10 @@ export function observedCaptureMode(
 export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
+  captured: Iterable<string> = [],
 ): RenderCaptureObservability {
   const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  const captureMode = observedCaptureMode(perfs, capture.captureMode);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode, captured);
   if (
     captureBeyondViewport === capture.captureBeyondViewport &&
     captureMode === capture.captureMode

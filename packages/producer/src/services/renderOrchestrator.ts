@@ -109,6 +109,7 @@ import {
   chromeMajorCeiling,
   scaleProtocolTimeoutForComposition,
   captureMemoryRetryWorkers,
+  CaptureFailure,
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
@@ -1414,6 +1415,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   dedupPerfs: CapturePerfSummary[];
   /** Mutated in place: the workers' page-error console lines, for the render's error count. */
   pageErrorLines?: string[];
+  /** Mutated in place: every mode a session captured in, failed attempts included, since their frames are kept. */
+  capturedModes?: Set<string>;
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
@@ -1505,6 +1508,12 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
+          for (const result of workerResults)
+            if (result.captureMode) options.capturedModes?.add(result.captureMode);
+        } catch (error) {
+          if (error instanceof CaptureFailure)
+            for (const mode of error.capturedModes) options.capturedModes?.add(mode);
+          throw error;
         } finally {
           await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir);
         }
@@ -3378,6 +3387,7 @@ async function executeRenderPipeline(input: {
   // the sub-timeline-wait outcome for a render that fails downstream of a
   // fail-fast (aggregated into the success-path perf summary below too).
   const dedupPerfs: CapturePerfSummary[] = [];
+  const capturedModes = new Set<string>();
   const layeredCaptureWarnings: CaptureWarning[] = [];
   const recordTransientRetryObservability = (): void => {
     const count = captureAttempts.filter((a) => a.reason === "transient-retry").length;
@@ -5534,6 +5544,7 @@ async function executeRenderPipeline(input: {
           completedSegments = new Set<number>();
           segmentManifest = emptySegmentManifest();
           dedupPerfs.length = 0;
+          capturedModes.clear();
           capturePlan = replanAfterFailure(capturePlan, {
             kind: mixedModes
               ? "mixed_capture_modes"
@@ -5923,6 +5934,7 @@ async function executeRenderPipeline(input: {
                 probeSession,
                 captureAttempts,
                 dedupPerfs,
+                capturedModes,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,
@@ -5972,6 +5984,7 @@ async function executeRenderPipeline(input: {
           mkdirSync(framesDir, { recursive: true });
           resetCaptureAttemptProgress(job);
           dedupPerfs.length = 0;
+          capturedModes.clear();
           cfg.useDrawElement = false;
           // Same shape as the streaming retry above: `runCaptureStage` was
           // passed the probe and threw before it could close it, so we must
@@ -6124,7 +6137,7 @@ async function executeRenderPipeline(input: {
     observability.checkpoint("pipeline", "artifact validated", { totalElapsedMs: totalElapsed });
     const observabilitySummary = observability.summary({
       lastBrowserConsole,
-      capture: withObservedCapture(captureObservability, dedupPerfs),
+      capture: withObservedCapture(captureObservability, dedupPerfs, capturedModes),
       initFallback: mergeWorkerInitObservability(dedupPerfs),
       extraction: extractionObservability,
       compositionHash,
@@ -6327,7 +6340,7 @@ async function executeRenderPipeline(input: {
     const failedStage = audioFailure === undefined ? job.currentStage || "pipeline" : AUDIO_STAGE;
     const observabilitySummary = observability.summary({
       lastBrowserConsole,
-      capture: withObservedCapture(captureObservability, dedupPerfs),
+      capture: withObservedCapture(captureObservability, dedupPerfs, capturedModes),
       initFallback: mergeWorkerInitObservability(dedupPerfs),
       extraction: extractionObservability,
       compositionHash,

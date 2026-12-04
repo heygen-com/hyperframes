@@ -113,6 +113,51 @@ describe("executeParallelCapture peer abort", () => {
     }
   });
 
+  it("names the mode of every worker that captured, so a retry that keeps their frames knows them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-failure-modes-"));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        const workerId = outputDir.endsWith("worker-0") ? 0 : 1;
+        // Worker 1's BeginFrame check failed, so its browser fell back to screenshot alone.
+        return {
+          workerId,
+          browserConsoleBuffer: [],
+          captureMode: workerId === 0 ? "beginframe" : "screenshot",
+        } as unknown as CaptureSession & { workerId: number };
+      }),
+      initializeSession: vi.fn().mockResolvedValue(undefined),
+      captureFrame: vi.fn(async (session: CaptureSession & { workerId: number }) => {
+        if (session.workerId === 1) throw new Error("Composition has zero duration.");
+        return { path: join(root, "frame_0.png") };
+      }),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn().mockResolvedValue(undefined),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 1 })),
+    }));
+
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [
+          { workerId: 0, startFrame: 0, endFrame: 1, outputDir: join(root, "worker-0") },
+          { workerId: 1, startFrame: 1, endFrame: 2, outputDir: join(root, "worker-1") },
+        ],
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+      );
+
+      await expect(result).rejects.toMatchObject({
+        name: "CaptureFailure",
+        capturedModes: ["beginframe", "screenshot"],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("hands the pool the failed worker's own page-error lines", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-worker-failure-lines-"));
     vi.doMock("./frameCapture.js", () => ({

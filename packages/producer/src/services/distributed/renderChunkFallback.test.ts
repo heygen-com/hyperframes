@@ -278,7 +278,7 @@ describe("beginFrameSessionNeedsScreenshotFallback", () => {
 });
 
 describe("a chunk whose workers launched in different capture modes", () => {
-  const mixed = [{ captureMode: "beginframe" }, { captureMode: "screenshot" }];
+  const mixed = ["beginframe", "screenshot"];
 
   it("is never mixed into one output: the whole chunk is captured again in screenshot mode", async () => {
     expect(() => observedChunkCaptureMode(mixed)).toThrow(MixedCaptureModesError);
@@ -288,9 +288,7 @@ describe("a chunk whose workers launched in different capture modes", () => {
       forceScreenshot: false,
       run: async (forceScreenshot) => {
         runs.push(forceScreenshot);
-        return observedChunkCaptureMode(
-          forceScreenshot ? [{ captureMode: "screenshot" }, { captureMode: "screenshot" }] : mixed,
-        );
+        return observedChunkCaptureMode(forceScreenshot ? ["screenshot", "screenshot"] : mixed);
       },
       resetForScreenshotRetry: () => {
         resets++;
@@ -310,11 +308,9 @@ describe("a chunk whose workers launched in different capture modes", () => {
   });
 
   it("accepts one mode and still rejects a chunk with no workers or an unknown mode", () => {
-    expect(
-      observedChunkCaptureMode([{ captureMode: "beginframe" }, { captureMode: "beginframe" }]),
-    ).toBe("beginframe");
+    expect(observedChunkCaptureMode(["beginframe", "beginframe"])).toBe("beginframe");
     expect(() => observedChunkCaptureMode([])).toThrow(/invalid mode/);
-    expect(() => observedChunkCaptureMode([{ captureMode: "gpu" }])).toThrow(/invalid mode/);
+    expect(() => observedChunkCaptureMode(["gpu"])).toThrow(/invalid mode/);
   });
 });
 
