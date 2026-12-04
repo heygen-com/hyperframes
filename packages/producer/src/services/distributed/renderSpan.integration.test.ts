@@ -151,7 +151,7 @@ describe("renderSpan", () => {
             chunkSize: 15,
             abortSignal: controller.signal,
           },
-          { startSeconds: 0 },
+          { startSeconds: 0, endSeconds: 0.4 },
           outputPath,
         ),
       ).rejects.toBeInstanceOf(RenderCancelledError);
