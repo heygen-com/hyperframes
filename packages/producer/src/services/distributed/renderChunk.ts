@@ -258,7 +258,6 @@ export function resolveChunkCaptureWorkers(
   return Math.max(machineSized, Math.floor(Math.min(maxCaptureWorkers, byFrames)));
 }
 
-/** One chunk's capture in a line: how many browsers it ran and why, and what a frame cost in wall time. */
 /**
  * What a chunk's capture stage reports on each of its notes. The two frame counts are read when a
  * note is written, so a "stage still running" note says how far the capture has got.
@@ -278,6 +277,7 @@ export function chunkCaptureObservationData(
   };
 }
 
+/** One chunk's capture in a line: how many browsers it ran and why, and what a frame cost in wall time. */
 export function chunkCaptureSizingLog(input: {
   chunkIndex: number;
   framesEncoded: number;
