@@ -5,9 +5,10 @@
 
 import { arch, platform, totalmem } from "node:os";
 import { fpsToNumber, type HfVfxCapture } from "@hyperframes/core";
-import { hostCpuCount, retainCapturePerf } from "@hyperframes/engine";
+import { CaptureFailure, hostCpuCount, retainCapturePerf } from "@hyperframes/engine";
 import type {
   CapturePerfSummary,
+  WorkerResult,
   StaticVerificationOutcome,
   SubTimelineWaitOutcome,
   WorkerSizing,
@@ -55,6 +56,43 @@ export function pushWorkerDedupPerfs(
   }
 }
 
+type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode">;
+
+/** One capture attempt's modes: of every session that initialised, and of the frames the attempt kept. */
+export class ObservedCaptureModes {
+  readonly sessions = new Set<string>();
+  readonly frames = new Set<string>();
+
+  session(mode: string | undefined): void {
+    if (mode) this.sessions.add(mode);
+  }
+
+  frame(mode: string | undefined): void {
+    if (!mode) return;
+    this.frames.add(mode);
+    this.sessions.add(mode);
+  }
+
+  /** The attempt's output was discarded; the next attempt starts with no modes. */
+  reset(): void {
+    this.sessions.clear();
+    this.frames.clear();
+  }
+
+  /** Adds a worker pool's modes, from its results or from the failure it threw. */
+  addPool(source: ReadonlyArray<WorkerModes> | unknown): void {
+    if (Array.isArray(source)) {
+      for (const result of source as ReadonlyArray<WorkerModes>) {
+        this.session(result.captureMode);
+        this.frame(result.frameCaptureMode);
+      }
+    } else if (source instanceof CaptureFailure) {
+      for (const mode of source.sessionModes) this.session(mode);
+      for (const mode of source.frameModes) this.frame(mode);
+    }
+  }
+}
+
 /** Beyond-viewport capture as the workers' sessions used it: on if any kept it, `fallback` when none reported. */
 export function capturedBeyondViewport(
   perfs: ReadonlyArray<CapturePerfSummary>,
@@ -64,13 +102,32 @@ export function capturedBeyondViewport(
   return used.length > 0 ? used.includes(true) : fallback;
 }
 
-/** The capture facts with beyond-viewport capture as the sessions used it, on every capture path. */
-export function withCapturedBeyondViewport(
+/** The capture mode `recorded` names (else the sessions' perf): screenshot if any fell back to it, else `fallback`. */
+export function observedCaptureMode(
+  perfs: ReadonlyArray<CapturePerfSummary>,
+  fallback: RenderCaptureObservability["captureMode"],
+  recorded: Iterable<string> = [],
+): RenderCaptureObservability["captureMode"] {
+  const named = [...recorded];
+  const modes = named.length > 0 ? named : perfs.map((perf) => perf.captureMode);
+  if (modes.includes("screenshot")) return "screenshot";
+  return modes.includes("beginframe") ? "beginframe" : fallback;
+}
+
+/** The capture facts as the workers' sessions ran them, on every capture path. */
+export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
+  recorded: Iterable<string> = [],
 ): RenderCaptureObservability {
-  const used = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  return used === undefined ? capture : { ...capture, captureBeyondViewport: used };
+  const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded);
+  if (
+    captureBeyondViewport === capture.captureBeyondViewport &&
+    captureMode === capture.captureMode
+  )
+    return capture;
+  return { ...capture, captureBeyondViewport, captureMode };
 }
 
 /** Adds each worker's page-error console lines to `sink`, once per distinct line. */

@@ -755,12 +755,17 @@ interface TimelineDefaults {
   durationUnresolved?: boolean;
 }
 
+function varsMayHideKeys(varsNode: any): boolean {
+  if (!varsNode) return false;
+  if (varsNode.type !== "ObjectExpression") return true;
+  return (varsNode.properties ?? []).some((p: any) => p.type === "SpreadElement");
+}
+
 /** True when the vars argument may carry a duration that static evaluation could not read. */
 function hasUnknownDuration(varsNode: any, scope: ScopeBindings): boolean {
   if (!varsNode) return false;
-  if (varsNode.type !== "ObjectExpression") return true;
+  if (varsMayHideKeys(varsNode)) return true;
   const props: any[] = varsNode.properties ?? [];
-  if (props.some((p) => p.type === "SpreadElement")) return true;
   const prop = props.find((p) => isObjectProperty(p) && propKeyName(p) === "duration");
   return prop !== undefined && typeof resolveNode(prop.value, scope) !== "number";
 }
@@ -1451,6 +1456,7 @@ function tweenCallToAnimation(
   if (keyframesData) anim.keyframes = keyframesData;
   if (motionPathResult) anim.arcPath = motionPathResult.arcPath;
   if (hasUnresolvedKeyframes) anim.hasUnresolvedKeyframes = true;
+  if (varsMayHideKeys(call.varsArg)) anim.hasUnresolvedVars = true;
   if (durationUnresolved) anim.durationUnresolved = true;
   if (selector === "__unresolved__") anim.hasUnresolvedSelector = true;
   if (call.selectorPartial) anim.hasPartialSelector = true;
