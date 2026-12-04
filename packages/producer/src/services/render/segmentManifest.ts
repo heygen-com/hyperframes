@@ -88,6 +88,8 @@ export interface SegmentPlanHashInput {
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
   captureMode: "screenshot" | "beginframe";
+  /** The plan forces screenshot capture, as the retry after a drawElement or mixed-mode failure does. */
+  forcedScreenshot: boolean;
 }
 
 const MANIFEST_FILENAME = "segments.json";
@@ -113,6 +115,7 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
     input.pageMotionBlur ?? "",
     input.captureQuality === undefined ? "" : String(input.captureQuality),
     input.captureMode,
+    input.forcedScreenshot ? "forced-screenshot" : "",
   ];
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");
   if (delivery.some((v) => v !== "")) ordered.push(...delivery.map(String));
@@ -157,7 +160,8 @@ const CAPTURE_MODES: Record<CaptureMode, true> = {
 };
 
 function hasCaptureMode(value: object, key: string): boolean {
-  return Object.hasOwn(CAPTURE_MODES, String(Reflect.get(value, key)));
+  const mode: unknown = Reflect.get(value, key);
+  return typeof mode === "string" && Object.hasOwn(CAPTURE_MODES, mode);
 }
 
 function isEntry(value: unknown): value is SegmentManifestEntry {
