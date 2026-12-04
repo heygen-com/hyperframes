@@ -78,6 +78,8 @@ export interface GsapAnimation {
   arcPath?: ArcPathConfig;
   /** True when the tween has a `keyframes` property that couldn't be statically resolved (dynamic). */
   hasUnresolvedKeyframes?: boolean;
+  /** True when the vars may hold keys the parser could not read: a spread, or not an object literal. */
+  hasUnresolvedVars?: boolean;
   /** True when the tween's target selector couldn't be statically resolved (dynamic). */
   hasUnresolvedSelector?: boolean;
   hasPartialSelector?: boolean;

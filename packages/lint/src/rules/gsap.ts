@@ -15,6 +15,8 @@ interface LintParsedGsap {
     duration?: number;
     ease?: string;
     extras?: Record<string, unknown>;
+    /** The vars may hold keys the parser could not read (a spread, or not an object literal). */
+    hasUnresolvedVars?: boolean;
     resolvedStart?: number;
     /** True for an off-timeline `gsap.set(...)` (applied once at load). */
     global?: boolean;
@@ -61,8 +63,8 @@ type GsapWindow = {
   propertyValues: Record<string, string | number>;
   fromPropertyValues?: Record<string, string | number>;
   overwriteAuto: boolean;
-  /** Explicit immediateRender option; undefined keeps the GSAP method default. */
-  immediateRender?: boolean;
+  /** Explicit immediateRender option; undefined keeps the GSAP method default; "unread" when set but not static. */
+  immediateRender?: boolean | "unread";
   method: string;
   /** True for an off-timeline `gsap.set(...)` (applied once at load). */
   global?: boolean;
@@ -118,6 +120,18 @@ function unwrapRaw(value: unknown): string | number | undefined {
   return code.replace(/^\s*["']|["']\s*$/g, "");
 }
 
+/** The tween's immediateRender as written: a literal, absent (GSAP's default), or "unread". */
+function readImmediateRender(
+  animation: LintParsedGsap["animations"][number],
+): boolean | "unread" | undefined {
+  const value = animation.extras?.immediateRender;
+  if (typeof value === "boolean") return value;
+  const code = unwrapRaw(value);
+  if (code === "true") return true;
+  if (code === "false") return false;
+  return value !== undefined || animation.hasUnresolvedVars ? "unread" : undefined;
+}
+
 function extrasNumber(value: unknown): number {
   const unwrapped = unwrapRaw(value);
   const numeric = typeof unwrapped === "number" ? unwrapped : Number(unwrapped);
@@ -167,7 +181,6 @@ async function extractGsapWindows(script: string): Promise<GsapWindow[]> {
     const cycleCount = infiniteRepeat ? 1 : repeat > 0 ? repeat + 1 : 1;
     const effectiveDuration =
       animation.method === "set" ? 0 : (animation.duration ?? 0) * cycleCount;
-    const immediateRender = unwrapRaw(animation.extras?.immediateRender);
     windows.push({
       targetSelector: animation.targetSelector,
       targetIdentity: animation.targetIdentity,
@@ -180,8 +193,7 @@ async function extractGsapWindows(script: string): Promise<GsapWindow[]> {
       propertyValues: animation.properties,
       fromPropertyValues: animation.fromProperties,
       overwriteAuto: unwrapRaw(animation.extras?.overwrite) === "auto",
-      immediateRender:
-        immediateRender === "true" ? true : immediateRender === "false" ? false : undefined,
+      immediateRender: readImmediateRender(animation),
       method: animation.method,
       global: animation.global,
       raw: synthesizeWindowRaw(parsed.timelineVar, animation),
@@ -1235,7 +1247,13 @@ export const gsapRules: LintRule<LintContext>[] = [
       // gsap_repeated_fromto_without_baseline
       const fromToWindowsBySelector = new Map<string, GsapWindow[]>();
       for (const win of gsapWindows) {
-        if (win.method !== "fromTo" || win.immediateRender === false) continue;
+        // Only a tween known to render at build time can strand its from-values.
+        if (
+          win.method !== "fromTo" ||
+          win.immediateRender === false ||
+          win.immediateRender === "unread"
+        )
+          continue;
         if (win.targetSelector === UNRESOLVED_TARGET) continue;
         const windows = fromToWindowsBySelector.get(win.targetSelector) ?? [];
         windows.push(win);
