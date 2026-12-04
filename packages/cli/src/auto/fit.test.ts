@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { defaultsOf } from "./fit.js";
+import { defaultsOf } from "./defaults.js";
 
 const page = (literal: string) =>
   `<div id="root"></div>\n<script>\n  const DEFAULTS = ${literal};\n  gsap.timeline();\n</script>`;

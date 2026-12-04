@@ -42,6 +42,7 @@ import { join } from "node:path";
 import {
   type CaptureOptions,
   extractVideoFramesRange,
+  resolveConfig,
   VideoSourceExtractionError,
 } from "@hyperframes/engine";
 import { HOST_CHROME_FAILURE_PATTERNS } from "./__test_utils__/hostChromeFailures.js";
@@ -64,6 +65,7 @@ import {
   chunkCaptureSizingLog,
   resolveChunkCaptureWorkers,
   resolveLockedVp9CpuUsed,
+  chunkEngineConfig,
   resolvePresetForLockedEncoder,
 } from "./renderChunk.js";
 
@@ -1482,5 +1484,18 @@ describe("extractDeferredVideoFramesForChunk", () => {
     }
     expect(caught).toBeInstanceOf(RenderChunkValidationError);
     expect((caught as RenderChunkValidationError).code).toBe(MISSING_PLAN_ARTIFACT);
+  });
+});
+
+describe("chunkEngineConfig", () => {
+  it("captures in the plan's mode, whatever the worker's own PRODUCER_WINDOWS_BEGINFRAME says", () => {
+    const optedInWorker = { ...resolveConfig(), windowsBeginFrame: true };
+    expect(chunkEngineConfig({ forceScreenshot: false }, optedInWorker).windowsBeginFrame).toBe(
+      false,
+    );
+    expect(
+      chunkEngineConfig({ forceScreenshot: false, windowsBeginFrame: true }, resolveConfig())
+        .windowsBeginFrame,
+    ).toBe(true);
   });
 });

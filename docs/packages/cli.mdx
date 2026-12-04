@@ -1748,6 +1748,12 @@ Each snapshot is a 1920×1080 PNG taken by bundling the project, serving it,
 launching headless Chrome, and seeking. Useful for visual verification while
 an agent builds, for example a [product or website video](/guides/product-launch-video).
 
+On Windows with Smart App Control (or an App Control policy) on, Windows can refuse to load the
+unsigned native library of [sharp](https://sharp.pixelplumbing.com/), which `snapshot` uses for its
+contact sheets. The frame PNGs are still written. The contact sheet and the `--against` pair sheets
+are skipped with a warning that names App Control. Smart App Control can't allow a single file, and
+signing the library is up to sharp.
+
 ### `keyframes`
 
 Show the GSAP, CSS, and Anime.js keyframes actually detected in a composition —
@@ -2095,15 +2101,20 @@ npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt 
 `presets/<id>/`. `run` reads the clip on your machine (words, stills, the
 head, shots, and the hands only where a chosen effect follows them), asks
 HeyGen's Auto service to choose and fit the effects, and sends the seconds that
-need you cut out to HeyGen. With `--look` it also looks at each effect as it
-plays and puts right what is broken; without it, that round is skipped. It uses your HeyGen login, like the other
+need you cut out to HeyGen. Each effect's layout is checked in a headless page
+and put right in code where it can be. Then each effect is fitted in a short
+loop, up to four rounds or a minute: the model edits its page, looks at frames
+of the film with what code measured in them, and says when it is done, or takes
+the effect off and its seconds are filled. A last step in code keeps words
+inside their box and the frame and takes off what is still wrong. `--no-look`
+skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
 cloud commands, and spends credits on your plan.
 
 With `--json`, `run` prints one event per line:
 
 | Event | When |
 | --- | --- |
-| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "look","message":"…"}` | a stage begins |
+| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "layout" \| "look","message":"…"}` | a stage begins |
 | `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
 | `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
 | `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
@@ -2120,9 +2131,10 @@ a folder that does not hold the work folder needs `--project <dir>`:
 | `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
 | `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
 | `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
-| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per effect |
-| `auto faults --work .hyperframes/auto/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit .hyperframes/auto/again-<id>.json` |
-| `auto finish --work .hyperframes/auto/` | `look.json`, if any | the `done` event |
+| `auto layout --work .hyperframes/auto/ [--no-look]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
+| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
+| `auto faults --work .hyperframes/auto/` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
+| `auto finish --work .hyperframes/auto/` | `look.json`, if `faults` was not run | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
@@ -2161,7 +2173,7 @@ The flags that come up most:
 | `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and MOV carry transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
 | `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. MOV always uses the fixed alpha-preserving ProRes 4444 profile. |
-| `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; upscaling requires an integer multiple. 720p→1440p and 4K→1440p work; 1080p→1440p is refused. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
+| `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; any scale works, so 720p, 1080p and 4K all render to 1440p. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
 | `--docker`          | off                           | Render inside Docker for [deterministic output](/concepts/determinism)                                                                             |
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
@@ -2209,6 +2221,12 @@ How it uses the machine, and when it gives up:
 | `--debug`                                                | off                                        | Keep intermediates and write diagnostics under the Producer `.debug` directory                                     |
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
+
+Source video is decoded on the processor, except on macOS, where VideoToolbox
+decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
+`PRODUCER_LINUX_NVDEC=true` decodes SDR sources without alpha with CUDA (`-hwaccel
+cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again on
+the processor.
 
 A local render brings in images, video, audio, fonts and CSS that the project
 references from outside its folder. It leaves out scripts from outside the
@@ -2314,14 +2332,22 @@ minute at 1080p30. Streaming is the default for single-worker mp4/mov renders
 **at any duration**: the old four-minute ceiling guarded an FFmpeg timeout that
 is now per-frame rather than whole-render, so it no longer applies.
 
-Multi-worker mp4/mov renders also stream where capture runs BeginFrame — Linux
-on the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. On
-macOS and Windows, multi-worker capture is screenshot-based and still writes
+Multi-worker mp4/mov renders also stream where capture runs BeginFrame on Linux:
+the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. Elsewhere,
+Windows with BeginFrame turned on included, multi-worker capture still writes
 frames to disk unless you opt in with `HF_CAPTURE_PARALLEL_STREAM=true`. That
 path now retries a stalled worker pool or a mid-stream encoder exit on a fresh
 screenshot session, dropping an interleaved render to one worker, instead of
 failing the render; it stays opt-in until its error rate matches the disk
 path's.
+
+On Windows, `PRODUCER_WINDOWS_BEGINFRAME=true` asks for BeginFrame capture with the
+bundled `chrome-headless-shell`, as on Linux. It is opt-in while it is measured on
+more GPUs and drivers. A render checks BeginFrame when the browser starts and falls
+back to screenshot capture if the browser refuses to start with it or the check
+fails, and the render summary names the path used. Supersampled renders and
+sub-frame motion blur capture by screenshot either way. A distributed render's
+plan records the setting, so every worker captures the same way.
 
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
@@ -2335,9 +2361,10 @@ stores frames too: free disk, render to mp4, or undo the switch.
 | Environment variable                             | Default | Effect                                                                                  |
 | ------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------- |
 | `PRODUCER_ENABLE_STREAMING_ENCODE`               | `true`  | `false` sends every render to the disk path                                             |
-| `HF_CAPTURE_PARALLEL_STREAM`                     | on for BeginFrame | `true` also streams multi-worker screenshot capture; `false` disables the router entirely |
+| `HF_CAPTURE_PARALLEL_STREAM`                     | on for Linux BeginFrame | `true` also streams other multi-worker capture; `false` disables the router entirely |
 | `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` | `false` | `true` restores the duration ceiling below                                              |
-| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless the flag above is `true`, including the `0` ("never") setting |
+| `PRODUCER_WINDOWS_BEGINFRAME`                    | `false` | `true` asks for BeginFrame capture on Windows, with screenshot capture as the fallback   |
+| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` is `true`, including the `0` ("never") setting |
 
 #### Segmented capture
 
@@ -3111,6 +3138,12 @@ long source fits. Media inside sub-compositions, looping clips, clips with
 `data-var-src` and files a script names keep their full length. A file no
 plain string names, such as one a script builds a path to or one picked through
 `--variables`, stays in the zip, as do animated GIFs inside sub-compositions.
+
+Under `--json`, each re-encode prints its progress on stderr as
+`{"event":"reencode_progress","file":…,"percent":…,"done_seconds":…,"total_seconds":…}`,
+once per whole percent, so a wrapper can tell a long encode from a stalled one. When the
+file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
+about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`

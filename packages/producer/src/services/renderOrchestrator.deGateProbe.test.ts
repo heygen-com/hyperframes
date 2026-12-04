@@ -30,6 +30,7 @@ const { RESOLVER_WORKERS, state, captureReached } = vi.hoisted(() => {
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/engine")>()),
+  resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
   assertConfiguredFfmpegBinariesExist: () => {},
   resolveBrowserGpuMode: async () => "hardware",
   createCaptureSession: async () => {

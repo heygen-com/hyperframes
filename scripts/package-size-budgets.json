@@ -5,14 +5,14 @@
   },
   "@hyperframes/cli": {
     "packed": 9132424,
-    "unpacked": 27395789
+    "unpacked": 29053811
   },
   "@hyperframes/core": {
     "packed": 2128159,
     "unpacked": 5455485
   },
   "@hyperframes/engine": {
-    "packed": 527892,
+    "packed": 560644,
     "unpacked": 1790000
   },
   "@hyperframes/gcp-cloud-run": {

@@ -40,13 +40,48 @@ export function g(value: number): string {
   return String(Number(value.toPrecision(6)));
 }
 
-/** The JSON in a model's answer, whatever is said around it. */
+// fallow-ignore-next-line complexity
+function wholeValues(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let from = -1;
+  let quoted = false;
+  let escaped = false;
+  for (let k = 0; k < text.length; k += 1) {
+    const c = text[k];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = depth > 0;
+    else if (c === "{" || c === "[") {
+      if (depth === 0) from = k;
+      depth += 1;
+    } else if ((c === "}" || c === "]") && depth > 0) {
+      depth -= 1;
+      if (depth === 0) out.push(text.slice(from, k + 1));
+    }
+  }
+  return out;
+}
+
+const ASIDE = 0.25;
+
+/** The JSON in a model's answer: the last whole value but a short aside ("see [1]"), in the last fenced block if any. */
 export function jsonIn(text: string): Json {
-  const body = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text;
-  const at = body.search(/[[{]/);
-  const last = Math.max(body.lastIndexOf("}"), body.lastIndexOf("]"));
-  if (at < 0 || last <= at) throw new Error("the answer holds no JSON");
-  return JSON.parse(body.slice(at, last + 1));
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1] ?? "");
+  const parsed: { value: Json; size: number }[] = [];
+  for (const one of wholeValues(fenced.at(-1) ?? text)) {
+    try {
+      parsed.push({ value: JSON.parse(one) as Json, size: one.length });
+    } catch {
+      // Brackets in prose that are not JSON.
+    }
+  }
+  const longest = Math.max(0, ...parsed.map((one) => one.size));
+  const last = findLast(parsed, (one) => one.size >= longest * ASIDE);
+  if (!last) throw new Error("the answer holds no JSON");
+  return last.value;
 }
 
 export function findLast<T>(list: readonly T[], test: (item: T) => boolean): T | undefined {

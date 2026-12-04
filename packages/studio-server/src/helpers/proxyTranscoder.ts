@@ -1396,7 +1396,7 @@ async function transcodeToCache(
         // No partial files: if anything above threw, remove what ffmpeg wrote under the temp name.
         await rm(tempPath, { force: true });
         pathsInUse.delete(target);
-        release();
+        await release();
       }
     } finally {
       pathsInUse.delete(checkedPath);

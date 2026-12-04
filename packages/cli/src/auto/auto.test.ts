@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -22,7 +22,6 @@ import { g, isObject, type Json, jsonIn, objectOf } from "./json.js";
 import { Work } from "./work.js";
 import { BodyReader } from "./body.js";
 import type { Effect } from "./library.js";
-import { faultOf } from "./look.js";
 import type { Motion } from "./motion.js";
 import { emptied, partsOf, type Placed } from "./plan.js";
 import { captionLayers, type CaptionPick, type Preset, styleWrong } from "./preset.js";
@@ -60,6 +59,24 @@ describe("jsonIn", () => {
   it("finds the JSON in an answer with words around it", () => {
     expect(jsonIn('Here it is:\n```json\n{"a": 1}\n```\nDone.')).toEqual({ a: 1 });
     expect(jsonIn('ok [{"x": 2}] thanks')).toEqual([{ x: 2 }]);
+  });
+
+  it("takes the answer a model wrote again after correcting itself, not both", () => {
+    const again =
+      '[{"effect":"pull-back-reveal","start":29.8,"end":34,"params":{"outAt":1.28,"backAt":3,"backDur":0.5,"request":"make videos people want to post","status":"Edit ready \u00b7 0:04","filename":"final-video.mp4","attachments":[],"placeholder":"","pick":1}}]\n\nCorrection: the output must follow the required shape, so here is the final answer.\n\n[{"params":{"outAt":1.28,"backAt":3,"backDur":0.5,"request":"make videos people want to post","status":"Edit ready \u00b7 0:04","filename":"final-video.mp4","attachments":[],"placeholder":"","pick":1},"slots":{"request":"make videos people want to post","attachments":[],"status":"Edit ready \u00b7 0:04","filename":"final-video.mp4","placeholder":""}}]';
+    expect(jsonIn(again)).toEqual([
+      expect.objectContaining({ slots: expect.objectContaining({ filename: "final-video.mp4" }) }),
+    ]);
+    const corrected =
+      '[{"params":{"count":"1","unit":"video","count_y":0.52,"count_size":0.16,"t_in":0.6,"t_count":0.63,"t_out":2.4},"slots":{"count":"1","unit":"video"}}]\n\nHmm, the clip never states a count of posts except "almost every day", so I\'m correcting this to a spoken number only if present. Final answer:\n\n[{"params":{"count":null,"unit":null,"t_in":0.6,"t_out":2.4},"slots":{"count":null,"unit":null}}]';
+    expect(jsonIn(corrected)).toEqual([
+      {
+        params: { count: null, unit: null, t_in: 0.6, t_out: 2.4 },
+        slots: { count: null, unit: null },
+      },
+    ]);
+    expect(jsonIn('```json\n{"a": 1}\n```\nFixed:\n```json\n{"a": 2}\n```')).toEqual({ a: 2 });
+    expect(jsonIn('[{"x": "a ] b"}] as asked (see [1])')).toEqual([{ x: "a ] b" }]);
   });
 
   it("throws when there is none", () => {
@@ -140,13 +157,6 @@ describe("cutOutQueue", () => {
     expect(queue.stuck("new")).toBe(false);
     now = 140_000;
     expect(queue.stuck("new")).toBe(false);
-  });
-});
-
-describe("faultOf", () => {
-  it("reads the look model's answer", () => {
-    expect(faultOf({ fault: null })).toBeNull();
-    expect(faultOf({ fault: "face", why: "card on the mouth" })).toBe("face: card on the mouth");
   });
 });
 
@@ -478,28 +488,47 @@ describe("asks.jsonl", () => {
   });
 });
 
+describe("asked within a time", () => {
+  it("gives up on an answer that does not come in time, says so, and logs it as late", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    try {
+      const asker = {
+        ask: (_request: unknown, signal?: AbortSignal) =>
+          new Promise<never>((_, fail) =>
+            signal?.addEventListener("abort", () => fail(new Error("aborted"))),
+          ),
+      };
+      await expect(
+        asked(asker, "run", dir, "fit 3", { job: "fit", parts: [] }, async (given) => given, 50),
+      ).rejects.toThrow("no answer came within 0.05 s");
+      const line = JSON.parse(readFileSync(join(dir, "asks.jsonl"), "utf8").trim());
+      expect(line).toMatchObject({ job: "fit 3", ok: false, error: "late" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("wordsOf", () => {
-  it("waits for the app's own transcript before transcribing", async () => {
+  it("transcribes the clip even when a transcript lies beside it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
     try {
       const clip = { path: join(dir, "c.mp4"), sound: true } as Clip;
-      setTimeout(
-        () =>
-          writeFileSync(
-            join(dir, "c.transcript.json"),
-            JSON.stringify([{ text: "hi", start: 0.1, end: 0.4 }]),
-          ),
-        300,
+      writeFileSync(
+        join(dir, "c.transcript.json"),
+        JSON.stringify([{ text: "old", start: 0, end: 1 }]),
       );
-      const words = await wordsOf(
-        dir,
-        clip,
-        join(dir, "kept.json"),
-        async () => {
-          throw new Error("transcribed");
-        },
-        5,
+      writeFileSync(
+        join(dir, "transcript.json"),
+        JSON.stringify([{ text: "old", start: 0, end: 1 }]),
       );
+      mkdirSync(join(dir, "work"));
+      const words = await wordsOf(clip, join(dir, "work", "kept.json"), async (_from, into) => {
+        writeFileSync(
+          join(into, "transcript.json"),
+          JSON.stringify([{ text: "hi", start: 0.1, end: 0.4 }]),
+        );
+      });
       expect(words.map((w) => w.text)).toEqual(["hi"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -537,19 +566,30 @@ describe("Work.checked", () => {
 });
 
 describe("BodyReader.read", () => {
-  it("reads one stretch at a time", async () => {
+  it("reads two stretches at a time at most, and a stretch asked twice once", async () => {
     const reader = new BodyReader();
     let open = 0;
     let most = 0;
-    (reader as unknown as { readNow: () => Promise<unknown> }).readNow = async () => {
+    let reads = 0;
+    // The frames are made and read in Chrome by these two; neither is wanted here.
+    const inside = reader as unknown as {
+      framesOf: () => Promise<string[]>;
+      readIn: () => Promise<unknown>;
+    };
+    inside.framesOf = async () => [];
+    inside.readIn = async () => {
       open += 1;
+      reads += 1;
       most = Math.max(most, open);
       await new Promise((done) => setTimeout(done, 10));
       open -= 1;
       return { hands: [], pose: [] };
     };
-    await Promise.all(Array.from({ length: 5 }, (_, k) => reader.read("c.mp4", k, k + 1, 5)));
-    expect(most).toBe(1);
+    const asked = [0, 1, 2, 3, 4, 2, 2.001].map((k) => reader.read("c.mp4", k, k + 1, 15));
+    await Promise.all(asked);
+    expect(most).toBe(2);
+    expect(reads).toBe(5);
+    expect(await asked[5]).toBe(await asked[2]);
   });
 });
 

@@ -44,8 +44,14 @@ export default defineCommand({
     look: {
       type: "boolean",
       description:
-        "Also look at each effect as it plays and put right what is broken (more model calls)",
-      default: false,
+        "Fit each effect in a short loop (up to four rounds or a minute) that looks at the film and puts right what is wrong (--no-look to skip: the fit is asked again for what the layout check finds)",
+      default: true,
+    },
+    "layout-check": {
+      type: "boolean",
+      description:
+        "Check each effect's layout once placed and put right text out of the frame (--no-layout-check to skip)",
+      default: true,
     },
     json: { type: "boolean", description: "One JSON event per line on stdout", default: false },
   },
@@ -88,7 +94,8 @@ export default defineCommand({
       );
       await run(work, new HttpAsker(), tell, {
         note: String(args.note ?? ""),
-        look: args.look === true,
+        look: args.look !== false,
+        layoutCheck: args["layout-check"] !== false,
       });
     } catch (err) {
       tell({

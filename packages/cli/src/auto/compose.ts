@@ -1,8 +1,10 @@
 // One effect on the person's seconds: its template with the clip in its footage slots, the canvas and every whole-film
 // layer set to the clip's size and length, the values written where the template reads them (window.__EFFECT_PARAMS),
 // the text slots filled, and the sound clips placed. No I/O: what a page is given can be read and tested as text.
+import { PAGE_LEFT, pageLeft, pageTexts, pageWordsSet } from "./pageText.js";
 import { g, isObject, type Json, type JsonObject, objectOf, round } from "./json.js";
 import { composeSeconds, type Effect, leftoverText, pyDumps } from "./library.js";
+import { inFrames } from "./frames.js";
 import { lastsWithin } from "./grid.js";
 import * as sounds from "./sounds.js";
 import {
@@ -178,7 +180,7 @@ export function compose(
     },
   };
   const values: JsonObject = {
-    ...params,
+    ...inFrames(effect, params),
     footage,
     source: { in_s: clip.sourceIn, out_s: out },
   };
@@ -256,11 +258,16 @@ export function compose(
       .map(([key, text]) => [key, escapeHtml(text)]),
   );
   for (const key of inPage.keys()) if (params[key] === null && !shown.has(key)) shown.set(key, "");
-  page = filledText(propertiesSet(page, params), shown);
+  page = pageWordsSet(filledText(propertiesSet(page, params), shown), effect.template, {
+    ...slots,
+    ...params,
+  });
   const declared = objectOf(effect.meta.params);
+  const pageKeys = new Set(pageTexts(effect.template).map((one) => one.key));
   for (const key of Object.keys(slots))
     if (
       !inPage.has(key) &&
+      !pageKeys.has(key) &&
       !(key in declared) &&
       !new RegExp(`\\b${escapeRe(key)}\\s*:`).test(effect.template)
     )
@@ -278,6 +285,11 @@ export function compose(
   if (kept.length)
     notes.push(
       `still the original film's own words, unless the effect does not show them: ${kept.join(", ")}. Set each to this video's words, or turn it off (null), and apply again.`,
+    );
+  const left = pageLeft(effect.template, { ...slots, ...params });
+  if (left.length)
+    notes.push(
+      `${PAGE_LEFT}${left.map((one) => `${one.key} ("${one.text.slice(0, 60)}")`).join(", ")}. Set each in slots to this video's words, or turn it off (null), and apply again.`,
     );
   return { html: page, params: values, notes };
 }

@@ -21,10 +21,12 @@ const subCommands = {
   parts: () => import("./auto/parts.js").then((m) => m.default),
   place: () => import("./auto/place.js").then((m) => m.default),
   cutout: () => import("./auto/cutout.js").then((m) => m.default),
+  layout: () => import("./auto/layout.js").then((m) => m.default),
   look: () => import("./auto/look.js").then((m) => m.default),
   faults: () => import("./auto/faults.js").then((m) => m.default),
   finish: () => import("./auto/finish.js").then((m) => m.default),
   run: () => import("./auto/run.js").then((m) => m.default),
+  next: () => import("./auto/next.js").then((m) => m.default),
 };
 
 export default defineCommand({

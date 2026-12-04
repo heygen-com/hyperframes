@@ -3,6 +3,7 @@
 // is refused with the reason, for the plan to be asked again.
 import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
+import { mostFor } from "./count.js";
 import { onGrid } from "./grid.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Word } from "./words.js";
@@ -10,7 +11,6 @@ import type { Word } from "./words.js";
 const KEY_WORDS = 3;
 const KEY_SHARE = 0.3;
 const PAUSE = 0.5;
-export const A_MINUTE = [6, 8] as const;
 export const EMPTY_SECONDS = 10;
 const EMPTY_MOST = 15;
 const OPENS_BY = 1.5;
@@ -53,14 +53,12 @@ export function stylesFrom(given: Json): Style[] {
     }));
 }
 
-export const mostFor = (seconds: number): number =>
-  Math.max(1, Math.round((A_MINUTE[1] * seconds) / 60));
-
-export const planText = (styles: Style[]): string =>
+export const planText = (styles: Style[], own?: string): string =>
   [
     `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5}, ...]}, seconds of the clip; "series" first names them all, or is [].`,
     `First read the whole of it and see its parts: the hook, each claim, each list, each number, the last line. Then:`,
-    `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
+    own ??
+      `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
     `"key" names the words the captions make big, by the number of the first and the last (1 to ${KEY_WORDS} words said without a pause): the number, the name, the turn, what the sentence is about. About one in seven words, never more than ${Math.round(KEY_SHARE * 100)} of 100, and none in the seconds of a title or a takeover, which the captions leave alone.`,
     `"series" is the first thing to look for: a place the talk comes back to the same kind of thing (day one, week two, week three; step one, two and three said as sentences of their own; a number, then another number). Give all of one series one name and the same effect, each on its own seconds, so they look alike: the viewer sees it is the same thing again. A series may carry two to four effects and its effect is one that can hold each of its words. A list said in one breath is one effect that shows it all, not a series. Only when the talk never comes back to the same kind of thing does the plan have none.`,
   ].join("\n\n");
@@ -139,17 +137,7 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       rows.push({ ...one, start: from, end: onGrid(from + end - start) });
     }
   }
-  // One too many: the one closest to its neighbours goes, a series whole stays.
-  while (rows.length > most) {
-    const room = (k: number) =>
-      Number(rows[k]!.start) -
-      Number(rows[k - 1]?.end ?? -9) +
-      (Number(rows[k + 1]?.start ?? seconds + 9) - Number(rows[k]!.end));
-    const free = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1 && !rows[k]!.series);
-    if (!free.length) break;
-    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
-    said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
-  }
+  rows = fewest(rows, most, seconds, said);
   const count = (name: Json) => rows.filter((r) => r.series === name).length;
   rows = rows.map(({ series, ...row }) => (series && count(series) > 1 ? { ...row, series } : row));
   return {
@@ -165,6 +153,28 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
     },
     said,
   };
+}
+
+/** At most `most` rows: the one nearest its neighbours goes first, the first and last stay, a series whole while it can. */
+export function fewest(
+  given: JsonObject[],
+  most: number,
+  seconds: number,
+  said: string[],
+): JsonObject[] {
+  const rows = [...given];
+  while (rows.length > most) {
+    const room = (k: number) =>
+      Number(rows[k]!.start) -
+      Number(rows[k - 1]?.end ?? -9) +
+      (Number(rows[k + 1]?.start ?? seconds + 9) - Number(rows[k]!.end));
+    const inside = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1);
+    const loose = inside.filter((k) => !rows[k]!.series);
+    const free = loose.length ? loose : inside.length ? inside : rows.map((_, k) => k);
+    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
+    said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
+  }
+  return rows;
 }
 
 export interface Placed {
@@ -242,9 +252,10 @@ export function planWrong(
   styles: Style[],
   made: Placed[],
   words: Word[],
+  own = false,
 ): string[] {
   const wrong: string[] = [];
-  if (!styles.some((s) => s.id === given.style))
+  if (!(own && isObject(given.style)) && !styles.some((s) => s.id === given.style))
     wrong.push(
       `"style" is one of ${styles.map((s) => s.id).join(", ")}, not ${JSON.stringify(given.style ?? null)}`,
     );
@@ -300,7 +311,7 @@ export function partsOf(made: Placed[], most: number): number[][] {
 }
 
 export const sheetText = (style: Style, band: [number, number] | null): string =>
-  `The video's style, the same on every effect: ${style.look} Motion: ${style.motion}. Colours: words on the picture ${style.colours.words}, the one accent ${style.colours.accent}, a card or paper ${style.colours.paper} with ink ${style.colours.ink}. Set every colour and font value the handbook has, the template's own included, to these, plain black, white or grey, and the fonts ${style.fonts.map((f) => `"${f}"`).join(" and ")}; only what copies a real app (a phone's call, a message) keeps its own. Rows of one series get the same values, only their words, numbers and times differ.${band ? ` Captions run in y ${band[0]} to ${band[1]} of the frame: keep words and cards out of it.` : ""}`;
+  `The video's style, the same on every effect: ${style.look} Motion: ${style.motion}. Colours: words on the picture ${style.colours.words}, the one accent ${style.colours.accent}, a card or paper ${style.colours.paper} with ink ${style.colours.ink}. Set every colour value the handbook has, the template's own included, to these, plain black, white or grey, and every heading and body font to ${style.fonts.map((f) => `"${f}"`).join(" and ")}; a handwritten, decorative or code font keeps the template's own, and only what copies a real app (a phone's call, a message) keeps its own colours. Rows of one series get the same values, only their words, numbers and times differ.${band ? ` Captions run in y ${band[0]} to ${band[1]} of the frame: keep words and cards out of it.` : ""}`;
 
 const HEX = /#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?\b/gi;
 const NEUTRAL = 24;
@@ -309,6 +320,11 @@ const rgbOf = (hex: string) =>
     ? [...hex].map((c) => parseInt(c + c, 16))
     : [0, 2, 4].map((k) => parseInt(hex.slice(k, k + 2), 16));
 const apart = (a: number[], b: number[]) => Math.max(...a.map((v, k) => Math.abs(v - (b[k] ?? 0))));
+
+const OWN_KEY = /hand|script|marker|scrawl|doodle|deco|mono|code/i;
+const OWN_FAMILY =
+  /mono|code|courier|consol|menlo|hand|marker|script|caveat|kalam|gochi|indie flower|permanent|shadows into|architects|rock salt|reenie|nanum pen|gloria|sketch|comic/i;
+const ownFace = (key: string, value: string) => OWN_KEY.test(key) || OWN_FAMILY.test(value);
 
 /** The colours and fonts a row has that its video's style has not. */
 export function offStyle(style: Style, params: Json): string[] {
@@ -332,7 +348,12 @@ export function offStyle(style: Style, params: Json): string[] {
       )
         off.add(whole);
     }
-    if (value && isFont(key, under) && !style.fonts.some((f) => plain(value).startsWith(plain(f))))
+    if (
+      value &&
+      isFont(key, under) &&
+      !ownFace(key, value) &&
+      !style.fonts.some((f) => plain(value).startsWith(plain(f)))
+    )
       off.add(value);
   };
   walk(params, "", "");

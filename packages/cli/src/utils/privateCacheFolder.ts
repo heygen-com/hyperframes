@@ -1,5 +1,6 @@
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import {
   ensurePrivateCacheDir,
   foreignWritablePath,
@@ -12,8 +13,20 @@ export interface PrivateCacheFolder {
   root: string;
 }
 
+function fileInTheWay(dir: string, root: string): string | undefined {
+  let at = root;
+  for (const name of ["", ...relative(root, dir).split(sep).filter(Boolean)]) {
+    at = join(at, name);
+    const stat = statSync(at, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (!stat.isDirectory()) return at;
+  }
+  return undefined;
+}
+
 function privateFolder(dir: string, root: string, create: boolean): PrivateCacheFolder | undefined {
-  if (!create) return foreignWritablePath(dir, root) ? undefined : { dir, root };
+  if (!create)
+    return foreignWritablePath(dir, root) || fileInTheWay(dir, root) ? undefined : { dir, root };
   try {
     return { dir: ensurePrivateCacheDir(dir, root), root };
   } catch {
@@ -33,10 +46,12 @@ export function privateCacheFolder(
   return privateFolder(join(root, fallback), root, create);
 }
 
-/** Why `name` has no private folder, naming the folder another account can change; undefined when it has one. */
+/** Why `name` has no private folder: a file in its way, or the folder another account can change. Else undefined. */
 export function privateCacheProblem(name: string): string | undefined {
   if (privateCacheFolder(name)) return undefined;
   const root = join(homedir(), ".hyperframes");
+  const file = fileInTheWay(join(root, name), root);
+  if (file) return `${file} is a file, not a folder. Move it aside to turn this on.`;
   const foreign = foreignWritablePath(join(root, name), root) ?? join(root, name);
   return `${foreign} can be changed by another user account. Remove its group and other write permissions (chmod go-w) to turn this on.`;
 }

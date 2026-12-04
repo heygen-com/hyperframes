@@ -1,5 +1,8 @@
 // The effects library Auto chooses from: one folder per effect with effect.json, SKILL.md and template/index.html. The
 // library is passed in (--library); this file never knows where it came from.
+import { fitsShape } from "./aspect.js";
+import { framesLine, shownRule } from "./frames.js";
+import { pageTexts, pageWordsLine } from "./pageText.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
@@ -62,10 +65,6 @@ export const FILLS = new Set([
   "table-keyboard",
   "day-night",
 ]);
-// What fills the lower part of the frame, where the captions run.
-export const LOW = new Set(
-  "predict-keys predict-keys-2 table-keyboard comment-drop comment-drop-2".split(" "),
-);
 // Effects that copy a real app keep that app's own colours and letters.
 export const APPS = new Set(
   "incoming-call voice-note comment-drop comment-drop-2 predict-keys predict-keys-2 phone-type-room phone-type-room-2 chat-app-world phone-hand follow-pill follow-pill-2 phone-orbit live-cursor card-lift-carry".split(
@@ -176,8 +175,7 @@ export function pool(
     const slots = slotsOf(template);
     if (!slots.includes("main") || slots.some((slot) => !FILLED.has(slot))) continue;
     const footage = objectOf(given.footage);
-    const aspect = listOf(footage.aspect);
-    if (aspect.length && !aspect.includes(shape)) continue;
+    if (!fitsShape(entry.name, listOf(footage.aspect).map(String), shape)) continue;
     const needs = listOf(footage.needs)
       .map(String)
       .filter((need) => need !== "none");
@@ -255,6 +253,7 @@ export function reads(effect: Effect, key: string): boolean {
   const inPage = new Set([...tags(TEXT_SLOT_TAG, effect.template)].map((m) => m[1]));
   return (
     inPage.has(key) ||
+    pageTexts(effect.template).some((one) => one.key === key) ||
     key in objectOf(effect.meta.params) ||
     new RegExp(`\\b${escapeRe(key)}\\s*:`).test(effect.template)
   );
@@ -289,9 +288,13 @@ export function handbook(effect: Effect): string {
     `== handbook of ${effect.id}: ${effect.name} ==`,
     effect.skill,
     `values (effect.json params):\n${Object.entries(params)
-      .map(([name, rule]) => `- ${name}: ${pyDumps(rule)}`)
+      .map(([name, rule]) => `- ${name}: ${pyDumps(shownRule(effect, name, rule))}`)
       .join("\n")}`,
     `text slots: ${pyList(listOf(effect.meta.text_slots))}`,
     `still the original film's words until you set them: ${left.join(", ") || "none"}`,
-  ].join("\n\n");
+    framesLine(effect),
+    pageWordsLine(effect.template),
+  ]
+    .filter((line): line is string => Boolean(line))
+    .join("\n\n");
 }

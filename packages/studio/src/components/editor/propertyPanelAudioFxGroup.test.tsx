@@ -32,6 +32,7 @@ const CHAIN = JSON.stringify({
 // "only one audio track" case would still find the previous test's sibling.
 afterEach(() => {
   document.body.innerHTML = "";
+  usePlayerStore.setState(usePlayerStore.getInitialState());
 });
 
 /**
