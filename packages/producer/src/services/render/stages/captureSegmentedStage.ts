@@ -343,6 +343,11 @@ const DEFAULT_DEPS: SegmentedStageDeps = {
   removeFile: (path) => rmSync(path, { force: true }),
 };
 
+/** Whether segmented capture can use the probe; a probe that leaves frames to screenshot is closed instead. */
+export function probeCapturesSegments(probe: CaptureSession): boolean {
+  return !probe.deRiskFrames?.size;
+}
+
 /**
  * Default factory: the probe session is consumed by the first call, every
  * later one opens a fresh browser. Initialization happens here so a recycled
@@ -352,8 +357,7 @@ function defaultSessionFactory(input: CaptureSegmentedStageInput): SessionFactor
   let probeSession = input.probeSession;
   return {
     create: async (injector = input.createRenderVideoFrameInjector) => {
-      const probeCannotCaptureEveryFrame = Boolean(probeSession?.deRiskFrames?.size);
-      if (probeSession && probeCannotCaptureEveryFrame) {
+      if (probeSession && !probeCapturesSegments(probeSession)) {
         await closeCaptureSession(probeSession).catch(() => {});
         probeSession = null;
       }

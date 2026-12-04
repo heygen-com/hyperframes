@@ -28,7 +28,7 @@ import { isPathInside } from "@hyperframes/parsers/asset-paths";
 import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import type { CaptureMode } from "@hyperframes/engine";
+import type { CaptureMode, EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
   index: number;
@@ -87,10 +87,78 @@ export interface SegmentPlanHashInput {
   motionBlur: string;
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
-  requestedDrawElement: boolean;
-  requestedScreenshot: boolean;
+  /** The render's requested settings that can change its pixels, from `segmentCaptureConfig`. */
+  captureConfig: string;
   forceDrawElement: boolean;
   forcedScreenshot: boolean;
+}
+
+/**
+ * Every engine setting, sorted by whether it can change a segment's pixels or bytes. A setting this list
+ * doesn't name fails the typecheck; when in doubt, key it, which costs reuse and never a wrong join.
+ */
+export const SEGMENT_CONFIG_EFFECT = {
+  fps: "keyed",
+  quality: "keyed",
+  format: "keyed",
+  jpegQuality: "keyed",
+  chromePath: "keyed",
+  gpuChoiceFile: "keyed",
+  hyperframesVersion: "keyed",
+  disableGpu: "keyed",
+  browserGpuMode: "keyed",
+  allowSoftwareWebGpu: "keyed",
+  expectedChromiumMajor: "keyed",
+  forceScreenshot: "keyed",
+  windowsBeginFrame: "keyed",
+  staticFrameDedup: "keyed",
+  videoLayerPassthrough: "keyed",
+  useDrawElement: "keyed",
+  enableDrawElementWorkerEncode: "keyed",
+  useInPageEncode: "keyed",
+  pageSideCompositingAutoDisabled: "keyed",
+  forceScreenshotExplicitlyOptedOut: "keyed",
+  lowMemoryMode: "keyed",
+  enablePageSideCompositing: "keyed",
+  enableChunkedEncode: "keyed",
+  chunkSizeFrames: "keyed",
+  enableStreamingEncode: "keyed",
+  streamingEncodeMaxDurationSeconds: "keyed",
+  streamingEncodeDurationCapEnabled: "keyed",
+  hdr: "keyed",
+  hdrAutoDetect: "keyed",
+  verifyRuntime: "keyed",
+  runtimeManifestPath: "keyed",
+  vp9CpuUsed: "keyed",
+  streamingEncodeAutoDisabledOnWin32Compound: "keyed",
+  concurrency: "none",
+  coresPerWorker: "none",
+  minParallelFrames: "none",
+  largeRenderThreshold: "none",
+  enableBrowserPool: "none",
+  browserTimeout: "none",
+  protocolTimeout: "none",
+  beginFrameFirstFrameDeadlineMs: "none",
+  ffmpegEncodeTimeout: "none",
+  ffmpegProcessTimeout: "none",
+  ffmpegStreamingTimeout: "none",
+  audioGain: "none",
+  frameDataUriCacheLimit: "none",
+  frameDataUriCacheBytesLimitMb: "none",
+  playerReadyTimeout: "none",
+  renderReadyTimeout: "none",
+  pageNavigationTimeout: "none",
+  extractCacheDir: "none",
+  extractCacheMaxBytes: "none",
+  debug: "none",
+} as const satisfies Record<keyof EngineConfig, "keyed" | "none">;
+
+/** The keyed settings of a render's config as it was requested, before any gate or fallback changes it. */
+export function segmentCaptureConfig(cfg: EngineConfig): string {
+  const keyed = (Object.keys(SEGMENT_CONFIG_EFFECT) as (keyof EngineConfig)[])
+    .filter((key) => SEGMENT_CONFIG_EFFECT[key] === "keyed")
+    .sort();
+  return JSON.stringify(keyed.map((key) => [key, cfg[key] ?? null]));
 }
 
 const MANIFEST_FILENAME = "segments.json";
@@ -115,8 +183,7 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
     input.motionBlur,
     input.pageMotionBlur ?? "",
     input.captureQuality === undefined ? "" : String(input.captureQuality),
-    input.requestedDrawElement ? "drawelement" : "",
-    input.requestedScreenshot ? "requested-screenshot" : "",
+    input.captureConfig,
     input.forceDrawElement ? "force-drawelement" : "",
     input.forcedScreenshot ? "forced-screenshot" : "",
   ];

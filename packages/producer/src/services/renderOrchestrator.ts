@@ -199,7 +199,10 @@ import {
   type SdrDiskCapturePlan,
   type CaptureRouting,
 } from "./render/capturePlan.js";
-import { runCaptureSegmentedStage } from "./render/stages/captureSegmentedStage.js";
+import {
+  probeCapturesSegments,
+  runCaptureSegmentedStage,
+} from "./render/stages/captureSegmentedStage.js";
 import {
   RenderTooSlowError,
   checkCalibratedRenderEta,
@@ -214,6 +217,7 @@ import { shouldWindowVideoFrames, trackSegmentFramePeak } from "./render/videoFr
 import { resolveSegmentBrowserRecycle } from "./render/segmentRecycle.js";
 import {
   computeSegmentPlanHash,
+  segmentCaptureConfig,
   probeSegmentFrameCount,
   readSegmentManifest,
   segmentDirFor,
@@ -3338,8 +3342,8 @@ async function executeRenderPipeline(input: {
   let hdrPerf: HdrPerfCollector | undefined;
   const perfOutputPath = join(workDir, "perf-summary.json");
   const cfg = { ...(job.config.producerConfig ?? resolveConfig()) };
-  // Read before any gate turns fast capture off: the segment cache keys on what was asked for.
-  const requestedDrawElement = cfg.useDrawElement;
+  // Read before any gate or fallback changes the config: the segment cache keys on what was asked for.
+  const requestedCaptureConfig = segmentCaptureConfig(cfg);
   const observability = new RenderObservabilityRecorder({
     pipelineStartMs: pipelineStart,
     log,
@@ -3535,8 +3539,6 @@ async function executeRenderPipeline(input: {
     // via the explicit `forceScreenshot` parameter rather than reading
     // `cfg.forceScreenshot` directly.
     let captureForceScreenshot = compileResult.forceScreenshot;
-    // The segment cache keys on this request, not on a probe stall or calibration fallback that changes routing.
-    const requestedScreenshot = compileResult.forceScreenshot;
     // drawElement release telemetry: why default DE disengaged (if it did),
     // whether self-verify fell back, and the drain-side counters.
     const deCompileGate = compileResult.deCompileGate;
@@ -5433,8 +5435,7 @@ async function executeRenderPipeline(input: {
             motionBlur: job.config.motionBlur ? JSON.stringify(job.config.motionBlur) : "",
             pageMotionBlur: job.config.pageMotionBlur,
             captureQuality: captureOptions.quality,
-            requestedDrawElement,
-            requestedScreenshot,
+            captureConfig: requestedCaptureConfig,
             forceDrawElement,
             forcedScreenshot,
           });
@@ -5457,9 +5458,11 @@ async function executeRenderPipeline(input: {
               ? undefined
               : { captureMode: "screenshot", launchCaptureMode: "screenshot" };
           }
-          const launchCaptureMode = probeSession?.launchCaptureMode;
-          return probeSession?.captureMode && launchCaptureMode && !probeSession.deInitDeferred
-            ? { captureMode: probeSession.captureMode, launchCaptureMode }
+          const probe =
+            probeSession && probeCapturesSegments(probeSession) ? probeSession : undefined;
+          const launchCaptureMode = probe?.launchCaptureMode;
+          return probe?.captureMode && launchCaptureMode && !probe.deInitDeferred
+            ? { captureMode: probe.captureMode, launchCaptureMode }
             : undefined;
         };
         /** Points the render at the checkpoints of one capture policy and reuses the valid ones it will match. */

@@ -12,12 +12,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { previewToken } from "@hyperframes/core/preview-proof";
+import { resolveConfig } from "@hyperframes/engine";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  SEGMENT_CONFIG_EFFECT,
   computeSegmentPlanHash,
   hashSegmentFile,
   probeSegmentFrameCount,
   readSegmentManifest,
+  segmentCaptureConfig,
   segmentDirFor,
   segmentManifestKey,
   validateCompletedSegments,
@@ -48,8 +51,7 @@ const hashInput: SegmentPlanHashInput = {
   motionBlur: "",
   pageMotionBlur: undefined,
   captureQuality: 80,
-  requestedDrawElement: false,
-  requestedScreenshot: false,
+  captureConfig: segmentCaptureConfig(resolveConfig()),
   forceDrawElement: false,
   forcedScreenshot: false,
 };
@@ -95,10 +97,32 @@ describe("computeSegmentPlanHash", () => {
       a,
     );
     expect(computeSegmentPlanHash({ ...hashInput, captureQuality: 100 })).not.toBe(a);
-    expect(computeSegmentPlanHash({ ...hashInput, requestedDrawElement: true })).not.toBe(a);
+    expect(
+      computeSegmentPlanHash({
+        ...hashInput,
+        captureConfig: segmentCaptureConfig(resolveConfig({ lowMemoryMode: true })),
+      }),
+    ).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, forcedScreenshot: true })).not.toBe(a);
-    expect(computeSegmentPlanHash({ ...hashInput, requestedScreenshot: true })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, forceDrawElement: true })).not.toBe(a);
+  });
+
+  it("keys every config setting that can change pixels, and sorts every setting the config has", () => {
+    const config = resolveConfig();
+    expect(Object.keys(config).filter((key) => !(key in SEGMENT_CONFIG_EFFECT))).toEqual([]);
+    const changed = (value: unknown) =>
+      typeof value === "boolean"
+        ? !value
+        : typeof value === "number"
+          ? value + 1
+          : `${String(value)}-other`;
+    for (const [key, effect] of Object.entries(SEGMENT_CONFIG_EFFECT)) {
+      const other = { ...config, [key]: changed(config[key as keyof typeof config]) };
+      expect({ key, keyed: segmentCaptureConfig(other) !== segmentCaptureConfig(config) }).toEqual({
+        key,
+        keyed: effect === "keyed",
+      });
+    }
   });
 
   it("does not collide across adjacent field boundaries", () => {
