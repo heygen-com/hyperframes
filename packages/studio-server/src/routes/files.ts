@@ -2573,9 +2573,6 @@ function heldFileAnswer(c: RouteContext, error: unknown, more: Record<string, un
   return null;
 }
 
-// An answer a held edit must not replay over: a cut that could not undo its earlier writes.
-const answerStands = new WeakSet<Response>();
-
 export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
   api.use("/projects/:id/*", async (c, next) => {
     await next();
@@ -2591,7 +2588,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     while (!replayed && heldEdits.has(project)) await heldEdits.get(project);
     const replay = replayed ? null : keptForReplay(c.req.raw);
     const held = await catchHeldRename(next);
-    if (held === null || (c.finalized && (c.res.ok || answerStands.has(c.res)))) return;
+    if (held === null || (c.finalized && c.res.ok)) return;
     if (!replay) {
       c.res = new Response(null, { status: 423, headers: { [HELD]: "1" } });
       return;
@@ -3034,7 +3031,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
         let before: string;
         try {
-          before = await retryWindowsHold(() => readFileSync(absPath, "utf-8"));
+          before = readFileSync(absPath, "utf-8");
         } catch (error) {
           return (
             heldFileAnswer(c, error, { path: file.path }) ??
@@ -3129,19 +3126,18 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
             conflicts.push(file.path);
           }
         }
-        const message = error instanceof Error ? error.message : "Cut write failed";
-        if (conflicts.length) {
-          const partial = c.json(
-            { error: message, outcome: "aborted-with-conflicts", conflicts },
-            409,
-          );
-          answerStands.add(partial);
-          return partial;
-        }
-        const restored = { outcome: "aborted-restored", conflicts };
-        return (
-          heldFileAnswer(c, error, { ...restored, path: failed?.path }) ??
-          c.json({ error: message, ...restored }, 500)
+        const outcome = conflicts.length ? "aborted-with-conflicts" : "aborted-restored";
+        const refused = conflicts.length
+          ? null
+          : heldFileAnswer(c, error, { outcome, conflicts, path: failed?.path });
+        if (refused) return refused;
+        return c.json(
+          {
+            error: error instanceof Error ? error.message : "Cut write failed",
+            outcome,
+            conflicts,
+          },
+          conflicts.length ? 409 : 500,
         );
       }
 
@@ -3182,7 +3178,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     let originalContent: string;
     try {
-      originalContent = await retryWindowsHold(() => readFileSync(ctx.absPath, "utf-8"));
+      originalContent = readFileSync(ctx.absPath, "utf-8");
     } catch (error) {
       return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
@@ -3405,7 +3401,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     let originalContent: string;
     try {
-      originalContent = await retryWindowsHold(() => readFileSync(ctx.absPath, "utf-8"));
+      originalContent = readFileSync(ctx.absPath, "utf-8");
     } catch (error) {
       return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
@@ -3470,7 +3466,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     let originalContent: string;
     try {
-      originalContent = await retryWindowsHold(() => readFileSync(ctx.absPath, "utf-8"));
+      originalContent = readFileSync(ctx.absPath, "utf-8");
     } catch (error) {
       return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }

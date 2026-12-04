@@ -4,12 +4,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const mocked = {
-    ...actual,
-    renameSync: vi.fn(actual.renameSync),
-    readFileSync: vi.fn(actual.readFileSync),
-  };
-  return { ...mocked, default: mocked };
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
 });
 
 import * as fs from "node:fs";
@@ -244,27 +239,6 @@ function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
   });
 }
 
-/** Windows refusing every read of `file` for `ms`, as a scanner holding it open does. */
-function holdReadFor(file: string, ms: number) {
-  const platform = process.platform;
-  const realReadFileSync = vi.mocked(fs.readFileSync).getMockImplementation()!;
-  const releaseAt = Date.now() + ms;
-  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-  vi.mocked(fs.readFileSync).mockImplementation(((
-    path: fs.PathOrFileDescriptor,
-    options?: never,
-  ) => {
-    if (path === file && Date.now() < releaseAt) {
-      throw Object.assign(new Error("EBUSY: the file is held"), { code: "EBUSY", path });
-    }
-    return realReadFileSync(path, options);
-  }) as typeof fs.readFileSync);
-  cleanups.push(() => {
-    Object.defineProperty(process, "platform", { value: platform, configurable: true });
-    vi.mocked(fs.readFileSync).mockImplementation(realReadFileSync);
-  });
-}
-
 /** The most rename attempts onto `file` in one event-loop turn while `work` ran. A retry that blocks the process makes
  * every attempt in the same turn, however it sleeps; a busy machine only spaces the turns out. */
 async function mostAttemptsInOneTurn(file: string, work: () => Promise<unknown>) {
@@ -315,38 +289,6 @@ describe("an element edit while Windows briefly holds the file", () => {
     expect((await cut(fileContentVersion(before))).status).toBe(200);
     expect(readFileSync(file, "utf8").match(/data-duration/g)).toHaveLength(2);
   }, 10_000);
-
-  it("still cuts when Windows holds the file's read briefly", async () => {
-    const { file, cut } = fixture("held.html");
-    const before = '<div id="a" data-start="0" data-duration="4">A</div>';
-    writeFileSync(file, before);
-    holdReadFor(file, 200);
-    expect((await cut(fileContentVersion(before))).status).toBe(200);
-  }, 10_000);
-
-  it("answers a cut it could not fully undo 409 with its conflicts, and does not replay it", async () => {
-    const { project, file, cutFiles } = fixture("first.html");
-    const before = '<div id="a" data-start="0" data-duration="4">A</div>';
-    const second = join(project, "second.html");
-    writeFileSync(file, before);
-    writeFileSync(second, before);
-    holdFor(second, 60_000);
-    const held = vi.mocked(fs.renameSync).getMockImplementation()!;
-    let firstWrites = 0;
-    vi.mocked(fs.renameSync).mockImplementation((from, to) => {
-      if (to === file && ++firstWrites > 1) {
-        throw Object.assign(new Error("EBUSY: the file is held"), { code: "EBUSY" });
-      }
-      return held(from, to);
-    });
-    const version = fileContentVersion(before);
-    const answer = await cutFiles({ "first.html": version, "second.html": version });
-    expect([answer.status, await answer.json()]).toMatchObject([
-      409,
-      { outcome: "aborted-with-conflicts", conflicts: ["first.html"] },
-    ]);
-    expect(readFileSync(second, "utf8")).toBe(before);
-  }, 15_000);
 
   it("keeps a later edit to the project behind the held one, so the later edit stands", async () => {
     const { file, patch } = fixture("held.html");
