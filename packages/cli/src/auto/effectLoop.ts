@@ -366,28 +366,39 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
   if (over.length) await captionsAway(work, kept, placed, over);
   // Words past their box or blocks past the frame are put right in code, the last step for every effect.
   const bounded = await work.timed("bounds", () => fixedBounds(work.state.project, placed));
+  const moved = [...bounded.rules.keys()];
+  const styledBefore = { ...kept.styled };
+  for (const id of moved)
+    kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...(bounded.rules.get(id) ?? [])])];
+  kept.bounds = Object.fromEntries(bounded.rules);
+  // The head is judged where the blocks sit now: what code moved is composed and looked at again.
+  let seen = found;
+  if (moved.length) {
+    await saved(work, kept);
+    await restyled(work, placed, moved);
+    const again = await checkedNow(
+      work,
+      kept,
+      placed.filter((p) => bounded.rules.has(p.id)),
+    );
+    seen = [...found.filter((one) => !bounded.rules.has(one.id)), ...again.found];
+  }
   const dropped: { id: string; reason: string }[] = [];
   for (const p of placed) {
-    const head = found.find(
-      (one) =>
-        one.id === p.id &&
-        // Over more than half the head, or words still more than half behind the person after code moved them.
-        ((one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED) || one.code === "covered"),
-    );
+    const head = overHead(seen, p.id);
     const why = boundsWhy(bounded, p.id, head ? measured(p, [head]) : null);
     if (!why) continue;
     dropped.push({ id: p.id, reason: `on screen, ${why}` });
     takenOff(kept, p.id);
     kept.quiet = kept.quiet.filter((one) => one !== p.id);
     if (kept.moved) delete kept.moved[p.id];
+    const was = styledBefore[p.id];
+    if (was) kept.styled[p.id] = was;
+    else delete kept.styled[p.id];
   }
-  const fixed = [...bounded.rules.keys()].filter((id) => !dropped.some((one) => one.id === id));
-  for (const id of fixed)
-    kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...(bounded.rules.get(id) ?? [])])];
-  kept.bounds = Object.fromEntries(bounded.rules);
+  const fixed = moved.filter((id) => !dropped.some((one) => one.id === id));
   kept.dropped = dropped;
   await saved(work, kept);
-  await restyled(work, placed, fixed);
   if (dropped.length) {
     await dropFromHere(work, dropped);
     await filledGaps(work).catch(() => []);
@@ -395,6 +406,14 @@ export async function lastGate(work: Work): Promise<{ id: string; reason: string
   } else if (over.length || fixed.length) await layHere(work);
   return dropped;
 }
+
+/** Over more than half the head, or words still more than half behind the person after code moved them. */
+const overHead = (found: Finding[], id: string): Finding | undefined =>
+  found.find(
+    (one) =>
+      one.id === id &&
+      ((one.code === "face" && (one.fraction ?? 0) > HEAD_COVERED) || one.code === "covered"),
+  );
 
 /** Why an effect comes off after code put its bounds right, or null when it stays. */
 export function boundsWhy(bounded: Bounded, id: string, head: string | null): string | null {
@@ -418,19 +437,31 @@ async function fillsGated(
   const fills = (await placedNow(work)).filter((p) => !before.some((one) => one.id === p.id));
   if (!fills.length) return [];
   const bounded = await work.timed("bounds", () => fixedBounds(work.state.project, fills));
-  const off = fills.flatMap((p) => {
-    const why = boundsWhy(bounded, p.id, null);
-    return why ? [{ id: p.id, reason: `on screen, ${why}` }] : [];
-  });
-  for (const { id } of off) takenOff(kept, id);
-  const fixed = [...bounded.rules.keys()].filter((id) => !off.some((one) => one.id === id));
-  for (const id of fixed)
+  const moved = [...bounded.rules.keys()];
+  const styledBefore = { ...kept.styled };
+  for (const id of moved)
     kept.styled[id] = [...new Set([...(kept.styled[id] ?? []), ...(bounded.rules.get(id) ?? [])])];
   kept.bounds = { ...kept.bounds, ...Object.fromEntries(bounded.rules) };
+  if (moved.length) {
+    await saved(work, kept);
+    await restyled(work, fills, moved);
+  }
+  // Fills are held to the head as the effects before them were, where their blocks sit now.
+  const { found } = await checkedNow(work, kept, fills);
+  const off = fills.flatMap((p) => {
+    const head = overHead(found, p.id);
+    const why = boundsWhy(bounded, p.id, head ? measured(p, [head]) : null);
+    return why ? [{ id: p.id, reason: `on screen, ${why}` }] : [];
+  });
+  for (const { id } of off) {
+    takenOff(kept, id);
+    const was = styledBefore[id];
+    if (was) kept.styled[id] = was;
+    else delete kept.styled[id];
+  }
   kept.dropped = [...(kept.dropped ?? []), ...off];
   await saved(work, kept);
-  await restyled(work, fills, fixed);
   if (off.length) await dropFromHere(work, off);
-  else if (fixed.length) await layHere(work);
+  else if (moved.length) await layHere(work);
   return off;
 }
