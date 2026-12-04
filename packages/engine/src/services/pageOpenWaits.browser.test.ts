@@ -6,8 +6,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
-import { drainBrowserPool, resolveHeadlessShellPath } from "./browserManager.js";
-import { closeCaptureSession, createCaptureSession, initializeSession } from "./frameCapture.js";
+import { resolveHeadlessShellPath } from "./browserManager.js";
+import {
+  type CaptureSession,
+  closeCaptureSession,
+  createCaptureSession,
+  initializeSession,
+} from "./frameCapture.js";
 
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
@@ -34,6 +39,17 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
   let origin: string;
   let outputDir: string;
   let html = "";
+  // Held open for the whole file: the pool closes a browser when its last session ends, so every case
+  // would otherwise start Chrome again.
+  let keepsBrowser: CaptureSession | undefined;
+  const newSession = () =>
+    createCaptureSession(
+      origin,
+      outputDir,
+      { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
+      null,
+      { forceScreenshot: true, enableBrowserPool: true, playerReadyTimeout: READY_MS },
+    );
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -51,9 +67,10 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     });
     origin = await listenOnLoopback(server);
     outputDir = mkdtempSync(join(tmpdir(), "hf-page-open-"));
-  });
+    keepsBrowser = await newSession();
+  }, 120_000);
   afterAll(async () => {
-    await drainBrowserPool();
+    if (keepsBrowser) await closeCaptureSession(keepsBrowser);
     server?.closeAllConnections();
     server?.close();
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
@@ -61,17 +78,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
 
   async function open(page: string, read = "undefined") {
     html = page;
-    const session = await createCaptureSession(
-      origin,
-      outputDir,
-      { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
-      null,
-      {
-        forceScreenshot: true,
-        enableBrowserPool: true,
-        playerReadyTimeout: READY_MS,
-      },
-    );
+    const session = await newSession();
     try {
       await initializeSession(session);
       return { warnings: session.warnings, read: await session.page.evaluate(read) };
