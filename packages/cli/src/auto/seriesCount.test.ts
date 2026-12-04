@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { effectsCounted } from "./count.js";
+import type { JsonObject } from "./json.js";
 import { fewest } from "./plan.js";
 import { holeIn } from "./planFill.js";
 
@@ -75,7 +76,7 @@ it("leaves out a plain effect off the point before a striking one or one on the 
     row("other-card", 24),
     row("follow", 30),
   ];
-  const worth = (r: { effect: unknown; point?: unknown }) =>
+  const worth = (r: JsonObject) =>
     (r.point === true ? 2 : 0) + (r.effect === "walk-through-text" ? 1 : 0);
   const said: string[] = [];
   const kept = fewest(plan, 4, 34, said, undefined, worth).map((r) => r.effect);
