@@ -129,6 +129,16 @@ main:
                       initial_delay: 2
                       max_delay: 60
                       multiplier: 2
+              # A traffic split or rollback can serve a chunk from another build than the plan.
+              - checkChunkWorker:
+                  switch:
+                    - condition: ${map.get(chunkResp.body, "ChunkRecordVersion") == 2}
+                      next: storeChunk
+                  next: chunkWorkerOutdated
+              - chunkWorkerOutdated:
+                  raise:
+                    code: VIDEO_WORKER_OUTDATED
+                    message: "A chunk ran on an older build of the render service than this workflow: redeploy its image from this release."
               # One small record per chunk: assemble derives each object from the prefix, index and attempt.
               - storeChunk:
                   assign:
@@ -138,6 +148,7 @@ main:
                         CaptureMode: ${map.get(chunkResp.body, "CaptureMode")}
                         FramesEncoded: ${chunkResp.body.FramesEncoded}
                         DurationMs: ${chunkResp.body.DurationMs}
+                        ChunkRecordVersion: ${chunkResp.body.ChunkRecordVersion}
 
     - assemble:
         try:

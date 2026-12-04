@@ -30,6 +30,7 @@ import {
   CHUNK_RECORD_VERSION,
   chunkObjectUri,
   chunkRecordUris,
+  chunkResultsMismatch,
   newChunkAttempt,
   type ChunkRenderer,
   type ChunkResult,
@@ -206,6 +207,11 @@ function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): Han
   if (event.Action !== "assemble") return event;
   const records = event.ChunkResults;
   if (records === undefined) return { ...event, ChunkGcsUris: event.ChunkGcsUris ?? [] };
+  const modes = records.map((chunk) => chunk.CaptureMode ?? null);
+  const given = event.ChunkCaptureModes;
+  if (given && (given.length !== modes.length || given.some((mode, i) => mode !== modes[i]))) {
+    throw chunkResultsMismatch();
+  }
   return {
     ...event,
     ChunkGcsUris: chunkRecordUris(
@@ -214,7 +220,7 @@ function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): Han
       event.ChunkOutputGcsPrefix,
       event.Format,
     ),
-    ChunkCaptureModes: event.ChunkCaptureModes ?? records.map((chunk) => chunk.CaptureMode ?? null),
+    ChunkCaptureModes: modes,
   };
 }
 
@@ -399,6 +405,7 @@ async function handleRenderChunk(
       FramesEncoded: result.framesEncoded,
       CaptureMode: result.captureMode,
       DurationMs: Date.now() - started,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
   } finally {
     cleanupDir(work);

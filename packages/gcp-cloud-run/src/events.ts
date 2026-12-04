@@ -95,7 +95,7 @@ export interface AssembleEvent {
   ChunkCaptureModes?: (string | null)[];
   /** Each chunk's result in chunk order; assemble names its object from the attempt under `ChunkOutputGcsPrefix`. */
   ChunkResults?: (Pick<RenderChunkResultBody, "CaptureMode"> &
-    Partial<Pick<RenderChunkResultBody, "ChunkIndex" | "Attempt">>)[];
+    Partial<Pick<RenderChunkResultBody, "ChunkIndex" | "Attempt" | "ChunkRecordVersion">>)[];
   ChunkOutputGcsPrefix?: string;
   /** Final output GCS URI (`gs://bucket/key.mp4`). */
   OutputGcsUri: string;
@@ -160,6 +160,7 @@ export interface RenderChunkResultBody {
   /** Effective engine mode after browser probing. Emitted by current handlers. */
   CaptureMode?: "beginframe" | "screenshot" | "drawelement";
   DurationMs: number;
+  ChunkRecordVersion: number;
 }
 
 /** Result of an `assemble` invocation. */

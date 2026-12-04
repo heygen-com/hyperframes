@@ -60,11 +60,12 @@ export interface ChunkRecord {
   ChunkIndex?: number;
   Attempt?: string;
   ObjectUri?: string;
+  ChunkRecordVersion?: number;
 }
 
 /**
  * The objects chunk records name, in chunk order. Throws CHUNK_RESULTS_MISMATCH when a record is out of order,
- * names nothing, or disagrees with URIs the caller also sent.
+ * names nothing, comes from a worker on another chunk record version, or disagrees with URIs the caller also sent.
  */
 export function chunkRecordUris(
   records: readonly ChunkRecord[],
@@ -73,6 +74,7 @@ export function chunkRecordUris(
   format: DistributedFormat,
 ): string[] {
   const named = records.map((record, index) => {
+    if (record.ChunkRecordVersion !== CHUNK_RECORD_VERSION) return undefined;
     if (record.ChunkIndex !== undefined && record.ChunkIndex !== index) return undefined;
     if (record.ObjectUri) return record.ObjectUri;
     if (!prefix || !record.Attempt || !/^[\w-]+$/.test(record.Attempt)) return undefined;
@@ -81,7 +83,11 @@ export function chunkRecordUris(
   const agrees =
     !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
   if (agrees && named.every((uri): uri is string => typeof uri === "string")) return named;
+  throw chunkResultsMismatch();
+}
+
+export function chunkResultsMismatch(): Error {
   const error = new Error("assemble chunk URIs differ from the chunk results they come from");
   error.name = "CHUNK_RESULTS_MISMATCH";
-  throw error;
+  return error;
 }

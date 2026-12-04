@@ -635,6 +635,7 @@ async function handleRenderChunk(
       FramesEncoded: result.framesEncoded,
       CaptureMode: result.captureMode,
       DurationMs: Date.now() - started,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
   } finally {
     cleanupDir(work);

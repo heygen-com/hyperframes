@@ -121,7 +121,9 @@ export interface AssembleEvent {
    */
   Cfr?: boolean;
   ChunkResults?: (Pick<RenderChunkLambdaResult, "CaptureMode"> &
-    Partial<Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "ChunkIndex" | "Attempt">>)[];
+    Partial<
+      Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "ChunkIndex" | "Attempt" | "ChunkRecordVersion">
+    >)[];
   ChunkOutputS3Prefix?: string;
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
@@ -179,6 +181,7 @@ export interface RenderChunkLambdaResult {
   CaptureMode?: "beginframe" | "screenshot" | "drawelement";
   Attempt: string;
   DurationMs: number;
+  ChunkRecordVersion: number;
 }
 
 /** Result of an `assemble` invocation. */

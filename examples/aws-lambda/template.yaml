@@ -285,22 +285,40 @@ Resources:
                 Next: UnsupportedPlanProtocol
             Default: CheckVideoWorker
 
-          # The audio task runs on this function once the plan is done; starting its container now hides the cold start.
+          # This function runs the audio and assemble apart from the video function, so its build is checked too.
+          # The call also starts its container, which hides the cold start.
           WarmRender:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke
             Parameters:
               FunctionName: !GetAtt RenderFunction.Arn
-              InvocationType: Event
               Payload:
                 Action: warm
-            ResultPath: null
-            Catch:
-              - ErrorEquals:
-                  - States.ALL
-                ResultPath: null
+            ResultSelector:
+              Payload.$: "$.Payload"
+            ResultPath: $.RenderFunction
+            Retry:
+              - ErrorEquals: [Lambda.TooManyRequestsException]
+                IntervalSeconds: 5
+                MaxAttempts: 10
+                BackoffRate: 2
+                MaxDelaySeconds: 60
+                JitterStrategy: FULL
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 2
+                MaxAttempts: 4
+            Next: RenderFunctionCurrent
+
+          RenderFunctionCurrent:
+            Type: Choice
+            Choices:
+              - And:
+                  - Variable: $.RenderFunction.Payload.ChunkRecordVersion
+                    IsPresent: true
+                  - Variable: $.RenderFunction.Payload.ChunkRecordVersion
+                    NumericEquals: 2
                 Next: CheckVideoWorker
-            Next: CheckVideoWorker
+            Default: VideoWorkerOutdated
 
           # An older worker's chunk records fail the map after its uploads, so its version is checked first.
           CheckVideoWorker:
@@ -344,7 +362,7 @@ Resources:
           VideoWorkerOutdated:
             Type: Fail
             Error: VIDEO_WORKER_OUTDATED
-            Cause: "The function that renders chunks runs an older build than this workflow: redeploy its video image or handler ZIP from this release."
+            Cause: "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release."
 
           UnsupportedPlanProtocol:
             Type: Fail
@@ -488,11 +506,7 @@ Resources:
                               ChunkOutputS3Prefix.$: "$.ChunkOutputS3Prefix"
                               Format.$: "$.Format"
                           ResultSelector:
-                            ChunkIndex.$: "$.Payload.ChunkIndex"
-                            Attempt.$: "$.Payload.Attempt"
-                            CaptureMode.$: "$.Payload.CaptureMode"
-                            FramesEncoded.$: "$.Payload.FramesEncoded"
-                            DurationMs.$: "$.Payload.DurationMs"
+                            Payload.$: "$.Payload"
                           Retry:
                             - ErrorEquals:
                                 - FFMPEG_VERSION_MISMATCH
@@ -519,7 +533,32 @@ Resources:
                               MaxAttempts: 4
                               BackoffRate: 2
                               MaxDelaySeconds: 60
+                          Next: ChunkRecordCurrent
+                        # A rollback or a mid-run deploy can serve a chunk from another build than the one checked before the plan.
+                        ChunkRecordCurrent:
+                          Type: Choice
+                          Choices:
+                            - And:
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  IsPresent: true
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  NumericEquals: 2
+                              Next: ChunkRecord
+                          Default: ChunkWorkerOutdated
+                        ChunkRecord:
+                          Type: Pass
+                          Parameters:
+                            ChunkIndex.$: "$.Payload.ChunkIndex"
+                            Attempt.$: "$.Payload.Attempt"
+                            CaptureMode.$: "$.Payload.CaptureMode"
+                            FramesEncoded.$: "$.Payload.FramesEncoded"
+                            DurationMs.$: "$.Payload.DurationMs"
+                            ChunkRecordVersion.$: "$.Payload.ChunkRecordVersion"
                           End: true
+                        ChunkWorkerOutdated:
+                          Type: Fail
+                          Error: VIDEO_WORKER_OUTDATED
+                          Cause: "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release."
                     End: true
               - StartAt: AudioNeeded
                 States:

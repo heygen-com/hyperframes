@@ -188,6 +188,7 @@ export {
   CHUNK_RECORD_VERSION,
   chunkObjectUri,
   chunkRecordUris,
+  chunkResultsMismatch,
   type ChunkRecord,
   newChunkAttempt,
 } from "./services/distributed/chunkObjectKeys.js";

@@ -96,6 +96,7 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
       "Attempt",
       "CaptureMode",
       "ChunkIndex",
+      "ChunkRecordVersion",
       "DurationMs",
       "FramesEncoded",
     ]);
@@ -117,6 +118,7 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
       FramesEncoded: 240,
       CaptureMode: "beginframe",
       DurationMs: 123_456,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     });
     const lists = Object.fromEntries(
       (namedStep("buildChunkList").assign as Record<string, unknown>[]).map((entry) => [
@@ -168,6 +170,34 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
       raise: { code: "VIDEO_WORKER_OUTDATED" },
     });
     expect(JSON.stringify(namedStep("videoWorkerOutdated"))).toContain("redeploy");
+  });
+
+  it("refuses each chunk whose response reports another chunk record version, before storing it", () => {
+    const renderChunks = namedStep("renderChunks").parallel as { for: { steps: Step[] } };
+    const names = renderChunks.for.steps.map((step) => Object.keys(step)[0]);
+    expect(names.indexOf("checkChunkWorker")).toBe(names.indexOf("renderOneChunk") + 1);
+    expect(names.at(-1)).toBe("storeChunk");
+    const check = namedStep("checkChunkWorker", renderChunks.for.steps) as {
+      switch: { condition: string; next: string }[];
+      next: string;
+    };
+    const next = (body: Record<string, unknown>) => {
+      const rule = check.switch.find(({ condition }) => {
+        const match = /^\$\{map\.get\(chunkResp\.body, "(\w+)"\) == (\d+)\}$/.exec(condition);
+        if (!match) throw new Error(`unsupported condition ${condition}`);
+        return (body[match[1]!] ?? null) === Number(match[2]);
+      });
+      return rule?.next ?? check.next;
+    };
+    const replied = { Action: "renderChunk", ChunkIndex: 0, Attempt: "AbCdEf" };
+    expect([
+      next(replied),
+      next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION }),
+      next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION + 1 }),
+    ]).toEqual(["chunkWorkerOutdated", "storeChunk", "chunkWorkerOutdated"]);
+    expect(namedStep("chunkWorkerOutdated", renderChunks.for.steps)).toMatchObject({
+      raise: { code: "VIDEO_WORKER_OUTDATED" },
+    });
   });
 
   it("validates the v2 plan response before fan-out", () => {

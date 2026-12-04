@@ -648,7 +648,7 @@ describe("handler dispatch", () => {
       },
     );
     const beforeChunk = fake.ops.length;
-    await handler(
+    const chunk = await handler(
       {
         Action: "renderChunk",
         PlanV2ManifestS3Uri: publisher.manifestUri,
@@ -680,6 +680,7 @@ describe("handler dispatch", () => {
       .filter((artifact) => artifact.chunks === "all")
       .map((artifact) => blobUri(artifact.sha256));
     expect(new Set(downloads)).toEqual(new Set([publisher.manifestUri, ...expectedDownloads]));
+    expect(chunk).toMatchObject({ ChunkRecordVersion: CHUNK_RECORD_VERSION });
     const url = new URL(marker.remoteSources?.["compiled/clip.mp4"] ?? "");
     expect(url.protocol).toBe("https:");
     expect(url.pathname).toEndWith(`/${video.sha256}`);
@@ -744,13 +745,17 @@ describe("handler dispatch", () => {
         ChunkIndex?: number;
         Attempt?: string;
         CaptureMode?: "beginframe" | "screenshot" | "drawelement";
+        ChunkRecordVersion?: number;
       }[],
       chunkOutputS3Prefix?: string,
     ) =>
       handler(
         {
           Action: "assemble",
-          ChunkResults: chunkResults,
+          ChunkResults: chunkResults?.map((chunk) => ({
+            ChunkRecordVersion: CHUNK_RECORD_VERSION,
+            ...chunk,
+          })),
           ChunkOutputS3Prefix: chunkOutputS3Prefix,
           PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
           PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
@@ -858,6 +863,20 @@ describe("handler dispatch", () => {
       "s3://bucket/renders/f/chunks/0000-AbCdEf.mp4",
       "s3://bucket/renders/f/chunks/0001-Gh-_12.mp4",
     ]);
+  });
+
+  it("refuses, without reading a chunk, records from a chunk worker on another chunk record version", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    for (const ChunkRecordVersion of [undefined, CHUNK_RECORD_VERSION + 1]) {
+      const records = namedChunks.map((chunk, index) =>
+        index === 1 ? { ...chunk, ChunkRecordVersion } : chunk,
+      );
+      await expect(assemble(undefined, null, records)).rejects.toMatchObject({
+        name: "CHUNK_RESULTS_MISMATCH",
+      });
+    }
+    expect(s3.ops.length).toBe(opsBefore);
   });
 
   it("refuses, without reading a chunk, records out of chunk order", async () => {

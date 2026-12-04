@@ -300,6 +300,7 @@ describe("dispatch", () => {
       deps,
     );
     if (chunk.Action !== "renderChunk") throw new Error("expected chunk result");
+    expect(chunk.ChunkRecordVersion).toBe(CHUNK_RECORD_VERSION);
     const audioDigest = createHash("sha256").update("AAC").digest("hex");
     const audioUri = `${planned.PlanV2ArtifactGcsPrefix}/${audioDigest.slice(0, 2)}/${audioDigest}`;
     expect(gcs.ops.slice(beforeChunk).some((operation) => operation.uri === audioUri)).toBe(false);
@@ -311,7 +312,12 @@ describe("dispatch", () => {
         PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
         PlanHash: planned.PlanHash,
         ChunkResults: [
-          { ChunkIndex: chunk.ChunkIndex, Attempt: chunk.Attempt, CaptureMode: chunk.CaptureMode },
+          {
+            ChunkIndex: chunk.ChunkIndex,
+            Attempt: chunk.Attempt,
+            CaptureMode: chunk.CaptureMode,
+            ChunkRecordVersion: chunk.ChunkRecordVersion,
+          },
         ],
         ChunkOutputGcsPrefix: "gs://b/renders/v2/",
         AudioGcsUri: null,
@@ -325,12 +331,26 @@ describe("dispatch", () => {
     expect(downloads).toContain(chunk.ChunkGcsUri);
   });
 
-  it("refuses, before reading storage, chunk records out of chunk order", async () => {
+  it.each([
+    ["chunk records out of chunk order", { order: [1, 0] }],
+    [
+      "a chunk record from a worker on another chunk record version",
+      { version: CHUNK_RECORD_VERSION + 1 },
+    ],
+    ["a chunk record with no chunk record version", { version: undefined }],
+    [
+      "a capture mode list that disagrees with the records",
+      { modes: ["beginframe", "beginframe"] },
+    ],
+  ] as const)("refuses, before reading storage, %s", async (_label, change) => {
     const gcs = new FakeGcs();
-    const records = [0, 1].map((index) => ({
-      ChunkIndex: 1 - index,
+    const order: readonly number[] = "order" in change ? change.order : [0, 1];
+    const records = order.map((ChunkIndex, index) => ({
+      ChunkIndex,
       Attempt: "AbCdEf",
-      CaptureMode: null,
+      CaptureMode: "modes" in change && index === 1 ? "screenshot" : "beginframe",
+      ChunkRecordVersion:
+        index === 1 && "version" in change ? change.version : CHUNK_RECORD_VERSION,
     }));
     await expect(
       dispatch(
@@ -340,6 +360,7 @@ describe("dispatch", () => {
           PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2",
           PlanHash: "f".repeat(64),
           ChunkResults: records,
+          ...("modes" in change ? { ChunkCaptureModes: [...change.modes] } : {}),
           ChunkOutputGcsPrefix: "gs://b/renders/r1",
           AudioGcsUri: null,
           OutputGcsUri: "gs://b/renders/r1/output.mp4",

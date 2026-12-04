@@ -64,7 +64,7 @@ const DEFAULT_ALARM_THRESHOLD = 1000;
 // producer's CHUNK_RECORD_VERSION, pinned by a test: the stack never loads producer at runtime.
 const CHUNK_RECORD_VERSION_READ = 2;
 const VIDEO_WORKER_OUTDATED_CAUSE =
-  "The function that renders chunks runs an older build than this workflow: redeploy its video image or handler ZIP from this release.";
+  "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release.";
 
 function zipChromeSource(
   source: NonNullable<HyperframesRenderStackProps["chromeSource"]>,
@@ -347,13 +347,7 @@ export class HyperframesRenderStack extends Construct {
         "ChunkOutputS3Prefix.$": "$.ChunkOutputS3Prefix",
         "Format.$": "$.Format",
       }),
-      resultSelector: {
-        "ChunkIndex.$": "$.Payload.ChunkIndex",
-        "Attempt.$": "$.Payload.Attempt",
-        "CaptureMode.$": "$.Payload.CaptureMode",
-        "FramesEncoded.$": "$.Payload.FramesEncoded",
-        "DurationMs.$": "$.Payload.DurationMs",
-      },
+      resultSelector: { "Payload.$": "$.Payload" },
     });
     renderChunkV2Task.addRetry({ errors: NON_RETRYABLE_CHUNK, maxAttempts: 0 });
     renderChunkV2Task.addRetry(THROTTLED_RETRY);
@@ -380,7 +374,31 @@ export class HyperframesRenderStack extends Construct {
       maxConcurrencyPath: "$.Plan.MaxChunkConcurrency",
       resultPath: "$.Chunks",
     });
-    renderChunksV2.itemProcessor(renderChunkV2Task);
+    // A rollback or a mid-run deploy can serve a chunk from another build than the one checked before the plan.
+    const chunkRecordCurrent = new sfn.Choice(this, "ChunkRecordCurrent")
+      .when(
+        sfn.Condition.and(
+          sfn.Condition.isPresent("$.Payload.ChunkRecordVersion"),
+          sfn.Condition.numberEquals("$.Payload.ChunkRecordVersion", CHUNK_RECORD_VERSION_READ),
+        ),
+        new sfn.Pass(this, "ChunkRecord", {
+          parameters: {
+            "ChunkIndex.$": "$.Payload.ChunkIndex",
+            "Attempt.$": "$.Payload.Attempt",
+            "CaptureMode.$": "$.Payload.CaptureMode",
+            "FramesEncoded.$": "$.Payload.FramesEncoded",
+            "DurationMs.$": "$.Payload.DurationMs",
+            "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
+          },
+        }),
+      )
+      .otherwise(
+        new sfn.Fail(this, "ChunkWorkerOutdated", {
+          error: "VIDEO_WORKER_OUTDATED",
+          cause: VIDEO_WORKER_OUTDATED_CAUSE,
+        }),
+      );
+    renderChunksV2.itemProcessor(renderChunkV2Task.next(chunkRecordCurrent));
 
     const assembleV2 = new tasks.LambdaInvoke(this, "AssembleV2", {
       lambdaFunction: this.renderFunction,

@@ -167,13 +167,26 @@ describe("HyperframesRenderStack — snapshot", () => {
     expect(actualStates.sort()).toEqual([...EXPECTED_STATE_NAMES].sort());
   });
 
-  it("warms the render function before a v2 plan only on a stack with a video function, and a failed warm-up is caught", () => {
+  it("checks the render function that assembles apart from the video function before a v2 plan, only on a stack with one", () => {
     const states = readSamDefinition().States;
     const warm = requireRecord(states.WarmRender, "WarmRender state");
     expect(sentPayload(warm)).toEqual({ Action: "warm" });
-    expect(requireRecordProperty(warm, "Parameters", "parameters").InvocationType).toBe("Event");
-    expect(warm.Next).toBe("CheckVideoWorker");
-    expect(JSON.stringify(warm.Catch)).toContain('"Next":"CheckVideoWorker"');
+    expect(requireRecordProperty(warm, "Parameters", "parameters")).not.toHaveProperty(
+      "InvocationType",
+    );
+    expect([warm.ResultSelector, warm.ResultPath, warm.Next, warm.Catch]).toEqual([
+      { "Payload.$": "$.Payload" },
+      "$.RenderFunction",
+      "RenderFunctionCurrent",
+      undefined,
+    ]);
+    const next = (reply: unknown) =>
+      choiceNext(states.RenderFunctionCurrent, { RenderFunction: { Payload: reply } });
+    expect([
+      next({ Action: "warm" }),
+      next({ Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION }),
+      next({ Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION + 1 }),
+    ]).toEqual(["VideoWorkerOutdated", "CheckVideoWorker", "VideoWorkerOutdated"]);
     const choices = requireRecord(states.SelectPlanProtocol, "SelectPlanProtocol")
       .Choices as Record<string, unknown>[];
     const toWarm = choices.filter((choice) => choice.Next === "WarmRender");
@@ -479,13 +492,14 @@ describe("HyperframesRenderStack — snapshot", () => {
   it("keeps each chunk's index, attempt and mode, and hands assemble the chunk prefix, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       const v2 = getV2TaskStates(definition);
-      const chunk = requireRecord(v2.RenderChunkV2, "RenderChunkV2 state");
-      expect(chunk.ResultSelector).toEqual({
+      const row = requireRecord(chunkProcessorStates(definition).ChunkRecord, "ChunkRecord state");
+      expect(row.Parameters).toEqual({
         "ChunkIndex.$": "$.Payload.ChunkIndex",
         "Attempt.$": "$.Payload.Attempt",
         "CaptureMode.$": "$.Payload.CaptureMode",
         "FramesEncoded.$": "$.Payload.FramesEncoded",
         "DurationMs.$": "$.Payload.DurationMs",
+        "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
       });
       const assemble = sentPayload(requireRecord(v2.AssembleV2, "AssembleV2 state"));
       expect(assemble).toMatchObject({
@@ -509,6 +523,7 @@ describe("HyperframesRenderStack — snapshot", () => {
         FramesEncoded: 240,
         CaptureMode: "beginframe",
         DurationMs: 123456,
+        ChunkRecordVersion: CHUNK_RECORD_VERSION,
       },
     });
     const resolve = (fields: Record<string, unknown>, from: unknown) =>
@@ -519,10 +534,19 @@ describe("HyperframesRenderStack — snapshot", () => {
       );
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       const v2 = getV2TaskStates(definition);
-      const chunk = requireRecord(v2.RenderChunkV2, "RenderChunkV2 state");
-      const selector = requireRecordProperty(chunk, "ResultSelector", "chunk result selector");
+      const states = chunkProcessorStates(definition);
+      const reply = requireRecordProperty(
+        requireRecord(states.RenderChunkV2, "RenderChunkV2 state"),
+        "ResultSelector",
+        "chunk result selector",
+      );
+      const row = requireRecordProperty(
+        requireRecord(states.ChunkRecord, "ChunkRecord state"),
+        "Parameters",
+        "chunk record fields",
+      );
       const chunks = Array.from({ length: 256 }, (_, index) =>
-        resolve(selector, workerResponse(index)),
+        resolve(row, resolve(reply, workerResponse(index))),
       );
       const render = { Chunks: chunks, Audio: { AudioS3Uri: uri("audio/audio.aac") } };
       const state = {
@@ -554,6 +578,7 @@ describe("HyperframesRenderStack — snapshot", () => {
         FramesEncoded: 250,
         CaptureMode: "beginframe",
         DurationMs: 61_000,
+        ChunkRecordVersion: CHUNK_RECORD_VERSION,
       },
     });
     const progressFrom = (rows: unknown[]) => {
@@ -579,17 +604,26 @@ describe("HyperframesRenderStack — snapshot", () => {
     const responses = Array.from({ length: 16 }, (_, index) => workerResponse(index));
     const unprojected = await progressFrom(responses.map((response) => response.Payload));
     expect(unprojected.framesRendered).toBe(16 * 250);
-    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
-      const chunk = requireRecord(getV2TaskStates(definition).RenderChunkV2, "RenderChunkV2 state");
-      const selector = requireRecordProperty(chunk, "ResultSelector", "chunk result selector");
-      const rows = responses.map((response) =>
-        Object.fromEntries(
-          Object.entries(selector).map(([field, path]) => [
-            field.slice(0, -2),
-            atPath(response, String(path)),
-          ]),
-        ),
+    const select = (fields: Record<string, unknown>, input: unknown) =>
+      Object.fromEntries(
+        Object.entries(fields).map(([field, path]) => [
+          field.slice(0, -2),
+          atPath(input, String(path)),
+        ]),
       );
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const states = chunkProcessorStates(definition);
+      const reply = requireRecordProperty(
+        requireRecord(states.RenderChunkV2, "RenderChunkV2 state"),
+        "ResultSelector",
+        "chunk result selector",
+      );
+      const row = requireRecordProperty(
+        requireRecord(states.ChunkRecord, "ChunkRecord state"),
+        "Parameters",
+        "chunk record fields",
+      );
+      const rows = responses.map((response) => select(row, select(reply, response)));
       const projected = await progressFrom(rows);
       expect([projected.framesRendered, projected.costs]).toEqual([
         unprojected.framesRendered,
@@ -629,6 +663,33 @@ describe("HyperframesRenderStack — snapshot", () => {
         Error: "VIDEO_WORKER_OUTDATED",
       });
       expect(String(states.VideoWorkerOutdated.Cause)).toContain("redeploy");
+    }
+  });
+
+  it("refuses each chunk whose worker reply carries another chunk record version, in CDK and SAM", () => {
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const states = chunkProcessorStates(definition);
+      const render = requireRecord(states.RenderChunkV2, "RenderChunkV2 state");
+      expect([render.ResultSelector, render.Next, render.End]).toEqual([
+        { "Payload.$": "$.Payload" },
+        "ChunkRecordCurrent",
+        undefined,
+      ]);
+      const next = (reply: unknown) => choiceNext(states.ChunkRecordCurrent, { Payload: reply });
+      const replied = { Action: "renderChunk", ChunkIndex: 0, Attempt: "AbCdEf" };
+      expect([
+        next(replied),
+        next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION }),
+        next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION + 1 }),
+      ]).toEqual(["ChunkWorkerOutdated", "ChunkRecord", "ChunkWorkerOutdated"]);
+      expect(states.ChunkWorkerOutdated).toMatchObject({
+        Type: "Fail",
+        Error: "VIDEO_WORKER_OUTDATED",
+      });
+      expect(states.ChunkRecord).toMatchObject({ Type: "Pass", End: true });
+      expect(
+        Object.keys(requireRecord(states.ChunkRecord, "ChunkRecord").Parameters ?? {}),
+      ).toContain("ChunkRecordVersion.$");
     }
   });
 
@@ -931,14 +992,21 @@ function renderV2Branch(definition: { States: Record<string, unknown> }, name: s
   return requireRecord(found?.[name], `RenderV2 branch state ${name}`);
 }
 
-function getV2TaskStates(definition: {
+/** The states each chunk of the v2 map runs. */
+function chunkProcessorStates(definition: {
   States: Record<string, unknown>;
-}): Record<"PlanV2" | "Audio" | "RenderChunkV2" | "AssembleV2", unknown> {
+}): Record<string, unknown> {
   const renderChunksV2 = requireRecord(renderV2Branch(definition, "RenderChunksV2"), "map");
   const processor = isRecord(renderChunksV2.Iterator)
     ? renderChunksV2.Iterator
     : requireRecord(renderChunksV2.ItemProcessor, "RenderChunksV2 processor");
-  const innerStates = requireRecord(processor.States, "RenderChunksV2 processor states");
+  return requireRecord(processor.States, "RenderChunksV2 processor states");
+}
+
+function getV2TaskStates(definition: {
+  States: Record<string, unknown>;
+}): Record<"PlanV2" | "Audio" | "RenderChunkV2" | "AssembleV2", unknown> {
+  const innerStates = chunkProcessorStates(definition);
   return {
     PlanV2: definition.States.PlanV2,
     Audio: renderV2Branch(definition, "Audio"),
