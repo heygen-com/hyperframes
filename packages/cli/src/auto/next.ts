@@ -44,6 +44,7 @@ export interface NextArgs {
   note?: string;
   brand?: string;
   untilMs?: number;
+  stay?: boolean;
 }
 
 /** The first round: the run's work folder, its transcript, the page as it was before, and the person's note. */
@@ -158,7 +159,26 @@ async function begin(args: NextArgs, project: string, dir: string): Promise<void
   });
 }
 
-/** One round, told as events and ended with the line the server acts on. */
+/** The round's end short of done: nothing can move without a new answer, unless it stays, or `untilMs` is over. */
+function roundEnd(
+  mailbox: Mailbox,
+  args: NextArgs,
+  line: (type: "waiting" | "continue") => Line,
+): { ended: Promise<Line>; stop: () => void } {
+  const until = Date.now() + (args.untilMs ?? Number.POSITIVE_INFINITY);
+  let look: ReturnType<typeof setInterval> | undefined;
+  const ended = new Promise<Line>((done) => {
+    look = setInterval(() => {
+      if (!args.stay && mailbox.stuck(QUIET_MS)) done(line("waiting"));
+      else if (Date.now() >= until) done(line("continue"));
+      else return;
+      clearInterval(look);
+    }, LOOK_EVERY_MS);
+  });
+  return { ended, stop: () => clearInterval(look) };
+}
+
+/** One round, told as events and ended with the line the server acts on; one that stays goes on as needs are answered. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
   const dir = workFolderIn(project, resolve(project, args.work));
@@ -171,7 +191,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   keepFramesIn(join(dir, FRAMES));
-  const mailbox = new Mailbox(join(dir, MAILBOX), project);
+  const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
   const work = await Work.open(dir, () => {}, project);
   let layers: Layers | null = null;
   let step: string | null = null;
@@ -180,16 +200,12 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     if (event.type === "step") step = event.step;
     emit(event);
   };
-  const until = Date.now() + (args.untilMs ?? Number.POSITIVE_INFINITY);
-  const needs = () => [...mailbox.waiting].map(([id, kind]) => ({ id, kind }));
-  const ended = new Promise<Line>((done) => {
-    const look = setInterval(() => {
-      if (mailbox.stuck(QUIET_MS)) done({ type: "waiting", needs: needs(), layers, step });
-      else if (Date.now() >= until) done({ type: "continue", needs: needs(), layers, step });
-      else return;
-      clearInterval(look);
-    }, LOOK_EVERY_MS);
-  });
+  const { ended, stop } = roundEnd(mailbox, args, (type) => ({
+    type,
+    needs: [...mailbox.waiting].map(([id, kind]) => ({ id, kind })),
+    layers,
+    step,
+  }));
   const ran = (async (): Promise<Line> => {
     const done = await run(work, new MailboxAsker(mailbox), told, {
       note: String(input.note ?? ""),
@@ -214,6 +230,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   try {
     return await Promise.race([ran, ended]);
   } finally {
+    stop();
     await work.close();
   }
 }
