@@ -190,9 +190,10 @@ function standIn(
   for (const [a, b] of inStretch) {
     for (const effect of effects) {
       const longest = coversPerson(effect) ? Math.min(effect.max, CARD_MOST) : effect.max;
-      const run = Math.min(Math.max(effect.usual, effect.min), longest, b - a);
+      const run = Math.min(Math.max(effect.usual, effect.min, READ_LEAST), longest, b - a);
       const [start, end] = [framed(a, a, b), framed(a + run, a, b)];
-      const slots = end - start >= effect.min - 1e-3 && slotsFor(effect, fill.words, start, end);
+      const long = end - start >= Math.max(effect.min, READ_LEAST) - 1e-3;
+      const slots = long && slotsFor(effect, fill.words, start, end);
       if (!slots || !apartFrom(rows, effect.id, start, end) || !cutOutAllowed(effect, end, fill))
         continue;
       return {
