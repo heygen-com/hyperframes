@@ -88,6 +88,8 @@ export interface SegmentPlanHashInput {
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
   requestedDrawElement: boolean;
+  requestedScreenshot: boolean;
+  forceDrawElement: boolean;
   forcedScreenshot: boolean;
 }
 
@@ -114,6 +116,8 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
     input.pageMotionBlur ?? "",
     input.captureQuality === undefined ? "" : String(input.captureQuality),
     input.requestedDrawElement ? "drawelement" : "",
+    input.requestedScreenshot ? "requested-screenshot" : "",
+    input.forceDrawElement ? "force-drawelement" : "",
     input.forcedScreenshot ? "forced-screenshot" : "",
   ];
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");

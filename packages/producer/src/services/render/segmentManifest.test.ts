@@ -49,6 +49,8 @@ const hashInput: SegmentPlanHashInput = {
   pageMotionBlur: undefined,
   captureQuality: 80,
   requestedDrawElement: false,
+  requestedScreenshot: false,
+  forceDrawElement: false,
   forcedScreenshot: false,
 };
 
@@ -95,6 +97,8 @@ describe("computeSegmentPlanHash", () => {
     expect(computeSegmentPlanHash({ ...hashInput, captureQuality: 100 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, requestedDrawElement: true })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, forcedScreenshot: true })).not.toBe(a);
+    expect(computeSegmentPlanHash({ ...hashInput, requestedScreenshot: true })).not.toBe(a);
+    expect(computeSegmentPlanHash({ ...hashInput, forceDrawElement: true })).not.toBe(a);
   });
 
   it("does not collide across adjacent field boundaries", () => {

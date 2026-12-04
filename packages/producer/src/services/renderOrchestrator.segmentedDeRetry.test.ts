@@ -31,6 +31,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     headlessShell: "/opt/chrome-headless-shell" as string | undefined,
     probeLaunchMode: undefined as string | undefined,
     probeMode: "drawelement",
+    probeDeferred: false,
     warnings: [] as string[],
     sessions: [] as object[],
     closed: [] as object[],
@@ -52,6 +53,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
     session.isInitialized = true;
     session.captureMode = state.probeMode;
     session.launchCaptureMode = state.probeLaunchMode;
+    session.deInitDeferred = state.probeDeferred;
   },
   closeCaptureSession: async (session: object) => {
     state.closed.push(session);
@@ -209,7 +211,10 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
       path,
       bytes: 19,
       sha256: "",
-      captureMode: input.plan.forceScreenshot ? "screenshot" : "drawelement",
+      captureMode:
+        input.plan.forceScreenshot && process.env.HF_FORCE_DRAWELEMENT !== "1"
+          ? "screenshot"
+          : "drawelement",
       launchCaptureMode: "screenshot",
     });
     // The real stage throws a mixed-mode refusal after its sessions closed, outside the capture wrapper.
@@ -229,6 +234,7 @@ beforeEach(() => {
   state.headlessShell = "/opt/chrome-headless-shell";
   state.probeLaunchMode = undefined;
   state.probeMode = "drawelement";
+  state.probeDeferred = false;
   state.warnings = [];
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
   vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "");
@@ -304,6 +310,8 @@ it.each([
 
 it("re-captures every segment, including resumed ones, after a drawElement failure", async () => {
   state.resumable = true;
+  state.probeMode = "beginframe";
+  state.probeLaunchMode = "beginframe";
   state.failures = [new DrawElementCaptureError(640, "suspect small frame")];
   await expect(render(true)).rejects.toThrow(RETRY_REACHED);
   expect(state.attempts.map((a) => a.completedSegments)).toEqual([1, 0]);
@@ -381,6 +389,58 @@ it("resumes none of the segments whose signed modes differ from the probe's", as
   expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
 });
 
+it("resumes nothing when it can't tell the capture mode before capturing", async () => {
+  const shared = freshDirs();
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+});
+
+it("resumes nothing while the probe's drawElement init waits for the capture stage", async () => {
+  const shared = freshDirs();
+  state.probeLaunchMode = "screenshot";
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  state.probeDeferred = true;
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+});
+
+it("never continues an explicitly forced screenshot render as the retry of an unforced one", async () => {
+  const shared = freshDirs();
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared, { forceScreenshot: true })).rejects.toThrow();
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(
+    state.attempts.map(({ forceScreenshot, completedSegments }) => ({
+      forceScreenshot,
+      completedSegments,
+    })),
+  ).toEqual([{ forceScreenshot: false, completedSegments: 0 }]);
+});
+
+it("resumes a screenshot retry's drawElement segments under the forced drawElement override", async () => {
+  vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
+  const shared = freshDirs();
+  state.failures = [
+    new MixedCaptureModesError(["drawelement/screenshot", "screenshot/screenshot"]),
+    new Error("killed"),
+  ];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(
+    state.attempts.map(({ forceScreenshot, completedSegments }) => ({
+      forceScreenshot,
+      completedSegments,
+    })),
+  ).toEqual([{ forceScreenshot: true, completedSegments: 1 }]);
+});
+
 it("resumes none of a drawElement render's segments when the resume forces screenshot capture", async () => {
   const shared = freshDirs();
   state.failures = [new Error("killed")];
@@ -397,6 +457,8 @@ it("resumes none of a drawElement render's segments when the resume forces scree
 
 it("re-captures every segment, resumed ones too, in screenshot mode when segments mixed capture modes", async () => {
   state.resumable = true;
+  state.probeMode = "beginframe";
+  state.probeLaunchMode = "beginframe";
   state.failures = [new MixedCaptureModesError(["beginframe", "screenshot"])];
   await expect(render(true)).rejects.toThrow(RETRY_REACHED);
   expect(

@@ -5405,6 +5405,9 @@ async function executeRenderPipeline(input: {
         const segmentFrames = resolveSegmentFrames(process.env);
         // One binding for the hash and the encoder so the two cannot drift.
         const segmentImageFormat = captureOptions.format || "jpeg";
+        // What this render asked for, before any retry replans it: an explicit screenshot render is not a retry.
+        const requestedScreenshot = capturePlan.forceScreenshot;
+        const forceDrawElement = process.env.HF_FORCE_DRAWELEMENT === "1";
         const segmentCacheHash = (forcedScreenshot: boolean) =>
           computeSegmentPlanHash({
             compositionHash: compositionHash ?? "",
@@ -5431,6 +5434,8 @@ async function executeRenderPipeline(input: {
             pageMotionBlur: job.config.pageMotionBlur,
             captureQuality: captureOptions.quality,
             requestedDrawElement,
+            requestedScreenshot,
+            forceDrawElement,
             forcedScreenshot,
           });
         let segmentPlanHash = "";
@@ -5445,12 +5450,14 @@ async function executeRenderPipeline(input: {
         });
         let segmentManifest = emptySegmentManifest();
         let completedSegments: ReadonlySet<number> = new Set<number>();
-        // A forced plan launches and captures in screenshot mode; otherwise the probe's modes, once it has both.
+        // A forced plan launches in screenshot mode. Otherwise only a probe whose init finished knows the modes.
         const modesToRun = (forcedScreenshot: boolean): SegmentModes | undefined => {
-          if (forcedScreenshot)
-            return { captureMode: "screenshot", launchCaptureMode: "screenshot" };
+          if (forcedScreenshot) {
+            const captureMode = forceDrawElement ? "drawelement" : "screenshot";
+            return { captureMode, launchCaptureMode: "screenshot" };
+          }
           const launchCaptureMode = probeSession?.launchCaptureMode;
-          return probeSession?.captureMode && launchCaptureMode
+          return probeSession?.captureMode && launchCaptureMode && !probeSession.deInitDeferred
             ? { captureMode: probeSession.captureMode, launchCaptureMode }
             : undefined;
         };
@@ -5474,7 +5481,8 @@ async function executeRenderPipeline(input: {
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
                 completedSegments.has(entry.index) &&
-                (!toRun || segmentModeKey(entry) === segmentModeKey(toRun)),
+                toRun !== undefined &&
+                segmentModeKey(entry) === segmentModeKey(toRun),
             );
             completedSegments = new Set(segmentManifest.completed.map((entry) => entry.index));
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
