@@ -64,13 +64,29 @@ export function capturedBeyondViewport(
   return used.length > 0 ? used.includes(true) : fallback;
 }
 
-/** The capture facts with beyond-viewport capture as the sessions used it, on every capture path. */
-export function withCapturedBeyondViewport(
+/** The capture mode the workers' sessions ran: screenshot if any fell back to it, `fallback` when none reported. */
+export function observedCaptureMode(
+  perfs: ReadonlyArray<CapturePerfSummary>,
+  fallback: RenderCaptureObservability["captureMode"],
+): RenderCaptureObservability["captureMode"] {
+  const modes = perfs.map((perf) => perf.captureMode);
+  if (modes.includes("screenshot")) return "screenshot";
+  return modes.includes("beginframe") ? "beginframe" : fallback;
+}
+
+/** The capture facts as the workers' sessions ran them, on every capture path. */
+export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
 ): RenderCaptureObservability {
-  const used = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  return used === undefined ? capture : { ...capture, captureBeyondViewport: used };
+  const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode);
+  if (
+    captureBeyondViewport === capture.captureBeyondViewport &&
+    captureMode === capture.captureMode
+  )
+    return capture;
+  return { ...capture, captureBeyondViewport, captureMode };
 }
 
 /** Adds each worker's page-error console lines to `sink`, once per distinct line. */

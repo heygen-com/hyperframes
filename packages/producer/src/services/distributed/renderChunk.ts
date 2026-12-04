@@ -402,6 +402,7 @@ export function shouldRetryChunkCaptureWithScreenshot(error: unknown): boolean {
     /HeadlessExperimental\.beginFrame/i.test(failure.message) ||
     /beginFrame probe timeout/i.test(failure.message) ||
     failure.message.includes(PROBE_SELECTED_SCREENSHOT) ||
+    error instanceof MixedCaptureModesError ||
     /Another frame is pending|Frame still pending/i.test(failure.message)
   );
 }

@@ -3,7 +3,8 @@ import {
   buildRenderPerfSummary,
   capturedBeyondViewport,
   roundDb,
-  withCapturedBeyondViewport,
+  observedCaptureMode,
+  withObservedCapture,
 } from "./perfSummary.js";
 import type { CapturePerfSummary } from "@hyperframes/engine";
 import type { RenderJob } from "../renderOrchestrator.js";
@@ -141,7 +142,26 @@ describe("capturedBeyondViewport", () => {
   });
 });
 
-describe("withCapturedBeyondViewport", () => {
+describe("observedCaptureMode", () => {
+  const perf = (captureMode: string) => ({ captureMode }) as CapturePerfSummary;
+
+  it("reports screenshot when any worker fell back to it, even if the route chose BeginFrame", () => {
+    expect(observedCaptureMode([perf("beginframe"), perf("screenshot")], "beginframe")).toBe(
+      "screenshot",
+    );
+  });
+
+  it("reports BeginFrame only when the workers ran it", () => {
+    expect(observedCaptureMode([perf("beginframe")], "screenshot")).toBe("beginframe");
+  });
+
+  it("keeps the stage's mode when no worker reported a screenshot or BeginFrame one", () => {
+    expect(observedCaptureMode([perf("drawelement")], "beginframe")).toBe("beginframe");
+    expect(observedCaptureMode([], "screenshot")).toBe("screenshot");
+  });
+});
+
+describe("withObservedCapture", () => {
   const perf = (captureBeyondViewport?: boolean) =>
     ({ captureBeyondViewport }) as CapturePerfSummary;
 
@@ -151,7 +171,7 @@ describe("withCapturedBeyondViewport", () => {
       captureMode: "screenshot" as const,
       captureBeyondViewport: true,
     };
-    expect(withCapturedBeyondViewport(capture, [perf(false), perf(false)])).toEqual({
+    expect(withObservedCapture(capture, [perf(false), perf(false)])).toEqual({
       ...capture,
       captureBeyondViewport: false,
     });
@@ -159,6 +179,13 @@ describe("withCapturedBeyondViewport", () => {
 
   it("leaves the facts as they are when no session reported", () => {
     const capture = { forceScreenshot: true, captureMode: "screenshot" as const };
-    expect(withCapturedBeyondViewport(capture, [])).toBe(capture);
+    expect(withObservedCapture(capture, [])).toBe(capture);
+  });
+
+  // fails without the fix: the summary kept the routed label after the workers fell back to screenshots.
+  it("reports the mode the workers captured in, not the one the route asked for", () => {
+    const capture = { forceScreenshot: false, captureMode: "beginframe" as const };
+    const fellBack = { captureMode: "screenshot" } as CapturePerfSummary;
+    expect(withObservedCapture(capture, [fellBack]).captureMode).toBe("screenshot");
   });
 });

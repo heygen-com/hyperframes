@@ -280,25 +280,33 @@ describe("beginFrameSessionNeedsScreenshotFallback", () => {
 describe("a chunk whose workers launched in different capture modes", () => {
   const mixed = [{ captureMode: "beginframe" }, { captureMode: "screenshot" }];
 
-  it("fails with a typed error instead of being retried or mixed into one output", async () => {
+  it("is never mixed into one output: the whole chunk is captured again in screenshot mode", async () => {
     expect(() => observedChunkCaptureMode(mixed)).toThrow(MixedCaptureModesError);
-    expect(
-      shouldRetryChunkCaptureWithScreenshot(
-        new MixedCaptureModesError(["beginframe", "screenshot"]),
-      ),
-    ).toBe(false);
-    let runs = 0;
+    const runs: boolean[] = [];
+    let resets = 0;
+    const mode = await runCaptureWithScreenshotFallback({
+      forceScreenshot: false,
+      run: async (forceScreenshot) => {
+        runs.push(forceScreenshot);
+        return observedChunkCaptureMode(
+          forceScreenshot ? [{ captureMode: "screenshot" }, { captureMode: "screenshot" }] : mixed,
+        );
+      },
+      resetForScreenshotRetry: () => {
+        resets++;
+      },
+    });
+    expect([mode, runs, resets]).toEqual(["screenshot", [false, true], 1]);
+  });
+
+  it("is not retried when screenshot capture was already forced", async () => {
     await expect(
       runCaptureWithScreenshotFallback({
-        forceScreenshot: false,
-        run: async () => {
-          runs++;
-          return observedChunkCaptureMode(mixed);
-        },
+        forceScreenshot: true,
+        run: async () => observedChunkCaptureMode(mixed),
         resetForScreenshotRetry: () => {},
       }),
     ).rejects.toThrow(MixedCaptureModesError);
-    expect(runs).toBe(1);
   });
 
   it("accepts one mode and still rejects a chunk with no workers or an unknown mode", () => {
