@@ -15,7 +15,7 @@ import type { Json } from "./json.js";
 import { appliedAnswer } from "./fitApply.js";
 import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
 import { captionsChosen } from "./captionsChosen.js";
-import { inSeries, leadPage, seriesAsked, seriesNote } from "./seriesFit.js";
+import { askInSeries } from "./seriesFit.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
@@ -190,13 +190,7 @@ async function runSteps(
         const k = n + 1;
         const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
         try {
-          const place = own ? inSeries(all, own) : null;
-          let asking = await file;
-          if (own && place && place.lead.id !== own.id) {
-            await finishedBy.get(place.lead.id);
-            const note = seriesNote(own, place, await leadPage(work, place.lead));
-            asking = await seriesAsked(work, own, asking, note);
-          }
+          const asking = await askInSeries(work, all, own, await file, finishedBy);
           const ask = await askIn(asking);
           if (!ask.parts.length) {
             placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));

@@ -101,7 +101,9 @@ const OWN = new RegExp(
 /** A name Auto writes, or the temporary one a write cut short leaves beside it. */
 const bareOf = (name: string): string =>
   name.replace(/^\.hf[0-9a-f]{12}\./, "").replace(/\.hf[0-9a-f]{6}\.tmp$/, "");
-const ownName = (name: string): boolean => keptAcrossRounds(bareOf(name)) || OWN.test(bareOf(name));
+const STILL_PART = /^\.hf[0-9a-f]{12}\.\d+\.jpg$/;
+const ownName = (name: string): boolean =>
+  STILL_PART.test(name) || keptAcrossRounds(bareOf(name)) || OWN.test(bareOf(name));
 
 const jsonIn = (file: string): unknown => {
   try {

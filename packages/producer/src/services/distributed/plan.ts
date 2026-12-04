@@ -961,7 +961,7 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed">;
+  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
@@ -975,6 +975,7 @@ function buildLockedRenderConfig(input: {
       ? { vp9CpuUsed: normalizeVp9CpuUsed(input.engineConfig.vp9CpuUsed) }
       : {};
   return {
+    ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,

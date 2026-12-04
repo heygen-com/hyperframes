@@ -26,6 +26,8 @@ export function inSeries(all: Placed[], p: Placed): InSeries | null {
 const at = (s: number) => Number(s.toFixed(2));
 
 /** What the item is told of its series, with the first item's finished file when it was placed. */
+const LEAD_PAGE_MOST = 80_000;
+
 export function seriesNote(p: Placed, place: InSeries, leadPage: string | null): string {
   const list = place.items
     .map(
@@ -36,6 +38,8 @@ export function seriesNote(p: Placed, place: InSeries, leadPage: string | null):
   const head = `This effect is item ${place.k} of ${place.n} in the series "${p.series}" (${list}): one thing said ${place.n} times, so the viewer must see the same thing again.`;
   if (!leadPage)
     return `${head} Item 1 was not placed. Count this one as ${place.k} of the series wherever the effect shows a number or a step.`;
+  if (leadPage.length > LEAD_PAGE_MOST)
+    return `${head} Item 1 is finished, but its file is too long to show here. Keep to the effect's own look and count this one as ${place.k} of the series wherever the effect shows a number or a step.`;
   return `${head} Item 1 is finished; its file is below. Make this one its twin: the same layout, place, colours, fonts, sizes and motion, the same way of writing the number (if item 1 shows "01", this one shows "${String(place.k).padStart(2, "0")}"). Change only what this item's own words say, and its number in the series, ${place.k}.\nItem 1's file:\n${leadPage}`;
 }
 
@@ -67,4 +71,18 @@ export async function seriesAsked(
   const name = basename(askFile);
   await work.write(name, JSON.stringify({ ...ask, parts }));
   return work.file(name);
+}
+
+/** A later series item's ask, once item 1 is finished, with item 1's page; any other ask as it was. */
+export async function askInSeries(
+  work: Work,
+  all: Placed[],
+  own: Placed | undefined,
+  asking: string,
+  finishedBy: Map<string, Promise<void>>,
+): Promise<string> {
+  const place = own ? inSeries(all, own) : null;
+  if (!own || !place || place.lead.id === own.id) return asking;
+  await finishedBy.get(place.lead.id);
+  return seriesAsked(work, own, asking, seriesNote(own, place, await leadPage(work, place.lead)));
 }

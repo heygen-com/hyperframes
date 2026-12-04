@@ -2332,14 +2332,22 @@ minute at 1080p30. Streaming is the default for single-worker mp4/mov renders
 **at any duration**: the old four-minute ceiling guarded an FFmpeg timeout that
 is now per-frame rather than whole-render, so it no longer applies.
 
-Multi-worker mp4/mov renders also stream where capture runs BeginFrame — Linux
-on the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. On
-macOS and Windows, multi-worker capture is screenshot-based and still writes
+Multi-worker mp4/mov renders also stream where capture runs BeginFrame on Linux:
+the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. Elsewhere,
+Windows with BeginFrame turned on included, multi-worker capture still writes
 frames to disk unless you opt in with `HF_CAPTURE_PARALLEL_STREAM=true`. That
 path now retries a stalled worker pool or a mid-stream encoder exit on a fresh
 screenshot session, dropping an interleaved render to one worker, instead of
 failing the render; it stays opt-in until its error rate matches the disk
 path's.
+
+On Windows, `PRODUCER_WINDOWS_BEGINFRAME=true` asks for BeginFrame capture with the
+bundled `chrome-headless-shell`, as on Linux. It is opt-in while it is measured on
+more GPUs and drivers. A render checks BeginFrame when the browser starts and falls
+back to screenshot capture if the browser refuses to start with it or the check
+fails, and the render summary names the path used. Supersampled renders and
+sub-frame motion blur capture by screenshot either way. A distributed render's
+plan records the setting, so every worker captures the same way.
 
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
@@ -2353,9 +2361,10 @@ stores frames too: free disk, render to mp4, or undo the switch.
 | Environment variable                             | Default | Effect                                                                                  |
 | ------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------- |
 | `PRODUCER_ENABLE_STREAMING_ENCODE`               | `true`  | `false` sends every render to the disk path                                             |
-| `HF_CAPTURE_PARALLEL_STREAM`                     | on for BeginFrame | `true` also streams multi-worker screenshot capture; `false` disables the router entirely |
+| `HF_CAPTURE_PARALLEL_STREAM`                     | on for Linux BeginFrame | `true` also streams other multi-worker capture; `false` disables the router entirely |
 | `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` | `false` | `true` restores the duration ceiling below                                              |
-| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless the flag above is `true`, including the `0` ("never") setting |
+| `PRODUCER_WINDOWS_BEGINFRAME`                    | `false` | `true` asks for BeginFrame capture on Windows, with screenshot capture as the fallback   |
+| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` is `true`, including the `0` ("never") setting |
 
 #### Segmented capture
 
