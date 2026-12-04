@@ -21,7 +21,7 @@ import {
   facesIn,
   looksOf,
 } from "./captions.js";
-import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
+import { type Clip, clipReadArgs, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
 import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
@@ -159,6 +159,7 @@ async function composed(
           "-y",
           "-ss",
           String(round(p.start + cut[0])),
+          ...clipReadArgs("ffmpeg", clip.path),
           "-i",
           clip.path,
           "-frames:v",
