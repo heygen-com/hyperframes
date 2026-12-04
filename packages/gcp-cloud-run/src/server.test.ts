@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  CHUNK_RECORD_VERSION,
   PLAN_V2_INTEGRITY_UNRECOVERABLE,
   type AssembleResult,
   type ChunkResult,
@@ -283,6 +284,7 @@ describe("dispatch", () => {
     if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
       throw new Error("expected v2 plan result");
     }
+    expect(planned).toMatchObject({ ChunkRecordVersion: CHUNK_RECORD_VERSION });
 
     const beforeChunk = gcs.ops.length;
     const chunk = await dispatch(

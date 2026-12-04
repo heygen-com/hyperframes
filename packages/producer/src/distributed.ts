@@ -185,6 +185,7 @@ export {
 export {
   assertPrefixFitsObjectKeys,
   audioObjectUri,
+  CHUNK_RECORD_VERSION,
   chunkObjectUri,
   chunkRecordUris,
   type ChunkRecord,

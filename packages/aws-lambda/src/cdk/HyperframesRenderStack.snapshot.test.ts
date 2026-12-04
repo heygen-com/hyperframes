@@ -32,7 +32,7 @@ import {
   CONTENT_STORE_REFRESH_AFTER_DAYS,
   CONTENT_STORE_RETENTION_DAYS,
 } from "../contentStore.js";
-import { CHUNK_RECORD_VERSION } from "../events.js";
+import { CHUNK_RECORD_VERSION } from "@hyperframes/producer/distributed";
 import { SITE_MANIFEST_INVALID } from "../siteManifest.js";
 import { getRenderProgress } from "../sdk/getRenderProgress.js";
 import {

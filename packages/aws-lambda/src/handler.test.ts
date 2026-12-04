@@ -40,7 +40,7 @@ import type {
   RenderChunkEvent,
   StitchPartsEvent,
 } from "./events.js";
-import { CHUNK_RECORD_VERSION } from "./events.js";
+import { CHUNK_RECORD_VERSION } from "@hyperframes/producer/distributed";
 import {
   handler as handleEvent,
   stitchHelper,

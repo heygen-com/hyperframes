@@ -57,6 +57,18 @@ main:
           - planResult: ${planResp.body}
           - chunkCount: ${planResp.body.ChunkCount}
 
+    # An older service returns chunk records this workflow can't assemble, so it is refused before any chunk renders.
+    - checkVideoWorker:
+        switch:
+          - condition: ${map.get(planResult, "ChunkRecordVersion") == 2}
+            next: validatePlanResult
+        next: videoWorkerOutdated
+
+    - videoWorkerOutdated:
+        raise:
+          code: VIDEO_WORKER_OUTDATED
+          message: "The render service runs an older build than this workflow: redeploy its image from this release."
+
     - validatePlanResult:
         switch:
           - condition: ${planResult.PlanProtocol == "v2" and ("PlanV2ManifestGcsUri" in planResult) and ("PlanV2ArtifactGcsPrefix" in planResult) and not("PlanGcsUri" in planResult) and chunkCount > 0}

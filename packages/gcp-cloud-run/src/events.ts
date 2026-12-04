@@ -142,6 +142,8 @@ export interface PlanResultBody {
   PlanV2ManifestGcsUri: string;
   PlanV2ArtifactGcsPrefix: string;
   AudioGcsUri: null;
+  /** The chunk record shape this service returns; the workflow refuses a service reporting another. */
+  ChunkRecordVersion: number;
 }
 
 /** Compatibility alias for the only supported plan result. */

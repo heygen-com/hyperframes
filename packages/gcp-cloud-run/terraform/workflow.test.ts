@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { parse } from "yaml";
+import { CHUNK_RECORD_VERSION } from "@hyperframes/producer/distributed";
 
 type Step = Record<string, unknown>;
 
@@ -139,6 +140,34 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
       0,
     );
     expect(used).toBeLessThan(524_288);
+  });
+
+  it("refuses, right after the plan and before any chunk, a service whose plan reports another chunk record version", () => {
+    const names = workflow.main.steps.map((step) => Object.keys(step)[0]);
+    expect(names.indexOf("checkVideoWorker")).toBe(names.indexOf("capturePlan") + 1);
+    expect(names.indexOf("checkVideoWorker")).toBeLessThan(names.indexOf("renderChunks"));
+    const check = namedStep("checkVideoWorker") as {
+      switch: { condition: string; next: string }[];
+      next: string;
+    };
+    const planned = { Action: "plan", PlanProtocol: "v2", ChunkCount: 3 };
+    const next = (planResult: Record<string, unknown>) => {
+      const rule = check.switch.find(({ condition }) => {
+        const match = /^\$\{map\.get\(planResult, "(\w+)"\) == (\d+)\}$/.exec(condition);
+        if (!match) throw new Error(`unsupported condition ${condition}`);
+        return (planResult[match[1]!] ?? null) === Number(match[2]);
+      });
+      return rule?.next ?? check.next;
+    };
+    expect([
+      next(planned),
+      next({ ...planned, ChunkRecordVersion: CHUNK_RECORD_VERSION }),
+      next({ ...planned, ChunkRecordVersion: CHUNK_RECORD_VERSION + 1 }),
+    ]).toEqual(["videoWorkerOutdated", "validatePlanResult", "videoWorkerOutdated"]);
+    expect(namedStep("videoWorkerOutdated")).toMatchObject({
+      raise: { code: "VIDEO_WORKER_OUTDATED" },
+    });
+    expect(JSON.stringify(namedStep("videoWorkerOutdated"))).toContain("redeploy");
   });
 
   it("validates the v2 plan response before fan-out", () => {

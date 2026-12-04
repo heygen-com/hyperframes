@@ -21,6 +21,7 @@ import {
   assertChunksShareCaptureMode,
   assertPrefixFitsObjectKeys,
   audioObjectUri,
+  CHUNK_RECORD_VERSION,
   chunkObjectUri,
   chunkRecordUris,
   newChunkAttempt,
@@ -49,7 +50,6 @@ import {
 import { resolveChromeExecutablePath } from "./chromium.js";
 import { type StitchHelper, sendRangeParts, stitchMp4InS3 } from "./s3Stitch.js";
 import { type DistributedFormat, formatExtension } from "./formatExtension.js";
-import { CHUNK_RECORD_VERSION } from "./events.js";
 import type {
   AssembleEvent,
   AssembleLambdaResult,

@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { type DistributedFormat, PLAN_AUDIO_RELATIVE_PATH } from "./shared.js";
 
+/** The chunk record shape the workflows read; a worker reports it so a workflow can refuse an older one. */
+export const CHUNK_RECORD_VERSION = 2;
+
 /** S3 object keys and GCS object names both stop at 1,024 bytes. */
 const OBJECT_KEY_MAX_BYTES = 1024;
 

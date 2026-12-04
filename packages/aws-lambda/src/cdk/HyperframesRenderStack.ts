@@ -31,7 +31,6 @@ import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as tasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import { Construct } from "constructs";
 import { CONTENT_STORE_PREFIX, CONTENT_STORE_RETENTION_DAYS } from "../contentStore.js";
-import { CHUNK_RECORD_VERSION } from "../events.js";
 
 /** Construction-time props for {@link HyperframesRenderStack}. */
 export interface HyperframesRenderStackProps {
@@ -62,6 +61,8 @@ const DEFAULT_MEMORY_MB = 10240;
 const DEFAULT_TIMEOUT_SEC = 900;
 const DEFAULT_CHROME_SOURCE = "sparticuz";
 const DEFAULT_ALARM_THRESHOLD = 1000;
+// producer's CHUNK_RECORD_VERSION, pinned by a test: the stack never loads producer at runtime.
+const CHUNK_RECORD_VERSION_READ = 2;
 const VIDEO_WORKER_OUTDATED_CAUSE =
   "The function that renders chunks runs an older build than this workflow: redeploy its video image or handler ZIP from this release.";
 
@@ -485,7 +486,7 @@ export class HyperframesRenderStack extends Construct {
             sfn.Condition.isPresent("$.VideoWorker.Payload.ChunkRecordVersion"),
             sfn.Condition.numberEquals(
               "$.VideoWorker.Payload.ChunkRecordVersion",
-              CHUNK_RECORD_VERSION,
+              CHUNK_RECORD_VERSION_READ,
             ),
           ),
           planV2,
