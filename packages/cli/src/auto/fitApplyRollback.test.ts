@@ -57,11 +57,12 @@ it("puts the page and the row back when the edited effect cannot be made live", 
   expect(calls.live[1]).toBe(p);
 });
 
-it("hands back why, and writes nothing, when a fit's values cannot play in the effect", async () => {
+it("hands back why, and writes nothing, when a fit's values cannot play in a cut-out effect, whose end stays", async () => {
   const p = {
     id: "p656",
     effect: {
       id: "comment-drop",
+      slots: ["main", "main_matte"],
       template: `<div>Post</div><script>const DEFAULTS = { reply_words: [{ text: "Hi", t: 1 }] };</script>`,
     },
     start: 65.6,
