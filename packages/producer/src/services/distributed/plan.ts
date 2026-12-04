@@ -127,6 +127,7 @@ import {
   type PlanSizeBreakdown,
   type PlanSizeRootKind,
 } from "./planSize.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 /**
  * Caller-supplied configuration for a distributed render. `fps`, `width`,
@@ -1807,14 +1808,7 @@ export async function buildLocalExecutionPlan(
   //       with `.plan-work/` already gone (the controller can also
   //       prune before transit), so their recomputed hash would not
   //       match if .plan-work/* were included on the controller side.
-  try {
-    rmSync(workDir, { recursive: true, force: true });
-  } catch (err) {
-    log.warn("[plan] failed to remove temp work dir", {
-      workDir,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  rmSync(workDir, { recursive: true, force: true });
 
   // A caller may reuse an existing planDir. freezePlan overwrites these four
   // files, so remove stale versions before the preliminary measurement; the
@@ -1915,7 +1909,7 @@ export async function buildPlanAudio(
     renameWithRetry(mixed.audioOutputPath, outputPath);
     return { hasAudio: true };
   } finally {
-    rmSync(c.workDir, { recursive: true, force: true });
+    removeWorkDir(c.workDir, c.log);
   }
 }
 

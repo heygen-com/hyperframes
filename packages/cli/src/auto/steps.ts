@@ -14,14 +14,14 @@ import {
   SKIPPED,
   wordsSaid,
 } from "./editFit.js";
-import { filledRow, rowMerged } from "./fitApply.js";
+import { answerWrong, filledRow, playedOut, rowMerged } from "./fitApply.js";
 import { loopAsk } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
 import { numbersKept, saidNumbers } from "./numbers.js";
-import { mostFor } from "./count.js";
+import { mostFor, worthIn } from "./count.js";
 import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
@@ -73,6 +73,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       work.handsIn(a, b),
     ),
     shots: await work.shots(),
+    moments: await pickedMoments(work),
   };
   let { given: right, said } = mended(given, rules);
   for (const spare of spares) {
@@ -98,6 +99,12 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       rules.most,
       clip.seconds,
       kept,
+      new Set(
+        listOf(capped.given.placements)
+          .filter(isObject)
+          .map((r) => String(r.effect)),
+      ),
+      worthIn(rules.allowed),
     ),
   };
   said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
@@ -110,6 +117,7 @@ async function fillOf(work: Work): Promise<Fill> {
   const allowed = await work.effects();
   return {
     allowed,
+    moments: await pickedMoments(work),
     words: await work.words(),
     seconds: (await work.clip()).seconds,
     shots: await work.shots(),
@@ -204,24 +212,31 @@ export async function partsBegun(
     ),
   );
   const books = await fitBookOf(work);
-  const asks = made.map(async (p, k) => {
-    const book = await books(p);
-    await work.write(bookFile(p.id), book);
-    const ask: Ask = {
-      job: "fit",
-      parts: [
-        { text: loopAsk(p, book.text, p.effect.template) },
-        ...(book.image ? [await imagePart(book.image)] : []),
-      ],
-    };
-    await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
-    return work.file(`fit-ask-${k + 1}.json`);
-  });
+  const asks = made.map((p, k) => fitAskOf(work, books, p, k + 1));
   for (const one of asks) one.catch(() => undefined);
   return { asks };
 }
 
 const bookFile = (id: string) => `book-${id}.json`;
+
+export async function fitAskOf(
+  work: Work,
+  books: Awaited<ReturnType<typeof fitBookOf>>,
+  p: Placed,
+  k: number,
+): Promise<string> {
+  const book = await books(p);
+  await work.write(bookFile(p.id), book);
+  const ask: Ask = {
+    job: "fit",
+    parts: [
+      { text: loopAsk(p, book.text, p.effect.template) },
+      ...(book.image ? [await imagePart(book.image)] : []),
+    ],
+  };
+  await work.write(`fit-ask-${k}.json`, JSON.stringify(ask));
+  return work.file(`fit-ask-${k}.json`);
+}
 
 /** The facts an effect's first ask was given, for the rounds after it. */
 export async function bookOf(
@@ -310,15 +325,42 @@ function onceRefused(key: string, make: () => string): string {
   }
 }
 
-/** Step place: one effect's answered values put in its row and its edits made to its page, the effect then live; SKIP
- * leaves its seconds to be filled. With `again`, values merge over the row's own and edits apply to its last page. */
-export async function placeStep(
-  work: Work,
-  fitFile: string,
-  part: number | null,
-  _last: boolean,
-  again: string | null = null,
-): Promise<Placing> {
+function refusedValues(
+  row: { start: number; end: number },
+  params: JsonObject | null,
+  page: string,
+  template: string,
+): void {
+  const wrong = params ? answerWrong(row, params, page, template) : [];
+  if (wrong.length) throw new Refused(`Nothing was written: ${wrong.join("; ")}.`);
+}
+
+/** Each placed effect made live; one waiting on its cut-out is cut for it first, and live over a stand-in until it comes. */
+async function placedLive(work: Work, placed: Placed[]): Promise<Omit<Placing, "layers">> {
+  const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
+  const clip = await work.clip();
+  for (const p of placed) {
+    if (cutOutOf([p]).length && !hasCutout(work, p)) {
+      const source = work.file(`src-${p.id}.mp4`);
+      await copyOver(await cutOf(p, clip, work.dir), source);
+      out.cutouts.push({ id: p.id, source });
+      await madeLive(p, work).then(
+        (live) => out.placed.push(live),
+        () => undefined,
+      );
+      continue;
+    }
+    try {
+      out.placed.push(await madeLive(p, work));
+    } catch (err) {
+      out.dropped.push({ id: p.id, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+/** The part an answer is for, its row and its effect: by number, or by the id placed `again`. */
+async function partFor(work: Work, part: number | null, again: string | null) {
   const parts = await partsOfWork(work);
   const k = part ?? parts.findIndex((rows) => rows.some((row) => row.id === again)) + 1;
   if (!k)
@@ -329,11 +371,25 @@ export async function placeStep(
   if (!row) throw new Refused(`Part ${k} has no ${again ?? "effect"}.`);
   const effect = (await work.effects()).get(row.effect);
   if (!effect) throw new Refused(`${row.effect} is not in the library.`);
+  return { k, row, effect };
+}
+
+/** Step place: one effect's answered values put in its row and its edits made to its page, the effect then live; SKIP
+ * leaves its seconds to be filled. With `again`, values merge over the row's own and edits apply to its last page. */
+export async function placeStep(
+  work: Work,
+  fitFile: string,
+  part: number | null,
+  _last: boolean,
+  again: string | null = null,
+): Promise<Placing> {
+  const { k, row: asPlanned, effect } = await partFor(work, part, again);
   const answer = answerOf(await answerIn(fitFile));
   if (answer === SKIP) {
-    const out = { placed: [], cutouts: [], dropped: [{ id: row.id, reason: SKIPPED }] };
+    const out = { placed: [], cutouts: [], dropped: [{ id: asPlanned.id, reason: SKIPPED }] };
     return { ...out, layers: await remember(work, out) };
   }
+  const row = await playedOut(work, asPlanned, answer.params, effect);
   const file = `auto-plan-${k}.json`;
   const before = again && work.has(file) ? listOf(await work.json(file)).filter(isObject) : [];
   const at = before.findIndex(
@@ -351,6 +407,7 @@ export async function placeStep(
       throw new Refused(`after these edits the page's script does not parse: ${broken.join("; ")}`);
     return made;
   });
+  refusedValues(row, answer.params, page, effect.template);
   const filled = !answer.params
     ? (now ?? (await rowOf(row, work)))
     : again
@@ -360,26 +417,7 @@ export async function placeStep(
   const made = at >= 0 ? before.map((one, n) => (n === at ? filled : one)) : [filled];
   await work.write(file, made);
   const placed = (await placements(made, work)).made;
-  const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
-  const clip = await work.clip();
-  for (const p of placed) {
-    if (cutOutOf([p]).length && !hasCutout(work, p)) {
-      const source = work.file(`src-${p.id}.mp4`);
-      await copyOver(await cutOf(p, clip, work.dir), source);
-      out.cutouts.push({ id: p.id, source });
-      // Live until its cut-out comes over a stand-in with no one in front, so it is looked at and measured like any.
-      await madeLive(p, work).then(
-        (live) => out.placed.push(live),
-        () => undefined,
-      );
-      continue;
-    }
-    try {
-      out.placed.push(await madeLive(p, work));
-    } catch (err) {
-      out.dropped.push({ id: p.id, reason: err instanceof Error ? err.message : String(err) });
-    }
-  }
+  const out = await placedLive(work, placed);
   return { ...out, layers: await remember(work, out) };
 }
 

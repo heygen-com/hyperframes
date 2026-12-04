@@ -3,9 +3,12 @@
 // is refused with the reason, for the plan to be asked again.
 import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
-import { mostFor } from "./count.js";
+import { effectsCounted, mostFor, worthIn } from "./count.js";
 import { onGrid } from "./grid.js";
+import { nextPicks } from "./nextPick.js";
+import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
+import { ridesFingers } from "./said.js";
 import type { Word } from "./words.js";
 
 const KEY_WORDS = 3;
@@ -55,7 +58,7 @@ export function stylesFrom(given: Json): Style[] {
 
 export const planText = (styles: Style[], own?: string): string =>
   [
-    `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5}, ...]}, seconds of the clip; "series" first names them all, or is [].`,
+    `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5, "point": true}, ...]}, seconds of the clip; "series" first names them all, or is []. "point": true marks the two or three placements on the lines the video is most about.`,
     `First read the whole of it and see its parts: the hook, each claim, each list, each number, the last line. Then:`,
     own ??
       `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
@@ -76,6 +79,7 @@ export interface Rules {
   /** Whether an effect that rides raised fingers has none up in these seconds. */
   fingers: (effect: Effect, from: number, to: number) => boolean;
   shots: number[];
+  moments?: Moment[];
 }
 
 const isInt = (v: unknown): v is number => Number.isInteger(v);
@@ -105,7 +109,8 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   }
   let rows: JsonObject[] = [];
   const placements = listOf(given.placements).filter(isObject);
-  for (const one of [...placements].sort((a, b) => Number(a.start) - Number(b.start))) {
+  const sorted = [...placements].sort((a, b) => Number(a.start) - Number(b.start));
+  for (const [k, one] of sorted.entries()) {
     const effect = allowed.get(String(one.effect));
     const drop = (why: string) =>
       said.push(`${String(one.effect)} at ${String(one.start)} s dropped: ${why}`);
@@ -130,14 +135,35 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       rows,
       (each) => each.effect === one.effect && !(one.series && each.series === one.series),
     );
-    if (same && start - Number(same.end) < again) drop(`again within ${again} s`);
-    else if (fingers(effect, start, end)) drop("no finger is held up");
-    else {
+    const why =
+      same && start - Number(same.end) < again
+        ? `again within ${again} s`
+        : fingers(effect, start, end)
+          ? "no finger is held up"
+          : null;
+    if (!why) {
       const from = onGrid(start);
       rows.push({ ...one, start: from, end: onGrid(from + end - start) });
+      continue;
     }
+    const free = { start: Number(before?.end ?? 0), end: Number(sorted[k + 1]?.start ?? closes) };
+    const [instead] = nextPicks({ start, end }, free, rules.moments ?? [], allowed, (row, e) => {
+      const [from, to] = [Number(row.start), Number(row.end)];
+      const twice = rows.some(
+        (r) => r.effect === row.effect && Math.abs(Number(r.start) - from) < again,
+      );
+      return (
+        row.effect !== one.effect &&
+        !twice &&
+        to <= closes + 1e-3 &&
+        !ridesFingers(e) &&
+        !isKind(e.id, TAKEOVERS)
+      );
+    });
+    drop(instead ? `${why}; ${String(instead.effect)} in its place` : why);
+    if (instead) rows.push({ ...instead, ...(one.point === true ? { point: true } : {}) });
   }
-  rows = fewest(rows, most, seconds, said);
+  rows = fewest(rows, most, seconds, said, undefined, worthIn(allowed));
   const count = (name: Json) => rows.filter((r) => r.series === name).length;
   rows = rows.map(({ series, ...row }) => (series && count(series) > 1 ? { ...row, series } : row));
   return {
@@ -155,15 +181,17 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   };
 }
 
-/** At most `most` rows: the one nearest its neighbours goes first, the first and last stay, a series whole while it can. */
+/** At most `most` rows: no stretch left empty, code's additions before the plan's picks, then the least worth. */
 export function fewest(
   given: JsonObject[],
   most: number,
   seconds: number,
   said: string[],
+  picked: Set<string> = new Set(given.map((r) => String(r.effect))),
+  worth: (row: JsonObject) => number = () => 0,
 ): JsonObject[] {
   const rows = [...given];
-  while (rows.length > most) {
+  while (effectsCounted(rows) > most) {
     const room = (k: number) =>
       Number(rows[k]!.start) -
       Number(rows[k - 1]?.end ?? -9) +
@@ -171,11 +199,22 @@ export function fewest(
     const inside = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1);
     const loose = inside.filter((k) => !rows[k]!.series);
     const free = loose.length ? loose : inside.length ? inside : rows.map((_, k) => k);
-    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
+    const closed = free.filter((k) => !emptied(spansWithout(rows, k), seconds, EMPTY_SECONDS));
+    const pool = closed.length ? closed : free;
+    const added = pool.filter((k) => !picked.has(String(rows[k]!.effect)));
+    const [gone] = rows.splice(
+      (added.length ? added : pool).sort(
+        (a, b) => worth(rows[a]!) - worth(rows[b]!) || room(a) - room(b),
+      )[0]!,
+      1,
+    );
     said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
   }
   return rows;
 }
+
+const spansWithout = (rows: JsonObject[], k: number) =>
+  rows.filter((_, j) => j !== k).map((r) => ({ start: Number(r.start), end: Number(r.end) }));
 
 export interface Placed {
   id: string;
@@ -209,8 +248,10 @@ export const cutOutOf = <T extends { effect: Effect }>(made: T[]): T[] =>
 export function mixed(made: Placed[], seconds: number): string[] {
   const wrong: string[] = [];
   const most = mostFor(seconds);
-  if (made.length > most)
-    wrong.push(`a clip of ${seconds} s takes at most ${most} effects; ${made.length} were given`);
+  if (effectsCounted(made) > most)
+    wrong.push(
+      `a clip of ${seconds} s takes at most ${most} effects, a series counting as one; ${effectsCounted(made)} were given`,
+    );
   made.forEach((each, k) => {
     const before = made[k - 1];
     if (before && each.start < before.end - 1e-3)

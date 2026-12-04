@@ -15,7 +15,8 @@
  * inside the regression harness (`bun run --cwd packages/producer docker:test`).
  */
 
-import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -856,6 +857,36 @@ describe("plan() — golden planDir + planHash determinism", () => {
       expect(planJson.protocol).toEqual(CURRENT_PLAN_PROTOCOL);
       expect(planJson.hasAudio).toBe(false);
       expect(planJson.totalFrames).toBe(result.totalFrames);
+    },
+    TIMEOUT_MS,
+  );
+
+  // fails without the fix: a .plan-work that could not be removed was frozen into the plan and its hash.
+  it(
+    "fails the plan when its work folder cannot be removed before the plan is frozen",
+    async () => {
+      const planDir = join(runRoot, "plan-work-held");
+      mkdirSync(planDir, { recursive: true });
+      let workRemovals = 0;
+      const realRm = fs.rmSync;
+      const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+        if (String(args[0]).endsWith(".plan-work") && ++workRemovals === 2) {
+          throw new Error("EBUSY: folder held");
+        }
+        return realRm(...args);
+      });
+      try {
+        await expect(
+          plan(
+            projectDir,
+            { fps: 30, width: 320, height: 240, format: "mp4", chunkSize: 240 },
+            planDir,
+          ),
+        ).rejects.toThrow("EBUSY: folder held");
+        expect(existsSync(join(planDir, "plan.json"))).toBe(false);
+      } finally {
+        remove.mockRestore();
+      }
     },
     TIMEOUT_MS,
   );
