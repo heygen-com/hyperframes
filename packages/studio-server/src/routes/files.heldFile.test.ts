@@ -108,6 +108,25 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(readFileSync(file, "utf8")).toBe('<div id="keep">kept</div><p id="gone">tag</p>');
     });
 
+    it("leaves a read-only file as it is when it is cut, and answers 403", async () => {
+      const { file, cut } = fixture("readonly.html");
+      const before = '<div id="a" data-start="0" data-duration="4">A</div>';
+      writeFileSync(file, before);
+      chmodSync(file, 0o444);
+      cleanups.push(() => chmodSync(file, 0o644));
+      expect(await answered(await cut(fileContentVersion(before)))).toEqual({
+        status: 403,
+        why: "permission",
+      });
+      expect(readFileSync(file, "utf8")).toBe(before);
+    });
+
+    it("answers a cut of a file it may not open 403 permission, not 404", async () => {
+      const { file, cut } = fixture("locked.html");
+      chmodSync(file, 0o000);
+      expect(await answered(await cut('"any"'))).toEqual({ status: 403, why: "permission" });
+    });
+
     it("does not answer an optional read of it as a blank file", async () => {
       const { file, get } = fixture("locked.html");
       chmodSync(file, 0o000);
@@ -269,6 +288,18 @@ describe("an element edit while Windows briefly holds the file", () => {
     expect(await answered(await remove("gone"))).toEqual({ status: 423, why: "busy" });
     expect(readFileSync(file, "utf8")).toBe(`${edited}<p id="gone">tag</p>`);
     expect(reported).toEqual(["EBUSY"]);
+  }, 15_000);
+
+  it("answers a cut 423 busy once the hold outlasts the wait, and leaves the file as it was", async () => {
+    const { file, cut } = fixture("held.html");
+    const before = '<div id="a" data-start="0" data-duration="4">A</div>';
+    writeFileSync(file, before);
+    holdFor(file, 60_000);
+    expect(await answered(await cut(fileContentVersion(before)))).toEqual({
+      status: 423,
+      why: "busy",
+    });
+    expect(readFileSync(file, "utf8")).toBe(before);
   }, 15_000);
 
   // fails without the fix: the give-up after only EPERM holds was worded as a read-only file (403 permission).

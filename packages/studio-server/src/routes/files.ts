@@ -3015,8 +3015,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         let before: string;
         try {
           before = readFileSync(absPath, "utf-8");
-        } catch {
-          return c.json({ error: `not found: ${file.path}` }, 404);
+        } catch (error) {
+          return heldFileAnswer(c, error) ?? c.json({ error: `not found: ${file.path}` }, 404);
         }
         const currentVersion = fileContentVersion(before);
         if (currentVersion !== file.expectedVersion) {
@@ -3105,6 +3105,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
             conflicts.push(file.path);
           }
         }
+        const refused = conflicts.length ? null : heldFileAnswer(c, error);
+        if (refused) return refused;
         return c.json(
           {
             error: error instanceof Error ? error.message : "Cut write failed",
