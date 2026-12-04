@@ -120,7 +120,7 @@ again into a folder this bundle was already unpacked into reuses it (every file 
 there with the size and CRC-32 the bundle records; this reads every extracted file once). A folder that holds anything else is refused and left alone, so two sets of
 media are never mixed. An `.otiod` bundle's media paths are made absolute.
 
-**The film's length.** The film keeps the timeline's length. If clips at the end are skipped (an offline
+**The film's length.** The film keeps the timeline's length, down to a single trailing frame of gap. If clips at the end are skipped (an offline
 compound clip, say), the time they held stays, empty, and a warning names what was skipped there. Without
 this the render would end early and fall out of step with anything cut to the original.
 

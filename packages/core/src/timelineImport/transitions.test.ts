@@ -305,9 +305,8 @@ describe("fades from and to nothing", () => {
   });
 
   it("fades a clip out to nothing, playing on over its tail handle", () => {
-    const plan = planTransitions(timeline([video("a", 0, 4)], [fade(0.5, 0.5, "a", null)]), {
-      mediaDuration: () => 10,
-    });
+    const t = timeline([video("a", 0, 4)], [fade(0.5, 0.5, "a", null)], { duration: 5 });
+    const plan = planTransitions(t, { mediaDuration: () => 10 });
     expect(plan.clips[0].end).toBe(4.5);
     expect(plan.fades).toEqual([{ clipId: "a", start: 3.5, duration: 1, direction: "out" }]);
   });
@@ -323,7 +322,7 @@ describe("fades from and to nothing", () => {
 
   it("emits a fade out as an opacity 1 to 0 tween", () => {
     const { html } = emitTimelineComposition(
-      timeline([video("a", 0, 4)], [fade(0.5, 0.5, "a", null)]),
+      timeline([video("a", 0, 4)], [fade(0.5, 0.5, "a", null)], { duration: 5 }),
       { mediaDuration: () => 10 },
     );
     expect(html).toContain(
@@ -423,6 +422,43 @@ describe("fades stay inside the composition", () => {
     expect(plan.clips[0].start).toBe(0);
     expect(plan.fades[0]).toMatchObject({ start: 0, duration: 0.5, direction: "in" });
     expect(plan.warnings[0]).toContain("on the timeline");
+  });
+
+  it("finishes a fade to nothing at the end of the film by the composition's end", () => {
+    // The clip ends the film and has 6 s of footage after its out-point; playing on over it would
+    // run the fade past the root's duration, which the render stops at, leaving it half done.
+    const t = timeline([video("a", 0, 4)], [fade(0.5, 0.5, "a", null)]);
+    expect(t.duration).toBe(4);
+    const plan = planTransitions(t, { mediaDuration: () => 10 });
+    expect(plan.clips[0].end).toBe(4);
+    expect(plan.fades).toEqual([{ clipId: "a", start: 3.5, duration: 0.5, direction: "out" }]);
+    expect(plan.warnings[0]).toContain("before the composition ends");
+
+    const { html } = emitTimelineComposition(t, { mediaDuration: () => 10 });
+    const rootDuration = Number(/id="root"[^>]*?data-duration="([\d.]+)"/s.exec(html)?.[1]);
+    expect(rootDuration).toBe(4);
+    const target = { opacity: 1 };
+    const tl = gsap.timeline({ paused: true });
+    const [, from, to, duration, at] =
+      /tl\.fromTo\("#a", \{ opacity: (\d) \}, \{ opacity: (\d), duration: ([\d.]+), ease: "none" \}, ([\d.]+)\);/.exec(
+        html,
+      ) ?? [];
+    expect(Number(at) + Number(duration)).toBeLessThanOrEqual(rootDuration + 1e-6);
+    tl.fromTo(
+      target,
+      { opacity: Number(from) },
+      { opacity: Number(to), duration: Number(duration), ease: "none" },
+      Number(at),
+    );
+    tl.seek(rootDuration);
+    expect(target.opacity).toBe(0);
+  });
+
+  it("plays a fade to nothing on into empty time the composition still holds", () => {
+    const t = timeline([video("a", 0, 4)], [fade(0.5, 0.5, "a", null)], { duration: 4.25 });
+    const plan = planTransitions(t, { mediaDuration: () => 10 });
+    expect(plan.clips[0].end).toBe(4.25);
+    expect(plan.fades).toEqual([{ clipId: "a", start: 3.5, duration: 0.75, direction: "out" }]);
   });
 
   it("keeps a dissolve into a clip near the start from reaching before 0", () => {

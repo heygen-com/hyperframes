@@ -45,7 +45,7 @@ Read the warnings: the script prints them to stderr and `init` prints them again
 - **Not supported:** generated media, reverse playback, remote URLs, effects, markers, and any editor-specific `metadata` (only OTIO's own data model is read). Say so, and offer to rebuild what matters (`/hyperframes`, `/media-use`).
 - **Bundles:** the script unpacks `.otioz` into `<name>-media` in the current folder (`--extract-to` picks another; running again reuses it); `.otiod` needs nothing.
 - **Frame rate:** the composition uses the timeline's rate (NTSC stays `30000/1001`); on mixed rates, cuts on the other rates can fall between frames.
-- **Sound:** a video-only timeline keeps each file's own audio; with audio tracks, videos are muted. Levels and fades are not read.
+- **Sound:** a video-only timeline keeps each file's own audio; with an audio track anywhere in the edit (nested stacks included), videos are muted. Levels and fades are not read.
 
 Verify against the editor's cut list, not the JSON: `npx hyperframes timeline --json` for starts and ends, then a render compared at each cut. If a clip starts outside its file, `init` names it: it will be silent or frozen.
 

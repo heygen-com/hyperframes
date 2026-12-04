@@ -77,6 +77,8 @@ type ImportTransition = ImportTimeline["transitions"][number];
 
 interface Planner {
   frame: number;
+  /** The composition's length: nothing may play, or fade, past it. */
+  end: number;
   options: PlanOptions;
   fades: Fade[];
   warnings: string[];
@@ -183,9 +185,12 @@ function planFadeIn(plan: Planner, t: ImportTransition, b: ImportClip, pair: str
   });
 }
 
-/** To nothing: the clip may play on past its end on its tail handle, fading away through the cut. */
+/** To nothing: the clip may play on past its end on its tail handle, fading away through the cut. It
+ * may not play past the composition's end, or the render would stop with the fade half done. */
 function planFadeOut(plan: Planner, t: ImportTransition, a: ImportClip, pair: string): void {
-  const tail = tailHandle(a, plan.options);
+  const handle = tailHandle(a, plan.options);
+  const room = Math.max(0, round6(plan.end - a.end));
+  const tail = handle === null ? null : Math.min(handle, room);
   const inUsed = floor6(Math.min(t.inOffset, a.duration));
   const outUsed = floor6(Math.min(t.outOffset, tail ?? 0));
   if (inUsed + outUsed < plan.frame) {
@@ -197,7 +202,13 @@ function planFadeOut(plan: Planner, t: ImportTransition, a: ImportClip, pair: st
     pair,
     t.inOffset + t.outOffset,
     inUsed + outUsed,
-    [outUsed < t.outOffset ? tailLimit(a, tail) : ""].filter(Boolean),
+    [
+      outUsed >= t.outOffset
+        ? ""
+        : handle !== null && room < handle
+          ? `${seconds(room)} after ${name(a)} before the composition ends`
+          : tailLimit(a, handle),
+    ].filter(Boolean),
   );
   endLater(a, outUsed);
   plan.fades.push({
@@ -224,6 +235,7 @@ export function planTransitions(
   const clips = new Map(timeline.clips.map((clip) => [clip.id, { ...clip }]));
   const plan: Planner = {
     frame: 1 / fpsToNumber(timeline.fps),
+    end: timeline.duration,
     options,
     fades: [],
     warnings: [],
