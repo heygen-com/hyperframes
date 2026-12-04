@@ -411,11 +411,12 @@ async function chunkColour(path: string, container: "mov" | "matroska", signal?:
 
 type ChunkColour = { colour: string } | { error: unknown };
 
-/** The lowest chunk that can't be joined: one whose colour can't be read, or that differs from chunk 0's. */
+/** The lowest read chunk that can't be joined: one whose colour can't be read, or that differs from chunk 0's. Chunks
+ * start in order and every started read settles first, so the one reported is the lowest of all. */
 function firstColourProblem(read: readonly (ChunkColour | undefined)[]): Error | null {
   const first = read[0];
   for (const [index, chunk] of read.entries()) {
-    if (chunk === undefined) return null;
+    if (chunk === undefined) continue;
     if ("error" in chunk) {
       const cause = chunk.error instanceof Error ? chunk.error.message : String(chunk.error);
       return new Error(`[assemble] could not read chunk ${index}'s colour tags: ${cause}`, {
@@ -433,7 +434,7 @@ function firstColourProblem(read: readonly (ChunkColour | undefined)[]): Error |
 }
 
 /** A join keeps one chunk's colour tags for all, so chunks tagged differently would shift colour at the seam.
- * Chunks are read in order, a few at a time, and no more start once the finished ones prove a problem. */
+ * Chunks are read in order, a few at a time, and no more start once any finished one proves a problem. */
 async function assertChunksShareColour(
   chunkPaths: readonly string[],
   container: "mov" | "matroska",
