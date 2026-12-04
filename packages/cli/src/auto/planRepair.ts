@@ -130,7 +130,7 @@ function takeoversKept(rows: JsonObject[], said: string[]): JsonObject[] {
 
 /** The plan as the plan check takes it: every row in one shot and apart from its like, every stretch the check counts
  * as empty filled where a fill fits, with no cut-out beyond those already counted. */
-export function securedPlan(
+function securedPlan(
   given: JsonObject,
   fill: Fill,
   rules: Pick<Rules, "most" | "allowed">,
