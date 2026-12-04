@@ -416,16 +416,25 @@ async function assertChunksShareColour(
   signal?: AbortSignal,
 ): Promise<void> {
   const slots = new Semaphore(COLOUR_PROBES_AT_ONCE);
+  let failed = false;
   const read = await Promise.allSettled(
     chunkPaths.map(async (path) => {
+      signal?.throwIfAborted();
       const release = await slots.acquire();
       try {
+        signal?.throwIfAborted();
+        // Slots go out in chunk order, so a skipped chunk comes after the failure it waits behind.
+        if (failed) return null;
         return await chunkColour(path, container, signal);
+      } catch (error) {
+        failed = true;
+        throw error;
       } finally {
         release();
       }
     }),
   );
+  signal?.throwIfAborted();
   const unread = read.findIndex((result) => result.status === "rejected");
   if (unread !== -1) {
     const error = (read[unread] as PromiseRejectedResult).reason;
@@ -434,7 +443,7 @@ async function assertChunksShareColour(
       cause: error,
     });
   }
-  const colours = read.map((result) => (result as PromiseFulfilledResult<string>).value);
+  const colours = read.map((result) => (result as PromiseFulfilledResult<string | null>).value);
   const index = colours.findIndex((colour) => colour !== colours[0]);
   if (index !== -1) {
     throw new Error(

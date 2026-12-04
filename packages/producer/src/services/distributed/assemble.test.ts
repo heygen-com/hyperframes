@@ -988,6 +988,41 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
+  it.skipIf(NO_FFMPEG || process.platform === "win32")(
+    "starts no colour probe once the join is cancelled, and reports the cancel",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1, 2].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 15, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      for (const path of paths) makeTaggedChunk(path, 5, "webm");
+      const launches = join(planDir, "probe-launches.txt");
+      const countingProbe = join(planDir, "counting-ffprobe.sh");
+      writeFileSync(countingProbe, `#!/bin/sh\necho x >> '${launches}'\nexec '${FFPROBE}' "$@"\n`, {
+        mode: 0o755,
+      });
+      const previous = process.env.HYPERFRAMES_FFPROBE_PATH;
+      process.env.HYPERFRAMES_FFPROBE_PATH = countingProbe;
+      try {
+        const controller = new AbortController();
+        controller.abort(new Error("render cancelled"));
+        await expect(
+          assemble(planDir, paths, null, join(planDir, "output.webm"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+        expect(existsSync(launches)).toBe(false);
+      } finally {
+        if (previous === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
+        else process.env.HYPERFRAMES_FFPROBE_PATH = previous;
+      }
+    },
+    TIMEOUT_MS,
+  );
+
   it.skipIf(NO_FFMPEG)(
     "refuses a chunk that is a playlist of other files",
     async () => {
