@@ -267,7 +267,7 @@ test("flushHeygenFailureTracking waits for a pending report before resolving", a
     releaseTrack = resolve;
   });
 
-  // Mirrors the real call sites (voice-provider.mjs, heygen-search.mjs):
+  // Mirrors the real call sites (heygen-search.mjs):
   // fire-and-forget, the return value is never awaited by the caller.
   reportHeygenFailure({ code: "ENOENT" }, "heygen voice speech", () =>
     gate.then(() => {
@@ -312,4 +312,18 @@ test("only a music miss names the heygen CLI and the host app's own tool", () =>
 
 test("a CLI that rejects --headers without printing a version is outdated", () => {
   assert.equal(classifyHeygenErrorCode({ stderr: "Error: unknown flag: --headers" }), "outdated");
+});
+
+test("a heygen CLI failure message keeps its lines and prints control characters as escapes", () => {
+  const stderrCalls = captureFailureReport(
+    { stderr: Buffer.from("Error: voice \x1b]0;title\x07 not usable\r\nretry \rlater\n") },
+    "heygen voice list",
+    () => {},
+  );
+
+  assert.deepEqual(stderrCalls, [
+    [
+      "media-use: `heygen voice list` failed: Error: voice \\x1b]0;title\\x07 not usable\nretry \\x0dlater",
+    ],
+  ]);
 });

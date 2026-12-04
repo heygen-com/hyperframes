@@ -66,6 +66,74 @@ describe("RenderRequest", () => {
     ).toBe("off");
   });
 
+  it("carries strictVariables through the in-process and distributed adapters, and refuses a non-boolean", () => {
+    const value = request();
+    value.options.strictVariables = true;
+    expect(renderConfigFromRequest(value).strictVariables).toBe(true);
+    const config = distributedConfigFromRequest(value);
+    expect(config.strictVariables).toBe(true);
+    expect(
+      renderRequestFromDistributedConfig({
+        projectDir: value.projectDir,
+        outputPath: value.outputPath,
+        config,
+      }).options.strictVariables,
+    ).toBe(true);
+    expect(() =>
+      parseRenderRequest({ ...value, options: { ...value.options, strictVariables: "yes" } }),
+    ).toThrow(/strictVariables must be a boolean/);
+  });
+  it("carries a range into the local render config, and refuses a malformed one", () => {
+    const value = request();
+    value.options.range = { startSeconds: 2.5, endSeconds: 4 };
+    expect(
+      renderConfigFromRequest(parseRenderRequest(serializeRenderRequest(value))).range,
+    ).toEqual({
+      startSeconds: 2.5,
+      endSeconds: 4,
+    });
+    for (const range of [
+      { startSeconds: -1 },
+      { startSeconds: 3, endSeconds: 3 },
+      { endSeconds: 2 },
+      "0-2",
+    ]) {
+      expect(() => parseRenderRequest({ ...value, options: { ...value.options, range } })).toThrow(
+        /range must be/,
+      );
+    }
+    expect(() =>
+      distributedConfigFromRequest({
+        ...value,
+        options: { ...value.options, distributed: { width: 1920, height: 1080 } },
+      }),
+    ).toThrow(/takes its range from renderSpan/);
+  });
+
+  it("carries expectedOutputDimensions through the in-process and distributed adapters, and refuses invalid dimensions", () => {
+    const value = request();
+    value.options.expectedOutputDimensions = { width: 1280, height: 720 };
+    expect(renderConfigFromRequest(value).expectedOutputDimensions).toEqual({
+      width: 1280,
+      height: 720,
+    });
+    const config = distributedConfigFromRequest(value);
+    expect(config.expectedOutputDimensions).toEqual({ width: 1280, height: 720 });
+    expect(
+      renderRequestFromDistributedConfig({
+        projectDir: value.projectDir,
+        outputPath: value.outputPath,
+        config,
+      }).options.expectedOutputDimensions,
+    ).toEqual({ width: 1280, height: 720 });
+    expect(() =>
+      parseRenderRequest({
+        ...value,
+        options: { ...value.options, expectedOutputDimensions: "yes" },
+      }),
+    ).toThrow(/expectedOutputDimensions/);
+  });
+
   it("carries the delivery encoder options through every adapter", () => {
     const value = request();
     Object.assign(value.options, {
@@ -254,6 +322,32 @@ describe("RenderRequest", () => {
     }
   });
 
+  it("parses an engine snapshot written before windowsBeginFrame existed, with it off", () => {
+    const value = request();
+    const { windowsBeginFrame: _added, ...before } = value.options.engineConfig;
+    const wire = JSON.stringify({ ...value, options: { ...value.options, engineConfig: before } });
+
+    const parsed = parseRenderRequest(wire);
+    expect(parsed.options.engineConfig.windowsBeginFrame).toBe(false);
+    expect(renderConfigFromRequest(parsed).producerConfig?.windowsBeginFrame).toBe(false);
+
+    const distributed = distributedConfigFromRequest(value);
+    (distributed as { engineConfig: unknown }).engineConfig = before;
+    const reversed = renderRequestFromDistributedConfig({
+      projectDir: value.projectDir,
+      outputPath: value.outputPath,
+      config: distributed,
+    });
+    expect(reversed.options.engineConfig.windowsBeginFrame).toBe(false);
+
+    expect(() =>
+      parseRenderRequest({
+        ...value,
+        options: { ...value.options, engineConfig: { ...before, windowsBeginFrame: "on" } },
+      }),
+    ).toThrow("Engine config windowsBeginFrame must be a boolean");
+  });
+
   it("accepts fractional coresPerWorker snapshots from the canonical resolver", () => {
     const engineConfig = resolveConfig({ coresPerWorker: 0.5 });
     const value = createRenderRequest({
@@ -391,6 +485,46 @@ describe("RenderRequest", () => {
         "Distributed render does not support gif",
       );
     });
+  });
+});
+
+describe("chromaSubsampling", () => {
+  function chromaRequest(chromaSubsampling: "420" | "444", distributed = false) {
+    return createRenderRequest({
+      projectDir: "/project",
+      outputPath: "/output/video.mp4",
+      engineConfig: DEFAULT_CONFIG,
+      options: {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        chromaSubsampling,
+        ...(distributed ? { distributed: { width: 1920, height: 1080 } } : {}),
+      },
+    });
+  }
+
+  it("round-trips 4:4:4 into the local render config", () => {
+    const value = chromaRequest("444");
+    expect(parseRenderRequest(serializeRenderRequest(value))).toEqual(value);
+    expect(renderConfigFromRequest(value).chromaSubsampling).toBe("444");
+  });
+
+  it("rejects an unknown chroma value at the wire boundary", () => {
+    const value = chromaRequest("420");
+    expect(() =>
+      parseRenderRequest({ ...value, options: { ...value.options, chromaSubsampling: "422" } }),
+    ).toThrow("chromaSubsampling is invalid");
+  });
+
+  it("refuses 4:4:4 for a distributed render, which would come back 4:2:0", () => {
+    expect(() => distributedConfigFromRequest(chromaRequest("444", true))).toThrow(
+      "Distributed render does not support chromaSubsampling 444",
+    );
+  });
+
+  it("still converts an explicit 4:2:0 request to a distributed config", () => {
+    expect(distributedConfigFromRequest(chromaRequest("420", true)).format).toBe("mp4");
   });
 });
 

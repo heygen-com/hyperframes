@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { deflateSync } from "node:zlib";
 import {
   extractMediaMetadata,
   resolveFinalFrameExtractionWindow,
@@ -15,7 +15,9 @@ import { createRenderJob } from "../../renderOrchestrator.js";
 import { resolveHdrVideoFrameIndex } from "../../hdrCompositor.js";
 import {
   cleanupHdrVideoFrameSource,
+  decodeHdrImageBuffers,
   extractHdrVideoFrames,
+  fitHdrImageLayoutToFrame,
   getHdrExtractionReservedBytes,
   planHdrResources,
   reserveHdrExtractionBytes,
@@ -25,6 +27,7 @@ import {
 } from "./captureHdrResources.js";
 import type { CompositionMetadata } from "../shared.js";
 import { EncoderInterruptedError } from "../encoderInterruption.js";
+import { NO_FFMPEG } from "../../../__test_utils__/ffmpeg.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -40,8 +43,6 @@ function ffmpegResult(success: boolean): RunFfmpegResult {
     terminationReason: "exit",
   };
 }
-
-const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
 
 /**
  * A mock FFmpeg: answers the first-frame probe and fills each extraction's output with its frames,
@@ -326,7 +327,7 @@ describe("resolveHdrExtractionWindow", () => {
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("raw HDR held tails on sparse-timestamp sources", () => {
+describe.skipIf(NO_FFMPEG)("raw HDR held tails on sparse-timestamp sources", () => {
   const fixtureDir = mkdtempSync(join(tmpdir(), "hf-hdr-sparse-held-tail-"));
   const cfrFixture = join(fixtureDir, "sub-1fps-cfr.mp4");
   const vfrFixture = join(fixtureDir, "sparse-vfr.mp4");
@@ -542,6 +543,7 @@ describe("extractHdrVideoFrames", () => {
       try {
         expect(calls).toHaveLength(1);
         const args = calls[0] ?? [];
+        expect(args.slice(0, args.indexOf("-i"))).toContain("-format_whitelist");
         expect(args.slice(args.indexOf("-ss"), args.indexOf("-ss") + 2)).toEqual([
           "-ss",
           "60.000000",
@@ -826,7 +828,7 @@ describe("extractHdrVideoFrames loop frame count", () => {
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("raw HDR windows past the first (#6556)", () => {
+describe.skipIf(NO_FFMPEG)("raw HDR windows past the first (#6556)", () => {
   async function leaseAll(src: string, end: number, dir: string) {
     const video = hdrVideo("counter", { src, start: 0, end });
     const fixture = hdrExtractionFixture([video], join(dir, "frames"));
@@ -917,4 +919,95 @@ describe.skipIf(!HAS_FFMPEG)("raw HDR windows past the first (#6556)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+/** A 2x2 16-bit RGB PNG; the decoder does not check chunk CRCs, so they are left zero. */
+function tiny16BitPng(): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([len, Buffer.from(type, "ascii"), data, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(2, 0);
+  ihdr.writeUInt32BE(2, 4);
+  ihdr[8] = 16;
+  ihdr[9] = 2;
+  const rows = Buffer.alloc(2 * (1 + 12), 0x40);
+  rows[0] = 0;
+  rows[13] = 0;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+describe("fitHdrImageLayoutToFrame", () => {
+  it("keeps a box that fits and shrinks a larger one uniformly into the frame", () => {
+    const fits = { width: 1920, height: 1080 };
+    expect(fitHdrImageLayoutToFrame(fits, 1920, 1080)).toBe(fits);
+    expect(fitHdrImageLayoutToFrame({ width: 30000, height: 30000 }, 1920, 1080)).toEqual({
+      width: 1080,
+      height: 1080,
+    });
+    expect(fitHdrImageLayoutToFrame({ width: 3840, height: 100 }, 1920, 1080)).toEqual({
+      width: 1920,
+      height: 50,
+    });
+  });
+});
+
+describe("decodeHdrImageBuffers", () => {
+  let dir: string;
+  let srcPath: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-hdr-image-"));
+    srcPath = join(dir, "tiny.png");
+    writeFileSync(srcPath, tiny16BitPng());
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  function decodeArgs(layout: { width: number; height: number }) {
+    const prep = planHdrResources({
+      composition: { duration: 1, width: 1920, height: 1080, videos: [], audios: [], images: [] },
+      nativeHdrVideoIds: new Set(),
+      nativeHdrImageIds: new Set(),
+      projectDir: dir,
+      compiledDir: dir,
+    });
+    prep.hdrExtractionDims.set("img", layout);
+    return {
+      log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+      hdrImageSrcPaths: new Map([["img", srcPath]]),
+      prep,
+      hdrDiagnostics: { videoExtractionFailures: 0, imageDecodeFailures: 0 },
+      width: 1920,
+      height: 1080,
+    };
+  }
+
+  it("resamples a 30000x30000 layout box no larger than the output frame", () => {
+    const args = decodeArgs({ width: 30000, height: 30000 });
+    const { buffers, releaseReservation } = decodeHdrImageBuffers(args);
+    try {
+      const buffer = buffers.get("img");
+      expect(buffer).toMatchObject({ width: 1080, height: 1080 });
+      expect(buffer?.data.length).toBeLessThanOrEqual(1920 * 1080 * 6);
+      expect(getHdrExtractionReservedBytes()).toBe(1080 * 1080 * 6);
+      expect(args.log.warn).toHaveBeenCalledOnce();
+    } finally {
+      releaseReservation();
+    }
+  });
+
+  it("fails the render when the image buffers exceed the HDR budget", () => {
+    vi.stubEnv("HDR_EXTRACTION_MAX_BYTES", String(1000));
+    const args = decodeArgs({ width: 100, height: 100 });
+    expect(() => decodeHdrImageBuffers(args)).toThrow(
+      /HDR image decode failed for image "img": Concurrent HDR pre-extractions/,
+    );
+    expect(args.hdrDiagnostics.imageDecodeFailures).toBe(1);
+  });
 });

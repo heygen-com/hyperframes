@@ -9,6 +9,7 @@ import fs, {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -629,6 +630,49 @@ describe("resuming across runs", () => {
     return { dir, dest };
   }
 
+  it.runIf(process.platform !== "win32")(
+    "replaces links planted at the partial file names instead of writing through them",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const dest = join(dir, "model.onnx");
+      const victim = join(dir, "victim.txt");
+      const victimMeta = join(dir, "victim.json");
+      writeFileSync(victim, "keep");
+      writeFileSync(victimMeta, "keep");
+      symlinkSync(victim, `${dest}.part`);
+      symlinkSync(victimMeta, `${dest}.part.json`);
+      mockGet.mockImplementation(rangedHost("hello", '"v1"', []));
+
+      await downloadFile(url, dest);
+
+      expect(readFileSync(dest, "utf8")).toBe("hello");
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+      expect(readFileSync(victimMeta, "utf8")).toBe("keep");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "replaces a link planted at the partial file while the request is in flight",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const dest = join(dir, "model.onnx");
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "keep");
+      mockGet.mockImplementation(
+        httpsResponse(200, { "content-length": "5" }, "hello", () =>
+          symlinkSync(victim, `${dest}.part`),
+        ),
+      );
+
+      await downloadFile(url, dest);
+
+      expect(readFileSync(dest, "utf8")).toBe("hello");
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+    },
+  );
+
   it("finishes the one partial file a run stopped mid-download left behind", async () => {
     const { dir, dest } = stoppedRun("hel", '"v1"');
     const seen: Headers[] = [];
@@ -691,6 +735,43 @@ describe("resuming across runs", () => {
 
     expect(readFileSync(dest, "utf8")).toBe("hello");
     expect(readdirSync(dir)).toEqual(["model.onnx"]);
+  });
+
+  it("checks a file already at dest under the lock, and replaces it when the check refuses", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+    tempDirs.push(dir);
+    const dest = join(dir, "model.onnx");
+    writeFileSync(dest, "stale");
+    mockGet.mockImplementation(rangedHost("hello", '"v1"', []));
+    const locked: boolean[] = [];
+    const keep = async (path: string) => {
+      locked.push(readdirSync(dir).includes("model.onnx.lock"));
+      return readFileSync(path, "utf8") === "hello";
+    };
+
+    await downloadFile(url, dest, { keepExisting: keep });
+    expect(readFileSync(dest, "utf8")).toBe("hello");
+    await downloadFile(url, dest, { keepExisting: keep });
+
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(locked).toEqual([true, true]);
+  });
+
+  it("removes a refused file at dest when the fresh download is refused too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+    tempDirs.push(dir);
+    const dest = join(dir, "model.onnx");
+    writeFileSync(dest, "stale");
+    mockGet.mockImplementation(rangedHost("hello", '"v1"', []));
+
+    await expect(
+      downloadFile(url, dest, {
+        keepExisting: async () => false,
+        verify: async () => Promise.reject(new Error("bad sha")),
+      }),
+    ).rejects.toThrow("bad sha");
+
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("discards a finished file its check refuses", async () => {

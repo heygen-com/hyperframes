@@ -102,10 +102,41 @@ it("resumes provider decoding when a scrub interrupts a native play handoff", as
   expect(native).toHaveBeenCalledTimes(1);
   const scrub = job.seek(3);
   await play;
-  expect(prepare).toHaveBeenLastCalledWith(expect.any(Array), 3, expect.any(AbortSignal), false);
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    3,
+    expect.any(AbortSignal),
+    false,
+    "commit",
+  );
   pending[1]!.resolve(batch());
   await scrub;
   expect(commit.mock.calls.map(([time]) => time)).toEqual([1, 3]);
+});
+
+it("starts a fresh prepare when a commit seek replaces an in-flight drag seek", async () => {
+  const { job, prepare, pending, commit } = fixture();
+  const drag = job.seek(1, false, false, "drag");
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    1,
+    expect.any(AbortSignal),
+    false,
+    "drag",
+  );
+  const release = job.seek(1, false, false, "commit");
+  expect(pending[0]!.signal.aborted).toBe(true);
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    1,
+    expect.any(AbortSignal),
+    false,
+    "commit",
+  );
+  pending[0]!.resolve(batch());
+  pending[1]!.resolve(batch());
+  await Promise.all([drag, release]);
+  expect(commit.mock.calls.map(([time]) => time)).toEqual([1]);
 });
 
 it("releases a decode that arrives after cancellation without presenting it", async () => {
@@ -125,7 +156,13 @@ it("releases a decode that arrives after cancellation without presenting it", as
 it("lets a new gesture supersede a full-quality refinement without changing its destination", async () => {
   const { job, prepare, pending, commit } = fixture();
   const refining = job.refine(1);
-  expect(prepare).toHaveBeenLastCalledWith(expect.any(Array), 1, expect.any(AbortSignal), true);
+  expect(prepare).toHaveBeenLastCalledWith(
+    expect.any(Array),
+    1,
+    expect.any(AbortSignal),
+    true,
+    "commit",
+  );
   const next = job.seek(2);
   expect(pending[0]!.signal.aborted).toBe(true);
   pending[0]!.resolve(batch());
@@ -225,6 +262,43 @@ it("preserves the held native picture when a new gesture cancels expired backgro
   expect(document.querySelector("canvas")).toBeNull();
 });
 
+// fails without the fix: each released canvas kept its full-size frame until a garbage collection.
+it("gives back every held picture's pixels once released, over many seeks", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const { job, video, native, pending, prepare, host } = fixture();
+  let ready = 4;
+  Object.defineProperties(video, {
+    readyState: { get: () => ready },
+    networkState: { value: 2 },
+    videoWidth: { value: 1920 },
+    videoHeight: { value: 1080 },
+    currentTime: { get: () => 0 },
+  });
+  host.videosToHold = () => [video];
+  host.frames.active = () => true;
+  native.mockImplementation(() => {
+    ready = 1;
+  });
+  const held: HTMLCanvasElement[] = [];
+  for (let seek = 1; seek <= 12; seek++) {
+    ready = 4;
+    prepare.mockResolvedValueOnce(null);
+    const expired = job.seek(seek);
+    await vi.advanceTimersByTimeAsync(5000);
+    await expired;
+    held.push(document.querySelector("canvas")!);
+    const next = job.seek(seek + 0.5);
+    pending.at(-1)!.resolve(batch());
+    await next;
+  }
+  expect(new Set(held).size).toBe(12);
+  expect(held.filter((canvas) => canvas.isConnected)).toEqual([]);
+  expect(held.reduce((pixels, canvas) => pixels + canvas.width * canvas.height, 0)).toBe(0);
+});
+
 it("retires the hard Play timer after native readiness publishes", async () => {
   vi.useFakeTimers();
   const { job, video, commit } = fixture();
@@ -236,4 +310,36 @@ it("retires the hard Play timer after native readiness publishes", async () => {
   await job.handoff(3);
   expect(commit).toHaveBeenCalledWith(3);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("gives the native-only held picture the look of its video layer", async () => {
+  vi.stubGlobal("navigator", {
+    userAgent:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+  });
+  window.__HF_MEDIA_SOURCE_FACTS__ = {
+    "/clip.mp4": { width: 64, height: 36, bitDepth: 8, bitrate: 1 },
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const { job, video, host, native } = fixture();
+  video.setAttribute("src", "/clip.mp4");
+  let ready = 4;
+  Object.defineProperties(video, {
+    readyState: { get: () => ready },
+    videoWidth: { value: 64 },
+    videoHeight: { value: 36 },
+  });
+  host.videosToHold = () => [video];
+  host.frames.available = () => false;
+  native.mockImplementation(() => {
+    ready = 1;
+  });
+  const settled = job.handoff(3);
+  expect(document.querySelector("canvas")?.style.filter).toMatch(/__hf_native_video_look/);
+  job.cancel();
+  await settled;
+  delete window.__HF_MEDIA_SOURCE_FACTS__;
+  vi.unstubAllGlobals();
 });

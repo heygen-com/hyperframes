@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect } from "vitest";
-import { decodePng, getFfmpegBinary, resolveConfig } from "@hyperframes/engine";
+import { decodePng, resolveConfig } from "@hyperframes/engine";
 import {
   compareTiles,
   type Differential,
@@ -22,8 +21,6 @@ import { assemble } from "../assemble.js";
 import { plan, type DistributedRenderConfig } from "../plan.js";
 import { renderChunk } from "../renderChunk.js";
 
-export const HAS_FFMPEG =
-  spawnSync(getFfmpegBinary(), ["-version"], { encoding: "utf-8" }).status === 0;
 const FPS = 30;
 /** Four workers over 60 frames start at 0, 15, 30 and 45, so no block starts where a 20-frame chunk does. */
 export const WHOLE_WORKERS = 4;

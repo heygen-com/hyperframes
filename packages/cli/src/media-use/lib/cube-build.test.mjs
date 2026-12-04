@@ -78,3 +78,29 @@ test("paramsFromIntent declines zero-overlap prompts and maps technical words", 
     saturation: 0.04,
   });
 });
+
+test("a colour word tints the grade: teal pulls dark grey toward teal", () => {
+  const params = paramsFromIntent("teal");
+  assert.ok(params, "teal alone is a grade, not a miss");
+  const shadow = rowAt(rows(buildCube(params, 5)), 5, 1, 1, 1);
+  assert.ok(shadow[0] < 0.25, "red falls");
+  assert.ok(shadow[1] > 0.25 && shadow[2] > 0.25, "green and blue rise");
+});
+
+test("a cool and a warm colour split the tones: teal shadows, orange highlights", () => {
+  const { splitTone } = paramsFromIntent("cool teal and orange");
+  assert.equal(paramsFromIntent("cool teal and orange").temperature, -0.16);
+  assert.ok(splitTone.shadows[2] > 0 && splitTone.shadows[0] < 0, "shadows go teal");
+  assert.ok(splitTone.highlights[0] > 0 && splitTone.highlights[2] < 0, "highlights go orange");
+  const parsed = rows(buildCube(paramsFromIntent("teal and orange"), 5));
+  const shadow = rowAt(parsed, 5, 1, 1, 1);
+  const highlight = rowAt(parsed, 5, 3, 3, 3);
+  assert.ok(shadow[2] > shadow[0], "dark grey is bluer than red");
+  assert.ok(highlight[0] > highlight[2], "light grey is redder than blue");
+});
+
+test("colour words read with an -ish ending and never inside other words", () => {
+  assert.ok(paramsFromIntent("reddish")?.splitTone);
+  assert.ok(paramsFromIntent("greenish tint")?.splitTone);
+  assert.equal(paramsFromIntent("a credible redwood scene"), null);
+});

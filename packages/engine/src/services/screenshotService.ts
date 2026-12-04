@@ -7,9 +7,9 @@
 
 // fallow-ignore-file code-duplication
 import { type Page } from "puppeteer-core";
+import { isTransientScreenshotRefusal } from "./captureFailure.js";
 import { withVideoFrameSources, type VideoFrameUpdate } from "./videoFrameTransport.js";
 import { type CaptureOptions } from "../types.js";
-import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "@hyperframes/core/color-grading";
 import {
   HF_COLOR_GRADING_CANVAS_ID_PREFIX,
   MEDIA_RENDER_ID_ATTR,
@@ -240,22 +240,48 @@ export async function pageContentExceedsCaptureHeight(
  * exactly the same caveat called out on `captureScreenshotWithAlpha` /
  * `captureAlphaPng`. Keeping the fast path for opaque jpeg captures is fine.
  */
+const SCREENSHOT_CAPTURE_RETRIES = 2;
+const SCREENSHOT_RETRY_BASE_DELAY_MS = 150;
+
+export async function sendCaptureScreenshot(
+  client: import("puppeteer-core").CDPSession,
+  params: Parameters<typeof client.send<"Page.captureScreenshot">>[1],
+  onRetry?: () => void,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await client.send("Page.captureScreenshot", params);
+    } catch (err: unknown) {
+      if (isTransientScreenshotRefusal(err) && attempt < SCREENSHOT_CAPTURE_RETRIES) {
+        onRetry?.();
+        await new Promise((r) => setTimeout(r, SCREENSHOT_RETRY_BASE_DELAY_MS * 2 ** attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 export async function pageScreenshotCapture(page: Page, options: CaptureOptions): Promise<Buffer> {
   const client = await getCdpSession(page);
   const isPng = options.format === "png";
   const dpr = options.deviceScaleFactor ?? 1;
   const clip = { x: 0, y: 0, width: options.width, height: options.height, scale: dpr };
-  const result = await client.send("Page.captureScreenshot", {
-    format: isPng ? "png" : "jpeg",
-    quality: isPng ? undefined : (options.quality ?? 80),
-    fromSurface: true,
-    // Use Chrome's faster viewport-bound screenshot path by default. Callers
-    // opt into the beyond-viewport path only for known compositor edge cases,
-    // such as native video surfaces in tall portrait renders.
-    captureBeyondViewport: options.captureBeyondViewport ?? false,
-    optimizeForSpeed: !isPng,
-    clip,
-  });
+  const result = await sendCaptureScreenshot(
+    client,
+    {
+      format: isPng ? "png" : "jpeg",
+      quality: isPng ? undefined : (options.quality ?? 80),
+      fromSurface: true,
+      // Use Chrome's faster viewport-bound screenshot path by default. Callers
+      // opt into the beyond-viewport path only for known compositor edge cases,
+      // such as native video surfaces in tall portrait renders.
+      captureBeyondViewport: options.captureBeyondViewport ?? false,
+      optimizeForSpeed: !isPng,
+      clip,
+    },
+    options.onScreenshotRetry,
+  );
   return Buffer.from(result.data, "base64");
 }
 
@@ -275,6 +301,7 @@ export async function captureScreenshotWithAlpha(
   page: Page,
   width: number,
   height: number,
+  onRetry?: () => void,
 ): Promise<Buffer> {
   const client = await getCdpSession(page);
   // Force transparent background so the screenshot has a real alpha channel
@@ -282,14 +309,18 @@ export async function captureScreenshotWithAlpha(
     color: { r: 0, g: 0, b: 0, a: 0 },
   });
   try {
-    const result = await client.send("Page.captureScreenshot", {
-      format: "png",
-      fromSurface: true,
-      // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
-      captureBeyondViewport: true,
-      optimizeForSpeed: false, // `true` uses a zero-alpha-aware fast path that crushes real alpha values — observed empirically, CDP docs don't spell it out
-      clip: { x: 0, y: 0, width, height, scale: 1 },
-    });
+    const result = await sendCaptureScreenshot(
+      client,
+      {
+        format: "png",
+        fromSurface: true,
+        // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
+        captureBeyondViewport: true,
+        optimizeForSpeed: false, // `true` uses a zero-alpha-aware fast path that crushes real alpha values — observed empirically, CDP docs don't spell it out
+        clip: { x: 0, y: 0, width, height, scale: 1 },
+      },
+      onRetry,
+    );
     return Buffer.from(result.data, "base64");
   } finally {
     // Restore opaque background even if captureScreenshot throws, otherwise
@@ -349,16 +380,25 @@ export async function initTransparentBackground(
  * Faster than captureScreenshotWithAlpha() for per-frame use in the HDR
  * two-pass compositing loop.
  */
-export async function captureAlphaPng(page: Page, width: number, height: number): Promise<Buffer> {
+export async function captureAlphaPng(
+  page: Page,
+  width: number,
+  height: number,
+  onRetry?: () => void,
+): Promise<Buffer> {
   const client = await getCdpSession(page);
-  const result = await client.send("Page.captureScreenshot", {
-    format: "png",
-    fromSurface: true,
-    // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
-    captureBeyondViewport: true,
-    optimizeForSpeed: false, // must be false to preserve alpha
-    clip: { x: 0, y: 0, width, height, scale: 1 },
-  });
+  const result = await sendCaptureScreenshot(
+    client,
+    {
+      format: "png",
+      fromSurface: true,
+      // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
+      captureBeyondViewport: true,
+      optimizeForSpeed: false, // must be false to preserve alpha
+      clip: { x: 0, y: 0, width, height, scale: 1 },
+    },
+    onRetry,
+  );
   return Buffer.from(result.data, "base64");
 }
 
@@ -699,7 +739,6 @@ async function injectResolvedVideoFramesBatch(
     async (
       items: Array<Partial<VideoFrameUpdate> & { videoId: string; frameId: string }>,
       visualProperties: string[],
-      colorGradingSourceHiddenAttr: string,
     ) => {
       const injectedIds: string[] = [];
       const pendingDecodes: Array<Promise<void>> = [];
@@ -783,11 +822,7 @@ async function injectResolvedVideoFramesBatch(
         // `opacity: 0`), so its computed opacity is preserved across seeks
         // and accurately reflects the user's intent on every frame.
         const opacityParsed = parseFloat(computedStyle.opacity);
-        const computedOpacity = video.hasAttribute(colorGradingSourceHiddenAttr)
-          ? 1
-          : Number.isNaN(opacityParsed)
-            ? 1
-            : opacityParsed;
+        const computedOpacity = Number.isNaN(opacityParsed) ? 1 : opacityParsed;
 
         // Measure first: an in-flow bordered <img> sibling would shrink the video's flex box.
         const videoRect = video.getBoundingClientRect();
@@ -888,7 +923,6 @@ async function injectResolvedVideoFramesBatch(
     },
     items,
     [...MEDIA_VISUAL_STYLE_PROPERTIES],
-    COLOR_GRADING_SOURCE_HIDDEN_ATTR,
   );
 }
 
@@ -898,7 +932,7 @@ export async function syncVideoFrameVisibility(
 ): Promise<void> {
   await page.evaluate(
     // fallow-ignore-next-line complexity
-    (ids: string[], colorGradingSourceHiddenAttr: string) => {
+    (ids: string[]) => {
       // Mirror the ancestor-visibility guard from `injectVideoFramesBatch`.
       // See that copy for the full rationale on why `visibility: hidden` is
       // narrowed to sub-composition hosts only — keep these two functions in
@@ -943,10 +977,7 @@ export async function syncVideoFrameVisibility(
           // its computed opacity.
           video.style.setProperty("visibility", "hidden", "important");
           video.style.setProperty("pointer-events", "none", "important");
-          if (hasImg) {
-            if (video.hasAttribute(colorGradingSourceHiddenAttr)) img.style.opacity = "1";
-            img.style.visibility = "visible";
-          }
+          if (hasImg) img.style.visibility = "visible";
         } else {
           // Inactive (or ancestor-hidden) video: hide both. Use visibility only
           // (never opacity) so we never clobber GSAP-controlled inline opacity.
@@ -965,6 +996,5 @@ export async function syncVideoFrameVisibility(
       }
     },
     activeVideoIds,
-    COLOR_GRADING_SOURCE_HIDDEN_ATTR,
   );
 }

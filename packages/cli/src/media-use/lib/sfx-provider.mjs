@@ -1,12 +1,15 @@
 import { heygenSearch } from "./heygen-search.mjs";
 import { OpenverseUnavailableError, searchOpenverseSfx } from "./openverse.mjs";
+import { terminalText } from "./terminal-text.mjs";
 
 export const OPENVERSE_SFX_PROVIDER = "openverse.audio";
 
-// Good effects score 0.5-0.67, under the server's default floor of 0.7, so the floor is lowered; a match under
-// SFX_CONFIDENT_SCORE is still returned, flagged so the caller listens before placing it.
+// Good effects score about 0.6-0.8, many under the server's default floor of 0.7, so the floor is lowered; a
+// match under SFX_CONFIDENT_SCORE is still returned, flagged so the caller listens before placing it. Nonsense
+// words still come back at 0.48-0.59 (2026-12 sample: "xqzv blorptank frumious" 0.585, "asdf qwer zxcv" 0.568),
+// so the confident score sits above them; a few real but vague asks ("rain" 0.53) are flagged too.
 export const SFX_MIN_SCORE = 0.4;
-export const SFX_CONFIDENT_SCORE = 0.5;
+export const SFX_CONFIDENT_SCORE = 0.6;
 
 export function scoreMatch(score) {
   const known = typeof score === "number" ? score : null;
@@ -24,7 +27,9 @@ export const heygenSfxProvider = {
       minScore: SFX_MIN_SCORE,
       onEmpty: () =>
         console.error(
-          `media-use: HeyGen sound search matched nothing for "${intent}" at min score ${SFX_MIN_SCORE}; trying the next source`,
+          terminalText(
+            `media-use: HeyGen sound search matched nothing for "${intent}" at min score ${SFX_MIN_SCORE}; trying the next source`,
+          ),
         ),
     });
     if (!results) return null;
@@ -50,7 +55,7 @@ export const sfxProvider = {
       sound = await searchOpenverseSfx(intent);
     } catch (error) {
       if (!(error instanceof OpenverseUnavailableError)) throw error;
-      console.error(`media-use: ${error.message}; using the bundled sound effects`);
+      console.error(terminalText(`media-use: ${error.message}; using the bundled sound effects`));
       return null;
     }
     if (!sound) return null;

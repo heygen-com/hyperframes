@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  baselineAfter,
   escapeForMdx,
   findSkippedReleaseTags,
+  releaseVersionsInSubjects,
   parseArgs,
   parseCommit,
   renderCommitBullet,
@@ -151,6 +157,50 @@ describe("skipped release tags", () => {
   });
 });
 
+describe("releases found by their commit", () => {
+  it("reads the version of each release commit, squash-merge suffix or not", () => {
+    assert.deepEqual(
+      releaseVersionsInSubjects([
+        "fix(core): a change (#1)",
+        "chore: release v0.9.37 (#7578)",
+        "chore: release v0.9.36",
+        "chore: release v0.9.35-alpha.1",
+      ]),
+      ["0.9.37", "0.9.36"],
+    );
+  });
+
+  it("names a release whose tag this clone never fetched", () => {
+    // The v0.9.38 cut: tags v0.9.32 to v0.9.37 were missing, so describe chose v0.9.31.
+    const released = releaseVersionsInSubjects(["chore: release v0.9.37 (#7578)"]);
+    assert.deepEqual(findSkippedReleaseTags(["0.9.31", ...released], "v0.9.31", "0.9.38"), [
+      "0.9.37",
+    ]);
+  });
+});
+
+describe("the baseline after the last tag", () => {
+  it("is the newest release commit below the version, named by its version, when its tag is missing", () => {
+    const log = [
+      "c3\tfix(core): a later fix (#3)",
+      "c2\tchore: release v0.10.5 (#2)",
+      "c1\tchore: release v0.10.4",
+    ];
+    assert.deepEqual(baselineAfter("v0.10.3", log, "0.10.6"), { ref: "c2", label: "v0.10.5" });
+  });
+
+  it("is the tag when no release commit follows it, or only the version being drafted does", () => {
+    assert.deepEqual(baselineAfter("v0.10.4", ["c1\tfix: a fix (#1)"], "0.10.5"), {
+      ref: "v0.10.4",
+      label: "v0.10.4",
+    });
+    assert.deepEqual(baselineAfter("v0.10.4", ["c2\tchore: release v0.10.5 (#2)"], "0.10.5"), {
+      ref: "v0.10.4",
+      label: "v0.10.4",
+    });
+  });
+});
+
 describe("release tags", () => {
   it("names Release once, even when a commit is scoped to the release itself", () => {
     const commits = [
@@ -170,5 +220,94 @@ describe("release tags", () => {
     ].map((subject) => parseCommit(commit(subject)));
 
     assert.deepEqual(renderTags(commits), ["Release", "Core"]);
+  });
+});
+
+describe("drafting from a checkout that is behind", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "tag.gpgSign=false",
+        "-c",
+        "commit.gpgSign=false",
+        ...args,
+      ],
+      {
+        cwd,
+        encoding: "utf-8",
+      },
+    ).trim();
+  const land = (cwd: string, subject: string) => {
+    writeFileSync(join(cwd, "file.txt"), subject);
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-m", subject);
+  };
+
+  it("lists what merged on the remote since the checkout was last pulled", () => {
+    const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
+    try {
+      const origin = join(dir, "origin.git");
+      const author = join(dir, "author");
+      const stale = join(dir, "stale");
+      git(dir, "init", "--bare", "-b", "main", origin);
+      git(dir, "clone", origin, author);
+      land(author, "chore: start");
+      git(author, "tag", "v0.0.1");
+      land(author, "feat: already pulled");
+      git(author, "push", "origin", "main", "--tags");
+      git(dir, "clone", origin, stale);
+      land(author, "fix: merged after the pull");
+      git(author, "push", "origin", "main");
+      cpSync(join(import.meta.dirname, "."), join(stale, "scripts"), { recursive: true });
+      writeFileSync(join(stale, "package.json"), '{"type":"module"}');
+
+      const run = execFileSync(
+        process.execPath,
+        ["--import", import.meta.resolve("tsx"), "scripts/draft-changelog.ts", "0.0.2"],
+        { cwd: stale, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      assert.match(run, /merged after the pull/i);
+      assert.match(run, /already pulled/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("starts after a merged release whose tag is not published yet", () => {
+    const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
+    try {
+      const repo = join(dir, "repo");
+      git(dir, "init", "-b", "main", repo);
+      land(repo, "chore: start");
+      git(repo, "tag", "v0.0.1");
+      land(repo, "feat: shipped in the untagged release");
+      land(repo, "chore: release v0.0.2 (#2)");
+      land(repo, "fix: merged after that release");
+      cpSync(join(import.meta.dirname, "."), join(repo, "scripts"), { recursive: true });
+      writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+
+      const run = execFileSync(
+        process.execPath,
+        [
+          "--import",
+          import.meta.resolve("tsx"),
+          "scripts/draft-changelog.ts",
+          "0.0.3",
+          "--to",
+          "HEAD",
+        ],
+        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      assert.match(run, /merged after that release/i);
+      assert.doesNotMatch(run, /shipped in the untagged release/i);
+      assert.match(run, /compare\/v0\.0\.2\.\.\.v0\.0\.3/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -2,6 +2,19 @@ import { get } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startLoopback, type LoopbackHandle } from "./loopback.js";
 
+const SIGN_IN_PAGE = "https://idp.example/authorize?client_id=c";
+
+/** Opens the start page as the person's browser does and returns the cookie it was given. */
+function signInTab(handle: LoopbackHandle): Promise<{ cookie: string }> {
+  return new Promise((resolve, reject) => {
+    // node:http, not fetch: it never follows the redirect and registers no timers of its own.
+    get(handle.startUrl(SIGN_IN_PAGE), (res) => {
+      res.resume();
+      resolve({ cookie: (res.headers["set-cookie"]?.[0] ?? "").split(";")[0] ?? "" });
+    }).on("error", reject);
+  });
+}
+
 describe("auth/loopback", () => {
   let active: LoopbackHandle | null = null;
 
@@ -19,7 +32,7 @@ describe("auth/loopback", () => {
     const redirect = new URL(handle.redirectUri);
     const callback = new URL(`${handle.redirectUri}?code=abc123&state=expected_state`);
 
-    const fetchPromise = fetch(callback.toString());
+    const fetchPromise = fetch(callback.toString(), { headers: await signInTab(handle) });
     const result = await handle.result;
     const res = await fetchPromise;
 
@@ -37,17 +50,131 @@ describe("auth/loopback", () => {
   }): Promise<void> {
     const handle = await startLoopback({ state: args.expectedState, timeoutMs: 5_000 });
     active = handle;
-    await fetch(`${handle.redirectUri}?${args.query}`).catch(() => {});
+    const headers = await signInTab(handle);
+    await fetch(`${handle.redirectUri}?${args.query}`, { headers }).catch(() => {});
     await expect(handle.result).rejects.toThrow(args.pattern);
   }
 
-  it("rejects when state does not match", async () => {
-    await expectRejection({
-      expectedState: "expected",
-      query: "code=abc&state=wrong",
-      pattern: /state mismatch/i,
-    });
+  it.each([
+    ["a wrong state", "code=abc&state=wrong"],
+    ["no state", "code=abc"],
+    ["an error and no state", "error=access_denied&error_description=denied"],
+    ["an error and a wrong state", "error=server_error&state=wrong"],
+  ])("answers a callback with %s with a 400 and keeps waiting", async (_label, query) => {
+    const handle = await startLoopback({ state: "expected", timeoutMs: 5_000 });
+    active = handle;
+    const settled = vi.fn();
+    handle.result.then(settled, settled);
+
+    const headers = await signInTab(handle);
+    const res = await fetch(`${handle.redirectUri}?${query}`, { headers });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("Your terminal is still waiting");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).not.toHaveBeenCalled();
+
+    await fetch(`${handle.redirectUri}?code=the_code&state=expected`, { headers });
+    await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
   });
+
+  it("sends the browser from the start page on to the sign-in page", async () => {
+    const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+    active = handle;
+
+    const res = await fetch(handle.startUrl(SIGN_IN_PAGE), { redirect: "manual" });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(SIGN_IN_PAGE);
+    expect(res.headers.get("set-cookie")).toMatch(/HttpOnly; SameSite=Lax/);
+    expect(new URL(handle.startUrl(SIGN_IN_PAGE)).host).toBe(new URL(handle.redirectUri).host);
+  });
+
+  // fails without the fix: the first of these callbacks ended the wait with a code.
+  it.each([
+    ["a code", "code=not_from_this_browser&state=s"],
+    ["an error", "error=access_denied&state=s"],
+  ])(
+    "answers %s from a browser that did not open the start page with a 400 and keeps waiting",
+    async (_label, query) => {
+      const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+      active = handle;
+      const settled = vi.fn();
+      handle.result.then(settled, settled);
+      const headers = await signInTab(handle);
+
+      const res = await fetch(`${handle.redirectUri}?${query}`);
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("Your terminal is still waiting");
+      const guessed = await fetch(`${handle.redirectUri}?${query}`, {
+        headers: { cookie: headers.cookie.replace(/=.*/, "=guess") },
+      });
+      expect(guessed.status).toBe(400);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).not.toHaveBeenCalled();
+
+      await fetch(`${handle.redirectUri}?code=the_code&state=s`, { headers });
+      await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
+    },
+  );
+
+  it("lets the same browser open the start page again", async () => {
+    const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+    active = handle;
+    const headers = await signInTab(handle);
+
+    const again = await fetch(handle.startUrl(SIGN_IN_PAGE), { headers, redirect: "manual" });
+    expect(again.status).toBe(302);
+
+    await fetch(`${handle.redirectUri}?code=the_code&state=s`, { headers });
+    await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
+  });
+
+  // fails without the fix: the wait went on, and the first of two browsers could finish the sign-in.
+  it("stops the sign-in when a second browser opens the full start address", async () => {
+    const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+    active = handle;
+    const stopped = expect(handle.result).rejects.toThrow(/opened in a second browser/);
+    await signInTab(handle);
+
+    const second = await fetch(handle.startUrl(SIGN_IN_PAGE), { redirect: "manual" });
+
+    expect(second.status).toBe(400);
+    expect(second.headers.get("set-cookie")).toBeNull();
+    expect(await second.text()).toContain("Run the login again from your terminal");
+    await stopped;
+  });
+
+  // fails without the fix: the bare address was answered 302 with the sign-in page and the cookie,
+  // and asked for after the person's browser it ended the wait.
+  it.each([
+    ["no start value", (start: URL) => start.searchParams.delete("key")],
+    ["a guessed start value", (start: URL) => start.searchParams.set("key", "0".repeat(64))],
+  ])(
+    "does not serve the start page to a request with %s, before or after the person's browser",
+    async (_label, change) => {
+      const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+      active = handle;
+      const settled = vi.fn();
+      handle.result.then(settled, settled);
+      const other = new URL(handle.startUrl(SIGN_IN_PAGE));
+      change(other);
+
+      const before = await fetch(other, { redirect: "manual" });
+      expect(before.status).toBe(404);
+      expect(before.headers.get("location")).toBeNull();
+      expect(before.headers.get("set-cookie")).toBeNull();
+
+      const headers = await signInTab(handle);
+      expect(headers.cookie).toMatch(/^hf_sign_in_\d+=[0-9a-f]{64}$/);
+      const after = await fetch(other, { redirect: "manual" });
+      expect(after.status).toBe(404);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).not.toHaveBeenCalled();
+
+      await fetch(`${handle.redirectUri}?code=the_code&state=s`, { headers });
+      await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
+    },
+  );
 
   it("rejects when the IdP returns an error", async () => {
     await expectRejection({
@@ -57,11 +184,25 @@ describe("auth/loopback", () => {
     });
   });
 
+  it("shows control characters in the IdP error as visible escapes", async () => {
+    const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
+    active = handle;
+    const failed = handle.result.catch((error: Error) => error.message);
+    await fetch(
+      `${handle.redirectUri}?error=server%1B%5D0%3Bx%07&error_description=a%0D%0Ab%1B%5B2J&state=s`,
+      { headers: await signInTab(handle) },
+    );
+
+    expect(await failed).toBe(
+      "OAuth authorize returned error: server\\x1b]0;x\\x07 — a\\x0d\\x0ab\\x1b[2J",
+    );
+  });
+
   async function pageFor(query: string): Promise<string> {
     const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
     active = handle;
     handle.result.catch(() => {});
-    const res = await fetch(`${handle.redirectUri}?${query}`);
+    const res = await fetch(`${handle.redirectUri}?${query}`, { headers: await signInTab(handle) });
     expect(res.status).toBe(400);
     return res.text();
   }
@@ -106,9 +247,10 @@ describe("auth/loopback", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const handle = await startLoopback({ state: "s" });
     active = handle;
+    const headers = await signInTab(handle);
     await vi.advanceTimersByTimeAsync(CHECKOUT_WINDOW_MS - 1_000);
     // node:http, not fetch: undici registers its own timers, which would pollute the count.
-    get(`${handle.redirectUri}?code=the_code&state=s`).on("error", () => {});
+    get(`${handle.redirectUri}?code=the_code&state=s`, { headers }).on("error", () => {});
     await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
     // Checked before any explicit close(): the flow must clean up after itself on success,
     // or the CLI stays alive for the whole window after "Signed in".
