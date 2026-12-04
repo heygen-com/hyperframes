@@ -13,7 +13,8 @@ const stage = vi.hoisted(() => ({
   encoders: 0,
   /** Kept frames in both modes, or only screenshot frames beside a BeginFrame session that wrote none. */
   first: "mixed" as "mixed" | "unused-session",
-  /** Releases the first encoder's held stop. */
+  /** Holds the first encoder's stop until `releaseStop`. */
+  holdStop: false,
   releaseStop: undefined as undefined | (() => void),
 }));
 
@@ -45,7 +46,8 @@ vi.mock("../render/stages/encodeStage.js", async (importOriginal) => ({
         return { encodeMs: 1 };
       },
       abort: async () => {
-        if (encoder === 1) await new Promise<void>((release) => (stage.releaseStop = release));
+        if (stage.holdStop && encoder === 1)
+          await new Promise<void>((release) => (stage.releaseStop = release));
         stage.events.push(`encoder ${encoder} stopped`);
       },
     };
@@ -72,6 +74,7 @@ beforeEach(() => {
   stage.calls = 0;
   stage.encoders = 0;
   stage.first = "mixed";
+  stage.holdStop = false;
   stage.releaseStop = undefined;
   planDir = mkdtempSync(join(tmpdir(), "hf-chunk-mixed-"));
   const write = (path: string, value: unknown) =>
@@ -100,6 +103,7 @@ afterEach(() => {
 });
 
 it("stops the first encoder before the screenshot retry of a chunk whose sessions mixed modes", async () => {
+  stage.holdStop = true;
   const render = renderChunk(planDir, 0, join(planDir, "chunk.mp4"), { maxCaptureWorkers: 4 });
   await vi.waitFor(() => expect(stage.releaseStop).toBeDefined());
   await new Promise((settle) => setImmediate(settle));
