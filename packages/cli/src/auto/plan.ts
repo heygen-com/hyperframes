@@ -155,12 +155,13 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   };
 }
 
-/** At most `most` rows: the one nearest its neighbours goes first, the first and last stay, a series whole while it can. */
+/** At most `most` rows: no stretch left empty while another can go, code's additions before the plan's picks. */
 export function fewest(
   given: JsonObject[],
   most: number,
   seconds: number,
   said: string[],
+  picked: Set<string> = new Set(given.map((r) => String(r.effect))),
 ): JsonObject[] {
   const rows = [...given];
   while (effectsCounted(rows) > most) {
@@ -171,11 +172,20 @@ export function fewest(
     const inside = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1);
     const loose = inside.filter((k) => !rows[k]!.series);
     const free = loose.length ? loose : inside.length ? inside : rows.map((_, k) => k);
-    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
+    const closed = free.filter((k) => !emptied(spansWithout(rows, k), seconds, EMPTY_SECONDS));
+    const pool = closed.length ? closed : free;
+    const added = pool.filter((k) => !picked.has(String(rows[k]!.effect)));
+    const [gone] = rows.splice(
+      (added.length ? added : pool).sort((a, b) => room(a) - room(b))[0]!,
+      1,
+    );
     said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
   }
   return rows;
 }
+
+const spansWithout = (rows: JsonObject[], k: number) =>
+  rows.filter((_, j) => j !== k).map((r) => ({ start: Number(r.start), end: Number(r.end) }));
 
 export interface Placed {
   id: string;

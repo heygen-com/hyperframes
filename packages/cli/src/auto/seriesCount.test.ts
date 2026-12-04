@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { effectsCounted } from "./count.js";
 import { fewest } from "./plan.js";
+import { holeIn } from "./planFill.js";
 
 const row = (effect: string, start: number, series?: string) => ({
   effect,
@@ -29,4 +30,38 @@ it("keeps a whole series inside the cap when each of its items alone would break
   expect(said).toEqual([]);
   expect(fewest([...rows, row("extra", 34)], 5, 45, said)).toHaveLength(7);
   expect(said).toHaveLength(1);
+});
+
+it("lets code's fills go before the plan's picks, but never opens an empty stretch to do it", () => {
+  const plan = [
+    row("word-fill", 0.5),
+    row("calendar-sticker", 3),
+    row("manga", 10.4),
+    row("three-step-strip", 15.5),
+    row("body-shove-title", 23),
+    row("comment-drop", 35),
+    row("follow-pill", 40),
+  ].map((r) => (r.effect === "three-step-strip" ? { ...r, end: 22.8 } : r));
+  const picked = new Set([
+    "calendar-sticker",
+    "manga",
+    "three-step-strip",
+    "comment-drop",
+    "follow-pill",
+  ]);
+  const said: string[] = [];
+  const kept = fewest(plan, 6, 45, said, picked).map((r) => r.effect);
+  expect(kept).toEqual([
+    "word-fill",
+    "manga",
+    "three-step-strip",
+    "body-shove-title",
+    "comment-drop",
+    "follow-pill",
+  ]);
+});
+
+it("fills a late opening from the clip's start", () => {
+  expect(holeIn([row("calendar-sticker", 3), row("follow", 12)], 20)).toEqual([0, 3]);
+  expect(holeIn([row("hook", 1), row("follow", 12)], 20)).toBeNull();
 });

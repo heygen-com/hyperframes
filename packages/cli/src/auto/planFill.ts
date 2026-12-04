@@ -6,12 +6,11 @@ import { OPENING_S } from "./cutouts.js";
 import { onGrid } from "./grid.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
 import { type Effect, isKind, TITLES } from "./library.js";
-import { EMPTY_SECONDS, emptied } from "./plan.js";
+import { AGAIN_SECONDS, EMPTY_SECONDS, emptied } from "./plan.js";
 import { CARD_MOST, coversPerson } from "./scene.js";
 import type { Word } from "./words.js";
 
 const PUNCH = "punch-in";
-const PUNCHES = 2;
 const PUNCH_SECONDS = 2.2;
 const LEAD = 0.3;
 // The opening is filled from its first seconds, as a plan must open by then.
@@ -47,6 +46,12 @@ export interface Fill {
 
 const spans = (rows: JsonObject[]) =>
   rows.map((r) => ({ start: Number(r.start), end: Number(r.end) }));
+
+export function holeIn(rows: JsonObject[], seconds: number): [number, number] | null {
+  const first = Math.min(...rows.map((r) => Number(r.start)));
+  if (rows.length && first > OPENS_BY + 1e-6) return [0, first];
+  return emptied(spans(rows), seconds, EMPTY_SECONDS);
+}
 
 /** `start` to as near `end` as no shot cut comes between, or null when that leaves less than `min`. */
 function beforeCut(start: number, end: number, min: number, shots: number[]): number | null {
@@ -89,11 +94,13 @@ function rowFor(
     Math.max(from, opening ? Math.min(word.start - LEAD, OPENS_BY) : word.start - LEAD),
   );
   const gap = `${from} to ${to} s had no effect`;
-  const punches = rows.filter((r) => r.effect === PUNCH).length;
+  const punchedNear = rows.some(
+    (r) => r.effect === PUNCH && Math.abs(Number(r.start) - start) < AGAIN_SECONDS,
+  );
   const punch = fill.allowed.get(PUNCH);
   const punchEnd = () =>
     punch &&
-    punches < PUNCHES &&
+    !punchedNear &&
     beforeCut(start, Math.min(to, start + PUNCH_SECONDS), punch.min, fill.shots);
   const punched = () => {
     const end = punchEnd();
@@ -131,16 +138,12 @@ export function filledPlan(given: JsonObject, fill: Fill): { given: JsonObject; 
   const key = listOf(given.key).map((k) => listOf(k).map(Number));
   let rows = listOf(given.placements).filter(isObject);
   const said: string[] = [];
-  for (
-    let hole = emptied(spans(rows), fill.seconds, EMPTY_SECONDS), n = 0;
-    hole && n < FILLS;
-    n += 1
-  ) {
+  for (let hole = holeIn(rows, fill.seconds), n = 0; hole && n < FILLS; n += 1) {
     const made = rowFor(hole[0], hole[1], rows, key, fill);
     if (!made) break;
     rows = [...rows, made.row].sort((a, b) => Number(a.start) - Number(b.start));
     said.push(made.said);
-    hole = emptied(spans(rows), fill.seconds, EMPTY_SECONDS);
+    hole = holeIn(rows, fill.seconds);
   }
   return { given: { ...given, placements: rows }, said };
 }

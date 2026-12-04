@@ -98,6 +98,11 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       rules.most,
       clip.seconds,
       kept,
+      new Set(
+        listOf(given.placements)
+          .filter(isObject)
+          .map((r) => String(r.effect)),
+      ),
     ),
   };
   said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
