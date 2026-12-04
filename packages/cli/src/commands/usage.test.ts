@@ -2,7 +2,22 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { showUsage } from "../help.js";
+
+const loads = vi.hoisted(() => ({ harnessUsage: 0 }));
+vi.mock("../utils/harnessUsage.js", async (original) => {
+  loads.harnessUsage += 1;
+  return original();
+});
+
+it("`usage --help` leaves the harness reader, and the parsers it compiles as it loads, unloaded", async () => {
+  const { default: usage } = await import("./usage.js");
+  let help = "";
+  await showUsage(usage, { meta: { name: "hyperframes" } }, (text) => (help += text));
+  expect(help).toContain("USAGE");
+  expect(loads.harnessUsage).toBe(0);
+});
 
 const fixtureTiers: Record<string, string> = {
   "claude-code": "max",
