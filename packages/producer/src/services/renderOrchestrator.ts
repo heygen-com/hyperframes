@@ -1388,6 +1388,17 @@ function countFrameRanges(ranges: FrameRange[]): number {
   return ranges.reduce((sum, range) => sum + (range.endFrame - range.startFrame), 0);
 }
 
+/** A worker's frame file the sink never recorded (written after its deadline or abort) is not this attempt's. */
+function dropUnrecordedFrames(tasks: readonly WorkerTask[], recorded: ReadonlySet<string>): void {
+  for (const task of tasks) {
+    if (!existsSync(task.outputDir)) continue;
+    for (const file of readdirSync(task.outputDir)) {
+      const path = resolve(task.outputDir, file);
+      if (file.startsWith("frame_") && !recorded.has(path)) rmSync(path, { force: true });
+    }
+  }
+}
+
 export async function executeDiskCaptureWithAdaptiveRetry(options: {
   serverUrl: string;
   workDir: string;
@@ -1477,6 +1488,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.framesDir,
           options.frameExt,
         );
+        const recorded = new Set<string>();
         try {
           const workerResults = await executeParallelCapture(
             options.serverUrl,
@@ -1485,18 +1497,17 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             options.captureOptions,
             options.createBeforeCaptureHook,
             attemptSignal,
-            options.onProgress
-              ? (progress) => {
-                  options.onProgress?.({
-                    ...progress,
-                    totalFrames: options.totalFrames,
-                    capturedFrames: Math.min(
-                      options.totalFrames,
-                      capturedBeforeBatch + progress.capturedFrames,
-                    ),
-                  });
-                }
-              : undefined,
+            (progress) => {
+              if (progress.landedFrame) recorded.add(resolve(progress.landedFrame.path));
+              options.onProgress?.({
+                ...progress,
+                totalFrames: options.totalFrames,
+                capturedFrames: Math.min(
+                  options.totalFrames,
+                  capturedBeforeBatch + progress.capturedFrames,
+                ),
+              });
+            },
             undefined,
             options.cfg,
             {
@@ -1512,6 +1523,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.observedModes?.addPool(error);
           throw error;
         } finally {
+          dropUnrecordedFrames(tasks, recorded);
           await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir);
         }
       }
