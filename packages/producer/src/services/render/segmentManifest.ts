@@ -76,7 +76,6 @@ export interface SegmentPlanHashInput {
   motionBlur: string;
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
-  /** BeginFrame and screenshot capture give different pixels, so segments of one never join the other's. */
   captureMode: "screenshot" | "beginframe";
 }
 

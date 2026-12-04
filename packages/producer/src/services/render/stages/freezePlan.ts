@@ -74,7 +74,6 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    * replay those with the historical distributed VP9 value.
    */
   vp9CpuUsed?: number;
-  /** Windows workers may request BeginFrame; set only when on, so other plans keep their planHash. */
   windowsBeginFrame?: true;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
