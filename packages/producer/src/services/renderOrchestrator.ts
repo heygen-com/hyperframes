@@ -1388,16 +1388,8 @@ function countFrameRanges(ranges: FrameRange[]): number {
   return ranges.reduce((sum, range) => sum + (range.endFrame - range.startFrame), 0);
 }
 
-/** A worker's frame file the sink never recorded (written after its deadline or abort) is not this attempt's. */
-function dropUnrecordedFrames(tasks: readonly WorkerTask[], recorded: ReadonlySet<string>): void {
-  for (const task of tasks) {
-    if (!existsSync(task.outputDir)) continue;
-    for (const file of readdirSync(task.outputDir)) {
-      const path = resolve(task.outputDir, file);
-      if (file.startsWith("frame_") && !recorded.has(path)) rmSync(path, { force: true });
-    }
-  }
-}
+/** Never reused in a process: a writer left from an abandoned capture cannot land in a later capture's folders. */
+let nextCaptureAttemptDir = 0;
 
 export async function executeDiskCaptureWithAdaptiveRetry(options: {
   serverUrl: string;
@@ -1455,7 +1447,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
     });
     pendingTransientRetry = false;
 
-    const attemptWorkDir = join(options.workDir, `capture-attempt-${attempt}`);
+    const attemptWorkDir = join(options.workDir, `capture-attempt-${nextCaptureAttemptDir++}`);
     const batches = missingRanges
       ? buildMissingFrameRetryBatches(
           missingRanges,
@@ -1523,8 +1515,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.observedModes?.addPool(error);
           throw error;
         } finally {
-          dropUnrecordedFrames(tasks, recorded);
-          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir);
+          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded);
         }
       }
 

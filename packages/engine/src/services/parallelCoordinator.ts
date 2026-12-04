@@ -9,7 +9,7 @@ import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
-import { join } from "path";
+import { join, resolve } from "path";
 import { getHeapStatistics } from "v8";
 
 import {
@@ -1583,6 +1583,7 @@ export async function mergeWorkerFrames(
   workDir: string,
   tasks: WorkerTask[],
   outputDir: string,
+  onlyPaths?: ReadonlySet<string>,
 ): Promise<number> {
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
@@ -1596,6 +1597,7 @@ export async function mergeWorkerFrames(
 
     const files = readdirSync(task.outputDir)
       .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
+      .filter((f) => !onlyPaths || onlyPaths.has(resolve(task.outputDir, f)))
       .sort();
     const copyTasks = files.map(async (file) => {
       const sourcePath = join(task.outputDir, file);
