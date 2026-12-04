@@ -16,6 +16,7 @@ import { appliedAnswer } from "./fitApply.js";
 import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
 import { captionsChosen } from "./captionsChosen.js";
 import { askInSeries } from "./seriesFit.js";
+import { retakesOf } from "./retake.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
@@ -61,6 +62,7 @@ export interface RunOptions {
 }
 
 const NOT_WRITTEN = "its page could not be edited";
+const RETAKE_WAVES = 2;
 
 const askIn = async (file: string): Promise<Ask> => JSON.parse(await readFile(file, "utf8"));
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
@@ -185,92 +187,104 @@ async function runSteps(
         return [id, new Promise<void>((done) => finished.set(id, done))] as const;
       }),
     );
-    await Promise.all(
-      asks.map(async (file, n) => {
-        const k = n + 1;
-        const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
-        try {
-          const asking = await askInSeries(work, all, own, await file, finishedBy);
-          const ask = await askIn(asking);
-          if (!ask.parts.length) {
-            placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));
-            return;
-          }
-          let first = { action: "done", result: "" };
-          const placing = await work.timed(`fit ${k}`, async () =>
-            asked(
-              asker,
-              runId,
-              work.dir,
-              `fit ${k}`,
-              ask,
-              async (given, last) => {
-                const action = actionOf(given);
-                const answer: Json =
-                  "skip" in action
-                    ? "SKIP"
-                    : "apply" in action
-                      ? {
-                          params: action.apply.params ?? {},
-                          edits: action.apply.edits.map((one) => ({ old: one.old, new: one.new })),
-                        }
-                      : [];
-                const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
-                const id = out.placed[0]?.p.id;
-                const set = action.captions && !("skip" in action) ? action.captions : null;
-                if (id && set && (await captionsChosen(work, id, set))) await layHere(work);
-                first =
-                  "skip" in action
-                    ? { action: "skip", result: action.skip }
-                    : "apply" in action
-                      ? { action: answered(action.apply), result: "made" }
-                      : "look" in action
-                        ? { action: "you asked to look", result: "placed as the file is" }
-                        : first;
-                return out;
-              },
-              ASK_WITHIN_MS.fit,
-            ),
-          );
-          placedIn(placing);
-          const started = await work.startedAt(`loop ${placing.placed[0]?.p.id ?? k}`);
-          const live = placing.placed[0]?.p;
-          if (!looping || !live || first.action === "skip" || first.action === "done") return;
-          const book = await bookOf(work, live);
-          const looped = await work.timed(`loop ${live.id}`, () =>
-            loopOn(
-              work,
-              live,
-              book,
-              (one, within) =>
-                asked(
-                  asker,
-                  runId,
-                  work.dir,
-                  `loop ${live.id}`,
-                  one,
-                  async (given) => actionOf(given),
-                  within,
-                ),
-              (answer) => appliedAnswer(work, live, answer),
-              first,
-              started,
-              true,
-            ),
-          );
-          loops.push(looped);
-          if (looped.ended === "skip") skipped.push({ id: live.id, reason: SKIPPED });
-        } catch (err) {
-          unlessFatal(err);
-          const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
-            id: string;
-          }[][];
-          for (const row of rows[n] ?? []) left.set(row.id, `${NOT_WRITTEN}: ${reasonOf(err)}`);
-        } finally {
-          finished.get(partRows[n]?.[0]?.id ?? "")?.();
+    const fitPart = async (file: Promise<string> | string, n: number) => {
+      const k = n + 1;
+      const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
+      try {
+        const asking = await askInSeries(work, all, own, await file, finishedBy);
+        const ask = await askIn(asking);
+        if (!ask.parts.length) {
+          placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));
+          return;
         }
-      }),
-    );
+        let first = { action: "done", result: "" };
+        const placing = await work.timed(`fit ${k}`, async () =>
+          asked(
+            asker,
+            runId,
+            work.dir,
+            `fit ${k}`,
+            ask,
+            async (given, last) => {
+              const action = actionOf(given);
+              const answer: Json =
+                "skip" in action
+                  ? "SKIP"
+                  : "apply" in action
+                    ? {
+                        params: action.apply.params ?? {},
+                        edits: action.apply.edits.map((one) => ({ old: one.old, new: one.new })),
+                      }
+                    : [];
+              const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
+              const id = out.placed[0]?.p.id;
+              const set = action.captions && !("skip" in action) ? action.captions : null;
+              if (id && set && (await captionsChosen(work, id, set))) await layHere(work);
+              first =
+                "skip" in action
+                  ? { action: "skip", result: action.skip }
+                  : "apply" in action
+                    ? { action: answered(action.apply), result: "made" }
+                    : "look" in action
+                      ? { action: "you asked to look", result: "placed as the file is" }
+                      : first;
+              return out;
+            },
+            ASK_WITHIN_MS.fit,
+          ),
+        );
+        placedIn(placing);
+        const started = await work.startedAt(`loop ${placing.placed[0]?.p.id ?? k}`);
+        const live = placing.placed[0]?.p;
+        if (!looping || !live || first.action === "skip" || first.action === "done") return;
+        const book = await bookOf(work, live);
+        const looped = await work.timed(`loop ${live.id}`, () =>
+          loopOn(
+            work,
+            live,
+            book,
+            (one, within) =>
+              asked(
+                asker,
+                runId,
+                work.dir,
+                `loop ${live.id}`,
+                one,
+                async (given) => actionOf(given),
+                within,
+              ),
+            (answer) => appliedAnswer(work, live, answer),
+            first,
+            started,
+            true,
+          ),
+        );
+        loops.push(looped);
+        if (looped.ended === "skip") skipped.push({ id: live.id, reason: SKIPPED });
+      } catch (err) {
+        unlessFatal(err);
+        const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
+          id: string;
+        }[][];
+        for (const row of rows[n] ?? []) left.set(row.id, `${NOT_WRITTEN}: ${reasonOf(err)}`);
+      } finally {
+        finished.get(partRows[n]?.[0]?.id ?? "")?.();
+      }
+    };
+    await Promise.all(asks.map(fitPart));
+    const retaken = new Set<string>();
+    for (let wave = 0; wave < RETAKE_WAVES; wave += 1) {
+      const gone = [
+        ...[...left].filter(([, why]) => why === SKIPPED || why.startsWith(NOT_WRITTEN)),
+        ...skipped.map((one) => [one.id, one.reason] as const),
+      ]
+        .map(([id]) => id)
+        .filter((id) => !retaken.has(id));
+      for (const id of gone) retaken.add(id);
+      const retakes = await retakesOf(work, gone).catch(() => []);
+      if (!retakes.length) break;
+      await Promise.all(retakes.map(([k, file]) => fitPart(file, k - 1)));
+    }
 
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });

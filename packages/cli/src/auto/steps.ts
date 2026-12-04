@@ -204,24 +204,31 @@ export async function partsBegun(
     ),
   );
   const books = await fitBookOf(work);
-  const asks = made.map(async (p, k) => {
-    const book = await books(p);
-    await work.write(bookFile(p.id), book);
-    const ask: Ask = {
-      job: "fit",
-      parts: [
-        { text: loopAsk(p, book.text, p.effect.template) },
-        ...(book.image ? [await imagePart(book.image)] : []),
-      ],
-    };
-    await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
-    return work.file(`fit-ask-${k + 1}.json`);
-  });
+  const asks = made.map((p, k) => fitAskOf(work, books, p, k + 1));
   for (const one of asks) one.catch(() => undefined);
   return { asks };
 }
 
 const bookFile = (id: string) => `book-${id}.json`;
+
+export async function fitAskOf(
+  work: Work,
+  books: Awaited<ReturnType<typeof fitBookOf>>,
+  p: Placed,
+  k: number,
+): Promise<string> {
+  const book = await books(p);
+  await work.write(bookFile(p.id), book);
+  const ask: Ask = {
+    job: "fit",
+    parts: [
+      { text: loopAsk(p, book.text, p.effect.template) },
+      ...(book.image ? [await imagePart(book.image)] : []),
+    ],
+  };
+  await work.write(`fit-ask-${k}.json`, JSON.stringify(ask));
+  return work.file(`fit-ask-${k}.json`);
+}
 
 /** The facts an effect's first ask was given, for the rounds after it. */
 export async function bookOf(
