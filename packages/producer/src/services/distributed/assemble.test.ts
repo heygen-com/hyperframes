@@ -17,6 +17,7 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as engine from "@hyperframes/engine";
 import {
   existsSync,
   mkdirSync,
@@ -363,6 +364,97 @@ describe("assemble()", () => {
         expect(readFileSync(join(outputDir, "output.mp4"), "utf8")).toBe("finished render");
       } finally {
         staging.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "a join cancelled as its last ffmpeg write ends publishes nothing and reports the cancel",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 10, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      for (const path of paths) makeTaggedChunk(path, 5, "webm");
+      const outputDir = mkdtempSync(join(runRoot, "join-cancel-"));
+      const outputPath = join(outputDir, "output.webm");
+      writeFileSync(outputPath, "finished render");
+      const controller = new AbortController();
+      const realRun = engine.runFfmpeg;
+      const run = spyOn(engine, "runFfmpeg").mockImplementation(async (...args) => {
+        const result = await realRun(...args);
+        if (args[0].at(-1)?.includes(".assemble-work-"))
+          controller.abort(new Error("render cancelled"));
+        return result;
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, outputPath, { abortSignal: controller.signal }),
+        ).rejects.toThrow("render cancelled");
+        expect(controller.signal.aborted).toBe(true);
+        expect(readdirSync(outputDir)).toEqual(["output.webm"]);
+        expect(readFileSync(outputPath, "utf8")).toBe("finished render");
+      } finally {
+        run.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "an ffmpeg join stopped by a cancel reports the cancel, not a failed join",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 10, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      for (const path of paths) makeTaggedChunk(path, 5, "webm");
+      const controller = new AbortController();
+      const realRun = engine.runFfmpeg;
+      const run = spyOn(engine, "runFfmpeg").mockImplementation(async (...args) => {
+        if (args[0].at(-1)?.includes(".assemble-work-"))
+          controller.abort(new Error("render cancelled"));
+        return realRun(...args);
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, join(planDir, "output.webm"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+      } finally {
+        run.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "an audio mux stopped by a cancel reports the cancel, not a failed mux",
+    async () => {
+      const { planDir, chunkPaths, audioPath } = buildAudioFixture();
+      const controller = new AbortController();
+      const realMux = engine.muxVideoWithAudio;
+      const mux = spyOn(engine, "muxVideoWithAudio").mockImplementation(async (...args) => {
+        controller.abort(new Error("render cancelled"));
+        return realMux(...args);
+      });
+      try {
+        await expect(
+          assemble(planDir, chunkPaths, audioPath, join(planDir, "output.mp4"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+        expect(mux).toHaveBeenCalled();
+      } finally {
+        mux.mockRestore();
       }
     },
     TIMEOUT_MS,
