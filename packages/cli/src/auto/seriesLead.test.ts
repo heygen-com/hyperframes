@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { Placed } from "./plan.js";
-import { askInSeries, inSeries, leadPage, seriesAsked } from "./seriesFit.js";
+import { askInSeries, inSeries, leadPage, seriesAsked, seriesNote } from "./seriesFit.js";
 import type { Work } from "./work.js";
 
 let root = "";
@@ -84,4 +84,19 @@ it("asks item 1 and an effect in no series at once, as they were", async () => {
   const never = new Map([["p2", new Promise<void>(() => {})]]);
   expect(await askInSeries(work, all, all[0], "ask-1.json", never)).toBe("ask-1.json");
   expect(await askInSeries(work, all, undefined, "ask-3.json", never)).toBe("ask-3.json");
+});
+
+it("shows item 1's page up to 80,000 characters, and past that says it is too long", () => {
+  const all = [placed("p2", 2), placed("p9", 9)];
+  const place = inSeries(all, all[1]!)!;
+  const page = (size: number) => `<div>${"x".repeat(size - 11)}</div>`;
+
+  const shown = seriesNote(all[1]!, place, page(80_000));
+  expect(shown).toContain(page(80_000));
+  expect(shown).toContain("Item 1's file:");
+
+  const left = seriesNote(all[1]!, place, page(80_001));
+  expect(left).not.toContain("<div>");
+  expect(left).toContain("too long to show here");
+  expect(left).toContain("count this one as 2 of the series");
 });

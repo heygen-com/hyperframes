@@ -74,3 +74,29 @@ it("takes back a move into the frame that puts words over other words", async ()
   expect(view.css.get(rootOf("p3"))).toEqual([]);
   expect(bounded.out.get("p3")).toEqual({ text: "A", px: 300 });
 });
+
+it("takes back a move into the frame that puts words over another effect's on screen then", async () => {
+  view.scene = (root, _t, css) =>
+    root === rootOf("p1")
+      ? [line("#a", "A", css.some((rule) => rule.includes("translate")) ? 50 : -300)]
+      : [line("#b", "B", 50)];
+  const bounded = await fixedBounds("/project", [
+    { id: "p1", start: 0, end: 2 },
+    { id: "p2", start: 0, end: 2 },
+  ]);
+  expect(bounded.crowded.get("p1")).toBe('"A" over "B"');
+  expect(bounded.rules.has("p1")).toBe(false);
+});
+
+it("keeps that move when the other effect is not on screen at the moment judged", async () => {
+  view.scene = (root, _t, css) =>
+    root === rootOf("p1")
+      ? [line("#a", "A", css.some((rule) => rule.includes("translate")) ? 50 : -300)]
+      : [line("#b", "B", 50)];
+  const bounded = await fixedBounds("/project", [
+    { id: "p1", start: 0, end: 2 },
+    { id: "p2", start: 5, end: 6 },
+  ]);
+  expect(bounded.crowded.has("p1")).toBe(false);
+  expect(bounded.rules.get("p1")?.join("\n")).toContain("translate");
+});
