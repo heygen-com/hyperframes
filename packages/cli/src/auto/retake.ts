@@ -31,11 +31,11 @@ export function retakeRows(
   spares: JsonObject[],
   tried: Set<string>,
 ): JsonObject[] {
-  const picked = moments
+  const picked: JsonObject[] = moments
     .filter((m) => !m.series && spansOf(m.at).some((one) => overlaps(one, gone)))
     .flatMap((m) => m.ids)
     .map((effect) => ({ effect, start: gone.start, end: gone.end, params: {}, slots: {} }));
-  const spared = spares
+  const spared: JsonObject[] = spares
     .filter((s) => Number(s.start) >= free.start - 1e-3 && Number(s.end) <= free.end + 1e-3)
     .map((s) => ({ ...s, params: objectOf(s.params), slots: {} }));
   const seen = new Set(tried);

@@ -187,6 +187,7 @@ async function runSteps(
         return [id, new Promise<void>((done) => finished.set(id, done))] as const;
       }),
     );
+    // fallow-ignore-next-line complexity
     const fitPart = async (file: Promise<string> | string, n: number) => {
       const k = n + 1;
       const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
@@ -205,6 +206,7 @@ async function runSteps(
             work.dir,
             `fit ${k}`,
             ask,
+            // fallow-ignore-next-line complexity
             async (given, last) => {
               const action = actionOf(given);
               const answer: Json =
@@ -289,7 +291,6 @@ async function runSteps(
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
-    // An effect passed on, or whose page could not be edited, leaves its seconds to be filled once every part is placed.
     const takenOut = [...left.values()].some(
       (reason) => reason === SKIPPED || reason.startsWith(NOT_WRITTEN),
     );
@@ -306,7 +307,6 @@ async function runSteps(
         step: "layout",
         message: "Final check: nothing off the frame or over the face",
       });
-      // The one gate after the loops: past the frame, or over more than half the head, comes off and is filled.
       await work
         .timed("gate", () => lastGate(work))
         .catch(async (err: unknown) => {

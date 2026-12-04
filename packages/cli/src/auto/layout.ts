@@ -34,7 +34,7 @@ import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
-import { FILLS, isKind, OWN_STILLS, THINGS, TITLES } from "./library.js";
+import { OWN_STILLS } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -124,6 +124,7 @@ export function ownCaptionsOff(params: JsonObject, template: string): JsonObject
   return out;
 }
 
+// fallow-ignore-next-line complexity
 async function composed(
   p: Placed,
   clip: Clip,
@@ -508,9 +509,5 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
     captionY(captionPlace(faceIn(await work.motion(), clip, 0, clip.seconds), clip).chin, clip),
   );
 }
-
-/** Effects beside the face (titles and things that do not fill the frame): the ones that may cover it by mistake. */
-export const besideFace = (p: Placed): boolean =>
-  (isKind(p.effect.id, TITLES) || isKind(p.effect.id, THINGS)) && !FILLS.has(p.effect.id);
 
 export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));

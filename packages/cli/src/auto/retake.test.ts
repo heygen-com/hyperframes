@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { JsonObject } from "./json.js";
 import { retakeRows, spansOf } from "./retake.js";
 
 const moments = [
@@ -15,7 +16,7 @@ const moments = [
   },
   { at: "28.0-30.8", says: "post it", ids: ["prompt-box-send"] },
 ];
-const spares = [
+const spares: JsonObject[] = [
   { effect: "day-night", start: 31.3, end: 34, params: { from: "morning" } },
   { effect: "comment-drop", start: 40, end: 42.9 },
   { effect: "tilted-question", start: 15.6, end: 18.3 },

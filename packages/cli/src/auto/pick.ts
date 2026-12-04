@@ -11,7 +11,6 @@ import { numbered, phrases, type Word } from "./words.js";
 export const PICKED = 40;
 /** The most effects the pick names for one moment. */
 const PER_MOMENT = 3;
-/** Where the moments the pick found are kept for the plan. */
 export const PICKED_FILE = "picked.json";
 const FEWEST = 10;
 const SHEET = 20;
@@ -55,6 +54,7 @@ export type Moment = { at: string; says: string; ids: string[]; series?: string 
 export function momentsOf(given: Json, every: Effect[]): Moment[] {
   if (!Array.isArray(given)) return [];
   const known = new Set(every.map((e) => e.id));
+  // fallow-ignore-next-line complexity
   return given.flatMap((one): Moment[] => {
     if (!one || typeof one !== "object" || Array.isArray(one)) return [];
     const ids = (Array.isArray(one.ids) ? one.ids : []).filter(
