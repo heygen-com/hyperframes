@@ -1,5 +1,7 @@
 // What each effect's fit is told on its first ask, beside the goal, the actions and the page: its seconds and words, three
 // stills, the head, the hands, the light, the template's own words, its handbook, the style and the switches it carries.
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { between, lightSaid, sheet } from "./clip.js";
 import { defaultsOf } from "./defaults.js";
 import { pageTexts } from "./pageText.js";
@@ -97,10 +99,24 @@ export function roomLine(p: Placed, room: number, words: Word[]): string | null 
   return `Nothing else plays until ${number(room - p.start)} s from its start: when what it shows needs longer than ${number(p.end - p.start)} s to play out, time it as it needs, up to then, and the effect is made as long as its last time and its way out.${after.length ? ` Words said in those seconds: ${after.map((w) => `${w.text}@${(w.start - p.start).toFixed(2)}`).join(" ")}` : ""}`;
 }
 
+/** What an effect's fit is given: the facts, its three stills and its reference picture (null when there is none). */
+export interface Book {
+  text: string;
+  image: string | null;
+  look: string | null;
+}
+
+/** The library's picture of the effect in its own reference film, when it has one. */
+export function lookOf(effect: Effect): string | null {
+  const file = join(dirname(effect.folder), "looks", `${effect.id}.jpg`);
+  return existsSync(file) ? file : null;
+}
+
+export const LOOK_SAID =
+  "The picture after the stills is this effect in its own reference film: how big, bold and clear it is made to look. Make it look that good on this clip, laid out for this frame.";
+
 /** Per effect, the facts its fit is given on its first ask, and the picture of its three stills (null when none was made). */
-export async function fitBookOf(
-  work: Work,
-): Promise<(p: Placed) => Promise<{ text: string; image: string | null }>> {
+export async function fitBookOf(work: Work): Promise<(p: Placed) => Promise<Book>> {
   const clip = await work.clip();
   const words = await work.words();
   const motion = await work.motion();
@@ -123,6 +139,7 @@ export async function fitBookOf(
       roomOf(work, p).catch(() => p.end),
     ]);
     const box = faceIn(motion, clip, p.start, p.end);
+    const look = lookOf(p.effect);
     const text = [
       `== ${p.id}: ${p.effect.id}, ${number(p.end - p.start)} s long (clip seconds ${p.start} to ${p.end}). Every time in its params and its file counts from 0 at its own start, never from the clip's. ==`,
       inside.length
@@ -133,6 +150,7 @@ export async function fitBookOf(
             .map((w) => w.text)
             .join(" ")}`,
       roomLine(p, room, words),
+      look && LOOK_SAID,
       stills &&
         `The picture is ${stills.length} stills of these seconds, left to right, at ${stills.map((t) => number(Math.max(0, Number(t) - p.start))).join(", ")} s from the effect's start.`,
       [faceSaid(box), headBox(box, clip.width, clip.height)].filter(Boolean).join(" "),
@@ -147,6 +165,6 @@ export async function fitBookOf(
     ]
       .filter(Boolean)
       .join("\n\n");
-    return { text, image: stills ? image : null };
+    return { text, image: stills ? image : null, look };
   };
 }

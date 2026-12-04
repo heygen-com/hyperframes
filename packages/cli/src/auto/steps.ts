@@ -16,7 +16,7 @@ import {
 } from "./editFit.js";
 import { answerWrong, filledRow, playedOut, rowMerged } from "./fitApply.js";
 import { loopAsk } from "./loopAsk.js";
-import { fitBookOf } from "./fitBook.js";
+import { type Book, fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
@@ -211,7 +211,7 @@ export async function partsBegun(
       job: "fit",
       parts: [
         { text: loopAsk(p, book.text, p.effect.template) },
-        ...(book.image ? [await imagePart(book.image)] : []),
+        ...(await Promise.all(picturesOf(book).map(imagePart))),
       ],
     };
     await work.write(`fit-ask-${k + 1}.json`, JSON.stringify(ask));
@@ -223,15 +223,18 @@ export async function partsBegun(
 
 const bookFile = (id: string) => `book-${id}.json`;
 
+/** The pictures of an effect's book, in the order its text says: the stills, then its reference picture. */
+export const picturesOf = (book: Book): string[] =>
+  [book.image, book.look].filter((one): one is string => typeof one === "string");
+
 /** The facts an effect's first ask was given, for the rounds after it. */
-export async function bookOf(
-  work: Work,
-  p: Placed,
-): Promise<{ text: string; image: string | null }> {
+export async function bookOf(work: Work, p: Placed): Promise<Book> {
   const book = objectOf(await work.json(bookFile(p.id)).catch(() => ({})));
+  const fileOf = (value: Json | undefined) => (typeof value === "string" ? value : null);
   return {
     text: typeof book.text === "string" ? book.text : "",
-    image: typeof book.image === "string" ? book.image : null,
+    image: fileOf(book.image),
+    look: fileOf(book.look),
   };
 }
 

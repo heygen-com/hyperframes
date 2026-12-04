@@ -36,7 +36,7 @@ export function faceIn(
 
 export const faceSaid = (box: number[] | null): string =>
   box
-    ? `The head in these seconds is x ${box[0]} to ${box[2]}, y ${box[1]} (hair) to ${box[3]} (chin) of the frame: free are ${Math.round((box[1] ?? 0) * 100)}% above it, ${Math.round((box[0] ?? 0) * 100)}% left, ${Math.round((1 - (box[2] ?? 0)) * 100)}% right and ${Math.round((1 - (box[3] ?? 0)) * 100)}% below the chin. Words and cards in front of the person stay out of that box.`
+    ? `The head in these seconds is x ${box[0]} to ${box[2]}, y ${box[1]} (hair) to ${box[3]} (chin) of the frame: free are ${Math.round((box[1] ?? 0) * 100)}% above it, ${Math.round((box[0] ?? 0) * 100)}% left, ${Math.round((1 - (box[2] ?? 0)) * 100)}% right and ${Math.round((1 - (box[3] ?? 0)) * 100)}% below the chin. Words and cards in front of the person stay out of that box; words behind the person, where the effect lays the person cut out over them, may be large and pass behind the head.`
     : "No head was found in these seconds.";
 
 /** The hands' fast moves in an effect's seconds, timed from its start. */
