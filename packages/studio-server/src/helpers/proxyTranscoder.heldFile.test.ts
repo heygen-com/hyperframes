@@ -37,20 +37,20 @@ function ffmpegThatWrites(projectDir: string) {
 }
 
 /** The module with its file calls into the project counted: a sync one holds the whole process while another
- * program has the file open. `moved` counts the renames by kind; `held` names each sync call the transcoder itself
- * makes (the copy lock and cache sweep keep theirs for now). */
+ * program has the file open. `moved` counts the renames by kind; `held` names each sync call the transcoder and its
+ * copy lock make (the cache sweep stays sync by design, rate limited). */
 async function loadHeld(projectDir: string, durationSeconds: number) {
   const moved = { sync: 0, async: 0 };
   const held: string[] = [];
   const intoProject = (to: realFs.PathLike) => String(to).startsWith(projectDir);
-  const fromTranscoder = () =>
-    (new Error().stack?.split("\n")[3] ?? "").includes("proxyTranscoder.ts:");
+  const fromCopyPath = () =>
+    /(?:proxyTranscoder|proxyLock)\.ts:/.test(new Error().stack?.split("\n")[3] ?? "");
   const counted = <F extends (path: realFs.PathLike, ...rest: never[]) => unknown>(
     name: string,
     call: F,
   ) =>
     ((path: realFs.PathLike, ...rest: never[]) => {
-      if (intoProject(path) && fromTranscoder()) held.push(name);
+      if (intoProject(path) && fromCopyPath()) held.push(name);
       return call(path, ...rest);
     }) as F;
   vi.resetModules();
@@ -62,6 +62,7 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     const sync = {
       renameSync,
       existsSync: counted("existsSync", realFs.existsSync),
+      openSync: counted("openSync", realFs.openSync),
       rmSync: counted("rmSync", realFs.rmSync),
       unlinkSync: counted("unlinkSync", realFs.unlinkSync),
       writeFileSync: counted("writeFileSync", realFs.writeFileSync),
