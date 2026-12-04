@@ -15,7 +15,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -37,6 +37,7 @@ import {
   readRenderProvenance,
   renderProvenanceArgs,
 } from "@hyperframes/engine";
+import * as audioPadTrim from "../render/audioPadTrim.js";
 import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
 import { assemble, cfrEncodeArgs, cfrRateControlArgs } from "./assemble.js";
@@ -135,33 +136,45 @@ function makeMp4Chunk(outputPath: string, frameCount: number, size = "160x120"):
  * metadata handling belongs to the muxer, not the codec, and h264-in-mov keeps
  * the test fast and portable across CI ffmpeg builds.
  */
-/** An ffprobe that counts its launches, answers at once for `fast` chunks (marking each answered), and holds every
- * other chunk until `release()`: the test decides which reads finish first. */
-function heldProbe(planDir: string, fast: readonly string[]) {
-  const launches = join(planDir, "probe-launches.txt");
-  const released = join(planDir, "probe-release");
-  const answered = (chunk: string) => join(planDir, `answered-${chunk}`);
-  const pattern = fast.map((chunk) => `*${chunk}*`).join("|");
-  const script = join(planDir, "held-ffprobe.sh");
-  writeFileSync(
-    script,
-    `#!/bin/sh\necho x >> '${launches}'\n` +
-      `case "$*" in ${pattern}) ;; *) while [ ! -e '${released}' ]; do sleep 0.02; done ;; esac\n` +
-      `'${FFPROBE}' "$@"; status=$?\n` +
-      fast
-        .map((chunk) => `case "$*" in *${chunk}*) touch '${answered(chunk)}' ;; esac\n`)
-        .join("") +
-      "exit $status\n",
-    { mode: 0o755 },
-  );
+/** Wraps the join's ffprobe so the test decides which chunk reads finish first: `fast` chunks are read at once, every
+ * other chunk waits for `release()`. `answered` settles a task after the fast reads, once the join has seen them. */
+function heldChunkReads(fast: readonly string[]) {
+  const real = audioPadTrim.runFfprobeJson;
+  let launched = 0;
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const seen = new Set<string>();
+  let allSeen = () => {};
+  const answered = new Promise<void>((resolve) => (allSeen = resolve));
+  const spy = spyOn(audioPadTrim, "runFfprobeJson").mockImplementation((async (
+    args: string[],
+    signal?: AbortSignal,
+  ) => {
+    const path = args.at(-1) ?? "";
+    if (!/chunk-\d+\./.test(path)) return real(args, signal);
+    launched++;
+    const chunk = fast.find((name) => path.endsWith(name));
+    if (!chunk) await released;
+    try {
+      return await real(args, signal);
+    } finally {
+      if (chunk && seen.add(chunk).size === fast.length) setTimeout(allSeen, 0);
+    }
+  }) as typeof real);
   return {
-    script,
-    launched: () => readFileSync(launches, "utf8").trim().split("\n").length,
-    answeredAll: async () => {
-      while (!fast.every((chunk) => existsSync(answered(chunk))))
-        await new Promise((tick) => setTimeout(tick, 10));
+    launched: () => launched,
+    answered: () =>
+      Promise.race([
+        answered,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`fast reads not seen: ${[...seen]}`)), 30_000),
+        ),
+      ]),
+    release: () => release(),
+    restore: () => {
+      release();
+      spy.mockRestore();
     },
-    release: () => writeFileSync(released, ""),
   };
 }
 
@@ -1075,7 +1088,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it.skipIf(NO_FFMPEG || process.platform === "win32")(
+  it.skipIf(NO_FFMPEG)(
     "stops reading chunks once two finished ones prove a colour mismatch",
     async () => {
       const chunks: ChunkSliceJson[] = Array.from({ length: 12 }, (_, index) => ({
@@ -1094,26 +1107,23 @@ describe("assemble()", () => {
         "tv",
       ]);
       for (const path of paths.slice(1)) makeTaggedChunk(path, 5, "webm");
-      // Chunks 0 and 1 answer at once; every later read is held until both have, as on a large job.
-      const probe = heldProbe(planDir, ["chunk-0.webm", "chunk-1.webm"]);
-      const previous = process.env.HYPERFRAMES_FFPROBE_PATH;
-      process.env.HYPERFRAMES_FFPROBE_PATH = probe.script;
+      // Chunks 0 and 1 answer at once; every later read is held until the join has seen both, as on a large job.
+      const probe = heldChunkReads(["chunk-0.webm", "chunk-1.webm"]);
       try {
         const joined = assemble(planDir, paths, null, join(planDir, "output.webm"));
-        await probe.answeredAll();
+        await probe.answered();
         probe.release();
         await expect(joined).rejects.toThrow("chunk 1 is colour-tagged");
         // Four readers start chunks 0 to 3; the reader of chunk 0 or 1 may take one more before the other answers.
         expect(probe.launched()).toBeLessThanOrEqual(6);
       } finally {
-        if (previous === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
-        else process.env.HYPERFRAMES_FFPROBE_PATH = previous;
+        probe.restore();
       }
     },
     TIMEOUT_MS,
   );
 
-  it.skipIf(NO_FFMPEG || process.platform === "win32")(
+  it.skipIf(NO_FFMPEG)(
     "starts no more colour reads once a later chunk fails while chunk 0 is still being read",
     async () => {
       const chunks: ChunkSliceJson[] = Array.from({ length: 12 }, (_, index) => ({
@@ -1125,19 +1135,16 @@ describe("assemble()", () => {
       const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
       for (const path of paths) makeTaggedChunk(path, 5, "webm");
       writeFileSync(paths[1]!, "not a video");
-      const probe = heldProbe(planDir, ["chunk-1.webm"]);
-      const previous = process.env.HYPERFRAMES_FFPROBE_PATH;
-      process.env.HYPERFRAMES_FFPROBE_PATH = probe.script;
+      const probe = heldChunkReads(["chunk-1.webm"]);
       try {
         const joined = assemble(planDir, paths, null, join(planDir, "output.webm"));
-        await probe.answeredAll();
+        await probe.answered();
         probe.release();
         await expect(joined).rejects.toThrow("could not read chunk 1's colour tags");
         // Chunks 0, 2 and 3 were held when chunk 1 failed, so its reader is the only one that could start another.
         expect(probe.launched()).toBe(4);
       } finally {
-        if (previous === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
-        else process.env.HYPERFRAMES_FFPROBE_PATH = previous;
+        probe.restore();
       }
     },
     TIMEOUT_MS,
