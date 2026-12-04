@@ -276,6 +276,20 @@ function freeUntil(from: number, rows: JsonObject[], fill: Fill): number {
 const wordIn = (fill: Fill, key: number[][], from: number, to: number): Word | undefined =>
   keyWordIn(fill.words, key, from, to) ?? fill.words.find((w) => w.start >= from && w.start < to);
 
+function pickedInTime(
+  from: number,
+  to: number,
+  rows: JsonObject[],
+  fill: Fill,
+): { row: JsonObject; said: string } | null {
+  const picked = pickedFor(from, to, rows, fill, false);
+  const lastEnd = Math.max(
+    0,
+    ...rows.filter((r) => Number(r.end) <= from + 1e-3).map((r) => Number(r.end)),
+  );
+  return picked && Number(picked.row.start) - lastEnd <= EMPTY_SECONDS ? picked : null;
+}
+
 function putBack(
   gone: JsonObject,
   rows: JsonObject[],
@@ -287,7 +301,7 @@ function putBack(
   const to = freeUntil(from, rows, fill);
   if (rows.some((r) => Number(r.start) < to && Number(r.end) > from))
     return { row: null, said: "" };
-  const picked = pickedFor(from, to, rows, fill, false);
+  const picked = pickedInTime(from, to, rows, fill);
   if (picked)
     return {
       row: picked.row,
