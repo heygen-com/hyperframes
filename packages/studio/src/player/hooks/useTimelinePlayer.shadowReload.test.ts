@@ -2,7 +2,7 @@
 // A full-reload edit must never hide the live iframe until the shadow has painted.
 
 import React, { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHADOW_READY_BUDGETS, SHADOW_READY_TIMEOUT_MS } from "./useShadowPreviewReload";
 import {
@@ -17,7 +17,7 @@ import { NLEProvider, useNLEContext, type NLEContextValue } from "../../componen
 import {
   makeAdapterWindow,
   makeFakeIframe,
-  renderTimelinePlayerHarness,
+  renderTimelinePlayerHarness as mountHarness,
   resetPlayerStore,
 } from "./timelinePlayerTestHarness";
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
@@ -31,7 +31,15 @@ vi.mock("../../utils/gsapSoftReload", async (importOriginal) => ({
   ensureMotionPathPluginLoaded: vi.fn(),
 }));
 
+const roots: Root[] = [];
+function renderTimelinePlayerHarness(...args: Parameters<typeof mountHarness>) {
+  const harness = mountHarness(...args);
+  roots.push(harness.root);
+  return harness;
+}
+
 afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
