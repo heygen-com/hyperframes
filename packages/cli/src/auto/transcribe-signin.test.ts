@@ -88,7 +88,7 @@ describe.runIf(hasTools)("transcribing on HeyGen with no sign-in", () => {
     const kept = join(project, ".auto", "words.json");
     mkdirSync(dirname(kept));
     await expect(
-      wordsOf(project, given, kept, (from, into) => transcribe(project, from, into)),
+      wordsOf(given, kept, (from, into) => transcribe(project, from, into)),
     ).rejects.toThrow(NO_SIGN_IN);
   }, 60_000);
 });

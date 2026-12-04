@@ -3,7 +3,6 @@
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { Refused } from "./refused.js";
 import { clone, isObject, type Json, type JsonObject } from "./json.js";
-import { literalAt } from "./literal.js";
 
 export const fitAsk = (
   rows: JsonObject[],
@@ -14,24 +13,11 @@ export const fitAsk = (
 Answer with a JSON list of one object for each of these rows, in this order, each {"params": {values}, "slots": {text}}, from its handbook below and this clip's own words:
 ${JSON.stringify(rows)}
 
-Times in params are seconds from the effect's own start. Text is this clip's words, never the original film's: every sample word, name, handle and number of the template is set, or null to turn it off; a list shows every thing that is said and a number is the one said. Nothing is invented: no names, handles, counts or claims the clip does not say. Text is light on a dark place and dark on a light one; a shadow or a chip under it where the place is busy. Every word stays inside the frame by 5% of its width, out of the head's box, and readable on what is behind it. An effect whose last beat has left the screen before its seconds end goes back to the clip cleanly. The clip plays at its own framing before and after: a value that zooms or shifts the footage by itself from the first frame is set to no zoom (scale 1), unless that move is the effect. Set only what the handbook describes, in its shape, and leave out every value whose default already suits: short answers play sooner. No spaces or line breaks in the JSON. Every name under "still the original film's words until you set them" and every template word listed is in your answer, with this clip's words or turned off. Nobody looks before it plays: get it right the first time.${style ? ` ${style}` : ""}
+Times in params are seconds from the effect's own start. Text is this clip's words, never the original film's: every sample word, name, handle and number of the template is set, or null to turn it off; a list shows every thing that is said and a number is the one said. Nothing is invented: no names, handles, counts or claims the clip does not say. Use only numbers said in the speech, in any spelling (22 for "twenty-two", 50% for "fifty percent", $3,000 for "three thousand dollars"), and fill a number that no said number fits with null. Text is light on a dark place and dark on a light one; a shadow or a chip under it where the place is busy. Every word stays inside the frame by 5% of its width, out of the head's box, and readable on what is behind it. An effect whose last beat has left the screen before its seconds end goes back to the clip cleanly. The clip plays at its own framing before and after: a value that zooms or shifts the footage by itself from the first frame is set to no zoom (scale 1), unless that move is the effect. Set only what the handbook describes, in its shape, and leave out every value whose default already suits: short answers play sooner. No spaces or line breaks in the JSON. Every name under "still the original film's words until you set them" and every template word listed is in your answer, with this clip's words or turned off. Nobody looks before it plays: get it right the first time.${style ? ` ${style}` : ""}
 
 The picture has one row of three stills for each effect, in this order.
 
 ${books}`;
-
-export const lookAsk = (
-  name: string,
-  said: string,
-): string => `Three moments of the effect "${name}" on a talking-head clip, left to right. The speaker says in these seconds: ${said}
-Is there a hard fault that a viewer would call broken? Only these count:
-- "face": words or a card drawn over the eyes, nose or mouth
-- "cut": a word cut off by the frame's edge, or letters on top of other letters so they cannot be read
-- "sample": words, names, handles, numbers or people that the speaker's words do not have and that are plainly the template's sample
-- "read": words that cannot be read for what is behind them (white on a light place, dark on a dark one, behind or on top of a microphone or a hand)
-- "empty": the effect shows nothing, or an empty card, at every moment
-An effect that fills the frame, stands behind the head, or hides the clip on purpose is no fault, nor is plain or small text.
-Answer {"fault": null} or {"fault": "face|cut|sample|read|empty", "why": "ten words"}.`;
 
 /** `over` laid into `under`, object by object; a list is taken whole. */
 export function mergedInto(under: Json = {}, over: Json = {}): JsonObject {
@@ -43,33 +29,28 @@ export function mergedInto(under: Json = {}, over: Json = {}): JsonObject {
   return out;
 }
 
-/** The template's DEFAULTS as an object, read as data: none of the template runs. Null when it is not plain data. */
-export function defaultsOf(template: string): JsonObject | null {
-  const at = /\bDEFAULTS\s*=\s*(?:Object\.freeze\()?\{/.exec(template);
-  if (!at) return null;
-  const value = literalAt(template, at.index + at[0].length - 1);
-  return isObject(value) ? value : null;
-}
-
 const NOT_WORDS =
   /font|family|ease|curve|filter|shadow|colou?r|src|path|href|icon|blend|mode|kind|type$|align|side|direction|weight|style|anchor|origin|gradient|format|^id$|font$|variant|layout|unit|from$|place|look|theme|track/i;
 const plainText = (text: string) => text.replace(/<[^>]+>/g, " ");
+const CODE =
+  /[#{}()=;]|\bpx\b|rgba?|https?:|\.(?:mp4|webm|jpe?g|png|svg|woff2?)\b|^[a-z]+\d*\.[a-zA-Z]+|^M[\d -]/;
 const wordy = (text: string) =>
   /\p{L}{2,}/u.test(text) &&
-  !/[#{}()=;]|\bpx\b|rgba?|https?:|\.(?:mp4|webm|jpe?g|png|svg|woff2?)\b|^[a-z]+\d*\.[a-zA-Z]+|^M[\d -]/.test(
-    plainText(text),
-  ) &&
+  !CODE.test(plainText(text)) &&
   (/\s|[A-Z]/.test(text) || text.length > 12);
+/** Any words at all, one short word too: what a value may put on screen. */
+export const anyWords = (text: string): boolean =>
+  /\p{L}/u.test(text) && !CODE.test(plainText(text));
 
 export type Path = (string | number)[];
 
-/** The template's own words, [[path], text] each: what a fit must replace. */
-export function sampleTexts(defaults: Json): [Path, string][] {
+/** The template's own words, [[path], text] each: what a fit must replace. `keep` says which strings are words. */
+export function sampleTexts(defaults: Json, keep = wordy): [Path, string][] {
   const out: [Path, string][] = [];
   // fallow-ignore-next-line complexity
   const walk = (value: Json, path: Path) => {
     if (typeof value === "string") {
-      if (!path.some((k) => typeof k === "string" && NOT_WORDS.test(k)) && wordy(value))
+      if (!path.some((k) => typeof k === "string" && NOT_WORDS.test(k)) && keep(value))
         out.push([path, value]);
     } else if (
       value !== null &&

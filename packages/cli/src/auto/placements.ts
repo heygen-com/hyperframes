@@ -4,6 +4,7 @@ import { Refused } from "./refused.js";
 import { compose, ComposeError } from "./compose.js";
 import { isObject, type Json, type JsonObject, listOf, numberText } from "./json.js";
 import { type Effect, holds, reads } from "./library.js";
+import { PAGE_LEFT } from "./pageText.js";
 import { lastsWithin, onGrid } from "./grid.js";
 import { mixed, type Placed, planWrong } from "./plan.js";
 import { noFingers } from "./said.js";
@@ -125,7 +126,10 @@ export async function placements(given: Json, work: Work, whole = false): Promis
     wrong.push(
       ...(preset
         ? styleWrong(preset, made, captionPicks(plan), words, clip.seconds)
-        : [...mixed(made, clip.seconds), ...planWrong(plan, await work.styles(), made, words)]),
+        : [
+            ...mixed(made, clip.seconds),
+            ...planWrong(plan, await work.styles(), made, words, work.brand !== null),
+          ]),
     );
   if (wrong.length) throw new Refused(`Nothing was written: ${wrong.join("; ")}.`);
   return { given: plan, made: made.map((each) => ({ ...each, id: idOf(each.start) })) };
@@ -182,7 +186,9 @@ export function check(p: Placed, clip: Clip): string[] {
     );
     return [
       ...emptied,
-      ...told(effect, made.notes).filter((n) => n.startsWith(LEFT) || n.startsWith("slot ")),
+      ...told(effect, made.notes).filter(
+        (n) => n.startsWith(LEFT) || n.startsWith(PAGE_LEFT) || n.startsWith("slot "),
+      ),
     ];
   } catch (err) {
     if (err instanceof ComposeError || err instanceof SoundError) return [err.message];

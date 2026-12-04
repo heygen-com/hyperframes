@@ -2095,15 +2095,20 @@ npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt 
 `presets/<id>/`. `run` reads the clip on your machine (words, stills, the
 head, shots, and the hands only where a chosen effect follows them), asks
 HeyGen's Auto service to choose and fit the effects, and sends the seconds that
-need you cut out to HeyGen. With `--look` it also looks at each effect as it
-plays and puts right what is broken; without it, that round is skipped. It uses your HeyGen login, like the other
+need you cut out to HeyGen. Each effect's layout is checked in a headless page
+and put right in code where it can be. Then each effect is fitted in a short
+loop, up to four rounds or a minute: the model edits its page, looks at frames
+of the film with what code measured in them, and says when it is done, or takes
+the effect off and its seconds are filled. A last step in code keeps words
+inside their box and the frame and takes off what is still wrong. `--no-look`
+skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
 cloud commands, and spends credits on your plan.
 
 With `--json`, `run` prints one event per line:
 
 | Event | When |
 | --- | --- |
-| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "look","message":"…"}` | a stage begins |
+| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "layout" \| "look","message":"…"}` | a stage begins |
 | `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
 | `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
 | `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
@@ -2120,9 +2125,10 @@ a folder that does not hold the work folder needs `--project <dir>`:
 | `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
 | `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
 | `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
-| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per effect |
-| `auto faults --work .hyperframes/auto/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit .hyperframes/auto/again-<id>.json` |
-| `auto finish --work .hyperframes/auto/` | `look.json`, if any | the `done` event |
+| `auto layout --work .hyperframes/auto/ [--no-look]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
+| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
+| `auto faults --work .hyperframes/auto/` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
+| `auto finish --work .hyperframes/auto/` | `look.json`, if `faults` was not run | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next

@@ -2,7 +2,8 @@
 // keeps clear of; the hands and raised fingers only in the seconds of an effect chosen to follow them.
 import { faceBoxes, faceSummary } from "../measure/face.js";
 import { probeVideo } from "../measure/media.js";
-import type { BodyReader } from "./body.js";
+import type { Body, BodyReader } from "./body.js";
+import { HEAD_FPS, type Scanned } from "./clip.js";
 import { longestRead } from "./body.js";
 import { g, isObject, type Json, type JsonObject, listOf, objectOf, round } from "./json.js";
 import {
@@ -22,7 +23,6 @@ import {
 
 // Enough frames a second to see that a hand is up or moving; the seconds an effect plays on are measured closely later.
 const FPS = 5;
-const HEAD_FPS = 1;
 const GAP_SECONDS = 0.5;
 const MOVES = 40;
 
@@ -105,6 +105,45 @@ function said(hands: number[][], moves: Move[]): string {
   return `Hands seen, in seconds of the clip: ${shown}. Fast hand moves: ${fast}.`;
 }
 
+const lerp = (a: number[], b: number[], w: number): number[] =>
+  a.map((v, i) => v + ((b[i] ?? v) - v) * w);
+
+/** The frames between `lo` and `hi`, `w` of the way: each hand and body part on a line; one seen in one frame stays. */
+function between(body: Body, lo: number, hi: number, w: number): Body {
+  const near = w < 0.5 ? lo : hi;
+  const hands = (body.hands[near] ?? []).map((hand) => {
+    const a = body.hands[lo]?.find((h) => h.side === hand.side);
+    const b = body.hands[hi]?.find((h) => h.side === hand.side);
+    if (!a || !b) return hand;
+    const points = a.points.map((p, i) => lerp(p, b.points[i] ?? p, w) as [number, number]);
+    return { side: hand.side, points };
+  });
+  const a = body.pose[lo] ?? {};
+  const b = body.pose[hi] ?? {};
+  const pose = Object.fromEntries(
+    Object.entries(body.pose[near] ?? {}).map(([part, at]) => [
+      part,
+      a[part] && b[part] ? lerp(a[part], b[part], w) : at,
+    ]),
+  );
+  return { hands: [hands], pose: [pose] };
+}
+
+/** A read at FPS filled out to the tracking rate for `seconds`: a hand does not turn in a fifth of a second. */
+function filledOut(body: Body, seconds: number): Body {
+  const last = body.hands.length - 1;
+  if (last < 0) return body;
+  const out: Body = { hands: [], pose: [] };
+  for (let k = 0; k < Math.round(seconds * TRACK_FPS); k++) {
+    const at = Math.min((k * FPS) / TRACK_FPS, last);
+    const lo = Math.floor(at);
+    const one = between(body, lo, Math.min(lo + 1, last), at - lo);
+    out.hands.push(one.hands[0]!);
+    out.pose.push(one.pose[0]!);
+  }
+  return out;
+}
+
 function windows(from: number, to: number, fps: number): [number, number][] {
   const span = longestRead(fps);
   const out: [number, number][] = [];
@@ -128,14 +167,18 @@ function headsOf(pose: Tracked["pose"], at: number, fps: number): number[][] {
   return out;
 }
 
-export async function readHeads(
-  reader: BodyReader,
-  clip: string,
-  seconds: number,
-): Promise<Motion> {
-  const spans = windows(0, seconds, HEAD_FPS);
-  const read = await Promise.all(spans.map(([a, b]) => reader.read(clip, a, b, HEAD_FPS, false)));
-  const heads = spans.flatMap(([at], n) => headsOf(read[n]!.pose, at, HEAD_FPS));
+export async function readHeads(reader: BodyReader, frames: Scanned["heads"]): Promise<Motion> {
+  const batch = Math.round(longestRead(HEAD_FPS) * HEAD_FPS);
+  const starts = Array.from(
+    { length: Math.ceil(frames.names.length / batch) },
+    (_, k) => k * batch,
+  );
+  const read = await Promise.all(
+    starts.map((k) =>
+      reader.readFrames(frames.dir, frames.names.slice(k, k + batch), HEAD_FPS, false),
+    ),
+  );
+  const heads = starts.flatMap((k, n) => headsOf(read[n]!.pose, k / HEAD_FPS, HEAD_FPS));
   return { said: NOT_READ, hands: false, heads, moves: [], fingers: [] };
 }
 
@@ -180,7 +223,6 @@ export async function readMotion(
   return { said: said(hands, moves), hands: true, heads, moves, fingers: held };
 }
 
-/** Whether the effect rides or answers a hand. */
 export const wantsHands = (meta: JsonObject, needs: string[]): boolean =>
   needs.some((need) => need.includes("hand")) ||
   [...declared(meta).values()].some((rule) => HAND_KINDS.has(String(rule.of)));
@@ -194,9 +236,9 @@ async function fingersIn(
   width: number,
   height: number,
 ): Promise<Map<string, number[][]>> {
-  const fps = 15;
+  const fps = TRACK_FPS;
   const shape = height / width;
-  const { hands } = await reader.read(clip, start, end, fps);
+  const { hands } = filledOut(await reader.read(clip, start, end, FPS), end - start);
   let best = new Map<string, number[][]>();
   const size = (found: Map<string, number[][]>) =>
     [...found.values()].reduce((sum, points) => sum + points.length, 0);
@@ -290,7 +332,7 @@ export async function measured(
   };
   if (want.has("hands") || want.has("face")) {
     try {
-      const body = await reader.read(clip, start, start + seconds, TRACK_FPS);
+      const body = filledOut(await reader.read(clip, start, start + seconds, FPS), seconds);
       tracked.pose = body.pose;
       tracked.hands = boxes(body.hands, body.pose);
     } catch {

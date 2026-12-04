@@ -100,10 +100,11 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   });
 
   it("a dangling link at the kept transcript is replaced, nothing is made at its target", async () => {
-    writeFileSync(join(project, "transcript.json"), '{"words":[{"text":"hi","start":0,"end":1}]}');
     symlinkSync(join(outside, "made.txt"), join(work, "transcript.json"));
     const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
-    const words = await wordsOf(project, clip, join(work, "transcript.json"), async () => {});
+    const words = await wordsOf(clip, join(work, "transcript.json"), async (_, into) =>
+      writeFileSync(join(into, "transcript.json"), '{"words":[{"text":"hi","start":0,"end":1}]}'),
+    );
     expect(words.map((w) => w.text)).toEqual(["hi"]);
     expect(existsSync(join(outside, "made.txt"))).toBe(false);
     expect(lstatSync(join(work, "transcript.json")).isSymbolicLink()).toBe(false);
@@ -113,7 +114,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     symlinkSync(outside, join(work, "transcribed"));
     const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
     const said = '{"words":[{"text":"said","start":0,"end":1}]}';
-    const words = await wordsOf(project, clip, join(work, "transcript.json"), async (_, into) =>
+    const words = await wordsOf(clip, join(work, "transcript.json"), async (_, into) =>
       writeFileSync(join(into, "transcript.json"), said),
     );
     expect(words.map((w) => w.text)).toEqual(["said"]);
@@ -125,7 +126,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     writeFileSync(join(work, "transcribed", "mine.txt"), "mine");
     const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
     const said = '{"words":[{"text":"said","start":0,"end":1}]}';
-    const words = await wordsOf(project, clip, join(work, "transcript.json"), async (_, into) =>
+    const words = await wordsOf(clip, join(work, "transcript.json"), async (_, into) =>
       writeFileSync(join(into, "transcript.json"), said),
     );
     expect(words.map((w) => w.text)).toEqual(["said"]);
@@ -135,10 +136,11 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
 
   it("a live link at the kept transcript is never read as it", async () => {
     writeFileSync(join(outside, "words.json"), '{"words":[{"text":"outside","start":0,"end":1}]}');
-    writeFileSync(join(project, "transcript.json"), '{"words":[{"text":"own","start":0,"end":1}]}');
     symlinkSync(join(outside, "words.json"), join(work, "transcript.json"));
     const clip = { path: join(project, "clip.mp4"), sound: true } as Clip;
-    const words = await wordsOf(project, clip, join(work, "transcript.json"), async () => {});
+    const words = await wordsOf(clip, join(work, "transcript.json"), async (_, into) =>
+      writeFileSync(join(into, "transcript.json"), '{"words":[{"text":"own","start":0,"end":1}]}'),
+    );
     expect(words.map((w) => w.text)).toEqual(["own"]);
   });
 

@@ -1,0 +1,187 @@
+// A fit's answer made: the values put in the effect's row of the plan the old way, put right by code where it can be,
+// then the edits made to its page; the effect made live with both.
+import { withLogo } from "./brand.js";
+import { defaultsOf } from "./defaults.js";
+import { applied, brokenScripts, editedPage, editFile, type FitAnswer } from "./editFit.js";
+import { emptied1, inPlace, mergedInto, samplesLeft } from "./fit.js";
+import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
+import { madeLive } from "./layout.js";
+import { APPS } from "./library.js";
+import { inStyle, offStyle, type Placed } from "./plan.js";
+import { closingOf, partsOfWork } from "./parts.js";
+import { placements } from "./placements.js";
+import { textNulled } from "./textNull.js";
+import type { Work } from "./work.js";
+
+/** What a row of the plan is placed by. */
+export interface RowOf {
+  id: string;
+  effect: string;
+  start: number;
+  end: number;
+  series?: Json;
+}
+
+// Only names that are surely times: "to" or "end" may be a figure counted up to.
+const TIMED = /^(at|t|time|delay|when)$|(?:_at|_time|At|Time)$/;
+
+/** A timed value past the effect's length that falls in its seconds of the clip, moved to count from the effect's start. */
+function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
+  const length = row.end - row.start;
+  if (typeof value === "number")
+    return TIMED.test(key) &&
+      value > length + 0.05 &&
+      value >= row.start - 0.5 &&
+      value <= row.end + 0.5
+      ? Math.max(0, Math.round((value - row.start) * 1000) / 1000)
+      : value;
+  if (Array.isArray(value)) return value.map((one) => fromOwnStart(one, row, key));
+  if (isObject(value))
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fromOwnStart(v, row, k)]));
+  return value;
+}
+
+/** A row's values as the fit gave them, put right by code: top values put in the template's objects, colours off the
+ * style put in it, sample words left emptied, text slots left out nulled, and the logo on the last effect. */
+export async function filledRow(
+  work: Work,
+  row: RowOf,
+  given: { params: JsonObject; slots: JsonObject },
+  /** The page as the model's edits left it: text it changed there is never emptied. */
+  page?: string,
+): Promise<JsonObject> {
+  const style = await work.style();
+  const effect = (await work.effects()).get(row.effect);
+  const closing = await closingOf(work);
+  const defaults = effect ? defaultsOf(effect.template) : null;
+  let { params, slots } = inPlace(objectOf(fromOwnStart(given.params, row)), given.slots, defaults);
+  const off = style && !APPS.has(row.effect) ? offStyle(style, params) : [];
+  if (style && off.length) params = inStyle(style, params, off);
+  // Text the edits changed is the model's own: only the template's sample words left as they were are emptied.
+  const edited = page && effect && page !== effect.template ? defaultsOf(page) : null;
+  const same = (a: Json | undefined, b: Json | undefined) =>
+    JSON.stringify(a) === JSON.stringify(b);
+  const untouched = (name: string) =>
+    !page ||
+    !effect ||
+    (same(defaults?.[name], edited?.[name] ?? defaults?.[name]) &&
+      (typeof defaults?.[name] !== "string" || page.includes(defaults[name])));
+  const left = samplesLeft(params, slots, defaults).filter(([path]) => untouched(String(path[0])));
+  if (left.length) params = emptied1(params, left);
+  if (effect) {
+    const was = { params, slots };
+    const nulled = textNulled(effect, { params, slots });
+    for (const name of new Set([...Object.keys(nulled.params), ...Object.keys(nulled.slots)])) {
+      if (untouched(name)) continue;
+      if (name in was.params) nulled.params[name] = was.params[name] ?? null;
+      else delete nulled.params[name];
+      if (name in was.slots) nulled.slots[name] = was.slots[name] ?? null;
+      else delete nulled.slots[name];
+    }
+    ({ params, slots } = nulled);
+  }
+  return {
+    effect: row.effect,
+    start: row.start,
+    end: row.end,
+    ...(row.series ? { series: row.series } : {}),
+    params: withLogo(params, row.id === closing ? effect?.meta : undefined, work.brand),
+    slots,
+  };
+}
+
+/** The new values merged over the row's own, and put right as a fit's are. */
+export function rowMerged(
+  work: Work,
+  row: RowOf,
+  now: JsonObject | undefined,
+  params: JsonObject,
+  page?: string,
+): Promise<JsonObject> {
+  return filledRow(
+    work,
+    row,
+    { params: mergedInto(now?.params ?? {}, params), slots: objectOf(now?.slots) },
+    page,
+  );
+}
+
+const sameRow = (row: Json, p: { effect: { id: string } | string; start: number }) =>
+  isObject(row) &&
+  row.effect === (typeof p.effect === "string" ? p.effect : p.effect.id) &&
+  Math.abs(Number(row.start) - p.start) < 0.05;
+
+/** The plan file with an effect's row, found by its part: a part with no file of its own hides no part after it. */
+async function rowFileOf(
+  work: Work,
+  p: Placed,
+): Promise<{ file: string; rows: Json[]; at: number } | null> {
+  const parts = await partsOfWork(work);
+  const k = parts.findIndex((rows) => rows.some((row) => row.id === p.id));
+  const order = [
+    ...(k >= 0 ? [k + 1] : []),
+    ...parts.map((_, n) => n + 1).filter((n) => n !== k + 1),
+  ];
+  for (const n of order) {
+    const file = `auto-plan-${n}.json`;
+    if (!work.has(file)) continue;
+    const rows = listOf(await work.json(file));
+    let at = rows.findIndex((row) => sameRow(row, p));
+    if (at < 0 && n === k + 1 && rows.length === 1) at = 0;
+    if (at >= 0) return { file, rows, at };
+  }
+  return null;
+}
+
+const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
+
+/** A later round's answer made: values merged into the row, edits made to the page, the effect live again. On failure,
+ * the page and row are put back and why is returned; null when it was made. */
+export async function appliedAnswer(
+  work: Work,
+  p: Placed,
+  answer: FitAnswer,
+): Promise<string | null> {
+  const before = await editedPage(work, p);
+  let page: string;
+  try {
+    page = applied(before, answer.edits);
+  } catch (err) {
+    return reasonOf(err);
+  }
+  const broken = brokenScripts(page);
+  if (broken.length) return `after these edits the page's script does not parse: ${broken[0]}`;
+  const found = await rowFileOf(work, p);
+  if (!found) return `${p.id} has no row in the plan`;
+  const { file, rows, at } = found;
+  const now = objectOf(rows[at]);
+  let next = rows;
+  if (answer.params) {
+    const row: RowOf = {
+      id: p.id,
+      effect: String(now.effect),
+      start: Number(now.start),
+      end: Number(now.end),
+      series: now.series,
+    };
+    try {
+      next = [...rows];
+      next[at] = await rowMerged(work, row, now, answer.params, page);
+    } catch (err) {
+      return reasonOf(err);
+    }
+  }
+  await work.write(editFile(p.id), page);
+  await work.write(file, next);
+  try {
+    const placed = (await placements(next, work)).made.find((one) => one.id === p.id);
+    if (!placed) throw new Error(`${p.id} is no longer placed`);
+    await madeLive(placed, work);
+    return null;
+  } catch (err) {
+    await work.write(editFile(p.id), before);
+    await work.write(file, rows);
+    await madeLive(p, work).catch(() => undefined);
+    return reasonOf(err);
+  }
+}
