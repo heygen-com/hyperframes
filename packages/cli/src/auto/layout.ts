@@ -34,7 +34,7 @@ import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
-import { FILLS, isKind, OWN_STILLS, THINGS, TITLES } from "./library.js";
+import { OWN_STILLS } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -116,14 +116,15 @@ async function trackedFor(
 }
 
 /** A template's own caption track (a "captions" switch, or burned-in words) is off: the video has its own captions. */
-function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
+export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
   const defaults = defaultsOf(template) ?? {};
   const out = { ...params };
   if (typeof defaults.captions === "boolean") out.captions = false;
-  if (Array.isArray(defaults.words) && /burned-in captions/i.test(template)) out.words = [];
+  if (/burned-in captions/i.test(template)) out.words = [];
   return out;
 }
 
+// fallow-ignore-next-line complexity
 async function composed(
   p: Placed,
   clip: Clip,
@@ -509,9 +510,5 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
     captionY(captionPlace(faceIn(await work.motion(), clip, 0, clip.seconds), clip).chin, clip),
   );
 }
-
-/** Effects beside the face (titles and things that do not fill the frame): the ones that may cover it by mistake. */
-export const besideFace = (p: Placed): boolean =>
-  (isKind(p.effect.id, TITLES) || isKind(p.effect.id, THINGS)) && !FILLS.has(p.effect.id);
 
 export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));

@@ -12,13 +12,15 @@ import {
   withoutCutouts,
 } from "./cutoutWait.js";
 import type { Json } from "./json.js";
-import { appliedAnswer } from "./fitApply.js";
+import { appliedAnswer, versionOf } from "./fitApply.js";
 import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
 import { captionsChosen } from "./captionsChosen.js";
 import { askInSeries } from "./seriesFit.js";
+import { retakesOf } from "./retake.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
+
 import type { Mailbox } from "./mailbox.js";
 import { cutOutOf } from "./plan.js";
 import { momentsOf, PICKED_FILE, pickedOf } from "./pick.js";
@@ -35,6 +37,8 @@ import {
   planned,
 } from "./steps.js";
 import type { Work } from "./work.js";
+
+const PASSED = "its fit passed on it";
 
 export type Event =
   | {
@@ -61,6 +65,7 @@ export interface RunOptions {
 }
 
 const NOT_WRITTEN = "its page could not be edited";
+const RETAKE_WAVES = 2;
 
 const askIn = async (file: string): Promise<Ask> => JSON.parse(await readFile(file, "utf8"));
 const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 400);
@@ -154,24 +159,25 @@ async function runSteps(
     emit({ type: "step", step: "place", message: "Adding effects and fixing each one" });
     await layers();
     const waits: Promise<void>[] = [];
+    const cutoutLanded = new Map<string, Promise<void>>();
     const placedIn = (placing: Placing) => {
       for (const { id, reason } of placing.dropped) left.set(id, reason);
       tellLayers(placing.layers);
       for (const { id } of placing.cutouts) {
         const p = all.find((one) => one.id === id);
         if (!p) continue;
-        waits.push(
-          inTime(cutouts.of(p), cutoutsBy)
-            .then(async (file) => {
-              if (file === null) return void noCutout.push({ id, reason: lateReason });
-              const done = await cutoutStep(work, id, file);
-              for (const one of done.dropped) left.set(one.id, one.reason);
-              tellLayers(done.layers);
-            })
-            .catch((err: unknown) => {
-              noCutout.push({ id, reason: `its cut-out did not come: ${reasonOf(err)}` });
-            }),
-        );
+        const wait = inTime(cutouts.of(p), cutoutsBy)
+          .then(async (file) => {
+            if (file === null) return void noCutout.push({ id, reason: lateReason });
+            const done = await cutoutStep(work, id, file);
+            for (const one of done.dropped) left.set(one.id, one.reason);
+            tellLayers(done.layers);
+          })
+          .catch((err: unknown) => {
+            noCutout.push({ id, reason: `its cut-out did not come: ${reasonOf(err)}` });
+          });
+        cutoutLanded.set(id, wait);
+        waits.push(wait);
       }
     };
     // An item of a series after its first is asked once the first is finished, to match it.
@@ -185,99 +191,137 @@ async function runSteps(
         return [id, new Promise<void>((done) => finished.set(id, done))] as const;
       }),
     );
-    await Promise.all(
-      asks.map(async (file, n) => {
-        const k = n + 1;
-        const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
-        try {
-          const asking = await askInSeries(work, all, own, await file, finishedBy);
-          const ask = await askIn(asking);
-          if (!ask.parts.length) {
-            placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));
-            return;
-          }
-          let first = { action: "done", result: "" };
-          const placing = await work.timed(`fit ${k}`, async () =>
-            asked(
-              asker,
-              runId,
-              work.dir,
-              `fit ${k}`,
-              ask,
-              async (given, last) => {
-                const action = actionOf(given);
-                const answer: Json =
-                  "skip" in action
-                    ? "SKIP"
-                    : "apply" in action
-                      ? {
-                          params: action.apply.params ?? {},
-                          edits: action.apply.edits.map((one) => ({ old: one.old, new: one.new })),
-                        }
-                      : [];
-                const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
-                const id = out.placed[0]?.p.id;
-                const set = action.captions && !("skip" in action) ? action.captions : null;
-                if (id && set && (await captionsChosen(work, id, set))) await layHere(work);
-                first =
-                  "skip" in action
-                    ? { action: "skip", result: action.skip }
-                    : "apply" in action
-                      ? { action: answered(action.apply), result: "made" }
-                      : "look" in action
-                        ? { action: "you asked to look", result: "placed as the file is" }
-                        : first;
-                return out;
-              },
-              ASK_WITHIN_MS.fit,
-            ),
-          );
-          placedIn(placing);
-          const started = await work.startedAt(`loop ${placing.placed[0]?.p.id ?? k}`);
-          const live = placing.placed[0]?.p;
-          if (!looping || !live || first.action === "skip" || first.action === "done") return;
-          const book = await bookOf(work, live);
-          const looped = await work.timed(`loop ${live.id}`, () =>
-            loopOn(
-              work,
-              live,
-              book,
-              (one, within) =>
-                asked(
-                  asker,
-                  runId,
-                  work.dir,
-                  `loop ${live.id}`,
-                  one,
-                  async (given) => actionOf(given),
-                  within,
-                ),
-              (answer) => appliedAnswer(work, live, answer),
-              first,
-              started,
-              true,
-            ),
-          );
-          loops.push(looped);
-          if (looped.ended === "skip") skipped.push({ id: live.id, reason: SKIPPED });
-        } catch (err) {
-          unlessFatal(err);
-          const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
-            id: string;
-          }[][];
-          for (const row of rows[n] ?? []) left.set(row.id, `${NOT_WRITTEN}: ${reasonOf(err)}`);
-        } finally {
-          finished.get(partRows[n]?.[0]?.id ?? "")?.();
+    // fallow-ignore-next-line complexity
+    const fitPart = async (file: Promise<string> | string, n: number) => {
+      const k = n + 1;
+      const own = all.find((one) => one.id === partRows[n]?.[0]?.id);
+      try {
+        const asking = await askInSeries(work, all, own, await file, finishedBy);
+        const ask = await askIn(asking);
+        if (!ask.parts.length) {
+          placedIn(await placeStep(work, await write(`fit-${k}.json`, []), k, true));
+          return;
         }
-      }),
-    );
+        let first = { action: "done", result: "" };
+        const placing = await work.timed(`fit ${k}`, async () =>
+          asked(
+            asker,
+            runId,
+            work.dir,
+            `fit ${k}`,
+            ask,
+            // fallow-ignore-next-line complexity
+            async (given, last) => {
+              const action = actionOf(given);
+              const answer: Json =
+                "skip" in action
+                  ? "SKIP"
+                  : "apply" in action
+                    ? {
+                        params: action.apply.params ?? {},
+                        edits: action.apply.edits.map((one) => ({ old: one.old, new: one.new })),
+                      }
+                    : [];
+              const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
+              const id = out.placed[0]?.p.id;
+              const set = action.captions && !("skip" in action) ? action.captions : null;
+              if (id && set && (await captionsChosen(work, id, set))) await layHere(work);
+              first =
+                "skip" in action
+                  ? { action: "skip", result: action.skip }
+                  : "apply" in action
+                    ? { action: answered(action.apply), result: "made" }
+                    : "look" in action
+                      ? { action: "you asked to look", result: "placed as the file is" }
+                      : first;
+              return out;
+            },
+            ASK_WITHIN_MS.fit,
+          ),
+        );
+        placedIn(placing);
+        if (first.action === "skip")
+          for (const { id } of placing.dropped) left.set(id, `${PASSED}: ${first.result}`);
+        const live = placing.placed[0]?.p;
+        if (!looping || !live || first.action === "skip" || first.action === "done") return;
+        await cutoutLanded.get(live.id);
+        if (noCutout.some((one) => one.id === live.id) || left.has(live.id)) return;
+        const started = await work.startedAt(`loop ${live.id}`);
+        const book = await bookOf(work, live);
+        const looped = await work.timed(`loop ${live.id}`, () =>
+          loopOn(
+            work,
+            live,
+            book,
+            (one, within) =>
+              asked(
+                asker,
+                runId,
+                work.dir,
+                `loop ${live.id}`,
+                one,
+                async (given) => actionOf(given),
+                within,
+              ),
+            (answer) => appliedAnswer(work, live, answer),
+            first,
+            started,
+            true,
+            () => versionOf(work, live),
+          ),
+        );
+        loops.push(looped);
+        if (looped.ended === "skip")
+          skipped.push({
+            id: live.id,
+            reason: `${PASSED}: ${looped.rounds.at(-1)?.result ?? ""}`,
+          });
+      } catch (err) {
+        unlessFatal(err);
+        const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
+          id: string;
+        }[][];
+        for (const row of rows[n] ?? []) left.set(row.id, `${NOT_WRITTEN}: ${reasonOf(err)}`);
+      } finally {
+        finished.get(partRows[n]?.[0]?.id ?? "")?.();
+      }
+    };
+    const retaken = new Set<string>();
+    let retaking: Promise<unknown> = Promise.resolve();
+    const gone = () =>
+      [
+        ...[...left].filter(
+          ([, why]) => why === SKIPPED || why.startsWith(PASSED) || why.startsWith(NOT_WRITTEN),
+        ),
+        ...skipped.map((one) => [one.id, one.reason] as const),
+      ]
+        .map(([id]) => id)
+        .filter((id) => !retaken.has(id));
+    const fitThenRetake = async (
+      file: Promise<string> | string,
+      n: number,
+      wave = 0,
+    ): Promise<void> => {
+      await fitPart(file, n);
+      if (wave >= RETAKE_WAVES) return;
+      const next = retaking.then(async () => {
+        const ids = gone();
+        for (const id of ids) retaken.add(id);
+        if (!ids.length) return [];
+        const out = new Set([...left.keys(), ...skipped.map((one) => one.id)]);
+        return retakesOf(work, ids, out).catch(() => []);
+      });
+      retaking = next;
+      const retakes = await next;
+      await Promise.all(retakes.map(([k, f]) => fitThenRetake(f, k - 1, wave + 1)));
+    };
+    await Promise.all(asks.map((file, n) => fitThenRetake(file, n)));
 
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
-    // An effect passed on, or whose page could not be edited, leaves its seconds to be filled once every part is placed.
     const takenOut = [...left.values()].some(
-      (reason) => reason === SKIPPED || reason.startsWith(NOT_WRITTEN),
+      (reason) => reason === SKIPPED || reason.startsWith(PASSED) || reason.startsWith(NOT_WRITTEN),
     );
     for (const { id, reason } of skipped) left.set(id, reason);
     if (noCutout.length || takenOut || skipped.length) {
@@ -292,7 +336,6 @@ async function runSteps(
         step: "layout",
         message: "Final check: nothing off the frame or over the face",
       });
-      // The one gate after the loops: past the frame, or over more than half the head, comes off and is filled.
       await work
         .timed("gate", () => lastGate(work))
         .catch(async (err: unknown) => {

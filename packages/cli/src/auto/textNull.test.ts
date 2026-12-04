@@ -74,6 +74,15 @@ it("empties a left-out word the template has none of its own for, in its element
   expect(page).not.toContain('"badge": null');
 });
 
+it("empties a left-out list the script walks as an empty list, never as text", () => {
+  const stack = {
+    ...commentDrop,
+    meta: { text_slots: ["words"] },
+    template: `<script>const DEFAULTS = { words: [{ text: "Oh", start: 0.2 }] };</script>`,
+  } as unknown as Effect;
+  expect(textNulled(stack, { params: { words: null }, slots: {} }).params).toEqual({ words: [] });
+});
+
 it("takes the effect out when its main words, its first text slot or the one it names, are left out", () => {
   const row = (params: JsonObject, slots: JsonObject = {}): Json => ({ params, slots });
   expect(mainOf(commentDrop)).toBe("keyword");
