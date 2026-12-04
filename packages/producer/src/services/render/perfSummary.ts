@@ -5,9 +5,10 @@
 
 import { arch, platform, totalmem } from "node:os";
 import { fpsToNumber, type HfVfxCapture } from "@hyperframes/core";
-import { hostCpuCount, retainCapturePerf } from "@hyperframes/engine";
+import { CaptureFailure, hostCpuCount, retainCapturePerf } from "@hyperframes/engine";
 import type {
   CapturePerfSummary,
+  WorkerResult,
   StaticVerificationOutcome,
   SubTimelineWaitOutcome,
   WorkerSizing,
@@ -53,6 +54,19 @@ export function pushWorkerDedupPerfs(
   for (const r of results) {
     if (r.perf) retainCapturePerf(sink, r.perf);
   }
+}
+
+/** Adds the modes a worker pool's sessions captured in, from its results or from the failure it threw. */
+export function pushCapturedModes(
+  source: ReadonlyArray<Pick<WorkerResult, "captureMode">> | unknown,
+  sink: Set<string> | undefined,
+): void {
+  const modes = Array.isArray(source)
+    ? source.map((result: Pick<WorkerResult, "captureMode">) => result.captureMode)
+    : source instanceof CaptureFailure
+      ? source.capturedModes
+      : [];
+  for (const mode of modes) if (mode) sink?.add(mode);
 }
 
 /** Beyond-viewport capture as the workers' sessions used it: on if any kept it, `fallback` when none reported. */

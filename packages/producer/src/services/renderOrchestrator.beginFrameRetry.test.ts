@@ -15,6 +15,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     workerCount: 1,
     failures: [] as unknown[],
     compileForcesScreenshot: false,
+    sessionModes: [] as string[],
   },
   RETRY_REACHED: "streaming retry reached",
 }));
@@ -98,7 +99,9 @@ vi.mock("./render/stages/captureStreamingStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/stages/captureStreamingStage.js")>()),
   runCaptureStreamingStage: async (input: {
     plan: { forceScreenshot: boolean; workerCount: number };
+    capturedModes?: Set<string>;
   }) => {
+    for (const mode of state.sessionModes) input.capturedModes?.add(mode);
     state.attempts.push(input.plan.forceScreenshot);
     state.workers.push(input.plan.workerCount);
     const failure = state.failures.shift();
@@ -116,6 +119,7 @@ beforeEach(() => {
   state.workerCount = 1;
   state.failures = [];
   state.compileForcesScreenshot = false;
+  state.sessionModes = [];
   Object.defineProperty(process, "platform", { value: "linux" });
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "false");
 });
@@ -125,7 +129,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function render(): Promise<void> {
+function render(onJob: (job: ReturnType<typeof createRenderJob>) => void = () => {}) {
   const root = mkdtempSync(join(tmpdir(), "hf-beginframe-retry-"));
   dirs.push(root);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -136,8 +140,18 @@ function render(): Promise<void> {
     producerConfig: resolveConfig({ forceScreenshot: false, browserGpuMode: "software" }),
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
+  onJob(job);
   return executeRenderJob(job, root, join(root, "output.mp4"));
 }
+
+it("reports the mode the streaming sessions ran in when the render fails, not the route's", async () => {
+  // This route resolves to screenshot (software GPU); the sessions it opened ran BeginFrame.
+  state.sessionModes = ["beginframe"];
+  let job: ReturnType<typeof createRenderJob> | undefined;
+  await expect(render((created) => (job = created))).rejects.toThrow(RETRY_REACHED);
+  const details = job?.errorDetails as { observability?: { capture?: { captureMode?: string } } };
+  expect(details?.observability?.capture?.captureMode).toBe("beginframe");
+});
 
 const beginFrameOnlyFailure = () =>
   new Error("Runtime.callFunctionOn timed out while drawing frame 37");
