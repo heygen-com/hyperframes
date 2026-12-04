@@ -179,7 +179,6 @@ export function affectsPreview(projectDir: string, changedPath: string): boolean
   return previewAffected(projectDir, [changedPath]).length > 0;
 }
 
-/** The changed paths `affectsPreview` would count, with the project's real folder resolved once for the batch. */
 export function previewAffected(projectDir: string, changedPaths: readonly string[]): string[] {
   const realProject = realFilePath(resolve(projectDir));
   const key = pathKey(realProject);
