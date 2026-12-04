@@ -328,7 +328,7 @@ describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
 
   it.skipIf(NO_FFMPEG)(
-    "a join cancelled while its stitched mp4 is staged leaves the earlier output whole and reports the cancel",
+    "a join cancelled while its stitched mp4 is staged publishes nothing and reports the cancel",
     async () => {
       const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
         index,

@@ -136,7 +136,7 @@ describe("renderSpan", () => {
     }
   }, 240_000);
 
-  it("stops when it is cancelled while its parts are stitched, leaving the earlier output whole", async () => {
+  it("stops when it is cancelled while its parts are stitched, with no output written", async () => {
     const controller = new AbortController();
     const outputPath = join(root, "cancelled-stitch.mp4");
     writeFileSync(outputPath, "finished render");

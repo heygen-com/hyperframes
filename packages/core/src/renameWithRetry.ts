@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
+import { setTimeout as wait } from "node:timers/promises";
 import { removeScratch } from "./removeScratch.js";
 
 // Windows reports EPERM/EACCES/EBUSY while antivirus or a just-exited process holds the file (clears in ms; ~1.3 s of
@@ -139,7 +140,7 @@ export async function publishUnlessCancelled(
       return;
     } catch (error) {
       if (nextStep(error, attempt, {}, platform, to) !== "wait") throw error;
-      await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS[attempt]));
+      await wait(BACKOFF_MS[attempt], undefined, { signal: options.signal }).catch(() => {});
     }
   }
 }
