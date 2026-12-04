@@ -41,7 +41,7 @@ if (args.help) {
   console.log(`media-use transcribe: better-than-whisper local ASR (Parakeet), whisper.cpp fallback
 
 Usage:
-  node transcribe.mjs --input audio.wav [--out audio.transcribe.json] [--engine auto|parakeet|whisper]
+  node transcribe.mjs --input audio.wav [--out audio.transcribe.json] [--engine auto|parakeet|whisper] [--language <code>]
 
 Parakeet (default) beats whisper.cpp on accuracy + speed for English/European
 languages; whisper.cpp (99 languages) is the fallback. Install Parakeet once:
@@ -212,7 +212,8 @@ try {
   const asked = args.engine === "parakeet" || args.engine === "whisper" ? args.engine : "auto";
   // Without parakeet-mlx, the CLI's own Parakeet (any OS, `hyperframes models install parakeet`).
   let engine = "parakeet";
-  if (asked !== "whisper" && parakeetBin) runParakeet(parakeetBin);
+  if (asked !== "whisper" && parakeetBin && !(asked === "auto" && args.language))
+    runParakeet(parakeetBin);
   else engine = runCli(asked);
   await track("media_use_transcribe", { engine });
 } catch (err) {
