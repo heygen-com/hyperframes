@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
-import { resolveHeadlessShellPath } from "./browserManager.js";
+import { drainBrowserPool, resolveHeadlessShellPath } from "./browserManager.js";
 import { closeCaptureSession, createCaptureSession, initializeSession } from "./frameCapture.js";
 
 const chromePath = resolveHeadlessShellPath();
@@ -52,7 +52,8 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     origin = await listenOnLoopback(server);
     outputDir = mkdtempSync(join(tmpdir(), "hf-page-open-"));
   });
-  afterAll(() => {
+  afterAll(async () => {
+    await drainBrowserPool();
     server?.closeAllConnections();
     server?.close();
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
@@ -67,9 +68,8 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       null,
       {
         forceScreenshot: true,
-        enableBrowserPool: false,
+        enableBrowserPool: true,
         playerReadyTimeout: READY_MS,
-        protocolTimeout: 15_000,
       },
     );
     try {
