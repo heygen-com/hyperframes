@@ -675,24 +675,23 @@ describe("assertWebGpuAdapterAvailable", () => {
 describe("browser launch capture-mode contract", () => {
   // fails without the fix: Windows never requested BeginFrame, so every Windows render took the slower screenshot
   // path even where chrome-headless-shell's BeginFrame works.
-  it("requests BeginFrame on Windows with chrome-headless-shell when PRODUCER_WINDOWS_BEGINFRAME is on", () => {
+  it("requests BeginFrame on Windows with chrome-headless-shell when windowsBeginFrame is on", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-browser-fingerprint-"));
     const chromePath = join(dir, "chrome-headless-shell");
     writeFileSync(chromePath, "");
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
-      const mode = () =>
+      const mode = (windowsBeginFrame: boolean) =>
         _createBrowserLaunchFingerprintForTests(["--enable-begin-frame-control"], {
           chromePath,
           forceScreenshot: false,
+          windowsBeginFrame,
         }).requestedCaptureMode;
-      expect(mode()).toBe("screenshot");
-      vi.stubEnv("PRODUCER_WINDOWS_BEGINFRAME", "true");
-      expect(mode()).toBe("beginframe");
+      expect(mode(false)).toBe("screenshot");
+      expect(mode(true)).toBe("beginframe");
     } finally {
       Object.defineProperty(process, "platform", platform);
-      vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -2131,6 +2130,67 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
     const fallbackArgs = launch.mock.lastCall?.[0]?.args;
     expect(fallbackArgs).toContain("--disable-partial-raster");
     expect(fallbackArgs).not.toContain("--enable-begin-frame-control");
+  });
+
+  it("falls back to screenshot capture when Chrome refuses the BeginFrame launch", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const launch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Failed to launch the browser process!"))
+      .mockResolvedValue({ ...base, newPage: vi.fn().mockResolvedValue(healthyPage()) });
+    const defaultArgs = vi.fn().mockResolvedValue([]);
+    _setPuppeteerForTests({ launch, defaultArgs } as unknown as PuppeteerNode);
+
+    const result = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+
+    expect(result.captureMode).toBe("screenshot");
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(launch.mock.calls[0]?.[0]?.args).toContain("--enable-begin-frame-control");
+    expect(launch.mock.lastCall?.[0]?.args).not.toContain("--enable-begin-frame-control");
+    expect(String(warn.mock.lastCall?.[0])).toContain("BeginFrame launch failed");
+  });
+
+  it("still fails when the screenshot launch after a refused BeginFrame launch fails too", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const launch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Failed to launch the browser process!"))
+      .mockRejectedValueOnce(new Error("spawn ENOENT screenshot chrome"));
+    const defaultArgs = vi.fn().mockResolvedValue([]);
+    _setPuppeteerForTests({ launch, defaultArgs } as unknown as PuppeteerNode);
+
+    await expect(acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG)).rejects.toThrow(
+      /spawn ENOENT screenshot chrome/,
+    );
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not launch again when the BeginFrame launch is cancelled", async () => {
+    _resetBrowserPoolForTests();
+    const launch = vi.fn().mockImplementation(
+      (options: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          options.signal?.addEventListener("abort", () => reject(new Error("spawn aborted")), {
+            once: true,
+          });
+        }),
+    );
+    _setPuppeteerForTests({ launch, defaultArgs: vi.fn() } as unknown as PuppeteerNode);
+
+    const controller = new AbortController();
+    const pending = acquireBrowser(BEGINFRAME_ARGS, {
+      ...BEGINFRAME_CONFIG,
+      signal: controller.signal,
+    });
+    await Promise.resolve();
+    controller.abort(new Error("render cancelled"));
+
+    await expect(pending).rejects.toThrow("render cancelled");
+    expect(launch).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1416,6 +1416,7 @@ describe("plan() — codec knob", () => {
       expect(encoder.encoder).toBe("libx264-software");
       expect(encoder.pixelFormat).toBe("yuv420p");
       expect(encoder).not.toHaveProperty("vp9CpuUsed");
+      expect(encoder).not.toHaveProperty("windowsBeginFrame");
     },
     TIMEOUT_MS,
   );
@@ -1656,6 +1657,31 @@ describe("plan() — webm format (distributed VP9)", () => {
         readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
       ) as Record<string, unknown>;
       expect(encoder.vp9CpuUsed).toBe(2);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "locks windowsBeginFrame into the plan, so every worker captures in the controller's mode",
+    async () => {
+      const planDir = join(runRoot, "plan-windows-beginframe");
+      mkdirSync(planDir, { recursive: true });
+      await plan(
+        projectDir,
+        {
+          fps: 30,
+          width: 320,
+          height: 240,
+          format: "mp4",
+          producerConfig: { windowsBeginFrame: true },
+        },
+        planDir,
+      );
+
+      const encoder = JSON.parse(
+        readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
+      ) as Record<string, unknown>;
+      expect(encoder.windowsBeginFrame).toBe(true);
     },
     TIMEOUT_MS,
   );

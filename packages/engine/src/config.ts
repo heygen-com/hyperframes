@@ -68,6 +68,8 @@ export interface EngineConfig {
   expectedChromiumMajor?: number;
   /** Force screenshot capture mode (skip BeginFrame even on Linux). */
   forceScreenshot: boolean;
+  /** Windows may request BeginFrame too (`PRODUCER_WINDOWS_BEGINFRAME=true`), behind the startup probe. */
+  windowsBeginFrame: boolean;
   /**
    * Static-frame dedup: reuse byte-identical frames instead of re-seeking +
    * re-screenshotting (anchor-verified at init). Default ON; disable via
@@ -307,6 +309,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   browserTimeout: 120_000,
   protocolTimeout: 300_000,
   forceScreenshot: false,
+  windowsBeginFrame: false,
   staticFrameDedup: true,
   videoLayerPassthrough: false,
   useDrawElement: true,
@@ -364,6 +367,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "allowSoftwareWebGpu",
   "enableBrowserPool",
   "forceScreenshot",
+  "windowsBeginFrame",
   "staticFrameDedup",
   "videoLayerPassthrough",
   "useDrawElement",
@@ -918,6 +922,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
       : undefined,
 
     forceScreenshot: envBool("PRODUCER_FORCE_SCREENSHOT", DEFAULT_CONFIG.forceScreenshot),
+    windowsBeginFrame: envBool("PRODUCER_WINDOWS_BEGINFRAME", DEFAULT_CONFIG.windowsBeginFrame),
     staticFrameDedup: resolveStaticFrameDedup(),
     videoLayerPassthrough: envBool(
       "HF_VIDEO_LAYER_PASSTHROUGH",

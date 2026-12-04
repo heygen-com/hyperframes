@@ -593,6 +593,23 @@ export function resolvePresetForLockedEncoder<
   return basePreset;
 }
 
+/** A chunk's engine config: the plan's locked capture decisions over this worker's own defaults and env. */
+export function chunkEngineConfig(
+  encoder: Pick<LockedRenderConfig, "forceScreenshot" | "windowsBeginFrame">,
+  base: EngineConfig = resolveConfig(),
+): EngineConfig {
+  return {
+    ...base,
+    browserGpuMode: "software",
+    forceScreenshot: encoder.forceScreenshot,
+    // `encoder.forceScreenshot=false` is a locked distributed-render
+    // decision, not the engine default. Carry that explicit opt-out through
+    // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
+    forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
+    windowsBeginFrame: encoder.windowsBeginFrame === true,
+  };
+}
+
 export function resolveLockedVp9CpuUsed(
   lockedEncoder: Pick<LockedRenderConfig, "encoder" | "vp9CpuUsed">,
 ): number | undefined {
@@ -769,15 +786,7 @@ export async function renderChunk(
     job.totalFrames = framesInChunk;
     job.duration = (framesInChunk * plan.dimensions.fpsDen) / plan.dimensions.fpsNum;
 
-    const cfg: EngineConfig = {
-      ...resolveConfig(),
-      browserGpuMode: "software",
-      forceScreenshot: encoder.forceScreenshot,
-      // `encoder.forceScreenshot=false` is a locked distributed-render
-      // decision, not the engine default. Carry that explicit opt-out through
-      // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
-      forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
-    };
+    const cfg = chunkEngineConfig(encoder);
 
     // ── Per-chunk work + frames directories ──
     // Suffix workDir with pid + random bytes so concurrent invocations on

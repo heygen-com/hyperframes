@@ -1631,10 +1631,14 @@ export async function createCaptureSession(
   );
   const preMode: CaptureMode =
     headlessShell &&
-    beginFrameRunsOn() &&
+    beginFrameRunsOn(
+      process.platform,
+      config?.windowsBeginFrame ?? DEFAULT_CONFIG.windowsBeginFrame,
+    ) &&
     !effectiveForceScreenshot &&
     !supersampling &&
-    !drawElementTransparent
+    !drawElementTransparent &&
+    !resolveMotionBlurPlan(options.motionBlur)
       ? "beginframe"
       : "screenshot";
   // Callers that already have the HTML pass options.requiresWebGpu; others

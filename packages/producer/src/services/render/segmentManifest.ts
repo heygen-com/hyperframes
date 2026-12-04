@@ -76,6 +76,8 @@ export interface SegmentPlanHashInput {
   motionBlur: string;
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
+  /** BeginFrame and screenshot capture give different pixels, so segments of one never join the other's. */
+  captureMode: "screenshot" | "beginframe";
 }
 
 const MANIFEST_FILENAME = "segments.json";
@@ -100,6 +102,7 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
     input.motionBlur,
     input.pageMotionBlur ?? "",
     input.captureQuality === undefined ? "" : String(input.captureQuality),
+    input.captureMode,
   ];
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");
   if (delivery.some((v) => v !== "")) ordered.push(...delivery.map(String));
