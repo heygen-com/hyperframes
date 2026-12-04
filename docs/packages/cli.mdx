@@ -2210,6 +2210,12 @@ How it uses the machine, and when it gives up:
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
 
+Source video is decoded on the processor, except on macOS, where VideoToolbox
+decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
+`PRODUCER_LINUX_NVDEC=true` decodes SDR sources without alpha with CUDA (`-hwaccel
+cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again on
+the processor.
+
 A local render brings in images, video, audio, fonts and CSS that the project
 references from outside its folder. It leaves out scripts from outside the
 folder, warning with each one's name, because a script runs in the render's
@@ -3120,6 +3126,12 @@ long source fits. Media inside sub-compositions, looping clips, clips with
 `data-var-src` and files a script names keep their full length. A file no
 plain string names, such as one a script builds a path to or one picked through
 `--variables`, stays in the zip, as do animated GIFs inside sub-compositions.
+
+Under `--json`, each re-encode prints its progress on stderr as
+`{"event":"reencode_progress","file":…,"percent":…,"done_seconds":…,"total_seconds":…}`,
+once per whole percent, so a wrapper can tell a long encode from a stalled one. When the
+file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
+about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`

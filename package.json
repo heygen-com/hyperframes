@@ -34,6 +34,7 @@
     "check:tracked-artifacts": "node scripts/check-tracked-artifacts.mjs",
     "check:committed-keys": "node scripts/check-committed-keys.mjs",
     "check:symlinks": "node scripts/check-symlinks.mjs",
+    "check:plugin-root-deps": "node scripts/check-plugin-root-deps.mjs",
     "check:docs-snippet-motion": "node scripts/check-docs-snippet-motion.mjs",
     "check:docs-catalog": "node scripts/check-docs-catalog.mjs",
     "generate:catalog": "bun scripts/generate-catalog.ts",
