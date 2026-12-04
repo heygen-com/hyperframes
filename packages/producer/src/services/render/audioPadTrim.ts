@@ -700,10 +700,12 @@ export async function runFfprobeJson<T>(args: string[], signal?: AbortSignal): P
   if (!args.includes("--")) {
     throw new Error('[audioPadTrim] ffprobe args must terminate options with "--".');
   }
+  signal?.throwIfAborted();
   // With a restricted page network, a URL input not declared by the render reaches only public hosts.
   const proxying = withPublicOnlyProxy(args, [args.indexOf("--") + 1]);
   const routed = proxying && (await proxying);
   try {
+    signal?.throwIfAborted();
     return await spawnFfprobeJson<T>(routed?.args ?? args, routed?.env, signal);
   } finally {
     await routed?.close();
@@ -731,6 +733,7 @@ async function spawnFfprobeJson<T>(
     deadlineAtMs: Date.now() + 30_000,
   });
   const outcome = await managed.wait();
+  signal?.throwIfAborted();
   if (outcome.reason === "spawn_error") {
     if ((outcome.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
       throw new Error("[audioPadTrim] ffprobe not found. Please install FFmpeg.");

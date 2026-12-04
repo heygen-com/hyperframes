@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as realFs from "node:fs";
 import * as realFsPromises from "node:fs/promises";
@@ -7,8 +8,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // fails without the fix: a copy or still moved into place with renameSync held the whole process while another
-// program kept the new file open, as Windows lets a scanner do.
-const HELD_MS = 1000;
+// program kept the new file open, as Windows lets a scanner do; so did a sync check, write or removal of a piece, a
+// join list or a temporary file. Counted, not timed: a hosted runner can stall a process for seconds on its own.
 
 type FakeProc = EventEmitter & {
   stderr: EventEmitter;
@@ -35,20 +36,41 @@ function ffmpegThatWrites(projectDir: string) {
   };
 }
 
-/** The module with a rename that is held HELD_MS, as a file another program has open: the sync one holds the thread. */
+/** The module with its file calls into the project counted: a sync one holds the whole process while another
+ * program has the file open. `moved` counts the renames by kind; `held` names each sync call the transcoder itself
+ * makes (the copy lock and cache sweep keep theirs for now). */
 async function loadHeld(projectDir: string, durationSeconds: number) {
+  const moved = { sync: 0, async: 0 };
+  const held: string[] = [];
+  const intoProject = (to: realFs.PathLike) => String(to).startsWith(projectDir);
+  const fromTranscoder = () =>
+    (new Error().stack?.split("\n")[3] ?? "").includes("proxyTranscoder.ts:");
+  const counted = <F extends (path: realFs.PathLike, ...rest: never[]) => unknown>(
+    name: string,
+    call: F,
+  ) =>
+    ((path: realFs.PathLike, ...rest: never[]) => {
+      if (intoProject(path) && fromTranscoder()) held.push(name);
+      return call(path, ...rest);
+    }) as F;
   vi.resetModules();
   vi.doMock("node:fs", () => {
     const renameSync = (from: realFs.PathLike, to: realFs.PathLike) => {
-      const until = Date.now() + HELD_MS;
-      while (Date.now() < until);
+      if (intoProject(to)) moved.sync++;
       realFs.renameSync(from, to);
     };
-    return { ...realFs, renameSync, default: { ...realFs, renameSync } };
+    const sync = {
+      renameSync,
+      existsSync: counted("existsSync", realFs.existsSync),
+      rmSync: counted("rmSync", realFs.rmSync),
+      unlinkSync: counted("unlinkSync", realFs.unlinkSync),
+      writeFileSync: counted("writeFileSync", realFs.writeFileSync),
+    };
+    return { ...realFs, ...sync, default: { ...realFs, ...sync } };
   });
   vi.doMock("node:fs/promises", () => {
     const rename = async (from: realFs.PathLike, to: realFs.PathLike) => {
-      await new Promise((done) => setTimeout(done, HELD_MS));
+      if (intoProject(to)) moved.async++;
       await realFsPromises.rename(from, to);
     };
     return { ...realFsPromises, rename, default: { ...realFsPromises, rename } };
@@ -57,6 +79,18 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     const mocked = { spawn: ffmpegThatWrites(projectDir) };
     return { ...mocked, default: mocked };
   });
+  vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
+    acquireWindowsReadLock: async (filePath: string) => {
+      const bytes = realFs.readFileSync(filePath);
+      return {
+        bytesHash: createHash("sha256").update(bytes).digest("hex"),
+        head: bytes.subarray(0, 64),
+        isHeld: () => true,
+        release: async () => {},
+      };
+    },
+  }));
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
   vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -71,27 +105,12 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     }),
     probeFirstFrameColour: async () => ({}),
   }));
-  return import("./proxyTranscoder.js");
-}
-
-/** The longest the event loop went without running a 20 ms timer while `work` ran. */
-async function longestPause(work: () => Promise<unknown>): Promise<number> {
-  let last = Date.now();
-  let longest = 0;
-  const tick = setInterval(() => {
-    longest = Math.max(longest, Date.now() - last);
-    last = Date.now();
-  }, 20);
-  try {
-    await work();
-  } finally {
-    clearInterval(tick);
-  }
-  return Math.max(longest, Date.now() - last);
+  return { ...(await import("./proxyTranscoder.js")), moved, held };
 }
 
 function project() {
-  const dir = mkdtempSync(join(tmpdir(), "held-file-"));
+  // The module resolves projects to their long native form; a Windows runner's temp folder is 8.3 short.
+  const dir = realFs.realpathSync.native(mkdtempSync(join(tmpdir(), "held-file-")));
   const source = join(dir, "clip.mov");
   writeFileSync(source, "source-bytes");
   return { dir, source };
@@ -100,34 +119,39 @@ function project() {
 afterEach(() => {
   vi.doUnmock("node:fs");
   vi.doUnmock("node:fs/promises");
+  vi.doUnmock("node:child_process");
+  vi.doUnmock("./windowsReadLock.js");
   vi.resetModules();
 });
 
 describe("a preview copy or still whose new file another program holds", () => {
   it("keeps the process answering while a whole copy is moved into place", async () => {
     const { dir, source } = project();
-    const { resolveProxy } = await loadHeld(dir, 4);
-    let copy = "";
-    const pause = await longestPause(async () => (copy = await resolveProxy(dir, source)));
+    const { resolveProxy, moved, held } = await loadHeld(dir, 4);
+    const copy = await resolveProxy(dir, source);
     expect(realFs.existsSync(copy)).toBe(true);
-    expect(pause).toBeLessThan(HELD_MS / 2);
+    expect(moved.sync).toBe(0);
+    expect(held).toEqual([]);
+    expect(moved.async).toBeGreaterThan(0);
   });
 
   it("keeps the process answering while each piece of a long copy is moved into place", async () => {
     const { dir, source } = project();
-    const { resolveProxy } = await loadHeld(dir, 40);
-    let copy = "";
-    const pause = await longestPause(async () => (copy = await resolveProxy(dir, source)));
+    const { resolveProxy, moved, held } = await loadHeld(dir, 40);
+    const copy = await resolveProxy(dir, source);
     expect(realFs.existsSync(copy)).toBe(true);
-    expect(pause).toBeLessThan(HELD_MS / 2);
+    expect(moved.sync).toBe(0);
+    expect(held).toEqual([]);
+    expect(moved.async).toBeGreaterThan(0);
   });
 
   it("keeps the process answering while a still is moved into place", async () => {
     const { dir, source } = project();
-    const { resolveStill } = await loadHeld(dir, 4);
-    let still = "";
-    const pause = await longestPause(async () => (still = await resolveStill(dir, source, 1)));
+    const { resolveStill, moved, held } = await loadHeld(dir, 4);
+    const still = await resolveStill(dir, source, 1);
     expect(realFs.existsSync(still)).toBe(true);
-    expect(pause).toBeLessThan(HELD_MS / 2);
+    expect(moved.sync).toBe(0);
+    expect(held).toEqual([]);
+    expect(moved.async).toBeGreaterThan(0);
   });
 });

@@ -23,7 +23,7 @@ import {
   standInHandle,
 } from "./previewSelection";
 
-async function describeAll(
+export async function describeAll(
   iframe: HTMLIFrameElement,
   handles: readonly string[],
   priority: ReadPriority = "now",
@@ -125,28 +125,8 @@ async function pagedPreviewLayers(
   return { layers: layers.slice(0, maxItems), missingGroup, incomplete };
 }
 
-const allPreviewLayers = async (iframe: HTMLIFrameElement, priority: ReadPriority = "now") =>
+export const allPreviewLayers = async (iframe: HTMLIFrameElement, priority: ReadPriority = "now") =>
   (await pagedPreviewLayers(iframe, undefined, Number.POSITIVE_INFINITY, priority))?.layers ?? null;
-
-export async function collectAllPreviewLayerItems(
-  iframe: HTMLIFrameElement,
-  activeCompositionPath: string | null,
-  priority: ReadPriority = "now",
-): Promise<DomEditLayerItem[] | null> {
-  const layers = await allPreviewLayers(iframe, priority);
-  const described =
-    layers &&
-    (await describeAll(
-      iframe,
-      layers.map((layer) => layer.handle),
-      priority,
-    ));
-  if (!layers || !described) return null;
-  return layers.flatMap((layer, index) => {
-    const element = described[index];
-    return element ? [layerItem(iframe, layer, element, activeCompositionPath)] : [];
-  });
-}
 
 /** `getFamily` for a stand-in, read from its frame; null when the frame cannot say. */
 export async function previewStackingFamily(

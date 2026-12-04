@@ -322,6 +322,32 @@ describe("RenderRequest", () => {
     }
   });
 
+  it("parses an engine snapshot written before windowsBeginFrame existed, with it off", () => {
+    const value = request();
+    const { windowsBeginFrame: _added, ...before } = value.options.engineConfig;
+    const wire = JSON.stringify({ ...value, options: { ...value.options, engineConfig: before } });
+
+    const parsed = parseRenderRequest(wire);
+    expect(parsed.options.engineConfig.windowsBeginFrame).toBe(false);
+    expect(renderConfigFromRequest(parsed).producerConfig?.windowsBeginFrame).toBe(false);
+
+    const distributed = distributedConfigFromRequest(value);
+    (distributed as { engineConfig: unknown }).engineConfig = before;
+    const reversed = renderRequestFromDistributedConfig({
+      projectDir: value.projectDir,
+      outputPath: value.outputPath,
+      config: distributed,
+    });
+    expect(reversed.options.engineConfig.windowsBeginFrame).toBe(false);
+
+    expect(() =>
+      parseRenderRequest({
+        ...value,
+        options: { ...value.options, engineConfig: { ...before, windowsBeginFrame: "on" } },
+      }),
+    ).toThrow("Engine config windowsBeginFrame must be a boolean");
+  });
+
   it("accepts fractional coresPerWorker snapshots from the canonical resolver", () => {
     const engineConfig = resolveConfig({ coresPerWorker: 0.5 });
     const value = createRenderRequest({

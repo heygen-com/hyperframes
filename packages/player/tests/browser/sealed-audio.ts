@@ -28,22 +28,19 @@ async function copiesOf(fixture: string) {
         window.__frameMessages.push(String(e.data?.type ?? e.data));
     });
   });
-  await page.goto(`${server.origin}/host.html?fixture=${fixture}`, {
+  await page.goto(`${server.origin}/host.html?fixture=${fixture}&sealed=1`, {
     waitUntil: "domcontentloaded",
   });
   await page.waitForFunction(() => window.__playerReady || window.__playerError, {
     timeout: 60_000,
   });
+  const loadError = await page.evaluate(() => window.__playerError ?? null);
+  assert.equal(loadError, null, `${fixture}: player failed to load: ${loadError}`);
   await page.evaluate(() => {
-    const player = document.getElementById("player")!;
+    const player = document.getElementById("player") as Player;
     player.removeAttribute("muted");
-    window.__playerReady = false;
-    player.setAttribute("sandbox-origin", "opaque");
+    player.play();
   });
-  await page.waitForFunction(() => window.__playerReady || window.__playerError, {
-    timeout: 60_000,
-  });
-  await page.evaluate(() => (document.getElementById("player") as Player).play());
   await page
     .waitForFunction(() => (document.getElementById("player") as Player)._audioOwner === "parent", {
       timeout: 30_000,

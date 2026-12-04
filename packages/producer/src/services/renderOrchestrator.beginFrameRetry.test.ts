@@ -11,6 +11,8 @@ import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 const { state, RETRY_REACHED } = vi.hoisted(() => ({
   state: {
     attempts: [] as boolean[],
+    workers: [] as number[],
+    workerCount: 1,
     failures: [] as unknown[],
     compileForcesScreenshot: false,
   },
@@ -84,7 +86,7 @@ vi.mock("./render/stages/audioStage.js", () => ({
 }));
 vi.mock("./render/captureCost.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/captureCost.js")>()),
-  resolveRenderWorkerCount: () => 1,
+  resolveRenderWorkerCount: () => state.workerCount,
   runCaptureCalibration: async (input: { forceScreenshot: boolean; probeSession: unknown }) => ({
     calibration: undefined,
     forceScreenshot: input.forceScreenshot,
@@ -94,10 +96,14 @@ vi.mock("./render/captureCost.js", async (importOriginal) => ({
 }));
 vi.mock("./render/stages/captureStreamingStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/stages/captureStreamingStage.js")>()),
-  runCaptureStreamingStage: async (input: { plan: { forceScreenshot: boolean } }) => {
+  runCaptureStreamingStage: async (input: {
+    plan: { forceScreenshot: boolean; workerCount: number };
+  }) => {
     state.attempts.push(input.plan.forceScreenshot);
+    state.workers.push(input.plan.workerCount);
     const failure = state.failures.shift();
     if (failure === undefined) throw new Error(RETRY_REACHED);
+    if (failure instanceof CaptureStageError) throw failure;
     throw new CaptureStageError({ cause: failure, browserConsole: [] });
   },
 }));
@@ -106,6 +112,8 @@ const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const dirs: string[] = [];
 beforeEach(() => {
   state.attempts = [];
+  state.workers = [];
+  state.workerCount = 1;
   state.failures = [];
   state.compileForcesScreenshot = false;
   Object.defineProperty(process, "platform", { value: "linux" });
@@ -151,4 +159,27 @@ it("does not retry a second failure after the screenshot re-render", async () =>
   state.failures = [beginFrameOnlyFailure(), new Error("Runtime.callFunctionOn timed out again")];
   await expect(render()).rejects.toThrow("timed out again");
   expect(state.attempts).toEqual([false, true]);
+});
+
+const memoryStop = () =>
+  new Error(
+    "[Parallel] capture memory limit reached: 4 browsers at 19000 MB of 24576 MB, largest 5000 MB",
+  );
+
+// Guards: a BeginFrame capture stopped for memory losing its one-worker screenshot re-render.
+it("re-renders a BeginFrame attempt stopped for memory with one screenshot worker", async () => {
+  state.workerCount = 4;
+  state.failures = [memoryStop()];
+  await expect(render()).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts).toEqual([false, true]);
+  expect(state.workers).toEqual([4, 1]);
+});
+
+// Guards: a capture the stage already resumed with fewer workers being rendered again from the start.
+it("does not re-render a memory stop the stage already retried with fewer workers", async () => {
+  const stop = new CaptureStageError({ cause: memoryStop(), browserConsole: [] });
+  stop.memoryRetryUsed = true;
+  state.failures = [stop];
+  await expect(render()).rejects.toBe(stop);
+  expect(state.attempts).toEqual([false]);
 });

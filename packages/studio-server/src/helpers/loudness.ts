@@ -462,7 +462,7 @@ export function loudnessMeasureArgs(file: string, tag: MeasuredWindow, stream: n
     `0:a:${stream}`,
     "-vn",
     "-af",
-    "ebur128=peak=true",
+    "ebur128=peak=true:dualmono=true",
     "-f",
     "null",
     "-",

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { copyFileSync, readdirSync, renameSync } from "node:fs";
+import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { removeScratch } from "./removeScratch.js";
 
@@ -53,7 +53,12 @@ function nextStep(
   platform: NodeJS.Platform,
   to: string,
 ) {
-  if (!isWindowsHold(error, platform) || isFilledFolder(to)) return "throw";
+  if (
+    !isWindowsHold(error, platform) ||
+    isFilledFolder(to) ||
+    isFileItsPermissionListForbidsWriting(to)
+  )
+    return "throw";
   if (attempt < BACKOFF_MS.length) return "wait";
   return options.copyFallback ? "copy" : "throw";
 }
@@ -61,6 +66,21 @@ function nextStep(
 function isFilledFolder(path: string): boolean {
   try {
     return readdirSync(path).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isFileItsPermissionListForbidsWriting(path: string): boolean {
+  try {
+    closeSync(openSync(path, "r+", 0o600));
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") return false;
+  }
+  try {
+    return lstatSync(path).isFile();
   } catch {
     return false;
   }

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DomEditOverlay } from "./DomEditOverlay";
 import { RECOMPUTE_INTERVAL_MS } from "./offCanvasIndicatorRefresh";
-import { usePlayerStore } from "../../player/store/playerStore";
+import { liveTime, usePlayerStore } from "../../player/store/playerStore";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -161,7 +161,7 @@ function mountOverlayWithHeadline(initialLeft: number, observerDelayMs = 0): Ove
 }
 
 beforeEach(() => {
-  usePlayerStore.setState({ previewBooted: true });
+  usePlayerStore.setState({ previewBooted: true, isPlaying: false });
 });
 
 describe("off-canvas indicator refresh", () => {
@@ -199,6 +199,51 @@ describe("off-canvas indicator refresh", () => {
         expect(indicator).toBeTruthy();
         expect((indicator!.parentElement as HTMLElement).style.left).not.toEqual(leftBefore);
       });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("hides off-canvas indicators while playing, without recomputing, and draws them again once paused", async () => {
+    const h = mountOverlayWithHeadline(760);
+    try {
+      await untilIndicator(h.host, (indicator) => expect(indicator).toBeTruthy());
+
+      act(() => {
+        usePlayerStore.setState({ isPlaying: true });
+      });
+      await act(async () => {
+        await flushAnimationFrames();
+        await flushAnimationFrames();
+      });
+      // Still off canvas: a recompute while playing would draw it again.
+      expect(h.host.querySelector(INDICATOR)).toBeNull();
+
+      act(() => {
+        usePlayerStore.setState({ isPlaying: false });
+      });
+      await untilIndicator(h.host, (indicator) => expect(indicator).toBeTruthy());
+    } finally {
+      usePlayerStore.setState({ isPlaying: false });
+      h.cleanup();
+    }
+  });
+
+  it("defers off-canvas recomputes during active scrubbing and refreshes after settle", async () => {
+    const h = mountOverlayWithHeadline(760);
+    try {
+      await untilIndicator(h.host, (indicator) => expect(indicator).toBeTruthy());
+
+      act(() => {
+        liveTime.notify(1.2);
+        h.movedElement.style.left = "120px";
+      });
+      await act(async () => {
+        await flushAnimationFrames();
+      });
+      expect(h.host.querySelector(INDICATOR)).toBeTruthy();
+
+      await untilIndicator(h.host, (indicator) => expect(indicator).toBeNull());
     } finally {
       h.cleanup();
     }

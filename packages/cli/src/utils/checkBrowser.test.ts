@@ -280,7 +280,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   type Message = ReturnType<typeof fakeConsoleMessage>;
   const run = async (
     cores: number,
-    helper: "works" | "crashes" | "hangs after crashing" | "never opens" = "works",
+    helper: "works" | "crashes" | "hangs after crashing" | "hangs" | "never opens" = "works",
   ) => {
     vi.mocked(os.availableParallelism).mockReturnValue(cores);
     let helperSeeks = 0;
@@ -313,17 +313,23 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
         return { page, browser, renderReadyTimedOut: false };
       },
     );
-    vi.mocked(seekCompositionTimeline).mockImplementation(async (page, time) => {
-      if (helperPages.has(page) && helper === "crashes" && ++helperSeeks === 2) {
+    const secondHelperSeek: Partial<Record<typeof helper, (page: unknown) => Promise<never>>> = {
+      crashes: async (page) => {
         log(page, "renderer crashed");
         throw new Error("Target closed");
-      }
+      },
       // A crashed puppeteer page emits "error" and leaves the call pending for good.
-      if (helperPages.has(page) && helper === "hangs after crashing" && ++helperSeeks === 2) {
+      "hangs after crashing": (page) => {
         log(page, "renderer crashed");
         errorHandlers.get(page)?.forEach((handler) => handler(new Error("Page crashed!")));
         return new Promise<never>(() => undefined);
-      }
+      },
+      // A seek that waits on a video request which never completes: no error, no answer (#9280).
+      hangs: () => new Promise<never>(() => undefined),
+    };
+    vi.mocked(seekCompositionTimeline).mockImplementation(async (page, time) => {
+      const fail = secondHelperSeek[helper];
+      if (fail && helperPages.has(page) && ++helperSeeks === 2) return fail(page);
       log(page, `seeked to ${time}`);
     });
     const result = await runBrowserCheck(
@@ -361,6 +367,11 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   expect(hung.seekingPages).toBe(2);
   expect(loads(hung.messages)).toHaveLength(1);
   expect(sampled(hung.messages)).toEqual(sampled(serial.messages));
+  // fails without the fix: the first page finished its samples and then waited for good on the helper's.
+  const stuck = await run(4, "hangs");
+  expect(stuck.seekingPages).toBe(2);
+  expect(loads(stuck.messages)).toHaveLength(1);
+  expect(sampled(stuck.messages)).toEqual(sampled(serial.messages));
   const unopened = await run(4, "never opens");
   expect(unopened.pages).toHaveLength(2);
   expect(unopened.seekingPages).toBe(1);
@@ -1289,6 +1300,51 @@ describe("keepBrokenImageAborts", () => {
       );
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("passes the check server URL when rechecking network-changed requests", async () => {
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "true");
+    mountCanvasFixture("");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const ok =
+        String(input) === "http://127.0.0.1:3000/assets/clip.mp4" &&
+        headers.get("referer") === "http://127.0.0.1:3000/";
+      return new Response("x", { status: ok ? 206 : 403 });
+    });
+    const page = fakePage();
+    page.on = vi.fn((event: string, handler: (request: unknown) => void) => {
+      if (event !== "requestfailed") return;
+      for (const url of [
+        "http://127.0.0.1:3000/assets/clip.mp4",
+        "http://127.0.0.1:49999/other.mp4",
+      ]) {
+        handler({
+          url: () => url,
+          failure: () => ({ errorText: "net::ERR_NETWORK_CHANGED" }),
+          resourceType: () => "media",
+        });
+      }
+    });
+    installSessionMock(page);
+    try {
+      const result = await runBrowserCheck(
+        PROJECT,
+        { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false },
+        { kind: "none" },
+        runAuditGrid,
+      );
+      const failed = result.runtimeFindings.filter((finding) => finding.code === "request_failed");
+      expect(failed.map((finding) => finding.message)).toEqual([
+        "Failed to load other.mp4: net::ERR_NETWORK_CHANGED",
+      ]);
+      expect(fetchSpy.mock.calls.map(([input]) => String(input))).toEqual([
+        "http://127.0.0.1:3000/assets/clip.mp4",
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 });

@@ -35,7 +35,7 @@ import {
   resolveRenderWorkDirPrefix,
   type RenderJob,
 } from "../renderOrchestrator.js";
-import { FFMPEG, HAS_FFMPEG } from "./frameLevelsTestFixtures.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -601,7 +601,7 @@ function expectWindowing(testCase: Case, windowed: Run, full: Run): void {
   }
 }
 
-describe.skipIf(!HAS_FFMPEG)("windowed source-video frames — real render", () => {
+describe.skipIf(NO_FFMPEG)("windowed source-video frames — real render", () => {
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), "hf-windowed-frames-"));
     mkdirSync(join(root, "assets"), { recursive: true });

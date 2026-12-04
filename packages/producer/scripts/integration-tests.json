@@ -54,6 +54,7 @@
   "src/services/render/blurDifferential.once.integration.test.ts",
   "src/services/render/blurDifferential.stateful.integration.test.ts",
   "src/services/render/chromaSubsampling.integration.test.ts",
+  "src/services/render/commitAfterValidate.integration.test.ts",
   "src/services/render/deliveryRender.integration.test.ts",
   "src/services/render/firstFrameStartingState.integration.test.ts",
   "src/services/render/hlsRender.integration.test.ts",
@@ -75,5 +76,7 @@
   "src/services/render/deferredVideoFrames.integration.test.ts",
   "src/services/render/stages/extractVideosStage.integration.test.ts",
   "src/services/render/stages/runtimeAudio.integration.test.ts",
-  "src/services/render/videoShownBoxes.integration.test.ts"
+  "src/services/render/stages/videoAudioProbe.test.ts",
+  "src/services/render/videoShownBoxes.integration.test.ts",
+  "src/services/render/captureEncoderPriority.integration.test.ts"
 ]
