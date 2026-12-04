@@ -1748,6 +1748,12 @@ Each snapshot is a 1920×1080 PNG taken by bundling the project, serving it,
 launching headless Chrome, and seeking. Useful for visual verification while
 an agent builds, for example a [product or website video](/guides/product-launch-video).
 
+On Windows with Smart App Control (or an App Control policy) on, Windows can refuse to load the
+unsigned native library of [sharp](https://sharp.pixelplumbing.com/), which `snapshot` uses for its
+contact sheets. The frame PNGs are still written. The contact sheet and the `--against` pair sheets
+are skipped with a warning that names App Control. Smart App Control can't allow a single file, and
+signing the library is up to sharp.
+
 ### `keyframes`
 
 Show the GSAP, CSS, and Anime.js keyframes actually detected in a composition —
