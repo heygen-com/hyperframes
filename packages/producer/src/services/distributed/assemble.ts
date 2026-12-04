@@ -65,6 +65,7 @@ import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { validatePlanV2MaterializedTarget } from "./planV2.js";
 import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 
 /**
  * Result of {@link assemble}. `fileSize` reflects the final file on disk
@@ -148,11 +149,14 @@ export async function assemble(
      * stream-copy paths don't exhibit the same avg-frame-rate drift.
      */
     cfr?: boolean;
+    /** Each chunk's reported `captureMode`, in chunk order; a chunk that reported none may be null. */
+    chunkCaptureModes?: readonly (string | null | undefined)[];
   },
 ): Promise<AssembleResult> {
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
+  assertChunksShareCaptureMode(options?.chunkCaptureModes);
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();
@@ -233,6 +237,14 @@ export async function assemble(
     framesEncoded: plan.totalFrames,
     fileSize,
   };
+}
+
+/** Frames captured in different modes do not match, so one output never joins them. */
+export function assertChunksShareCaptureMode(
+  modes: readonly (string | null | undefined)[] = [],
+): void {
+  const reported = new Set(modes.filter((mode) => typeof mode === "string"));
+  if (reported.size > 1) throw new MixedCaptureModesError([...reported]);
 }
 
 function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {

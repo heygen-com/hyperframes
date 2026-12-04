@@ -40,7 +40,13 @@ import {
 import * as audioPadTrim from "../render/audioPadTrim.js";
 import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
-import { assemble, cfrEncodeArgs, cfrRateControlArgs } from "./assemble.js";
+import {
+  assemble,
+  assertChunksShareCaptureMode,
+  cfrEncodeArgs,
+  cfrRateControlArgs,
+} from "./assemble.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import type { DistributedFormat } from "./shared.js";
 import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
@@ -323,8 +329,31 @@ function diskKb(path: string): number {
   return Number(spawnSync("du", ["-sk", path]).stdout.toString().split("\t")[0]);
 }
 
+describe("assertChunksShareCaptureMode", () => {
+  it("passes chunks that share a mode, ignoring chunks that reported none", () => {
+    expect(() =>
+      assertChunksShareCaptureMode(["beginframe", null, undefined, "beginframe"]),
+    ).not.toThrow();
+  });
+
+  it("refuses chunks captured in different modes", () => {
+    expect(() => assertChunksShareCaptureMode(["beginframe", "screenshot"])).toThrow(
+      MixedCaptureModesError,
+    );
+  });
+});
+
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
+
+  it("refuses chunks captured in different modes before it reads anything", async () => {
+    const missingPlanDir = join(runRoot, "no-plan-here");
+    await expect(
+      assemble(missingPlanDir, ["a.mp4", "b.mp4"], null, join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toThrow(MixedCaptureModesError);
+  });
 
   it.skipIf(NO_FFMPEG)("rejects a WAV file in place of the planned M4A sidecar", async () => {
     const { planDir, chunkPaths, audioPath } = buildAudioFixture();

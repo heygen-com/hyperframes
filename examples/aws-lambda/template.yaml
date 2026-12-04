@@ -447,6 +447,7 @@ Resources:
                             ChunkIndex.$: "$.Payload.ChunkIndex"
                             Sha256.$: "$.Payload.Sha256"
                             FramesEncoded.$: "$.Payload.FramesEncoded"
+                            CaptureMode.$: "$.Payload.CaptureMode"
                             DurationMs.$: "$.Payload.DurationMs"
                           Retry:
                             - ErrorEquals:
@@ -558,6 +559,7 @@ Resources:
                 PlanV2ArtifactS3Prefix.$: "$.Plan.PlanV2ArtifactS3Prefix"
                 PlanHash.$: "$.Plan.PlanHash"
                 ChunkS3Uris.$: "$.Render.Chunks[*].ChunkS3Uri"
+                ChunkCaptureModes.$: "$.Render.Chunks[*].CaptureMode"
                 AudioS3Uri.$: "$.Render.Audio.AudioS3Uri"
                 OutputS3Uri.$: "$.OutputS3Uri"
                 Format.$: "$.Plan.Format"
@@ -577,6 +579,7 @@ Resources:
                   - PLAN_V2_INTEGRITY_UNRECOVERABLE
                   - PlanV2IntegrityError
                   - PLAN_ARTIFACT_DIGEST_MISMATCH
+                  - MixedCaptureModesError
                   - ChromeBinaryUnavailableError
                 MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]

@@ -631,10 +631,15 @@ describe("handler dispatch", () => {
     );
     if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
       throw new Error("expected v2");
-    const assemble = (chunkS3Uris: string[], audioS3Uri: string | null = null) =>
+    const assemble = (
+      chunkS3Uris: string[],
+      audioS3Uri: string | null = null,
+      chunkCaptureModes?: (string | null)[],
+    ) =>
       handler(
         {
           Action: "assemble",
+          ChunkCaptureModes: chunkCaptureModes,
           PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
           PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
           PlanHash: planned.PlanHash,
@@ -673,6 +678,20 @@ describe("handler dispatch", () => {
         delete process.env.HYPERFRAMES_LAMBDA_RESERVED_CONCURRENCY;
       }
     }
+  });
+
+  it("refuses, without reading a chunk, to assemble chunks captured in different modes", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    await expect(assemble(chunks, null, ["beginframe", "screenshot"])).rejects.toMatchObject({
+      name: "MixedCaptureModesError",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
   });
 
   it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)(

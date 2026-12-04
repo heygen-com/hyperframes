@@ -111,11 +111,13 @@ export {
 // ── Assemble (Activity C) ───────────────────────────────────────────────────
 export {
   assemble,
+  assertChunksShareCaptureMode,
   chunksAreStitchedMp4,
   stitchesSeparateAudio,
   type AssembleChunkPaths,
   type AssembleResult,
 } from "./services/distributed/assemble.js";
+export { MixedCaptureModesError } from "./services/render/perfSummary.js";
 export { muxChunkWithAudio } from "./services/distributed/chunkAudio.js";
 export {
   buildStitchedHeader,

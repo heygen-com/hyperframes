@@ -92,6 +92,8 @@ export interface AssembleEvent {
   Action: "assemble";
   /** GCS URIs of every chunk, ordered by chunk index. Length must equal `chunkCount`. */
   ChunkGcsUris: string[];
+  /** Each chunk's reported `CaptureMode`, ordered by chunk index; chunks of different modes are never joined. */
+  ChunkCaptureModes?: (string | null)[];
   /** Final output GCS URI (`gs://bucket/key.mp4`). */
   OutputGcsUri: string;
   /** Output container format; drives file vs frame-dir handling. */

@@ -25,6 +25,7 @@ import { Storage } from "@google-cloud/storage";
 import { Hono } from "hono";
 import {
   assemble,
+  assertChunksShareCaptureMode,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -403,6 +404,7 @@ async function handleAssemble(
   event: AssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
+  assertChunksShareCaptureMode(event.ChunkCaptureModes);
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -684,6 +686,7 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "FONT_FETCH_FAILED",
   "ChromeBinaryUnavailableError",
   "ImageMissingFromFrameError",
+  "MixedCaptureModesError",
 ]);
 
 /**

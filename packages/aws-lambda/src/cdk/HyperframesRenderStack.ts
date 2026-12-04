@@ -272,6 +272,7 @@ export class HyperframesRenderStack extends Construct {
       "PlanV2IntegrityError",
       "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED",
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
+      "MixedCaptureModesError",
       "ChromeBinaryUnavailableError",
     ];
 
@@ -345,6 +346,7 @@ export class HyperframesRenderStack extends Construct {
         "ChunkIndex.$": "$.Payload.ChunkIndex",
         "Sha256.$": "$.Payload.Sha256",
         "FramesEncoded.$": "$.Payload.FramesEncoded",
+        "CaptureMode.$": "$.Payload.CaptureMode",
         "DurationMs.$": "$.Payload.DurationMs",
       },
     });
@@ -384,6 +386,7 @@ export class HyperframesRenderStack extends Construct {
         "PlanV2ArtifactS3Prefix.$": "$.Plan.PlanV2ArtifactS3Prefix",
         "PlanHash.$": "$.Plan.PlanHash",
         "ChunkS3Uris.$": "$.Render.Chunks[*].ChunkS3Uri",
+        "ChunkCaptureModes.$": "$.Render.Chunks[*].CaptureMode",
         "AudioS3Uri.$": "$.Render.Audio.AudioS3Uri",
         "OutputS3Uri.$": "$.OutputS3Uri",
         "Format.$": "$.Plan.Format",

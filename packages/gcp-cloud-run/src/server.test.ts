@@ -429,6 +429,29 @@ describe("createApp HTTP mapping", () => {
     expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
+  it("refuses, without retry, to assemble chunks captured in different modes", async () => {
+    const gcs = new FakeGcs();
+    const res = await createApp(depsWith(gcs)).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+        PlanHash: PLAN_HASH,
+        ChunkGcsUris: ["gs://b/renders/r1/chunk-0.mp4", "gs://b/renders/r1/chunk-1.mp4"],
+        ChunkCaptureModes: ["beginframe", "screenshot"],
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "MixedCaptureModesError" });
+    expect(gcs.ops).toEqual([]);
+  });
+
   it("does not retry a chunk whose frame shows an image that never arrived", async () => {
     const gcs = new FakeGcs();
     await seedProjectTar(gcs, planBody.ProjectGcsUri);

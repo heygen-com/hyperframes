@@ -18,6 +18,7 @@ import { GetAccountSettingsCommand, InvokeCommand, LambdaClient } from "@aws-sdk
 import { S3Client } from "@aws-sdk/client-s3";
 import {
   assemble,
+  assertChunksShareCaptureMode,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
@@ -655,6 +656,7 @@ async function handleAssemble(
   event: AssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
+  assertChunksShareCaptureMode(event.ChunkCaptureModes);
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;

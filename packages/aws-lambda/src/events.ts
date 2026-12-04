@@ -120,6 +120,8 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
+  /** Each chunk's reported `CaptureMode`, ordered by chunk index; chunks of different modes are never joined. */
+  ChunkCaptureModes?: (string | null)[];
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
   PlanV2ArtifactS3Prefix: string;

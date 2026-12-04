@@ -54,6 +54,12 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
     expect(source).not.toContain("PlanProtocol: v1");
   });
 
+  it("hands assemble every chunk's reported capture mode, in chunk order", () => {
+    expect(requestBody("assemble")).toMatchObject({ ChunkCaptureModes: "${chunkModes}" });
+    expect(source).toContain('chunkModes[idx]: ${map.get(chunkResp.body, "CaptureMode")}');
+    expect(source).toContain("shared: [chunkUris, chunkModes, chunkResults]");
+  });
+
   it("validates the v2 plan response before fan-out", () => {
     const validation = JSON.stringify(namedStep("validatePlanResult"));
     expect(validation).toContain("PlanV2ManifestGcsUri");

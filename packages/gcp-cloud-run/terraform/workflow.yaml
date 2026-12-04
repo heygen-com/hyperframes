@@ -72,6 +72,7 @@ main:
         assign:
           - chunkIndexes: []
           - chunkUris: []
+          - chunkModes: []
           - chunkResults: []
 
     - fillLists:
@@ -83,11 +84,12 @@ main:
                 assign:
                   - chunkIndexes: ${list.concat(chunkIndexes, i)}
                   - chunkUris: ${list.concat(chunkUris, "")}
+                  - chunkModes: ${list.concat(chunkModes, null)}
                   - chunkResults: ${list.concat(chunkResults, "")}
 
     - renderChunks:
         parallel:
-          shared: [chunkUris, chunkResults]
+          shared: [chunkUris, chunkModes, chunkResults]
           concurrency_limit: ${math.min(chunkCount, 20)}
           for:
             value: idx
@@ -122,6 +124,7 @@ main:
               - storeChunk:
                   assign:
                     - chunkUris[idx]: ${chunkResp.body.ChunkGcsUri}
+                    - chunkModes[idx]: ${map.get(chunkResp.body, "CaptureMode")}
                     - chunkResults[idx]: ${chunkResp.body}
 
     - assemble:
@@ -140,6 +143,7 @@ main:
               PlanV2ArtifactGcsPrefix: ${planResult.PlanV2ArtifactGcsPrefix}
               PlanHash: ${planResult.PlanHash}
               ChunkGcsUris: ${chunkUris}
+              ChunkCaptureModes: ${chunkModes}
               AudioGcsUri: null
               OutputGcsUri: ${outputGcsUri}
               Format: ${planResult.Format}
