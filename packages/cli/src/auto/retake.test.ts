@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { JsonObject } from "./json.js";
 import { spansOf } from "./nextPick.js";
-import { fittedRow, retakeRows } from "./retake.js";
+import { fittedRow, heldSpans, retakeRows } from "./retake.js";
 
 const moments = [
   {
@@ -86,4 +86,18 @@ it("moves a row off a taken start and keeps it within the effect's lengths and t
     start: expect.closeTo(40.3, 5),
   });
   expect(fittedRow(row, { min: 2, max: 4 }, { start: 35, end: 41.5 }, new Set())).toBeNull();
+});
+
+it("keeps a part still being fitted holding its seconds, and frees what is gone or left out", () => {
+  const live = [{ id: "p30", start: 3, end: 6.5 }];
+  const rows = [
+    { id: "p30", start: 3, end: 6 },
+    { id: "p80", start: 8, end: 11 },
+    { id: "p120", start: 12, end: 15 },
+    { id: "p160", start: 16, end: 18 },
+  ];
+  expect(heldSpans(live, rows, new Set(["p120", "p160"]))).toEqual([
+    { start: 3, end: 6.5 },
+    { start: 8, end: 11 },
+  ]);
 });

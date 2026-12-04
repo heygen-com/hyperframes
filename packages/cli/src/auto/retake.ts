@@ -78,6 +78,17 @@ const freeAround = (gone: Span, busy: Span[], seconds: number): Span => ({
   end: Math.min(seconds, ...busy.filter((b) => b.start >= gone.end - 1e-3).map((b) => b.start)),
 });
 
+/** The seconds taken: each effect on screen, and each part still being fitted, at its planned seconds. */
+export function heldSpans(
+  live: (Span & { id: string })[],
+  rows: (Span & { id: string })[],
+  freed: Set<string>,
+): Span[] {
+  const shown = live.filter((p) => !freed.has(p.id));
+  const fitting = rows.filter((row) => !freed.has(row.id) && !shown.some((p) => p.id === row.id));
+  return [...shown, ...fitting].map(({ start, end }) => ({ start, end }));
+}
+
 async function placedRow(work: Work, row: JsonObject): Promise<Placed | null> {
   try {
     return (await placements([row], work)).made[0] ?? null;
@@ -87,7 +98,11 @@ async function placedRow(work: Work, row: JsonObject): Promise<Placed | null> {
 }
 
 /** For each gone effect, one in its stead added as a part of its own: the fit inputs written, as [part number, file]. */
-export async function retakesOf(work: Work, goneIds: string[]): Promise<[number, string][]> {
+export async function retakesOf(
+  work: Work,
+  goneIds: string[],
+  leftOut: Set<string> = new Set(),
+): Promise<[number, string][]> {
   const parts = await partsOfWork(work);
   const gone = parts.flat().filter((row) => goneIds.includes(row.id));
   if (!gone.length) return [];
@@ -97,9 +112,8 @@ export async function retakesOf(work: Work, goneIds: string[]): Promise<[number,
   const moments = await pickedMoments(work);
   const plan = objectOf(await work.json("plan.json").catch(() => ({})));
   const spares = listOf(plan.spares).filter(isObject);
-  const busy: Span[] = (await layHere(work)).live
-    .map((one) => one.p)
-    .filter((p) => !goneIds.includes(p.id));
+  const live = (await layHere(work)).live.map((one) => one.p);
+  const busy = heldSpans(live, parts.flat(), new Set([...goneIds, ...leftOut]));
   const tried = new Set(parts.flat().map((row) => row.effect));
   const books = await fitBookOf(work);
   const out: [number, string][] = [];

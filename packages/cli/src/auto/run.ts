@@ -285,10 +285,10 @@ async function runSteps(
         finished.get(partRows[n]?.[0]?.id ?? "")?.();
       }
     };
-    await Promise.all(asks.map(fitPart));
     const retaken = new Set<string>();
-    for (let wave = 0; wave < RETAKE_WAVES; wave += 1) {
-      const gone = [
+    let retaking: Promise<unknown> = Promise.resolve();
+    const gone = () =>
+      [
         ...[...left].filter(
           ([, why]) => why === SKIPPED || why.startsWith(PASSED) || why.startsWith(NOT_WRITTEN),
         ),
@@ -296,11 +296,25 @@ async function runSteps(
       ]
         .map(([id]) => id)
         .filter((id) => !retaken.has(id));
-      for (const id of gone) retaken.add(id);
-      const retakes = await retakesOf(work, gone).catch(() => []);
-      if (!retakes.length) break;
-      await Promise.all(retakes.map(([k, file]) => fitPart(file, k - 1)));
-    }
+    const fitThenRetake = async (
+      file: Promise<string> | string,
+      n: number,
+      wave = 0,
+    ): Promise<void> => {
+      await fitPart(file, n);
+      if (wave >= RETAKE_WAVES) return;
+      const next = retaking.then(async () => {
+        const ids = gone();
+        for (const id of ids) retaken.add(id);
+        if (!ids.length) return [];
+        const out = new Set([...left.keys(), ...skipped.map((one) => one.id)]);
+        return retakesOf(work, ids, out).catch(() => []);
+      });
+      retaking = next;
+      const retakes = await next;
+      await Promise.all(retakes.map(([k, f]) => fitThenRetake(f, k - 1, wave + 1)));
+    };
+    await Promise.all(asks.map((file, n) => fitThenRetake(file, n)));
 
     if (waits.length)
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
