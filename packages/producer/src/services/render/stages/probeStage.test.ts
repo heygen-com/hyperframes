@@ -407,6 +407,17 @@ describe("hasRuntimeMediaChanges", () => {
     expect(hasRuntimeMediaChanges(html)).toBe(true);
   });
 
+  it("detects a src write after the loop variable is reassigned", () => {
+    const html = `<div class="card"><video src="a.mp4" data-start="0" data-duration="2"></video></div>
+      <script>
+        document.querySelectorAll(".card").forEach((el) => {
+          el = el.querySelector("video");
+          el.src = "b.mp4";
+        });
+      </script>`;
+    expect(hasRuntimeMediaChanges(html)).toBe(true);
+  });
+
   it("returns false when the loop writes no media src", () => {
     const html = `<video data-clip src="video-a.mp4"></video>
       <script>

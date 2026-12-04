@@ -165,6 +165,43 @@ describe("extractMediaSrcMutations", () => {
     const script = `document.querySelectorAll("[data-clip]").forEach((el) => { const el = findClip(); el.src = "clip-b.mp4"; });`;
     expect(extractMediaSrcMutations(script)).toEqual([]);
   });
+
+  it.each([
+    {
+      label: "a reassigned loop variable",
+      script: `document.querySelectorAll(".card").forEach((el) => { el = el.querySelector("video"); el.src = "b.mp4"; });`,
+    },
+    {
+      label: "a loop variable reassigned to a non-DOM value",
+      script: `document.querySelectorAll("video").forEach((el) => { el = new Image(); el.src = "b.mp4"; });`,
+    },
+    {
+      label: "an inner parameter with the loop variable's name",
+      script: `document.querySelectorAll("video").forEach((el) => { [1].map((el) => { el.src = "b.mp4"; }); });`,
+    },
+    {
+      label: "an inner let shadowing the loop variable",
+      script: `document.querySelectorAll("video").forEach((el) => { { let el; el.src = "b.mp4"; } });`,
+    },
+    {
+      label: "a reassigned for-of variable",
+      script: `for (let el of document.querySelectorAll("video")) { el = el.querySelector("source"); el.src = "b.mp4"; }`,
+    },
+    {
+      label: "a write on the NodeList itself",
+      script: `const v = document.querySelectorAll("video"); v.src = "b.mp4";`,
+    },
+  ])("does not resolve a src write through $label", ({ script }) => {
+    expect(extractMediaSrcMutations(script)).toEqual([]);
+    expect(hasUntracedSrcWrite(script)).toBe(true);
+  });
+
+  it("resolves a closure over an unassigned loop variable", () => {
+    const script = `document.querySelectorAll("video").forEach((el) => { const swap = () => { el.src = "b.mp4"; }; swap(); });`;
+    expect(extractMediaSrcMutations(script).map((mutation) => mutation.selector)).toEqual([
+      "video",
+    ]);
+  });
 });
 
 describe("hasUntracedSrcWrite", () => {
