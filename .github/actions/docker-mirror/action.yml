@@ -1,0 +1,18 @@
+name: Docker builds through Google's mirror
+description: >-
+  Build with the runner's own Docker daemon (no BuildKit image to pull per job) and
+  pull docker.io images through mirror.gcr.io. Its containerd image store takes
+  type=gha cache like a BuildKit container does.
+
+runs:
+  using: composite
+  steps:
+    - name: Pull docker.io images through mirror.gcr.io
+      shell: bash
+      run: |
+        # Docker Hub rate-limits anonymous pulls from shared runners.
+        conf=/etc/docker/daemon.json
+        current=$(sudo cat "$conf" 2>/dev/null || echo '{}')
+        jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' <<<"$current" | sudo tee "$conf" >/dev/null
+        sudo systemctl restart docker
+        docker info --format 'mirrors={{json .RegistryConfig.Mirrors}} store={{json .DriverStatus}}'
