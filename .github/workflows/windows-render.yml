@@ -19,19 +19,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: as-is
-          - variant: reverse
-            order: reverse
-          - variant: nocache
-            nocache: "1"
-          - variant: warm
-            warm: "1"
+          - variant: lane-a
+          - variant: lane-b
+          - variant: lane-c
     steps:
-      - name: Disable Defender real-time monitoring
+      - name: Disable Windows Defender real-time monitoring and update its signatures now
         shell: pwsh
         continue-on-error: true
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
+        timeout-minutes: 3
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          try { Update-MpSignature -ErrorAction Stop } catch { "::warning::signatures not updated: $_" }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
       - name: Install FFmpeg
         uses: ./.github/actions/install-ffmpeg-windows
       - name: Set FFMPEG_BIN for bun install
@@ -51,22 +52,22 @@ jobs:
         run: |
           bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
           bun run --cwd packages/core build
-          bun run --filter @hyperframes/inspector build
-      - name: Loop the agent-mode test under load
+      - uses: ./.github/actions/opencv-test-cache
+      - shell: pwsh
+        run: bun run --filter @hyperframes/inspector build
+      - name: Prepare browser for process tests
         shell: pwsh
-        env:
-          HF_PROBE_ORDER: ${{ matrix.order }}
-          HF_PROBE_NOCACHE: ${{ matrix.nocache }}
-          HF_PROBE_WARM: ${{ matrix.warm }}
+        run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
+      - name: Run the engine-cli-2 lane twice
+        shell: pwsh
+        timeout-minutes: 40
         run: |
-          $burn = 1..3 | ForEach-Object { Start-Job { $x = 0; while ($true) { $x++ } } }
-          for ($i = 1; $i -le 6; $i++) {
-            $out = bun run --cwd packages/cli test -- src/cli.agentMode.test.ts --reporter=verbose 2>&1 | Out-String
+          for ($i = 1; $i -le 2; $i++) {
+            $out = ./scripts/ci/run-with-deadline.ps1 -Minutes 18 -Command 'bun run --filter @hyperframes/engine --filter @hyperframes/cli test -- --maxWorkers=2 --reporter=verbose --shard=2/3' 2>&1 | Out-String
             $lines = $out -split "`n"
-            $slow = $lines | Where-Object { $_ -match "PROBE .*--help ms=(\d+)" -and [int]$Matches[1] -gt 5000 }
-            "=== iteration ${i}: help spawns over 5 s: $(@($slow).Count)"
-            $slow | ForEach-Object { "  $_" }
-            $lines | Where-Object { $_ -match "Tests\s+\d" } | ForEach-Object { "  $_" }
-            $lines | Where-Object { $_ -match "PROBE .*--help" } | Select-Object -First 7 | ForEach-Object { "  first: $_" }
+            "=== lane run ${i}"
+            $lines | Where-Object { $_ -match "PROBE .*signal=SIGTERM" } | ForEach-Object { "  HUNG $_" }
+            $lines | Where-Object { $_ -match "PROBE .*--help ms=(\d+)" -and [int]$Matches[1] -gt 5000 } | ForEach-Object { "  SLOW $_" }
+            $lines | Where-Object { $_ -match "PROBE .*--help" } | Select-Object -First 6 | ForEach-Object { "  first: $_" }
+            $lines | Where-Object { $_ -match "Tests\s+\d|FAIL " } | Select-Object -First 12 | ForEach-Object { "  $_" }
           }
-          $burn | Stop-Job; $burn | Remove-Job
