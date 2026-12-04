@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { CommandDef } from "citty";
 import { expect, it, vi } from "vitest";
 import { showUsage } from "../help.js";
 
@@ -12,7 +13,7 @@ vi.mock("../utils/harnessUsage.js", async (original) => {
 });
 
 it("`usage --help` leaves the harness reader, and the parsers it compiles as it loads, unloaded", async () => {
-  const { default: usage } = await import("./usage.js");
+  const usage = (await import("./usage.js")).default as CommandDef;
   let help = "";
   await showUsage(usage, { meta: { name: "hyperframes" } }, (text) => (help += text));
   expect(help).toContain("USAGE");

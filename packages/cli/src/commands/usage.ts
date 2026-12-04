@@ -22,7 +22,6 @@ export default defineCommand({
   },
   async run({ args }) {
     const harness = args.harness ?? detectHarness();
-    // Loaded here: it compiles its parsers as it loads, which `usage --help` has no use for.
     const { readHarnessUsage } = await import("../utils/harnessUsage.js");
     const usage = await readHarnessUsage(harness);
     if (args.json) console.log(JSON.stringify(usage));
