@@ -384,7 +384,7 @@ describe("assemble()", () => {
   );
 
   it.skipIf(NO_FFMPEG)(
-    "cleans private staging after a failed concat without deleting existing scratch data",
+    "cleans private staging after a failed join without deleting existing scratch data",
     async () => {
       const chunks: ChunkSliceJson[] = [
         { index: 0, startFrame: 0, endFrame: 5 },
@@ -400,7 +400,7 @@ describe("assemble()", () => {
       writeFileSync(sentinel, "unrelated data");
       await expect(
         assemble(planDir, [invalidChunk, invalidChunk], null, outputPath),
-      ).rejects.toThrow("concat-copy failed");
+      ).rejects.toThrow("could not read chunk 0's colour tags");
       expect(readFileSync(sentinel, "utf8")).toBe("unrelated data");
       expect(
         readdirSync(planDir).filter((name) => name.startsWith("failed.mp4.assemble-work-")),
@@ -411,7 +411,7 @@ describe("assemble()", () => {
   );
 
   // fails without the fix: the line break ended the entry and ffmpeg read the rest as list lines.
-  it.skipIf(process.platform === "win32")(
+  it.skipIf(process.platform === "win32" || NO_FFMPEG)(
     "refuses chunk paths whose folder name holds a line break",
     async () => {
       const chunks: ChunkSliceJson[] = [
@@ -422,7 +422,7 @@ describe("assemble()", () => {
       const folder = join(planDir, "chunks\nfile 'other.mov'\n#");
       mkdirSync(folder);
       const chunkPaths = ["0.mp4", "1.mp4"].map((name) => join(folder, name));
-      for (const path of chunkPaths) writeFileSync(path, "not a video");
+      for (const path of chunkPaths) makeMp4Chunk(path, 5);
       await expect(assemble(planDir, chunkPaths, null, join(planDir, "out.mp4"))).rejects.toThrow(
         "line break or NUL",
       );
@@ -958,6 +958,32 @@ describe("assemble()", () => {
         assemble(planDir, [tagged, untagged], null, join(planDir, "output.webm")),
       ).rejects.toThrow(/chunk 1 is colour-tagged/);
       expect(existsSync(join(planDir, "output.webm"))).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "refuses to join when a chunk's colour tags cannot be read, naming the chunk",
+    async () => {
+      const chunks: ChunkSliceJson[] = [
+        { index: 0, startFrame: 0, endFrame: 5 },
+        { index: 1, startFrame: 5, endFrame: 10 },
+        { index: 2, startFrame: 10, endFrame: 15 },
+      ];
+      const planDir = buildPlanDir("webm", chunks, 15, false);
+      const unreadable = join(planDir, "chunk-0.webm");
+      const tagged = join(planDir, "chunk-1.webm");
+      const untagged = join(planDir, "chunk-2.webm");
+      writeFileSync(unreadable, "not a video");
+      const bt709 = ["-colorspace:v", "bt709", "-color_primaries:v", "bt709"];
+      makeTaggedChunk(tagged, 5, "webm", [...bt709, "-color_trc:v", "bt709", "-color_range", "tv"]);
+      makeTaggedChunk(untagged, 5, "webm");
+
+      const outputPath = join(planDir, "output.webm");
+      await expect(
+        assemble(planDir, [unreadable, tagged, untagged], null, outputPath),
+      ).rejects.toThrow(/could not read chunk 0's colour tags/);
+      expect(existsSync(outputPath)).toBe(false);
     },
     TIMEOUT_MS,
   );
