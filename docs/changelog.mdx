@@ -9,6 +9,20 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.13"
+  description="Released - 2026-12-04"
+  tags={["Release", "Core"]}
+>
+Renders with colour-graded images no longer slow down once a graded shot ends. Every frame after it used to keep paying for the grade.
+
+## Fixes
+
+- **Core:** A graded image whose shot has ended stops costing every later frame ([9a07c95bb](https://github.com/heygen-com/hyperframes/commit/9a07c95bb926b07d9652e390684e47f61b6f7a47), [#9368](https://github.com/heygen-com/hyperframes/pull/9368)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.12...v0.10.13).
+</Update>
+
+<Update
   label="HyperFrames v0.10.12"
   description="Released - 2026-12-04"
   tags={["Release", "Engine", "CLI", "Lint"]}
