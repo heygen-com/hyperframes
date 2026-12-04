@@ -116,11 +116,11 @@ async function trackedFor(
 }
 
 /** A template's own caption track (a "captions" switch, or burned-in words) is off: the video has its own captions. */
-function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
+export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
   const defaults = defaultsOf(template) ?? {};
   const out = { ...params };
   if (typeof defaults.captions === "boolean") out.captions = false;
-  if (Array.isArray(defaults.words) && /burned-in captions/i.test(template)) out.words = [];
+  if (/burned-in captions/i.test(template)) out.words = [];
   return out;
 }
 
