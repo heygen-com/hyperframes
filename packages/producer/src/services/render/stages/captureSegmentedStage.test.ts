@@ -892,6 +892,7 @@ describe("runCaptureSegmentedStage", () => {
       },
     });
     expect([...observedModes.frames]).toEqual(["drawelement"]);
+    expect([...observedModes.launches]).toEqual(["screenshot"]);
   });
 
   it("never joins a fresh segment to resumed segments captured in another mode", async () => {

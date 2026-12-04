@@ -87,8 +87,7 @@ export interface SegmentPlanHashInput {
   motionBlur: string;
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
-  captureMode: "screenshot" | "beginframe";
-  /** The plan forces screenshot capture, as the retry after a drawElement or mixed-mode failure does. */
+  requestedDrawElement: boolean;
   forcedScreenshot: boolean;
 }
 
@@ -114,7 +113,7 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
     input.motionBlur,
     input.pageMotionBlur ?? "",
     input.captureQuality === undefined ? "" : String(input.captureQuality),
-    input.captureMode,
+    input.requestedDrawElement ? "drawelement" : "",
     input.forcedScreenshot ? "forced-screenshot" : "",
   ];
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");

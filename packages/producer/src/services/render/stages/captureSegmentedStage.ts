@@ -308,7 +308,7 @@ async function captureSegmentToEncoder(
     if (!encodeResult.success) {
       throw encoderFailureError(`Segment ${segment.index} encode failed`, encodeResult);
     }
-    ctx.observedModes?.frame(ctx.session.captureMode);
+    ctx.observedModes?.frame(ctx.session.captureMode, ctx.session.launchCaptureMode);
     ctx.onSegmentComplete?.({
       index: segment.index,
       startFrame: segment.startFrame,
@@ -705,7 +705,10 @@ export async function runCaptureSegmentedStage(
   };
   // Resumed segments are part of the output, so their mode labels it as fresh frames do.
   if (skip.size > 0 && input.resumedModes)
-    input.observedModes?.frame(input.resumedModes.captureMode);
+    input.observedModes?.frame(
+      input.resumedModes.captureMode,
+      input.resumedModes.launchCaptureMode,
+    );
   const queue = createSegmentQueue(pending);
   // Built from the plan, not from completion order: workers finish out of
   // order, so the concat list must not depend on who finished when.
