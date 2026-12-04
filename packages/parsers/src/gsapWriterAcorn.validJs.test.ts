@@ -345,6 +345,41 @@ describe("GSAP writer keeps valid timelines valid", () => {
     expect(vars).toEqual({ motionPath: { path: [] }, x: 100, y: 50 });
   });
 
+  it("keeps a callback and a value under computed keys that name themselves when it converts a tween to keyframes", () => {
+    const script = `${timeline}const onComplete = "onComplete";\nconst opacity = "opacity";\nlet done = 0;\ntl.to("#a", { x: 100, [opacity]: 0.35, [onComplete]: () => done++, duration: 1 }, 0);`;
+    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
+    const [[, , vars]] = timelineCalls(out) as [
+      [string, string, { onComplete?: unknown; keyframes: Record<string, { opacity?: unknown }> }],
+    ];
+    expect(typeof vars.onComplete).toBe("function");
+    expect(vars.keyframes["100%"]?.opacity).toBe(0.35);
+  });
+
+  it("reads keyframes, an axis and a duration under computed keys that name them", () => {
+    const keyframes = `${timeline}const keyframes = "keyframes";\ntl.to("#a", { [keyframes]: { "0%": { x: 0 }, "40%": { x: 50 }, "100%": { x: 100 } }, duration: 1 }, 0);`;
+    expect(onlyTween(keyframes).keyframes?.keyframes).toHaveLength(3);
+    expect(convertToKeyframesFromScript(keyframes, onlyTween(keyframes).id)).toBe(keyframes);
+    const flat = `${timeline}const x = "x";\nconst duration = "duration";\ntl.to("#a", { [x]: 100, y: 50, [duration]: 3 }, 0);`;
+    expect(onlyTween(flat).duration).toBe(3);
+    const on = setArcPathInScript(flat, onlyTween(flat).id, {
+      enabled: true,
+      autoRotate: false,
+      segments: [],
+    });
+    const [[, , vars]] = timelineCalls(on) as [
+      [string, string, { motionPath: { path: { x: number; y: number }[] } }],
+    ];
+    expect(vars.motionPath.path.at(-1)).toEqual({ x: 100, y: 50 });
+  });
+
+  it("leaves the script unchanged when an edit that rebuilds or removes members meets a key it can't read", () => {
+    const script = `${timeline}const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, y: 50, duration: 1 }, 0);`;
+    const id = onlyTween(script).id;
+    const arc = { enabled: true, autoRotate: false, segments: [] };
+    expect(convertToKeyframesFromScript(script, id)).toBe(script);
+    expect(setArcPathInScript(script, id, arc)).toBe(script);
+  });
+
   it("reads a grouped stagger and immediateRender as their values, and keeps a comma list's group", () => {
     const extras = (vars: string) =>
       onlyTween(`${timeline}let n = 0;\ntl.to(".a", ${vars}, 0);`).extras;

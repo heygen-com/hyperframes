@@ -450,6 +450,7 @@ function collectScopeBindings(ast: any): ScopeBindings {
       }
     },
   });
+  resolveComputedKeys(ast, bindings);
   return bindings;
 }
 
@@ -691,10 +692,23 @@ function isObjectProperty(prop: any): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
 }
 
-/** A property's key as written; a computed key only when it is a string literal (`[k]` names whatever `k` holds). */
+/** A property's key; a computed one only when the script's constants settle it (`[k]` names whatever `k` holds). */
 export function propKeyName(prop: any): string | undefined {
-  if (prop?.computed) return typeof prop.key?.value === "string" ? prop.key.value : undefined;
+  if (prop?.computed) return prop[RESOLVED_KEY];
   return prop?.key?.name ?? prop?.key?.value;
+}
+
+const RESOLVED_KEY = Symbol("resolvedKey");
+
+/** Settles each computed key the script's constants decide, so every reader of keys agrees on it. */
+function resolveComputedKeys(ast: any, bindings: ScopeBindings): void {
+  acornWalk.simple(ast, {
+    Property(node: any) {
+      if (!node.computed) return;
+      const key = resolveNode(node.key, bindings);
+      if (typeof key === "string" || typeof key === "number") node[RESOLVED_KEY] = String(key);
+    },
+  });
 }
 
 function findPropertyNode(varsArgNode: any, key: string): any | undefined {

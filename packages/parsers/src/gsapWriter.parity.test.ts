@@ -690,7 +690,7 @@ tl.to("#a", { duration: 1, keyframes: { [k]: { x: 10 }, "100%": { x: 50 } } }, 0
     ["a named step", '{ "0%": { x: 0 }, "100%": last }'],
     ["a spread inside a step", '{ "0%": { x: 0 }, "100%": { ...base, x: 10 } }'],
     ["a numeric key", '{ "0%": { x: 0 }, [50]: { x: 5 }, "100%": { x: 10 } }'],
-    ["a template key in an array step", "[{ x: 0 }, { x: 10, [`y`]: 5 }]"],
+    ["a template key in an array step", "[{ x: 0 }, { x: 10, [`y${n}`]: 5 }]"],
     ["a variable key in an array step", "[{ x: 0 }, { x: 10, [k]: 5 }]"],
     ["a getter in a step", '{ "0%": { x: 0 }, "100%": { get x() { return 10; } } }'],
     ["a method in an array step", "[{ x: 0 }, { x: 10, y() {} }]"],

@@ -117,6 +117,17 @@ function isObjectProperty(prop: Node): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
 }
 
+/** A key no constant settles: an edit that rebuilds or removes members could drop it or miss one it overrides. */
+function hasUnreadableKey(call: TweenCallInfo): boolean {
+  const unreadable = (node: Node): boolean =>
+    (node?.properties ?? []).some(
+      (p: Node) =>
+        (p.computed && propKeyName(p) === undefined) ||
+        (isObjectProperty(p) && unreadable(p.value)),
+    );
+  return unreadable(call.varsArg) || unreadable(call.fromArg);
+}
+
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   for (const prop of varsArgNode.properties ?? []) {
@@ -380,6 +391,8 @@ export function updateAnimationInScript(
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
   if (!target || (updates.properties && target.animation.hasUnresolvedKeyframes)) return script;
+  if ((updates.properties || updates.fromProperties) && hasUnreadableKey(target.call))
+    return script;
 
   const ms = new MagicString(script);
   const { call }: { call: TweenCallInfo } = target;
@@ -1193,7 +1206,9 @@ export function updateKeyframeInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || target.animation.hasUnresolvedKeyframes) return script;
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUnreadableKey(target.call)) {
+    return script;
+  }
 
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
   if (!kfPropNode) {
@@ -1313,7 +1328,9 @@ function locateWithKeyframes(
   const target =
     parsed.located.find((l) => l.id === animationId) ??
     parsed.located.find((l) => l.id === convertedId);
-  if (!target || target.animation.hasUnresolvedKeyframes) return null;
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUnreadableKey(target.call)) {
+    return null;
+  }
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
   if (!kfPropNode || kfPropNode.value?.type !== "ObjectExpression") return null;
   return { script, parsed, target, kfNode: kfPropNode.value };
@@ -1357,7 +1374,9 @@ function ensureKeyframesNode(
 
   const parsed = parseGsapScriptAcornForWrite(script);
   const target = parsed?.located.find((l) => l.id === animationId);
-  if (!target || target.animation.hasUnresolvedKeyframes) return null;
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUnreadableKey(target.call)) {
+    return null;
+  }
 
   // Array-form keyframes → normalize to object form, then re-locate.
   const kfProp = findPropertyNode(target.call.varsArg, "keyframes");
@@ -1538,7 +1557,9 @@ export function removeKeyframeFromScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || target.animation.hasUnresolvedKeyframes) return script;
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUnreadableKey(target.call)) {
+    return script;
+  }
 
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
   if (!kfPropNode) return script;
@@ -1808,7 +1829,7 @@ export function convertToKeyframesFromScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target) return script;
+  if (!target || hasUnreadableKey(target.call)) return script;
   const { animation, call } = target;
   if (authorsKeyframes(animation)) return script;
   const isSet = call.method === "set";
@@ -1963,7 +1984,7 @@ export function replaceTweenWithKeyframesInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   const target = parsed?.located.find((l) => l.id === animationId);
   const call = target?.call;
-  if (!target || call?.varsArg?.type !== "ObjectExpression") return null;
+  if (!target || call?.varsArg?.type !== "ObjectExpression" || hasUnreadableKey(call)) return null;
   const { animation } = target;
   if (animation.method !== "to" && animation.method !== "from" && animation.method !== "fromTo")
     return null;
@@ -2328,19 +2349,19 @@ function readNumericLiteralNode(v: Node): number | null {
   return null;
 }
 
-/** The last spread or computed key, either of which may set a key the writer can't see. */
-function lastOpaqueMember(vars: Node): Node | undefined {
-  return (vars?.properties ?? []).findLast(
-    (p: Node) => p.type === "SpreadElement" || (p.computed && propKeyName(p) === undefined),
-  );
+/** The last spread, which may set a key the writer can't see. */
+function lastSpreadIn(vars: Node): Node | undefined {
+  return (vars?.properties ?? []).findLast((p: Node) => p.type === "SpreadElement");
 }
 
 function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   const mpProp = findPropertyNode(call.varsArg, "motionPath");
   if (!mpProp) return false;
-  // A spread's or computed key's own path would take over once ours is gone; an empty one is GSAP's no-op path.
-  const opaque = lastOpaqueMember(call.varsArg);
-  if (opaque) ms.appendLeft(opaque.end, ", motionPath: { path: [] }");
+  // A spread's or a later member's own path would take over once ours is gone; an empty one is GSAP's no-op path.
+  const overriding = (call.varsArg.properties ?? []).findLast(
+    (p: Node) => p.type === "SpreadElement" || (p !== mpProp && propKeyName(p) === "motionPath"),
+  );
+  if (overriding) ms.appendLeft(overriding.end, ", motionPath: { path: [] }");
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
     removeProp(ms, mpProp, call.varsArg);
@@ -2386,10 +2407,10 @@ function enableArcPath(
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
   const replaced = new Set(["x", "y", "motionPath"]);
-  // After the last spread or computed key, so the new path wins over theirs; else on the `{`, where no removal reaches.
-  const opaque = lastOpaqueMember(vars);
-  if (opaque) {
-    ms.appendLeft(opaque.end, `, motionPath: ${motionPathCode}`);
+  // After the last spread, so the new path wins over one inside it; else on the `{`, where no removal reaches.
+  const lastSpread = lastSpreadIn(vars);
+  if (lastSpread) {
+    ms.appendLeft(lastSpread.end, `, motionPath: ${motionPathCode}`);
   } else {
     const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
       const k = isObjectProperty(p) ? propKeyName(p) : undefined;
@@ -2410,7 +2431,7 @@ export function setArcPathInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target) return script;
+  if (!target || hasUnreadableKey(target.call)) return script;
   const ms = new MagicString(script);
   const handled = config.enabled
     ? enableArcPath(ms, target.call, target.animation, config)
