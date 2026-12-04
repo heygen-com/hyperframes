@@ -362,6 +362,9 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "hyperframesVersion",
 ] as const;
 
+// Added after the snapshot format shipped: a snapshot written before one gets its default.
+const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
+
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
   "allowSoftwareWebGpu",
@@ -562,14 +565,21 @@ function validateOptionalEngineConfigFields(config: Record<string, unknown>): vo
  * snapshot would skip the orchestrator's `resolveConfig()` fallback entirely.
  */
 export function validateEngineConfigSnapshot(value: unknown): asserts value is EngineConfig {
+  parseEngineConfigSnapshot(value);
+}
+
+/** The snapshot, validated, with any field added after it was written set to its default. */
+export function parseEngineConfigSnapshot(value: unknown): EngineConfig {
   if (!isPlainObject(value)) throw new Error("Engine config snapshot must be a plain object");
-  validateRequiredEngineConfigFields(value);
-  validateEngineConfigScalars(value);
-  validateEngineConfigParallelism(value);
-  validateEngineConfigVp9(value);
-  validateEngineConfigRuntime(value);
-  validateEngineConfigHdr(value);
-  validateOptionalEngineConfigFields(value);
+  const config: Record<string, unknown> = { ...LATER_ENGINE_CONFIG_DEFAULTS, ...value };
+  validateRequiredEngineConfigFields(config);
+  validateEngineConfigScalars(config);
+  validateEngineConfigParallelism(config);
+  validateEngineConfigVp9(config);
+  validateEngineConfigRuntime(config);
+  validateEngineConfigHdr(config);
+  validateOptionalEngineConfigFields(config);
+  return config as unknown as EngineConfig;
 }
 
 /**
