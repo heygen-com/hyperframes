@@ -90,11 +90,11 @@ export type RenderChunkV2Event = RenderChunkEvent;
 /** Activity C: fetch planDir + all chunks + audio, assemble, upload final. */
 export interface AssembleEvent {
   Action: "assemble";
-  /** GCS URIs of every chunk, ordered by chunk index. Length must equal `chunkCount`. */
+  /** GCS URIs of every chunk in chunk order; when sent, they must match the objects `ChunkResults` name. */
   ChunkGcsUris?: string[];
   ChunkCaptureModes?: (string | null)[];
   /** Each chunk's result in chunk order; assemble names its object from the attempt under `ChunkOutputGcsPrefix`. */
-  ChunkResults?: (Pick<RenderChunkResultBody, "CaptureMode"> &
+  ChunkResults: (Pick<RenderChunkResultBody, "CaptureMode"> &
     Partial<Pick<RenderChunkResultBody, "ChunkIndex" | "Attempt" | "ChunkRecordVersion">>)[];
   ChunkOutputGcsPrefix?: string;
   /** Final output GCS URI (`gs://bucket/key.mp4`). */

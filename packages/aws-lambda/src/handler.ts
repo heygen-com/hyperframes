@@ -25,6 +25,7 @@ import {
   chunkObjectUri,
   chunkRecordUris,
   newChunkAttempt,
+  requireChunkRecords,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
@@ -212,7 +213,7 @@ function normalizeTerminalErrorName(error: unknown): void {
 // configurations and prevents infinite loops on malformed input.
 const MAX_ENVELOPE_DEPTH = 4;
 
-/** An assemble event with the chunk list it joins: named by its checked records, else an older caller's URIs. */
+/** An assemble event with the chunk list its checked records name. */
 type ResolvedAssembleEvent = AssembleEvent & { ChunkS3Uris: string[] };
 type HandlerEvent = PlanEvent | AudioEvent | RenderChunkEvent | ResolvedAssembleEvent;
 
@@ -220,8 +221,10 @@ function withChunkUris(
   event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
 ): HandlerEvent {
   if (event.Action !== "assemble") return event;
-  if (event.ChunkResults === undefined) return { ...event, ChunkS3Uris: event.ChunkS3Uris ?? [] };
-  const records = event.ChunkResults.map((chunk) => ({ ...chunk, ObjectUri: chunk.ChunkS3Uri }));
+  const records = requireChunkRecords(event.ChunkResults).map((chunk) => ({
+    ...chunk,
+    ObjectUri: chunk.ChunkS3Uri,
+  }));
   return {
     ...event,
     ChunkS3Uris: chunkRecordUris(

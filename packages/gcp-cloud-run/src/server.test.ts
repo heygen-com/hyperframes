@@ -579,7 +579,7 @@ describe("createApp HTTP mapping", () => {
     expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
-  it("refuses, without retry, to assemble chunks captured in different modes", async () => {
+  it("refuses, without retry or reading storage, an older workflow's request that names chunks by URI only", async () => {
     const gcs = new FakeGcs();
     const res = await createApp(depsWith(gcs)).request("/", {
       method: "POST",
@@ -591,7 +591,34 @@ describe("createApp HTTP mapping", () => {
         PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
         PlanHash: PLAN_HASH,
         ChunkGcsUris: ["gs://b/renders/r1/chunk-0.mp4", "gs://b/renders/r1/chunk-1.mp4"],
-        ChunkCaptureModes: ["beginframe", "screenshot"],
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "WORKFLOW_OUTDATED" });
+    expect(gcs.ops).toEqual([]);
+  });
+
+  it("refuses, without retry, to assemble chunks captured in different modes", async () => {
+    const gcs = new FakeGcs();
+    const res = await createApp(depsWith(gcs)).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+        PlanHash: PLAN_HASH,
+        ChunkResults: (["beginframe", "screenshot"] as const).map((CaptureMode, ChunkIndex) => ({
+          ChunkIndex,
+          Attempt: "AbCdEf",
+          CaptureMode,
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+        })),
+        ChunkOutputGcsPrefix: "gs://b/renders/r1",
         AudioGcsUri: null,
         OutputGcsUri: "gs://b/renders/r1/out.mp4",
         Format: "mp4",

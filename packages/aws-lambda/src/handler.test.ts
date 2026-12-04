@@ -249,7 +249,7 @@ describe("unwrapEvent", () => {
       PlanV2ManifestS3Uri: "s3://bucket/v2/manifest.json",
       PlanV2ArtifactS3Prefix: "s3://bucket/v2/artifacts/sha256",
       PlanHash: "deadbeef",
-      ChunkS3Uris: ["s3://bucket/chunks/0001.mp4"],
+      ChunkResults: [{ ChunkS3Uri: "s3://bucket/chunks/0001.mp4", CaptureMode: "beginframe" }],
       AudioS3Uri: null,
       OutputS3Uri: "s3://bucket/output.mp4",
       Format: "mp4",
@@ -596,7 +596,7 @@ describe("handler dispatch", () => {
         PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
         PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
         PlanHash: planned.PlanHash,
-        ChunkS3Uris: [chunk.ChunkS3Uri],
+        ChunkResults: [chunk],
         AudioS3Uri: null,
         OutputS3Uri: "s3://bucket/renders/v2/output.mp4",
         Format: "mp4",
@@ -752,10 +752,10 @@ describe("handler dispatch", () => {
       handler(
         {
           Action: "assemble",
-          ChunkResults: chunkResults?.map((chunk) => ({
-            ChunkRecordVersion: CHUNK_RECORD_VERSION,
-            ...chunk,
-          })),
+          ChunkResults: (
+            chunkResults ??
+            chunkS3Uris?.map((ChunkS3Uri) => ({ ChunkS3Uri, CaptureMode: "beginframe" as const }))
+          )?.map((chunk) => ({ ChunkRecordVersion: CHUNK_RECORD_VERSION, ...chunk })),
           ChunkOutputS3Prefix: chunkOutputS3Prefix,
           PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
           PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
@@ -767,7 +767,7 @@ describe("handler dispatch", () => {
         },
         deps,
       );
-    return { s3, assembleMock, assemble, planV2WithPublisherMock, planned };
+    return { s3, assembleMock, assemble, planV2WithPublisherMock, planned, deps };
   }
 
   it("keeps a worker free for the audio task, and keeps the audio in a plan with one worker", async () => {
@@ -876,6 +876,29 @@ describe("handler dispatch", () => {
         name: "CHUNK_RESULTS_MISMATCH",
       });
     }
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses, without reading a chunk, an older workflow's request that names chunks by URI only", async () => {
+    const { s3, assembleMock, planned, deps } = await planStitched(2);
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    for (const uri of chunks) s3.objects.set(uri, Buffer.from("CHUNK"));
+    const opsBefore = s3.ops.length;
+    const legacy = {
+      Action: "assemble",
+      PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+      PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+      PlanHash: planned.PlanHash,
+      ChunkS3Uris: chunks,
+      AudioS3Uri: null,
+      OutputS3Uri: "s3://bucket/renders/f/output.mp4",
+      Format: "mp4",
+    } as unknown as AssembleEvent;
+    await expect(handler(legacy, deps)).rejects.toMatchObject({ name: "WORKFLOW_OUTDATED" });
+    expect(assembleMock).not.toHaveBeenCalled();
     expect(s3.ops.length).toBe(opsBefore);
   });
 
@@ -1304,7 +1327,13 @@ describe("handler — S3 URI allowlist (security: F-004)", () => {
       PlanV2ManifestS3Uri: "s3://good-bucket/plan/v2/manifest.json",
       PlanV2ArtifactS3Prefix: "s3://good-bucket/plan/v2/artifacts/sha256",
       PlanHash: "a".repeat(64),
-      ChunkS3Uris: ["s3://good-bucket/chunks/0001.mp4", "s3://evil-bucket/chunks/0002.mp4"],
+      ChunkResults: ["s3://good-bucket/chunks/0001.mp4", "s3://evil-bucket/chunks/0002.mp4"].map(
+        (ChunkS3Uri) => ({
+          ChunkS3Uri,
+          CaptureMode: "beginframe",
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+        }),
+      ),
       AudioS3Uri: null,
       OutputS3Uri: "s3://good-bucket/renders/abc/output.mp4",
       Format: "mp4",

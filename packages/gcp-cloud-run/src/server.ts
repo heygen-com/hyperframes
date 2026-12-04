@@ -32,6 +32,7 @@ import {
   chunkRecordUris,
   chunkResultsMismatch,
   newChunkAttempt,
+  requireChunkRecords,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -199,14 +200,13 @@ function normalizeTerminalErrorName(error: unknown): void {
 const MAX_ENVELOPE_DEPTH = 4;
 
 // fallow-ignore-next-line complexity
-/** An assemble event with the chunk list it joins: named by its checked records, else an older caller's URIs. */
+/** An assemble event with the chunk list its checked records name. */
 type ResolvedAssembleEvent = AssembleEvent & { ChunkGcsUris: string[] };
 type HandlerEvent = PlanEvent | RenderChunkEvent | ResolvedAssembleEvent;
 
 function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): HandlerEvent {
   if (event.Action !== "assemble") return event;
-  const records = event.ChunkResults;
-  if (records === undefined) return { ...event, ChunkGcsUris: event.ChunkGcsUris ?? [] };
+  const records = requireChunkRecords(event.ChunkResults);
   const modes = records.map((chunk) => chunk.CaptureMode ?? null);
   const given = event.ChunkCaptureModes;
   if (given && (given.length !== modes.length || given.some((mode, i) => mode !== modes[i]))) {
@@ -695,6 +695,7 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "GCS_URI_NOT_ALLOWED",
   "GCS_NAME_TOO_LONG",
   "CHUNK_RESULTS_MISMATCH",
+  "WORKFLOW_OUTDATED",
   "PLAN_HASH_MISMATCH",
   "PLAN_ARTIFACT_DIGEST_MISMATCH",
   "PLAN_PROTOCOL_UNSUPPORTED",

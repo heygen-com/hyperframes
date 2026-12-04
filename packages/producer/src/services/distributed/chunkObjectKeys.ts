@@ -86,6 +86,16 @@ export function chunkRecordUris(
   throw chunkResultsMismatch();
 }
 
+/** An assemble request's chunk records; a request without them comes from a workflow older than its workers. */
+export function requireChunkRecords<T>(records: readonly T[] | undefined): readonly T[] {
+  if (records) return records;
+  const error = new Error(
+    "assemble got chunk URIs without chunk records: redeploy the workflow with the workers",
+  );
+  error.name = "WORKFLOW_OUTDATED";
+  throw error;
+}
+
 export function chunkResultsMismatch(): Error {
   const error = new Error("assemble chunk URIs differ from the chunk results they come from");
   error.name = "CHUNK_RESULTS_MISMATCH";

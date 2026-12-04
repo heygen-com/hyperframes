@@ -94,9 +94,16 @@ const DEFAULT_VCPU = 4;
 const DEFAULT_MEMORY_GIB = 16;
 
 /** Result body the handler returns for each action; the workflow accumulates these. */
+/** Records from this version on come from a workflow that checks the plan's and each chunk's version. */
+const FIRST_CHECKED_RECORD_VERSION = 2;
+
 interface AccumulatedResult {
-  Plan?: { TotalFrames?: number; DurationMs?: number } | null;
-  Chunks?: Array<{ FramesEncoded?: number; DurationMs?: number } | null> | null;
+  Plan?: { TotalFrames?: number; DurationMs?: number; ChunkRecordVersion?: number } | null;
+  Chunks?: Array<{
+    FramesEncoded?: number;
+    DurationMs?: number;
+    ChunkRecordVersion?: number;
+  } | null> | null;
   Assemble?: {
     OutputGcsUri?: string;
     FileSize?: number;
@@ -165,9 +172,12 @@ export async function getRenderProgress(opts: GetRenderProgressOptions): Promise
   for (const c of chunks) pushInv(c.DurationMs);
   if (acc.Assemble) pushInv(acc.Assemble.DurationMs);
 
-  // Workflow step count: Plan + N chunks + Assemble, each chunk's version check, and a small
-  // constant of control steps (the plan's version check, BuildChunkList, AssertChunkCount, the map scaffold).
-  const workflowSteps = invocations.length + chunks.length + 5;
+  // Workflow step count: Plan + N chunks + Assemble, four control steps (BuildChunkList, AssertChunkCount, the map
+  // scaffold), and the version checks of the plan and each chunk when their records come from a workflow that has them.
+  const checks = [acc.Plan, ...chunks].filter(
+    (record) => (record?.ChunkRecordVersion ?? 0) >= FIRST_CHECKED_RECORD_VERSION,
+  ).length;
+  const workflowSteps = invocations.length + 4 + checks;
   const costs = computeRenderCost(invocations, workflowSteps);
 
   const outputGcsUri = acc.Assemble?.OutputGcsUri;

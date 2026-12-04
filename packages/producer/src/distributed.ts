@@ -191,6 +191,7 @@ export {
   chunkResultsMismatch,
   type ChunkRecord,
   newChunkAttempt,
+  requireChunkRecords,
 } from "./services/distributed/chunkObjectKeys.js";
 
 // ── Plan-time shared types from `freezePlan` ───────────────────────────────
