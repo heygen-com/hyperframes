@@ -70,9 +70,8 @@ export function isCaptureMode(value: unknown): value is CaptureMode {
 }
 
 /**
- * The objects chunk records name, in chunk order. Throws CHUNK_RESULTS_MISMATCH when a record is out of order,
- * names nothing or no capture mode, comes from a worker on another chunk record version, or disagrees with URIs
- * the caller also sent.
+ * The objects chunk records name, in order. CHUNK_RESULTS_MISMATCH: a record out of order, naming no object or
+ * mode, from another chunk record version, or disagreeing with URIs the caller also sent.
  */
 export function chunkRecordUris(
   records: readonly ChunkRecord[],
