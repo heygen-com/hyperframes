@@ -103,7 +103,10 @@ export async function renderSpan(
       parts.push(part);
     }
     throwIfAborted(config.abortSignal);
-    await writeStitchedMp4(parts, outputPath);
+    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
+      throwIfAborted(config.abortSignal);
+      throw error;
+    });
     return {
       ...referenceBackgroundResult(planned[REFERENCE_BACKGROUND_FIELD]),
       startFrame,

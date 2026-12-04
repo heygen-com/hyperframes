@@ -15,7 +15,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as atomicFile from "@hyperframes/core/atomic-file";
 import {
   existsSync,
   mkdirSync,
@@ -276,6 +277,45 @@ function diskKb(path: string): number {
 
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
+
+  it.skipIf(NO_FFMPEG)(
+    "a join cancelled while its stitched mp4 is staged publishes nothing and reports the cancel",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("mp4", chunks, 10, true);
+      writeFileSync(
+        join(planDir, "meta", "encoder.json"),
+        JSON.stringify({ encoder: "libx264-software", chunksCarryAudio: true }),
+      );
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.mp4`));
+      for (const path of paths) makeMp4Chunk(path, 5);
+      const outputDir = mkdtempSync(join(runRoot, "stitch-cancel-"));
+      const controller = new AbortController();
+      // The cancel lands the moment the stitch has made its staging folder.
+      const realStaging = atomicFile.createStagingDir;
+      const staging = spyOn(atomicFile, "createStagingDir").mockImplementation((...args) => {
+        const dir = realStaging(...args);
+        controller.abort(new Error("render cancelled"));
+        return dir;
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, join(outputDir, "output.mp4"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+        expect(staging).toHaveBeenCalled();
+        expect(readdirSync(outputDir)).toEqual([]);
+      } finally {
+        staging.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
 
   it.skipIf(NO_FFMPEG)("rejects a WAV file in place of the planned M4A sidecar", async () => {
     const { planDir, chunkPaths, audioPath } = buildAudioFixture();
