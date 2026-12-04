@@ -193,6 +193,7 @@ import {
   capturePathForPlanKind,
   createCapturePlan,
   replanAfterFailure,
+  segmentedScreenshotRetryPlan,
   streamingCaptureFailure,
   type CapturePlan,
   type SdrDiskCapturePlan,
@@ -5400,33 +5401,36 @@ async function executeRenderPipeline(input: {
         const segmentFrames = resolveSegmentFrames(process.env);
         // One binding for the hash and the encoder so the two cannot drift.
         const segmentImageFormat = captureOptions.format || "jpeg";
-        const segmentPlanHash = computeSegmentPlanHash({
-          compositionHash: compositionHash ?? "",
-          cliVersion: process.env.npm_package_version ?? "dev",
-          totalFrames,
-          segmentFrames,
-          fps: job.config.fps,
-          width,
-          height,
-          codec: preset.codec,
-          preset: preset.preset,
-          quality: effectiveQuality,
-          bitrate: effectiveBitrate,
-          maxBitrate: deliveryEncoder.maxBitrate,
-          bufferSize: deliveryEncoder.bufferSize,
-          gopSize: deliveryEncoder.gopSize,
-          pixelFormat: preset.pixelFormat,
-          imageFormat: segmentImageFormat,
-          useGpu: job.config.useGpu === true,
-          // Device-scaled: the capture buffer, not the CSS composition size.
-          outputWidth: captureCompositionWidth ?? width,
-          outputHeight: captureCompositionHeight ?? height,
-          motionBlur: job.config.motionBlur ? JSON.stringify(job.config.motionBlur) : "",
-          pageMotionBlur: job.config.pageMotionBlur,
-          captureQuality: captureOptions.quality,
-          captureMode: parallelCaptureMode,
-        });
-        const segmentDir = segmentDirFor(projectDir, segmentPlanHash);
+        const segmentCacheHash = (forcedScreenshot: boolean) =>
+          computeSegmentPlanHash({
+            compositionHash: compositionHash ?? "",
+            cliVersion: process.env.npm_package_version ?? "dev",
+            totalFrames,
+            segmentFrames,
+            fps: job.config.fps,
+            width,
+            height,
+            codec: preset.codec,
+            preset: preset.preset,
+            quality: effectiveQuality,
+            bitrate: effectiveBitrate,
+            maxBitrate: deliveryEncoder.maxBitrate,
+            bufferSize: deliveryEncoder.bufferSize,
+            gopSize: deliveryEncoder.gopSize,
+            pixelFormat: preset.pixelFormat,
+            imageFormat: segmentImageFormat,
+            useGpu: job.config.useGpu === true,
+            // Device-scaled: the capture buffer, not the CSS composition size.
+            outputWidth: captureCompositionWidth ?? width,
+            outputHeight: captureCompositionHeight ?? height,
+            motionBlur: job.config.motionBlur ? JSON.stringify(job.config.motionBlur) : "",
+            pageMotionBlur: job.config.pageMotionBlur,
+            captureQuality: captureOptions.quality,
+            captureMode: parallelCaptureMode,
+            forcedScreenshot,
+          });
+        let segmentPlanHash = "";
+        let segmentDir = "";
         const manifestKey = loadResumeKeyOrWarn(job.config.resumeSegments === true, log);
         const emptySegmentManifest = (): SegmentManifest => ({
           version: 1,
@@ -5437,24 +5441,41 @@ async function executeRenderPipeline(input: {
         });
         let segmentManifest = emptySegmentManifest();
         let completedSegments: ReadonlySet<number> = new Set<number>();
-        const existing = job.config.resumeSegments ? readSegmentManifest(segmentDir) : null;
-        if (existing) {
-          completedSegments = await validateCompletedSegments(existing, {
-            expectedHash: segmentPlanHash,
-            segmentDir,
-            totalFrames,
-            segmentFrames,
-            key: manifestKey,
-            probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
-          });
-          segmentManifest.completed = existing.completed.filter((entry) =>
-            completedSegments.has(entry.index),
-          );
-          log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
-            segmentDir,
-          });
+        /** Points the render at the checkpoints of one capture policy and reuses the valid ones. */
+        const openSegmentCache = async (forcedScreenshot: boolean): Promise<void> => {
+          segmentPlanHash = segmentCacheHash(forcedScreenshot);
+          segmentDir = segmentDirFor(projectDir, segmentPlanHash);
+          segmentManifest = emptySegmentManifest();
+          completedSegments = new Set<number>();
+          const existing = job.config.resumeSegments ? readSegmentManifest(segmentDir) : null;
+          if (existing) {
+            completedSegments = await validateCompletedSegments(existing, {
+              expectedHash: segmentPlanHash,
+              segmentDir,
+              totalFrames,
+              segmentFrames,
+              key: manifestKey,
+              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+            });
+            segmentManifest.completed = existing.completed.filter((entry) =>
+              completedSegments.has(entry.index),
+            );
+            log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
+              segmentDir,
+            });
+          }
+          if (completedSegments.size === 0) rmSync(segmentDir, { recursive: true, force: true });
+        };
+        // An interrupted screenshot retry left its own checkpoints: continue that retry, not the first plan.
+        if (!capturePlan.forceScreenshot && job.config.resumeSegments) {
+          await openSegmentCache(true);
+          if (completedSegments.size > 0) {
+            capturePlan = segmentedScreenshotRetryPlan(capturePlan);
+            syncCapturePlan();
+            updateCaptureObservability({ forceScreenshot: capturePlan.forceScreenshot });
+          }
         }
-        if (completedSegments.size === 0) rmSync(segmentDir, { recursive: true, force: true });
+        if (completedSegments.size === 0) await openSegmentCache(capturePlan.forceScreenshot);
         const invokeSegmented = () => {
           if (capturePlan.kind !== "sdr_segmented") {
             throw new Error(`Cannot invoke segmented stage with ${capturePlan.kind} plan`);
@@ -5561,14 +5582,8 @@ async function executeRenderPipeline(input: {
             probeSession = null;
             await closeOrphanedProbeForRetry(orphaned, closeCaptureSession, log, "segmented");
           }
-          // The plan hash does not cover the capture mode, so segments this
-          // attempt (or a resumed run) encoded with drawElement would otherwise
-          // be spliced next to screenshot ones. drawElement and screenshot
-          // frames are not byte-identical, and those segments were never
-          // self-verified, so the retry re-captures every segment.
+          // This attempt's segments were never self-verified; the retry keeps only its own policy's checkpoints.
           rmSync(segmentDir, { recursive: true, force: true });
-          completedSegments = new Set<number>();
-          segmentManifest = emptySegmentManifest();
           startFreshAttempt();
           capturePlan = replanAfterFailure(capturePlan, {
             kind: mixedModes
@@ -5586,6 +5601,7 @@ async function executeRenderPipeline(input: {
             deFallbackFrameIndex,
             deFallbackThresholdDb,
           });
+          await openSegmentCache(capturePlan.forceScreenshot);
           segmentedRes = await invokeSegmented();
           // The first attempt's error marked the phase failed; the retry
           // recovered it, so the render is not branded as failed.
@@ -6189,6 +6205,7 @@ async function executeRenderPipeline(input: {
       captureCalibration,
       captureAttempts,
       dedupPerfs,
+      capturedModes: observedModes.frames,
       drawElement: {
         compileGate: deCompileGate,
         clampReason: deClampReason,

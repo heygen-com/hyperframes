@@ -242,9 +242,12 @@ export interface DrawElementPerfInput {
 function aggregateDrawElement(
   perfs: CapturePerfSummary[],
   de: DrawElementPerfInput,
+  captured: ReadonlySet<string>,
 ): RenderPerfSummary["drawElement"] {
-  if (perfs.length === 0) return undefined;
-  const modes = [...new Set(perfs.map((p) => p.captureMode).filter(Boolean))].sort();
+  if (perfs.length === 0 && captured.size === 0) return undefined;
+  const modes = [...(captured.size > 0 ? captured : new Set(perfs.map((p) => p.captureMode)))]
+    .filter(Boolean)
+    .sort();
   const gateReasons = [
     ...new Set(
       [de.probeGateReason, ...perfs.map((p) => p.deGateReason)].filter((r): r is string => !!r),
@@ -460,6 +463,8 @@ export function buildRenderPerfSummary(input: {
   /** Per-session/per-worker static-dedup perf; aggregated into `staticDedup`. */
   dedupPerfs: CapturePerfSummary[];
   drawElement?: DrawElementPerfInput;
+  /** Modes of the frames the output kept, resumed segments' signed modes included; they name the drawElement mode. */
+  capturedModes?: ReadonlySet<string>;
   /** `cfg.disableGpu` — the hard `--disable-gpu` flag, for the `host` GPU picture. */
   gpuDisabled: boolean;
 }): RenderPerfSummary {
@@ -534,6 +539,7 @@ export function buildRenderPerfSummary(input: {
     drawElement: aggregateDrawElement(
       input.dedupPerfs,
       input.drawElement ?? { selfVerifyFallback: false },
+      input.capturedModes ?? new Set(),
     ),
     host: {
       platform: platform(),

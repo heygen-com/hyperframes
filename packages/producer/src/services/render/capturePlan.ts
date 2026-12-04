@@ -244,6 +244,11 @@ function replanSegmentedAfterFailure(
   });
 }
 
+/** The plan a segmented render's screenshot retry runs, and a resume of that retry's segments. */
+export function segmentedScreenshotRetryPlan(plan: SdrSegmentedCapturePlan): CapturePlan {
+  return replanSegmentedAfterFailure(plan, { kind: "draw_element_capture" });
+}
+
 export function replanAfterFailure(plan: CapturePlan, failure: CapturePlanFailure): CapturePlan {
   // Before the sdr_streaming guard below, which would otherwise throw.
   if (plan.kind === "sdr_segmented") return replanSegmentedAfterFailure(plan, failure);

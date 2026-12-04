@@ -49,6 +49,7 @@ const hashInput: SegmentPlanHashInput = {
   pageMotionBlur: undefined,
   captureQuality: 80,
   captureMode: "beginframe" as const,
+  forcedScreenshot: false,
 };
 
 describe("computeSegmentPlanHash", () => {
@@ -93,6 +94,7 @@ describe("computeSegmentPlanHash", () => {
     );
     expect(computeSegmentPlanHash({ ...hashInput, captureQuality: 100 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, captureMode: "screenshot" })).not.toBe(a);
+    expect(computeSegmentPlanHash({ ...hashInput, forcedScreenshot: true })).not.toBe(a);
   });
 
   it("does not collide across adjacent field boundaries", () => {
@@ -448,6 +450,17 @@ describe("validateCompletedSegments", () => {
     writeSegmentManifest(
       dir,
       { version: 1, planHash: "h", totalFrames: 3, segmentFrames: 3, completed: [future] },
+      KEY,
+    );
+    expect(readSegmentManifest(dir)).toBeNull();
+  });
+
+  it("does not read a capture mode that is not a string", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    const wrapped = { ...entry(0), captureMode: ["screenshot"] } as unknown as SegmentManifestEntry;
+    writeSegmentManifest(
+      dir,
+      { version: 1, planHash: "h", totalFrames: 3, segmentFrames: 3, completed: [wrapped] },
       KEY,
     );
     expect(readSegmentManifest(dir)).toBeNull();
