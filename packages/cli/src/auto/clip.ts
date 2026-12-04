@@ -52,7 +52,6 @@ export async function exec(
   return { stdout, stderr: stderr.toString() };
 }
 
-/** The input arguments `check` and `snapshot` give a project video: local files, no path-opening demuxers. */
 export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] {
   const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
   if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
@@ -95,7 +94,6 @@ export async function clipOf(project: string, want?: string): Promise<Clip> {
 
 const REMOTE_OR_INLINE_SRC = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
-/** Whether `file` is, with its links followed, inside `project`. */
 async function holdsFile(project: string, file: string): Promise<boolean> {
   const [real, root] = await Promise.all([realpath(file), realpath(project)]).catch(() => []);
   if (!real || !root) return false;
@@ -103,7 +101,6 @@ async function holdsFile(project: string, file: string): Promise<boolean> {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-/** The clip's file: a regular file inside the project, links followed, that is not private and reads as media. */
 async function clipFile(project: string, rawSrc: string, src: string): Promise<string> {
   const path = REMOTE_OR_INLINE_SRC.test(rawSrc) ? null : projectLocalFile(project, rawSrc);
   if (!path || !(await holdsFile(project, path)) || !(await stat(path)).isFile())
