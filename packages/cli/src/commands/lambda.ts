@@ -165,12 +165,12 @@ export default defineCommand({
     width: {
       type: "string",
       description:
-        "Required for render and render-batch. Output width in pixels: the composition's width, or a whole-number multiple of it (3840 on a 1920x1080 composition renders at scale 2)",
+        "Required for render and render-batch. Output width in pixels: the composition's width, or a preset width of the same aspect (2560 on a 1920x1080 composition renders at scale 4/3)",
     },
     height: {
       type: "string",
       description:
-        "Required for render and render-batch. Output height in pixels, at the same multiple as --width",
+        "Required for render and render-batch. Output height in pixels, at the same scale as --width",
     },
     "output-resolution": {
       type: "string",
