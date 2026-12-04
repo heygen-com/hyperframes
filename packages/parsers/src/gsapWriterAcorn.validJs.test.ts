@@ -4,9 +4,20 @@ import {
   addKeyframeToScript,
   addLabelToScript,
   convertToKeyframesFromScript,
+  removeAllKeyframesFromScript,
   removeKeyframeFromScript,
   removePropertyFromAnimation,
+  materializeKeyframesFromScript,
+  moveKeyframeInScript,
+  removeMotionPathPointInScript,
+  replaceTweenWithKeyframesInScript,
+  resizeKeyframedTweenInScript,
   setArcPathInScript,
+  splitAnimationsInScript,
+  splitIntoPropertyGroupsFromScript,
+  updateArcSegmentInScript,
+  updateMotionPathPointInScript,
+  addMotionPathPointInScript,
   updateAnimationInScript,
   updateKeyframeInScript,
 } from "./gsapWriterAcorn.js";
@@ -322,62 +333,155 @@ describe("GSAP writer keeps valid timelines valid", () => {
     expect(rotatedVars.motionPath.autoRotate).toBe(true);
   });
 
-  it("keeps a computed key named like an arc key when it turns the arc on", () => {
-    const script = `${timeline}const motionPath = "opacity";\ntl.to("#a", { x: 100, [motionPath]: 0.35, y: 50 }, 0);`;
-    const on = setArcPathInScript(script, onlyTween(script).id, {
-      enabled: true,
-      autoRotate: false,
-      segments: [],
-    });
-    const [[, , vars]] = timelineCalls(on) as [[string, string, Record<string, unknown>]];
-    expect(vars.opacity).toBe(0.35);
-    expect(vars).toHaveProperty("motionPath");
+  const arcOn = { enabled: true, autoRotate: false, segments: [] };
+  const arcOff = { enabled: false, autoRotate: false, segments: [] };
+
+  it.each([
+    [
+      "a computed key named like an arc key",
+      `const motionPath = "opacity";\ntl.to("#a", { x: 100, [motionPath]: 0.35, y: 50 }, 0);`,
+    ],
+    [
+      "a key reassigned after it is set",
+      `let k = "x";\nk = "opacity";\ntl.to("#a", { [k]: 0.35, y: 50 }, 0);`,
+    ],
+    [
+      "a key a parameter shadows",
+      `const k = "x";\nfunction show(k) {\n  tl.to("#a", { [k]: 0.35, x: 100, y: 50 }, 0);\n}\nshow("y");`,
+    ],
+    [
+      "a partly dynamic key",
+      `let calls = 0;\nconst pick = () => (calls++, "foo");\ntl.to("#a", { [pick() + "x"]: 0.35, x: 100, y: 50 }, 0);`,
+    ],
+    [
+      "a key no constant settles",
+      `const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, y: 50 }, 0);`,
+    ],
+  ])("declines to turn the arc on over %s, leaving the script as written", (_label, tween) => {
+    const script = timeline + tween;
+    expect(setArcPathInScript(script, onlyTween(script).id, arcOn)).toBe(script);
   });
 
-  it("turns the arc off over a later computed key that holds a path", () => {
-    const script = `${timeline}const k = "motionPath";\ntl.to("#a", { motionPath: { path: [{ x: 0, y: 0 }, { x: 100, y: 50 }] }, [k]: { path: [{ x: 9, y: 9 }] } }, 0);`;
-    const off = setArcPathInScript(script, onlyTween(script).id, {
-      enabled: false,
-      autoRotate: false,
-      segments: [],
-    });
-    const [[, , vars]] = timelineCalls(off) as [[string, string, Record<string, unknown>]];
-    expect(vars).toEqual({ motionPath: { path: [] }, x: 100, y: 50 });
+  it("declines to turn the arc off when a computed key may hold the path that plays", () => {
+    const script = `${timeline}tl.to("#a", { motionPath: { path: [{ x: 0, y: 0 }, { x: 100, y: 50 }] }, ["motion" + "Path"]: { path: [{ x: 20, y: 10 }] } }, 0);`;
+    expect(setArcPathInScript(script, onlyTween(script).id, arcOff)).toBe(script);
   });
 
-  it("keeps a callback and a value under computed keys that name themselves when it converts a tween to keyframes", () => {
-    const script = `${timeline}const onComplete = "onComplete";\nconst opacity = "opacity";\nlet done = 0;\ntl.to("#a", { x: 100, [opacity]: 0.35, [onComplete]: () => done++, duration: 1 }, 0);`;
-    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
-    const [[, , vars]] = timelineCalls(out) as [
-      [string, string, { onComplete?: unknown; keyframes: Record<string, { opacity?: unknown }> }],
+  it.each([
+    [
+      "a computed method",
+      `tl.to("#a", { ["on" + "Complete"]() { return 1; }, x: 100, duration: 1 }, 0);`,
+    ],
+    ["a method", `tl.to("#a", { onComplete() { return 1; }, x: 100, duration: 1 }, 0);`],
+    [
+      "a callback under a computed key",
+      `const onComplete = "onComplete";\ntl.to("#a", { x: 100, [onComplete]: () => 1, duration: 1 }, 0);`,
+    ],
+  ])("declines to convert a tween with %s to keyframes", (_label, tween) => {
+    const script = timeline + tween;
+    expect(convertToKeyframesFromScript(script, onlyTween(script).id)).toBe(script);
+  });
+
+  it("declines to remove all keyframes beside a key no constant settles", () => {
+    const script = `${timeline}const pick = () => "opacity";\ntl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { x: 100 } }, [pick()]: 0.35, duration: 1 }, 0);`;
+    expect(removeAllKeyframesFromScript(script, onlyTween(script).id)).toBe(script);
+  });
+
+  it.each([
+    [
+      "a computed key",
+      `const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, duration: 2 }, 0);`,
+    ],
+    ["a method", `tl.to("#a", { x: 100, onUpdate() { go(); }, duration: 2 }, 0);`],
+  ])(
+    "declines to split a tween with %s across the cut, leaving it whole and naming it",
+    (_label, tween) => {
+      const script = timeline + tween;
+      const split = {
+        originalId: "a",
+        newId: "b",
+        splitTime: 1,
+        elementStart: 0,
+        elementDuration: 2,
+      };
+      const out = splitAnimationsInScript(script, split);
+      expect(out.skippedSelectors).toEqual(["#a (computed key or method spanning split)"]);
+      expect(out.script.endsWith(tween)).toBe(true);
+      expect(out.script).not.toMatch(/tl\.(to|fromTo)\("#b"/);
+    },
+  );
+
+  describe("every edit that rebuilds, removes or copies members of a tween with a computed key", () => {
+    const pick = `const pick = () => "opacity";\n`;
+    const flat = `${timeline}${pick}tl.to("#a", { x: 100, y: 50, rotation: 10, [pick()]: 0.35, duration: 2 }, 0);`;
+    const keyed = `${timeline}${pick}tl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { x: 100 } }, [pick()]: 0.35, duration: 2 }, 0);`;
+    const plain = `${timeline}${pick}tl.to("#a", { x: 100, y: 50, duration: 2 }, 0);`;
+    const twoPoints = setArcPathInScript(plain, onlyTween(plain).id, arcOn);
+    const plainArc = addMotionPathPointInScript(twoPoints, onlyTween(twoPoints).id, 1, {
+      x: 50,
+      y: 20,
+    });
+    const kfs = [
+      { percentage: 0, properties: { x: 0 } },
+      { percentage: 100, properties: { x: 9 } },
     ];
-    expect(typeof vars.onComplete).toBe("function");
-    expect(vars.keyframes["100%"]?.opacity).toBe(0.35);
-  });
-
-  it("reads keyframes, an axis and a duration under computed keys that name them", () => {
-    const keyframes = `${timeline}const keyframes = "keyframes";\ntl.to("#a", { [keyframes]: { "0%": { x: 0 }, "40%": { x: 50 }, "100%": { x: 100 } }, duration: 1 }, 0);`;
-    expect(onlyTween(keyframes).keyframes?.keyframes).toHaveLength(3);
-    expect(convertToKeyframesFromScript(keyframes, onlyTween(keyframes).id)).toBe(keyframes);
-    const flat = `${timeline}const x = "x";\nconst duration = "duration";\ntl.to("#a", { [x]: 100, y: 50, [duration]: 3 }, 0);`;
-    expect(onlyTween(flat).duration).toBe(3);
-    const on = setArcPathInScript(flat, onlyTween(flat).id, {
-      enabled: true,
-      autoRotate: false,
-      segments: [],
-    });
-    const [[, , vars]] = timelineCalls(on) as [
-      [string, string, { motionPath: { path: { x: number; y: number }[] } }],
+    const edits: Array<[string, string, (script: string, id: string) => string | null]> = [
+      ["removes a property", flat, (s, id) => removePropertyFromAnimation(s, id, "x")],
+      [
+        "sets a property",
+        flat,
+        (s, id) => updateAnimationInScript(s, id, { properties: { x: 9 } }),
+      ],
+      ["converts to keyframes", flat, (s, id) => convertToKeyframesFromScript(s, id)],
+      ["materializes keyframes", flat, (s, id) => materializeKeyframesFromScript(s, id, kfs)],
+      [
+        "splits into property groups",
+        flat,
+        (s, id) => splitIntoPropertyGroupsFromScript(s, id).script,
+      ],
+      [
+        "replaces the tween with keyframes",
+        flat,
+        (s, id) =>
+          replaceTweenWithKeyframesInScript(s, id, {
+            targetSelector: "#a",
+            position: 0,
+            duration: 2,
+            keyframes: kfs,
+          }),
+      ],
+      ["sets a keyframe", keyed, (s, id) => updateKeyframeInScript(s, id, 100, { x: 9 })],
+      ["adds a keyframe", keyed, (s, id) => addKeyframeToScript(s, id, 50, { x: 9 })],
+      ["moves a keyframe", keyed, (s, id) => moveKeyframeInScript(s, id, 100, 60)],
+      ["resizes the tween", keyed, (s, id) => resizeKeyframedTweenInScript(s, id, 0, 4, [])],
+      ["removes a keyframe", keyed, (s, id) => removeKeyframeFromScript(s, id, 100)],
+      ["removes all keyframes", keyed, (s, id) => removeAllKeyframesFromScript(s, id)],
     ];
-    expect(vars.motionPath.path.at(-1)).toEqual({ x: 100, y: 50 });
+    const arcEdits: Array<[string, (script: string, id: string) => string]> = [
+      ["bends an arc segment", (s, id) => updateArcSegmentInScript(s, id, 0, { curviness: 2 })],
+      ["moves a path point", (s, id) => updateMotionPathPointInScript(s, id, 0, { x: 5, y: 5 })],
+      ["adds a path point", (s, id) => addMotionPathPointInScript(s, id, 1, { x: 5, y: 5 })],
+      ["removes a path point", (s, id) => removeMotionPathPointInScript(s, id, 1)],
+      ["turns the arc off", (s, id) => setArcPathInScript(s, id, arcOff)],
+    ];
+
+    it.each(edits)("declines when it %s", (_label, script, edit) => {
+      expect(edit(script, onlyTween(script).id) ?? script).toBe(script);
+    });
+
+    it.each(arcEdits)("declines when it %s", (_label, edit) => {
+      const script = plainArc.replace("duration: 2", "[pick()]: 0.35, duration: 2");
+      expect(onlyTween(script).arcPath?.enabled).toBe(true);
+      expect(edit(script, onlyTween(script).id)).toBe(script);
+    });
   });
 
-  it("leaves the script unchanged when an edit that rebuilds or removes members meets a key it can't read", () => {
-    const script = `${timeline}const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, y: 50, duration: 1 }, 0);`;
-    const id = onlyTween(script).id;
-    const arc = { enabled: true, autoRotate: false, segments: [] };
-    expect(convertToKeyframesFromScript(script, id)).toBe(script);
-    expect(setArcPathInScript(script, id, arc)).toBe(script);
+  it("gives a tween in a called helper one id and its string-literal keys on read and write", () => {
+    const script = `${timeline}function show() {\n  tl.to("#box", { ["opacity"]: 0.35, x: 100, ["duration"]: 3 }, 0);\n}\nshow();`;
+    const tween = onlyTween(script);
+    expect(tween.duration).toBe(3);
+    const out = updateAnimationInScript(script, tween.id, { duration: 5 });
+    expect(timelineCalls(out)[0]?.[2]).toMatchObject({ opacity: 0.35, duration: 5 });
   });
 
   it("reads a grouped stagger and immediateRender as their values, and keeps a comma list's group", () => {

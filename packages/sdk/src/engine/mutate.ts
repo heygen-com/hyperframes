@@ -84,6 +84,7 @@ import {
   setArcPathInScript,
   updateArcSegmentInScript,
   removeArcPathFromScript,
+  hasComputedKeyOrMethod,
   unrollDynamicAnimations,
   clipQueryRoot,
   clipTweenMatcher,
@@ -1741,6 +1742,18 @@ function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanR
       );
 }
 
+/** The writer leaves a tween with a computed key or a method as written; say so instead of an empty patch. */
+function gsapTweenNotEditable(parsed: ParsedDocument, animationId: string): CanResult | null {
+  const call = locateGsapAnimation(parsed, animationId)?.call;
+  return call && hasComputedKeyOrMethod(call)
+    ? canErr(
+        "E_TWEEN_NOT_EDITABLE",
+        `GSAP animation "${animationId}" has a computed key or a method, which this edit could lose or change.`,
+        "Edit that tween in the script, or give its keys plain names.",
+      )
+    : null;
+}
+
 /** Validate updateArcSegment: the tween must have an enabled arc with that segment. */
 function validateArcSegment(
   parsed: ParsedDocument,
@@ -1926,22 +1939,38 @@ export function validateOp(
         );
       return CAN_OK;
     }
-    case "setGsapTween":
+    case "removeGsapTween":
+      return gsapScriptMissing(parsed) ?? gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
+    case "setGsapTween": {
+      const { properties, toProperties, fromProperties } = op.properties;
+      const rebuilds = properties ?? toProperties ?? fromProperties;
+      return (
+        gsapScriptMissing(parsed) ??
+        gsapAnimationMissing(parsed, op.animationId) ??
+        (rebuilds ? gsapTweenNotEditable(parsed, op.animationId) : null) ??
+        CAN_OK
+      );
+    }
     case "setGsapKeyframe":
     case "addGsapKeyframe":
     case "removeGsapKeyframe":
     case "removeGsapProperty":
-    case "removeGsapTween":
     case "removeAllKeyframes":
     case "convertToKeyframes":
     case "splitIntoPropertyGroups":
     case "setArcPath":
     case "removeArcPath":
-      return gsapScriptMissing(parsed) ?? gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
+      return (
+        gsapScriptMissing(parsed) ??
+        gsapAnimationMissing(parsed, op.animationId) ??
+        gsapTweenNotEditable(parsed, op.animationId) ??
+        CAN_OK
+      );
     case "updateArcSegment":
       return (
         gsapScriptMissing(parsed) ??
         gsapAnimationMissing(parsed, op.animationId) ??
+        gsapTweenNotEditable(parsed, op.animationId) ??
         validateArcSegment(parsed, op)
       );
     case "splitAnimations":

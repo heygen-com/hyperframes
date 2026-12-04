@@ -980,6 +980,39 @@ describe("removeArcPath", () => {
   });
 });
 
+describe("validateOp on a tween whose vars hold a computed key or a method", () => {
+  const script = `var tl = gsap.timeline({ paused: true });
+const pick = () => "opacity";
+tl.to('[data-hf-id="hf-hero"]', { x: 100, y: 50, [pick()]: 0.35, duration: 2 }, 0);
+window.__timelines["t"] = tl;`;
+  const parsed = () => parseMutable(makeHtml(script));
+  const code = (r: ReturnType<typeof validateOp>) => (r.ok ? "ok" : r.code);
+
+  it("refuses edits that rebuild, remove or copy its members, and allows setting one value", () => {
+    const id = ARC_ANIM_ID;
+    expect(
+      code(
+        validateOp(parsed(), { type: "setArcPath", animationId: id, config: ARC_ENABLED_CONFIG }),
+      ),
+    ).toBe("E_TWEEN_NOT_EDITABLE");
+    expect(code(validateOp(parsed(), { type: "convertToKeyframes", animationId: id }))).toBe(
+      "E_TWEEN_NOT_EDITABLE",
+    );
+    const values = {
+      type: "setGsapTween",
+      animationId: id,
+      properties: { properties: { x: 5 } },
+    } as const;
+    expect(code(validateOp(parsed(), values))).toBe("E_TWEEN_NOT_EDITABLE");
+    const duration = {
+      type: "setGsapTween",
+      animationId: id,
+      properties: { duration: 3 },
+    } as const;
+    expect(code(validateOp(parsed(), duration))).toBe("ok");
+  });
+});
+
 // ─── R3 #6 — validateOp rejects unappliable arc-segment edits ─────────────────
 
 describe("validateOp updateArcSegment (R3 #6)", () => {
