@@ -203,6 +203,21 @@ describe("GSAP writer keeps valid timelines valid", () => {
     ]);
   });
 
+  it("moves a tween whose callback awaits a regex holding a quote", () => {
+    const out = update(`tl.to("#a", { x: 10, onComplete: async () => { await /[']/; } }, 1);`, {
+      position: 2,
+    });
+    expect(
+      timelineCalls(out).map(([method, target, , position]) => [method, target, position]),
+    ).toEqual([["to", "#a", 2]]);
+  });
+
+  it("removes a property that follows a value divided by a number", () => {
+    const script = `${timeline}tl.to("#a", { x: { valueOf() { return 100; } } / 2, y: 20 }, 0);`;
+    const out = removePropertyFromAnimation(script, onlyTween(script).id, "y");
+    expect(timelineCalls(out)).toEqual([["to", "#a", { x: 50 }, 0]]);
+  });
+
   it("gives a position to a tween whose vars are in parentheses", () => {
     const out = update(`tl.to("#a", ({ x: 100 }));`, { position: 2 });
     expect(timelineCalls(out)).toEqual([["to", "#a", { x: 100 }, 2]]);

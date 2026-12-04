@@ -1947,13 +1947,29 @@ export interface ParsedGsapAcornForWrite {
  * Parse a GSAP script and return internal AST + call nodes for the write path.
  * Consumed by gsapWriterAcorn.ts (magic-string offset-splice).
  */
+let writeTokens: { script: string; tokens: acorn.Token[] } | undefined;
+
+function parseForWrite(script: string): acorn.Node {
+  const tokens: acorn.Token[] = [];
+  const ast = acorn.parse(script, {
+    ecmaVersion: "latest",
+    sourceType: "script",
+    locations: true,
+    onToken: tokens,
+  });
+  writeTokens = { script, tokens };
+  return ast;
+}
+
+/** Every token of `script` as its write parse read it, so a regex and a division are told apart in context. */
+export function scriptTokensForWrite(script: string): readonly acorn.Token[] {
+  if (writeTokens?.script !== script) parseForWrite(script);
+  return writeTokens!.tokens;
+}
+
 export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornForWrite | null {
   try {
-    const ast = acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    const ast: any = parseForWrite(script);
     const scope = collectScopeBindings(ast);
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);

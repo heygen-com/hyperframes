@@ -27,6 +27,7 @@ import {
 } from "./gsapSerialize.js";
 import {
   parseGsapScriptAcornForWrite,
+  scriptTokensForWrite,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
 } from "./gsapParserAcorn.js";
@@ -162,16 +163,17 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
-type TokenReader = new (
-  options: acorn.Options,
-  input: string,
-  startPos: number,
-) => Iterable<acorn.Token>;
-
-/** The tokens from `pos` on, read by Acorn, so comments and line endings end where the parser ends them. */
-function tokensFrom(source: string, pos: number): Iterable<acorn.Token> {
-  const Reader = acorn.Parser as unknown as TokenReader;
-  return new Reader({ ecmaVersion: "latest", sourceType: "script" }, source, pos);
+/** The parse's tokens from `pos` on: never a tokenizer started mid-script, which can misread a regex or a division. */
+function* tokensFrom(source: string, pos: number): Generator<acorn.Token> {
+  const tokens = scriptTokensForWrite(source);
+  let low = 0;
+  let high = tokens.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (tokens[mid]!.start < pos) low = mid + 1;
+    else high = mid;
+  }
+  for (let i = low; i < tokens.length; i++) yield tokens[i]!;
 }
 
 function firstTokenFrom(source: string, pos: number): acorn.Token | undefined {
