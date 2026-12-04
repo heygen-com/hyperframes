@@ -71,7 +71,11 @@ import {
   collectVideoMetadataHints,
   frameStallRule,
 } from "../renderOrchestrator.js";
-import { RenderObservabilityRecorder, observeRenderStage } from "../render/observability.js";
+import {
+  RenderObservabilityRecorder,
+  observeRenderStage,
+  type RenderObservationData,
+} from "../render/observability.js";
 import {
   canEncodeWhileCapturing,
   encodeWhileCapturing,
@@ -253,6 +257,25 @@ export function resolveChunkCaptureWorkers(
   if (maxCaptureWorkers === undefined) return machineSized;
   const byFrames = Math.floor(framesInChunk / MIN_FRAMES_PER_CHUNK_BROWSER);
   return Math.max(machineSized, Math.floor(Math.min(maxCaptureWorkers, byFrames)));
+}
+
+/**
+ * What a chunk's capture stage reports on each of its notes. The two frame counts are read when a
+ * note is written, so a "stage still running" note says how far the capture has got.
+ */
+export function chunkCaptureObservationData(
+  chunkIndex: number,
+  job: { totalFrames?: number; framesRendered?: number },
+): RenderObservationData {
+  return {
+    chunkIndex,
+    get totalFrames() {
+      return job.totalFrames ?? 0;
+    },
+    get framesCompleted() {
+      return job.framesRendered ?? 0;
+    },
+  };
 }
 
 /** One chunk's capture in a line: how many browsers it ran and why, and what a frame cost in wall time. */
@@ -1161,7 +1184,7 @@ export async function renderChunk(
           await observeRenderStage(
             new RenderObservabilityRecorder({ pipelineStartMs: start, log }),
             "capture_chunk",
-            { chunkIndex },
+            chunkCaptureObservationData(chunkIndex, job),
             (openAttempt) =>
               runCaptureStage({
                 fileServer,
