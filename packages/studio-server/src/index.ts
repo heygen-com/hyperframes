@@ -10,6 +10,13 @@ export {
 export { carriesOAuthReturn, inertRefusal, refuseOAuthReturn } from "./helpers/inertRefusal.js";
 export { MAX_UPLOAD_BYTES } from "./routes/files.js";
 export {
+  renderDirectoryMetadata,
+  renderMetadataPath,
+  removeRenderArtifacts,
+} from "./helpers/renderArtifactFs.js";
+export { readRenderDirectoryStats } from "./helpers/renderDirectoryStats.js";
+export type { RenderDirectoryStats } from "./helpers/renderDirectoryStats.js";
+export {
   createProjectSignature,
   createProjectSignatureAsync,
   affectsProjectSignature,
