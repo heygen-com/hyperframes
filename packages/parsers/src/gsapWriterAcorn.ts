@@ -161,6 +161,18 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
+/** The offset of the next token at or after `pos`, past whitespace and comments. */
+function skipTrivia(source: string, pos: number): number {
+  let i = pos;
+  for (;;) {
+    while (/\s/.test(source[i] ?? "")) i++;
+    const close = source.startsWith("//", i) ? "\n" : source.startsWith("/*", i) ? "*/" : null;
+    if (!close) return i;
+    const end = source.indexOf(close, i + 2);
+    i = end === -1 ? source.length : end + close.length;
+  }
+}
+
 /**
  * Remove a property from a properties array, handling its comma.
  * `editableProps` must be the isObjectProperty-filtered subset in source order.
@@ -169,7 +181,8 @@ function removeProp(ms: MagicString, propNode: Node, editableProps: Node[]): voi
   const idx = editableProps.indexOf(propNode);
   if (idx === -1) return;
   if (editableProps.length === 1) {
-    ms.remove(propNode.start, propNode.end);
+    const next = skipTrivia(ms.original, propNode.end);
+    ms.remove(propNode.start, ms.original[next] === "," ? next + 1 : propNode.end);
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
     ms.remove(editableProps[0].start, editableProps[1].start);
@@ -204,17 +217,26 @@ function appendObjectEntry(ms: MagicString, objNode: Node, entry: string): void 
   taken.add(at);
 }
 
-/** A shorthand `{ duration }` has no value text of its own, so it becomes `duration: <code>`. */
+/** Shorthand, method and accessor properties have no plain value text, so they become `key: <code>`. */
 function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
-  if (prop.shorthand) ms.overwrite(prop.start, prop.end, `${propKeyName(prop)}: ${code}`);
-  else ms.overwrite(prop.value.start, prop.value.end, code);
+  if (prop.shorthand || prop.method || prop.kind !== "init") {
+    ms.overwrite(prop.start, prop.end, `${safeKey(propKeyName(prop) ?? "")}: ${code}`);
+  } else ms.overwrite(prop.value.start, prop.value.end, code);
 }
 
-/** Appends an argument after the last one, so a trailing comma stays after it. */
+/** Appends an argument after the last one and the parentheses around it, so a trailing comma stays after it. */
 function appendCallArg(ms: MagicString, callNode: Node, code: string): void {
   const last = callNode.arguments.at(-1);
-  if (last) ms.appendRight(last.end, `, ${code}`);
-  else ms.appendLeft(callNode.end - 1, code);
+  if (!last) {
+    ms.appendLeft(callNode.end - 1, code);
+    return;
+  }
+  let at = last.end;
+  for (let i = skipTrivia(ms.original, at); i < callNode.end - 1 && ms.original[i] === ")"; ) {
+    at = i + 1;
+    i = skipTrivia(ms.original, at);
+  }
+  ms.appendRight(at, `, ${code}`);
 }
 
 /**

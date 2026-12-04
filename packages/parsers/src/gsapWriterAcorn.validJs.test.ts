@@ -12,6 +12,22 @@ const compiles = (script: string) => expect(() => new Function(script)).not.toTh
 
 const onlyTween = (script: string) => parseGsapScriptAcorn(script).animations[0]!;
 
+/** Runs the script against a stand-in timeline and returns every call it made, as GSAP receives them. */
+const timelineCalls = (script: string) => {
+  const calls: unknown[][] = [];
+  const tl = new Proxy(
+    {},
+    {
+      get:
+        (_t, method) =>
+        (...args: unknown[]) =>
+          calls.push([method, ...args]),
+    },
+  );
+  new Function("gsap", script)({ timeline: () => tl });
+  return calls;
+};
+
 const update = (tween: string, updates: Parameters<typeof updateAnimationInScript>[2]) => {
   const script = timeline + tween;
   const out = updateAnimationInScript(script, onlyTween(script).id, updates);
@@ -66,9 +82,34 @@ describe("GSAP writer keeps valid timelines valid", () => {
     ]);
   });
 
-  it("moves a label whose call ends in a trailing comma", () => {
-    const out = addLabelToScript(`${timeline}tl.addLabel("intro",);`, "intro", 2);
-    compiles(out);
-    expect(out).toMatch(/tl\.addLabel\("intro", 2,?\);/);
+  it.each([
+    `tl.addLabel("intro",);`,
+    `tl.addLabel(("intro"));`,
+    `tl.addLabel(("intro"),);`,
+    `tl.addLabel(("intro" /* name */));`,
+  ])("moves the label in %s to 2 under the same name", (call) => {
+    expect(timelineCalls(addLabelToScript(timeline + call, "intro", 2))).toEqual([
+      ["addLabel", "intro", 2],
+    ]);
+  });
+
+  it("gives a position to a tween whose vars are in parentheses", () => {
+    const out = update(`tl.to("#a", ({ x: 100 }));`, { position: 2 });
+    expect(timelineCalls(out)).toEqual([["to", "#a", { x: 100 }, 2]]);
+  });
+
+  it("leaves an empty object when it removes the only property before a trailing comma", () => {
+    const out = update(
+      `tl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { ease: "none", } } }, 0);`,
+      { easeEach: "power1.in", resetKeyframeEases: true },
+    );
+    expect(timelineCalls(out)).toEqual([
+      ["to", "#a", { keyframes: { "0%": { x: 0 }, "100%": {}, easeEach: "power1.in" } }, 0],
+    ]);
+  });
+
+  it("overwrites a method property with a plain value", () => {
+    const out = update(`tl.to("#a", { x: 100, duration() { return 1; } }, 0);`, { duration: 2 });
+    expect(timelineCalls(out)).toEqual([["to", "#a", { x: 100, duration: 2 }, 0]]);
   });
 });
