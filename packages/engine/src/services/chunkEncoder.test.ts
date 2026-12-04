@@ -2068,13 +2068,13 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
     expect(streamTagsThrough(args, x265)).toBe(`bt2020nc,${trc},bt2020`);
   });
 
-  // MOV's colour box has no range field; ProRes is limited range by definition.
+  // ProRes is limited range by definition: some FFmpeg builds write that range into a MOV, others write none.
   it.each([
-    ["webm", "libvpx-vp9", "tv"],
-    ["mov", "prores", null],
+    ["webm", "libvpx-vp9", ["tv"]],
+    ["mov", "prores", [undefined, "tv"]],
   ] as const)(
     "tags a %s BT.709 and delivers its frames' colour and alpha in it",
-    (format, decoder, range) => {
+    (format, decoder, ranges) => {
       const dir = mkdtempSync(join(tmpdir(), "hf-sdr-alpha-"));
       try {
         const png = join(dir, "frame.png");
@@ -2098,12 +2098,13 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
         const entries = "stream=color_space,color_transfer,color_primaries,color_range";
         const probe = ["-v", "error", "-show_entries", entries, "-of", "json", "--", out];
         const [stream] = JSON.parse(spawnSync(getFfprobeBinary(), probe).stdout.toString()).streams;
-        expect(stream).toEqual({
+        const { color_range: range, ...tags } = stream;
+        expect(tags).toEqual({
           color_space: "bt709",
           color_transfer: "bt709",
           color_primaries: "bt709",
-          ...(range && { color_range: range }),
         });
+        expect(ranges).toContain(range);
 
         const decode = ["-v", "error", "-c:v", decoder, "-i", out, "-vf"];
         const asBt709 = "scale=in_color_matrix=bt709:in_range=tv,format=rgba,crop=1:1:8:8";
