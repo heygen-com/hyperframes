@@ -288,12 +288,12 @@ function putBack(
   if (rows.some((r) => Number(r.start) < to && Number(r.end) > from))
     return { row: null, said: "" };
   const picked = pickedFor(from, to, rows, fill, false);
-  // A moment picked later in the seconds would leave the stretch before it longer than the plan check takes.
-  const before = Math.max(
+  const lastEnd = Math.max(
     0,
     ...rows.filter((r) => Number(r.end) <= from + 1e-3).map((r) => Number(r.end)),
   );
-  if (picked && Number(picked.row.start) - before <= EMPTY_SECONDS)
+  const startsInTime = picked && Number(picked.row.start) - lastEnd <= EMPTY_SECONDS;
+  if (picked && startsInTime)
     return {
       row: picked.row,
       said: `${from} to ${to} s: ${String(picked.row.effect)}, picked for these seconds, in its place`,
