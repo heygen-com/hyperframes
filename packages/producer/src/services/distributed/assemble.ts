@@ -149,7 +149,6 @@ export async function assemble(
      * stream-copy paths don't exhibit the same avg-frame-rate drift.
      */
     cfr?: boolean;
-    /** Each chunk's reported `captureMode`, in chunk order; a chunk that reported none may be null. */
     chunkCaptureModes?: readonly (string | null | undefined)[];
   },
 ): Promise<AssembleResult> {
