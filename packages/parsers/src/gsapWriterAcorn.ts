@@ -226,10 +226,18 @@ function preservedEntries(
   const entries: string[] = [];
   const keys = new Set<string>();
   for (const prop of objNode.properties ?? []) {
+    if (prop?.type === "SpreadElement") {
+      entries.push(source.slice(prop.start, prop.end));
+      continue;
+    }
     if (!isObjectProperty(prop)) continue;
     const key = propKeyName(prop);
     if (typeof key !== "string" || drop(key)) continue;
     keys.add(key);
+    if (!(key in overrides) && (prop.method || prop.kind === "get" || prop.kind === "set")) {
+      entries.push(source.slice(prop.start, prop.end));
+      continue;
+    }
     const code =
       key in overrides
         ? valueToCode(overrides[key])
@@ -878,9 +886,17 @@ function preservedVarsEntries(varsNode: Node, source: string): string[] {
   const entries: string[] = [];
   if (varsNode?.type !== "ObjectExpression") return entries;
   for (const prop of varsNode.properties ?? []) {
+    if (prop?.type === "SpreadElement") {
+      entries.push(source.slice(prop.start, prop.end));
+      continue;
+    }
     if (!isObjectProperty(prop)) continue;
     const key = propKeyName(prop);
     if (typeof key !== "string" || !NON_EDITABLE_VAR_KEYS.has(key)) continue;
+    if (prop.method || prop.kind === "get" || prop.kind === "set") {
+      entries.push(source.slice(prop.start, prop.end));
+      continue;
+    }
     entries.push(`${safeKey(key)}: ${source.slice(prop.value.start, prop.value.end)}`);
   }
   return entries;
