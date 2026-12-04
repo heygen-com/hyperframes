@@ -1327,6 +1327,88 @@ describe("GSAP rules", () => {
     expect(finding).toBeUndefined();
   });
 
+  describe("a tween placed at a negative position", () => {
+    const lintTimeline = (body: string) =>
+      lintHyperframeHtml(`
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080">
+    <div id="word">Word</div><div id="dot"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    ${body}
+    window.__timelines["main"] = tl;
+  </script>
+</body></html>`);
+    const negativePosition = (result: Awaited<ReturnType<typeof lintHyperframeHtml>>) =>
+      result.findings.filter((f) => f.code === "gsap_negative_position");
+
+    it("errors on a negative position, which shifts every other tween later", async () => {
+      const result = await lintTimeline(`
+    tl.set("#word", { opacity: 1 }, 1);
+    tl.fromTo("#dot", { y: -3 }, { y: 3, duration: 1.3, yoyo: true, repeat: 1 }, -0.6);`);
+      const findings = negativePosition(result);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({ severity: "error", selector: "#dot" });
+      expect(findings[0]?.message).toContain("-0.6s");
+    });
+
+    it("errors on a relative position that puts the first tween before 0", async () => {
+      for (const [position, shift] of [
+        ['"-=0.5"', "0.5s"],
+        ['"<-1"', "1s"],
+      ]) {
+        const result = await lintTimeline(`
+    tl.to("#dot", { y: 3, duration: 1 }, ${position});
+    tl.to("#word", { opacity: 1, duration: 1 }, 1);`);
+        const findings = negativePosition(result);
+        expect(findings, position).toHaveLength(1);
+        expect(findings[0]?.message).toContain(`(position ${position})`);
+        expect(findings[0]?.message).toContain(`${shift} later`);
+      }
+    });
+
+    it("errors on a relative overlap that reaches back past 0", async () => {
+      const result = await lintTimeline(`
+    tl.to("#dot", { y: 3, duration: 0.2 }, 0);
+    tl.to("#word", { opacity: 1, duration: 1 }, "-=0.5");`);
+      const findings = negativePosition(result);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({ selector: "#word" });
+      expect(findings[0]?.message).toContain("starts at -0.3s");
+    });
+
+    it("rounds the start in the message", async () => {
+      const result = await lintTimeline(`
+    tl.to("#dot", { y: 3, duration: 1 }, -0.1 - 0.2);`);
+      const message = negativePosition(result)[0]?.message ?? "";
+      expect(message).toContain("starts at -0.3s");
+      expect(message).not.toContain("0000");
+    });
+
+    it("does not flag positions at or after 0", async () => {
+      const result = await lintTimeline(`
+    tl.to("#dot", { y: 3, duration: 1 }, 0);
+    tl.to("#word", { opacity: 1, duration: 0.5 }, 1.2);`);
+      expect(negativePosition(result)).toHaveLength(0);
+    });
+
+    it("does not flag a relative overlap that stays after 0", async () => {
+      const result = await lintTimeline(`
+    tl.to("#dot", { y: 3, duration: 1 }, 0);
+    tl.to("#word", { opacity: 1, duration: 0.5 }, "-=0.5");`);
+      expect(negativePosition(result)).toHaveLength(0);
+    });
+
+    it("does not flag an off-timeline gsap.set", async () => {
+      const result = await lintTimeline(`
+    gsap.set("#word", { opacity: 0 });
+    tl.to("#word", { opacity: 1, duration: 0.5 }, 0.5);`);
+      expect(negativePosition(result)).toHaveLength(0);
+    });
+  });
+
   describe("a set that fires inside a running tween on the same property", () => {
     const lint = (body: string) =>
       lintHyperframeHtml(`
