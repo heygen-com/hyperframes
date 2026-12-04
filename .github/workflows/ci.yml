@@ -116,6 +116,8 @@ jobs:
         run: sh scripts/check-large-files.sh --range "$BASE_SHA" HEAD
       - name: Reject symbolic links outside the allowlist
         run: node scripts/check-symlinks.mjs
+      - name: Keep the agent plugin's scripts off packages its install skips
+        run: node --test scripts/check-plugin-root-deps.test.mjs && node scripts/check-plugin-root-deps.mjs
       - name: Reject values shaped like a live HeyGen API key
         run: node scripts/check-committed-keys.mjs
       - name: Find a release-only diff
