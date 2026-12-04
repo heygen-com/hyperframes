@@ -48,7 +48,7 @@ const hashInput: SegmentPlanHashInput = {
   motionBlur: "",
   pageMotionBlur: undefined,
   captureQuality: 80,
-  captureMode: "beginframe" as const,
+  requestedDrawElement: false,
   forcedScreenshot: false,
 };
 
@@ -93,7 +93,7 @@ describe("computeSegmentPlanHash", () => {
       a,
     );
     expect(computeSegmentPlanHash({ ...hashInput, captureQuality: 100 })).not.toBe(a);
-    expect(computeSegmentPlanHash({ ...hashInput, captureMode: "screenshot" })).not.toBe(a);
+    expect(computeSegmentPlanHash({ ...hashInput, requestedDrawElement: true })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, forcedScreenshot: true })).not.toBe(a);
   });
 

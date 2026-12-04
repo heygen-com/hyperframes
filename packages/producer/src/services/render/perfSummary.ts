@@ -62,21 +62,24 @@ type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode">;
 export class ObservedCaptureModes {
   readonly sessions = new Set<string>();
   readonly frames = new Set<string>();
+  readonly launches = new Set<string>();
 
   session(mode: string | undefined): void {
     if (mode) this.sessions.add(mode);
   }
 
-  frame(mode: string | undefined): void {
+  frame(mode: string | undefined, launchMode?: string): void {
     if (!mode) return;
     this.frames.add(mode);
     this.sessions.add(mode);
+    if (launchMode) this.launches.add(launchMode);
   }
 
   /** The attempt's output was discarded; the next attempt starts with no modes. */
   reset(): void {
     this.sessions.clear();
     this.frames.clear();
+    this.launches.clear();
   }
 
   /** Adds a worker pool's modes, from its results or from the failure it threw. */
@@ -115,8 +118,9 @@ export function observedCaptureMode(
   perfs: ReadonlyArray<CapturePerfSummary>,
   fallback: RenderCaptureObservability["captureMode"],
   recorded: Iterable<string> = [],
+  launches: Iterable<string> = [],
 ): RenderCaptureObservability["captureMode"] {
-  const named = [...recorded];
+  const named = [...recorded].flatMap((mode) => (mode === "drawelement" ? [...launches] : [mode]));
   const modes = named.length > 0 ? named : perfs.map((perf) => perf.captureMode);
   if (modes.includes("screenshot")) return "screenshot";
   return modes.includes("beginframe") ? "beginframe" : fallback;
@@ -127,9 +131,10 @@ export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
   recorded: Iterable<string> = [],
+  launches: Iterable<string> = [],
 ): RenderCaptureObservability {
   const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded, launches);
   if (
     captureBeyondViewport === capture.captureBeyondViewport &&
     captureMode === capture.captureMode

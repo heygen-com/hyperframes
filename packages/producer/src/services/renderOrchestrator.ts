@@ -218,9 +218,11 @@ import {
   readSegmentManifest,
   segmentDirFor,
   segmentManifestKey,
+  segmentModeKey,
   validateCompletedSegments,
   writeSegmentManifest,
   type SegmentManifest,
+  type SegmentModes,
 } from "./render/segmentManifest.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { formatCaptureFrameName } from "../utils/paths.js";
@@ -3336,6 +3338,8 @@ async function executeRenderPipeline(input: {
   let hdrPerf: HdrPerfCollector | undefined;
   const perfOutputPath = join(workDir, "perf-summary.json");
   const cfg = { ...(job.config.producerConfig ?? resolveConfig()) };
+  // Read before any gate turns fast capture off: the segment cache keys on what was asked for.
+  const requestedDrawElement = cfg.useDrawElement;
   const observability = new RenderObservabilityRecorder({
     pipelineStartMs: pipelineStart,
     log,
@@ -5426,7 +5430,7 @@ async function executeRenderPipeline(input: {
             motionBlur: job.config.motionBlur ? JSON.stringify(job.config.motionBlur) : "",
             pageMotionBlur: job.config.pageMotionBlur,
             captureQuality: captureOptions.quality,
-            captureMode: parallelCaptureMode,
+            requestedDrawElement,
             forcedScreenshot,
           });
         let segmentPlanHash = "";
@@ -5441,7 +5445,16 @@ async function executeRenderPipeline(input: {
         });
         let segmentManifest = emptySegmentManifest();
         let completedSegments: ReadonlySet<number> = new Set<number>();
-        /** Points the render at the checkpoints of one capture policy and reuses the valid ones. */
+        // A forced plan launches and captures in screenshot mode; otherwise the probe's modes, once it has both.
+        const modesToRun = (forcedScreenshot: boolean): SegmentModes | undefined => {
+          if (forcedScreenshot)
+            return { captureMode: "screenshot", launchCaptureMode: "screenshot" };
+          const launchCaptureMode = probeSession?.launchCaptureMode;
+          return probeSession?.captureMode && launchCaptureMode
+            ? { captureMode: probeSession.captureMode, launchCaptureMode }
+            : undefined;
+        };
+        /** Points the render at the checkpoints of one capture policy and reuses the valid ones it will match. */
         const openSegmentCache = async (forcedScreenshot: boolean): Promise<void> => {
           segmentPlanHash = segmentCacheHash(forcedScreenshot);
           segmentDir = segmentDirFor(projectDir, segmentPlanHash);
@@ -5457,21 +5470,35 @@ async function executeRenderPipeline(input: {
               key: manifestKey,
               probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
             });
-            segmentManifest.completed = existing.completed.filter((entry) =>
-              completedSegments.has(entry.index),
+            const toRun = modesToRun(forcedScreenshot);
+            segmentManifest.completed = existing.completed.filter(
+              (entry) =>
+                completedSegments.has(entry.index) &&
+                (!toRun || segmentModeKey(entry) === segmentModeKey(toRun)),
             );
+            completedSegments = new Set(segmentManifest.completed.map((entry) => entry.index));
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
               segmentDir,
             });
           }
           if (completedSegments.size === 0) rmSync(segmentDir, { recursive: true, force: true });
         };
+        /** The retry captures on fresh screenshot sessions, so the drawElement probe never captures for it. */
+        const switchToScreenshotRetry = async (plan: CapturePlan): Promise<void> => {
+          if (probeSession) {
+            lastBrowserConsole = probeSession.browserConsoleBuffer;
+            const orphaned = probeSession;
+            probeSession = null;
+            await closeOrphanedProbeForRetry(orphaned, closeCaptureSession, log, "segmented");
+          }
+          capturePlan = plan;
+          syncCapturePlan();
+        };
         // An interrupted screenshot retry left its own checkpoints: continue that retry, not the first plan.
         if (!capturePlan.forceScreenshot && job.config.resumeSegments) {
           await openSegmentCache(true);
           if (completedSegments.size > 0) {
-            capturePlan = segmentedScreenshotRetryPlan(capturePlan);
-            syncCapturePlan();
+            await switchToScreenshotRetry(segmentedScreenshotRetryPlan(capturePlan));
             updateCaptureObservability({ forceScreenshot: capturePlan.forceScreenshot });
           }
         }
@@ -5576,23 +5603,18 @@ async function executeRenderPipeline(input: {
             "capture_segmented",
             `${why}; retrying with a fresh screenshot session`,
           );
-          if (probeSession) {
-            lastBrowserConsole = probeSession.browserConsoleBuffer;
-            const orphaned = probeSession;
-            probeSession = null;
-            await closeOrphanedProbeForRetry(orphaned, closeCaptureSession, log, "segmented");
-          }
           // This attempt's segments were never self-verified; the retry keeps only its own policy's checkpoints.
           rmSync(segmentDir, { recursive: true, force: true });
           startFreshAttempt();
-          capturePlan = replanAfterFailure(capturePlan, {
-            kind: mixedModes
-              ? "mixed_capture_modes"
-              : isVerifyError
-                ? "draw_element_verification"
-                : "draw_element_capture",
-          });
-          syncCapturePlan();
+          await switchToScreenshotRetry(
+            replanAfterFailure(capturePlan, {
+              kind: mixedModes
+                ? "mixed_capture_modes"
+                : isVerifyError
+                  ? "draw_element_verification"
+                  : "draw_element_capture",
+            }),
+          );
           updateCaptureObservability({
             forceScreenshot: capturePlan.forceScreenshot,
             deSelfVerifyFallback,
@@ -6180,7 +6202,12 @@ async function executeRenderPipeline(input: {
     observability.checkpoint("pipeline", "artifact validated", { totalElapsedMs: totalElapsed });
     const observabilitySummary = observability.summary({
       lastBrowserConsole,
-      capture: withObservedCapture(captureObservability, dedupPerfs, observedModes.frames),
+      capture: withObservedCapture(
+        captureObservability,
+        dedupPerfs,
+        observedModes.frames,
+        observedModes.launches,
+      ),
       initFallback: mergeWorkerInitObservability(dedupPerfs),
       extraction: extractionObservability,
       compositionHash,

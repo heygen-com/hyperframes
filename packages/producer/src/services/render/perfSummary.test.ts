@@ -84,6 +84,14 @@ describe("buildRenderPerfSummary drawElement gate reason", () => {
   });
 });
 
+describe("observedCaptureMode with launch modes", () => {
+  it("labels drawElement frames with the mode their browser launched in", () => {
+    expect(observedCaptureMode([], "beginframe", ["drawelement"], ["screenshot"])).toBe(
+      "screenshot",
+    );
+  });
+});
+
 describe("buildRenderPerfSummary drawElement mode", () => {
   it("labels the mode from the frames the output kept, not from the sessions that ran", () => {
     const summary = buildRenderPerfSummary({
