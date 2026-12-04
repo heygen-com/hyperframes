@@ -5,11 +5,19 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   unlinkSync,
+  writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  lstatIfAny,
+  plainTailSync,
+  runSteps,
+  step,
+  type PlainTail,
+  type Steps,
+} from "./fsSteps.js";
 
 // The records the CLI and the desktop app keep in a project's .hyperframes/. A project can be a clone of someone
 // else's repo, so a link in place of the folder or of a record is never followed, on reading or on writing.
@@ -17,14 +25,27 @@ const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 
 /** A record's folder, each level made if asked; null when anything but a real folder holds a level's name. */
+function* recordsDirSteps(projectDir: string, name: string): Steps<string | null> {
+  let dir = projectDir;
+  for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
+    dir = join(dir, part);
+    try {
+      if (!(yield* step("lstat", dir)).isDirectory()) return null;
+    } catch {
+      return null;
+    }
+  }
+  return dir;
+}
+
 function recordsDir(projectDir: string, name: string, create = false): string | null {
+  if (!create) return runSteps(recordsDirSteps(projectDir, name));
   let dir = projectDir;
   for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
     dir = join(dir, part);
     try {
       if (!lstatSync(dir).isDirectory()) return null;
     } catch {
-      if (!create) return null;
       try {
         mkdirSync(dir);
       } catch {
@@ -37,44 +58,31 @@ function recordsDir(projectDir: string, name: string, create = false): string | 
 
 const recordFile = (name: string) => name.split("/").at(-1) ?? name;
 
-/** The last `maxBytes` of a plain file, and whether that is all of it; null for a link, a device, or a missing file.
- * The file is opened first and read only when `lstat` then finds the same plain file at the path, so this holds
- * where O_NOFOLLOW doesn't exist (Windows), and nothing path-based follows the check. */
-function readPlainTail(path: string, maxBytes: number): { text: string; whole: boolean } | null {
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const stats = fstatSync(fd);
-    const named = lstatSync(path);
-    if (!stats.isFile() || !named.isFile() || named.ino !== stats.ino || named.dev !== stats.dev)
-      return null;
-    const length = Math.min(stats.size, maxBytes);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, stats.size - length);
-    return { text: buffer.toString("utf8"), whole: length === stats.size };
-  } catch {
-    return null;
-  } finally {
-    closeSync(fd);
-  }
+function plainFileAt(fd: number, path: string) {
+  const stats = fstatSync(fd);
+  const named = lstatSync(path);
+  return stats.isFile() && named.isFile() && named.ino === stats.ino && named.dev === stats.dev
+    ? stats
+    : null;
 }
+
+const readPlainTail = plainTailSync;
 
 export function readPlainFile(path: string, maxBytes: number): string {
   return readPlainTail(path, maxBytes)?.text ?? "";
 }
 
-export function readRecordTail(
+export function* readRecordTailSteps(
   projectDir: string,
   name: string,
   maxBytes: number,
-): { text: string; whole: boolean } | null {
-  const dir = recordsDir(projectDir, name);
-  return dir ? readPlainTail(join(dir, recordFile(name)), maxBytes) : null;
+): Steps<PlainTail | null> {
+  const dir = yield* recordsDirSteps(projectDir, name);
+  return dir ? yield* step("plainTail", join(dir, recordFile(name)), maxBytes) : null;
 }
+
+export const readRecordTail = (projectDir: string, name: string, maxBytes: number) =>
+  runSteps(readRecordTailSteps(projectDir, name, maxBytes));
 
 export function readRecord(projectDir: string, name: string, maxBytes: number): string {
   return readRecordTail(projectDir, name, maxBytes)?.text ?? "";
@@ -108,8 +116,62 @@ export function writeRecord(projectDir: string, name: string, data: string): boo
   return dir !== null && replaceFile(join(dir, recordFile(name)), data, 0o600);
 }
 
+export function appendRecord(projectDir: string, name: string, data: string): boolean {
+  const dir = recordsDir(projectDir, name, true);
+  if (!dir) return false;
+  const path = join(dir, recordFile(name));
+  if (recordKind(projectDir, name) === "other") return false;
+  let fd: number;
+  try {
+    const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT;
+    fd = openSync(path, flags | NO_FOLLOW | NON_BLOCK, 0o600);
+  } catch {
+    return false;
+  }
+  try {
+    if ((plainFileAt(fd, path)?.nlink ?? 2) > 1) return false;
+    writeSync(fd, data);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function* recordKindSteps(
+  projectDir: string,
+  name: string,
+): Steps<"absent" | "file" | "other"> {
+  const parts = [".hyperframes", ...name.split("/")];
+  let path = projectDir;
+  for (const [index, part] of parts.entries()) {
+    path = join(path, part);
+    try {
+      const stats = yield* lstatIfAny(path);
+      if (!stats) return "absent";
+      if (!(index === parts.length - 1 ? stats.isFile() : stats.isDirectory())) return "other";
+    } catch {
+      return "other";
+    }
+  }
+  return "file";
+}
+
+export const recordKind = (projectDir: string, name: string) =>
+  runSteps(recordKindSteps(projectDir, name));
+
 export function recordFolder(projectDir: string, folder: string): string | null {
   return recordsDir(projectDir, `${folder.replaceAll("\\", "/")}/`, true);
+}
+
+export function projectFolder(projectDir: string, folder: string): string | null {
+  const inside = relative(join(resolve(projectDir), ".hyperframes"), resolve(folder));
+  if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    mkdirSync(folder, { recursive: true });
+    return folder;
+  }
+  return recordFolder(projectDir, inside);
 }
 
 /** Deletes a record that is a plain file; false when there is none to delete. */

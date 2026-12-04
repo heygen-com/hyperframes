@@ -1,3 +1,4 @@
+import type { ExpectedOutputDimensions } from "../render/outputDimensions.js";
 import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
@@ -313,6 +314,7 @@ export interface DistributedRenderConfig extends Pick<RenderRequestOptions, "pag
   variables?: Record<string, unknown>;
   /** Fails with `VARIABLES_INVALID` before any frame if `variables` mismatch the page's declarations. Default off. */
   strictVariables?: boolean;
+  expectedOutputDimensions?: ExpectedOutputDimensions;
 }
 
 /** Shared local representation consumed by both distributed plan transports. */
@@ -329,6 +331,7 @@ export interface LocalExecutionPlan extends Partial<ReferenceBackgroundResult> {
   producerVersion: string;
   /** Present when `strictVariables` was asked; true only if this producer honoured it. */
   strictVariablesChecked?: boolean;
+  outputDimensionsChecked?: boolean;
 }
 
 export interface BuildLocalExecutionPlanOptions {
@@ -358,6 +361,7 @@ export interface BuildLocalExecutionPlanOptions {
   readonly deferAudio?: boolean;
   /** Trusted local callers only; see CompileForRenderOptions. Never read from config. */
   readonly allowOutsideProjectAssets?: boolean;
+  readonly includeOutsideScripts?: boolean;
 }
 
 export interface RemoteProjectFile {
@@ -395,6 +399,7 @@ export interface PlanResult extends Partial<ReferenceBackgroundResult> {
   producerVersion: string;
   /** Present when `strictVariables` was asked; true only if this producer honoured it. */
   strictVariablesChecked?: boolean;
+  outputDimensionsChecked?: boolean;
 }
 
 /** Applies the same audio correctness policy used by the in-process renderer. */
@@ -956,7 +961,7 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed">;
+  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
@@ -970,6 +975,7 @@ function buildLockedRenderConfig(input: {
       ? { vp9CpuUsed: normalizeVp9CpuUsed(input.engineConfig.vp9CpuUsed) }
       : {};
   return {
+    ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
@@ -1202,7 +1208,10 @@ async function compilePlanComposition(
   planDir: string,
   options: Pick<
     BuildLocalExecutionPlanOptions,
-    "executionPlanSizeLimitBytes" | "remoteFiles" | "allowOutsideProjectAssets"
+    | "executionPlanSizeLimitBytes"
+    | "remoteFiles"
+    | "allowOutsideProjectAssets"
+    | "includeOutsideScripts"
   >,
 ) {
   // Plan-time validation. Rejections here surface as typed errors with
@@ -1248,8 +1257,10 @@ async function compilePlanComposition(
     producerConfig: cfg,
     variables: config.variables,
     strictVariables: config.strictVariables,
+    expectedOutputDimensions: config.expectedOutputDimensions,
     pageMotionBlur: config.pageMotionBlur,
     allowOutsideProjectAssets: options.allowOutsideProjectAssets === true,
+    includeOutsideScripts: options.includeOutsideScripts === true,
   });
   const entryFile = config.entryFile ?? "index.html";
   const htmlPath = join(projectDir, entryFile);
@@ -1286,7 +1297,9 @@ async function compilePlanComposition(
       if (rel === "") return true;
       if (leavesRoot(rel)) return false;
       if (job.config.allowOutsideProjectAssets) {
-        if (refusesOutsideLink(projectDir, src, (line) => log.warn(`[Plan] ${line}`))) return false;
+        const warn = (line: string) => log.warn(`[Plan] ${line}`);
+        const policy = { includeScripts: job.config.includeOutsideScripts };
+        if (refusesOutsideLink(projectDir, src, warn, policy)) return false;
       } else if (!isSafePath(projectDir, src)) return false;
       const firstSegment = rel.split(sep, 1)[0];
       return firstSegment === undefined || !PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(firstSegment);
@@ -1363,7 +1376,7 @@ async function compilePlanComposition(
   // TODO: move this bump into compileStage so both call sites simplify and
   // the rule lives in one place (follow-up; out of scope for #1236 fix).
   let forceScreenshot = compileResult.forceScreenshot;
-  if (cfg.lowMemoryMode) forceScreenshot = true;
+  if (cfg.lowMemoryMode || deviceScaleFactor !== 1) forceScreenshot = true;
   // composition.{width,height} are the authored page dimensions. The
   // post-supersample output dims are `compileResult.outputWidth/outputHeight`
   // — chunks render at output dims, but planHash + composition.json record
@@ -1859,6 +1872,9 @@ export async function buildLocalExecutionPlan(
     format: config.format,
     ffmpegVersion,
     producerVersion,
+    ...(job.outputDimensionsChecked === undefined
+      ? {}
+      : { outputDimensionsChecked: job.outputDimensionsChecked }),
     ...(job.strictVariablesChecked === undefined
       ? {}
       : { strictVariablesChecked: job.strictVariablesChecked }),
@@ -1915,7 +1931,7 @@ export async function plan(
   planDir: string,
   options: Pick<
     BuildLocalExecutionPlanOptions,
-    "chunksCarryAudio" | "allowOutsideProjectAssets"
+    "chunksCarryAudio" | "allowOutsideProjectAssets" | "includeOutsideScripts"
   > = {},
 ): Promise<PlanResult> {
   const executionPlan = await buildLocalExecutionPlan(projectDir, config, planDir, options);
@@ -1932,6 +1948,9 @@ export async function plan(
     format: executionPlan.format,
     ffmpegVersion: executionPlan.ffmpegVersion,
     producerVersion: executionPlan.producerVersion,
+    ...(executionPlan.outputDimensionsChecked === undefined
+      ? {}
+      : { outputDimensionsChecked: executionPlan.outputDimensionsChecked }),
     ...(executionPlan.strictVariablesChecked === undefined
       ? {}
       : { strictVariablesChecked: executionPlan.strictVariablesChecked }),

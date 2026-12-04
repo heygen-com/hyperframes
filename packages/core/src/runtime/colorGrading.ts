@@ -1,5 +1,12 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
+import { registerSeekCompletion } from "./adapters/seek-dispatch";
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
+import type {
+  RuntimeColorGradingApi,
+  RuntimeColorGradingPreviewBatch,
+  RuntimeColorGradingPreviewCandidate,
+  RuntimeColorGradingStatus,
+} from "./colorGradingApi";
 import {
   HF_COLOR_GRADING_ADJUST_KEYS,
   HF_COLOR_GRADING_ANIMATABLE_PROPERTIES,
@@ -236,6 +243,7 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   sourceOpacityForCanvas: string;
   sourceVisibleForCanvas: boolean;
   hasDrawn: boolean;
+  seeksAwaitingDraw: Array<() => void>;
   contextLost: boolean;
   grainSeed: number;
   destroyed: boolean;
@@ -244,53 +252,6 @@ interface ColorGradingEntry extends ColorGradingRenderer {
 interface ColorGradingPreviewRenderer extends ColorGradingRenderer {
   lut: RuntimeLutTexture | null;
 }
-
-export interface RuntimeColorGradingPreviewCandidate {
-  id: string;
-  grading: unknown;
-}
-
-export interface RuntimeColorGradingPreviewBatch {
-  width: number;
-  height: number;
-  images: Array<{ id: string; dataUrl: string | null; error?: string }>;
-}
-
-export interface RuntimeColorGradingApi {
-  refresh: () => number;
-  redraw: () => number;
-  redrawAnimated: () => number;
-  waitForActiveLuts: () => Promise<number>;
-  setGrading: (
-    target: HfColorGradingTarget | string | null | undefined,
-    rawGrading: unknown,
-  ) => boolean;
-  setCompare: (
-    target: HfColorGradingTarget | string | null | undefined,
-    rawCompare: unknown,
-  ) => boolean;
-  setSourceVisibility: (target: Element, visible: boolean) => boolean;
-  isGraded: (target: Element) => boolean;
-  getStatus: (
-    target: HfColorGradingTarget | string | null | undefined,
-  ) => RuntimeColorGradingStatus;
-  renderPreviews: (
-    target: HfColorGradingTarget | string | null | undefined,
-    candidates: readonly RuntimeColorGradingPreviewCandidate[],
-    options?: { maxDimension?: number; useMediaTime?: boolean },
-  ) => Promise<RuntimeColorGradingPreviewBatch | null>;
-  startPreviewPlayback: (
-    target: HfColorGradingTarget | string | null | undefined,
-  ) => (() => void) | null;
-  destroy: () => void;
-}
-
-export type RuntimeColorGradingStatus =
-  | { state: "missing"; message: string }
-  | { state: "inactive"; message: string }
-  | { state: "pending"; message: string }
-  | { state: "active"; message: string }
-  | { state: "unavailable"; message: string };
 
 type WindowWithColorGrading = Window & {
   __player?: {
@@ -3525,6 +3486,12 @@ function placeCanvas(
   return { layout, uv };
 }
 
+function markDrawn(entry: ColorGradingEntry): void {
+  entry.hasDrawn = true;
+  entry.drawError = null;
+  releaseSeeks(entry);
+}
+
 function drawEntry(entry: ColorGradingEntry): boolean {
   if (entry.destroyed || entry.contextLost) return false;
   const frame = drawableFrame(entry);
@@ -3533,6 +3500,11 @@ function drawEntry(entry: ColorGradingEntry): boolean {
   const injectedFrameSource = isRenderFrameImage(source);
   if (injectedFrameSource) keepCanvasAboveSource(entry, source);
   syncSourceAppearance(entry, source, injectedFrameSource);
+  if (!entry.sourceVisibleForCanvas) {
+    entry.canvas.style.visibility = "hidden";
+    releaseSeeks(entry);
+    return false;
+  }
   const placed = placeCanvas(entry, source, sourceSize);
   if (!placed) return false;
   const { layout, uv } = placed;
@@ -3540,14 +3512,19 @@ function drawEntry(entry: ColorGradingEntry): boolean {
     renderGradedFrame(entry, pixels, layout, uv);
     hideSourceElement(entry);
     if (injectedFrameSource) hideFrame(entry, source);
-    entry.hasDrawn = true;
-    entry.drawError = null;
+    markDrawn(entry);
     return true;
   } catch (err) {
-    entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
-    swallow("runtime.colorGrading.drawEntry", err);
+    failDraw(entry, err);
     return false;
   }
+}
+
+function failDraw(entry: ColorGradingEntry, err: unknown): void {
+  entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
+  entry.canvas.style.display = "none";
+  restoreSourceElement(entry);
+  swallow("runtime.colorGrading.drawEntry", err);
 }
 
 function previewDimensions(
@@ -3782,6 +3759,8 @@ function installEntryListeners(entry: ColorGradingEntry): void {
   addListener(entry, entry.element, "loadedmetadata", redraw);
   addListener(entry, entry.element, "loadeddata", redrawOnPresentedFrame);
   addListener(entry, entry.element, "seeked", redrawOnPresentedFrame);
+  addListener(entry, entry.element, "error", () => releaseSeeks(entry));
+  addListener(entry, entry.element, "emptied", () => releaseSeeks(entry));
   addListener(entry, entry.element, "timeupdate", redraw);
   addListener(entry, window, "resize", redraw);
   if (isVideoElement(entry.element)) {
@@ -3820,9 +3799,32 @@ function installEntryListeners(entry: ColorGradingEntry): void {
   }
 }
 
+const SEEK_DRAW_LIMIT_MS = 2_000;
+
+function nextDraw(entry: ColorGradingEntry): Promise<void> {
+  return new Promise((resolve) => {
+    const release = () => {
+      wallClearTimeout(timer);
+      const at = entry.seeksAwaitingDraw.indexOf(release);
+      if (at >= 0) entry.seeksAwaitingDraw.splice(at, 1);
+      resolve();
+    };
+    const timer = wallSetTimeout(release, SEEK_DRAW_LIMIT_MS);
+    entry.seeksAwaitingDraw.push(release);
+  });
+}
+
+const releaseSeeks = (entry: ColorGradingEntry) => {
+  for (const release of entry.seeksAwaitingDraw.splice(0)) release();
+};
+
+const canDraw = (video: HTMLVideoElement) =>
+  !video.error && video.readyState >= HTMLMediaElement.HAVE_METADATA && video.videoWidth > 0;
+
 function detachEntry(entry: ColorGradingEntry): ColorGradingRenderer | null {
   if (entry.destroyed) return null;
   entry.destroyed = true;
+  releaseSeeks(entry);
   cancelScheduledFrame(entry);
   entry.resizeObserver?.disconnect();
   for (const cleanup of entry.cleanup) cleanup();
@@ -4003,6 +4005,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       sourceOpacityForCanvas: window.getComputedStyle(element).opacity || "1",
       sourceVisibleForCanvas: window.getComputedStyle(element).visibility !== "hidden",
       hasDrawn: false,
+      seeksAwaitingDraw: [],
       contextLost: false,
       grainSeed: seedForElement(element),
       destroyed: false,
@@ -4109,6 +4112,13 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       if (drawEntry(entry)) drawn += 1;
     }
     return drawn;
+  };
+
+  const holdSeekUntilDrawn = (): void => {
+    const videos = trackedEntries().filter(
+      (entry) => isVideoElement(entry.element) && canDraw(entry.element),
+    );
+    if (videos.length) registerSeekCompletion(Promise.all(videos.map(nextDraw)), "video-frame");
   };
 
   const waitForActiveLuts = async (): Promise<number> => {
@@ -4302,6 +4312,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     refresh,
     redraw,
     redrawAnimated,
+    holdSeekUntilDrawn,
     waitForActiveLuts,
     setGrading,
     setCompare,

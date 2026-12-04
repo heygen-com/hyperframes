@@ -10,7 +10,8 @@ import {
   isHdrColorSpace,
   sdrCanvasColourFilters,
 } from "@hyperframes/engine";
-import { mediaInputFormatArgs } from "@hyperframes/parsers/ff-binaries";
+import { ffmpegCwd, fromEmptyFolder, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { projectFolder } from "../utils/projectRecords.js";
 import { screenshotOnceMore } from "../utils/screenshotOnceMore.js";
 import { parseTimeoutMs } from "../utils/timeoutArg.js";
 import type { Page } from "puppeteer-core";
@@ -53,10 +54,9 @@ import {
   mkdirSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { sumOf } from "../measure/media.js";
 import { resolve, join, relative, isAbsolute, basename, posix } from "node:path";
 import {
@@ -91,7 +91,7 @@ import {
   type RateSpec,
   terminalText,
 } from "@hyperframes/core";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { resolveProject } from "../utils/project.js";
 import {
   definitiveEntryMismatchComposition,
@@ -99,6 +99,7 @@ import {
   lintProject,
 } from "../utils/lintProject.js";
 import { formatLintFindings } from "../utils/lintFormat.js";
+import { geminiKeyName, noteProjectProviderKey } from "../utils/dotEnv.js";
 import { normalizeErrorMessage, atStep } from "../utils/errorMessage.js";
 import { describeSharpLoadFailure } from "../utils/sharpLoadFailure.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
@@ -133,6 +134,8 @@ import {
 import { withMeta } from "../utils/updateCheck.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+
+const WALKED_BY_PROJECT_VIDEO_FILE = { playlists: true };
 
 // Runs IN THE BROWSER (serialized into page.evaluate). Tilt the whole stage so
 // the REAL painted pixels are viewed from an orthogonal angle (FINDING [10]:
@@ -412,7 +415,11 @@ export function containingSourceFrameIndex(timestamps: readonly number[], time: 
   return index;
 }
 
-class FrameExtractError extends Error {}
+class FrameExtractError extends Error {
+  constructor(message: string) {
+    super(terminalText(message));
+  }
+}
 
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
 
@@ -492,11 +499,15 @@ export async function probeContainingSourceFrameSeek(
       const { stdout } = await runCancellableProcess(
         ffprobe,
         [
-          ...["-v", "error", ...mediaInputFormatArgs(ffprobe)],
+          ...["-v", "error", ...mediaInputArgs(ffprobe, videoPath, WALKED_BY_PROJECT_VIDEO_FILE)],
           ...["-select_streams", "v:0", "-read_intervals", readIntervals],
           ...["-show_entries", entries, "-of", "json", "--", videoPath],
         ],
-        { timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS, maxBufferBytes: 32 * 1024 * 1024 },
+        {
+          timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS,
+          maxBufferBytes: 32 * 1024 * 1024,
+          cwd: ffmpegCwd(),
+        },
       );
       const parsed: unknown = JSON.parse(stdout);
       return typeof parsed === "object" && parsed !== null
@@ -617,11 +628,21 @@ async function probeSeekLanding(
     const { stdout } = await runCancellableProcess(
       ffmpeg,
       [
-        ...["-v", "error", "-copyts", "-noaccurate_seek", ...mediaInputFormatArgs(ffmpeg)],
+        ...[
+          "-v",
+          "error",
+          "-copyts",
+          "-noaccurate_seek",
+          ...mediaInputArgs(ffmpeg, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
+        ],
         ...["-ss", String(seek), "-i", videoPath],
         ...["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "-"],
       ],
-      { timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS, maxBufferBytes: 1024 * 1024 },
+      {
+        timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS,
+        maxBufferBytes: 1024 * 1024,
+        cwd: ffmpegCwd(),
+      },
     );
     const base = /^#tb 0: (\d+)\/(\d+)/m.exec(stdout);
     const row = /^0,\s*-?\d+,\s*(-?\d+),/m.exec(stdout);
@@ -678,7 +699,7 @@ async function frameColour(
   const read = (args: string[]) =>
     runFfmpegOnce(
       ffmpegPath,
-      [...mediaInputFormatArgs(ffmpegPath), ...args],
+      [...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE), ...args],
       FFMPEG_EXTRACT_TIMEOUT_MS,
     );
   const probe = await read(firstFrameColourArgs(videoPath));
@@ -732,7 +753,13 @@ export async function extractVideoFrameToBuffer(
       const args = ["-hide_banner", "-loglevel", "error"];
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
       if (seek.seek !== undefined) args.push("-ss", String(seek.seek));
-      args.push(...mediaInputFormatArgs(ffmpegPath), "-i", videoPath, "-map", "0:v:0");
+      args.push(
+        ...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
+        "-i",
+        videoPath,
+        "-map",
+        "0:v:0",
+      );
       const filters = frameFilters(seek.select, displayedPixels, metadata, toneMapFilter);
       if (filters.length > 0) args.push("-vf", filters.join(","));
       args.push("-frames:v", "1", "-q:v", "2", "-y", outPath);
@@ -793,7 +820,13 @@ export async function decodeFramesInOnePass(
       const filters = [selectFirstFrameAfterEach(byTime.map(([offset]) => offset)), ...rest];
       const args = ["-hide_banner", "-loglevel", "error"];
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
-      args.push(...mediaInputFormatArgs(ffmpegPath), "-ss", String(start), "-i", videoPath);
+      args.push(
+        ...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
+        "-ss",
+        String(start),
+        "-i",
+        videoPath,
+      );
       args.push("-map", "0:v:0", "-vf", filters.join(","));
       args.push("-fps_mode", "passthrough", "-frames:v", String(byTime.length));
       args.push("-q:v", "2", "-y", join(tmp, "%d.png"));
@@ -852,18 +885,23 @@ export function extractVideoFrameOrWarn(
 }
 
 export const examples: Example[] = [
-  ["Capture 5 key frames from a composition", "snapshot capture"],
-  ["Capture 10 evenly-spaced frames", "snapshot capture --frames 10"],
-  ["View the 3D stage from an isometric angle", "snapshot capture --angle iso"],
-  ["Zoom into an element for a high-density crop", "snapshot --zoom '#headline'"],
+  ["Capture 5 key frames from the project in this directory", "hyperframes snapshot"],
+  [
+    "Capture 10 evenly-spaced frames from another project",
+    "hyperframes snapshot ./my-video --frames 10",
+  ],
+  ["Capture exact moments, in seconds", "hyperframes snapshot --at 1.5,4.3,8.1"],
+  ["View the 3D stage from an isometric angle", "hyperframes snapshot --angle iso"],
+  ["Zoom into an element for a high-density crop", "hyperframes snapshot --zoom '#headline'"],
   [
     "Zoom into an exact pixel region at 2x density",
-    "snapshot --zoom 100,50,400,300 --zoom-scale 2",
+    "hyperframes snapshot --zoom 100,50,400,300 --zoom-scale 2",
   ],
   [
     "Pair each frame with the reference footage at the same time",
-    "snapshot --at 1.5,4.3,8.1 --against ref.mp4",
+    "hyperframes snapshot --at 1.5,4.3,8.1 --against ref.mp4",
   ],
+  ["Capture the review set: each scene, each beat and every cut", "hyperframes snapshot --review"],
 ];
 
 const DEFAULT_DESCRIBE_PROMPT =
@@ -961,7 +999,17 @@ export function serveCapturePage(projectDir: string, html: string, proxy: boolea
  * Render key frames from a composition as PNG screenshots.
  * The agent can Read these to verify its output visually.
  */
-export async function captureSnapshots(
+export function captureSnapshots(
+  projectDir: string,
+  opts: Parameters<typeof captureSnapshotsFrom>[1],
+): Promise<CapturedSnapshots> {
+  const against = opts.against && resolve(opts.against);
+  return fromEmptyFolder(() =>
+    captureSnapshotsFrom(resolve(projectDir), { ...opts, ...(against ? { against } : {}) }),
+  );
+}
+
+async function captureSnapshotsFrom(
   projectDir: string,
   opts: {
     frames?: number;
@@ -1152,11 +1200,11 @@ export async function captureSnapshots(
             });
       if (range)
         log(
-          `   Sampling ${positions.length} frames within ${range[0]}–${range[1]}s${opts.composition ? ` (composition ${opts.composition})` : ""}`,
+          `   Sampling ${positions.length} frames within ${range[0]}–${range[1]}s${opts.composition ? ` (composition ${terminalText(opts.composition)})` : ""}`,
         );
       if (review)
         log(
-          `   Review: ${review.beats.length} beat(s) and ${review.seams.length} seam(s) within ${review.window[0]}–${review.window[1]}s${opts.composition ? ` (composition ${opts.composition})` : ""}`,
+          `   Review: ${review.beats.length} beat(s) and ${review.seams.length} seam(s) within ${review.window[0]}–${review.window[1]}s${opts.composition ? ` (composition ${terminalText(opts.composition)})` : ""}`,
         );
       if (appendedTail) {
         log(
@@ -1172,10 +1220,13 @@ export async function captureSnapshots(
           : null;
 
       const snapshotDir = opts.outputDir ?? artifactDirectory(projectDir, "snapshots");
-      mkdirSync(snapshotDir, { recursive: true });
+      if (!projectFolder(projectDir, snapshotDir))
+        throw new Error(
+          `${snapshotDir} is reached through a link or a file; remove it and run again`,
+        );
       if (!opts.keep) replaced.push(...clearEarlierStills(snapshotDir));
       if (replaced.length > 0) {
-        log(`   ${c.warn("⚠")} ${clearedNote(replaced.length, snapshotDir)}`);
+        log(`   ${c.warn("⚠")} ${terminalText(clearedNote(replaced.length, snapshotDir))}`);
       }
 
       // Chrome-headless ignores programmatic <video>.currentTime writes, so
@@ -1546,7 +1597,7 @@ export async function captureSnapshots(
                 pairSheetFailure = describeSharpLoadFailure(err);
                 if (!pairSheetFailure) throw err;
                 console.error(
-                  `   ${c.warn("⚠")} Reference pair sheets skipped: ${pairSheetFailure}`,
+                  `   ${c.warn("⚠")} Reference pair sheets skipped: ${terminalText(pairSheetFailure)}`,
                 );
               }
             }
@@ -1659,7 +1710,9 @@ export async function selfClosedMediaWarning(source: string): Promise<string | n
 }
 
 function warnSnapshotsNotRecorded(error: unknown): undefined {
-  console.warn(`   ${c.warn("⚠")} Snapshots were not recorded: ${normalizeErrorMessage(error)}`);
+  console.warn(
+    `   ${c.warn("⚠")} Snapshots were not recorded: ${terminalText(normalizeErrorMessage(error))}`,
+  );
   return undefined;
 }
 
@@ -1684,8 +1737,8 @@ async function recordSnapshotArtifacts(
   ).catch(warnSnapshotsNotRecorded);
   const record = records?.[0];
   if (!record) return false;
-  log(`   Revision: ${record.revision ?? "none"} (${record.attribution})`);
-  log(`   State: ${join(projectDir, ".hyperframes", "video-state.json")}`);
+  log(`   Revision: ${terminalText(`${record.revision ?? "none"} (${record.attribution})`)}`);
+  log(`   State: ${terminalText(join(projectDir, ".hyperframes", "video-state.json"))}`);
   return true;
 }
 
@@ -1759,15 +1812,17 @@ function printReview(
   const beats = review.plan.beats.map(
     (beat) => `${formatSnapshotTimestamp(beat.time)} ${terminalText(beat.label)}`,
   );
-  log(`   Beat sheet (settled frame per scene): ${sheets.beats.join(", ") || "none"}`);
+  log(
+    `   Beat sheet (settled frame per scene): ${terminalText(sheets.beats.join(", ")) || "none"}`,
+  );
   log(`     ${c.dim(beats.join(" · "))}`);
   review.plan.seams.forEach((seam, index) => {
     const sides = terminalText(`${seam.from ?? "start"} -> ${seam.to ?? "end"}`);
-    const strip = sheets.seams[index] ?? "not written";
+    const strip = terminalText(sheets.seams[index] ?? "not written");
     log(`   Seam ${index + 1} at ${formatSnapshotTimestamp(seam.time)} (${sides}): ${strip}`);
   });
   log(
-    `   Phone sheet (beats at ${REVIEW_PHONE_WIDTH} px wide): ${sheets.phone.join(", ") || "none"}`,
+    `   Phone sheet (beats at ${REVIEW_PHONE_WIDTH} px wide): ${terminalText(sheets.phone.join(", ")) || "none"}`,
   );
   for (const note of review.plan.notes) log(`   ${c.dim(terminalText(note))}`);
 }
@@ -1791,7 +1846,7 @@ export default defineCommand({
     },
     frames: {
       type: "string",
-      description: "Number of evenly-spaced frames to capture (default: 5)",
+      description: "Number of evenly-spaced frames to capture",
       default: "5",
     },
     at: {
@@ -1811,7 +1866,7 @@ export default defineCommand({
     },
     timeout: {
       type: "string",
-      description: `Ms to wait for the composition to become render-ready, and for each still's seek to settle, up to 170 s (default: ${RENDER_READY_TIMEOUT_MS})`,
+      description: `Ms to wait for the composition to become render-ready, and for each still's seek to settle, up to 170 s`,
       default: String(RENDER_READY_TIMEOUT_MS),
     },
     angle: {
@@ -1822,7 +1877,7 @@ export default defineCommand({
     end: {
       type: "boolean",
       description:
-        "Always include a readable end-of-timeline frame (default: true). Pass --no-end to capture only your exact --at times.",
+        "Always include a readable end-of-timeline frame. Pass --no-end to capture only your exact --at times.",
       default: true,
     },
     keep: {
@@ -1838,7 +1893,7 @@ export default defineCommand({
     },
     "zoom-scale": {
       type: "string",
-      description: "Device-scale-factor density for --zoom crops (default: 3)",
+      description: "Device-scale-factor density for --zoom crops",
       default: "3",
     },
     against: {
@@ -1912,7 +1967,7 @@ export default defineCommand({
       log(c.error("  Aborting snapshot because the default index.html entry is blank."));
       if (candidate && posix.basename(candidate) === "index.html") {
         const candidateDir = posix.dirname(candidate);
-        const target = `<project>/${candidateDir}`;
+        const target = terminalText(`<project>/${candidateDir}`);
         log(
           c.dim(
             `  Move or mount the authored file, or snapshot its directory directly: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
@@ -1921,7 +1976,7 @@ export default defineCommand({
       } else if (candidate) {
         log(
           c.dim(
-            `  Move or mount ${candidate} as a project index.html before snapshotting; snapshot accepts project directories, not individual HTML files.`,
+            `  Move or mount ${terminalText(candidate)} as a project index.html before snapshotting; snapshot accepts project directories, not individual HTML files.`,
           ),
         );
       }
@@ -1940,7 +1995,7 @@ export default defineCommand({
     const zoomScale = parseZoomScale(args["zoom-scale"]);
     const against = args.against ? resolve(String(args.against)) : undefined;
     if (against && !existsSync(against))
-      fail(`${c.error("✗")} --against video not found: ${against}`);
+      fail(`${c.error("✗")} --against video not found: ${terminalText(against)}`);
 
     const label = reviewMode
       ? "review frames (beats, seams, phone)"
@@ -1994,19 +2049,19 @@ export default defineCommand({
         const short = onDisk.missing.length > 0;
         const mark = short ? c.error("✗") : c.success("◇");
         const count = short ? `${paths.length} of ${captured.paths.length}` : String(paths.length);
-        log(`\n${mark}  ${count} snapshots saved to ${snapshotDir}`);
+        log(`\n${mark}  ${count} snapshots saved to ${terminalText(snapshotDir)}`);
         for (const p of paths) {
-          log(`   ${p}`);
+          log(`   ${terminalText(p)}`);
         }
         if (short) {
-          const gone = onDisk.missing.map((path) => `\n   missing: ${path}`).join("");
+          const gone = onDisk.missing.map((path) => `\n   missing: ${terminalText(path)}`).join("");
           fail(
-            `${c.error("✗")} Only ${paths.length} of ${captured.paths.length} snapshots are on disk in ${snapshotDir}.${gone}`,
+            `${c.error("✗")} Only ${paths.length} of ${captured.paths.length} snapshots are on disk in ${terminalText(snapshotDir)}.${gone}`,
           );
         }
         if (captured.unreadVideoFrames > 0) {
           fail(
-            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read, so those videos are black or stale in the snapshots saved to ${snapshotDir}.`,
+            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
           );
         }
         if (against) {
@@ -2042,12 +2097,12 @@ export default defineCommand({
           reportArtifacts("snapshot", "contact-sheet", contactSheets);
           if (!captured.review) {
             for (const sheet of contactSheets) {
-              log(`   ${resolve(sheet)} (grid view for AI review)`);
+              log(`   ${terminalText(resolve(sheet))} (grid view for AI review)`);
             }
           }
         } catch (err) {
           console.warn(
-            `   ${c.warn("⚠")} Contact sheet skipped: ${describeSharpLoadFailure(err) ?? normalizeErrorMessage(err)}. Individual snapshot PNGs are still available.`,
+            `   ${c.warn("⚠")} Contact sheet skipped: ${terminalText(describeSharpLoadFailure(err) ?? normalizeErrorMessage(err))}. Individual snapshot PNGs are still available.`,
           );
         }
 
@@ -2060,10 +2115,14 @@ export default defineCommand({
             if (!geminiKey) {
               log(`   ${c.dim("--describe: GEMINI_API_KEY or GOOGLE_API_KEY not set, skipping")}`);
             } else if (paths.length > 0) {
+              await noteProjectProviderKey(
+                geminiKeyName(),
+                "frames go to that key's Gemini account",
+              );
               log(`   ${c.dim("Describing frames with Gemini vision...")}`);
               const { GoogleGenAI } = await loadOptionalPackage("@google/genai", "--describe");
               const ai = new GoogleGenAI({ apiKey: geminiKey });
-              const model = process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite-preview";
+              const model = process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite";
 
               const descriptions: string[] = [
                 `# Snapshot Frame Descriptions`,
@@ -2139,7 +2198,7 @@ export default defineCommand({
               }
 
               const descPath = join(snapshotDir, "descriptions.md");
-              writeFileSync(descPath, descriptions.join("\n"));
+              replaceFileAtomically(descPath, descriptions.join("\n"));
               describedPath = descPath;
               log(`   ${c.dim("descriptions.md")} (Gemini frame analysis)`);
             }

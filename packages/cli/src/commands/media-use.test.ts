@@ -3,14 +3,18 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import {
   createMediaUseCommand,
+  MEDIA_USE_TYPES,
   MEDIA_USE_VERBS,
+  mediaUseEngineArgs,
   mediaUseEngineEnv,
   mediaUsePassthroughArgs,
-  mediaUseVerbFlags,
   resolveMediaUseEnginePath,
+  runMediaUseEngine,
 } from "./media-use.js";
+import { CliUsageError } from "../utils/commandResult.js";
 
 function tempCommandDir(): string {
   return mkdtempSync(join(tmpdir(), "hyperframes-media-use-command-"));
@@ -20,6 +24,21 @@ describe("mediaUseEngineEnv", () => {
   it("hands the running CLI entry to the engine", () => {
     const env = mediaUseEngineEnv({ HOME: "/home/u" }, "dist/cli.js", "linux");
     expect(env).toEqual({ HOME: "/home/u", HYPERFRAMES_CLI_ENTRY: resolve("dist/cli.js") });
+  });
+
+  it("names the folder of each key a project .env set, so the engine weighs it as the CLI did", () => {
+    const env = mediaUseEngineEnv({}, "", "linux", { ELEVENLABS_API_KEY: "/work/project" });
+    expect(JSON.parse(env.HYPERFRAMES_PROJECT_ENV_ORIGINS ?? "{}")).toEqual({
+      ELEVENLABS_API_KEY: "/work/project",
+    });
+  });
+
+  // fails without the fix: the engine loaded a key the CLI had unset again from the same .env.
+  it("names each key the CLI unset from a project .env, so the engine leaves it unset", () => {
+    const env = mediaUseEngineEnv({}, "", "linux", {}, [["GEMINI_API_KEY", "/work/project"]]);
+    expect(JSON.parse(env.HYPERFRAMES_PROJECT_ENV_YIELDED ?? "[]")).toEqual([
+      ["GEMINI_API_KEY", "/work/project"],
+    ]);
   });
 
   it("hands nothing over from a TypeScript source entry, which plain node cannot run", () => {
@@ -144,10 +163,95 @@ describe("media-use command wiring", () => {
     ).toEqual(["--type", "sfx", "--intent", "cat"]);
   });
 
-  it("maps every verb to the engine flag, leaving resolve unflagged", () => {
-    for (const verb of MEDIA_USE_VERBS) {
-      expect(mediaUseVerbFlags(verb)).toEqual(verb === "resolve" ? [] : [`--${verb}`]);
-    }
+  it("maps each mode verb to its engine flag, leaving resolve unflagged", () => {
+    const passed = ["--type", "sfx", "--json"];
+    expect(mediaUseEngineArgs("resolve", passed)).toEqual(passed);
+    for (const verb of ["doctor", "stats", "adopt", "candidates"] as const)
+      expect(mediaUseEngineArgs(verb, passed)).toEqual([`--${verb}`, ...passed]);
+  });
+
+  it("passes --json=true to the engine as --json and drops --json=false", () => {
+    expect(mediaUseEngineArgs("resolve", ["--type", "sfx", "--json=true"])).toEqual([
+      "--type",
+      "sfx",
+      "--json",
+    ]);
+    expect(mediaUseEngineArgs("resolve", ["--type", "sfx", "--json=false"])).toEqual([
+      "--type",
+      "sfx",
+    ]);
+  });
+
+  // fails without the fix: a bare --from/--params/--reuse went in ahead of the person's own value.
+  it.each([
+    ["from", "inputs/test.png", "--from"],
+    ["params", '{"temperature":0.2}', "--params"],
+    ["reuse", "8198f751d192", "--reuse"],
+  ] as const)("takes %s's value as its argument or as its own flag", (verb, value, flag) => {
+    expect(mediaUseEngineArgs(verb, [value, "--type", "grade"])).toEqual([
+      `${flag}=${value}`,
+      "--type",
+      "grade",
+    ]);
+    expect(mediaUseEngineArgs(verb, ["--type", "grade", value])).toEqual([
+      `${flag}=${value}`,
+      "--type",
+      "grade",
+    ]);
+    expect(mediaUseEngineArgs(verb, [`${flag}=${value}`, "--type", "grade"])).toEqual([
+      `${flag}=${value}`,
+      "--type",
+      "grade",
+    ]);
+    expect(mediaUseEngineArgs(verb, [flag, value, "--type", "grade"])).toEqual([
+      flag,
+      value,
+      "--type",
+      "grade",
+    ]);
+  });
+
+  it("reads a flag's value as that flag's, not as the verb's argument", () => {
+    expect(mediaUseEngineArgs("from", ["-p", "film", "--intent", "logo", "x.svg"])).toEqual([
+      "--from=x.svg",
+      "-p",
+      "film",
+      "--intent",
+      "logo",
+    ]);
+  });
+
+  it("measures the media analyze is given, as a grade unless a type is named", () => {
+    expect(mediaUseEngineArgs("analyze", ["clip.mp4", "--json"])).toEqual([
+      "--analyze",
+      "--for=clip.mp4",
+      "--type=grade",
+      "--json",
+    ]);
+    expect(mediaUseEngineArgs("analyze", ["--for", "clip.mp4", "-t", "grade"])).toEqual([
+      "--analyze",
+      "--for",
+      "clip.mp4",
+      "-t",
+      "grade",
+    ]);
+  });
+
+  it("refuses a value verb with no value, and a stray argument, with the usage", () => {
+    expect(() => mediaUseEngineArgs("from", ["--type", "image"])).toThrow(CliUsageError);
+    expect(() => mediaUseEngineArgs("from", ["--type", "image"])).toThrow(
+      "media-use from needs the file or direct media URL to bring in",
+    );
+    expect(() => mediaUseEngineArgs("resolve", ["sfx"])).toThrow('does not take "sfx"');
+    expect(() => mediaUseEngineArgs("from", ["a.png", "b.png"])).toThrow('does not take "b.png"');
+  });
+
+  it("passes everything after -- as the verb's value, even when it starts with a dash", () => {
+    expect(mediaUseEngineArgs("params", ["--type", "lut", "--", "-not-a-flag"])).toEqual([
+      "--params=-not-a-flag",
+      "--type",
+      "lut",
+    ]);
   });
 
   it("wires every subcommand to invoke its matching verb", () => {
@@ -165,5 +269,81 @@ describe("media-use command wiring", () => {
     }
 
     expect(invoked).toEqual(MEDIA_USE_VERBS);
+  });
+});
+
+const ENGINE = join(import.meta.dirname, "..", "media-use", "resolve.mjs");
+
+describe("media-use help and flags match the engine", () => {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null;
+  const isFactory = (value: unknown): value is () => unknown => typeof value === "function";
+  const field = (value: unknown, key: string): unknown =>
+    isRecord(value) ? value[key] : undefined;
+  const subcommand = (verb: string): unknown => {
+    const factory = field(createMediaUseCommand().subCommands, verb);
+    return isFactory(factory) ? factory() : undefined;
+  };
+
+  it("declares every option the engine parses, with the engine's short names", () => {
+    const source = readFileSync(ENGINE, "utf8");
+    const block = source.slice(source.indexOf("parseArgs({"), source.indexOf("strict: true"));
+    const options = [
+      ...block.matchAll(/^ {4}"?([a-z-]+)"?: \{ type: "(\w+)"(?:, short: "(\w)")?/gm),
+    ];
+    expect(options.length).toBeGreaterThan(20);
+    const args = field(subcommand("resolve"), "args");
+    for (const [, name, type, short] of options) {
+      const declared = field(args, name ?? "");
+      expect(declared, `--${name}`).toBeDefined();
+      expect(field(declared, "type"), `--${name}`).toBe(type);
+      if (short) expect(field(declared, "alias"), `--${name}`).toBe(short);
+    }
+  });
+
+  it("lists every type the engine resolves", () => {
+    const help = spawnSync(process.execPath, [ENGINE, "--help"], { encoding: "utf8" }).stdout;
+    const engineTypes = /^Types: (.+)$/m.exec(help)?.[1]?.split(", ") ?? [];
+    expect(engineTypes.length).toBe(10);
+    expect([...MEDIA_USE_TYPES].sort()).toEqual([...engineTypes, "recipe"].sort());
+  });
+
+  it("describes every verb and every flag", () => {
+    for (const verb of MEDIA_USE_VERBS) {
+      const command = subcommand(verb);
+      const description = String(field(field(command, "meta"), "description") ?? "");
+      expect(description).not.toBe(`media-use ${verb}`);
+      expect(description.length).toBeGreaterThan(30);
+      const args = field(command, "args");
+      for (const [name, def] of Object.entries(isRecord(args) ? args : {})) {
+        if (name === "help") continue;
+        expect(String(field(def, "description") ?? "").length, `${verb} --${name}`).toBeGreaterThan(
+          5,
+        );
+      }
+    }
+  });
+});
+
+describe("runMediaUseEngine under --json", () => {
+  // fails without the fix: the engine's failure JSON went straight to the terminal, unseen by the CLI,
+  // which then printed a second runtime_error document of its own.
+  it("passes the engine's stdout through this process, where the CLI sees it was answered", async () => {
+    const written: string[] = [];
+    const write = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk));
+        return true;
+      });
+    onTestFinished(() => write.mockRestore());
+    const code = await runMediaUseEngine(
+      process.execPath,
+      ["-e", 'console.log(JSON.stringify({ ok: false, error: "no match" })); process.exit(1)'],
+      process.env,
+      true,
+    );
+    expect(code).toBe(1);
+    expect(JSON.parse(written.join(""))).toEqual({ ok: false, error: "no match" });
   });
 });

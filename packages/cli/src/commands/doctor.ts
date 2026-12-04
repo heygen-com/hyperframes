@@ -1,3 +1,4 @@
+import { terminalLines, terminalText } from "@hyperframes/core";
 // fallow-ignore-file complexity
 import { defineCommand } from "../utils/defineCommand.js";
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
@@ -42,6 +43,7 @@ export const examples: Example[] = [
 interface Check {
   name: string;
   run: () => CheckResult | Promise<CheckResult>;
+  optional?: boolean;
 }
 
 interface CheckResult {
@@ -360,6 +362,16 @@ export interface CheckOutcome {
   ok: boolean;
   detail: string;
   hint?: string;
+  /** Present (true) on a check only some features need: its failure is a warning, not a failure. */
+  optional?: true;
+}
+
+function isWarning(o: CheckOutcome): boolean {
+  return !o.ok && o.optional === true;
+}
+
+function requiredOk(outcomes: CheckOutcome[]): boolean {
+  return outcomes.every((o) => o.ok || o.optional === true);
 }
 
 /**
@@ -379,6 +391,7 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
     ok: o.ok,
     detail: redactHome(o.detail),
     ...(o.hint ? { hint: redactHome(o.hint) } : {}),
+    ...(o.optional ? { optional: true } : {}),
   };
 }
 
@@ -395,11 +408,46 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
 export function buildDoctorReport(outcomes: CheckOutcome[], options: { redact?: boolean } = {}) {
   const checks = options.redact ? outcomes.map(redactOutcome) : outcomes;
   return withMeta({
-    ok: checks.every((o) => o.ok),
+    ok: requiredOk(checks),
+    warnings: checks.filter(isWarning).map((o) => o.name),
     platform: process.platform,
     arch: process.arch,
     checks,
   });
+}
+
+export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
+  const allOk = requiredOk(outcomes);
+  const warnings = outcomes.filter(isWarning);
+  console.log();
+  console.log(c.bold("hyperframes doctor"));
+  console.log();
+
+  for (const outcome of outcomes) {
+    const warning = isWarning(outcome);
+    const icon = outcome.ok ? c.success("\u2713") : warning ? c.warn("!") : c.error("\u2717");
+    const name = terminalText(outcome.name).padEnd(16);
+    const detail = terminalLines(outcome.detail);
+    console.log(
+      `  ${icon} ${c.bold(name)} ${outcome.ok ? c.dim(detail) : warning ? c.warn(detail) : c.error(detail)}`,
+    );
+    if (!outcome.ok && outcome.hint) {
+      console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
+    }
+  }
+
+  console.log();
+  if (allOk && warnings.length === 0) {
+    console.log(`  ${c.success("\u25C7")}  ${c.success("All checks passed")}`);
+  } else if (allOk) {
+    const n = warnings.length;
+    console.log(
+      `  ${c.success("\u25C7")}  ${c.success("Required checks passed")} ${c.warn(`\u2014 ${n} optional ${n === 1 ? "check" : "checks"} not met, see hints above`)}`,
+    );
+  } else {
+    console.log(`  ${c.warn("\u25C7")}  ${c.warn("Some checks failed \u2014 see hints above")}`);
+  }
+  console.log();
 }
 
 export default defineCommand({
@@ -410,7 +458,7 @@ export default defineCommand({
   async run({ args }) {
     const environment = await runEnvironmentChecks({ includeBrowser: true });
     const checks: Check[] = [
-      { name: "Version", run: checkVersion },
+      { name: "Version", run: checkVersion, optional: true },
       { name: "CLI binary", run: checkInstall },
       { name: "Node.js", run: checkNode },
       { name: "CPU", run: checkCPU },
@@ -427,11 +475,11 @@ export default defineCommand({
     }
 
     checks.push({ name: "Environment", run: checkEnvironment });
-    checks.push({ name: "whisper-cpp", run: checkWhisper });
-    checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice });
-    checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic });
+    checks.push({ name: "whisper-cpp", run: checkWhisper, optional: true });
+    checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice, optional: true });
+    checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic, optional: true });
     for (const name of Object.keys(OPTIONAL_PACKAGES) as OptionalPackage[]) {
-      checks.push({ name, run: () => checkOptionalPackage(name) });
+      checks.push({ name, run: () => checkOptionalPackage(name), optional: true });
     }
 
     const outcomes: CheckOutcome[] = [];
@@ -442,6 +490,7 @@ export default defineCommand({
         ok: result.ok,
         detail: result.detail,
         ...(result.hint ? { hint: result.hint } : {}),
+        ...(check.optional ? { optional: true } : {}),
       });
     }
     for (const result of environment.outcomes) {
@@ -463,10 +512,9 @@ export default defineCommand({
         ok: result.ok,
         detail: result.detail,
         ...(result.hint ? { hint: result.hint } : {}),
+        optional: true,
       });
     }
-    const allOk = outcomes.every((o) => o.ok);
-
     if (args.json) {
       // Exit code intentionally reflects command success, not environment
       // health — `checkVersion` returns ok:false when an npm update is
@@ -478,27 +526,6 @@ export default defineCommand({
       return;
     }
 
-    console.log();
-    console.log(c.bold("hyperframes doctor"));
-    console.log();
-
-    for (const outcome of outcomes) {
-      const icon = outcome.ok ? c.success("\u2713") : c.error("\u2717");
-      const name = outcome.name.padEnd(16);
-      console.log(
-        `  ${icon} ${c.bold(name)} ${outcome.ok ? c.dim(outcome.detail) : c.error(outcome.detail)}`,
-      );
-      if (!outcome.ok && outcome.hint) {
-        console.log(`  ${" ".repeat(19)}${c.accent(outcome.hint)}`);
-      }
-    }
-
-    console.log();
-    if (allOk) {
-      console.log(`  ${c.success("\u25C7")}  ${c.success("All checks passed")}`);
-    } else {
-      console.log(`  ${c.warn("\u25C7")}  ${c.warn("Some checks failed \u2014 see hints above")}`);
-    }
-    console.log();
+    printDoctorOutcomes(outcomes);
   },
 });

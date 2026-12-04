@@ -8,7 +8,8 @@ const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-segmented-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 import { createCapturePlan } from "../capturePlan.js";
-import { runCaptureSegmentedStage, segmentOutputPath } from "./captureSegmentedStage.js";
+import { segmentOutputPath } from "../segmentPlan.js";
+import { runCaptureSegmentedStage } from "./captureSegmentedStage.js";
 
 const writeFrame = mock((_buffer: Buffer) => true);
 const closeEncoder = mock(async () => ({ success: true, durationMs: 123, fileSize: 42 }));
@@ -175,6 +176,7 @@ mock.module("../../renderOrchestrator.js", () => ({
 mock.module("../../hdrCompositor.js", () => ({
   closeHdrVideoFrameSource: () => {},
   resolveCompositeTransfer: () => "srgb",
+  sanitizeTransitionMeta: (raw: unknown) => (Array.isArray(raw) ? raw : []),
 }));
 
 mock.module("./captureHdrResources.js", () => ({
@@ -708,6 +710,39 @@ describe("runCaptureSegmentedStage", () => {
     expect(captured).toEqual([0, 1, 2, 3]);
     // The partial segment file is deleted so a later resume cannot see it.
     expect(removed).toEqual([segmentOutputPath(join(fixtureRoot, "retry"), 1)]);
+    expect(next).toBe(2);
+  });
+
+  it("retries a segment once on a fresh session after a transient Page.captureScreenshot refusal", async () => {
+    let next = 0;
+    const captured: number[] = [];
+    let failed = false;
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 4 }),
+      segmentFrames: 2,
+      segmentDir: join(fixtureRoot, "retry-screenshot-refusal"),
+      sessionFactory: { create: async () => fakeSession(next++) },
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async (_s: unknown, i: number) => {
+          if (i === 2 && !failed) {
+            failed = true;
+            throw new Error(
+              "Protocol error (Page.captureScreenshot): Unable to capture screenshot",
+            );
+          }
+          captured.push(i);
+          return { buffer: Buffer.alloc(1) };
+        }),
+        concat: mock(async () => ({ success: true as const })),
+        closeSession: mock(async () => {}),
+        removeFile: () => {},
+      },
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) throw new Error("unreachable");
+    expect(result.segmentRetries).toBe(1);
+    expect(captured).toEqual([0, 1, 2, 3]);
     expect(next).toBe(2);
   });
 

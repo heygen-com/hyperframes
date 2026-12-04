@@ -6,6 +6,7 @@ import {
   runtimeElementWindow,
 } from "./timeline";
 import { createRuntimeStartTimeResolver } from "./startResolver";
+import { rememberSourceLength } from "./sourceLength";
 
 type TimelineTestWindow = Window & {
   __timelines?: Record<string, { duration: () => number }>;
@@ -114,6 +115,88 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(trackOf("clip-other")).toBe(2);
   });
 
+  it("names both clips of a GSAP transition on the clip message, for a preview that cannot read the page", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="a" data-start="0" data-duration="3" data-track-index="0"></div>
+      <div id="b" data-start="2" data-duration="3" data-track-index="0"></div>
+      <div id="c" data-start="5" data-duration="3" data-track-index="0"></div>`;
+    document.body.appendChild(root);
+    (window as TimelineTestWindow).__timelines = {
+      main: { duration: () => 10, labels: { "hf:transition:a:b:fade": 2 } } as never,
+    };
+
+    const labels = collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => [
+      clip.id,
+      clip.transitionLabel,
+    ]);
+    expect(labels).toEqual([
+      ["a", "hf:transition:a:b:fade"],
+      ["b", "hf:transition:a:b:fade"],
+      ["c", null],
+    ]);
+  });
+
+  // fails without the fix: a sealed preview's timeline could not tell a nested composition's own timeline length
+  // from the one it inherits from its parent, so it showed a row an open preview leaves out.
+  it("sends a nested composition's own timeline length, and none for one with no timeline", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "20");
+    root.innerHTML = `
+      <div id="intro" data-composition-id="intro" data-start="2" data-duration="10">
+        <div id="logo" data-composition-id="logo" data-start="3"></div>
+      </div>
+      <div id="outro" data-composition-id="outro" data-start="12"></div>`;
+    document.body.appendChild(root);
+    (window as TimelineTestWindow).__timelines = {
+      main: { duration: () => 20 },
+      intro: { duration: () => 9 },
+      outro: { duration: () => 4 },
+    };
+
+    const lengths = collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => [
+      clip.id,
+      clip.duration,
+      clip.timelineDuration,
+    ]);
+    expect(lengths).toEqual([
+      ["intro", 10, 9],
+      ["logo", 7, null],
+      ["outro", 4, 4],
+    ]);
+  });
+
+  it("still lists every clip, with the labels it can read, when one timeline's labels throw", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="a" data-start="0" data-duration="3" data-track-index="0"></div>
+      <div id="b" data-start="2" data-duration="3" data-track-index="0"></div>`;
+    document.body.appendChild(root);
+    (window as TimelineTestWindow).__timelines = {
+      broken: {
+        duration: () => 10,
+        getLabels: () => {
+          throw new Error("a page's own timeline");
+        },
+      } as never,
+      main: { duration: () => 10, labels: { "hf:transition:a:b:fade": 2 } } as never,
+    };
+
+    const labels = collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => [
+      clip.id,
+      clip.transitionLabel,
+    ]);
+    expect(labels).toEqual([
+      ["a", "hf:transition:a:b:fade"],
+      ["b", "hf:transition:a:b:fade"],
+    ]);
+  });
+
   it("collects clips from elements with data-start and data-duration", () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "main");
@@ -134,6 +217,31 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(result.clips[0].duration).toBe(3);
     expect(result.clips[0].track).toBe(0);
     expect(result.clips[0].kind).toBe("element");
+  });
+
+  it("sends a plain text layer's words and look, capped, and no text for any other layer", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    const title = document.createElement("h1");
+    title.id = "title";
+    title.setAttribute("data-start", "0");
+    title.setAttribute("data-duration", "5");
+    title.style.color = "rgb(255, 255, 255)";
+    title.textContent = `  Hello\n   ${"x".repeat(500)} `;
+    const card = document.createElement("div");
+    card.id = "card";
+    card.setAttribute("data-start", "0");
+    card.setAttribute("data-duration", "5");
+    card.innerHTML = "<img src='a.png'> Caption";
+    root.append(title, card);
+
+    const [titleClip, cardClip] = collectRuntimeTimelinePayload(defaultParams).clips;
+
+    expect(titleClip.text?.value).toBe(`Hello ${"x".repeat(194)}`);
+    expect(titleClip.text?.color).toBe("rgb(255, 255, 255)");
+    expect(cardClip.text).toBeNull();
   });
 
   it("parses inline z-index for timeline clips", () => {
@@ -282,6 +390,26 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(result.clips.find((item) => item.id === clip.id)?.stackingContextId).not.toBe(
       "css:root",
     );
+  });
+
+  // fails without the fix: a far clip the runtime let go of dropped out of the clip list.
+  it("keeps an untrimmed clip the runtime let go of, at its measured length", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    document.body.appendChild(root);
+    const video = document.createElement("video");
+    video.id = "far";
+    video.src = "far.mp4";
+    video.setAttribute("data-start", "300");
+    root.appendChild(video);
+    Object.defineProperty(video, "duration", { value: 600, writable: true, configurable: true });
+    rememberSourceLength(video);
+    video.duration = Number.NaN;
+
+    const far = collectRuntimeTimelinePayload(defaultParams).clips.find(
+      (clip) => clip.id === "far",
+    );
+    expect(far?.duration).toBe(600);
   });
 
   it("identifies video clips by tag", () => {
@@ -1114,6 +1242,66 @@ describe("collectRuntimeTimelinePayload", () => {
       expect(result.durationSeconds).toBe(154.8);
       expect(result.durationInFrames).toBe(Math.ceil(154.8 * 30));
     });
+  });
+
+  // Regression: mounted [data-hf-inner-root] nodes were emitted as deletable timeline clips.
+  it("skips mounted data-hf-inner-root elements while keeping host and child clips", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="scene-1-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-1" data-start="0" data-duration="5">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="scene-2-host" data-composition-id="scene-2" data-composition-src="compositions/scene-2.html" data-start="5" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-2" data-composition-id="scene-2">
+          <div id="title-2" data-start="0" data-duration="4">Hi 2</div>
+        </div>
+      </div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "scene-1-host",
+      "title-1",
+      "scene-2-host",
+      "title-2",
+    ]);
+  });
+
+  // Regression: mismatched host/source composition IDs left the preserved root in timeline clips.
+  it("skips a preserved sub-composition root under a differently named host", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="slot-host" data-composition-id="slot" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div id="scene-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="inline-host" data-composition-id="card" data-start="5" data-duration="5">
+        <div id="card-root" data-composition-id="card-inner" data-width="1920" data-height="1080">
+          <div id="title-2" data-start="0" data-duration="4">Card</div>
+        </div>
+      </div>
+    </div>
+    <template id="card-template"><div data-composition-id="card-inner"></div></template>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "slot-host",
+      "title-1",
+      "inline-host",
+      "title-2",
+    ]);
+  });
+
+  // fails without the fix: an anonymous external mount before an implicit root stole root selection.
+  it("skips an anonymous external mount's inner root and selects the implicit page root", () => {
+    document.body.innerHTML = `<div id="anon-host" data-composition-file="compositions/banner.html" data-start="0" data-duration="5">
+      <div id="banner-root" data-composition-id="banner" data-start="0" data-duration="5"></div>
+    </div>
+    <div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="clip" data-start="0" data-duration="3">Clip</div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.durationSeconds).toBe(10);
+    expect(result.clips.map((c) => c.id)).toEqual(["anon-host", "clip"]);
   });
 });
 

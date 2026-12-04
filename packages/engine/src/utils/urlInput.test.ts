@@ -26,6 +26,13 @@ const formatsOf = (args: string[]) => args[args.indexOf("-format_whitelist") + 1
 describe("urlInputArgs", () => {
   afterEach(() => _setDemuxerListingForTests());
 
+  it("refuses a local path that ffmpeg would read as a pattern of other files", () => {
+    _setDemuxerListingForTests(LISTING);
+    expect(() => urlInputArgs("/job/.x%d/decoy%d.png")).toThrow(/pattern of other files/);
+    expect(() => urlInputArgs("/job/clip%%.mp4", { tool: "ffprobe" })).toThrow(/pattern/);
+    expect(formatsOf(urlInputArgs("/job/clip 100% done.mp4"))).toContain("mov");
+  });
+
   const caBundles = ["/nonexistent.crt", import.meta.filename];
   const verifyAndReconnect = [
     "-tls_verify",
@@ -59,16 +66,18 @@ describe("urlInputArgs", () => {
   });
 
   it.each(["true", "1", " TRUE\n"])(
-    "limits what an https input may open to HTTPS on a render service (%j)",
+    "on a render service, reads an https input the render did not declare only through the public-only proxy (%j)",
     (flag) => {
       vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", flag);
       try {
         expect(urlInputArgs(signed, { tool: "ffprobe", caBundles })).toEqual([
           ...verifyAndReconnect,
           "-protocol_whitelist",
-          "https,tls,tcp",
+          "http,https,tls,tcp,httpproxy",
           "-format_whitelist",
           expect.any(String),
+          "-http_proxy",
+          "http://127.0.0.1:9",
         ]);
       } finally {
         vi.unstubAllEnvs();
@@ -165,6 +174,66 @@ describe("urlInputArgs", () => {
           expect(probe(formats)).toBe(0);
           expect(probe(formats.filter((format) => format !== "mpegts"))).not.toBe(0);
         }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // fails without the fix: off a render service a local input had no protocol limit and a scheme went to ffmpeg as
+  // is, so a relative src such as concat:a.wav|/elsewhere/b.wav made ffmpeg open files the project never held.
+  it("opens a local input with the file protocol only, in every mode", () => {
+    for (const restricted of ["", "true"]) {
+      vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", restricted);
+      try {
+        for (const input of [
+          "/plan/compiled/bg.mp4",
+          "clip.mp4",
+          "./a:b.wav",
+          "C:\\renders\\bg.mp4",
+        ])
+          expect(urlInputArgs(input).slice(0, 2)).toEqual(["-protocol_whitelist", "file"]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  });
+
+  it.each(["ffmpeg", "ffprobe"] as const)(
+    "refuses, for %s, a scheme ffmpeg would open as something other than the file it names",
+    (tool) => {
+      for (const input of [
+        "concat:a.wav|/etc/passwd",
+        "subfile,,start,0,end,0,,:/etc/passwd",
+        "crypto:/etc/passwd",
+        "async:/etc/passwd",
+        "cache:/etc/passwd",
+        "data:,x",
+        "pipe:0",
+        "fd:3",
+      ])
+        expect(() => urlInputArgs(input, { tool })).toThrow(/input is not read/);
+      expect(urlInputArgs("http://127.0.0.1:8080/bg.mp4", { tool })).not.toContain(
+        "-protocol_whitelist",
+      );
+    },
+  );
+
+  it.skipIf(spawnSync(getFfprobeBinary(), ["-version"]).status !== 0)(
+    "keeps ffprobe from opening another protocol under a local input's options",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-url-input-"));
+      try {
+        const wav = join(dir, "outside.wav");
+        const tone = ["-f", "lavfi", "-i", "sine=frequency=440:duration=1"];
+        spawnSync(getFfmpegBinary(), ["-v", "error", "-y", ...tone, wav]);
+        const probe = (options: string[], input: string) =>
+          spawnSync(getFfprobeBinary(), ["-v", "error", ...options, "-show_format", "--", input])
+            .status;
+        const local = urlInputArgs(wav, { tool: "ffprobe" });
+        expect(probe(local, wav)).toBe(0);
+        expect(probe([], `concat:${wav}|${wav}`)).toBe(0);
+        expect(probe(local, `concat:${wav}|${wav}`)).not.toBe(0);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

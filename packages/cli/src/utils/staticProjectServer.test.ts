@@ -11,12 +11,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fs from "node:fs";
 import { get, Server } from "node:http";
+import { connect } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 import {
   inProcessAnswer,
   serveStaticProjectHtml,
   type StaticProjectServer,
 } from "./staticProjectServer.js";
+import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { injectMediaCodecMapIntoHtml } from "@hyperframes/studio-server/media-proxy-preview";
 import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server";
 
@@ -69,7 +71,7 @@ const mocks = vi.hoisted(() => {
         >
       >
     >(async () => ({})),
-    probeAssetCodec: vi.fn(async () => ({
+    probeAssetCodec: vi.fn(async (..._args: unknown[]) => ({
       codecName: "hevc",
       hasAlpha: false,
       browserHostile: true,
@@ -83,6 +85,9 @@ const mocks = vi.hoisted(() => {
   };
 });
 const FakeProxyTranscodeError = mocks.ProxyTranscodeError;
+
+/** What the page itself sends for its media; a proxy copy needs a same-site signal. */
+const OWN_PAGE = { headers: { "Sec-Fetch-Site": "same-origin" } };
 
 vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   resolveProxy: mocks.resolveProxy,
@@ -152,6 +157,49 @@ async function serveWith(bytes: Buffer, name = "tone.wav"): Promise<{ url: strin
   server = await serveStaticProjectHtml(dir, "<html></html>");
   return { url: server.url };
 }
+
+it("loads the dot-font referenced by the editable project", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-font-"));
+  const html = '<style>@font-face{font-family:F;src:url(".Face.otf")}</style>';
+  writeFileSync(join(dir, "index.html"), html);
+  writeFileSync(join(dir, ".Face.otf"), "project font");
+  server = await serveStaticProjectHtml(dir, html);
+  const response = await fetch(new URL(".Face.otf", server.url));
+  expect(response.headers.get("content-type")).toBe("font/otf");
+  expect(await response.text()).toBe("project font");
+});
+
+// fails without the fix: close waited, up to Node's header timeout, on a socket a browser had opened and not used.
+it("closes at once while a browser holds a connection it never sent a request on", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-"));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
+});
+
+// fails without the fix: close waited for good on a video response the browser had stopped reading (#9280).
+it("closes at once while a browser is part way through a video response it stopped reading", async () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-static-close-range-"));
+  writeFileSync(join(dir, "clip.mp4"), Buffer.alloc(8 * 1024 * 1024, 0x61));
+  const served = await serveStaticProjectHtml(dir, "<html></html>");
+  const socket = connect(served.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  socket.write(
+    `GET /clip.mp4 HTTP/1.1\r\nHost: 127.0.0.1:${served.port}\r\nRange: bytes=0-\r\n\r\n`,
+  );
+  await new Promise((resolve) => socket.once("data", resolve));
+  socket.pause();
+  try {
+    await served.close();
+  } finally {
+    socket.destroy();
+  }
+});
 
 describe("serveStaticProjectHtml colour-tagged PNGs", () => {
   it("serves a BT.709-tagged PNG without the tag, so check and snapshot see the file's values", async () => {
@@ -312,7 +360,7 @@ describe("serveStaticProjectHtml asset stream lifetime", () => {
       const status = await new Promise<number | undefined>((resolve, reject) => {
         const req = get(
           `${server?.url}large.mp4${proxy ? "?hf-proxy=h264" : ""}`,
-          { headers: range ? { Range: range } : {} },
+          { headers: { ...(range ? { Range: range } : {}), ...(proxy ? OWN_PAGE.headers : {}) } },
           (response) => {
             response.on("data", () => {
               response.destroy();
@@ -478,6 +526,61 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     expect(mocks.scanProjectMediaCodecMap).not.toHaveBeenCalled();
   });
 
+  it("copies only the file it checked, when another takes its name during the codec probe", async () => {
+    const projectDir = mk();
+    const clip = join(projectDir, "clip.mp4");
+    writeFileSync(clip, "original-hevc-bytes");
+    const { ino } = fs.statSync(clip, { bigint: true });
+    mocks.probeAssetCodec.mockImplementationOnce(async () => {
+      // Windows refuses to replace the file until the server has closed the handle it checked.
+      await Promise.resolve();
+      writeFileSync(join(projectDir, "other.mp4"), "other bytes");
+      fs.renameSync(join(projectDir, "other.mp4"), clip);
+      return {
+        codecName: "hevc",
+        hasAlpha: false,
+        browserHostile: true,
+        representativeMime: null,
+      };
+    });
+    mocks.resolveProxy.mockRejectedValue(new FakeProxyTranscodeError("changed"));
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
+    expect(mocks.probeAssetCodec.mock.calls[0]?.[3]).toMatchObject({ ino });
+    expect(mocks.resolveProxy.mock.calls[0]?.[4]).toMatchObject({ checkedSource: { ino } });
+  });
+
+  it.each([
+    ["a picture this run saved", (copy: string) => writeCaptureFileSync(copy, "frame")],
+    ["a folder", (copy: string) => fs.mkdirSync(copy)],
+  ])("answers a copy that is %s as a missing file", async (_what, put) => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+    const copy = join(projectDir, "proxy.mp4");
+    mocks.resolveProxy.mockImplementation(async () => {
+      put(copy);
+      return copy;
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    expect((await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE)).status).toBe(404);
+  });
+
+  it("leaves out a copy of what this run saved while the copy was made", async () => {
+    const projectDir = mk();
+    const clip = join(projectDir, "clip.mp4");
+    writeFileSync(clip, "original-hevc-bytes");
+    writeFileSync(join(projectDir, "proxy.mp4"), "transcoded-h264-bytes");
+    mocks.resolveProxy.mockImplementation(async () => {
+      writeCaptureFileSync(clip, "this run's own picture");
+      return join(projectDir, "proxy.mp4");
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    expect((await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE)).status).toBe(404);
+  });
+
   it("serves the resolved proxy's bytes for ?hf-proxy=h264 on a hostile video asset", async () => {
     const projectDir = mk();
     writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
@@ -486,7 +589,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     mocks.resolveProxy.mockResolvedValue(proxyPath);
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`);
+    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("transcoded-h264-bytes");
     expect(mocks.resolveProxy).toHaveBeenCalledWith(
@@ -494,7 +597,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mp4"),
       "h264",
       undefined,
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -526,7 +629,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     mocks.resolveProxy.mockResolvedValue(proxyPath);
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264&hf-proxy-box=2048x1448`);
+    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264&hf-proxy-box=2048x1448`, OWN_PAGE);
 
     expect(await res.text()).toBe("boxed-h264-bytes");
     expect(mocks.resolveProxy).toHaveBeenCalledWith(
@@ -534,7 +637,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       join(projectDir, "clip.mp4"),
       "h264",
       { width: 2048, height: 1448 },
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -561,10 +664,11 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       mocks.resolveProxy.mockResolvedValue(proxyPath);
       server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-      const res = await fetch(`${server.url}clip.${extension}?hf-proxy=h264`);
+      const res = await fetch(`${server.url}clip.${extension}?hf-proxy=h264`, OWN_PAGE);
       expect(res.status).toBe(200);
       expect(await res.text()).toBe("transcoded-h264-bytes");
       expect(mocks.resolveProxy).toHaveBeenCalledWith(projectDir, sourcePath, "h264", undefined, {
+        checkedSource: expect.any(Object),
         signal: expect.any(AbortSignal),
       });
     },
@@ -584,17 +688,17 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     mocks.resolveProxy.mockResolvedValueOnce(proxyPath);
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-    const res = await fetch(`${server.url}clip.mov?hf-proxy=auto`);
+    const res = await fetch(`${server.url}clip.mov?hf-proxy=auto`, OWN_PAGE);
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("video/webm");
-    expect(mocks.probeAssetCodec).toHaveBeenCalledWith(join(projectDir, "clip.mov"));
+    expect(mocks.probeAssetCodec.mock.calls[0]?.[0]).toBe(join(projectDir, "clip.mov"));
     expect(mocks.resolveProxy).toHaveBeenCalledWith(
       projectDir,
       join(projectDir, "clip.mov"),
       "vp8",
       undefined,
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
   });
 
@@ -606,7 +710,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     );
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`);
+    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
     expect(res.status).toBe(502);
   });
 
@@ -616,7 +720,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     mocks.resolveProxy.mockRejectedValue(new mocks.ProxyCapacityError());
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`);
+    const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
     expect(res.status).toBe(503);
     expect(res.headers.get("retry-after")).toBe("1");
   });
@@ -626,9 +730,54 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
     writeFileSync(join(projectDir, "image.png"), "not-a-video");
     server = await serveStaticProjectHtml(projectDir, "<html></html>");
 
-    const res = await fetch(`${server.url}image.png?hf-proxy=h264`);
+    const res = await fetch(`${server.url}image.png?hf-proxy=h264`, OWN_PAGE);
     expect(res.status).toBe(404);
     expect(mocks.resolveProxy).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: another site's page could make this machine transcode the asset,
+  // and a request carrying neither fetch metadata nor a Referer counted as this site's.
+  it.each([
+    ["cross-site", { "Sec-Fetch-Site": "cross-site" }],
+    ["same-site", { "Sec-Fetch-Site": "same-site" }],
+    ["no fetch metadata and no Referer", {}],
+  ])(
+    "refuses ?hf-proxy for a request from another site (%s) without starting a transcode",
+    async (_label, headers: Record<string, string>) => {
+      const projectDir = mk();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+      const res = await fetch(`${server.url}clip.mp4?hf-proxy=h264`, { headers });
+      expect(res.status).toBe(403);
+      expect(mocks.resolveProxy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still serves ?hf-proxy to its own page and plain assets to another site", async () => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+    const proxyPath = join(projectDir, "proxy.mp4");
+    writeFileSync(proxyPath, "transcoded-h264-bytes");
+    mocks.resolveProxy.mockResolvedValue(proxyPath);
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    const own = await fetch(`${server.url}clip.mp4?hf-proxy=h264`, {
+      headers: { "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(own.status).toBe(200);
+    expect(await own.text()).toBe("transcoded-h264-bytes");
+
+    const referred = await fetch(`${server.url}clip.mp4?hf-proxy=h264`, {
+      headers: { Referer: server.url },
+    });
+    expect(referred.status).toBe(200);
+
+    const plain = await fetch(`${server.url}clip.mp4`, {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(plain.status).toBe(200);
+    expect(await plain.text()).toBe("original-hevc-bytes");
   });
 
   it("stops the copies it started, pre-warmed or asked for, when it closes", async () => {
@@ -646,7 +795,7 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
         }),
     );
     const closing = await serveStaticProjectHtml(projectDir, "<html><head></head></html>");
-    const held = fetch(`${closing.url}clip.mp4?hf-proxy=h264`);
+    const held = fetch(`${closing.url}clip.mp4?hf-proxy=h264`, OWN_PAGE);
     await vi.waitFor(() => expect(asked).toBeDefined());
     const injected = vi.mocked(injectMediaCodecMapIntoHtml).mock.calls.at(-1) as unknown[];
     const prewarms = injected[5] as AbortSignal | undefined;
@@ -789,6 +938,17 @@ describe("serveStaticProjectHtml page another site loads", () => {
       }
     },
   );
+
+  // fails without the fix: a loopback load with no fetch metadata counted as the capture's own.
+  it("marks a page loaded with no fetch metadata unless its Referer is this server", async () => {
+    const url = await serveProject();
+    const bare = await fetch(`${url}scene.html`);
+    expect(await bare.text()).toContain(MARK);
+    expect(bare.headers.get("content-security-policy")).toContain(SANDBOX);
+    const own = await fetch(`${url}scene.html`, { headers: { Referer: url } });
+    expect(await own.text()).not.toContain(MARK);
+    for (const res of [bare, own]) expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Referer");
+  });
 });
 
 function writeToolRecords(projectDir: string): void {

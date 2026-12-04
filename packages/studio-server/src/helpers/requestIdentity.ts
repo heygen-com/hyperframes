@@ -104,6 +104,15 @@ export function wildcardBindHostAllowed(
   );
 }
 
+export const PAGE_DESTS: ReadonlySet<string> = new Set([
+  "document",
+  "iframe",
+  "frame",
+  "embed",
+  "object",
+  "fencedframe",
+]);
+
 function refererNamesHost(referer: string | undefined, host: string): boolean {
   if (!referer) return false;
   try {
@@ -123,6 +132,37 @@ export function requestFromAnotherSite(headers: {
   const { host } = headers;
   if (!host || isLoopbackHost(host)) return false;
   return !refererNamesHost(headers.referer, host);
+}
+
+export function fileLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  fetchDest?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  const { fetchSite, fetchDest, host } = headers;
+  if (fetchSite !== "cross-site" && fetchSite !== "same-site") return false;
+  if (fetchDest === undefined || PAGE_DESTS.has(fetchDest)) return false;
+  return !host || !refererNamesHost(headers.referer, host);
+}
+
+export function proxyWorkFromAnotherSite(headers: {
+  fetchSite?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  const site = headers.fetchSite;
+  if (site !== undefined) return site !== "same-origin" && site !== "none";
+  return !headers.host || !refererNamesHost(headers.referer, headers.host);
+}
+
+export function documentFromAnotherSite(headers: {
+  fetchSite?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  if (headers.fetchSite !== undefined || !headers.host) return requestFromAnotherSite(headers);
+  return !refererNamesHost(headers.referer, headers.host);
 }
 
 function firstForwarded(value: string | undefined): string | undefined {

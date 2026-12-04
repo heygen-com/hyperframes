@@ -14,6 +14,7 @@ export interface PreviewLifecycleSession {
   studioUrl: string;
   ready: boolean;
   logPath?: string;
+  browserOpened?: boolean;
 }
 
 export type PreviewLifecycleResult =

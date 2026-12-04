@@ -12,7 +12,7 @@ let pendingResult: CommandResult = SUCCESS_RESULT;
 let rootExitRequester: ((exitCode: number) => void) | undefined;
 let rootExitCodeSanitizer: (() => void) | undefined;
 
-export const USAGE_EXIT_CODE = 2;
+const USAGE_EXIT_CODE = 2;
 
 export class CliUsageError extends Error {
   readonly result: CommandResult;
@@ -37,13 +37,15 @@ export class CliUsageError extends Error {
 
 export class CliRuntimeError extends Error {
   readonly result: CommandResult;
+  readonly code: string;
 
   constructor(
     message = "Command failed",
-    options: { exitCode?: number; presented?: boolean; cause?: unknown } = {},
+    options: { exitCode?: number; presented?: boolean; cause?: unknown; code?: string } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = "CliRuntimeError";
+    this.code = options.code ?? "runtime_error";
     this.result = {
       exitCode: options.exitCode ?? 1,
       kind: "runtime_error",
@@ -63,15 +65,23 @@ export class CliResultSignal extends Error {
   }
 }
 
-export function failCommand(exitCode = 1, cause?: unknown): never {
-  throw new CliRuntimeError("Command failed", { exitCode, presented: true, cause });
+export function failCommand(exitCode = 1, cause?: unknown, code?: string): never {
+  throw new CliRuntimeError("Command failed", { exitCode, presented: true, cause, code });
 }
 
 export function failUsage(exitCode = USAGE_EXIT_CODE): never {
   throw new CliUsageError("Invalid command usage", { exitCode, presented: true });
 }
 
+let firstFailureStack: string | undefined;
+const noteFailure = (exitCode: number) => {
+  if (exitCode !== 0) firstFailureStack ??= new Error("the run failed here").stack;
+};
+
+export const failureOrigin = (): string | undefined => firstFailureStack;
+
 export function finishCommand(exitCode = 0): never {
+  noteFailure(exitCode);
   throw new CliResultSignal({
     exitCode,
     kind: exitCode === 0 ? "success" : "runtime_error",
@@ -81,6 +91,7 @@ export function finishCommand(exitCode = 0): never {
 
 /** Record a non-fatal result while allowing output/finalizers to complete. */
 export function setCommandResult(result: CommandResult): void {
+  noteFailure(result.exitCode);
   if (pendingResult.exitCode !== 0 && result.exitCode === 0) return;
   pendingResult = result;
 }
@@ -141,6 +152,7 @@ export function endProcess(exitCode: number, host: ProcessEnd): void {
 
 /** Ask cli.ts to finalize telemetry/output and then terminate the process. */
 export function requestCliExit(exitCode = 0): void {
+  noteFailure(exitCode);
   if (!rootExitRequester) {
     setCommandResult({
       exitCode,
@@ -171,4 +183,25 @@ function isUnrefableTimer(
 export function scheduleCliExit(exitCode = 0): void {
   const timer = setTimeout(() => requestCliExit(exitCode), 100);
   if (isUnrefableTimer(timer)) timer.unref();
+}
+
+export function isCittyError(error: unknown, code: string): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "CLIError" &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
+const CITTY_USAGE_CODES = new Set(["EARG", "E_UNKNOWN_COMMAND", "E_NO_COMMAND"]);
+
+export function isCittyUsageError(error: unknown): boolean {
+  return [...CITTY_USAGE_CODES].some((code) => isCittyError(error, code));
+}
+
+export function commandResultForError(error: unknown): CommandResult {
+  if (error instanceof CliResultSignal) return error.result;
+  if (error instanceof CliUsageError || error instanceof CliRuntimeError) return error.result;
+  if (isCittyUsageError(error)) return { exitCode: USAGE_EXIT_CODE, kind: "usage_error" };
+  return { exitCode: 1, kind: "runtime_error" };
 }

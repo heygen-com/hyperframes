@@ -403,6 +403,11 @@
   line-height: var(--timeline-clip-band-height);
 }
 
+/* A bare clip (under 8px) draws no name band or picture: it takes the band's colour, so dense tracks read as before. */
+.timeline-clip[data-ladder="bare"]:not(.is-audio) {
+  background: var(--timeline-clip-band-bg);
+}
+
 .timeline-clip:not(.is-audio) .timeline-clip__name {
   flex: 1;
   min-width: 0;
@@ -1194,7 +1199,660 @@
   .hf-framey-mood .hf-framey-whole,
   .hf-framey-orbit,
   .hf-guide-swap,
-  .hf-guide-tick {
+  .hf-guide-tick,
+  .hf-trim-shine {
     animation: none;
   }
+  .hf-trim-shine {
+    display: none;
+  }
+}
+
+.hf-logo-word {
+  font-family: var(--hf-dc-font-display);
+}
+
+/* Aurora canvas host (install pill and Catalog upsell card). */
+.hf-aurora {
+  isolation: isolate;
+}
+.hf-aurora.hf-aurora-anchor {
+  position: relative;
+}
+.hf-aurora > canvas.hf-aurora-fill {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* Header glowing "Make editing easier" pill (1:1 with prototype createTrim). */
+.hf-trim {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  isolation: isolate;
+  background: var(--hf-dc-trim-bg);
+  color: var(--hf-dc-trim-fg);
+  font: 700 13.5px / 1 var(--hf-dc-font-display);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 0.15s var(--hf-dc-ease),
+    text-shadow 0.3s var(--hf-dc-ease);
+  box-shadow: var(--hf-dc-trim-shadow);
+}
+.hf-trim:active {
+  transform: scale(0.97);
+}
+.hf-trim:hover {
+  text-shadow: var(--hf-dc-trim-hover-glow);
+}
+.hf-trim-label {
+  position: relative;
+}
+.hf-trim-shine {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  text-shadow: none;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.5s var(--hf-dc-ease);
+  background: var(--hf-dc-trim-shine-bg) 120% 0 / 200% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: hf-trim-shine 4.8s cubic-bezier(0.37, 0, 0.63, 1) infinite paused;
+}
+.hf-trim:hover .hf-trim-shine {
+  opacity: 1;
+  animation-play-state: running;
+}
+@keyframes hf-trim-shine {
+  0% {
+    background-position: 120% 0;
+  }
+  75%,
+  100% {
+    background-position: -20% 0;
+  }
+}
+.hf-trim-edge {
+  position: absolute;
+  z-index: -1;
+  overflow: visible;
+  pointer-events: none;
+}
+.hf-trim-heat {
+  opacity: 0;
+  transition: opacity 0.3s var(--hf-dc-ease);
+}
+.hf-trim:hover .hf-trim-heat {
+  opacity: 1;
+}
+.hf-trim-wisps {
+  position: absolute;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Floating 5-scene Desktop app card (liquid glass in both light and dark themes). */
+.hf-dc-card {
+  position: fixed;
+  z-index: 1000;
+  width: 404px;
+  padding: 14px;
+  border-radius: 16px;
+  font-family: var(--hf-dc-font-sans);
+  color: var(--hf-dc-card-fg);
+  background: var(--hf-dc-card-bg), var(--hf-dc-card-base);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: var(--hf-dc-card-shadow-dark);
+  transition:
+    opacity 0.18s var(--hf-dc-ease),
+    transform 0.18s var(--hf-dc-ease),
+    visibility 0s linear 0.18s;
+}
+:root[data-theme="paper"] .hf-dc-card {
+  box-shadow: var(--hf-dc-card-shadow-light);
+}
+.hf-dc-card[data-open="false"] {
+  opacity: 0;
+  transform: scale(0.85);
+  visibility: hidden;
+  pointer-events: none;
+}
+.hf-dc-card[data-open="true"] {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  transition:
+    opacity 0.25s var(--hf-dc-ease),
+    transform 0.25s var(--hf-dc-ease),
+    visibility 0s linear 0s;
+}
+.hf-dc-vis {
+  cursor: pointer;
+  position: relative;
+  width: 376px;
+  height: 235px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--hf-dc-paper);
+  box-shadow: var(--hf-dc-vis-ring);
+  font-family: var(--hf-dc-font-sans);
+  isolation: isolate;
+}
+.hf-dc-layer {
+  position: absolute;
+  inset: 0;
+  height: 235px;
+  overflow: hidden;
+  will-change: transform;
+}
+.hf-dc-layer-p,
+.hf-dc-layer-r {
+  background: var(--hf-dc-paper);
+}
+.hf-dc-cam {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.hf-dc-x {
+  position: absolute;
+  top: 22px;
+  right: 22px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hf-dc-close-bg);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--hf-dc-close-fg);
+  cursor: pointer;
+}
+.hf-dc-x:hover {
+  background: var(--hf-dc-close-hover);
+}
+.hf-dc-segs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin: 12px 2px 0;
+}
+.hf-dc-seg {
+  position: relative;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.hf-dc-seg::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 5px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--hf-dc-seg-track);
+}
+.hf-dc-seg i {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  height: 3px;
+  width: 0;
+  border-radius: 999px;
+  background: var(--hf-dc-seg-fill);
+}
+.hf-dc-line {
+  position: relative;
+  height: 54px;
+  margin: 10px 2px 0;
+  overflow: hidden;
+}
+.hf-dc-line span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hf-dc-card-fg);
+  font: 700 22px / 26px var(--hf-dc-font-display);
+  letter-spacing: -0.01em;
+  text-align: center;
+  text-wrap: balance;
+}
+.hf-dc-cta {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  height: 44px;
+  margin-top: 12px;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hf-dc-cta-bg);
+  color: var(--hf-dc-cta-fg);
+  font: 600 15px / 1 var(--hf-dc-font-sans);
+  cursor: pointer;
+  box-shadow: var(--hf-dc-cta-shadow);
+  transition: background-color 0.15s var(--hf-dc-ease);
+}
+.hf-dc-cta:hover {
+  background: var(--hf-dc-cta-hover);
+}
+.hf-dc-cta svg {
+  flex: none;
+}
+
+/* Scene 0: Agent logo tiles */
+.hf-dc-logos {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.hf-dc-app-tile {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  background: var(--hf-dc-tile-bg);
+  color: var(--hf-dc-ink);
+  box-shadow: var(--hf-dc-tile-shadow);
+}
+.hf-dc-app-tile.hf-dc-big {
+  width: 104px;
+  height: 104px;
+  border-radius: 26px;
+}
+.hf-dc-app-tile svg {
+  width: 56%;
+  height: 56%;
+}
+
+/* Scene 1: Desktop editor preview with Draw/Comment dock and typed bubble */
+.hf-dc-editor {
+  position: relative;
+  width: 637px;
+  height: 637px;
+  background: var(--hf-dc-editor-bg);
+}
+.hf-dc-editor-frame {
+  position: absolute;
+  left: 14px;
+  top: 116px;
+  width: 609px;
+  height: 343px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.hf-dc-editor-dock {
+  position: absolute;
+  left: 14px;
+  top: 593px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hf-dc-editor-dock-bg);
+  box-shadow: var(--hf-dc-editor-dock-ring);
+}
+.hf-dc-editor-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hf-dc-editor-tool-idle);
+  font: 500 12px / 1 var(--hf-dc-font-sans);
+}
+.hf-dc-editor-tool[data-active="true"] {
+  background: var(--hf-dc-editor-tool-active-bg);
+  color: var(--hf-dc-editor-tool-active-fg);
+}
+.hf-dc-ink {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.hf-dc-pin {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  background: var(--hf-dc-mint);
+  color: var(--hf-dc-mint-ink);
+  display: grid;
+  place-items: center;
+  font: 700 11px / 1 var(--hf-dc-font-sans);
+  box-shadow: var(--hf-dc-pin-ring);
+}
+.hf-dc-bubble {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 196px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 12px;
+  background: var(--hf-dc-bubble-bg);
+  box-shadow: var(--hf-dc-bubble-shadow);
+  transform-origin: 0 0;
+}
+.hf-dc-bubble b {
+  flex: 1;
+  font: 500 13px / 18px var(--hf-dc-font-sans);
+  color: var(--hf-dc-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-align: left;
+}
+.hf-dc-bubble b::after {
+  content: "";
+  display: inline-block;
+  width: 1px;
+  height: 14px;
+  margin-left: 1px;
+  vertical-align: -2px;
+  background: var(--hf-dc-ink);
+}
+.hf-dc-bubble.hf-dc-sent b::after {
+  display: none;
+}
+.hf-dc-send {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--hf-dc-mint);
+  color: var(--hf-dc-mint-ink);
+}
+
+/* Scenes 2 & 3: Desktop Home (Your Projects + For You motion library) */
+.hf-dc-home {
+  position: relative;
+  width: 860px;
+  height: 720px;
+  background: var(--hf-dc-home-bg);
+  color: var(--hf-dc-ink);
+  text-align: left;
+}
+.hf-dc-home-bar {
+  position: absolute;
+  left: 24px;
+  top: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+}
+.hf-dc-home-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--hf-dc-ink-muted);
+  font: 500 15px / 1 var(--hf-dc-font-sans);
+}
+.hf-dc-home-tab[data-active="true"] {
+  background: var(--hf-dc-home-tab-active-bg);
+  color: var(--hf-dc-ink);
+  font-weight: 600;
+}
+.hf-dc-home-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--hf-dc-cta-bg);
+  color: var(--hf-dc-cta-fg);
+  font: 700 11px / 1 var(--hf-dc-font-sans);
+}
+.hf-dc-home-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 260px;
+  height: 189px;
+  will-change: transform;
+}
+.hf-dc-home-thumb {
+  position: relative;
+  width: 260px;
+  height: 146px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--hf-dc-paper);
+  box-shadow: var(--hf-dc-home-card-ring);
+}
+.hf-dc-home-thumb img,
+.hf-dc-tile-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.hf-dc-home-title {
+  margin-top: 8px;
+  font: 600 13px / 16px var(--hf-dc-font-sans);
+  color: var(--hf-dc-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hf-dc-home-meta {
+  margin-top: 2px;
+  font: 400 11.5px / 15px var(--hf-dc-font-sans);
+  color: var(--hf-dc-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hf-dc-hover-add {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  background: var(--hf-dc-hover-add-bg);
+  box-shadow: var(--hf-dc-hover-add-shadow);
+  font: 500 12px / 1 var(--hf-dc-font-sans);
+  color: var(--hf-dc-ink);
+  white-space: nowrap;
+  opacity: 0;
+}
+.hf-dc-wipe {
+  position: absolute;
+  overflow: hidden;
+  clip-path: circle(0px at 50% 50%);
+}
+.hf-dc-wipe video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Scene 4 payoff: A-roll two-phone remix */
+.hf-dc-phone {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 115px;
+  height: 205px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--hf-dc-phone-bg);
+  box-shadow: var(--hf-dc-phone-shadow);
+}
+.hf-dc-phone video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.hf-dc-arrow {
+  position: absolute;
+  left: 177px;
+  top: 106px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--hf-dc-mint);
+  color: var(--hf-dc-mint-ink);
+}
+.hf-dc-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  z-index: 4;
+  pointer-events: none;
+  transform-origin: 21% 14%;
+  filter: var(--hf-dc-cursor-shadow);
+  will-change: transform;
+}
+
+/* Catalog tab aurora upsell card (1:1 with prototype createCatalog). */
+.hf-up {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  margin: 10px 12px 2px;
+  padding: 16px 14px 14px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--hf-dc-up-bg);
+  font-family: var(--hf-dc-font-sans);
+  color: var(--hf-dc-up-fg);
+  text-align: left;
+  box-shadow: var(--hf-dc-up-shadow);
+  transition:
+    opacity 0.3s var(--hf-dc-ease),
+    transform 0.3s var(--hf-dc-ease);
+}
+.hf-up::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: var(--hf-dc-up-rim);
+}
+.hf-up[data-open="false"] {
+  opacity: 0;
+  transform: scale(0.92);
+}
+.hf-up-title {
+  margin: 0 4px;
+  color: var(--hf-dc-up-title-fg);
+  text-align: center;
+  text-wrap: balance;
+  font: 700 19px / 22px var(--hf-dc-font-display);
+  letter-spacing: -0.01em;
+}
+.hf-up-fan {
+  position: relative;
+  height: 124px;
+  margin-top: 10px;
+}
+.hf-up-tile {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 66px;
+  height: 117px;
+  margin-left: -33px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--hf-dc-up-tile-bg);
+  transform-origin: 50% 100%;
+  box-shadow: var(--hf-dc-up-tile-shadow);
+}
+.hf-up-tile video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.hf-up-tile-mid {
+  z-index: 2;
+}
+.hf-up-cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  margin-top: 10px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hf-dc-cta-bg);
+  color: var(--hf-dc-cta-fg);
+  font: 600 14px / 1 var(--hf-dc-font-sans);
+  cursor: pointer;
+  box-shadow: var(--hf-dc-up-cta-shadow);
+  transition: background-color 0.15s var(--hf-dc-ease);
+}
+.hf-up-cta:hover {
+  background: var(--hf-dc-cta-hover);
+}
+.hf-up-cta:focus-visible {
+  outline: 2px solid var(--hf-dc-up-focus);
+  outline-offset: 2px;
+}
+.hf-up-cta svg {
+  flex: none;
 }

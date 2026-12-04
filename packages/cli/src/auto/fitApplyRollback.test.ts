@@ -1,0 +1,58 @@
+import { expect, it, vi } from "vitest";
+import type { Placed } from "./plan.js";
+import type { Work } from "./work.js";
+
+const calls = vi.hoisted(() => ({ live: [] as unknown[] }));
+
+vi.mock("./layout.js", async (real) => ({
+  ...(await real<typeof import("./layout.js")>()),
+  madeLive: vi.fn(async (p: unknown) => {
+    calls.live.push(p);
+    if (calls.live.length === 1) throw new Error("the page did not bundle");
+    return { p, live: true, notes: [] };
+  }),
+}));
+vi.mock("./placements.js", async (real) => ({
+  ...(await real<typeof import("./placements.js")>()),
+  placements: vi.fn(async (rows: unknown[]) => ({
+    made: rows.map(() => ({ id: "p1" })),
+    given: {},
+  })),
+}));
+vi.mock("./parts.js", async (real) => ({
+  ...(await real<typeof import("./parts.js")>()),
+  partsOfWork: vi.fn(async () => [[{ id: "p1" }]]),
+  closingOf: vi.fn(async () => null),
+}));
+
+const { appliedAnswer } = await import("./fitApply.js");
+
+const TEMPLATE = "<div><h1>Sample words</h1></div>";
+
+it("puts the page and the row back when the edited effect cannot be made live", async () => {
+  const p = {
+    id: "p1",
+    effect: { id: "lower-third", template: TEMPLATE },
+    start: 1,
+    end: 3,
+  } as unknown as Placed;
+  const rows = [{ effect: "lower-third", start: 1, end: 3, params: {}, slots: {} }];
+  const writes: [string, unknown][] = [];
+  const work = {
+    has: (name: string) => name === "auto-plan-1.json",
+    json: async () => rows,
+    write: async (name: string, value: unknown) => void writes.push([name, value]),
+  } as unknown as Work;
+
+  const why = await appliedAnswer(work, p, {
+    params: null,
+    edits: [{ old: "Sample words", new: "What they said" }],
+  });
+
+  expect(why).toBe("the page did not bundle");
+  const pages = writes.filter(([name]) => name === "edit-p1.html").map(([, value]) => value);
+  expect(pages).toEqual(["<div><h1>What they said</h1></div>", TEMPLATE]);
+  expect(writes.filter(([name]) => name === "auto-plan-1.json").at(-1)?.[1]).toEqual(rows);
+  expect(calls.live).toHaveLength(2);
+  expect(calls.live[1]).toBe(p);
+});
