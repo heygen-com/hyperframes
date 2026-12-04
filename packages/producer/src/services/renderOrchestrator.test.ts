@@ -41,6 +41,7 @@ import {
   pageInstallsShaderCompositor,
   resolveCaptureForceScreenshotForPageSideCompositing,
   resolveRenderWorkDirPrefix,
+  shouldCloseProbeBeforeCapture,
   shouldDiscardProbeSessionForPageSideCompositing,
   resolveInversionRetryPlan,
   resolveParallelRouterRetryPlan,
@@ -102,6 +103,7 @@ import {
   writeCompiledArtifacts,
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
+import { ObservedCaptureModes } from "./render/perfSummary.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -273,6 +275,183 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(retryTasks.map((t) => [t.startFrame, t.endFrame, t.frameStride])).toEqual([
         [14, 23, 4],
       ]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("drops a worker's frame file that landed without a record, so the retry captures it again", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-late-frame-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-late-frame-frames-"));
+    const actual =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    const land = (outputDir: string, frame: number, body: string, onProgress?: Progress) => {
+      mkdirSync(outputDir, { recursive: true });
+      const path = join(outputDir, formatCaptureFrameName(frame, "jpg"));
+      writeFileSync(path, body);
+      onProgress?.({ landedFrame: { index: frame, path } });
+    };
+    vi.mocked(executeParallelCapture)
+      .mockImplementationOnce(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+        const [first, second] = tasks;
+        land(first!.outputDir, 0, "beginframe", onProgress as Progress);
+        land(first!.outputDir, 1, "beginframe", onProgress as Progress);
+        // Its worker's deadline already passed: the file lands, its record never does.
+        land(second!.outputDir, 2, "late screenshot");
+        throw new CaptureFailure({
+          kind: "transient_browser",
+          message: "[Parallel] Capture failed: worker 1 timed out",
+          sessionModes: ["beginframe", "screenshot"],
+          frameModes: ["beginframe"],
+        });
+      })
+      .mockImplementation(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+        for (const task of tasks) {
+          for (let frame = task.startFrame; frame < task.endFrame; frame++) {
+            land(task.outputDir, frame, "beginframe", onProgress as Progress);
+          }
+        }
+        return tasks.map((task) => ({
+          workerId: task.workerId,
+          framesCaptured: task.endFrame - task.startFrame,
+          startFrame: task.startFrame,
+          endFrame: task.endFrame,
+          durationMs: 1,
+          captureMode: "beginframe" as const,
+          frameCaptureMode: "beginframe" as const,
+        }));
+      });
+    const observedModes = new ObservedCaptureModes();
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        observedModes,
+      });
+      expect(readFileSync(join(framesDir, formatCaptureFrameName(2, "jpg")), "utf8")).toBe(
+        "beginframe",
+      );
+      expect([...observedModes.frames]).toEqual(["beginframe"]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("never lets a writer left from an abandoned capture overwrite a later capture's frame", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stale-writer-work-"));
+    const framesDirs = [0, 1].map(() => mkdtempSync(join(tmpdir(), "hf-stale-writer-frames-")));
+    const actual =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    let abandonedFrame = "";
+    const capture = (body: string) =>
+      vi
+        .mocked(executeParallelCapture)
+        .mockImplementationOnce(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+          const task = tasks[0]!;
+          mkdirSync(task.outputDir, { recursive: true });
+          const path = join(task.outputDir, formatCaptureFrameName(0, "jpg"));
+          writeFileSync(path, body);
+          (onProgress as Progress)({ landedFrame: { index: 0, path } });
+          // The abandoned capture's worker writes once more, after this capture recorded its frame.
+          if (abandonedFrame) writeFileSync(abandonedFrame, "stale beginframe");
+          abandonedFrame = path;
+          return [];
+        });
+    capture("beginframe");
+    capture("screenshot");
+    const run = (framesDir: string) =>
+      executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 1,
+        initialWorkerCount: 1,
+        allowRetry: false,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+      });
+    try {
+      await run(framesDirs[0]!);
+      await run(framesDirs[1]!);
+      expect(readFileSync(join(framesDirs[1]!, formatCaptureFrameName(0, "jpg")), "utf8")).toBe(
+        "screenshot",
+      );
+    } finally {
+      for (const dir of [workDir, ...framesDirs]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the modes of a failed attempt whose frames it kept, beside the retry's", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-modes-retry-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-modes-retry-frames-"));
+    const write = (frames: number[]) =>
+      frames.forEach((i) =>
+        writeFileSync(join(framesDir, formatCaptureFrameName(i, "jpg")), "captured-frame"),
+      );
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture)
+      .mockImplementationOnce(async () => {
+        write([0, 1, 2]);
+        throw new CaptureFailure({
+          kind: "transient_browser",
+          message: "[Parallel] Capture failed: Target closed",
+          sessionModes: ["beginframe"],
+          frameModes: ["beginframe"],
+        });
+      })
+      .mockImplementation(async () => {
+        write([3]);
+        return [
+          {
+            workerId: 0,
+            framesCaptured: 1,
+            startFrame: 3,
+            endFrame: 4,
+            durationMs: 1,
+            captureMode: "screenshot",
+            frameCaptureMode: "screenshot",
+          },
+        ];
+      });
+    const observedModes = new ObservedCaptureModes();
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        observedModes,
+      });
+      expect(executeParallelCapture).toHaveBeenCalledTimes(2);
+      expect([...observedModes.frames].sort()).toEqual(["beginframe", "screenshot"]);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });
@@ -1851,6 +2030,26 @@ describe("pageInstallsShaderCompositor", () => {
   });
 });
 
+describe("shouldCloseProbeBeforeCapture", () => {
+  const launchedWith = (...args: string[]) => ({ browserLease: { fingerprint: { args } } });
+  const unlimited = launchedWith("--disable-partial-raster", "--disable-frame-rate-limit");
+  const limited = launchedWith("--disable-partial-raster");
+
+  it("closes a probe launched without the frame-rate limit once video is found", () => {
+    expect(shouldCloseProbeBeforeCapture(unlimited, 1, true)).toBe(true);
+  });
+
+  it("reuses the probe when its launch flags fit the capture", () => {
+    expect(shouldCloseProbeBeforeCapture(limited, 1, true)).toBe(false);
+    expect(shouldCloseProbeBeforeCapture(unlimited, 1, false)).toBe(false);
+    expect(shouldCloseProbeBeforeCapture({}, 1, true)).toBe(false);
+  });
+
+  it("closes the probe for parallel capture, which opens its own browsers", () => {
+    expect(shouldCloseProbeBeforeCapture(limited, 2, false)).toBe(true);
+  });
+});
+
 describe("shouldDiscardProbeSessionForPageSideCompositing", () => {
   it("discards a previously-loaded probe page when page-side compositing is selected", () => {
     expect(
@@ -2258,10 +2457,19 @@ describe("resolveDeviceScaleFactor", () => {
     ]).toEqual([854, 480]);
   });
 
-  it("rejects non-integer scale factors", () => {
+  it("scales 1920×1080 to 1440p by 4/3", () => {
+    expect(
+      resolveDeviceScaleFactor({
+        ...defaults,
+        compositionWidth: 1920,
+        compositionHeight: 1080,
+        outputResolution: "landscape-1440p",
+      }),
+    ).toBe(2560 / 1920);
+  });
+
+  it("rejects a size whose width and height scale differently", () => {
     // 1500×844 → 3840×2160 has slightly different ratios in width vs height.
-    // The aspect-ratio guard fires first; pinning the rejection message
-    // covers both error paths since either is an acceptable failure here.
     expect(() =>
       resolveDeviceScaleFactor({
         ...defaults,
@@ -2269,7 +2477,7 @@ describe("resolveDeviceScaleFactor", () => {
         compositionHeight: 844,
         outputResolution: "landscape-4k",
       }),
-    ).toThrow(/aspect ratio|non-integer/);
+    ).toThrow(/aspect ratio/);
   });
 
   it("returns 1 for a square comp matching the square preset", () => {
@@ -3905,6 +4113,29 @@ describe("resolveParallelCaptureMode", () => {
       "beginframe",
     );
   });
+
+  it("reports beginframe on Windows when windowsBeginFrame turns it on, as the engine runs it", () => {
+    const optedIn = { ...beginframe, windowsBeginFrame: true };
+    expect(resolveParallelCaptureMode({ ...optedIn, platform: "win32" })).toBe("beginframe");
+    expect(resolveObservedCaptureMode(false, "win32", true)).toBe("beginframe");
+    expect(resolveParallelCaptureMode({ ...optedIn, platform: "darwin" })).toBe("screenshot");
+  });
+
+  it("reports screenshot for sub-frame motion blur, which captures by screenshot", () => {
+    expect(resolveParallelCaptureMode({ ...beginframe, motionBlur: true })).toBe("screenshot");
+  });
+
+  it("follows the probe session's own mode once a probe has run", () => {
+    expect(resolveParallelCaptureMode({ ...beginframe, probedMode: "screenshot" })).toBe(
+      "screenshot",
+    );
+    expect(resolveParallelCaptureMode({ ...beginframe, probedMode: "drawelement" })).toBe(
+      "screenshot",
+    );
+    expect(
+      resolveParallelCaptureMode({ ...beginframe, platform: "darwin", probedMode: "beginframe" }),
+    ).toBe("beginframe");
+  });
 });
 
 describe("shouldWindowVideoFrames", () => {
@@ -4001,7 +4232,16 @@ describe("shouldSegmentCapture", () => {
 
 describe("isCaptureParallelStreamRouterEnabled", () => {
   it("is on by default only where capture will run BeginFrame", () => {
-    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe")).toBe(true);
+    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe", "linux")).toBe(true);
+    // The default was measured on Linux; a Windows BeginFrame launch can still fall back after routing.
+    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe", "win32")).toBe(false);
+    expect(
+      isCaptureParallelStreamRouterEnabled(
+        { HF_CAPTURE_PARALLEL_STREAM: "true" },
+        "beginframe",
+        "win32",
+      ),
+    ).toBe(true);
     // macOS/Windows screenshot capture stays opt-in: its opt-in cohort runs a
     // 5.5% error rate against a ~1.1% baseline (stall watchdog / EPIPE class).
     expect(isCaptureParallelStreamRouterEnabled({}, "screenshot")).toBe(false);

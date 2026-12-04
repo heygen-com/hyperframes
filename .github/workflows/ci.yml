@@ -211,6 +211,7 @@ jobs:
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
+              - ".github/actions/buildkit-builder/**"
       # Only what the edit accuracy bench runs: the Studio it drives, the preview server the CLI hosts it from,
       # and the engine and producer modules it captures frames with (the import closure of browserManager,
       # frameCapture and both fileServers). Encoders, renders and other CLI commands are not on its path.
@@ -262,7 +263,7 @@ jobs:
               - "packages/cli/src/ui/**"
               - "packages/cli/src/{background-removal,registry,telemetry}/**"
               - "packages/cli/src/capture/{captureCompositionFrame,captureTimeout,navigateForCapture,readBoundedResponse}.ts"
-              - "packages/cli/src/media-use/lib/{config-lock,telemetry-opt-out}.mjs"
+              - "packages/cli/src/media-use/lib/{config-lock,telemetry-opt-out,walk-budget}.mjs"
               - "packages/cli/src/auth/**"
               - "packages/cli/scripts/**"
               - "packages/core/stubs/**"
@@ -312,13 +313,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-        with:
-          # Docker Hub rate-limits anonymous pulls from shared runners; pull through Google's mirror.
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
+      - uses: ./.github/actions/buildkit-builder
       - name: Build BeginFrame contract image
         # A hung bun install (Dockerfile.test, run 35468046055) would
         # otherwise eat the whole job timeout instead of failing at this step.

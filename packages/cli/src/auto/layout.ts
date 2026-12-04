@@ -2,7 +2,8 @@
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
 import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
   copyOver,
   copyRealTree,
@@ -20,19 +21,35 @@ import {
   facesIn,
   looksOf,
 } from "./captions.js";
-import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
+import { type Clip, clipReadArgs, cutOf, exec, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
+import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
-import { numberText, objectOf, readJson, round } from "./json.js";
+import { ownFonts } from "./layoutCode.js";
+import { keptLayout, outside, quietSpans, spotY, withRules } from "./layoutKept.js";
+import { type JsonObject, numberText, objectOf, readJson, round } from "./json.js";
 import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
-import { FILLS, isKind, LOW, OWN_STILLS, TAKEOVERS, THINGS, TITLES } from "./library.js";
+import { CAPTIONS_SHOWN } from "./captionsShown.js";
+import { editedPage } from "./editFit.js";
+import { PAGE_LEFT } from "./pageText.js";
+import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
+import { OWN_STILLS } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
+import { matteFilled } from "./matteTrack.js";
 import { faceIn } from "./said.js";
 import { escapeHtml } from "./tags.js";
-import { declared, fill, portrait, wanted } from "./track.js";
+import {
+  declared,
+  fill,
+  headsTracked,
+  pictureOnly,
+  portrait,
+  type Tracked,
+  wanted,
+} from "./track.js";
 import type { Work } from "./work.js";
 
 const FOLDER = "effects";
@@ -44,6 +61,30 @@ const AVATAR = "assets/effect-avatar.jpg";
 export const cutoutAt = (work: Work, p: { start: number; end: number }): string =>
   work.file(`cutout-${span(p)}.webm`);
 
+/** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
+async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
+  const file = work.file(`stand-in-${span(p)}.webm`);
+  if (existsSync(file)) return file;
+  await makeFile(file, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi"],
+      ...["-i", `color=c=black@0:s=${clip.width}x${clip.height}:r=10:d=${round(p.end - p.start)}`],
+      ...[
+        "-vf",
+        "format=yuva420p",
+        "-c:v",
+        "libvpx-vp9",
+        "-pix_fmt",
+        "yuva420p",
+        "-auto-alt-ref",
+        "0",
+      ],
+      fresh,
+    ]),
+  );
+  return file;
+}
+
 /** The effect's folder: its template, this clip's seconds, its cut-out where it has one. */
 async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   const at = join(folderIn(work.dir, join(work.dir, "made")), p.id);
@@ -51,19 +92,59 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await copyRealTree(join(p.effect.folder, "template"), at);
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
-  if (p.effect.slots.includes("main_matte")) await copyOver(cutoutAt(work, p), join(at, MATTE));
+  if (p.effect.slots.includes("main_matte"))
+    await copyOver(
+      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
+      join(at, MATTE),
+    );
+  if (work.brand) await brandFilesIn(at, p.params, work.brand);
   return at;
 }
 
-/** The effect's page for this clip: the values that follow a finger, a hand or the face filled from it. Its notes. */
-async function composed(p: Placed, clip: Clip, work: Work, folder: string): Promise<string[]> {
-  const effect = p.effect;
+/** What the effect follows in its seconds; a picture of the face alone is cut from the run's head sample, unread. */
+async function trackedFor(
+  work: Work,
+  clip: Clip,
+  p: Placed,
+  params: JsonObject,
+  want: Set<string>,
+): Promise<Tracked> {
+  const sampled = pictureOnly(p.effect.meta, params)
+    ? headsTracked((await work.motion()).heads, p.start, p.end)
+    : null;
+  return sampled?.faces?.length ? sampled : measured(work.reader, clip.path, p.start, p.end, want);
+}
+
+/** A template's own caption track (a "captions" switch, or burned-in words) is off: the video has its own captions. */
+export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
+  const defaults = defaultsOf(template) ?? {};
+  const out = { ...params };
+  if (typeof defaults.captions === "boolean") out.captions = false;
+  if (/burned-in captions/i.test(template)) out.words = [];
+  return out;
+}
+
+// fallow-ignore-next-line complexity
+async function composed(
+  p: Placed,
+  clip: Clip,
+  work: Work,
+  folder: string,
+  page: string,
+): Promise<string[]> {
+  const effect = { ...p.effect, template: page };
   const size = { width: clip.width, height: clip.height };
-  let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, { ...p.params });
+  const given = ownCaptionsOff(
+    keptLayout(work).own_fonts.includes(p.id)
+      ? ownFonts(p.params, defaultsOf(effect.template))
+      : { ...p.params },
+    effect.template,
+  );
+  let [params, ridden] = await ride(work.reader, clip.path, p, size, effect.meta, given);
   let followed: string[] = [];
   const want = wanted(effect.meta, params);
   if (want.size) {
-    const tracked = await measured(work.reader, clip.path, p.start, p.end, want);
+    const tracked = await trackedFor(work, clip, p, params, want);
     const slots = [...declared(effect.meta)]
       .filter(([name, rule]) => rule.as === "picture" && !(name in params))
       .map(([name]) => name);
@@ -79,6 +160,7 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
           "-y",
           "-ss",
           String(round(p.start + cut[0])),
+          ...clipReadArgs("ffmpeg", clip.path),
           "-i",
           clip.path,
           "-frames:v",
@@ -97,6 +179,18 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
     }
     [params, followed] = fill(effect.meta, params, tracked, clip.height / clip.width);
   }
+  if (effect.slots.includes("main_matte")) {
+    const [fromMatte, said] = await matteFilled(
+      effect.meta,
+      params,
+      join(folder, MATTE),
+      existsSync(cutoutAt(work, p)),
+      round(p.end - p.start),
+      clip.height / clip.width,
+    );
+    params = fromMatte;
+    followed = [...followed, ...said];
+  }
   const made = compose(
     effect,
     {
@@ -111,7 +205,12 @@ async function composed(p: Placed, clip: Clip, work: Work, folder: string): Prom
     params,
   );
   await writeOver(join(folder, "index.html"), made.html);
-  return [...ridden, ...followed, ...told(effect, made.notes)];
+  // The model edited the page's own words: what compose says of words left to set is the form's, not this page's.
+  const notes = told(effect, made.notes).filter(
+    (note) => !note.startsWith("still the original") && !note.startsWith(PAGE_LEFT),
+  );
+  const said = saidShown(wordsOnScreen(made.html, made.params), await work.words(), p);
+  return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
 }
 
 export interface Live {
@@ -124,12 +223,19 @@ export interface Live {
 export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const clip = await work.clip();
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
-  const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at));
+  const edited = await editedPage(work, p);
+  const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at, edited));
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
   const page = livePage(
-    await readFile(join(at, "index.html"), "utf8"),
+    withRules(
+      withBrandFaces(
+        await readFile(join(at, "index.html"), "utf8"),
+        work.brand ? brandFaces(work.brand) : "",
+      ),
+      keptLayout(work).styled[p.id] ?? [],
+    ),
     `auto-${p.id}`,
     `${FOLDER}/${p.id}`,
     names,
@@ -143,8 +249,56 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   return { p, live: true, notes };
 }
 
-/** The planned style's captions, one layer across the clip, over the effects and off those that fill the frame with words. */
-async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
+/** The spans the captions leave alone: no clear place, turned off by the loop, or a `said` effect's words. */
+export const captionsOff = (work: Work, all: Placed[], said: string[] = []): [number, number][] => {
+  const shown = shownOnFilm(work);
+  const chosen = keptLayout(work).chosen ?? {};
+  return [
+    ...quietSpans(work, all),
+    ...all
+      .filter((p) => said.includes(p.id) && !chosen[p.id])
+      .flatMap((p): [number, number][] => {
+        // Measured on the film: only the seconds its frames show the words, none when they never show.
+        if (!(p.id in shown)) return [[p.start, p.end]];
+        const span = shown[p.id];
+        return Array.isArray(span) ? [[Number(span[0]), Number(span[1])]] : [];
+      }),
+  ];
+};
+
+function shownOnFilm(work: Work): Record<string, unknown> {
+  try {
+    return work.has(CAPTIONS_SHOWN)
+      ? JSON.parse(readFileSync(work.file(CAPTIONS_SHOWN), "utf8"))
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The spans the captions sit elsewhere in, off an effect's words: where its loop or the layout moved them. */
+function movedSpans(work: Work, all: Placed[]): [number, number, number][] {
+  const moved = keptLayout(work).moved;
+  return all.flatMap((p): [number, number, number][] => {
+    const spot = moved[p.id] ?? null;
+    return spot ? [[p.start, p.end, spotY(spot)]] : [];
+  });
+}
+
+const movedGroups = <T extends { start: number; end: number; y: number }>(
+  groups: T[],
+  spans: [number, number, number][],
+): T[] =>
+  groups.map((group) => {
+    const span = spans.find(([from, to]) => group.start < to && group.end > from);
+    return span ? { ...group, y: span[2] } : group;
+  });
+
+async function laidPlanned(
+  all: Placed[],
+  work: Work,
+  said: string[],
+): Promise<{ rows: string[]; count: number }> {
   const style = await work.style();
   const words = await work.words();
   if (!style || !words.length) return { rows: [], count: 0 };
@@ -159,12 +313,10 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
       ? (faceIn(motion, clip, opened + 0.25, closes - 0.25)?.[3] ?? whole)
       : whole;
   };
-  const bare = all
-    .filter(
-      (p) => isKind(p.effect.id, TITLES) || isKind(p.effect.id, TAKEOVERS) || LOW.has(p.effect.id),
-    )
-    .map((p): [number, number] => [p.start, p.end]);
-  const groups = captionGroups(words, await work.key(), bare, clip, style, chinAt);
+  const groups = movedGroups(
+    captionGroups(words, await work.key(), captionsOff(work, all, said), clip, style, chinAt),
+    movedSpans(work, all),
+  );
   if (!groups.length) return { rows: [], count: 0 };
   const from = join(work.state.library, "styles", "captions");
   const fonts = new Map(
@@ -173,7 +325,7 @@ async function laidPlanned(all: Placed[], work: Work): Promise<{ rows: string[];
         async ([, , , name]) =>
           [
             name,
-            `data:font/woff2;base64,${(await readFile(join(from, "fonts", name))).toString("base64")}`,
+            `data:font/woff2;base64,${(await readFile(resolve(from, "fonts", name))).toString("base64")}`,
           ] as const,
       ),
     ),
@@ -204,6 +356,7 @@ async function laidCaptions(
   preset: Preset,
   all: Placed[],
   work: Work,
+  said: string[],
 ): Promise<{ rows: string[]; count: number }> {
   const clip = await work.clip();
   const words = await work.words();
@@ -212,7 +365,13 @@ async function laidCaptions(
   const picks = captionPicks({
     captions: work.has("captions.json") ? await work.json("captions.json") : [],
   });
-  const layers = captionLayers(preset, all, picks, words, clip.seconds);
+  const quiet = captionsOff(work, all, said);
+  const layers = Object.fromEntries(
+    Object.entries(captionLayers(preset, all, picks, words, clip.seconds)).map(([id, said]) => [
+      id,
+      outside(said, quiet),
+    ]),
+  );
   const place = captionPlace(faceIn(motion, clip, 0, clip.seconds), clip);
   // A clip that cuts has another chin in each shot.
   const edges = [0, ...shots, clip.seconds];
@@ -272,16 +431,25 @@ const captionsKept = new WeakMap<
   { key: string; laid: Promise<{ rows: string[]; count: number }> }
 >();
 
-function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count: number }> {
+function captionsOf(
+  all: Placed[],
+  work: Work,
+  said: string[],
+): Promise<{ rows: string[]; count: number }> {
   const preset = work.preset;
   const picked = preset ? "captions.json" : "chosen.json";
   const key = JSON.stringify([
     all.map((p) => [p.id, p.effect.id, p.start, p.end]),
     work.has(picked) ? readFileSync(work.file(picked), "utf8") : null,
+    keptLayout(work).quiet,
+    keptLayout(work).moved,
+    keptLayout(work).chosen,
+    said,
+    shownOnFilm(work),
   ]);
   const kept = captionsKept.get(work);
   if (kept?.key === key) return kept.laid;
-  const laid = preset ? laidCaptions(preset, all, work) : laidPlanned(all, work);
+  const laid = preset ? laidCaptions(preset, all, work, said) : laidPlanned(all, work, said);
   captionsKept.set(work, { key, laid });
   laid.catch(() => captionsKept.delete(work));
   return laid;
@@ -290,7 +458,9 @@ function captionsOf(all: Placed[], work: Work): Promise<{ rows: string[]; count:
 export async function layLive(given: Live[], all: Placed[], work: Work): Promise<number> {
   const clip = await work.clip();
   const preset = work.preset;
-  const captions = await captionsOf(all, work);
+  const shown = new Set(all.map((p) => p.id));
+  const said = Object.keys(saidOff(given)).filter((id) => shown.has(id));
+  const captions = await captionsOf(all, work, said);
   const rows = [...given]
     .sort((a, b) => a.p.start - b.p.start)
     .map(({ p }) =>
@@ -340,9 +510,5 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
     captionY(captionPlace(faceIn(await work.motion(), clip, 0, clip.seconds), clip).chin, clip),
   );
 }
-
-/** Effects beside the face (titles and things that do not fill the frame): the ones that may cover it by mistake. */
-export const besideFace = (p: Placed): boolean =>
-  (isKind(p.effect.id, TITLES) || isKind(p.effect.id, THINGS)) && !FILLS.has(p.effect.id);
 
 export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));

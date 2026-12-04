@@ -15,7 +15,8 @@
  * inside the regression harness (`bun run --cwd packages/producer docker:test`).
  */
 
-import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -860,6 +861,36 @@ describe("plan() — golden planDir + planHash determinism", () => {
     TIMEOUT_MS,
   );
 
+  // fails without the fix: a .plan-work that could not be removed was frozen into the plan and its hash.
+  it(
+    "fails the plan when its work folder cannot be removed before the plan is frozen",
+    async () => {
+      const planDir = join(runRoot, "plan-work-held");
+      mkdirSync(planDir, { recursive: true });
+      let workRemovals = 0;
+      const realRm = fs.rmSync;
+      const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+        if (String(args[0]).endsWith(".plan-work") && ++workRemovals === 2) {
+          throw new Error("EBUSY: folder held");
+        }
+        return realRm(...args);
+      });
+      try {
+        await expect(
+          plan(
+            projectDir,
+            { fps: 30, width: 320, height: 240, format: "mp4", chunkSize: 240 },
+            planDir,
+          ),
+        ).rejects.toThrow("EBUSY: folder held");
+        expect(existsSync(join(planDir, "plan.json"))).toBe(false);
+      } finally {
+        remove.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
   it(
     "auto-sizes chunkSize end-to-end when caller omits it",
     async () => {
@@ -1416,6 +1447,7 @@ describe("plan() — codec knob", () => {
       expect(encoder.encoder).toBe("libx264-software");
       expect(encoder.pixelFormat).toBe("yuv420p");
       expect(encoder).not.toHaveProperty("vp9CpuUsed");
+      expect(encoder).not.toHaveProperty("windowsBeginFrame");
     },
     TIMEOUT_MS,
   );
@@ -1656,6 +1688,31 @@ describe("plan() — webm format (distributed VP9)", () => {
         readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
       ) as Record<string, unknown>;
       expect(encoder.vp9CpuUsed).toBe(2);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "locks windowsBeginFrame into the plan, so every worker captures in the controller's mode",
+    async () => {
+      const planDir = join(runRoot, "plan-windows-beginframe");
+      mkdirSync(planDir, { recursive: true });
+      await plan(
+        projectDir,
+        {
+          fps: 30,
+          width: 320,
+          height: 240,
+          format: "mp4",
+          producerConfig: { windowsBeginFrame: true },
+        },
+        planDir,
+      );
+
+      const encoder = JSON.parse(
+        readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
+      ) as Record<string, unknown>;
+      expect(encoder.windowsBeginFrame).toBe(true);
     },
     TIMEOUT_MS,
   );

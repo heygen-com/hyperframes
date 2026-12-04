@@ -4,7 +4,7 @@ import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
-    "Ask the fit again for each effect the look found broken",
+    "Make the look's answers and check those effects once more",
     "hyperframes auto faults --work .hyperframes/auto",
   ],
 ];
@@ -13,7 +13,7 @@ export default defineCommand({
   meta: {
     name: "faults",
     description:
-      "Optional, between look and finish: for each effect look.json or the face check found broken, write again-ask-<id>.json (the fit asked again). Place the answer with `place --again <id>`, then look again. Offline",
+      "Between look and finish: make the edits in look.json (an edit that does not apply leaves the page as it was), check the changed effects and what the layout check found once more, and take off what is still wrong, its seconds filled. `finish` does this when it was not run. Offline",
   },
   args: { work: workArg, project: projectArg, json: jsonArg },
   async run({ args }) {

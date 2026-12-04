@@ -62,6 +62,7 @@ export {
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,
+  parseEngineConfigSnapshot,
   DEFAULT_CONFIG,
   scaleProtocolTimeoutForComposition,
   shouldClampToScreenshotForConcreteGpu,
@@ -77,6 +78,7 @@ export {
   SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
 } from "./utils/sdrCaptureColor.js";
+export { beginFrameRunsOn } from "./services/beginFramePlatform.js";
 export {
   DEFAULT_VP9_CPU_USED,
   MAX_VP9_CPU_USED,
@@ -106,6 +108,7 @@ export {
   resolveBrowserGpuMode,
   probedHardwareGpu,
   buildChromeArgs,
+  DISABLE_FRAME_RATE_LIMIT_FLAG,
   compositionRequiresWebGpu,
   assertWebGpuAdapterAvailable,
   usesSoftwareWebGpu,

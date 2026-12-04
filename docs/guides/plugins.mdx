@@ -38,6 +38,13 @@ claude plugin install hyperframes@hyperframes
 claude plugin details hyperframes
 ```
 
+Inside a Claude Code session, the same two steps are slash commands:
+
+```text
+/plugin marketplace add heygen-com/hyperframes
+/plugin install hyperframes@hyperframes
+```
+
 The inventory should include `hyperframes`, `hyperframes-cli`, and `media-use`.
 `/plugin` may say the packages the plugin lists were not installed, because its
 `bun.lock` lists more than one workspace. That is expected: the plugin's scripts use

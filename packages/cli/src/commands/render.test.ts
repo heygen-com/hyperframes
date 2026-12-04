@@ -2315,10 +2315,10 @@ describe("checkRenderResolutionPreflight", () => {
     expect(result).toBeUndefined();
   });
 
-  it("classifies a non-integer upscale as non-integer-scale", async () => {
+  it("passes an upscale that is not a whole number", async () => {
     // 1280×720 comp + landscape (1920×1080): same 16:9 aspect, 1.5× scale.
     const result = await checkRenderResolutionPreflight(comp(1280, 720), "landscape", noModes);
-    expect(result?.kind).toBe("non-integer-scale");
+    expect(result).toBeUndefined();
   });
 
   it("returns undefined when composition dimensions can't be determined (defers to the pipeline)", async () => {
@@ -2363,13 +2363,13 @@ describe("checkRenderResolutionPreflight", () => {
       ).toBeUndefined();
     });
 
-    it("refuses `--resolution 1440p` on a 1920×1080 composition: 4/3 is not an integer scale", async () => {
+    it("clears `--resolution 1440p` on a 1920×1080 composition at 4/3", async () => {
       const result = await checkRenderResolutionPreflight(
         landscapeHtml,
         "landscape-1440p",
         agnostic,
       );
-      expect(result?.kind).toBe("non-integer-scale");
+      expect(result).toBeUndefined();
     });
 
     it("clears a landscape preset on a square composition", async () => {
@@ -2448,14 +2448,9 @@ describe("checkRenderResolutionPreflight", () => {
       expect(result).toBeUndefined();
     });
 
-    it("blocks a portrait 720p comp + `1080p` non-integer upscale early (orientation-flip masks the fractional DPR)", async () => {
-      // 720×1280 (portrait 720p) + `--resolution 1080p` — remap `landscape`
-      // → `portrait` (1080×1920). widthRatio = 1080 / 720 = 1.5, which
-      // `resolveDeviceScaleFactor` rejects. Surfacing it in preflight beats
-      // failing after Chrome + ffmpeg spin up. Same class as Miga's
-      // important note on PR #2529.
+    it("clears a portrait 720p comp + `1080p` once remapped to portrait, at 1.5×", async () => {
       const result = await checkRenderResolutionPreflight(comp(720, 1280), "landscape", agnostic);
-      expect(result?.kind).toBe("non-integer-scale");
+      expect(result).toBeUndefined();
     });
   });
 });

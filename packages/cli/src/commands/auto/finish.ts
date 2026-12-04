@@ -10,7 +10,7 @@ export default defineCommand({
   meta: {
     name: "finish",
     description:
-      "Take off what the last look (look.json; none is no result) found broken on sight, and print the run's done event: captions, effects on the timeline, effects left out. Offline",
+      "Make the look's answers when `faults` did not, and print the run's done event: captions, effects on the timeline, effects left out. Offline",
   },
   args: { work: workArg, project: projectArg, json: jsonArg },
   async run({ args }) {

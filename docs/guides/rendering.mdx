@@ -176,6 +176,8 @@ Use a higher frame rate only when the source or destination needs it. It creates
 
 The CLI uses the composition’s `data-fps` when present and otherwise defaults to 30 fps.
 
+Motion blur has no flag that turns it on. Add `data-motion-blur="on"` to the composition root and every render of it blurs; `--page-motion-blur off` renders it sharp. See [Motion Blur](/guides/motion-blur).
+
 ## 4:4:4 masters
 
 MP4 output stores colour at half resolution in each direction (4:2:0). Thin
@@ -358,7 +360,7 @@ Transparency also only *means something* on a design that has empty space to see
 - **Instead:** say nothing for social; name `4K` (or `60fps`) only when the target actually resolves it
 
 <Warning>
-  A few 4K constraints will stop a render before it starts (all grounded in the [4K guide](/guides/4k-rendering#constraints)): the target orientation must match the composition's aspect ratio, the scale must be a whole number (1080p → 4K is exactly 2×), and **4K cannot be combined with HDR** in one pass. If you need both, render HDR at composition resolution and upscale separately.
+  A few 4K constraints will stop a render before it starts (all grounded in the [4K guide](/guides/4k-rendering#constraints)): the target must have the composition's aspect ratio (at any scale: 1080p → 4K is 2×, 1440p → 4K is 1.5×), and **4K cannot be combined with HDR** in one pass. If you need both, render HDR at composition resolution and upscale separately.
 </Warning>
 
 ### HDR

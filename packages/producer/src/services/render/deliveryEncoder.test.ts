@@ -143,6 +143,7 @@ describe("computeSegmentPlanHash", () => {
     motionBlur: "",
     pageMotionBlur: undefined,
     captureQuality: undefined,
+    captureMode: "beginframe" as const,
   };
 
   it("changes with the cap and the keyframe interval, so a cached segment is never reused across them", () => {
