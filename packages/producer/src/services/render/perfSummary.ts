@@ -56,17 +56,41 @@ export function pushWorkerDedupPerfs(
   }
 }
 
-/** Adds the modes a worker pool's sessions captured in, from its results or from the failure it threw. */
-export function pushCapturedModes(
-  source: ReadonlyArray<Pick<WorkerResult, "captureMode">> | unknown,
-  sink: Set<string> | undefined,
-): void {
-  const modes = Array.isArray(source)
-    ? source.map((result: Pick<WorkerResult, "captureMode">) => result.captureMode)
-    : source instanceof CaptureFailure
-      ? source.capturedModes
-      : [];
-  for (const mode of modes) if (mode) sink?.add(mode);
+type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode">;
+
+/** One capture attempt's modes: of every session that initialised, and of the frames the attempt kept. */
+export class ObservedCaptureModes {
+  readonly sessions = new Set<string>();
+  readonly frames = new Set<string>();
+
+  session(mode: string | undefined): void {
+    if (mode) this.sessions.add(mode);
+  }
+
+  frame(mode: string | undefined): void {
+    if (!mode) return;
+    this.frames.add(mode);
+    this.sessions.add(mode);
+  }
+
+  /** The attempt's output was discarded; the next attempt starts with no modes. */
+  reset(): void {
+    this.sessions.clear();
+    this.frames.clear();
+  }
+
+  /** Adds a worker pool's modes, from its results or from the failure it threw. */
+  addPool(source: ReadonlyArray<WorkerModes> | unknown): void {
+    if (Array.isArray(source)) {
+      for (const result of source as ReadonlyArray<WorkerModes>) {
+        this.session(result.captureMode);
+        this.frame(result.frameCaptureMode);
+      }
+    } else if (source instanceof CaptureFailure) {
+      for (const mode of source.sessionModes) this.session(mode);
+      for (const mode of source.frameModes) this.frame(mode);
+    }
+  }
 }
 
 /** Beyond-viewport capture as the workers' sessions used it: on if any kept it, `fallback` when none reported. */
@@ -86,13 +110,14 @@ export class MixedCaptureModesError extends Error {
   }
 }
 
-/** The capture mode the workers' sessions ran: screenshot if any fell back to it, `fallback` when none reported. */
+/** The capture mode `recorded` names (else the sessions' perf): screenshot if any fell back to it, else `fallback`. */
 export function observedCaptureMode(
   perfs: ReadonlyArray<CapturePerfSummary>,
   fallback: RenderCaptureObservability["captureMode"],
-  captured: Iterable<string> = [],
+  recorded: Iterable<string> = [],
 ): RenderCaptureObservability["captureMode"] {
-  const modes = [...perfs.map((perf) => perf.captureMode), ...captured];
+  const named = [...recorded];
+  const modes = named.length > 0 ? named : perfs.map((perf) => perf.captureMode);
   if (modes.includes("screenshot")) return "screenshot";
   return modes.includes("beginframe") ? "beginframe" : fallback;
 }
@@ -101,10 +126,10 @@ export function observedCaptureMode(
 export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
-  captured: Iterable<string> = [],
+  recorded: Iterable<string> = [],
 ): RenderCaptureObservability {
   const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  const captureMode = observedCaptureMode(perfs, capture.captureMode, captured);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded);
   if (
     captureBeyondViewport === capture.captureBeyondViewport &&
     captureMode === capture.captureMode

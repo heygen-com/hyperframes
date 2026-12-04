@@ -77,7 +77,7 @@ import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
 import {
-  pushCapturedModes,
+  type ObservedCaptureModes,
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withWorkerPageErrors,
@@ -386,7 +386,7 @@ export interface CaptureStreamingStageInput {
    * Same append-in-place contract as the disk-capture stage.
    */
   dedupPerfs: CapturePerfSummary[];
-  capturedModes?: Set<string>;
+  observedModes?: ObservedCaptureModes;
   openAttempt?: OpenStallAttempt;
 }
 
@@ -593,6 +593,7 @@ interface RiskFrameCapture {
   /** Opens the screenshot session; it gets a no-progress window of its own, a browser launch is slow. */
   open: () => Promise<void>;
   capture: (frameIndex: number, time: number) => Promise<Buffer>;
+  mode: () => string | undefined;
 }
 
 async function runWorkerEncodePipelineLoop(
@@ -608,6 +609,7 @@ async function runWorkerEncodePipelineLoop(
   abortSignal: AbortSignal | undefined,
   resume: { from: number; written: number },
   risk?: RiskFrameCapture,
+  observedModes?: ObservedCaptureModes,
 ): Promise<void> {
   /** A frame whose encode is in flight; `trusted` frames came from the screenshot session. */
   type Pending = { idx: number; encodeResult: Promise<Buffer>; trusted?: boolean };
@@ -618,6 +620,10 @@ async function runWorkerEncodePipelineLoop(
   // a screenshot-session frame is that ground truth already.
   const guardFrame = (item: Pending, buf: Buffer): Promise<Buffer> =>
     item.trusted ? Promise.resolve(buf) : guard(session, item.idx, buf);
+  const writeFrame = async (item: Pending, buf: Buffer): Promise<void> => {
+    ensureFrameWritten(await currentEncoder.writeFrame(buf), item.idx, currentEncoder);
+    observedModes?.frame(item.trusted ? risk?.mode() : session.captureMode);
+  };
   const captureRisk = async (idx: number): Promise<Buffer> => {
     await raceAgainstStall(
       risk!.open(),
@@ -652,7 +658,7 @@ async function runWorkerEncodePipelineLoop(
     assertNotAborted();
     const buf = await guardFrame(prev, await prev.encodeResult);
     await reorderBuffer.waitForFrame(prev.idx);
-    ensureFrameWritten(await currentEncoder.writeFrame(buf), prev.idx, currentEncoder);
+    await writeFrame(prev, buf);
     reorderBuffer.advanceTo(prev.idx + 1);
     job.framesRendered = prev.idx + 1;
     resume.written = prev.idx + 1;
@@ -681,7 +687,7 @@ async function runWorkerEncodePipelineLoop(
       assertNotAborted();
       const buf = await guardFrame(item, await item.encodeResult);
       await reorderBuffer.waitForFrame(item.idx);
-      ensureFrameWritten(await currentEncoder.writeFrame(buf), item.idx, currentEncoder);
+      await writeFrame(item, buf);
       reorderBuffer.advanceTo(item.idx + 1);
       job.framesRendered = item.idx + 1;
       resume.written = item.idx + 1;
@@ -1047,7 +1053,7 @@ export async function runCaptureStreamingStage(
             },
           );
         } catch (err) {
-          pushCapturedModes(err, input.capturedModes);
+          input.observedModes?.addPool(err);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1115,7 +1121,7 @@ export async function runCaptureStreamingStage(
         break;
       }
       pushWorkerDedupPerfs(workerResults, dedupPerfs);
-      pushCapturedModes(workerResults, input.capturedModes);
+      input.observedModes?.addPool(workerResults);
       const workerPageErrors: string[] = [];
       pushWorkerPageErrors(workerResults, workerPageErrors);
       if (parallelGuardRan) {
@@ -1182,6 +1188,7 @@ export async function runCaptureStreamingStage(
           }
           riskSession = opened;
           await initializeSession(opened);
+          input.observedModes?.session(opened.captureMode);
           return opened;
         };
 
@@ -1194,7 +1201,7 @@ export async function runCaptureStreamingStage(
           // until the injector exists (attached by prepareCaptureSessionForReuse
           // above) — complete it now so drawElement runs VERIFIED on video comps.
           await withinInitBudget(completeDeferredDrawElementInit(session), session);
-          input.capturedModes?.add(session.captureMode);
+          input.observedModes?.session(session.captureMode);
           assertNotAborted();
           lastBrowserConsole = session.browserConsoleBuffer;
           input.openAttempt?.();
@@ -1231,8 +1238,10 @@ export async function runCaptureStreamingStage(
                     },
                     capture: async (frameIndex, time) =>
                       (await captureFrameToBuffer(riskSession!, frameIndex, time)).buffer,
+                    mode: () => riskSession?.captureMode,
                   }
                 : undefined,
+              input.observedModes,
             );
           } else {
             const stallTimeoutMs = resolveCaptureStallTimeoutMs();
@@ -1256,6 +1265,7 @@ export async function runCaptureStreamingStage(
               await verifyDrawElementSample(session, i, buffer, { log, verifyMinDb });
               await reorderBuffer.waitForFrame(i);
               ensureFrameWritten(await currentEncoder.writeFrame(buffer), i, currentEncoder);
+              input.observedModes?.frame(session.captureMode);
               reorderBuffer.advanceTo(i + 1);
               job.framesRendered = i + 1;
               resume.written = i + 1;

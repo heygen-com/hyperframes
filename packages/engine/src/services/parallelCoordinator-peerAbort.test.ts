@@ -113,7 +113,7 @@ describe("executeParallelCapture peer abort", () => {
     }
   });
 
-  it("names the mode of every worker that captured, so a retry that keeps their frames knows them", async () => {
+  it("names every worker's session mode, and the mode of only the frames that landed", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-failure-modes-"));
     vi.doMock("./frameCapture.js", () => ({
       createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
@@ -151,8 +151,49 @@ describe("executeParallelCapture peer abort", () => {
 
       await expect(result).rejects.toMatchObject({
         name: "CaptureFailure",
-        capturedModes: ["beginframe", "screenshot"],
+        sessionModes: ["beginframe", "screenshot"],
+        frameModes: ["beginframe"],
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the mode of a session that initialised when a hook after it fails", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-failure-hook-mode-"));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async () => ({
+        browserConsoleBuffer: [],
+        captureMode: "screenshot",
+      })),
+      initializeSession: vi.fn().mockResolvedValue(undefined),
+      captureFrame: vi.fn(),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn().mockResolvedValue(undefined),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [{ workerId: 0, startFrame: 0, endFrame: 1, outputDir: join(root, "worker-0") }],
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          prepareSession: async () => {
+            throw new Error("share measurement failed");
+          },
+        },
+      );
+
+      await expect(result).rejects.toMatchObject({ sessionModes: ["screenshot"], frameModes: [] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

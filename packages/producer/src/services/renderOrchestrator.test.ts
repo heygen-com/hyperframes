@@ -102,6 +102,7 @@ import {
   writeCompiledArtifacts,
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
+import { ObservedCaptureModes } from "./render/perfSummary.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -293,7 +294,8 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         throw new CaptureFailure({
           kind: "transient_browser",
           message: "[Parallel] Capture failed: Target closed",
-          capturedModes: ["beginframe"],
+          sessionModes: ["beginframe"],
+          frameModes: ["beginframe"],
         });
       })
       .mockImplementation(async () => {
@@ -306,10 +308,11 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
             endFrame: 4,
             durationMs: 1,
             captureMode: "screenshot",
+            frameCaptureMode: "screenshot",
           },
         ];
       });
-    const capturedModes = new Set<string>();
+    const observedModes = new ObservedCaptureModes();
     try {
       await executeDiskCaptureWithAdaptiveRetry({
         serverUrl: "http://localhost:0",
@@ -324,10 +327,10 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         cfg: {} as EngineConfig,
         log: makeLog(),
         dedupPerfs: [],
-        capturedModes,
+        observedModes,
       });
       expect(executeParallelCapture).toHaveBeenCalledTimes(2);
-      expect([...capturedModes].sort()).toEqual(["beginframe", "screenshot"]);
+      expect([...observedModes.frames].sort()).toEqual(["beginframe", "screenshot"]);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });

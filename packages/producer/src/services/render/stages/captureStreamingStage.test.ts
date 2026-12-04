@@ -10,6 +10,7 @@ afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 import { CaptureFailure } from "@hyperframes/engine";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { createCapturePlan } from "../capturePlan.js";
+import { ObservedCaptureModes } from "../perfSummary.js";
 import type { CaptureHdrStageInput } from "./captureHdrStage.js";
 
 type MinimalEngineConfig = {
@@ -215,7 +216,7 @@ function fakeSession(screenshot: boolean) {
     browserConsoleBuffer,
     options: { captureBeyondViewport: false },
     workerEncodeEnabled: sessionWorkerEncodeEnabled,
-    captureMode: captureSessionMode,
+    captureMode: screenshot ? "screenshot" : captureSessionMode,
     page: {
       evaluate: mock(async (): Promise<unknown> => [])
         .mockResolvedValueOnce([])
@@ -592,18 +593,19 @@ describe("runCaptureStreamingStage", () => {
     expect(closeCaptureSession).toHaveBeenCalled();
   });
 
-  it("hands the mode of a session that failed before its first frame to the render's summary", async () => {
+  it("names the mode of a session that failed before its first frame, as a session's, not a frame's", async () => {
     failCaptureFrameToBuffer = true;
     failInitializeSession = false;
     captureSessionMode = "beginframe";
-    const capturedModes = new Set<string>();
+    const observedModes = new ObservedCaptureModes();
     try {
       const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
       const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
       await expect(
-        runCaptureStreamingStage({ ...createInput(cfg), totalFrames: 1, capturedModes }),
+        runCaptureStreamingStage({ ...createInput(cfg), totalFrames: 1, observedModes }),
       ).rejects.toThrow("captureFrameToBuffer failed");
-      expect([...capturedModes]).toEqual(["beginframe"]);
+      expect([...observedModes.sessions]).toEqual(["beginframe"]);
+      expect([...observedModes.frames]).toEqual([]);
     } finally {
       failCaptureFrameToBuffer = false;
       captureSessionMode = "drawelement";
@@ -814,45 +816,59 @@ describe("runCaptureStreamingStage", () => {
     });
   });
 
-  it("hands the modes of a failed pool and of the pool that finishes to the render's summary", async () => {
-    const twoFit = new CaptureFailure({
-      kind: "memory_exhaustion",
-      message:
-        "[Parallel] capture memory limit reached: 4 browsers at 19000 MB of 24576 MB, largest 5000 MB",
-    });
-    // The first pool's workers fell back to screenshot alone; the resumed pool ran BeginFrame.
-    parallelStops = [
-      {
-        after: 4,
-        failure: twoFit,
-        pool: new CaptureFailure({
-          kind: "memory_exhaustion",
-          message: "[Parallel] Capture failed: aborted",
-          capturedModes: ["screenshot"],
-        }),
-      },
-    ];
-    parallelResults = [{ workerId: 0, captureMode: "beginframe" }];
-    parallelAttempts = 0;
-    distributeCalls.length = 0;
-    distributeWorkers.length = 0;
-    const capturedModes = new Set<string>();
-    try {
-      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
-      const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
-      await runCaptureStreamingStage({
-        ...baseInput,
-        totalFrames: 10,
-        plan: { ...baseInput.plan, workerCount: 4, forceParallelStream: true },
-        parallelCaptureLabel: "screenshot",
-        capturedModes,
+  // fails without the fix with no kept frames: a pool stopped before its first frame named a frame mode.
+  it.each([
+    { stoppedKept: [], frames: ["beginframe"] },
+    { stoppedKept: ["screenshot"], frames: ["beginframe", "screenshot"] },
+  ])(
+    "names the frames a stopped pool kept ($stoppedKept) beside the resumed pool's",
+    async ({ stoppedKept, frames }) => {
+      const twoFit = new CaptureFailure({
+        kind: "memory_exhaustion",
+        message:
+          "[Parallel] capture memory limit reached: 4 browsers at 19000 MB of 24576 MB, largest 5000 MB",
       });
-      expect([...capturedModes].sort()).toEqual(["beginframe", "screenshot"]);
-    } finally {
-      parallelStops = null;
-      parallelResults = [];
-    }
-  });
+      // The first pool's workers fell back to screenshot alone; the resumed pool ran BeginFrame.
+      parallelStops = [
+        {
+          after: 4,
+          failure: twoFit,
+          pool: new CaptureFailure({
+            kind: "memory_exhaustion",
+            message: "[Parallel] Capture failed: aborted",
+            sessionModes: ["screenshot"],
+            frameModes: stoppedKept,
+          }),
+        },
+      ];
+      parallelResults = [
+        { workerId: 0, captureMode: "beginframe", frameCaptureMode: "beginframe" },
+      ];
+      parallelAttempts = 0;
+      distributeCalls.length = 0;
+      distributeWorkers.length = 0;
+      const observedModes = new ObservedCaptureModes();
+      try {
+        const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+        const baseInput = createInput({
+          forceScreenshot: false,
+          ffmpegStreamingTimeout: 3_600_000,
+        });
+        await runCaptureStreamingStage({
+          ...baseInput,
+          totalFrames: 10,
+          plan: { ...baseInput.plan, workerCount: 4, forceParallelStream: true },
+          parallelCaptureLabel: "screenshot",
+          observedModes,
+        });
+        expect([...observedModes.frames].sort()).toEqual(frames);
+        expect([...observedModes.sessions].sort()).toEqual(["beginframe", "screenshot"]);
+      } finally {
+        parallelStops = null;
+        parallelResults = [];
+      }
+    },
+  );
 
   describe("a parallel capture stopped for memory", () => {
     const stopped = (sizes: string) =>
@@ -1305,8 +1321,14 @@ describe("runCaptureStreamingStage", () => {
       closeCaptureSession.mockClear();
       const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
       const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+      const observedModes = new ObservedCaptureModes();
       try {
-        await runCaptureStreamingStage({ ...createInput(cfg), totalFrames: 30, workerCount: 1 });
+        await runCaptureStreamingStage({
+          ...createInput(cfg),
+          totalFrames: 30,
+          workerCount: 1,
+          observedModes,
+        });
       } finally {
         sessionWorkerEncodeEnabled = false;
         sessionHasBeforeCapture = false;
@@ -1318,6 +1340,8 @@ describe("runCaptureStreamingStage", () => {
           [2, 3, 25].includes(i) ? `screenshot${i}` : `de${i}`,
         ),
       );
+      // fails without the fix: the risk frames' screenshot mode went unrecorded
+      expect([...observedModes.frames].sort()).toEqual(["drawelement", "screenshot"]);
       // drawElement was never asked for a risk frame
       expect(batchesRequested?.flat().filter((f) => [2, 3, 25].includes(f))).toEqual([]);
       // the drawElement session and the screenshot session both closed

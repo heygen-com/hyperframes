@@ -82,6 +82,7 @@ import {
 } from "../render/stages/encodeStage.js";
 import { frameCacheOptions } from "../render/frameCacheBudget.js";
 import { runCaptureStage } from "../render/stages/captureStage.js";
+import { ObservedCaptureModes } from "../render/perfSummary.js";
 import { createCapturePlan } from "../render/capturePlan.js";
 import {
   type ChunkSliceJson,
@@ -872,7 +873,7 @@ export async function renderChunk(
     let encodeStageMs = 0;
     let captureMode: CaptureMode | undefined;
     const capturePerfs: CapturePerfSummary[] = [];
-    const capturedModes = new Set<string>();
+    const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
     let forceScreenshotForChunk = encoder.forceScreenshot;
     let shownBoxes: Map<string, ShownBox> | undefined;
@@ -1168,7 +1169,7 @@ export async function renderChunk(
                 // This sink records each worker's effective capture mode so a
                 // fallback remains observable to adapters and smoke tests.
                 dedupPerfs: capturePerfs,
-                capturedModes,
+                observedModes,
                 buildCaptureOptions: () => captureOptions,
                 createRenderVideoFrameInjector: createChunkVideoFrameInjector,
                 abortSignal: undefined,
@@ -1189,7 +1190,7 @@ export async function renderChunk(
             throw captureError;
           });
 
-          return observedChunkCaptureMode(capturedModes);
+          return observedChunkCaptureMode(observedModes.frames);
         },
         resetForScreenshotRetry: async () => {
           await overlap.current?.abort();
@@ -1202,7 +1203,7 @@ export async function renderChunk(
           sharedBoxes.fullSize();
           mkdirSync(framesDir, { recursive: true });
           capturePerfs.length = 0;
-          capturedModes.clear();
+          observedModes.reset();
           captureAttempts.length = 0;
           job.framesRendered = 0;
         },

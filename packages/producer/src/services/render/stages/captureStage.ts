@@ -70,7 +70,7 @@ import {
 } from "../../renderOrchestrator.js";
 import { wrapCaptureStageError } from "../captureStageError.js";
 import { reportFrameProgress, reportWorkerStartup } from "../shared.js";
-import { withWorkerPageErrors } from "../perfSummary.js";
+import { type ObservedCaptureModes, withWorkerPageErrors } from "../perfSummary.js";
 import type { SdrDiskCapturePlan } from "../capturePlan.js";
 import type { OpenStallAttempt } from "../observability.js";
 import {
@@ -105,7 +105,7 @@ export interface CaptureStageInput {
    * append-in-place contract as `captureAttempts`.
    */
   dedupPerfs: CapturePerfSummary[];
-  capturedModes?: Set<string>;
+  observedModes?: ObservedCaptureModes;
   buildCaptureOptions: () => CaptureOptions;
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   abortSignal: AbortSignal | undefined;
@@ -404,7 +404,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       interleaveFrames: input.interleaveFrames,
       dedupPerfs,
       pageErrorLines: workerPageErrors,
-      capturedModes: input.capturedModes,
+      observedModes: input.observedModes,
       openAttempt: input.openAttempt,
       verifyFirstSession: input.verifyFirstSession,
       prepareSession: input.prepareSession,
@@ -529,7 +529,7 @@ async function runSequentialDiskCapture(
         probeSession = null;
       }
       await ensureSessionReady(session, initBudget);
-      input.capturedModes?.add(session.captureMode);
+      input.observedModes?.session(session.captureMode);
       assertAttemptActive();
       lastBrowserConsole = session.browserConsoleBuffer;
 
@@ -662,6 +662,7 @@ async function captureSessionFrames(
   const { job, framesDir, dedupPerfs, assertNotAborted, onProgress } = input;
   const rangeFrames = rangeEnd - rangeStart;
   const reportFrame = (fileIndex: number): void => {
+    input.observedModes?.frame(session.captureMode);
     job.framesRendered = fileIndex + 1;
     checkDiskProjection(fileIndex + 1);
     // Keep status cadence identical to the streaming sequential path; the
