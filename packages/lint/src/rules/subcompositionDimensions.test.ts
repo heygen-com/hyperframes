@@ -145,6 +145,35 @@ describe("sub-composition dimensions", () => {
     ).toHaveLength(1);
   });
 
+  it.each([
+    "* { margin: 0; padding: 0; box-sizing: border-box; }",
+    "div { margin: 0 0 0px 0%; animation: none; translate: none; rotate: 0deg; }",
+    ".card { & .x { width: 10px; } }",
+  ])("still warns when the stylesheet moves nothing: %s", async (css) => {
+    expect(await mismatchFindings(composition(mount(), undefined, css))).toHaveLength(1);
+  });
+
+  it.each([
+    "#title { margin-left: 200px; }",
+    "#title { translate: 100px 0; }",
+    "#root { & > #title { width: 3840px; } }",
+    "#root { #title { transform: scale(2); } }",
+  ])("does not warn when the stylesheet places the mount: %s", async (css) => {
+    expect(await mismatchFindings(composition(mount(), undefined, css))).toEqual([]);
+  });
+
+  it("lets a block kept small at the origin on purpose say so with transform: scale(1)", async () => {
+    const style = `${blockStyle}; transform: scale(1)`;
+    expect(await mismatchFindings(composition(mount(blockDimensions, style)))).toEqual([]);
+  });
+
+  it("does not recommend a scale when the aspect ratios differ by any amount (1366×768 in 1920×1080)", async () => {
+    const dimensions = 'data-width="1366" data-height="768"';
+    const style = "position: absolute; left: 0; top: 0; width: 1366px; height: 768px";
+    const root = 'data-width="1920" data-height="1080"';
+    expect(await mismatchFindings(composition(mount(dimensions, style), root))).toEqual([]);
+  });
+
   it("does not override dimensions set by a stylesheet", async () => {
     const css = "#title { width: 3840px !important; height: 2160px !important; }";
     expect(await mismatchFindings(composition(mount(), undefined, css))).toEqual([]);

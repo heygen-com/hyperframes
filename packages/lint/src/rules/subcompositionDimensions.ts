@@ -27,8 +27,8 @@ function nativeDimension(value: string, dimension: number): boolean {
 const PERCENT = /^(?:\d+(?:\.\d+)?|\.\d+)%$/;
 const ZERO_EDGE = /^0(?:\.0+)?(?:px|%)?$/;
 const ZERO_INSET = /^(?:0(?:\.0+)?(?:px|%)?\s*){1,4}$/;
-const OTHER_LAYOUT =
-  /^(?:all|inset(?:-.+)?|right|bottom|translate|rotate|(?:min|max)-(?:width|height)|(?:inline|block)-size|margin(?:-.+)?|animation(?:-.+)?)$/;
+const OTHER_LAYOUT = /^(?:all|inset(?:-.+)?|(?:min|max)-(?:width|height)|(?:inline|block)-size)$/;
+const NO_ROTATION = /^(?:none|0(?:\.0+)?(?:deg|rad|grad|turn)?)$/;
 const INSETS = ["inset", "inset-block", "inset-inline", "inset-block-start", "inset-block-end"];
 const LAYOUT_RULES: Record<string, (value: string, width: number, height: number) => boolean> = {
   width: (value, width) => !nativeDimension(value, width) && !PERCENT.test(value),
@@ -45,6 +45,11 @@ const LAYOUT_RULES: Record<string, (value: string, width: number, height: number
       (value: string) => !ZERO_EDGE.test(value),
     ]),
   ),
+  margin: (value) => !ZERO_INSET.test(value),
+  translate: (value) => value !== "none" && !ZERO_INSET.test(value),
+  rotate: (value) => !NO_ROTATION.test(value),
+  animation: (value) => !/^none\b/.test(value),
+  "animation-name": (value) => value !== "none",
   position: (value) => value !== "absolute",
   transform: (value) => value !== "none",
   scale: (value) => !["none", "1", "1 1"].includes(value),
@@ -57,8 +62,18 @@ function changesMountLayout(property: string, rawValue: string, width: number, h
     .trim()
     .toLowerCase();
   const name = property.toLowerCase();
-  const rule = LAYOUT_RULES[name];
+  const rule = LAYOUT_RULES[name.startsWith("margin-") ? "margin" : name];
   return rule ? rule(value, width, height) : OTHER_LAYOUT.test(name);
+}
+
+/** A nested rule's selectors as written out in full: `&` is its parent, and no `&` means a descendant. */
+function resolvedSelectors(rule: postcss.Rule): string[] {
+  if (rule.parent?.type !== "rule") return rule.selectors;
+  return resolvedSelectors(rule.parent as postcss.Rule).flatMap((parent) =>
+    rule.selectors.map((own) =>
+      own.includes("&") ? own.replaceAll("&", parent) : `${parent} ${own}`,
+    ),
+  );
 }
 
 function hasLayoutOverride(
@@ -85,11 +100,7 @@ function hasLayoutOverride(
           }
         });
         if (!overridesLayout) return;
-        if (rule.parent?.type === "rule") {
-          changed = true;
-          return;
-        }
-        const selectors = rule.selectors.filter(
+        const selectors = resolvedSelectors(rule).filter(
           (selector) => !/::|:(?:before|after|first-letter|first-line)\b/i.test(selector),
         );
         if (selectors.some((selector) => element.matches(selector))) changed = true;

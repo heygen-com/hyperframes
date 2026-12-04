@@ -237,7 +237,7 @@ Source: `packages/lint/src/rules/composition.ts`.
 ></div>
 ```
 
-The rule conservatively skips custom positioning, fixed-size overrides, scales and recognised script layout writes. Script targets use literal selectors or direct DOM lookups; dynamically resolved targets are not inferred. Keep the smaller size for an intentional picture-in-picture placement. This finding is diagnostic only and does not change runtime scaling.
+The rule conservatively skips custom positioning, fixed-size overrides, scales and recognised script layout writes. Script targets use literal selectors or direct DOM lookups; dynamically resolved targets are not inferred. Declarations that move nothing, such as a `* { margin: 0 }` reset or `animation: none`, do not count as positioning. To keep a smaller block at the origin on purpose, which would otherwise fail `check --strict`, write its scale out as `transform: scale(1)`. This finding is diagnostic only and does not change runtime scaling.
 
 ### `subcomposition_root_styled_by_class`
 
