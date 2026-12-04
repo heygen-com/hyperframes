@@ -516,6 +516,20 @@ describe("hasRuntimeMediaChanges", () => {
     ).toBe(true);
   });
 
+  // fails without the fix: a write through a loop variable named no element, so the render kept the authored clip
+  // while preview and snapshot showed the script's.
+  it("probes a page with media when a source write's target can't be traced", () => {
+    const video = `<video data-clip src="red.mp4"></video>`;
+    const loop = `document.querySelectorAll("[data-clip]").forEach((el) => { el.src = "blue.mp4"; });`;
+    expect(hasRuntimeMediaChanges(page(video, loop))).toBe(true);
+    const listed = `for (const el of document.getElementsByTagName("video")) el.setAttribute("src", "b.mp4");`;
+    expect(hasRuntimeMediaChanges(page(video, listed))).toBe(true);
+    expect(hasRuntimeMediaChanges(page(`<img data-clip src="a.png">`, loop))).toBe(false);
+    const images = `const still = new Image(); still.src = "a.png";
+      const icon = document.createElement("img"); icon.setAttribute("src", "b.png");`;
+    expect(hasRuntimeMediaChanges(page(video, images))).toBe(false);
+  });
+
   it("ignores source writes aimed at other elements", () => {
     const body = `<img id="poster" class="still" src="a.png"><video id="clip" src="a.mp4"></video>`;
     const script = `document.getElementById("poster").src = "b.png";
