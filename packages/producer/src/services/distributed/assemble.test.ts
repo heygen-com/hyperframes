@@ -405,6 +405,61 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
+  it.skipIf(NO_FFMPEG)(
+    "an ffmpeg join stopped by a cancel reports the cancel, not a failed join",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 10, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      for (const path of paths) makeTaggedChunk(path, 5, "webm");
+      const controller = new AbortController();
+      const realRun = engine.runFfmpeg;
+      const run = spyOn(engine, "runFfmpeg").mockImplementation(async (...args) => {
+        if (args[0].at(-1)?.includes(".assemble-work-"))
+          controller.abort(new Error("render cancelled"));
+        return realRun(...args);
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, join(planDir, "output.webm"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+      } finally {
+        run.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "an audio mux stopped by a cancel reports the cancel, not a failed mux",
+    async () => {
+      const { planDir, chunkPaths, audioPath } = buildAudioFixture();
+      const controller = new AbortController();
+      const realMux = engine.muxVideoWithAudio;
+      const mux = spyOn(engine, "muxVideoWithAudio").mockImplementation(async (...args) => {
+        controller.abort(new Error("render cancelled"));
+        return realMux(...args);
+      });
+      try {
+        await expect(
+          assemble(planDir, chunkPaths, audioPath, join(planDir, "output.mp4"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+        expect(mux).toHaveBeenCalled();
+      } finally {
+        mux.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
   it.skipIf(NO_FFMPEG)("rejects a WAV file in place of the planned M4A sidecar", async () => {
     const { planDir, chunkPaths, audioPath } = buildAudioFixture();
     const wav = spawnSync(FFMPEG, [

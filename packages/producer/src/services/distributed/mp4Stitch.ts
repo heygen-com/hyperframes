@@ -9,6 +9,7 @@ import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
+import { defaultLogger } from "../../logger.js";
 
 // ── Box reading ─────────────────────────────────────────────────────────────
 
@@ -456,8 +457,9 @@ export function buildStitchedHeader(layouts: readonly Mp4Layout[], audio?: Mp4La
   return Buffer.concat([ftyp, buildMoov(dataStart), mdat]);
 }
 
-export function fileRange(path: string): ReadRange {
+export function fileRange(path: string, signal?: AbortSignal): ReadRange {
   return async (start, end) => {
+    signal?.throwIfAborted();
     // Read-only, so the mode never applies; an explicit one keeps CodeQL's temp-file rule quiet.
     const file = await open(path, "r", 0o600);
     try {
@@ -498,7 +500,12 @@ export async function writeStitchedMp4(
 ): Promise<void> {
   signal?.throwIfAborted();
   const sourcePaths = audioPath ? [audioPath, ...chunkPaths] : chunkPaths;
-  const layouts = await Promise.all(sourcePaths.map((path) => readMp4Layout(fileRange(path))));
+  const layouts = await Promise.all(
+    sourcePaths.map((path) => readMp4Layout(fileRange(path, signal))),
+  ).catch((error: unknown) => {
+    signal?.throwIfAborted();
+    throw error;
+  });
   signal?.throwIfAborted();
   const header = audioPath
     ? buildStitchedHeader(layouts.slice(1), layouts[0])
@@ -520,6 +527,13 @@ export async function writeStitchedMp4(
     throw error;
   } finally {
     if (!out.closed) await new Promise((resolve) => out.destroy().once("close", resolve));
-    rmSync(workDir, { recursive: true, force: true });
+    try {
+      rmSync(workDir, { recursive: true, force: true });
+    } catch (error) {
+      defaultLogger.warn("[mp4Stitch] failed to remove work dir", {
+        workDir,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }

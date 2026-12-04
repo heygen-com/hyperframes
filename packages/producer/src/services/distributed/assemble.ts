@@ -372,7 +372,7 @@ async function writeJoined(
     }),
   );
   if (!padTrimResult.success) {
-    throw encoderFailureError("[assemble] audio pad/trim failed", padTrimResult);
+    throw stageFailure(ctx.signal, "[assemble] audio pad/trim failed", padTrimResult);
   }
   ctx.log.info("[assemble] audio normalized for mux", {
     operation: padTrimResult.operation,
@@ -395,7 +395,7 @@ async function writeJoined(
     ),
   );
   if (!muxResult.success) {
-    throw encoderFailureError("[assemble] audio mux failed", muxResult);
+    throw stageFailure(ctx.signal, "[assemble] audio mux failed", muxResult);
   }
 }
 
@@ -488,11 +488,20 @@ async function runAssembleFfmpeg(
 ): Promise<void> {
   const result = await runFfmpeg(args, { signal, timeout });
   if (!result.success) {
-    throw encoderFailureError(`[assemble] ffmpeg ${step} failed`, {
+    throw stageFailure(signal, `[assemble] ffmpeg ${step} failed`, {
       error: describeFfmpegFailure(result, timeout),
       failureReason: result.failureReason,
     });
   }
+}
+
+/** A stage a cancel stopped reports the cancel, not the stage's own failure. */
+function stageFailure(
+  signal: AbortSignal | undefined,
+  ...failure: Parameters<typeof encoderFailureError>
+): Error {
+  signal?.throwIfAborted();
+  return encoderFailureError(...failure);
 }
 
 /** Mp4 chunks carrying audio, or with it as a separate file, stitch under one index like S3's. */
