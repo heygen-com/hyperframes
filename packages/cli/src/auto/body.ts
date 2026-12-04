@@ -21,7 +21,13 @@ import {
   type Served,
   servedFile,
 } from "../measure/hands.js";
-import { ffmpegBin, guardedCwd, probeVideo, type VideoInfo } from "../measure/media.js";
+import {
+  ffmpegBin,
+  GUARDED_RUN_MS,
+  guardedCwd,
+  probeVideo,
+  type VideoInfo,
+} from "../measure/media.js";
 import { ensurePinnedFiles } from "../measure/pinnedFiles.js";
 import { isNumber, isObject, round } from "./json.js";
 import type { HandSeen, Pose } from "./track.js";
@@ -267,12 +273,13 @@ export class BodyReader {
   ): Promise<string[]> {
     let info = this.infos.get(video);
     if (!info) {
-      info = probeVideo(video);
+      info = probeVideo(video, { guarded: true });
       this.infos.set(video, info);
     }
     const cwd = guardedCwd(info);
     await run(ffmpegBin(), QUIET.concat(handFrameArgs(info, t0, t1, fps, dir)), {
       windowsHide: true,
+      timeout: GUARDED_RUN_MS,
       ...(cwd ? { cwd } : {}),
     });
     return framesIn(await readdir(dir));
