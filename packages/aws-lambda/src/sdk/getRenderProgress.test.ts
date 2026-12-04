@@ -481,6 +481,54 @@ describe("getRenderProgress", () => {
       expect(p.costs.breakdown.lambdaUsd).toBe(computeRenderCost(billed, 0).breakdown.lambdaUsd);
     });
 
+    it("prices the task, version check and record each chunk runs, in a finished and a running map", async () => {
+      const exited = async (chunks: unknown[]) => {
+        const sfn = new FakeSFN();
+        sfn.historyPages = [
+          [
+            ...parentUntilMapRun(3600),
+            {
+              type: "MapStateExited",
+              id: 1,
+              timestamp: new Date(),
+              stateExitedEventDetails: {
+                name: "RenderChunksV2",
+                output: JSON.stringify({ Chunks: chunks }),
+              },
+            } as HistoryEvent,
+          ],
+        ];
+        const p = await getRenderProgress({
+          executionArn: "arn:x",
+          sfn: sfn as unknown as SFNClient,
+        });
+        return p.costs.breakdown.stepFunctionsUsd;
+      };
+      const chunks = Array.from({ length: CHUNKS }, () => ({
+        FramesEncoded: 16,
+        DurationMs: 4000,
+      }));
+      const perChunk = computeRenderCost([], 3 * CHUNKS).breakdown.stepFunctionsUsd;
+      expect((await exited(chunks)) - (await exited([]))).toBeCloseTo(perChunk, 3);
+
+      const running = async (succeeded: number) => {
+        const sfn = fakeWithChildren([]);
+        sfn.mapRunCounts[mapRunArn] = {
+          total: CHUNKS,
+          pending: 0,
+          succeeded,
+          running: CHUNKS - succeeded,
+        };
+        const p = await getRenderProgress({
+          executionArn: "arn:x",
+          sfn: sfn as unknown as SFNClient,
+        });
+        return p.costs.breakdown.stepFunctionsUsd;
+      };
+      const finishedExtra = computeRenderCost([], 2 * 200).breakdown.stepFunctionsUsd;
+      expect((await running(200)) - (await running(0))).toBeCloseTo(finishedExtra, 3);
+    });
+
     it("prices the plan and chunks at the arm64 rate when an arm64 video function runs them", async () => {
       const sfn = new FakeSFN();
       const chunks = Array.from({ length: CHUNKS }, (_, i) => ({
