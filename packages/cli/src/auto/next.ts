@@ -51,10 +51,10 @@ async function begun(args: NextArgs, project: string, dir: string): Promise<void
   if (!args.clip || !args.library || !args.runId)
     throw new Refused("the first round of `auto next` needs the clip, --library and --run-id");
   await mkdir(dir, { recursive: true });
+  // The input first, naming the project, and the state last: a setup cut short between them is provably Auto's.
+  await writeFile(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
   await transcriptIn(project, dir, args.transcript);
   await copyFile(join(project, "index.html"), join(dir, BASE_PAGE));
-  await writeFile(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
-  // The state last: a folder holding it is begun, and one without it begins again.
   const work = await Work.create(
     dir,
     { project, library: resolve(args.library), clip: args.clip, run_id: args.runId },
@@ -99,10 +99,9 @@ const OWN = new RegExp(
 );
 
 /** A name Auto writes, or the temporary one a write cut short leaves beside it. */
-const ownName = (name: string): boolean => {
-  const bare = name.replace(/^\.hf[0-9a-f]{12}\./, "").replace(/\.hf[0-9a-f]{6}\.tmp$/, "");
-  return keptAcrossRounds(bare) || OWN.test(bare);
-};
+const bareOf = (name: string): string =>
+  name.replace(/^\.hf[0-9a-f]{12}\./, "").replace(/\.hf[0-9a-f]{6}\.tmp$/, "");
+const ownName = (name: string): boolean => keptAcrossRounds(bareOf(name)) || OWN.test(bareOf(name));
 
 const jsonIn = (file: string): unknown => {
   try {
@@ -131,11 +130,21 @@ async function runIdIn(dir: string, project: string): Promise<string> {
   return String(objectOf(state).run_id);
 }
 
-/** The first round, in a folder that is new or holds only what a first round cut short made. */
+const SETUP = new Set([INPUT, "transcript.json", BASE_PAGE]);
+
+/** The first round, in a folder that is new, empty, or holds only what a first round cut short wrote for this
+ * project; any other folder is refused untouched. */
 async function begin(args: NextArgs, project: string, dir: string): Promise<void> {
   const had = existsSync(dir);
   const left = had ? await readdir(dir) : [];
-  if (!left.every(ownName))
+  const input = jsonIn(join(dir, INPUT));
+  const cutShort =
+    isObject(input) &&
+    input.project === project &&
+    left.every(
+      (name) => SETUP.has(name) || (name !== "state.json" && bareOf(name) === "state.json"),
+    );
+  if (left.length && !cutShort)
     throw new Refused(`${dir} holds files Auto did not make; give --work a new folder.`);
   for (const name of left) await rm(join(dir, name), { recursive: true, force: true });
   await begun(args, project, dir).catch(async (err: unknown) => {
