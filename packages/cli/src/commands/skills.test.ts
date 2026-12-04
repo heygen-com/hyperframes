@@ -4,8 +4,8 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 async function commandExitCode(): Promise<number> {
@@ -22,6 +22,7 @@ type SpawnCall = {
   command: string;
   args: ReadonlyArray<string>;
   env: NodeJS.ProcessEnv | undefined;
+  cwd: string | undefined;
 };
 
 type ExecCall = {
@@ -56,8 +57,12 @@ vi.mock("node:child_process", () => ({
     return Buffer.from("11.0.0");
   }),
   spawn: vi.fn(
-    (command: string, args: ReadonlyArray<string>, opts?: { env?: NodeJS.ProcessEnv }) => {
-      state.spawnCalls.push({ command, args, env: opts?.env });
+    (
+      command: string,
+      args: ReadonlyArray<string>,
+      opts?: { env?: NodeJS.ProcessEnv; cwd?: string },
+    ) => {
+      state.spawnCalls.push({ command, args, env: opts?.env, cwd: opts?.cwd });
       const fake = new EventEmitter();
       setImmediate(() => fake.emit("close", state.spawnExitCode, null));
       return fake;
@@ -116,9 +121,13 @@ vi.mock("../utils/skillsManifest.js", async (importOriginal) => {
 // The install fans out to other agents via mirrorGlobalSkills, which touches
 // the real $HOME. Stub it so these arg-shape tests never create symlinks in the
 // dev machine's agent dirs — the mirror has its own isolated-HOME unit tests.
-vi.mock("../utils/skillsMirror.js", () => ({
-  mirrorGlobalSkills: vi.fn(() => ({ source: null, mirrored: [], skipped: [] })),
-}));
+vi.mock("../utils/skillsMirror.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/skillsMirror.js")>();
+  return {
+    ...actual,
+    mirrorGlobalSkills: vi.fn(() => ({ source: null, mirrored: [], skipped: [] })),
+  };
+});
 
 // The reconcile commands drop the background nudge's cached verdict on
 // success (the stale-24h-cache fix). Stub it so these tests never touch the
@@ -414,6 +423,70 @@ describe("hyperframes skills", () => {
     expect(result.installed).toEqual(["hyperframes-registry"]);
     expect(skillFlagValues(state.spawnCalls[0]?.args ?? [])).toEqual(["hyperframes-registry"]);
   });
+
+  it("runs the global skills install from the home folder, not the project it was started in", async () => {
+    setPlatform("linux");
+    const { updateSkills } = await import("./skills.js");
+
+    await updateSkills({ onlyMissing: true, cwd: "/projects/cloned" });
+
+    expect(state.spawnCalls[0]?.cwd).toBe(homedir());
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "starts no npx process when the home folder is missing, and never falls back to the temp folder",
+    async () => {
+      setPlatform("linux");
+      vi.stubEnv("HOME", join(tmpdir(), "hf-no-such-home", "gone"));
+      const { default: skillsCmd } = await import("./skills.js");
+
+      await skillsCmd.run?.({ args: {}, rawArgs: [], cmd: skillsCmd } as never);
+
+      expect(state.spawnCalls).toHaveLength(0);
+      expect(state.execCalls.map((call) => call.command)).not.toContain("npx");
+      expect(trackSkillsInstallSkipped).toHaveBeenCalledWith({ reason: "home_folder_not_private" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a home folder other accounts can write: strict update fails without running npx",
+    async () => {
+      setPlatform("linux");
+      const home = mkdtempSync(join(tmpdir(), "hf-shared-home-"));
+      chmodSync(home, 0o777);
+      vi.stubEnv("HOME", home);
+      try {
+        await runSkillsUpdate();
+
+        expect(state.spawnCalls).toHaveLength(0);
+        expect(state.execCalls.map((call) => call.command)).not.toContain("npx");
+        expect(await commandExitCode()).toBe(1);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a private home folder inside a folder other accounts can write",
+    async () => {
+      setPlatform("linux");
+      const shared = mkdtempSync(join(tmpdir(), "hf-shared-parent-"));
+      const home = join(shared, "person");
+      mkdirSync(home, { mode: 0o700 });
+      chmodSync(shared, 0o777);
+      vi.stubEnv("HOME", home);
+      try {
+        await runSkillsUpdate();
+
+        expect(state.spawnCalls).toHaveLength(0);
+        expect(await commandExitCode()).toBe(1);
+      } finally {
+        chmodSync(shared, 0o700);
+        rmSync(shared, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("checks freshness against the canonical manifest, never a possibly-stale local one", async () => {
     setPlatform("linux");

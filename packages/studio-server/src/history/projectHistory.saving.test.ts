@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileContentVersion, hashOfVersion, recordFileWriteReceipt } from "../helpers/fileVersion";
-import { SETTLE_MS } from "./blobStore";
+import { SETTLE_MS, blobPath } from "./blobStore";
 import { START, type HistoryWho } from "./historyLog";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory";
 
@@ -17,9 +17,9 @@ vi.mock("./blobStore", async (importOriginal) => {
     ...real,
     openBlobStore: async (dir: string) => {
       const store = await real.openBlobStore(dir);
-      const put = async (path: string) => {
+      const put: typeof store.put = async (path, ...rest) => {
         const left = changing.get(basename(path)) ?? 0;
-        if (left === 0) return store.put(path);
+        if (left === 0) return store.put(path, ...rest);
         changing.set(basename(path), left - 1);
         return null;
       };
@@ -51,7 +51,7 @@ async function project(options = {}) {
   cleanup.push(() => history.close());
   const write = (content: string) => writeFileSync(join(projectDir, "index.html"), content);
   const read = () => readFileSync(join(projectDir, "index.html"), "utf-8");
-  return { projectDir, history, write, read, index: join(projectDir, "index.html") };
+  return { projectDir, historyRoot, history, write, read, index: join(projectDir, "index.html") };
 }
 
 describe("a file an outside save has emptied but not yet written", () => {
@@ -202,7 +202,40 @@ describe("a file still being written when the history first opens", () => {
     changing.set("media.txt", 4);
     const history = await openProjectHistory({ projectDir, historyRoot });
     cleanup.push(() => history.close());
-    expect(await history.claim(you, "Edited", ["media.txt"])).toBeNull();
-    expect(history.peek(START)).not.toHaveProperty("media.txt");
+    const edit = await history.claim(you, "Edited", ["media.txt"]);
+    // The start names the file, as a version not kept until its copy lands.
+    expect(history.peek(START)!["media.txt"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(history.peek(START)!["media.txt"]).not.toBe(
+      hashOfVersion(fileContentVersion("recorded")),
+    );
+    // The claim goes ahead of the copy, so its entry refuses an undo until the copy is saved.
+    await expect(history.undo(edit!.id, { who: you })).rejects.toThrow(
+      "The project's starting copy is still being saved",
+    );
+    expect(readFileSync(join(projectDir, "media.txt"), "utf-8")).toBe("recorded");
+  });
+});
+
+describe("bytes a save replaced that history has not read back yet", () => {
+  // fails without the fix: the 200 replaced bytes counted against the budget, so the edit's own entry was dropped.
+  it("stay kept, and never push an edit out of a history within its budget", async () => {
+    const { projectDir, historyRoot, history, write } = await project({ budgetBytes: 64 });
+    const replaced = "x".repeat(200);
+    // Nothing is on disk there, so no sweep reads it and its note stays.
+    recordFileWriteReceipt(join(projectDir, "away.html"), {
+      path: "away.html",
+      version: fileContentVersion("saved"),
+      writeToken: "studio",
+      overwrote: replaced,
+    });
+    write("<h1>Edited</h1>");
+    await history.claim(you, "Edit", ["index.html"]);
+    expect(history.list().map((entry) => entry.label)).toEqual(["Edit"]);
+    expect(history.peek(START)!["index.html"]).toBe(
+      hashOfVersion(fileContentVersion("<h1>Hello</h1>")),
+    );
+    const blobs = join(historyRoot, history.projectId, "blobs");
+    const kept = blobPath(blobs, hashOfVersion(fileContentVersion(replaced))!);
+    expect(readFileSync(kept, "utf-8")).toBe(replaced);
   });
 });

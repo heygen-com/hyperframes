@@ -52,11 +52,11 @@ import {
   MIXED_AUDIO_FILENAME,
   resolveConfig,
   runFfmpeg,
-  spawnStreamingEncoder,
   type EngineConfig,
   type EncodeResult,
   type LandedFrame,
 } from "@hyperframes/engine";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import {
   clearGifFramesBeforeNext,
   gifClearsAfterLeavingFrameInPlace,
@@ -140,6 +140,8 @@ export interface EncodeStageInput {
    */
   gopSize?: number;
 }
+
+export type VideoEncodeInput = Omit<EncodeStageInput, "hasAudio" | "audioOutputPath">;
 
 export interface EncodeStageResult {
   /** Wall-clock ms for the encode (or png-copy) phase. */
@@ -264,11 +266,11 @@ function startEncodeProgress(
   return (frames = total) => reportEncodeProgress(job, frames, total, onProgress, 75);
 }
 
-function resolveEngineConfig(input: EncodeStageInput) {
+function resolveEngineConfig(input: VideoEncodeInput) {
   return input.engineConfig ?? input.job.config.producerConfig ?? resolveConfig();
 }
 
-function videoEncoderOptions(input: EncodeStageInput, engineCfg: Pick<EngineConfig, "vp9CpuUsed">) {
+function videoEncoderOptions(input: VideoEncodeInput, engineCfg: Pick<EngineConfig, "vp9CpuUsed">) {
   const { job, preset } = input;
   return {
     fps: job.config.fps,
@@ -297,7 +299,7 @@ function videoEncoderOptions(input: EncodeStageInput, engineCfg: Pick<EngineConf
  * arguments. Needs a core the capture workers leave free.
  */
 export function canEncodeWhileCapturing(
-  input: EncodeStageInput,
+  input: VideoEncodeInput,
   workerCount: number,
   cpuCount: number,
 ): boolean {
@@ -341,7 +343,7 @@ async function readLandedFrame(workerPath: string | undefined, mergedPath: strin
  * On failure `finish` re-runs `runEncodeStage` on the same frames.
  */
 export function encodeWhileCapturing(
-  input: EncodeStageInput,
+  input: VideoEncodeInput,
   totalFrames: number,
 ): EncodeWhileCapturing {
   const engineCfg = resolveEngineConfig(input);
@@ -360,9 +362,12 @@ export function encodeWhileCapturing(
   signal.addEventListener("abort", nudge, { once: true });
   let reportFed = null as ((frames?: number) => void) | null;
 
-  const encoder = spawnStreamingEncoder(
+  const encoder = spawnCaptureEncoder(
     input.videoOnlyPath,
-    { ...videoEncoderOptions(input, engineCfg), imageFormat: "jpeg" },
+    {
+      ...videoEncoderOptions(input, engineCfg),
+      imageFormat: "jpeg",
+    },
     signal,
     engineCfg,
   );
@@ -416,7 +421,7 @@ export function encodeWhileCapturing(
           error: String(failure ?? result?.error),
         },
       );
-      return runEncodeStage(input);
+      return runEncodeStage({ ...input, hasAudio: false });
     },
     abort: async () => {
       stop.abort();

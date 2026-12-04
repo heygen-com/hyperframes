@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractMediaSrcMutations } from "./mediaSrcMutation.js";
+import { extractMediaSrcMutations, hasUntracedSrcWrite } from "./mediaSrcMutation.js";
 
 describe("extractMediaSrcMutations", () => {
   it.each([
@@ -164,5 +164,22 @@ describe("extractMediaSrcMutations", () => {
   it("does not inherit the loop selector through a shadowed binding", () => {
     const script = `document.querySelectorAll("[data-clip]").forEach((el) => { const el = findClip(); el.src = "clip-b.mp4"; });`;
     expect(extractMediaSrcMutations(script)).toEqual([]);
+  });
+});
+
+describe("hasUntracedSrcWrite", () => {
+  it.each([
+    [`document.querySelectorAll("video").forEach((el) => { el.src = "b.mp4"; });`, true],
+    [`for (const el of list) el.setAttribute("src", "b.mp4");`, true],
+    [`player.src = "b.mp4";`, true],
+    [`const v = document.createElement("video"); v.src = "b.mp4";`, true],
+    [`document.getElementById("clip").src = "b.mp4";`, false],
+    [`const v = document.querySelector(".clip"); v.src = "b.mp4";`, false],
+    [`const still = new Image(); still.src = "a.png";`, false],
+    [`document.createElement("script").src = "a.js";`, false],
+    [`el.src += "?v=2";`, false],
+    [`const = ;`, false],
+  ])("%s → %s", (script, untraced) => {
+    expect(hasUntracedSrcWrite(script)).toBe(untraced);
   });
 });

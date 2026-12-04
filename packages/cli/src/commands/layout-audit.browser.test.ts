@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const script = readFileSync(join(__dirname, "layout-audit.browser.js"), "utf-8");
@@ -731,6 +732,36 @@ it("excludes text marked data-layout-allow-caption-zone from geometry candidates
   expect(candidates.map((candidate) => candidate.selector)).toEqual(["#copy"]);
 });
 
+it("groups text into reading blocks, caption layers included, for the safe-zone check", () => {
+  document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1080" data-height="1920">
+        <h1 id="title">Big <span id="word">title</span></h1>
+        <p id="sticker" data-layout-allow-safe-zone>Follow</p>
+        <div id="captions" class="caption-layer"><span id="w1">Hello</span><span id="w2">world</span></div>
+      </div>
+    `;
+  installGeometry(
+    {
+      root: rect({ left: 0, top: 0, width: 1080, height: 1920 }),
+      text: rect({ left: 100, top: 1500, width: 300, height: 80 }),
+    },
+    { word: { display: "inline" } },
+  );
+  installAuditScript();
+
+  const candidates = runGeometryCandidates({
+    text: false,
+    media: false,
+    blocks: true,
+    tolerance: 2,
+  });
+
+  expect(candidates.map(({ kind, selector, text }) => ({ kind, selector, text }))).toEqual([
+    { kind: "block", selector: "#title", text: "Big title" },
+    { kind: "block", selector: "#captions", text: "Hello world" },
+  ]);
+});
+
 it("scans body-level composition siblings and includes a media boundary root", () => {
   document.body.innerHTML = `
     <canvas id="boundary" data-composition-id="background" data-width="640" data-height="360"></canvas>
@@ -1426,7 +1457,7 @@ describe("layout-audit.browser coordinate-frame findings", () => {
       ["flags", "", true],
       ["clears", "data-layout-allow-overflow", false],
     ])(
-      "%s a graded video's canvas overflowing a clipping wrapper, per the video's own flag",
+      "%s a graded video's canvas overflowing a clipping wrapper by the video's selector and flag",
       (_, flag, flagged) => {
         document.body.innerHTML = `
           <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
@@ -1446,7 +1477,7 @@ describe("layout-audit.browser coordinate-frame findings", () => {
         installAuditScript();
 
         const overflow = runAudit().filter((issue) => issue.code === "container_overflow");
-        expect(overflow.map((issue) => issue.selector)).toEqual(flagged ? ["#art"] : []);
+        expect(overflow.map((issue) => issue.selector)).toEqual(flagged ? ["#clip"] : []);
       },
     );
 
@@ -2593,12 +2624,10 @@ describe("contrast-audit.browser clip-path visibility", () => {
     delete (
       window as unknown as {
         __contrastAuditPrepare?: unknown;
-        __contrastAuditFinish?: unknown;
         __contrastAuditRestoreIfPending?: unknown;
         __contrastAuditRestores?: unknown;
       }
     ).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
@@ -2783,23 +2812,12 @@ describe("contrast-audit.browser background sampling", () => {
     document.body.innerHTML = "";
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
     delete (window as unknown as { __contrastAuditPrepare?: unknown }).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
   });
 
-  // Locks in the "already correct" finding from investigating the
-  // solid-fill-pill/button false-positive report: a rounded pill/button
-  // with its own solid background, sitting on a busy/bright page
-  // background, must NOT be flagged even though the two-phase
-  // prepare()/finish() path (hide text, sample the real pixels directly
-  // inside the element's own bbox) replaced the ring+own-background-walk
-  // heuristic this used to rely on. The pixel buffer here is real per-pixel
-  // data (not the flat-white default), with a dark region standing in for
-  // the pill sitting inside a bright page background, so this exercises the
-  // actual bbox-sampling logic in __contrastAuditFinish rather than a fixed
-  // stub value.
+  // A dark pill with its own solid fill on a bright, busy page: only the pixels inside the text's box count.
   it("does not flag a solid-fill pill/button with adequate contrast", async () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="640" data-height="360">
@@ -3509,6 +3527,34 @@ describe("layout-audit.browser occlusion", () => {
     expect(headlineIssue?.text).toBe("Visible copy");
   });
 
+  // fails without the fix: an opaque colour ending in ", 0)" read as transparent, so the cover was skipped.
+  it.each(["rgb(0, 0, 0)", "rgb(200, 30, 0)"])(
+    "counts an opaque %s overlay as text occlusion",
+    (backgroundColor) => {
+      const occluded = auditOcclusionScene({
+        overlayStyle: { backgroundColor },
+        topmostId: "overlay",
+      }).find((issue) => issue.code === "text_occluded");
+      expect(occluded).toMatchObject({ selector: "#headline", containerSelector: "#overlay" });
+    },
+  );
+
+  // fails without the fix: a gradient holding oklch()/lab() could not be scored, so it counted as opaque.
+  it.each([
+    {
+      name: "scrim",
+      backgroundImage: "repeating-linear-gradient(0deg, oklch(1 0 0 / 0.04) 0px, transparent 1px)",
+    },
+    {
+      name: "dot grid",
+      backgroundImage: "radial-gradient(lab(100 0 0 / 0.9) 1px, transparent 1px)",
+      backgroundSize: "38px 38px",
+    },
+  ])("does not count a modern-colour $name as an opaque occluder", (overlayStyle) => {
+    const issues = auditOcclusionScene({ overlayStyle, topmostId: "overlay" });
+    expect(issues.some((issue) => issue.code === "text_occluded")).toBe(false);
+  });
+
   it("does not count a low-alpha gradient overlay (grid/scrim) as an opaque occluder", () => {
     const issues = auditOcclusionScene({
       overlayStyle: {
@@ -3974,27 +4020,7 @@ function installAuditScript(): void {
 // position (e.g. a solid-fill pill sitting on a busy page background) so the
 // two-phase prepare/finish sampling has something real to distinguish.
 function installContrastScript(pixels?: Uint8ClampedArray): void {
-  class MockImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    naturalWidth = 640;
-    naturalHeight = 360;
-
-    set src(_value: string) {
-      this.onload?.();
-    }
-  }
-
-  vi.stubGlobal("Image", MockImage);
-  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
-    mockReturnValue(value: CanvasRenderingContext2D): void;
-  };
-  getContextSpy.mockReturnValue({
-    drawImage() {},
-    getImageData() {
-      return { data: pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255) };
-    },
-  } as unknown as CanvasRenderingContext2D);
+  contrastPixels = pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255);
   window.eval(contrastScript);
 }
 
@@ -4029,17 +4055,16 @@ function pixelsWithRegion(
   return data;
 }
 
+let contrastPixels: Uint8ClampedArray = new Uint8ClampedArray();
+
 async function runContrastAudit(): Promise<Array<Record<string, unknown>>> {
-  const w = window as unknown as {
-    __contrastAuditPrepare: () => Array<Record<string, unknown>>;
-    __contrastAuditFinish: (
-      imgBase64: string,
-      time: number,
-      candidates: Array<Record<string, unknown>>,
-    ) => Promise<Array<Record<string, unknown>>>;
-  };
-  const candidates = w.__contrastAuditPrepare();
-  return w.__contrastAuditFinish("stub", 0, candidates);
+  const candidates: unknown[] = Reflect.get(window, "__contrastAuditPrepare")();
+  const pixels = { width: 640, height: 360, data: new Uint8Array(contrastPixels) };
+  return candidates.flatMap((value) => {
+    const candidate = parseContrastCandidate(value);
+    const measured = candidate && measureContrast(candidate, pixels);
+    return measured ? [{ selector: candidate.selector, text: candidate.text, ...measured }] : [];
+  });
 }
 
 interface AuditIssue {
@@ -4160,6 +4185,7 @@ declare global {
     __hyperframesGeometryCandidates?: (options: {
       text: boolean;
       media: boolean;
+      blocks?: boolean;
       tolerance: number;
     }) => GeometryCandidateResult[];
   }
@@ -4168,6 +4194,7 @@ declare global {
 function runGeometryCandidates(options: {
   text: boolean;
   media: boolean;
+  blocks?: boolean;
   tolerance: number;
 }): GeometryCandidateResult[] {
   const collector = window.__hyperframesGeometryCandidates;

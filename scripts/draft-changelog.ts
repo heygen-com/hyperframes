@@ -11,6 +11,7 @@ import {
   validateCliVersion,
   type InlineValueOption,
 } from "./cli-options.ts";
+import { releaseVersionOf, skipsChangelog } from "./changelog-skip.mjs";
 import { CHANGELOG_REVIEW_TODO, CHANGELOG_STYLE_NOTE, compareSemver } from "./set-version.ts";
 
 /**
@@ -107,13 +108,16 @@ function main() {
 
 function createDraft(options: Options): DraftOutput {
   const versionTag = `v${options.version}`;
-  const to = options.to ?? (tagExists(versionTag) ? versionTag : "HEAD");
-  const from = options.from ?? resolvePreviousTag(versionTag, to, options.version);
-  const commits = getCommits(from, to).filter((commit) => !shouldSkipCommit(commit));
+  const to = options.to ?? (tagExists(versionTag) ? versionTag : fetchDraftHead());
+  const base = options.from
+    ? { ref: options.from, label: options.from }
+    : resolvePreviousTag(versionTag, to, options.version);
+  assertHasCommit(base.ref);
+  const commits = getCommits(base.ref, to).filter((commit) => !shouldSkipCommit(commit));
   const parsedCommits = commits.map(parseCommit);
 
-  const releaseNotes = renderReleaseNotes(options.version, options.date, from, parsedCommits);
-  const docsUpdate = renderDocsUpdate(options.version, options.date, from, parsedCommits);
+  const releaseNotes = renderReleaseNotes(options.version, options.date, base.label, parsedCommits);
+  const docsUpdate = renderDocsUpdate(options.version, options.date, base.label, parsedCommits);
 
   return { releaseNotes, docsUpdate };
 }
@@ -203,6 +207,21 @@ function git(args: string[]) {
   }).trim();
 }
 
+/** The remote's main as of now: a stale checkout would otherwise leave out what merged since it was last pulled. */
+function fetchDraftHead() {
+  git(["fetch", "origin", "main", "--tags", "--force"]);
+  console.error(`Drafting from origin/main at ${git(["rev-parse", "--short=9", "origin/main"])}`);
+  return "origin/main";
+}
+
+function assertHasCommit(ref: string) {
+  try {
+    git(["cat-file", "-e", `${ref}^{commit}`]);
+  } catch {
+    fail(`This clone has no objects for ${ref}, so the draft would list the wrong commits.`);
+  }
+}
+
 function tagExists(tag: string) {
   try {
     git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`]);
@@ -212,17 +231,33 @@ function tagExists(tag: string) {
   }
 }
 
-function resolvePreviousTag(versionTag: string, to: string, version: string) {
+function resolvePreviousTag(versionTag: string, to: string, version: string): Baseline {
   const ref = tagExists(versionTag) ? `${versionTag}^` : to;
-  let from: string;
+  let tag: string;
   try {
-    from = git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref]);
+    tag = git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref]);
   } catch {
     fail("Could not resolve the previous release tag. Pass --from <tag> explicitly.");
   }
+  const log = git(["log", "--format=%H%x09%s", `${tag}..${ref}`]).split("\n");
+  const base = baselineAfter(tag, log, version);
   // Only guards an auto-resolved baseline; an explicit --from never reaches here.
-  assertNoSkippedTags(from, version);
-  return from;
+  assertNoSkippedTags(base, version, ref);
+  return base;
+}
+
+export type Baseline = { ref: string; label: string };
+
+/** The newest release commit below `version` in `log` (`%H<TAB>%s`, newest first), else `tag`: Publish tags a
+ * release only once it is on npm, so a merged release waiting there has no tag yet. */
+export function baselineAfter(tag: string, log: string[], version: string): Baseline {
+  for (const line of log) {
+    const [sha = "", subject = ""] = line.split("\t");
+    const released = releaseVersionOf(subject);
+    if (sha && released && compareSemver(released, version) < 0)
+      return { ref: sha, label: `v${released}` };
+  }
+  return { ref: tag, label: tag };
 }
 
 /**
@@ -260,13 +295,24 @@ function listStableTags(): string[] {
   }
 }
 
-function assertNoSkippedTags(from: string, version: string) {
-  const skipped = findSkippedReleaseTags(listStableTags(), from, version);
+/** Versions of the `chore: release vX.Y.Z` commits in `subjects`, tagged here or not. */
+export function releaseVersionsInSubjects(subjects: string[]): string[] {
+  return subjects.flatMap((subject) => releaseVersionOf(subject) ?? []);
+}
+
+/** Releases whose commit is in `from..ref`, so a clone without their tags still sees them. */
+function listReleasedVersions(from: string, ref: string): string[] {
+  return releaseVersionsInSubjects(git(["log", "--format=%s", `${from}..${ref}`]).split("\n"));
+}
+
+function assertNoSkippedTags(base: Baseline, version: string, ref: string) {
+  const known = [...new Set([...listStableTags(), ...listReleasedVersions(base.ref, ref)])];
+  const skipped = findSkippedReleaseTags(known, base.label, version);
   if (skipped.length === 0) return;
   const names = skipped.map((tag) => `v${tag}`).join(", ");
   fail(
-    `Baseline v${from.replace(/^v/, "")} skips ${names} — tagged locally, but not in this history.\n` +
-      "Those tags are stale, so the draft would re-list work that already shipped.\n\n" +
+    `Baseline v${base.label.replace(/^v/, "")} skips ${names} — released in this history, but the tag is stale or missing here.\n` +
+      "The draft would re-list work that already shipped.\n\n" +
       "  git fetch origin --tags --force\n\n" +
       "Then re-run. Pass --from <tag> to override when the baseline is deliberate.",
   );
@@ -290,12 +336,7 @@ function getCommits(from: string, to: string): RawCommit[] {
 }
 
 export function shouldSkipCommit(commit: RawCommit) {
-  const subject = commit.subject.toLowerCase();
-  return (
-    subject.includes("[skip changelog]") ||
-    /^chore: release v\d+\.\d+\.\d+/.test(subject) ||
-    /^chore: bump version/.test(subject)
-  );
+  return skipsChangelog(commit.subject);
 }
 
 export function parseCommit(commit: RawCommit): ParsedCommit {
