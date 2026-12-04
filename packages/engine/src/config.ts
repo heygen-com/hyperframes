@@ -286,8 +286,85 @@ export interface EngineConfig {
    */
   extractCacheMaxBytes: number;
 
+  /** Capture switches that were read where used; each can change pixels. Unset keeps the engine's default. */
+  captureOverrides?: CaptureOverrides;
+
   // ── Debug ────────────────────────────────────────────────────────────
   debug: boolean;
+}
+
+export interface CaptureOverrides {
+  forceDrawElement?: boolean;
+  /** drawElement asked for outright, which keeps it for compositions the default would route away. */
+  drawElementOptIn?: boolean;
+  cssEffects?: boolean;
+  intervalScreenshots?: boolean;
+  intervalFraction?: number;
+  boundaryScreenshots?: boolean;
+  rootProps?: boolean;
+  threeD?: boolean;
+  ancestorBackground?: boolean;
+  staticDedupSamples?: number;
+  staticDedupVerify?: boolean;
+  verifySamples?: number;
+  verifyMinDb?: number;
+  shortBandRoute?: boolean;
+  strictBoundarySeek?: boolean;
+  seekStep?: number;
+  seekOffsetFraction?: number;
+}
+
+const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
+  forceDrawElement: "HF_FORCE_DRAWELEMENT",
+  drawElementOptIn: "PRODUCER_EXPERIMENTAL_FAST_CAPTURE",
+  cssEffects: "HF_FAST_CAPTURE_CSSFX",
+  intervalScreenshots: "HF_FAST_CAPTURE_INTERVAL_SS",
+  intervalFraction: "HF_FAST_CAPTURE_INTERVAL_FRACTION",
+  boundaryScreenshots: "HF_FAST_CAPTURE_BOUNDARY_SS",
+  rootProps: "HF_FAST_CAPTURE_ROOT_PROPS",
+  threeD: "HF_FAST_CAPTURE_3D",
+  ancestorBackground: "HF_FAST_CAPTURE_ANCESTOR_BG",
+  staticDedupSamples: "HF_STATIC_DEDUP_SAMPLES",
+  staticDedupVerify: "HF_STATIC_DEDUP_VERIFY",
+  verifySamples: "HF_DE_VERIFY",
+  verifyMinDb: "HF_DE_VERIFY_MIN_DB",
+  shortBandRoute: "HF_DE_SHORT_BAND_ROUTE",
+  strictBoundarySeek: "PRODUCER_RUNTIME_RENDER_SEEK_MODE",
+  seekStep: "PRODUCER_RENDER_SEEK_STEP",
+  seekOffsetFraction: "PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION",
+};
+
+/** The value that turns a switch on, where it isn't "true". */
+const CAPTURE_OVERRIDE_ON: Partial<Record<keyof CaptureOverrides, string>> = {
+  forceDrawElement: "1",
+  strictBoundarySeek: "strict-boundary",
+};
+
+const NUMERIC_CAPTURE_OVERRIDES = new Set<string>([
+  "intervalFraction",
+  "staticDedupSamples",
+  "verifySamples",
+  "verifyMinDb",
+  "seekStep",
+  "seekOffsetFraction",
+]);
+
+function captureOverridesFromEnv(
+  env: (key: string) => string | undefined,
+): CaptureOverrides | undefined {
+  const entries = Object.entries(CAPTURE_OVERRIDE_ENV).flatMap(
+    ([key, name]): [string, number | boolean][] => {
+      const raw = env(name);
+      if (raw === undefined) return [];
+      if (NUMERIC_CAPTURE_OVERRIDES.has(key)) {
+        return Number.isFinite(Number(raw)) ? [[key, Number(raw)]] : [];
+      }
+      const on = CAPTURE_OVERRIDE_ON[key as keyof CaptureOverrides] ?? "true";
+      if (raw === on) return [[key, true]];
+      return raw === "false" ? [[key, false]] : [];
+    },
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** Default configuration — sensible for Hyperframes compositions. */
@@ -360,6 +437,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "extractCacheDir",
   "gpuChoiceFile",
   "hyperframesVersion",
+  "captureOverrides",
 ] as const;
 
 // Added after the snapshot format shipped: a snapshot written before one gets its default.
@@ -528,7 +606,23 @@ function validateEngineConfigHdr(config: Record<string, unknown>): void {
   }
 }
 
+function validateCaptureOverrides(value: unknown): void {
+  if (value === undefined) return;
+  if (!isPlainObject(value))
+    throw new Error("Engine config captureOverrides must be a plain object");
+  for (const [key, setting] of Object.entries(value)) {
+    if (!(key in CAPTURE_OVERRIDE_ENV)) {
+      throw new Error(`Engine config captureOverrides has an unknown setting ${key}`);
+    }
+    const valid = NUMERIC_CAPTURE_OVERRIDES.has(key)
+      ? Number.isFinite(setting)
+      : typeof setting === "boolean";
+    if (!valid) throw new Error(`Engine config captureOverrides.${key} has the wrong type`);
+  }
+}
+
 function validateOptionalEngineConfigFields(config: Record<string, unknown>): void {
+  validateCaptureOverrides(config.captureOverrides);
   for (const field of [
     "chromePath",
     "runtimeManifestPath",
@@ -1016,6 +1110,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     extractCacheMaxBytes:
       envNum("HYPERFRAMES_EXTRACT_CACHE_MAX_MB", DEFAULT_CONFIG.extractCacheMaxBytes / 1024 ** 2) *
       1024 ** 2,
+    captureOverrides: captureOverridesFromEnv(env),
   };
 
   // Remove undefined values so they don't override defaults

@@ -307,7 +307,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   let deCompileGate: string | undefined;
   if (
     cfg.useDrawElement &&
-    process.env.HF_FAST_CAPTURE_3D !== "true" &&
+    cfg.captureOverrides?.threeD !== true &&
     compiled.usesThreeDTransforms
   ) {
     cfg.useDrawElement = false;
@@ -329,7 +329,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // for R&D.
   if (
     cfg.useDrawElement &&
-    process.env.HF_FAST_CAPTURE_ANCESTOR_BG !== "true" &&
+    cfg.captureOverrides?.ancestorBackground !== true &&
     compiled.hasAncestorBackgroundImage
   ) {
     cfg.useDrawElement = false;
@@ -347,7 +347,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // drawElement opt-in keeps the old preference.
   if (
     cfg.useDrawElement &&
-    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE !== "true" &&
+    cfg.captureOverrides?.drawElementOptIn !== true &&
     compiled.hasShaderTransitions
   ) {
     cfg.useDrawElement = false;

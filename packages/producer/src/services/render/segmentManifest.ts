@@ -150,6 +150,7 @@ export const SEGMENT_CONFIG_EFFECT = {
   pageNavigationTimeout: "none",
   extractCacheDir: "none",
   extractCacheMaxBytes: "none",
+  captureOverrides: "keyed",
   debug: "none",
 } as const satisfies Record<keyof EngineConfig, "keyed" | "none">;
 

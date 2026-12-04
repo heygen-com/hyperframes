@@ -846,6 +846,7 @@ export async function renderChunk(
       // These dimensions are frozen by the controller from the render job, so
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
+      captureOverrides: cfg.captureOverrides,
     });
 
     const captureOptions = buildChunkCaptureOptions({

@@ -8,6 +8,8 @@ import {
   rmSync,
   writeFileSync,
   mkdirSync,
+  readdirSync,
+  readFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,6 +125,67 @@ describe("computeSegmentPlanHash", () => {
         keyed: effect === "keyed",
       });
     }
+  });
+
+  it("keys the drawElement root-props switch, which the config reads from the environment once", () => {
+    vi.stubEnv("HF_FAST_CAPTURE_ROOT_PROPS", "false");
+    const rootPropsOff = segmentCaptureConfig(resolveConfig());
+    vi.unstubAllEnvs();
+    expect(rootPropsOff).not.toBe(segmentCaptureConfig(resolveConfig()));
+  });
+
+  it("reads no capture setting that can change pixels from the environment outside the config", () => {
+    // Each of these is read where it is used and never changes a captured pixel.
+    const keepsPixels = new Set([
+      ...["HF_DEBUG_RENDER", "HF_DE_PAR_DEBUG", "HYPERFRAMES_DEBUG_GPU_PROBE", "KEEP_TEMP"],
+      ...["HF_CHROME_MEMORY_SAMPLE_MS", "HF_CHROME_MEMORY_SAMPLER", "HF_FAST_CAPTURE_AUTOALPHA"],
+      ...["HF_DE_FRAME_TIMEOUT_MS", "HF_DE_PARALLEL_PHASE_TIMEOUT_MS", "HF_DE_STALL_MS"],
+      ...["HF_DE_PARALLEL_STALL_MS", "PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS", "HF_DE_BATCH"],
+      ...["HF_DE_PARALLEL_STREAM", "HF_STATIC_DEDUP_VERIFY_PAGES", "HF_TAIL_PROBE_SLOTS"],
+      ...[
+        "HF_TRANSITION_RING_DEPTH",
+        "HDR_TRANSFER_CACHE_MAX_BYTES",
+        "HF_VIDEO_COVERAGE_THRESHOLD",
+      ],
+      ...[
+        "HDR_EXTRACTION_MAX_BYTES_ENV",
+        "FFMPEG_PATH_ENV",
+        "FFPROBE_PATH_ENV",
+        "OPERATOR_RANGES_ENV",
+      ],
+      ...[
+        "HF_DE_PARALLEL_MIN_FRAMES",
+        "HF_DE_PARALLEL_MIN_MEM_MB",
+        "HYPERFRAMES_COMPILE_TIMEOUT_MS",
+      ],
+      ...["HF_SHADER_POOL_TRACE", "PRODUCER_DEBUG_SEEK_DIAGNOSTICS", "HF_COMPILE_WORKER_ENTRY"],
+      ...[
+        "HF_SHADER_WORKER_ENTRY",
+        "PRODUCER_HEALTH_PORT",
+        "PRODUCER_RENDERS_DIR",
+        "npm_package_version",
+      ],
+      // A copy of the GSAP version the page names, and the runtime path the keyed config also holds.
+      ...["GSAP_VENDOR_DIR_ENV", "HYPERFRAMES_GSAP_BASE_URL", "PRODUCER_HYPERFRAME_MANIFEST_PATH"],
+      ...["WAYLAND_DISPLAY", "SystemRoot", "HYPERFRAMES_CLIENT", "name"],
+    ]);
+    const packages = join(import.meta.dirname, "..", "..", "..", "..");
+    const sources = ["engine/src", "producer/src/services"].flatMap((dir) =>
+      readdirSync(join(packages, dir), { recursive: true, encoding: "utf8" })
+        .filter(
+          (file) =>
+            /\.ts$/.test(file) && !/\.test\.|test-helpers|__fixtures__|__test_utils__/.test(file),
+        )
+        .map((file) => join(dir, file))
+        .filter((file) => file !== join("engine/src", "config.ts")),
+    );
+    const read = sources.flatMap((file) =>
+      [...readFileSync(join(packages, file), "utf8").matchAll(/process\.env(?:\.(\w+)|\[(\w+)\])/g)]
+        .map((match) => match[1] ?? match[2]!)
+        .filter((name) => !name.startsWith("HF_TEST_") && !keepsPixels.has(name))
+        .map((name) => `${file}: ${name}`),
+    );
+    expect(read).toEqual([]);
   });
 
   it("does not collide across adjacent field boundaries", () => {

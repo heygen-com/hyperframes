@@ -15,6 +15,7 @@ import {
   answerOwnLoopbackHostOnly,
   boundedPageText,
   settleOnBrowserSafePort,
+  type CaptureOverrides,
 } from "@hyperframes/engine";
 import type { IncomingMessage } from "node:http";
 import {
@@ -437,19 +438,7 @@ const VIRTUAL_TIME_SHIM = String.raw`(function() {
  * Render mode extension -- adds renderSeek() for frame-accurate seeking
  * without media sync (videos are replaced with frame images during render).
  */
-const RENDER_SEEK_MODE =
-  process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE === "strict-boundary"
-    ? "strict-boundary"
-    : "preview-phase";
 const RENDER_SEEK_DIAGNOSTICS = process.env.PRODUCER_DEBUG_SEEK_DIAGNOSTICS === "true";
-const RENDER_SEEK_STEP = Math.max(
-  1 / 600,
-  Number(process.env.PRODUCER_RENDER_SEEK_STEP || 1 / 120),
-);
-const RENDER_SEEK_OFFSET_FRACTION = Math.max(
-  0,
-  Math.min(0.95, Number(process.env.PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION || 0.5)),
-);
 
 export function resolveRenderFpsConfig(fps: Fps | undefined): {
   value: number;
@@ -464,17 +453,23 @@ export function resolveRenderFpsConfig(fps: Fps | undefined): {
   return { value, source: "render-options" };
 }
 
-function buildRenderModeScript(fps: Fps | undefined): string {
+function buildRenderModeScript(
+  fps: Fps | undefined,
+  overrides: CaptureOverrides | undefined,
+): string {
   const renderFps = resolveRenderFpsConfig(fps);
+  const seekMode = overrides?.strictBoundarySeek === true ? "strict-boundary" : "preview-phase";
+  const seekStep = Math.max(1 / 600, overrides?.seekStep || 1 / 120);
+  const seekOffsetFraction = Math.max(0, Math.min(0.95, overrides?.seekOffsetFraction || 0.5));
   return `(function() {
   var __realSetTimeout =
     window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalSetTimeout === "function"
       ? window.__HF_VIRTUAL_TIME__.originalSetTimeout
       : window.setTimeout.bind(window);
-  var __seekMode = ${JSON.stringify(RENDER_SEEK_MODE)};
+  var __seekMode = ${JSON.stringify(seekMode)};
   var __seekDiagnostics = ${RENDER_SEEK_DIAGNOSTICS ? "true" : "false"};
-  var __seekStep = ${RENDER_SEEK_STEP};
-  var __seekOffsetFraction = ${RENDER_SEEK_OFFSET_FRACTION};
+  var __seekStep = ${seekStep};
+  var __seekOffsetFraction = ${seekOffsetFraction};
   var __renderFps = ${renderFps.value};
   var __renderFpsSource = ${JSON.stringify(renderFps.source)};
   var __renderFpsFallbackReason = ${JSON.stringify(renderFps.fallbackReason ?? null)};
@@ -725,6 +720,8 @@ export interface FileServerOptions {
   bodyScripts?: string[];
   /** Actual render fps so page-side runtime quantization matches the output container. */
   fps?: Fps;
+  /** The render's capture switches; the seek ones shape the page's runtime. */
+  captureOverrides?: CaptureOverrides;
   /** Strip embedded runtime scripts from HTML before injection. Default: true. */
   stripEmbeddedRuntime?: boolean;
   /** Serve project symlinks that lead outside projectDir, as local preview does. Default: false. */
@@ -820,7 +817,10 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
   // Default scripts: Hyperframe runtime in <head>, render mode in </body>
   const headScripts = options.headScripts ?? [getVerifiedHyperframeRuntimeSource()];
-  const bodyScripts = options.bodyScripts ?? [buildRenderModeScript(options.fps), HF_BRIDGE_SCRIPT];
+  const bodyScripts = options.bodyScripts ?? [
+    buildRenderModeScript(options.fps, options.captureOverrides),
+    HF_BRIDGE_SCRIPT,
+  ];
 
   const app = new Hono();
   const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);

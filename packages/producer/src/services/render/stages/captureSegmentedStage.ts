@@ -518,7 +518,7 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
       captureFrame: deps.captureFrame,
       stallTimeoutMs: resolveCaptureStallTimeoutMs(),
       log: input.log,
-      verifyMinDb: resolveDeVerifyMinDb(),
+      verifyMinDb: resolveDeVerifyMinDb(input.cfg.captureOverrides?.verifyMinDb),
       abortSignal: input.abortSignal,
       assertNotAborted: input.assertNotAborted,
       onProgress: input.onProgress,
