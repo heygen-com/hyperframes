@@ -4,6 +4,7 @@ import {
   addKeyframeToScript,
   addLabelToScript,
   convertToKeyframesFromScript,
+  removeKeyframeFromScript,
   removePropertyFromAnimation,
   setArcPathInScript,
   updateAnimationInScript,
@@ -157,6 +158,48 @@ describe("GSAP writer keeps valid timelines valid", () => {
     const calls = timelineCalls(out);
     expect(calls.map(([method, target, , position]) => [method, target, position])).toEqual([
       ["to", "#a", 1],
+    ]);
+  });
+
+  it("keeps a grouped position when it converts a tween to keyframes", () => {
+    const script = `${timeline}let ticks = 0;\ntl.to("#a", { x: 10, duration: 1 }, (ticks++, 2));`;
+    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
+    const calls = timelineCalls(out);
+    expect(
+      calls.map(([method, target, , position, extra]) => [method, target, position, extra]),
+    ).toEqual([["to", "#a", 2, undefined]]);
+  });
+
+  it("keeps the comments beside the target and position when it converts a tween to keyframes", () => {
+    const script = `${timeline}tl.to(/* who */ "#a", { x: 10, duration: 1 }, /* when */ 2);`;
+    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
+    expect(out).toContain("/* who */");
+    expect(out).toContain("/* when */");
+    expect(
+      timelineCalls(out).map(([method, target, , position]) => [method, target, position]),
+    ).toEqual([["to", "#a", 2]]);
+  });
+
+  it("adds the arc path when x is the first property right after the brace", () => {
+    const script = `${timeline}const rest = { opacity: 0.5 };\ntl.to("#a", {x:100, ...rest, y:50}, 0);`;
+    const out = setArcPathInScript(script, onlyTween(script).id, {
+      enabled: true,
+      autoRotate: false,
+      segments: [],
+    });
+    const [[, , vars]] = timelineCalls(out) as [[string, string, Record<string, unknown>]];
+    expect(vars).toMatchObject({ opacity: 0.5, motionPath: expect.anything() });
+    expect(Object.keys(vars)).not.toContain("x");
+  });
+
+  it("removes a keyframe in parentheses from an array of keyframes", () => {
+    const script = `${timeline}tl.to("#a", { keyframes: [({x:1,duration:1}), {x:2,duration:1}, ({x:3,duration:1})] }, 0);`;
+    const [first] = onlyTween(script).keyframes!.keyframes;
+    const out = removeKeyframeFromScript(script, onlyTween(script).id, first!.percentage);
+    const [[, , vars]] = timelineCalls(out) as [[string, string, { keyframes: unknown[] }]];
+    expect(vars.keyframes).toEqual([
+      { x: 2, duration: 1 },
+      { x: 3, duration: 1 },
     ]);
   });
 

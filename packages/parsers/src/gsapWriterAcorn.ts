@@ -179,22 +179,60 @@ function firstTokenFrom(source: string, pos: number): acorn.Token | undefined {
   return undefined;
 }
 
-/**
- * Remove a member of an object or array, handling its comma.
- * `siblings` is every member of that object or array, spreads included, in source order.
- */
-function removeProp(ms: MagicString, propNode: Node, siblings: Node[]): void {
-  const idx = siblings.indexOf(propNode);
+/** `node`'s range with the grouping parentheses Acorn leaves out of it, within its list's `[open, close)`. */
+function wholeRange(source: string, node: Node, open: number, close: number): [number, number] {
+  const opens: number[] = [];
+  for (const token of tokensFrom(source, open)) {
+    if (token.start >= node.start) break;
+    if (token.type === acorn.tokTypes.parenL) opens.push(token.start);
+    else opens.length = 0;
+  }
+  let range: [number, number] = [node.start, node.end];
+  for (const token of tokensFrom(source, node.end)) {
+    const start = opens.pop();
+    if (start === undefined || token.type !== acorn.tokTypes.parenR || token.end > close) break;
+    range = [start, token.end];
+  }
+  return range;
+}
+
+function argRange(source: string, callNode: Node, arg: Node): [number, number] {
+  let open = callNode.end - 1;
+  for (const token of tokensFrom(source, callNode.callee.end)) {
+    if (token.type !== acorn.tokTypes.parenL) continue;
+    open = token.end;
+    break;
+  }
+  return wholeRange(source, arg, open, callNode.end - 1);
+}
+
+/** A member of an object or array literal, with its grouping parentheses. */
+function memberRange(source: string, container: Node, member: Node): [number, number] {
+  return wholeRange(source, member, container.start + 1, container.end - 1);
+}
+
+function valueRange(source: string, prop: Node): [number, number] {
+  return wholeRange(source, prop.value, prop.key.end, prop.end);
+}
+
+function overwriteArg(ms: MagicString, callNode: Node, arg: Node, code: string): void {
+  ms.overwrite(...argRange(ms.original, callNode, arg), code);
+}
+
+/** Remove a member of an object or array literal with its comma; its neighbours include spreads. */
+function removeProp(ms: MagicString, member: Node, container: Node): void {
+  const members: Node[] = (container.properties ?? container.elements ?? []).filter(Boolean);
+  const idx = members.indexOf(member);
   if (idx === -1) return;
-  if (siblings.length === 1) {
-    const next = firstTokenFrom(ms.original, propNode.end);
-    ms.remove(propNode.start, next?.type === acorn.tokTypes.comma ? next.end : propNode.end);
+  const range = (i: number) => memberRange(ms.original, container, members[i]);
+  const [start, end] = range(idx);
+  if (members.length === 1) {
+    const next = firstTokenFrom(ms.original, end);
+    ms.remove(start, next?.type === acorn.tokTypes.comma ? next.end : end);
   } else if (idx === 0) {
-    // First prop: remove from its start to next prop start (drops trailing ", ")
-    ms.remove(siblings[0].start, siblings[1].start);
+    ms.remove(start, range(1)[0]);
   } else {
-    // Non-first: remove from prev prop end to this prop end (drops leading ", ")
-    ms.remove(siblings[idx - 1].end, propNode.end);
+    ms.remove(range(idx - 1)[1], end);
   }
 }
 
@@ -207,7 +245,7 @@ function buildVarsObjectCode(record: Record<string, number | string | boolean>):
 /** Overwrite a tween call's vars ObjectExpression with freshly-built source. */
 function overwriteVarsArg(ms: MagicString, call: TweenCallInfo, objCode: string): void {
   if (!call.varsArg) return;
-  ms.overwrite(call.varsArg.start, call.varsArg.end, objCode);
+  overwriteArg(ms, call.node, call.varsArg, objCode);
 }
 
 /** Objects that already took an entry at a given offset in this edit, so a second entry there gets a separator. */
@@ -227,18 +265,10 @@ function appendObjectEntry(ms: MagicString, objNode: Node, entry: string): void 
 function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
   if (prop.shorthand || prop.method || prop.kind !== "init") {
     ms.overwrite(prop.start, prop.end, `${safeKey(propKeyName(prop) ?? "")}: ${code}`);
-  } else ms.overwrite(prop.value.start, prop.value.end, code);
+  } else ms.overwrite(...valueRange(ms.original, prop), code);
 }
 
 /** Rewrites every argument in one splice between the call's own parentheses. */
-function overwriteCallArgs(ms: MagicString, callNode: Node, args: string[]): void {
-  for (const token of tokensFrom(ms.original, callNode.callee.end)) {
-    if (token.type !== acorn.tokTypes.parenL) continue;
-    ms.overwrite(token.end, callNode.end - 1, args.join(", "));
-    return;
-  }
-}
-
 /** Appends an argument after the last one and the parentheses around it, so a trailing comma stays after it. */
 function appendCallArg(ms: MagicString, callNode: Node, code: string): void {
   const last = callNode.arguments.at(-1);
@@ -246,12 +276,7 @@ function appendCallArg(ms: MagicString, callNode: Node, code: string): void {
     ms.appendLeft(callNode.end - 1, code);
     return;
   }
-  let at = last.end;
-  for (const token of tokensFrom(ms.original, at)) {
-    if (token.type !== acorn.tokTypes.parenR || token.end >= callNode.end) break;
-    at = token.end;
-  }
-  ms.appendRight(at, `, ${code}`);
+  ms.appendRight(argRange(ms.original, callNode, last)[1], `, ${code}`);
 }
 
 /**
@@ -293,9 +318,7 @@ function preservedEntries(
     if (typeof key !== "string" || drop(key)) continue;
     keys.add(key);
     const code =
-      key in overrides
-        ? valueToCode(overrides[key])
-        : source.slice(prop.value.start, prop.value.end);
+      key in overrides ? valueToCode(overrides[key]) : source.slice(...valueRange(source, prop));
     entries.push(`${safeKey(key)}: ${code}`);
   }
   return { entries, keys };
@@ -429,7 +452,7 @@ export function updateAnimationInScript(
             const val = kfEntry.value;
             if (val?.type !== "ObjectExpression") continue;
             const easeNode = findPropertyNode(val, "ease");
-            if (easeNode) removeProp(ms, easeNode, val.properties);
+            if (easeNode) removeProp(ms, easeNode, val);
           }
         }
       } else {
@@ -485,7 +508,7 @@ export function updateAnimationInScript(
  */
 function overwritePosition(ms: MagicString, call: TweenCallInfo, position: number | string): void {
   if (call.positionArg) {
-    ms.overwrite(call.positionArg.start, call.positionArg.end, valueToCode(position));
+    overwriteArg(ms, call.node, call.positionArg, valueToCode(position));
   } else {
     appendCallArg(ms, call.node, valueToCode(position));
   }
@@ -632,7 +655,7 @@ function argumentText(call: TweenCallInfo, script: string): string[] {
   return call.node.arguments
     .slice(1)
     .filter((arg: Node) => arg !== call.positionArg)
-    .map((arg: Node) => script.slice(arg.start, arg.end));
+    .map((arg: Node) => script.slice(...argRange(script, call.node, arg)));
 }
 
 function indentAt(script: string, at: number): string {
@@ -942,7 +965,7 @@ function preservedVarsEntries(varsNode: Node, source: string): string[] {
     if (!isObjectProperty(prop)) continue;
     const key = propKeyName(prop);
     if (typeof key !== "string" || !NON_EDITABLE_VAR_KEYS.has(key)) continue;
-    entries.push(`${safeKey(key)}: ${source.slice(prop.value.start, prop.value.end)}`);
+    entries.push(`${safeKey(key)}: ${source.slice(...valueRange(source, prop))}`);
   }
   return entries;
 }
@@ -968,8 +991,10 @@ function convertMethodToTo(
   if (animation.method !== "from" && animation.method !== "fromTo") return;
   const calleeProp = call.node.callee?.property;
   if (calleeProp) ms.overwrite(calleeProp.start, calleeProp.end, "to");
-  // Remove the from-vars arg and its trailing separator up to the to-vars arg.
-  if (animation.method === "fromTo" && call.fromArg) ms.remove(call.fromArg.start, varsNode.start);
+  if (animation.method === "fromTo" && call.fromArg) {
+    const [start] = argRange(ms.original, call.node, call.fromArg);
+    ms.remove(start, argRange(ms.original, call.node, varsNode)[0]);
+  }
 }
 
 function convertFlatTweenToKeyframes(script: string, target: Node): string {
@@ -980,7 +1005,7 @@ function convertFlatTweenToKeyframes(script: string, target: Node): string {
   if (varsNode?.type !== "ObjectExpression") return script;
 
   const ms = new MagicString(script);
-  ms.overwrite(varsNode.start, varsNode.end, buildConvertedVarsCode(animation, varsNode, script));
+  overwriteArg(ms, call.node, varsNode, buildConvertedVarsCode(animation, varsNode, script));
   convertMethodToTo(ms, animation, call, varsNode);
   return ms.toString();
 }
@@ -1030,7 +1055,8 @@ const LITERAL_NODE_TYPES = new Set(["Literal", "NumericLiteral", "StringLiteral"
 
 /** Read one value node: a number/string literal, a negative number, or raw source. */
 // fallow-ignore-next-line complexity
-function readValueNode(v: Node, source: string): number | string {
+function readValueNode(prop: Node, source: string): number | string {
+  const v = prop.value;
   if (
     LITERAL_NODE_TYPES.has(v?.type) &&
     (typeof v.value === "number" || typeof v.value === "string")
@@ -1044,7 +1070,7 @@ function readValueNode(v: Node, source: string): number | string {
   ) {
     return -v.argument.value;
   }
-  return `__raw:${source.slice(v.start, v.end)}`;
+  return `__raw:${source.slice(...valueRange(source, prop))}`;
 }
 
 /**
@@ -1060,7 +1086,7 @@ function valueNodeToRecord(valueNode: Node, source: string): Record<string, numb
     if (!isObjectProperty(prop)) continue;
     const key = propKeyName(prop);
     if (typeof key !== "string") continue;
-    record[key] = readValueNode(prop.value, source);
+    record[key] = readValueNode(prop, source);
   }
   return record;
 }
@@ -1261,7 +1287,7 @@ function updateArrayKeyframeByPct(
   };
   if (ease) merged.ease = ease;
   const ms = new MagicString(script);
-  ms.overwrite(el.start, el.end, recordToCode(merged));
+  ms.overwrite(...memberRange(script, arrayNode, el), recordToCode(merged));
   return ms.toString();
 }
 
@@ -1356,11 +1382,7 @@ function convertArrayKeyframesToObject(script: string, target: Node): string {
     return `${scriptJson(plainPercentKey(timing.percentages[i]!))}: ${recordToCode(record)}`;
   });
   const ms = new MagicString(script);
-  ms.overwrite(
-    kfPropNode.value.start,
-    kfPropNode.value.end,
-    `{ ${entries.join(", ")}, easeEach: "none" }`,
-  );
+  ms.overwrite(...valueRange(script, kfPropNode), `{ ${entries.join(", ")}, easeEach: "none" }`);
   if (findPropertyNode(target.call.varsArg, "duration") === undefined) {
     upsertProp(ms, target.call.varsArg, "duration", timing.totalDuration);
   }
@@ -1545,7 +1567,7 @@ function removeArrayKeyframe(
     collapseKeyframesToFlat(ms, varsArg, script, record);
     return true;
   }
-  removeProp(ms, elements[matchIdx], elements);
+  removeProp(ms, elements[matchIdx], arrNode);
   return true;
 }
 
@@ -1589,7 +1611,7 @@ export function removeKeyframeFromScript(
     return ms.toString();
   }
 
-  removeProp(ms, match.prop, kfNode.properties ?? []);
+  removeProp(ms, match.prop, kfNode);
   return ms.toString();
 }
 
@@ -1716,7 +1738,7 @@ export function removePropertyFromAnimation(
   const propNode = findPropertyNode(objNode, property);
   if (!propNode) return script;
   const ms = new MagicString(script);
-  removeProp(ms, propNode, objNode.properties ?? []);
+  removeProp(ms, propNode, objNode);
   return ms.toString();
 }
 
@@ -1834,22 +1856,6 @@ export function convertToKeyframesFromScript(
 
   const { fromProps, toProps } = resolveConversionProps(animation, resolvedFromValues);
   const ms = new MagicString(script);
-
-  // A GLOBAL `gsap.set(...)` is off-timeline; rewriting only the method emits
-  // `gsap.to(...)`, which fires once at load and isn't on the paused master
-  // timeline (the engine can't seek/render it). Re-root onto the timeline var
-  // and add the position arg the set lacks so the converted tween is seekable.
-  if (isSet && animation.global) {
-    const calleeObj = call.node.callee.object;
-    if (calleeObj?.type === "Identifier") {
-      ms.overwrite(calleeObj.start, calleeObj.end, parsed.timelineVar);
-    }
-  }
-
-  // set/from/fromTo all become `to`; fromTo also drops its `from` argument.
-  if (call.method === "from" || call.method === "fromTo" || isSet) {
-    ms.overwrite(call.node.callee.property.start, call.node.callee.property.end, "to");
-  }
   const varsCode = buildKeyframesVarsCode(
     animation,
     fromProps,
@@ -1858,16 +1864,42 @@ export function convertToKeyframesFromScript(
     script,
     isSet ? setDuration : undefined,
   );
-  const [targetArg] = call.node.arguments;
-  const position = call.positionArg
-    ? script.slice(call.positionArg.start, call.positionArg.end)
-    : isSet && animation.global
-      ? "0"
-      : null;
-  const args = [script.slice(targetArg.start, targetArg.end), varsCode];
-  overwriteCallArgs(ms, call.node, position === null ? args : [...args, position]);
-
+  // A global `gsap.set` fires once at load, off the paused timeline the engine seeks: it moves onto that timeline.
+  rewriteAsTo(ms, call, varsCode, isSet && animation.global ? parsed.timelineVar : null);
   return ms.toString();
+}
+
+/** A set/from/fromTo call as `to` with new vars, editing only the arguments that change. */
+function rewriteAsTo(
+  ms: MagicString,
+  call: TweenCallInfo,
+  varsCode: string,
+  timelineVar: string | null,
+): void {
+  const { node } = call;
+  if (timelineVar !== null && node.callee.object?.type === "Identifier") {
+    ms.overwrite(node.callee.object.start, node.callee.object.end, timelineVar);
+  }
+  if (call.method === "from" || call.method === "fromTo" || call.method === "set") {
+    ms.overwrite(node.callee.property.start, node.callee.property.end, "to");
+  }
+  rewriteToArgs(ms, call, varsCode, timelineVar !== null);
+}
+
+function rewriteToArgs(
+  ms: MagicString,
+  call: TweenCallInfo,
+  varsCode: string,
+  atZero: boolean,
+): void {
+  const { node } = call;
+  if (call.method === "fromTo" && call.fromArg) {
+    const [start] = argRange(ms.original, node, call.fromArg);
+    ms.remove(start, argRange(ms.original, node, call.varsArg)[0]);
+  }
+  if (call.varsArg) overwriteArg(ms, node, call.varsArg, varsCode);
+  else appendCallArg(ms, node, varsCode);
+  if (atZero && !call.positionArg) appendCallArg(ms, node, "0");
 }
 
 // ── Keyframe-object code builder ─────────────────────────────────────────────
@@ -1925,7 +1957,7 @@ export function materializeKeyframesFromScript(
 
   if (resolvedSelector) {
     const selectorArg = call.node.arguments[0];
-    if (selectorArg) ms.overwrite(selectorArg.start, selectorArg.end, scriptJson(resolvedSelector));
+    if (selectorArg) overwriteArg(ms, call.node, selectorArg, scriptJson(resolvedSelector));
   }
 
   const kfProp = findPropertyNode(call.varsArg, "keyframes");
@@ -1942,7 +1974,7 @@ export function materializeKeyframesFromScript(
 
   const eachProp = findPropertyNode(call.varsArg, "easeEach");
   if (eachProp) {
-    removeProp(ms, eachProp, call.varsArg.properties ?? []);
+    removeProp(ms, eachProp, call.varsArg);
   }
 
   return ms.toString();
@@ -1988,7 +2020,7 @@ export function replaceTweenWithKeyframesInScript(
   if (edit.ease) parts.push(`ease: ${valueToCode(edit.ease)}`);
   if (animation.hasUnresolvedSelector || animation.targetSelector !== edit.targetSelector) {
     const selectorArg = call.node.arguments[0];
-    ms.overwrite(selectorArg.start, selectorArg.end, scriptJson(edit.targetSelector));
+    overwriteArg(ms, call.node, selectorArg, scriptJson(edit.targetSelector));
   }
   convertMethodToTo(ms, animation, call, call.varsArg);
   overwriteVarsArg(ms, call, `{ ${parts.join(", ")} }`);
@@ -2236,7 +2268,7 @@ export function addLabelToScript(script: string, name: string, position: number)
   if (existing) {
     const ms = new MagicString(script);
     const posArg = existing.expression.arguments?.[1];
-    if (posArg) ms.overwrite(posArg.start, posArg.end, valueToCode(position));
+    if (posArg) overwriteArg(ms, existing.expression, posArg, valueToCode(position));
     else appendCallArg(ms, existing.expression, valueToCode(position));
     return ms.toString();
   }
@@ -2284,23 +2316,25 @@ function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): vo
     }
     const blockStart = i;
     while (i < members.length && marked[i]) i++;
-    ms.remove(...blockRemoveRange(ms.original, members, blockStart, i));
+    ms.remove(...blockRemoveRange(ms.original, objNode, blockStart, i));
   }
 }
 
 function blockRemoveRange(
   source: string,
-  members: Node[],
+  container: Node,
   blockStart: number,
   blockEnd: number,
 ): [number, number] {
+  const members: Node[] = container.properties;
+  const range = (i: number) => memberRange(source, container, members[i]);
   if (blockStart === 0 && blockEnd === members.length) {
-    const end = members[members.length - 1].end;
+    const end = range(members.length - 1)[1];
     const next = firstTokenFrom(source, end);
-    return [members[0].start, next?.type === acorn.tokTypes.comma ? next.end : end];
+    return [range(0)[0], next?.type === acorn.tokTypes.comma ? next.end : end];
   }
-  if (blockStart === 0) return [members[0].start, members[blockEnd].start];
-  return [members[blockStart - 1].end, members[blockEnd - 1].end];
+  if (blockStart === 0) return [range(0)[0], range(blockEnd)[0]];
+  return [range(blockStart - 1)[1], range(blockEnd - 1)[1]];
 }
 
 // fallow-ignore-next-line complexity
@@ -2340,7 +2374,7 @@ function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   if (!mpProp) return false;
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
-    removeProp(ms, mpProp, call.varsArg.properties ?? []);
+    removeProp(ms, mpProp, call.varsArg);
     return true;
   }
   // Overwrite the entire motionPath property with the recovered x/y pair — avoids
@@ -2382,14 +2416,13 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Insert motionPath right after the opening `{` (appendRight at start+1), so the
-  // insertion point never touches the x/y removal ranges.
+  // Attached to the `{` itself: an x/y removal can start right after it and would drop text attached there.
   const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
     const k = isObjectProperty(p) ? propKeyName(p) : undefined;
     return k !== "x" && k !== "y";
   });
   const sep = survivesRemoval ? ", " : "";
-  ms.appendRight(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
+  ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
   removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
   return true;
@@ -2570,7 +2603,7 @@ function updateAnimationSelectorInScript(
   const selectorArg = target.call.node.arguments?.[0];
   if (!selectorArg) return script;
   const ms = new MagicString(script);
-  ms.overwrite(selectorArg.start, selectorArg.end, scriptJson(newSelector));
+  overwriteArg(ms, target.call.node, selectorArg, scriptJson(newSelector));
   return ms.toString();
 }
 
