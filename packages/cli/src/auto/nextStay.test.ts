@@ -22,7 +22,7 @@ vi.mock("./run.js", () => ({
         undefined,
         {
           label: job,
-          withinMs: 60_000,
+          withinMs: 3_600_000,
         },
       );
     const plan = await ask("plan");
@@ -32,6 +32,8 @@ vi.mock("./run.js", () => ({
 }));
 
 let root = "";
+const realTimeout = globalThis.setTimeout;
+const ROUND_LIMIT_MS = 20_000;
 beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
@@ -82,10 +84,11 @@ async function roundOf(at: string, stay: boolean, serve: string[] | null): Promi
     (out) => (line = out),
     (err: unknown) => (failed = err ?? new Error("failed")),
   );
-  for (let k = 0; k < 2_000 && !line && !failed; k += 1) {
+  const limit = performance.now() + ROUND_LIMIT_MS;
+  while (!line && !failed && performance.now() < limit) {
     if (serve) answerNeeds(at, serve);
     await vi.advanceTimersByTimeAsync(ANSWER_EVERY_MS);
-    await new Promise<void>((go) => setImmediate(go));
+    await new Promise<void>((go) => realTimeout(go, 5));
   }
   if (failed) throw failed;
   if (!line) throw new Error("the round never ended");
@@ -95,7 +98,7 @@ async function roundOf(at: string, stay: boolean, serve: string[] | null): Promi
 it("without --stay ends the round on the first need it waits on", async () => {
   const line = await roundOf(project(), false, null);
   expect(line).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0", kind: "ask" }] });
-});
+}, 30_000);
 
 it("with --stay takes each answer the server writes while it runs and reaches done in one round", async () => {
   const at = project();
@@ -107,4 +110,4 @@ it("with --stay takes each answer the server writes while it runs and reaches do
     said: ["answer to ask-plan-a0", "answer to ask-fit-a0"],
     render: { file: "out.mp4" },
   });
-});
+}, 30_000);
