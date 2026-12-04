@@ -1,5 +1,14 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -126,19 +135,6 @@ describe("renameWithRetry", () => {
     },
   );
 
-  it("never renames once the job is cancelled, even after a held rename", () => {
-    const controller = new AbortController();
-    const rename = failing("EPERM", 1);
-    const held = () => {
-      if (rename.calls() === 0) controller.abort(new Error("render cancelled"));
-      rename.fn();
-    };
-    expect(() =>
-      renameWithRetry("a", "b", { platform: "win32", rename: held, signal: controller.signal }),
-    ).toThrow("render cancelled");
-    expect(rename.calls()).toBe(1);
-  });
-
   it("async twin lets a cancel that arrives during a held rename stop the retry", async () => {
     const controller = new AbortController();
     const rename = failing("EPERM", 1);
@@ -155,6 +151,58 @@ describe("renameWithRetry", () => {
       }),
     ).rejects.toThrow("render cancelled");
     expect(rename.calls()).toBe(1);
+  });
+
+  it("async twin takes back a rename the cancel caught already submitted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rename-cancel-"));
+    try {
+      const [from, to] = [join(dir, "out.part"), join(dir, "out.mp4")];
+      writeFileSync(from, "video");
+      const controller = new AbortController();
+      let runQueued = () => {};
+      const queueFree = new Promise<void>((resolve) => (runQueued = resolve));
+      // A one-slot queue: the rename is submitted, then waits behind other file work.
+      const queued = async (a: string, b: string) => {
+        await queueFree;
+        renameSync(a, b);
+      };
+      const publishing = renameWithRetryAsync(from, to, {
+        rename: queued,
+        signal: controller.signal,
+      });
+      controller.abort(new Error("render cancelled"));
+      runQueued();
+      await expect(publishing).rejects.toThrow("render cancelled");
+      expect(existsSync(to)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("async twin takes back a copy fallback the cancel caught under way", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rename-cancel-"));
+    try {
+      const [from, to] = [join(dir, "out.part"), join(dir, "out.mp4")];
+      writeFileSync(from, "video");
+      const controller = new AbortController();
+      const rename = failing("EPERM", 99);
+      const copying = async (a: string, b: string) => {
+        controller.abort(new Error("render cancelled"));
+        copyFileSync(a, b);
+      };
+      await expect(
+        renameWithRetryAsync(from, to, {
+          platform: "win32",
+          copyFallback: true,
+          rename: async () => rename.fn(),
+          copy: copying,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow("render cancelled");
+      expect(existsSync(to)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("async twin retries EPERM on win32", async () => {

@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
+import {
+  closeSync,
+  copyFileSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { removeScratch } from "./removeScratch.js";
 
@@ -12,7 +20,6 @@ interface Options {
   platform?: NodeJS.Platform;
   /** Copy the bytes when Windows keeps refusing (a TEMP that denies delete). Not atomic: scratch files only. */
   copyFallback?: boolean;
-  signal?: AbortSignal;
 }
 
 export function isWindowsHold(error: unknown, platform = process.platform): boolean {
@@ -104,7 +111,6 @@ export function renameWithRetry(
   const doCopy = options.copy ?? copyFileSync;
   const platform = options.platform ?? process.platform;
   for (let attempt = 0; ; attempt++) {
-    options.signal?.throwIfAborted();
     try {
       doRename(from, to);
       return;
@@ -127,23 +133,29 @@ export function renameWithRetry(
   }
 }
 
-/** Async twin of {@link renameWithRetry}. */
+/** Async twin of {@link renameWithRetry}; with `signal`, a cancelled job keeps nothing it published. */
 export async function renameWithRetryAsync(
   from: string,
   to: string,
   options: Options & {
     rename?: (from: string, to: string) => Promise<void>;
     copy?: (from: string, to: string) => Promise<void>;
+    signal?: AbortSignal;
   } = {},
 ): Promise<void> {
   const doRename = options.rename ?? rename;
   const doCopy = options.copy ?? copyFile;
   const platform = options.platform ?? process.platform;
+  const { signal } = options;
+  const keepUnlessCancelled = () => {
+    if (!signal?.aborted) return;
+    rmSync(to, { force: true });
+    signal.throwIfAborted();
+  };
   for (let attempt = 0; ; attempt++) {
-    options.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     try {
       await doRename(from, to);
-      return;
     } catch (error) {
       const step = nextStep(error, attempt, options, platform, to);
       if (step === "throw") throw error;
@@ -151,14 +163,16 @@ export async function renameWithRetryAsync(
         await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS[attempt]));
         continue;
       }
+      signal?.throwIfAborted();
       try {
         await doCopy(from, to);
       } catch {
         throw error;
       }
       removeScratch(from);
-      return;
     }
+    keepUnlessCancelled();
+    return;
   }
 }
 
