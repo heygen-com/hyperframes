@@ -23,6 +23,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { HistoryEvent, SFNClient } from "@aws-sdk/client-sfn";
 import { App, Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { parse as parseYaml } from "yaml";
@@ -31,7 +32,9 @@ import {
   CONTENT_STORE_REFRESH_AFTER_DAYS,
   CONTENT_STORE_RETENTION_DAYS,
 } from "../contentStore.js";
+import { CHUNK_RECORD_VERSION } from "../events.js";
 import { SITE_MANIFEST_INVALID } from "../siteManifest.js";
+import { getRenderProgress } from "../sdk/getRenderProgress.js";
 import {
   HyperframesRenderStack,
   type HyperframesRenderStackProps,
@@ -60,6 +63,9 @@ const EXPECTED_RESOURCE_COUNTS: Record<string, number> = {
 // Plan v2 parallel branch, so it is covered separately below.
 const EXPECTED_STATE_NAMES = [
   "SelectPlanProtocol",
+  "CheckVideoWorker",
+  "VideoWorkerCurrent",
+  "VideoWorkerOutdated",
   "PlanV2",
   "BuildChunkList",
   "AssertChunkCount",
@@ -166,8 +172,8 @@ describe("HyperframesRenderStack — snapshot", () => {
     const warm = requireRecord(states.WarmRender, "WarmRender state");
     expect(sentPayload(warm)).toEqual({ Action: "warm" });
     expect(requireRecordProperty(warm, "Parameters", "parameters").InvocationType).toBe("Event");
-    expect(warm.Next).toBe("PlanV2");
-    expect(JSON.stringify(warm.Catch)).toContain('"Next":"PlanV2"');
+    expect(warm.Next).toBe("CheckVideoWorker");
+    expect(JSON.stringify(warm.Catch)).toContain('"Next":"CheckVideoWorker"');
     const choices = requireRecord(states.SelectPlanProtocol, "SelectPlanProtocol")
       .Choices as Record<string, unknown>[];
     const toWarm = choices.filter((choice) => choice.Next === "WarmRender");
@@ -185,7 +191,7 @@ describe("HyperframesRenderStack — snapshot", () => {
         definition.States.SelectPlanProtocol,
         "SelectPlanProtocol state",
       );
-      expect(selection.Default).toBe("PlanV2");
+      expect(selection.Default).toBe("CheckVideoWorker");
       expect(JSON.stringify(selection)).not.toContain('"StringEquals":"v1"');
       expect(JSON.stringify(selection)).toContain('"Next":"UnsupportedPlanProtocol"');
       expect(JSON.stringify(definition.States)).not.toContain('"PlanProtocol":"v1"');
@@ -206,10 +212,10 @@ describe("HyperframesRenderStack — snapshot", () => {
         first: { Variable: "$.PlanProtocol", IsPresent: false, Next: undefined },
       });
     }
-    expect(SYNTHED.definition.States.SelectPlanProtocol.Choices[0].Next).toBe("PlanV2");
+    expect(SYNTHED.definition.States.SelectPlanProtocol.Choices[0].Next).toBe("CheckVideoWorker");
     const samFirst = (readSamDefinition().States.SelectPlanProtocol as Record<string, unknown>)
       .Choices as Record<string, unknown>[];
-    expect(samFirst[0].Next).toEqual(["HasVideoFunction", "WarmRender", "PlanV2"]);
+    expect(samFirst[0].Next).toEqual(["HasVideoFunction", "WarmRender", "CheckVideoWorker"]);
   });
 
   it("preserves every typed non-retryable error name across the three Lambda tasks", () => {
@@ -369,8 +375,10 @@ describe("HyperframesRenderStack — snapshot", () => {
   });
 
   it("runs plan and renderChunk on the SAM template's optional arm64 video function", () => {
-    // A chunk refuses a plan made with another ffmpeg build; warm-up, audio and assemble stay on x86.
-    const targets = Object.values(lambdaTasks(readSamDefinition().States)).map((task) => ({
+    // A chunk refuses a plan made with another ffmpeg build, and the worker check asks the function that renders.
+    // The render warm-up, audio and assemble stay on x86.
+    const targets = Object.entries(lambdaTasks(readSamDefinition().States)).map(([name, task]) => ({
+      name,
       action: sentPayload(task).Action,
       functionName: requireRecordProperty(requireRecord(task, "task"), "Parameters", "task params")
         .FunctionName,
@@ -378,11 +386,11 @@ describe("HyperframesRenderStack — snapshot", () => {
     expect(new Set(targets.map((target) => target.action))).toEqual(
       new Set(["warm", "plan", "renderChunk", "audio", "assemble"]),
     );
-    for (const { action, functionName } of targets) {
-      expect({ action, functionName }).toEqual({
-        action,
+    for (const { name, action, functionName } of targets) {
+      expect({ name, functionName }).toEqual({
+        name,
         functionName:
-          action === "plan" || action === "renderChunk"
+          action === "plan" || action === "renderChunk" || name === "CheckVideoWorker"
             ? ["HasVideoFunction", "VideoFunctionStack.Outputs.FunctionArn", "RenderFunction.Arn"]
             : "RenderFunction.Arn",
       });
@@ -476,6 +484,8 @@ describe("HyperframesRenderStack — snapshot", () => {
         "ChunkIndex.$": "$.Payload.ChunkIndex",
         "Attempt.$": "$.Payload.Attempt",
         "CaptureMode.$": "$.Payload.CaptureMode",
+        "FramesEncoded.$": "$.Payload.FramesEncoded",
+        "DurationMs.$": "$.Payload.DurationMs",
       });
       const assemble = sentPayload(requireRecord(v2.AssembleV2, "AssembleV2 state"));
       expect(assemble).toMatchObject({
@@ -530,6 +540,95 @@ describe("HyperframesRenderStack — snapshot", () => {
       for (const payload of [chunks, render, assemble]) {
         expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThan(262_144);
       }
+    }
+  });
+
+  it("keeps the frames and billed time render progress reads in each chunk's map row, in CDK and SAM", async () => {
+    const workerResponse = (index: number) => ({
+      Payload: {
+        Action: "renderChunk",
+        ChunkS3Uri: `s3://bucket/render/chunks/${String(index).padStart(4, "0")}-AbCdEf.mp4`,
+        ChunkIndex: index,
+        Attempt: "AbCdEf",
+        Sha256: "e".repeat(64),
+        FramesEncoded: 250,
+        CaptureMode: "beginframe",
+        DurationMs: 61_000,
+      },
+    });
+    const progressFrom = (rows: unknown[]) => {
+      const event = (type: string, details: Record<string, unknown>) =>
+        ({ type, id: 1, timestamp: new Date(0), ...details }) as HistoryEvent;
+      const events = [
+        event("MapRunStarted", { mapRunStartedEventDetails: { mapRunArn: "arn:map-run" } }),
+        event("MapStateExited", {
+          stateExitedEventDetails: {
+            name: "RenderChunksV2",
+            output: JSON.stringify({ Chunks: rows }),
+          },
+        }),
+      ];
+      const sfn = {
+        send: async (command: { constructor: { name: string } }) =>
+          command.constructor.name === "DescribeExecutionCommand"
+            ? { status: "RUNNING", startDate: new Date(0) }
+            : { events },
+      };
+      return getRenderProgress({ executionArn: "arn:execution", sfn: sfn as unknown as SFNClient });
+    };
+    const responses = Array.from({ length: 16 }, (_, index) => workerResponse(index));
+    const unprojected = await progressFrom(responses.map((response) => response.Payload));
+    expect(unprojected.framesRendered).toBe(16 * 250);
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const chunk = requireRecord(getV2TaskStates(definition).RenderChunkV2, "RenderChunkV2 state");
+      const selector = requireRecordProperty(chunk, "ResultSelector", "chunk result selector");
+      const rows = responses.map((response) =>
+        Object.fromEntries(
+          Object.entries(selector).map(([field, path]) => [
+            field.slice(0, -2),
+            atPath(response, String(path)),
+          ]),
+        ),
+      );
+      const projected = await progressFrom(rows);
+      expect([projected.framesRendered, projected.costs]).toEqual([
+        unprojected.framesRendered,
+        unprojected.costs,
+      ]);
+    }
+  });
+
+  it("refuses, before it plans, a video worker whose warm reply carries another chunk record version, in CDK and SAM", () => {
+    const replies = {
+      previous: { Action: "warm" },
+      current: { Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION },
+      later: { Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION + 1 },
+    };
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const states = definition.States as Record<string, Record<string, unknown>>;
+      const intoPlan = Object.entries(states)
+        .filter(([, state]) => JSON.stringify(state).includes('"PlanV2"'))
+        .map(([name]) => name);
+      expect(intoPlan).toEqual(["VideoWorkerCurrent"]);
+      const check = requireRecord(states.CheckVideoWorker, "CheckVideoWorker state");
+      expect(sentPayload(check)).toEqual({ Action: "warm" });
+      expect([check.ResultSelector, check.ResultPath, check.Next]).toEqual([
+        { "Payload.$": "$.Payload" },
+        "$.VideoWorker",
+        "VideoWorkerCurrent",
+      ]);
+      const next = (reply: unknown) =>
+        choiceNext(states.VideoWorkerCurrent, { VideoWorker: { Payload: reply } });
+      expect([next(replies.previous), next(replies.current), next(replies.later)]).toEqual([
+        "VideoWorkerOutdated",
+        "PlanV2",
+        "VideoWorkerOutdated",
+      ]);
+      expect(states.VideoWorkerOutdated).toMatchObject({
+        Type: "Fail",
+        Error: "VIDEO_WORKER_OUTDATED",
+      });
+      expect(String(states.VideoWorkerOutdated.Cause)).toContain("redeploy");
     }
   });
 
@@ -797,6 +896,20 @@ function sentPayload(state: unknown): Record<string, unknown> {
 }
 
 /** A Step Functions path such as `$.Render.Chunks[*].ChunkS3Uri`, read from `state`. */
+/** The Next a Choice state takes for `input`, for the rules these definitions use. */
+function choiceNext(choice: unknown, input: unknown): unknown {
+  const holds = (rule: Record<string, unknown>): boolean => {
+    if (Array.isArray(rule.And)) return rule.And.every((inner) => holds(inner));
+    const value = atPath(input, String(rule.Variable));
+    if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
+    if ("NumericEquals" in rule) return value === rule.NumericEquals;
+    throw new Error(`choiceNext: unsupported rule ${JSON.stringify(rule)}`);
+  };
+  const state = requireRecord(choice, "choice state");
+  const rules = (state.Choices ?? []) as Record<string, unknown>[];
+  return rules.find((rule) => holds(rule))?.Next ?? state.Default;
+}
+
 function atPath(state: unknown, path: string): unknown {
   return path
     .slice(2)

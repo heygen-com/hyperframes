@@ -22,6 +22,7 @@ import {
   assertPrefixFitsObjectKeys,
   audioObjectUri,
   chunkObjectUri,
+  chunkRecordUris,
   newChunkAttempt,
   buildPlanAudio,
   chunksAreStitchedMp4,
@@ -48,6 +49,7 @@ import {
 import { resolveChromeExecutablePath } from "./chromium.js";
 import { type StitchHelper, sendRangeParts, stitchMp4InS3 } from "./s3Stitch.js";
 import { type DistributedFormat, formatExtension } from "./formatExtension.js";
+import { CHUNK_RECORD_VERSION } from "./events.js";
 import type {
   AssembleEvent,
   AssembleLambdaResult,
@@ -124,7 +126,7 @@ export async function handler(event: LambdaEvent, deps?: HandlerDeps): Promise<L
   if ((event as { Action?: unknown }).Action === "warm") {
     primeRuntimeEnv();
     await ensureChromePath(deps);
-    return { Action: "warm" };
+    return { Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION };
   }
   if ((event as { Action?: unknown }).Action === "stitchParts") {
     return await handleStitchParts(event as StitchPartsEvent, deps);
@@ -214,36 +216,21 @@ const MAX_ENVELOPE_DEPTH = 4;
 type ResolvedAssembleEvent = AssembleEvent & { ChunkS3Uris: string[] };
 type HandlerEvent = PlanEvent | AudioEvent | RenderChunkEvent | ResolvedAssembleEvent;
 
-/** The object a chunk record names: its own URI, or its attempt's key under the chunk prefix; in chunk order only. */
-function recordUri(event: AssembleEvent, index: number): string | undefined {
-  const chunk = event.ChunkResults?.[index];
-  if (!chunk || (chunk.ChunkIndex !== undefined && chunk.ChunkIndex !== index)) return undefined;
-  return chunk.ChunkS3Uri ?? attemptUri(event, index, chunk.Attempt);
-}
-
-function attemptUri(event: AssembleEvent, index: number, attempt?: string): string | undefined {
-  const prefix = event.ChunkOutputS3Prefix;
-  if (!prefix || !attempt || !/^[\w-]+$/.test(attempt)) return undefined;
-  return chunkObjectUri(prefix, index, attempt, event.Format);
-}
-
 function withChunkUris(
   event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
 ): HandlerEvent {
   if (event.Action !== "assemble") return event;
-  const named = event.ChunkResults?.map((_, index) => recordUri(event, index));
-  if (named === undefined) return { ...event, ChunkS3Uris: event.ChunkS3Uris ?? [] };
-  const given = event.ChunkS3Uris;
-  const agrees =
-    !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
-  if (!agrees || !named.every((uri): uri is string => typeof uri === "string")) {
-    const error = new Error(
-      "[handler] assemble chunk URIs differ from the chunk results they come from",
-    );
-    error.name = "CHUNK_RESULTS_MISMATCH";
-    throw error;
-  }
-  return { ...event, ChunkS3Uris: named };
+  if (event.ChunkResults === undefined) return { ...event, ChunkS3Uris: event.ChunkS3Uris ?? [] };
+  const records = event.ChunkResults.map((chunk) => ({ ...chunk, ObjectUri: chunk.ChunkS3Uri }));
+  return {
+    ...event,
+    ChunkS3Uris: chunkRecordUris(
+      records,
+      event.ChunkS3Uris,
+      event.ChunkOutputS3Prefix,
+      event.Format,
+    ),
+  };
 }
 
 export function unwrapEvent(

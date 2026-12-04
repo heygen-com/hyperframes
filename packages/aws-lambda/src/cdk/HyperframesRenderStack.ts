@@ -31,6 +31,7 @@ import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as tasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import { Construct } from "constructs";
 import { CONTENT_STORE_PREFIX, CONTENT_STORE_RETENTION_DAYS } from "../contentStore.js";
+import { CHUNK_RECORD_VERSION } from "../events.js";
 
 /** Construction-time props for {@link HyperframesRenderStack}. */
 export interface HyperframesRenderStackProps {
@@ -61,6 +62,8 @@ const DEFAULT_MEMORY_MB = 10240;
 const DEFAULT_TIMEOUT_SEC = 900;
 const DEFAULT_CHROME_SOURCE = "sparticuz";
 const DEFAULT_ALARM_THRESHOLD = 1000;
+const VIDEO_WORKER_OUTDATED_CAUSE =
+  "The function that renders chunks runs an older build than this workflow: redeploy its video image or handler ZIP from this release.";
 
 function zipChromeSource(
   source: NonNullable<HyperframesRenderStackProps["chromeSource"]>,
@@ -347,6 +350,8 @@ export class HyperframesRenderStack extends Construct {
         "ChunkIndex.$": "$.Payload.ChunkIndex",
         "Attempt.$": "$.Payload.Attempt",
         "CaptureMode.$": "$.Payload.CaptureMode",
+        "FramesEncoded.$": "$.Payload.FramesEncoded",
+        "DurationMs.$": "$.Payload.DurationMs",
       },
     });
     renderChunkV2Task.addRetry({ errors: NON_RETRYABLE_CHUNK, maxAttempts: 0 });
@@ -456,13 +461,44 @@ export class HyperframesRenderStack extends Construct {
       error: "PLAN_PROTOCOL_UNSUPPORTED",
       cause: 'PlanProtocol must be "v2" or absent (defaults to v2).',
     });
+    // An older worker's chunk records fail the map after its uploads, so its version is checked first.
+    const checkVideoWorker = new tasks.LambdaInvoke(this, "CheckVideoWorker", {
+      lambdaFunction: this.renderFunction,
+      payload: sfn.TaskInput.fromObject({ Action: "warm" }),
+      resultSelector: { "Payload.$": "$.Payload" },
+      resultPath: "$.VideoWorker",
+    });
+    checkVideoWorker.addRetry(THROTTLED_RETRY);
+    checkVideoWorker.addRetry({
+      errors: ["States.ALL"],
+      interval: Duration.seconds(2),
+      maxAttempts: 4,
+    });
+    const videoWorkerOutdated = new sfn.Fail(this, "VideoWorkerOutdated", {
+      error: "VIDEO_WORKER_OUTDATED",
+      cause: VIDEO_WORKER_OUTDATED_CAUSE,
+    });
+    checkVideoWorker.next(
+      new sfn.Choice(this, "VideoWorkerCurrent")
+        .when(
+          sfn.Condition.and(
+            sfn.Condition.isPresent("$.VideoWorker.Payload.ChunkRecordVersion"),
+            sfn.Condition.numberEquals(
+              "$.VideoWorker.Payload.ChunkRecordVersion",
+              CHUNK_RECORD_VERSION,
+            ),
+          ),
+          planV2,
+        )
+        .otherwise(videoWorkerOutdated),
+    );
     // A comparison on a missing path is a States.Runtime error, not a non-match, so an omitted
     // PlanProtocol has to be caught before the stringEquals rule.
     return new sfn.Choice(this, "SelectPlanProtocol")
-      .when(sfn.Condition.isNotPresent("$.PlanProtocol"), planV2)
-      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v2"), planV2)
+      .when(sfn.Condition.isNotPresent("$.PlanProtocol"), checkVideoWorker)
+      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v2"), checkVideoWorker)
       .when(sfn.Condition.isPresent("$.PlanProtocol"), unsupportedPlanProtocol)
-      .otherwise(planV2);
+      .otherwise(checkVideoWorker);
   }
 }
 

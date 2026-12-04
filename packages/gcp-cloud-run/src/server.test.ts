@@ -308,16 +308,45 @@ describe("dispatch", () => {
         PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
         PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
         PlanHash: planned.PlanHash,
-        ChunkGcsUris: [chunk.ChunkGcsUri],
+        ChunkResults: [
+          { ChunkIndex: chunk.ChunkIndex, Attempt: chunk.Attempt, CaptureMode: chunk.CaptureMode },
+        ],
+        ChunkOutputGcsPrefix: "gs://b/renders/v2/",
         AudioGcsUri: null,
         OutputGcsUri: "gs://b/renders/v2/output.mp4",
         Format: "mp4",
       },
       deps,
     );
-    expect(
-      gcs.ops.some((operation) => operation.kind === "download" && operation.uri === audioUri),
-    ).toBe(true);
+    const downloads = gcs.ops.filter((op) => op.kind === "download").map((op) => op.uri);
+    expect(downloads).toContain(audioUri);
+    expect(downloads).toContain(chunk.ChunkGcsUri);
+  });
+
+  it("refuses, before reading storage, chunk records out of chunk order", async () => {
+    const gcs = new FakeGcs();
+    const records = [0, 1].map((index) => ({
+      ChunkIndex: 1 - index,
+      Attempt: "AbCdEf",
+      CaptureMode: null,
+    }));
+    await expect(
+      dispatch(
+        {
+          Action: "assemble",
+          PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+          PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2",
+          PlanHash: "f".repeat(64),
+          ChunkResults: records,
+          ChunkOutputGcsPrefix: "gs://b/renders/r1",
+          AudioGcsUri: null,
+          OutputGcsUri: "gs://b/renders/r1/output.mp4",
+          Format: "mp4",
+        },
+        depsWith(gcs),
+      ),
+    ).rejects.toMatchObject({ name: "CHUNK_RESULTS_MISMATCH" });
+    expect(gcs.ops).toEqual([]);
   });
 
   it("never lets a timed-out chunk attempt that finishes late replace the retry's reported chunk", async () => {

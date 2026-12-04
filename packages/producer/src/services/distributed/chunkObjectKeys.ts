@@ -51,3 +51,34 @@ export function assertPrefixFitsObjectKeys(
   error.name = refusal.name;
   throw error;
 }
+
+/** What assemble needs from one chunk's result: where its attempt wrote, or the object itself. */
+export interface ChunkRecord {
+  ChunkIndex?: number;
+  Attempt?: string;
+  ObjectUri?: string;
+}
+
+/**
+ * The objects chunk records name, in chunk order. Throws CHUNK_RESULTS_MISMATCH when a record is out of order,
+ * names nothing, or disagrees with URIs the caller also sent.
+ */
+export function chunkRecordUris(
+  records: readonly ChunkRecord[],
+  given: readonly string[] | undefined,
+  prefix: string | undefined,
+  format: DistributedFormat,
+): string[] {
+  const named = records.map((record, index) => {
+    if (record.ChunkIndex !== undefined && record.ChunkIndex !== index) return undefined;
+    if (record.ObjectUri) return record.ObjectUri;
+    if (!prefix || !record.Attempt || !/^[\w-]+$/.test(record.Attempt)) return undefined;
+    return chunkObjectUri(prefix, index, record.Attempt, format);
+  });
+  const agrees =
+    !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
+  if (agrees && named.every((uri): uri is string => typeof uri === "string")) return named;
+  const error = new Error("assemble chunk URIs differ from the chunk results they come from");
+  error.name = "CHUNK_RESULTS_MISMATCH";
+  throw error;
+}

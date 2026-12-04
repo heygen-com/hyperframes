@@ -169,6 +169,9 @@ export interface AudioLambdaResult {
 }
 
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes per §2.4. */
+/** The chunk record shape this release's workflow reads; a video worker reports it when warmed. */
+export const CHUNK_RECORD_VERSION = 2;
+
 export interface RenderChunkLambdaResult {
   Action: "renderChunk";
   ChunkS3Uri: string;
@@ -192,6 +195,7 @@ export interface AssembleLambdaResult {
 
 export interface WarmLambdaResult {
   Action: "warm";
+  ChunkRecordVersion: typeof CHUNK_RECORD_VERSION;
 }
 
 export interface StitchPartsLambdaResult {

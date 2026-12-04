@@ -71,8 +71,6 @@ main:
     - buildChunkList:
         assign:
           - chunkIndexes: []
-          - chunkUris: []
-          - chunkModes: []
           - chunkResults: []
 
     - fillLists:
@@ -83,13 +81,11 @@ main:
             - appendSlots:
                 assign:
                   - chunkIndexes: ${list.concat(chunkIndexes, i)}
-                  - chunkUris: ${list.concat(chunkUris, "")}
-                  - chunkModes: ${list.concat(chunkModes, null)}
-                  - chunkResults: ${list.concat(chunkResults, "")}
+                  - chunkResults: ${list.concat(chunkResults, null)}
 
     - renderChunks:
         parallel:
-          shared: [chunkUris, chunkModes, chunkResults]
+          shared: [chunkResults]
           concurrency_limit: ${math.min(chunkCount, 20)}
           for:
             value: idx
@@ -121,11 +117,15 @@ main:
                       initial_delay: 2
                       max_delay: 60
                       multiplier: 2
+              # One small record per chunk: assemble derives each object from the prefix, index and attempt.
               - storeChunk:
                   assign:
-                    - chunkUris[idx]: ${chunkResp.body.ChunkGcsUri}
-                    - chunkModes[idx]: ${map.get(chunkResp.body, "CaptureMode")}
-                    - chunkResults[idx]: ${chunkResp.body}
+                    - chunkResults[idx]:
+                        ChunkIndex: ${chunkResp.body.ChunkIndex}
+                        Attempt: ${chunkResp.body.Attempt}
+                        CaptureMode: ${map.get(chunkResp.body, "CaptureMode")}
+                        FramesEncoded: ${chunkResp.body.FramesEncoded}
+                        DurationMs: ${chunkResp.body.DurationMs}
 
     - assemble:
         try:
@@ -142,8 +142,8 @@ main:
               PlanV2ManifestGcsUri: ${planResult.PlanV2ManifestGcsUri}
               PlanV2ArtifactGcsPrefix: ${planResult.PlanV2ArtifactGcsPrefix}
               PlanHash: ${planResult.PlanHash}
-              ChunkGcsUris: ${chunkUris}
-              ChunkCaptureModes: ${chunkModes}
+              ChunkResults: ${chunkResults}
+              ChunkOutputGcsPrefix: ${planOutputGcsPrefix}
               AudioGcsUri: null
               OutputGcsUri: ${outputGcsUri}
               Format: ${planResult.Format}

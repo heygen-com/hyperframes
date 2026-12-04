@@ -91,8 +91,12 @@ export type RenderChunkV2Event = RenderChunkEvent;
 export interface AssembleEvent {
   Action: "assemble";
   /** GCS URIs of every chunk, ordered by chunk index. Length must equal `chunkCount`. */
-  ChunkGcsUris: string[];
+  ChunkGcsUris?: string[];
   ChunkCaptureModes?: (string | null)[];
+  /** Each chunk's result in chunk order; assemble names its object from the attempt under `ChunkOutputGcsPrefix`. */
+  ChunkResults?: (Pick<RenderChunkResultBody, "CaptureMode"> &
+    Partial<Pick<RenderChunkResultBody, "ChunkIndex" | "Attempt">>)[];
+  ChunkOutputGcsPrefix?: string;
   /** Final output GCS URI (`gs://bucket/key.mp4`). */
   OutputGcsUri: string;
   /** Output container format; drives file vs frame-dir handling. */
@@ -148,6 +152,7 @@ export interface RenderChunkResultBody {
   Action: "renderChunk";
   ChunkGcsUri: string;
   ChunkIndex: number;
+  Attempt: string;
   Sha256: string;
   FramesEncoded: number;
   /** Effective engine mode after browser probing. Emitted by current handlers. */

@@ -28,6 +28,7 @@ import {
   assertChunksShareCaptureMode,
   assertPrefixFitsObjectKeys,
   chunkObjectUri,
+  chunkRecordUris,
   newChunkAttempt,
   type ChunkRenderer,
   type ChunkResult,
@@ -102,7 +103,7 @@ export interface HandlerDeps {
  */
 // fallow-ignore-next-line complexity
 export async function dispatch(event: CloudRunEvent, deps?: HandlerDeps): Promise<CloudRunResult> {
-  const unwrapped = unwrapEvent(event);
+  const unwrapped = withChunkUris(unwrapEvent(event));
   validatePlanProtocolShape(unwrapped);
   validateEventGcsUris(unwrapped);
   logEvent({ event: "handler_start", action: unwrapped.Action, input: summarizeEvent(unwrapped) });
@@ -196,6 +197,26 @@ function normalizeTerminalErrorName(error: unknown): void {
 const MAX_ENVELOPE_DEPTH = 4;
 
 // fallow-ignore-next-line complexity
+/** An assemble event with the chunk list it joins: named by its checked records, else an older caller's URIs. */
+type ResolvedAssembleEvent = AssembleEvent & { ChunkGcsUris: string[] };
+type HandlerEvent = PlanEvent | RenderChunkEvent | ResolvedAssembleEvent;
+
+function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): HandlerEvent {
+  if (event.Action !== "assemble") return event;
+  const records = event.ChunkResults;
+  if (records === undefined) return { ...event, ChunkGcsUris: event.ChunkGcsUris ?? [] };
+  return {
+    ...event,
+    ChunkGcsUris: chunkRecordUris(
+      records,
+      event.ChunkGcsUris,
+      event.ChunkOutputGcsPrefix,
+      event.Format,
+    ),
+    ChunkCaptureModes: event.ChunkCaptureModes ?? records.map((chunk) => chunk.CaptureMode ?? null),
+  };
+}
+
 export function unwrapEvent(event: CloudRunEvent): PlanEvent | RenderChunkEvent | AssembleEvent {
   let cursor: CloudRunEvent = event;
   for (let i = 0; i < MAX_ENVELOPE_DEPTH; i++) {
@@ -241,9 +262,7 @@ function logEvent(payload: Record<string, unknown>): void {
  */
 // Keep event variants together so Cloud Logging has one redaction boundary.
 // fallow-ignore-next-line complexity
-function summarizeEvent(
-  event: PlanEvent | RenderChunkEvent | AssembleEvent,
-): Record<string, unknown> {
+function summarizeEvent(event: HandlerEvent): Record<string, unknown> {
   switch (event.Action) {
     case "plan":
       return {
@@ -361,10 +380,11 @@ async function handleRenderChunk(
         : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
+    const attempt = newChunkAttempt();
     const chunkUri = chunkObjectUri(
       event.ChunkOutputGcsPrefix,
       event.ChunkIndex,
-      newChunkAttempt(),
+      attempt,
       event.Format,
     );
     await uploadChunkOutput(storage, result, chunkUri);
@@ -372,6 +392,7 @@ async function handleRenderChunk(
       Action: "renderChunk",
       ChunkGcsUri: chunkUri,
       ChunkIndex: event.ChunkIndex,
+      Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
       CaptureMode: result.captureMode,
@@ -401,7 +422,7 @@ async function uploadChunkOutput(
 
 // fallow-ignore-next-line complexity
 async function handleAssemble(
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
   assertChunksShareCaptureMode(event.ChunkCaptureModes);
@@ -565,7 +586,7 @@ async function downloadChunkObjects(
 /** Collect every GCS URI that the handler will touch for a given event. */
 // This exhaustive event projection is the bucket-allowlist security boundary.
 // fallow-ignore-next-line complexity
-function getEventGcsUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): string[] {
+function getEventGcsUris(event: HandlerEvent): string[] {
   switch (event.Action) {
     case "plan":
       return [event.ProjectGcsUri, event.PlanOutputGcsPrefix];
@@ -602,7 +623,7 @@ let warnedAllowlistDisabled = false;
  * wires the bucket name, so the prod path enforces.
  */
 // fallow-ignore-next-line complexity
-function validateEventGcsUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): void {
+function validateEventGcsUris(event: HandlerEvent): void {
   const allowedBucket = process.env.HYPERFRAMES_RENDER_BUCKET?.trim();
   if (allowedBucket === "*") return; // explicit, intentional opt-out
   if (!allowedBucket) {
@@ -664,6 +685,7 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   // Handler-boundary guards.
   "GCS_URI_NOT_ALLOWED",
   "GCS_NAME_TOO_LONG",
+  "CHUNK_RESULTS_MISMATCH",
   "PLAN_HASH_MISMATCH",
   "PLAN_ARTIFACT_DIGEST_MISMATCH",
   "PLAN_PROTOCOL_UNSUPPORTED",

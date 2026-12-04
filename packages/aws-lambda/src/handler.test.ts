@@ -40,6 +40,7 @@ import type {
   RenderChunkEvent,
   StitchPartsEvent,
 } from "./events.js";
+import { CHUNK_RECORD_VERSION } from "./events.js";
 import {
   handler as handleEvent,
   stitchHelper,
@@ -338,6 +339,7 @@ describe("handler dispatch", () => {
       ),
     ).toEqual({
       Action: "warm",
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     });
     expect(s3.ops).toEqual([]);
   });

@@ -186,6 +186,8 @@ export {
   assertPrefixFitsObjectKeys,
   audioObjectUri,
   chunkObjectUri,
+  chunkRecordUris,
+  type ChunkRecord,
   newChunkAttempt,
 } from "./services/distributed/chunkObjectKeys.js";
 
