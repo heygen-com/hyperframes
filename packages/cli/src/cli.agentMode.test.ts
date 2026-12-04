@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CommandDef } from "citty";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isDefinedCommand } from "./utils/defineCommand.js";
 import { checkStudioWorkspaceBuild } from "./utils/workspaceBuildCheck.js";
 
@@ -70,12 +70,12 @@ interface Run {
   stderr: string;
 }
 
-function runAsAgent(args: string[], { ci = true } = {}): Promise<Run> {
+function runAsAgent(args: string[], { ci = true, timeoutMs = 15_000 } = {}): Promise<Run> {
   return new Promise((resolve, reject) => {
     const child = spawn("bun", ["run", cliEntry, ...args], {
       cwd: home,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 15_000,
+      timeout: timeoutMs,
       env: {
         PATH: process.env.PATH,
         HOME: home,
@@ -132,6 +132,14 @@ describe("agent-mode contract", () => {
   );
 
   describe.concurrent("each command", () => {
+    // The first spawns in a fresh home start cold; five at once on a busy Windows runner were the slowest by far.
+    // One warm-up pays that once, so each command's bound measures the command.
+    beforeAll(async () => {
+      expect(
+        (await runAsAgent([...spawnable[0]!.path, "--help"], { timeoutMs: 120_000 })).signal,
+      ).toBeNull();
+    }, 130_000);
+
     it.each(spawnable.map((c) => [c.path.join(" "), c.path] as const))(
       "%s --help prints plain help and exits 0",
       async (_label, path) => {
