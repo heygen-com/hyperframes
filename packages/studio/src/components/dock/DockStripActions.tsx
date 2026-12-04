@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { useCallback, useSyncExternalStore } from "react";
 import { CornersIn, CornersOut, DotsThree, X } from "@phosphor-icons/react";
 import type { IDockviewHeaderActionsProps } from "dockview-react";
@@ -12,6 +13,7 @@ export function DockStripActions({
   panels,
   isGroupActive,
 }: IDockviewHeaderActionsProps) {
+  const { t } = useStudioI18n();
   const subscribe = useCallback(
     (onChange: () => void) => {
       const subscription = containerApi.onDidMaximizedGroupChange(onChange);
@@ -31,8 +33,10 @@ export function DockStripActions({
     <div className="hf-dock-strip-actions">
       <Menu
         align="end"
-        aria-label="Panel menu"
-        trigger={<IconButton size="sm" aria-label="Panel menu" icon={<DotsThree size={16} />} />}
+        aria-label={t("dock.menu")}
+        trigger={
+          <IconButton size="sm" aria-label={t("dock.menu")} icon={<DotsThree size={16} />} />
+        }
       >
         {menuPanels.map((id) => (
           <MenuCheckboxItem
@@ -40,21 +44,21 @@ export function DockStripActions({
             checked={openPanels.has(id)}
             onCheckedChange={() => togglePanel(id)}
           >
-            {PANEL_DEFINITIONS[id].title}
+            {t(`panel.${id}`)}
           </MenuCheckboxItem>
         ))}
         <MenuSeparator />
-        <MenuItem onClick={resetLayout}>Reset layout</MenuItem>
+        <MenuItem onClick={resetLayout}>{t("dock.reset")}</MenuItem>
       </Menu>
       <IconButton
         size="sm"
-        aria-label={maximized ? "Restore panel" : "Maximize panel"}
+        aria-label={maximized ? t("dock.restore") : t("dock.maximize")}
         icon={maximized ? <CornersIn size={16} /> : <CornersOut size={16} />}
         onClick={() => (maximized ? api.exitMaximized() : api.maximize())}
       />
       <IconButton
         size="sm"
-        aria-label="Close group"
+        aria-label={t("dock.closeGroup")}
         icon={<X size={16} />}
         onClick={() => api.close()}
       />

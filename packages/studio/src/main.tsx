@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { IconContext } from "@phosphor-icons/react";
 import { StudioApp } from "./App";
+import { StandaloneStudioI18n } from "./i18n/StandaloneStudioI18n";
 import { ShowThemeToggle } from "./components/ThemeToggle";
 import { StudioErrorBoundary } from "./components/StudioErrorBoundary";
 import { readIconTokens } from "./styles/iconTokens";
@@ -119,7 +120,9 @@ void dropServiceWorkers().then(() =>
       <IconContext.Provider value={readIconTokens()}>
         <StudioErrorBoundary>
           <ShowThemeToggle.Provider value>
-            <StudioApp />
+            <StandaloneStudioI18n>
+              <StudioApp />
+            </StandaloneStudioI18n>
           </ShowThemeToggle.Provider>
         </StudioErrorBoundary>
       </IconContext.Provider>

@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { memo } from "react";
 import { Tooltip } from "../../components/ui";
 import { trackStudioEvent } from "../../utils/studioTelemetry";
@@ -47,9 +48,10 @@ export const VolumeControl = memo(function VolumeControl({
   setAudioMuted,
   setAudioVolume,
 }: VolumeControlProps) {
+  const { t } = useStudioI18n();
   const percentage = Math.round(audioVolume * 100);
   const silent = audioMuted || audioVolume === 0;
-  const muteLabel = silent ? "Unmute audio" : "Mute audio";
+  const muteLabel = silent ? t("player.unmute") : t("player.mute");
 
   return (
     <div className="group flex shrink-0 items-center">
@@ -68,9 +70,9 @@ export const VolumeControl = memo(function VolumeControl({
             step="1"
             value={percentage}
             disabled={disabled}
-            aria-label="Preview volume"
+            aria-label={t("player.volume")}
             aria-valuetext={`${percentage}%`}
-            title={`Preview volume: ${percentage}%`}
+            title={t("player.volumeValue", { volume: percentage })}
             onChange={(event) => {
               const volume = Number(event.currentTarget.value) / 100;
               setAudioVolume(volume);

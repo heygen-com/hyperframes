@@ -1,3 +1,5 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
+
 export function GpuEncodingToggle({
   format,
   checked,
@@ -9,6 +11,7 @@ export function GpuEncodingToggle({
   disabled: boolean;
   onToggle: () => void;
 }) {
+  const { t } = useStudioI18n();
   // GPU encoders exist for H.264/H.265 only, so only MP4 can use one.
   if (format !== "mp4") return null;
   return (
@@ -22,7 +25,7 @@ export function GpuEncodingToggle({
         onChange={onToggle}
         className="accent-studio-accent"
       />
-      <span>Use GPU encoding</span>
+      <span>{t("render.gpu")}</span>
     </label>
   );
 }

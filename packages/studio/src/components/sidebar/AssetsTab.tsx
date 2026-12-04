@@ -1,4 +1,3 @@
-import { buildProjectApiPath } from "../../utils/projectRouting";
 // fallow-ignore-file code-duplication
 import { memo, useState, useCallback, useRef, useMemo, useEffect } from "react";
 import { SearchInput } from "../ui/SearchInput";
@@ -10,13 +9,15 @@ import {
   type CopyFeedback,
   getCategory,
   basename,
-  CATEGORY_LABELS,
   FILTER_ORDER,
 } from "./assetHelpers";
 import { AudioRow } from "./AudioRow";
 import { GlobalAssetsView } from "./GlobalAssetsView";
 import { AssetCard, FontRow } from "./AssetCard";
 import { studioApiFetch } from "../../utils/studioApiFetch";
+import { buildProjectApiPath } from "../../utils/projectRouting";
+import { AssetsFilters } from "./AssetsFilters";
+import { useStudioI18n } from "../../i18n/StudioI18n";
 
 interface AssetsTabProps {
   projectId: string;
@@ -103,6 +104,7 @@ export function deriveUsedPaths(elements: Array<{ src?: string }>): Set<string> 
 /** Import trigger. An import is an await, so the button owns the pending state
  *  instead of leaving the author clicking a control that looks idle. */
 function ImportButton({ importing, onClick }: { importing: boolean; onClick: () => void }) {
+  const { t } = useStudioI18n();
   return (
     <button
       onClick={onClick}
@@ -139,7 +141,7 @@ function ImportButton({ importing, onClick }: { importing: boolean; onClick: () 
           <path d="M12 5v14M5 12h14" />
         </svg>
       )}
-      {importing ? "Importing…" : "Import media"}
+      {importing ? t("assets.importing") : t("assets.import")}
     </button>
   );
 }
@@ -153,18 +155,19 @@ function EmptyState({
   searchQuery: string;
   onClearSearch: () => void;
 }) {
+  const { t } = useStudioI18n();
   if (searchQuery) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-4 gap-2">
         <p className="text-[11px] text-neutral-500 text-center">
-          No assets match &ldquo;{searchQuery}&rdquo;
+          {t("assets.noMatch", { query: searchQuery })}
         </p>
         <button
           type="button"
           onClick={onClearSearch}
           className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-panel-input text-panel-text-3 hover:text-panel-text-1 active:scale-[0.98] transition-colors"
         >
-          Clear search
+          {t("common.clearSearch")}
         </button>
       </div>
     );
@@ -188,9 +191,25 @@ function EmptyState({
         <polyline points="17 8 12 3 7 8" strokeLinecap="round" strokeLinejoin="round" />
         <line x1="12" y1="3" x2="12" y2="15" strokeLinecap="round" />
       </svg>
-      <p className="text-[10px] text-neutral-600 text-center">Drop media files here</p>
+      <p className="text-[10px] text-neutral-600 text-center">{t("assets.drop")}</p>
     </div>
   );
+}
+
+type AssetMetadata = { description?: string; duration?: number; width?: number; height?: number };
+
+function parseAssetManifest(text: string): Map<string, AssetMetadata> {
+  const manifest = new Map<string, AssetMetadata>();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const record = JSON.parse(line);
+      if (record.path) manifest.set(record.path, record);
+    } catch {
+      /* skip malformed manifest entries */
+    }
+  }
+  return manifest;
 }
 
 export const AssetsTab = memo(function AssetsTab({
@@ -201,6 +220,7 @@ export const AssetsTab = memo(function AssetsTab({
   onRename,
   onAddAssetToTimeline,
 }: AssetsTabProps) {
+  const { t } = useStudioI18n();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback>(null);
@@ -228,20 +248,7 @@ export const AssetsTab = memo(function AssetsTab({
       })
       .then((text) => {
         if (cancelled || !text) return;
-        const m = new Map<
-          string,
-          { description?: string; duration?: number; width?: number; height?: number }
-        >();
-        for (const line of text.split("\n")) {
-          if (!line.trim()) continue;
-          try {
-            const rec = JSON.parse(line);
-            if (rec.path) m.set(rec.path, rec);
-          } catch {
-            /* skip */
-          }
-        }
-        setManifest(m);
+        setManifest(parseAssetManifest(text));
       })
       .catch(() => {});
     return () => {
@@ -261,6 +268,12 @@ export const AssetsTab = memo(function AssetsTab({
     },
     [onImport],
   );
+
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.files?.length) return;
+    void handleImport(event.target.files);
+    event.target.value = "";
+  };
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -354,7 +367,7 @@ export const AssetsTab = memo(function AssetsTab({
                   : "text-panel-text-3 hover:text-panel-text-1"
               }`}
             >
-              {m === "local" ? "This project" : "All projects"}
+              {t(`assets.${m}`)}
             </button>
           ))}
         </div>
@@ -368,12 +381,7 @@ export const AssetsTab = memo(function AssetsTab({
               accept="video/*,image/*,audio/*,font/*"
               multiple
               className="hidden"
-              onChange={(e) => {
-                if (e.target.files?.length) {
-                  void handleImport(e.target.files);
-                  e.target.value = "";
-                }
-              }}
+              onChange={handleFileChange}
             />
           </>
         )}
@@ -383,137 +391,152 @@ export const AssetsTab = memo(function AssetsTab({
           <SearchInput
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search assets..."
-            aria-label="Search assets"
+            placeholder={t("assets.searchPlaceholder")}
+            aria-label={t("assets.search")}
             className="mb-2"
           />
         )}
 
         {/* Filter chips */}
         {viewMode === "local" && allMediaAssets.length > 0 && (
-          <div className="flex gap-1.5 flex-wrap">
-            <button
-              onClick={() => setActiveFilter("all")}
-              aria-pressed={activeFilter === "all"}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors active:scale-[0.98] ${
-                activeFilter === "all"
-                  ? "bg-panel-accent/15 text-accent-ink"
-                  : "bg-panel-input text-panel-text-3 hover:text-panel-text-1"
-              }`}
-            >
-              All {counts.all}
-            </button>
-            {FILTER_ORDER.map((cat) =>
-              counts[cat] > 0 ? (
-                <button
-                  key={cat}
-                  onClick={() => setActiveFilter(activeFilter === cat ? "all" : cat)}
-                  aria-pressed={activeFilter === cat}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors active:scale-[0.98] ${
-                    activeFilter === cat
-                      ? "bg-panel-accent/15 text-accent-ink"
-                      : "bg-panel-input text-panel-text-3 hover:text-panel-text-1"
-                  }`}
-                >
-                  {CATEGORY_LABELS[cat]} {counts[cat]}
-                </button>
-              ) : null,
-            )}
-            {usageCounts.used > 0 && usageCounts.unused > 0 && (
-              <>
-                <span className="w-px self-stretch bg-panel-input mx-0.5" aria-hidden="true" />
-                <button
-                  onClick={() => setUsageFilter(usageFilter === "used" ? "all" : "used")}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                    usageFilter === "used"
-                      ? "bg-panel-accent/15 text-accent-ink"
-                      : "bg-panel-input text-panel-text-3 hover:text-panel-text-1"
-                  }`}
-                >
-                  In use {usageCounts.used}
-                </button>
-                <button
-                  onClick={() => setUsageFilter(usageFilter === "unused" ? "all" : "unused")}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                    usageFilter === "unused"
-                      ? "bg-panel-accent/15 text-accent-ink"
-                      : "bg-panel-input text-panel-text-3 hover:text-panel-text-1"
-                  }`}
-                >
-                  Unused {usageCounts.unused}
-                </button>
-              </>
-            )}
-          </div>
+          <AssetsFilters
+            counts={counts}
+            activeFilter={activeFilter}
+            onFilterChange={setActiveFilter}
+            usageFilter={usageFilter}
+            onUsageFilterChange={setUsageFilter}
+            usageCounts={usageCounts}
+          />
         )}
       </div>
 
       <div className="flex-1 overflow-y-auto mt-1">
-        {viewMode === "global" ? (
-          <GlobalAssetsView searchQuery={searchQuery} />
-        ) : mediaAssets.length === 0 ? (
-          <EmptyState searchQuery={searchQuery} onClearSearch={() => setSearchQuery("")} />
-        ) : (
-          visibleCategories.map((cat) => (
-            <div key={cat} className="mb-1">
-              {activeFilter === "all" && (
-                <div className="flex items-center gap-2 px-4 py-2 border-t border-panel-border">
-                  <h3 className="text-[12px] font-semibold text-panel-text-1">
-                    {CATEGORY_LABELS[cat]}
-                  </h3>
-                  <span className="text-[11px] text-panel-text-5">{categorized[cat].length}</span>
-                </div>
-              )}
-              {cat === "audio" &&
-                categorized[cat].map((a) => (
-                  <AudioRow
-                    key={a}
-                    projectId={projectId}
-                    asset={a}
-                    used={usedPaths.has(a)}
-                    meta={manifest.get(a)}
-                    onCopy={handleCopyPath}
-                    copyFeedback={copyFeedback}
-                    onDelete={onDelete}
-                    onRename={onRename}
-                    onAddAssetToTimeline={onAddAssetToTimeline}
-                  />
-                ))}
-              {(cat === "images" || cat === "video") && (
-                <div className="grid grid-cols-2 gap-1 px-2 pb-1">
-                  {categorized[cat].map((a) => (
-                    <AssetCard
-                      key={a}
-                      projectId={projectId}
-                      asset={a}
-                      used={usedPaths.has(a)}
-                      duration={manifest.get(a)?.duration}
-                      onCopy={handleCopyPath}
-                      copyFeedback={copyFeedback}
-                      onDelete={onDelete}
-                      onRename={onRename}
-                      onAddAssetToTimeline={onAddAssetToTimeline}
-                    />
-                  ))}
-                </div>
-              )}
-              {cat === "fonts" &&
-                categorized[cat].map((a) => (
-                  <FontRow
-                    key={a}
-                    asset={a}
-                    used={usedPaths.has(a)}
-                    onCopy={handleCopyPath}
-                    copyFeedback={copyFeedback}
-                    onDelete={onDelete}
-                    onRename={onRename}
-                    onAddAssetToTimeline={onAddAssetToTimeline}
-                  />
-                ))}
-            </div>
-          ))
-        )}
+        <AssetsBody
+          viewMode={viewMode}
+          searchQuery={searchQuery}
+          onClearSearch={() => setSearchQuery("")}
+          mediaAssets={mediaAssets}
+          visibleCategories={visibleCategories}
+          activeFilter={activeFilter}
+          categorized={categorized}
+          projectId={projectId}
+          usedPaths={usedPaths}
+          manifest={manifest}
+          onCopy={handleCopyPath}
+          copyFeedback={copyFeedback}
+          onDelete={onDelete}
+          onRename={onRename}
+          onAddAssetToTimeline={onAddAssetToTimeline}
+        />
       </div>
     </div>
   );
 });
+
+function AssetsBody({
+  viewMode,
+  searchQuery,
+  onClearSearch,
+  mediaAssets,
+  visibleCategories,
+  activeFilter,
+  categorized,
+  ...itemProps
+}: Omit<React.ComponentProps<typeof AssetsCategoryItems>, "category" | "assets"> & {
+  viewMode: "local" | "global";
+  searchQuery: string;
+  onClearSearch: () => void;
+  mediaAssets: string[];
+  visibleCategories: MediaCategory[];
+  activeFilter: MediaCategory | "all";
+  categorized: Record<MediaCategory, string[]>;
+}) {
+  const { t } = useStudioI18n();
+  if (viewMode === "global") return <GlobalAssetsView searchQuery={searchQuery} />;
+  if (mediaAssets.length === 0) {
+    return <EmptyState searchQuery={searchQuery} onClearSearch={onClearSearch} />;
+  }
+  return visibleCategories.map((category) => (
+    <div key={category} className="mb-1">
+      {activeFilter === "all" && (
+        <div className="flex items-center gap-2 px-4 py-2 border-t border-panel-border">
+          <h3 className="text-[12px] font-semibold text-panel-text-1">{t(`assets.${category}`)}</h3>
+          <span className="text-[11px] text-panel-text-5">{categorized[category].length}</span>
+        </div>
+      )}
+      <AssetsCategoryItems category={category} assets={categorized[category]} {...itemProps} />
+    </div>
+  ));
+}
+
+function AssetsCategoryItems({
+  category,
+  assets,
+  projectId,
+  usedPaths,
+  manifest,
+  onCopy,
+  copyFeedback,
+  onDelete,
+  onRename,
+  onAddAssetToTimeline,
+}: Pick<AssetsTabProps, "projectId" | "onDelete" | "onRename" | "onAddAssetToTimeline"> & {
+  category: MediaCategory;
+  assets: string[];
+  usedPaths: Set<string>;
+  manifest: Map<
+    string,
+    { description?: string; duration?: number; width?: number; height?: number }
+  >;
+  onCopy: (path: string) => void;
+  copyFeedback: CopyFeedback;
+}) {
+  if (category === "audio") {
+    return assets.map((a) => (
+      <AudioRow
+        key={a}
+        projectId={projectId}
+        asset={a}
+        used={usedPaths.has(a)}
+        meta={manifest.get(a)}
+        onCopy={onCopy}
+        copyFeedback={copyFeedback}
+        onDelete={onDelete}
+        onRename={onRename}
+        onAddAssetToTimeline={onAddAssetToTimeline}
+      />
+    ));
+  }
+  if (category === "fonts") {
+    return assets.map((a) => (
+      <FontRow
+        key={a}
+        asset={a}
+        used={usedPaths.has(a)}
+        onCopy={onCopy}
+        copyFeedback={copyFeedback}
+        onDelete={onDelete}
+        onRename={onRename}
+        onAddAssetToTimeline={onAddAssetToTimeline}
+      />
+    ));
+  }
+  return (
+    <div className="grid grid-cols-2 gap-1 px-2 pb-1">
+      {assets.map((a) => (
+        <AssetCard
+          key={a}
+          projectId={projectId}
+          asset={a}
+          used={usedPaths.has(a)}
+          duration={manifest.get(a)?.duration}
+          onCopy={onCopy}
+          copyFeedback={copyFeedback}
+          onDelete={onDelete}
+          onRename={onRename}
+          onAddAssetToTimeline={onAddAssetToTimeline}
+        />
+      ))}
+    </div>
+  );
+}
