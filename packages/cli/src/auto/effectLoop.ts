@@ -318,7 +318,7 @@ export async function keptBest(
   best: { faults: number; back: () => Promise<void> } | null,
   faults: number,
 ): Promise<Looped> {
-  if (!best || !(out.ended === "skip" || out.ended === "failed" || faults > best.faults))
+  if (!best || out.ended === "skip" || !(out.ended === "failed" || faults > best.faults))
     return out;
   await best.back();
   out.rounds.push({ action: "kept", result: `the version with ${best.faults} faults put back` });

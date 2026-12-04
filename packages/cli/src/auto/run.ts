@@ -21,7 +21,6 @@ import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
 
-const PASSED = "its fit passed on it";
 import type { Mailbox } from "./mailbox.js";
 import { cutOutOf } from "./plan.js";
 import { momentsOf, PICKED_FILE, pickedOf } from "./pick.js";
@@ -38,6 +37,8 @@ import {
   planned,
 } from "./steps.js";
 import type { Work } from "./work.js";
+
+const PASSED = "its fit passed on it";
 
 export type Event =
   | {
@@ -244,7 +245,7 @@ async function runSteps(
         const live = placing.placed[0]?.p;
         if (!looping || !live || first.action === "skip" || first.action === "done") return;
         await cutoutLanded.get(live.id);
-        if (noCutout.some((one) => one.id === live.id)) return;
+        if (noCutout.some((one) => one.id === live.id) || left.has(live.id)) return;
         const started = await work.startedAt(`loop ${live.id}`);
         const book = await bookOf(work, live);
         const looped = await work.timed(`loop ${live.id}`, () =>

@@ -8,6 +8,7 @@ import { onGrid } from "./grid.js";
 import { nextPicks } from "./nextPick.js";
 import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
+import { ridesFingers } from "./said.js";
 import type { Word } from "./words.js";
 
 const KEY_WORDS = 3;
@@ -151,7 +152,13 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       const twice = rows.some(
         (r) => r.effect === row.effect && Math.abs(Number(r.start) - from) < again,
       );
-      return row.effect !== one.effect && !twice && to <= closes + 1e-3 && !fingers(e, from, to);
+      return (
+        row.effect !== one.effect &&
+        !twice &&
+        to <= closes + 1e-3 &&
+        !ridesFingers(e) &&
+        !isKind(e.id, TAKEOVERS)
+      );
     });
     drop(instead ? `${why}; ${String(instead.effect)} in its place` : why);
     if (instead) rows.push({ ...instead, ...(one.point === true ? { point: true } : {}) });

@@ -97,15 +97,57 @@ it("fills an empty stretch with the pick's effect for it before any title, and n
   expect(added).not.toContain("flash-title");
 });
 
-it("puts back the version with the fewest faults when a loop passes on it, fails, or ends worse", async () => {
+it("puts back the version with the fewest faults when a loop fails or ends worse, and lets a pass take it off", async () => {
   let back = 0;
   const best = { faults: 0, back: async () => void (back += 1) };
   const out = (ended: Looped["ended"]): Looped => ({ id: "p269", rounds: [], ended });
-  expect((await keptBest(out("skip"), best, 3)).ended).toBe("kept");
+  expect((await keptBest(out("skip"), best, 3)).ended).toBe("skip");
   expect((await keptBest(out("failed"), best, Number.NaN)).ended).toBe("kept");
   expect((await keptBest(out("rounds"), best, 2)).ended).toBe("kept");
   expect((await keptBest(out("rounds"), best, Number.NaN)).ended).toBe("rounds");
   expect((await keptBest(out("done"), best, 0)).ended).toBe("done");
   expect((await keptBest(out("skip"), null, 3)).ended).toBe("skip");
-  expect(back).toBe(3);
+  expect(back).toBe(2);
+});
+
+it("never stands in a finger effect for one dropped, and the fill gives a title instead", () => {
+  const finger = (id: string) =>
+    ({ ...effect(id, 1.5, 3), meta: { follows: { a: { of: "index" } } } }) as unknown as Effect;
+  const hands = new Map([
+    ...allowed,
+    ["finger-count", finger("finger-count")],
+    ["finger-wave", finger("finger-wave")],
+  ]);
+  const handMoments = [
+    { at: "36.8-39.0", says: "eleven", ids: ["finger-count", "finger-wave", "glass-chart"] },
+  ];
+  const { given } = mended(
+    { placements: [{ effect: "finger-count", start: 36.8, end: 39 }] },
+    {
+      allowed: hands,
+      words: [],
+      seconds: 72,
+      most: 12,
+      again: 60,
+      fingers: (e) => e.id === "finger-count",
+      shots: [],
+      moments: handMoments,
+    },
+  );
+  expect((given.placements as { effect: string }[]).map((r) => r.effect)).toEqual(["glass-chart"]);
+  const words = Array.from({ length: 72 }, (_, k) => ({ text: `w${k}`, start: k, end: k + 0.5 }));
+  const { given: right } = filledPlan(
+    { key: [[38, 38]], placements: [] },
+    {
+      allowed: new Map([...hands, ["flash-title", effect("flash-title", 1.5, 2)]]),
+      words,
+      seconds: 72,
+      shots: [],
+      shown: ["flash-title"],
+      moments: [{ at: "36.8-39.0", says: "eleven", ids: ["finger-count"] }],
+    },
+  );
+  expect((right.placements as { effect: string }[]).map((r) => r.effect)).not.toContain(
+    "finger-count",
+  );
 });

@@ -15,7 +15,7 @@ export const spansOf = (at: string): Span[] =>
     return found ? [{ start: Number(found[1]), end: Number(found[2]) }] : [];
   });
 
-const overlaps = (a: Span, b: Span) => a.start < b.end - 1e-3 && b.start < a.end - 1e-3;
+export const overlaps = (a: Span, b: Span) => a.start < b.end - 1e-3 && b.start < a.end - 1e-3;
 
 /** The pick's effects for the seconds of `at`, in its order, each on its moment's seconds within its own lengths and
  * inside `free`; only those `ok` takes. */

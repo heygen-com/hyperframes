@@ -100,7 +100,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       clip.seconds,
       kept,
       new Set(
-        listOf(given.placements)
+        listOf(capped.given.placements)
           .filter(isObject)
           .map((r) => String(r.effect)),
       ),

@@ -7,8 +7,9 @@ import { onGrid } from "./grid.js";
 import { nextPicks } from "./nextPick.js";
 import type { Moment } from "./pick.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
-import { type Effect, isKind, TITLES } from "./library.js";
+import { type Effect, isKind, TAKEOVERS, TITLES } from "./library.js";
 import { AGAIN_SECONDS, EMPTY_SECONDS, emptied } from "./plan.js";
+import { ridesFingers } from "./said.js";
 import { CARD_MOST, coversPerson } from "./scene.js";
 import type { Word } from "./words.js";
 
@@ -155,6 +156,8 @@ function pickedFor(
     fill.allowed,
     (r, e) =>
       !used.has(e.id) &&
+      !ridesFingers(e) &&
+      !isKind(e.id, TAKEOVERS) &&
       (cutouts || !e.slots.includes("main_matte")) &&
       !(from < 1e-3 && Number(r.start) > OPENS_BY) &&
       beforeCut(Number(r.start), Number(r.end), e.min, fill.shots) === Number(r.end),
