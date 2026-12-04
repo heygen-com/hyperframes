@@ -83,7 +83,7 @@ jobs:
               - "packages/engine/**"
               - "Dockerfile*"
               - ".github/workflows/regression.yml"
-              - ".github/actions/docker-mirror/**"
+              - ".github/actions/buildkit-builder/**"
       # Bin-pack the shard matrix from recorded per-fixture timings rather than
       # a hand-written list. Fails if any fixture on disk is neither scheduled
       # nor explicitly excluded, so a new fixture cannot silently never run.
@@ -136,8 +136,8 @@ jobs:
             fi
           done
 
-      - name: Docker builds through Google's mirror
-        uses: ./.github/actions/docker-mirror
+      - name: Set up Docker Buildx
+        uses: ./.github/actions/buildkit-builder
 
       - name: Build test Docker image (cached)
         # Normal duration is ~3 min; a bun install that errors and hangs

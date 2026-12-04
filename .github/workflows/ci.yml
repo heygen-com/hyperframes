@@ -211,7 +211,7 @@ jobs:
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
-              - ".github/actions/docker-mirror/**"
+              - ".github/actions/buildkit-builder/**"
       # Only what the edit accuracy bench runs: the Studio it drives, the preview server the CLI hosts it from,
       # and the engine and producer modules it captures frames with (the import closure of browserManager,
       # frameCapture and both fileServers). Encoders, renders and other CLI commands are not on its path.
@@ -313,7 +313,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
-      - uses: ./.github/actions/docker-mirror
+      - uses: ./.github/actions/buildkit-builder
       - name: Build BeginFrame contract image
         # A hung bun install (Dockerfile.test, run 35468046055) would
         # otherwise eat the whole job timeout instead of failing at this step.

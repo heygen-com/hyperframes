@@ -30,8 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Docker builds through Google's mirror
-        uses: ./.github/actions/docker-mirror
+      - name: Set up Docker Buildx
+        uses: ./.github/actions/buildkit-builder
 
       - name: Build test Docker image (cached)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
