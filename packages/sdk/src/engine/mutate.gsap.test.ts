@@ -998,6 +998,30 @@ window.__timelines["t"] = tl;`;
     expect(code(validateOp(parsed(), { type: "convertToKeyframes", animationId: id }))).toBe(
       "E_TWEEN_NOT_EDITABLE",
     );
+    const keyframes = [
+      { percentage: 0, properties: { x: 0 } },
+      { percentage: 100, properties: { x: 100 } },
+    ];
+    const replace = {
+      type: "replaceWithKeyframes",
+      animationId: id,
+      targetSelector: '[data-hf-id="hf-hero"]',
+      position: 0,
+      duration: 2,
+      keyframes,
+    } as const;
+    expect(code(validateOp(parsed(), replace))).toBe("E_TWEEN_NOT_EDITABLE");
+    const materialize = { type: "materializeKeyframes", animationId: id, keyframes } as const;
+    expect(code(validateOp(parsed(), materialize))).toBe("E_TWEEN_NOT_EDITABLE");
+    const unroll = {
+      type: "unrollDynamicAnimations",
+      animationId: id,
+      elements: [{ selector: "#a", keyframes }],
+    } as const;
+    expect(code(validateOp(parsed(), unroll))).toBe("E_TWEEN_NOT_EDITABLE");
+    for (const op of [replace, materialize, unroll]) {
+      expect(applyOp(parsed(), op)).toEqual({ forward: [], inverse: [] });
+    }
     const values = {
       type: "setGsapTween",
       animationId: id,

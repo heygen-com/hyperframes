@@ -267,6 +267,10 @@ function applyGsapWithKeyframesOp(parsed: ParsedDocument, op: EditOp): MutationR
 }
 
 function applyGsapOp(parsed: ParsedDocument, op: EditOp): MutationResult | undefined {
+  return memberEditRefusal(parsed, op) ? EMPTY : applyCheckedGsapOp(parsed, op);
+}
+
+function applyCheckedGsapOp(parsed: ParsedDocument, op: EditOp): MutationResult | undefined {
   const kf = applyGsapKeyframeOp(parsed, op);
   if (kf !== undefined) return kf;
   const arc = applyArcPathOp(parsed, op);
@@ -1754,6 +1758,31 @@ function gsapTweenNotEditable(parsed: ParsedDocument, animationId: string): CanR
     : null;
 }
 
+const MEMBER_EDIT_OPS = new Set<EditOp["type"]>([
+  "setGsapKeyframe",
+  "addGsapKeyframe",
+  "removeGsapKeyframe",
+  "removeGsapProperty",
+  "removeAllKeyframes",
+  "convertToKeyframes",
+  "splitIntoPropertyGroups",
+  "setArcPath",
+  "removeArcPath",
+  "updateArcSegment",
+  "replaceWithKeyframes",
+  "materializeKeyframes",
+  "unrollDynamicAnimations",
+]);
+
+/** The one check every op that rebuilds, removes or copies a tween's members passes, in validation and in apply. */
+function memberEditRefusal(parsed: ParsedDocument, op: EditOp): CanResult | null {
+  const setsValues =
+    op.type === "setGsapTween" &&
+    Boolean(op.properties.properties ?? op.properties.toProperties ?? op.properties.fromProperties);
+  if (!setsValues && !MEMBER_EDIT_OPS.has(op.type)) return null;
+  return gsapTweenNotEditable(parsed, (op as { animationId: string }).animationId);
+}
+
 /** Validate updateArcSegment: the tween must have an enabled arc with that segment. */
 function validateArcSegment(
   parsed: ParsedDocument,
@@ -1781,6 +1810,8 @@ export function validateOp(
   op: EditOp,
   externalRefs?: HoldsCompositionRootOptions,
 ): CanResult {
+  const refusal = memberEditRefusal(parsed, op);
+  if (refusal) return refusal;
   switch (op.type) {
     case "setStyle":
     case "setText":
@@ -1939,18 +1970,8 @@ export function validateOp(
         );
       return CAN_OK;
     }
+    case "setGsapTween":
     case "removeGsapTween":
-      return gsapScriptMissing(parsed) ?? gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
-    case "setGsapTween": {
-      const { properties, toProperties, fromProperties } = op.properties;
-      const rebuilds = properties ?? toProperties ?? fromProperties;
-      return (
-        gsapScriptMissing(parsed) ??
-        gsapAnimationMissing(parsed, op.animationId) ??
-        (rebuilds ? gsapTweenNotEditable(parsed, op.animationId) : null) ??
-        CAN_OK
-      );
-    }
     case "setGsapKeyframe":
     case "addGsapKeyframe":
     case "removeGsapKeyframe":
@@ -1960,17 +1981,11 @@ export function validateOp(
     case "splitIntoPropertyGroups":
     case "setArcPath":
     case "removeArcPath":
-      return (
-        gsapScriptMissing(parsed) ??
-        gsapAnimationMissing(parsed, op.animationId) ??
-        gsapTweenNotEditable(parsed, op.animationId) ??
-        CAN_OK
-      );
+      return gsapScriptMissing(parsed) ?? gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
     case "updateArcSegment":
       return (
         gsapScriptMissing(parsed) ??
         gsapAnimationMissing(parsed, op.animationId) ??
-        gsapTweenNotEditable(parsed, op.animationId) ??
         validateArcSegment(parsed, op)
       );
     case "splitAnimations":

@@ -92,6 +92,7 @@ import {
   syncPositionHoldsBeforeKeyframes,
   trimTrailingKeyframeSpans,
   clipQueryRoot,
+  isTweenEditable,
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import {
   removeElementFromHtml,
@@ -1383,12 +1384,52 @@ const HOLD_SYNC_MUTATION_TYPES = new Set<string>([
   "delete-all-for-selector",
 ]);
 
+// Edits that rebuild, remove or copy a tween's members; a computed key or a method there could be lost or changed.
+const MEMBER_EDIT_MUTATION_TYPES = new Set<string>([
+  "update-property",
+  "add-property",
+  "update-properties",
+  "update-from-property",
+  "add-from-property",
+  "remove-property",
+  "remove-from-property",
+  "add-keyframe",
+  "remove-keyframe",
+  "move-keyframe",
+  "resize-keyframed-tween",
+  "update-keyframe",
+  "convert-to-keyframes",
+  "remove-all-keyframes",
+  "materialize-keyframes",
+  "set-arc-path",
+  "update-arc-segment",
+  "update-motion-path-point",
+  "add-motion-path-point",
+  "remove-motion-path-point",
+  "remove-arc-path",
+  "replace-with-keyframes",
+  "split-into-property-groups",
+]);
+
 async function executeGsapMutation(
   body: GsapMutationRequest,
   block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
   respond: (data: unknown, status?: number) => Response,
   writer: "recast" | "acorn",
 ): Promise<GsapMutationResult | Response> {
+  if (
+    MEMBER_EDIT_MUTATION_TYPES.has(body.type) &&
+    "animationId" in body &&
+    !isTweenEditable(block.scriptText, body.animationId)
+  ) {
+    return respond(
+      {
+        error:
+          "The editor can't edit this animation: it has a computed key or a method. Edit it in the script.",
+      },
+      400,
+    );
+  }
   // Keep writer selection explicit at the route boundary so a batch cannot
   // switch implementations between operations.
   if (writer === "recast") {

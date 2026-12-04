@@ -144,3 +144,30 @@ describe("an edit at the playhead rewrites its tween where it stands", () => {
     expect(calls(html).indexOf(edited)).toBe(calls(script).findIndex((l) => l.includes('"#a"')));
   });
 });
+
+describe("an edit the writer can't make safely", () => {
+  it("refuses keyframe replacement on a tween with a computed callback, leaving the file and every start as they were", async () => {
+    const script = `tl.to("#a", { x: 100, ["onComplete"]: () => done(), duration: 1 }, 0);\ntl.to("#b", { y: 50, duration: 1 }, ">");`;
+    const hono = app(script);
+    const before = await animations(hono);
+    const edited = before.find((a) => a.targetSelector === "#a")!;
+    const res = await hono.request("http://localhost/projects/demo/gsap-mutations/comp.html", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "replace-with-keyframes",
+        animationId: edited.id,
+        targetSelector: "#a",
+        position: 0,
+        duration: 1,
+        keyframes: [
+          { percentage: 0, properties: { x: 0 } },
+          { percentage: 100, properties: { x: 100 } },
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/can't edit/);
+    expect(await animations(hono)).toEqual(before);
+  });
+});

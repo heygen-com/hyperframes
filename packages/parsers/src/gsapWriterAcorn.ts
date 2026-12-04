@@ -120,14 +120,24 @@ function isObjectProperty(prop: Node): boolean {
 /** A computed key or a method: rebuilding, removing or copying members could lose it, misread it or break it. */
 export function hasComputedKeyOrMethod(call: TweenCallInfo): boolean {
   const opaque = (node: Node): boolean =>
-    (node?.properties ?? []).some(
-      (p: Node) =>
-        p.computed ||
-        p.method ||
-        (p.kind !== undefined && p.kind !== "init") ||
-        (isObjectProperty(p) && opaque(p.value)),
-    );
+    node?.type === "ArrayExpression"
+      ? (node.elements ?? []).some(opaque)
+      : (node?.properties ?? []).some(
+          (p: Node) =>
+            p.computed ||
+            p.method ||
+            (p.kind !== undefined && p.kind !== "init") ||
+            (isObjectProperty(p) && opaque(p.value)),
+        );
   return opaque(call.varsArg) || opaque(call.fromArg);
+}
+
+/** Whether member edits may touch this tween; an id no tween has is left to the edit's own not-found answer. */
+export function isTweenEditable(script: string, animationId: string): boolean {
+  const call = parseGsapScriptAcornForWrite(script)?.located.find(
+    (l) => l.id === animationId,
+  )?.call;
+  return !call || !hasComputedKeyOrMethod(call);
 }
 
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
@@ -2611,7 +2621,7 @@ function updateAnimationSelectorInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target) return script;
   const selectorArg = target.call.node.arguments?.[0];
   if (!selectorArg) return script;
   const ms = new MagicString(script);
@@ -3258,7 +3268,7 @@ export function unrollDynamicAnimations(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target) return script;
+  if (!target || hasComputedKeyOrMethod(target.call)) return script;
 
   const ms = new MagicString(script);
   const loopNode = findEnclosingLoopNode(target.call.ancestors);

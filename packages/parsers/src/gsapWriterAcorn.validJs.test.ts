@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
+import { parseGsapScriptAcorn, parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
 import {
   addKeyframeToScript,
   addLabelToScript,
@@ -15,6 +15,7 @@ import {
   setArcPathInScript,
   splitAnimationsInScript,
   splitIntoPropertyGroupsFromScript,
+  unrollDynamicAnimations,
   updateArcSegmentInScript,
   updateMotionPathPointInScript,
   addMotionPathPointInScript,
@@ -474,6 +475,52 @@ describe("GSAP writer keeps valid timelines valid", () => {
       expect(onlyTween(script).arcPath?.enabled).toBe(true);
       expect(edit(script, onlyTween(script).id)).toBe(script);
     });
+  });
+
+  it.each([
+    [
+      "a computed key",
+      `const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, duration: 1 }, 3);`,
+    ],
+    ["a method", `tl.to("#a", { x: 100, onUpdate() { go(); }, duration: 1 }, 3);`],
+    [
+      "keyframes beside a computed key",
+      `const pick = () => "opacity";\ntl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { x: 100 } }, [pick()]: 0.35, duration: 1 }, 3);`,
+    ],
+  ])(
+    "moves a tween with %s wholly after the cut to the new clip, selector only",
+    (_label, tween) => {
+      const script = timeline + tween;
+      const split = {
+        originalId: "a",
+        newId: "b",
+        splitTime: 2,
+        elementStart: 0,
+        elementDuration: 4,
+      };
+      const out = splitAnimationsInScript(script, split);
+      expect(out.skippedSelectors).toEqual([]);
+      expect(out.script).toContain(tween.replace(`"#a"`, `"#b"`));
+    },
+  );
+
+  it("declines to move a path point when a waypoint holds a computed key", () => {
+    const script = `${timeline}const k = "x";\ntl.to("#a", { motionPath: { path: [{ x: 0, y: 0 }, { x: 50, y: 20 }, { x: 100, y: 50, [k]: 250 }] }, duration: 2 }, 0);`;
+    expect(onlyTween(script).arcPath?.enabled).toBe(true);
+    expect(updateMotionPathPointInScript(script, onlyTween(script).id, 0, { x: 5, y: 5 })).toBe(
+      script,
+    );
+  });
+
+  it("declines to unroll a looped tween whose vars hold a computed callback", () => {
+    const script = `${timeline}for (let i = 0; i < 2; i++) {\n  tl.to(items[i], { opacity: 1, ["onComplete"]: () => done(i), duration: 1 }, 0);\n}`;
+    const id = parseGsapScriptAcornForWrite(script)!.located[0]!.id;
+    const keyframes = [
+      { percentage: 0, properties: { opacity: 0 } },
+      { percentage: 100, properties: { opacity: 1 } },
+    ];
+    const elements = ["#a", "#b"].map((selector) => ({ selector, keyframes }));
+    expect(unrollDynamicAnimations(script, id, elements)).toBe(script);
   });
 
   it("gives a tween in a called helper one id and its string-literal keys on read and write", () => {
