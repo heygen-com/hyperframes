@@ -4,7 +4,12 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+  const mocked = {
+    ...actual,
+    renameSync: vi.fn(actual.renameSync),
+    readFileSync: vi.fn(actual.readFileSync),
+  };
+  return { ...mocked, default: mocked };
 });
 
 import * as fs from "node:fs";
@@ -64,22 +69,27 @@ function fixture(name: string, onError?: (error: Error) => void) {
         operations: [{ type: "inline-style", property: "color", value: color }],
       }),
     });
-  const cut = (version: string) =>
+  const cutFiles = (versions: Record<string, string>) =>
     app.request("http://localhost/projects/demo/file-mutations/split-batch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         transactionToken: "cut",
-        files: [
-          {
-            path: name,
-            expectedVersion: version,
-            targets: [{ target: { id: "a" }, splitTime: 2, elementStart: 0, elementDuration: 4 }],
-          },
-        ],
+        files: Object.entries(versions).map(([path, expectedVersion]) => ({
+          path,
+          expectedVersion,
+          targets: [{ target: { id: "a" }, splitTime: 2, elementStart: 0, elementDuration: 4 }],
+        })),
       }),
     });
-  return { file, get, put, remove, patch, cut };
+  const cut = (version: string) => cutFiles({ [name]: version });
+  const cutOne = () =>
+    app.request(`http://localhost/projects/demo/file-mutations/split-element/${name}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: { id: "a" }, splitTime: 2, newId: "a-2" }),
+    });
+  return { project, file, get, put, remove, patch, cut, cutFiles, cutOne };
 }
 
 const answered = async (response: Response) => ({
@@ -114,6 +124,45 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       writeFileSync(file, before);
       chmodSync(file, 0o444);
       cleanups.push(() => chmodSync(file, 0o644));
+      const answer = await cut(fileContentVersion(before));
+      expect([answer.status, await answer.json()]).toEqual([
+        403,
+        {
+          error: "permission denied",
+          why: "permission",
+          outcome: "aborted-restored",
+          conflicts: [],
+          path: "readonly.html",
+        },
+      ]);
+      expect(readFileSync(file, "utf8")).toBe(before);
+    });
+
+    it("answers a cut of one element in a file it may not open 403 permission, not 404", async () => {
+      const { file, cutOne } = fixture("locked.html");
+      chmodSync(file, 0o000);
+      expect(await answered(await cutOne())).toEqual({ status: 403, why: "permission" });
+    });
+
+    it("answers a delete 403 permission when the backup folder refuses the copy", async () => {
+      const { project, file, remove } = fixture("held.html");
+      writeFileSync(file, '<div id="keep">kept</div><p id="gone">tag</p>');
+      const backups = join(project, ".hyperframes", "backup");
+      mkdirSync(backups, { recursive: true });
+      chmodSync(backups, 0o555);
+      cleanups.push(() => chmodSync(backups, 0o755));
+      expect(await answered(await remove("gone"))).toEqual({ status: 403, why: "permission" });
+      expect(readFileSync(file, "utf8")).toContain("tag");
+    });
+
+    it("answers a cut 403 permission when the backup folder refuses the copy", async () => {
+      const { project, file, cut } = fixture("held.html");
+      const before = '<div id="a" data-start="0" data-duration="4">A</div>';
+      writeFileSync(file, before);
+      const backups = join(project, ".hyperframes", "backup");
+      mkdirSync(backups, { recursive: true });
+      chmodSync(backups, 0o555);
+      cleanups.push(() => chmodSync(backups, 0o755));
       expect(await answered(await cut(fileContentVersion(before)))).toEqual({
         status: 403,
         why: "permission",
@@ -195,6 +244,27 @@ function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
   });
 }
 
+/** Windows refusing every read of `file` for `ms`, as a scanner holding it open does. */
+function holdReadFor(file: string, ms: number) {
+  const platform = process.platform;
+  const realReadFileSync = vi.mocked(fs.readFileSync).getMockImplementation()!;
+  const releaseAt = Date.now() + ms;
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  vi.mocked(fs.readFileSync).mockImplementation(((
+    path: fs.PathOrFileDescriptor,
+    options?: never,
+  ) => {
+    if (path === file && Date.now() < releaseAt) {
+      throw Object.assign(new Error("EBUSY: the file is held"), { code: "EBUSY", path });
+    }
+    return realReadFileSync(path, options);
+  }) as typeof fs.readFileSync);
+  cleanups.push(() => {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    vi.mocked(fs.readFileSync).mockImplementation(realReadFileSync);
+  });
+}
+
 /** The most rename attempts onto `file` in one event-loop turn while `work` ran. A retry that blocks the process makes
  * every attempt in the same turn, however it sleeps; a busy machine only spaces the turns out. */
 async function mostAttemptsInOneTurn(file: string, work: () => Promise<unknown>) {
@@ -245,6 +315,38 @@ describe("an element edit while Windows briefly holds the file", () => {
     expect((await cut(fileContentVersion(before))).status).toBe(200);
     expect(readFileSync(file, "utf8").match(/data-duration/g)).toHaveLength(2);
   }, 10_000);
+
+  it("still cuts when Windows holds the file's read briefly", async () => {
+    const { file, cut } = fixture("held.html");
+    const before = '<div id="a" data-start="0" data-duration="4">A</div>';
+    writeFileSync(file, before);
+    holdReadFor(file, 200);
+    expect((await cut(fileContentVersion(before))).status).toBe(200);
+  }, 10_000);
+
+  it("answers a cut it could not fully undo 409 with its conflicts, and does not replay it", async () => {
+    const { project, file, cutFiles } = fixture("first.html");
+    const before = '<div id="a" data-start="0" data-duration="4">A</div>';
+    const second = join(project, "second.html");
+    writeFileSync(file, before);
+    writeFileSync(second, before);
+    holdFor(second, 60_000);
+    const held = vi.mocked(fs.renameSync).getMockImplementation()!;
+    let firstWrites = 0;
+    vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+      if (to === file && ++firstWrites > 1) {
+        throw Object.assign(new Error("EBUSY: the file is held"), { code: "EBUSY" });
+      }
+      return held(from, to);
+    });
+    const version = fileContentVersion(before);
+    const answer = await cutFiles({ "first.html": version, "second.html": version });
+    expect([answer.status, await answer.json()]).toMatchObject([
+      409,
+      { outcome: "aborted-with-conflicts", conflicts: ["first.html"] },
+    ]);
+    expect(readFileSync(second, "utf8")).toBe(before);
+  }, 15_000);
 
   it("keeps a later edit to the project behind the held one, so the later edit stands", async () => {
     const { file, patch } = fixture("held.html");
