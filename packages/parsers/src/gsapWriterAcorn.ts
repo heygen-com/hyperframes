@@ -7,6 +7,7 @@
  * pretty-printer churn. Consumes ParsedGsapAcornForWrite from gsapParserAcorn.ts.
  */
 import MagicString from "magic-string";
+import * as acorn from "acorn";
 import type { ExpressionStatement } from "acorn";
 import type {
   GsapAnimation,
@@ -161,34 +162,39 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
-/** The offset of the next token at or after `pos`, past whitespace and comments. */
-function skipTrivia(source: string, pos: number): number {
-  let i = pos;
-  for (;;) {
-    while (/\s/.test(source[i] ?? "")) i++;
-    const close = source.startsWith("//", i) ? "\n" : source.startsWith("/*", i) ? "*/" : null;
-    if (!close) return i;
-    const end = source.indexOf(close, i + 2);
-    i = end === -1 ? source.length : end + close.length;
-  }
+type TokenReader = new (
+  options: acorn.Options,
+  input: string,
+  startPos: number,
+) => Iterable<acorn.Token>;
+
+/** The tokens from `pos` on, read by Acorn, so comments and line endings end where the parser ends them. */
+function tokensFrom(source: string, pos: number): Iterable<acorn.Token> {
+  const Reader = acorn.Parser as unknown as TokenReader;
+  return new Reader({ ecmaVersion: "latest", sourceType: "script" }, source, pos);
+}
+
+function firstTokenFrom(source: string, pos: number): acorn.Token | undefined {
+  for (const token of tokensFrom(source, pos)) return token;
+  return undefined;
 }
 
 /**
- * Remove a property from a properties array, handling its comma.
- * `editableProps` must be the isObjectProperty-filtered subset in source order.
+ * Remove a member of an object or array, handling its comma.
+ * `siblings` is every member of that object or array, spreads included, in source order.
  */
-function removeProp(ms: MagicString, propNode: Node, editableProps: Node[]): void {
-  const idx = editableProps.indexOf(propNode);
+function removeProp(ms: MagicString, propNode: Node, siblings: Node[]): void {
+  const idx = siblings.indexOf(propNode);
   if (idx === -1) return;
-  if (editableProps.length === 1) {
-    const next = skipTrivia(ms.original, propNode.end);
-    ms.remove(propNode.start, ms.original[next] === "," ? next + 1 : propNode.end);
+  if (siblings.length === 1) {
+    const next = firstTokenFrom(ms.original, propNode.end);
+    ms.remove(propNode.start, next?.type === acorn.tokTypes.comma ? next.end : propNode.end);
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
-    ms.remove(editableProps[0].start, editableProps[1].start);
+    ms.remove(siblings[0].start, siblings[1].start);
   } else {
     // Non-first: remove from prev prop end to this prop end (drops leading ", ")
-    ms.remove(editableProps[idx - 1].end, propNode.end);
+    ms.remove(siblings[idx - 1].end, propNode.end);
   }
 }
 
@@ -224,6 +230,15 @@ function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
   } else ms.overwrite(prop.value.start, prop.value.end, code);
 }
 
+/** Rewrites every argument in one splice between the call's own parentheses. */
+function overwriteCallArgs(ms: MagicString, callNode: Node, args: string[]): void {
+  for (const token of tokensFrom(ms.original, callNode.callee.end)) {
+    if (token.type !== acorn.tokTypes.parenL) continue;
+    ms.overwrite(token.end, callNode.end - 1, args.join(", "));
+    return;
+  }
+}
+
 /** Appends an argument after the last one and the parentheses around it, so a trailing comma stays after it. */
 function appendCallArg(ms: MagicString, callNode: Node, code: string): void {
   const last = callNode.arguments.at(-1);
@@ -232,9 +247,9 @@ function appendCallArg(ms: MagicString, callNode: Node, code: string): void {
     return;
   }
   let at = last.end;
-  for (let i = skipTrivia(ms.original, at); i < callNode.end - 1 && ms.original[i] === ")"; ) {
-    at = i + 1;
-    i = skipTrivia(ms.original, at);
+  for (const token of tokensFrom(ms.original, at)) {
+    if (token.type !== acorn.tokTypes.parenR || token.end >= callNode.end) break;
+    at = token.end;
   }
   ms.appendRight(at, `, ${code}`);
 }
@@ -1574,8 +1589,7 @@ export function removeKeyframeFromScript(
     return ms.toString();
   }
 
-  const allProps = (kfNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
-  removeProp(ms, match.prop, allProps);
+  removeProp(ms, match.prop, kfNode.properties ?? []);
   return ms.toString();
 }
 
@@ -1701,9 +1715,8 @@ export function removePropertyFromAnimation(
   if (!objNode) return script;
   const propNode = findPropertyNode(objNode, property);
   if (!propNode) return script;
-  const allProps = (objNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
   const ms = new MagicString(script);
-  removeProp(ms, propNode, allProps);
+  removeProp(ms, propNode, objNode.properties ?? []);
   return ms.toString();
 }
 
@@ -1831,31 +1844,28 @@ export function convertToKeyframesFromScript(
     if (calleeObj?.type === "Identifier") {
       ms.overwrite(calleeObj.start, calleeObj.end, parsed.timelineVar);
     }
-    const args = call.node.arguments;
-    if (args.length > 0 && args.length < 3) {
-      ms.appendLeft(args[args.length - 1].end, ", 0");
-    }
   }
 
   // set/from/fromTo all become `to`; fromTo also drops its `from` argument.
   if (call.method === "from" || call.method === "fromTo" || isSet) {
     ms.overwrite(call.node.callee.property.start, call.node.callee.property.end, "to");
   }
-  if (call.method === "fromTo" && call.fromArg) {
-    ms.remove(call.fromArg.start, call.varsArg.start);
-  }
-  overwriteVarsArg(
-    ms,
-    call,
-    buildKeyframesVarsCode(
-      animation,
-      fromProps,
-      toProps,
-      call.varsArg,
-      script,
-      isSet ? setDuration : undefined,
-    ),
+  const varsCode = buildKeyframesVarsCode(
+    animation,
+    fromProps,
+    toProps,
+    call.varsArg,
+    script,
+    isSet ? setDuration : undefined,
   );
+  const [targetArg] = call.node.arguments;
+  const position = call.positionArg
+    ? script.slice(call.positionArg.start, call.positionArg.end)
+    : isSet && animation.global
+      ? "0"
+      : null;
+  const args = [script.slice(targetArg.start, targetArg.end), varsCode];
+  overwriteCallArgs(ms, call.node, position === null ? args : [...args, position]);
 
   return ms.toString();
 }
@@ -1932,8 +1942,7 @@ export function materializeKeyframesFromScript(
 
   const eachProp = findPropertyNode(call.varsArg, "easeEach");
   if (eachProp) {
-    const allProps = (call.varsArg.properties ?? []).filter((p: Node) => isObjectProperty(p));
-    removeProp(ms, eachProp, allProps);
+    removeProp(ms, eachProp, call.varsArg.properties ?? []);
   }
 
   return ms.toString();
@@ -2265,29 +2274,33 @@ export function removeLabelFromScript(script: string, name: string): string {
  */
 function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): void {
   if (objNode?.type !== "ObjectExpression") return;
-  const allProps = (objNode.properties ?? []).filter(isObjectProperty);
-  const marked = allProps.map((p: Node) => keys.has(propKeyName(p) ?? ""));
+  const members: Node[] = objNode.properties ?? [];
+  const marked = members.map((p: Node) => isObjectProperty(p) && keys.has(propKeyName(p) ?? ""));
   let i = 0;
-  while (i < allProps.length) {
+  while (i < members.length) {
     if (!marked[i]) {
       i++;
       continue;
     }
     const blockStart = i;
-    while (i < allProps.length && marked[i]) i++;
-    ms.remove(...blockRemoveRange(allProps, blockStart, i));
+    while (i < members.length && marked[i]) i++;
+    ms.remove(...blockRemoveRange(ms.original, members, blockStart, i));
   }
 }
 
 function blockRemoveRange(
-  allProps: Node[],
+  source: string,
+  members: Node[],
   blockStart: number,
   blockEnd: number,
 ): [number, number] {
-  if (blockStart === 0 && blockEnd === allProps.length)
-    return [allProps[0].start, allProps[allProps.length - 1].end];
-  if (blockStart === 0) return [allProps[0].start, allProps[blockEnd].start];
-  return [allProps[blockStart - 1].end, allProps[blockEnd - 1].end];
+  if (blockStart === 0 && blockEnd === members.length) {
+    const end = members[members.length - 1].end;
+    const next = firstTokenFrom(source, end);
+    return [members[0].start, next?.type === acorn.tokTypes.comma ? next.end : end];
+  }
+  if (blockStart === 0) return [members[0].start, members[blockEnd].start];
+  return [members[blockStart - 1].end, members[blockEnd - 1].end];
 }
 
 // fallow-ignore-next-line complexity
@@ -2327,8 +2340,7 @@ function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   if (!mpProp) return false;
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
-    const allProps = (call.varsArg.properties ?? []).filter(isObjectProperty);
-    removeProp(ms, mpProp, allProps);
+    removeProp(ms, mpProp, call.varsArg.properties ?? []);
     return true;
   }
   // Overwrite the entire motionPath property with the recovered x/y pair — avoids
@@ -2372,9 +2384,8 @@ function enableArcPath(
   if (vars?.type !== "ObjectExpression") return false;
   // Insert motionPath right after the opening `{` (appendRight at start+1), so the
   // insertion point never touches the x/y removal ranges.
-  const editable = (vars.properties ?? []).filter(isObjectProperty);
-  const survivesRemoval = editable.some((p: Node) => {
-    const k = propKeyName(p);
+  const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
+    const k = isObjectProperty(p) ? propKeyName(p) : undefined;
     return k !== "x" && k !== "y";
   });
   const sep = survivesRemoval ? ", " : "";

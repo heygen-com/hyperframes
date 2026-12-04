@@ -3,6 +3,9 @@ import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
 import {
   addKeyframeToScript,
   addLabelToScript,
+  convertToKeyframesFromScript,
+  removePropertyFromAnimation,
+  setArcPathInScript,
   updateAnimationInScript,
 } from "./gsapWriterAcorn.js";
 
@@ -90,6 +93,70 @@ describe("GSAP writer keeps valid timelines valid", () => {
   ])("moves the label in %s to 2 under the same name", (call) => {
     expect(timelineCalls(addLabelToScript(timeline + call, "intro", 2))).toEqual([
       ["addLabel", "intro", 2],
+    ]);
+  });
+
+  it.each([
+    ["U+2028", "\u2028"],
+    ["U+2029", "\u2029"],
+    ["a bare CR", "\r"],
+  ])("moves a label whose grouping holds a line comment ended by %s", (_name, lineEnd) => {
+    const out = addLabelToScript(
+      `${timeline}tl.addLabel(("intro" // name${lineEnd}));`,
+      "intro",
+      2,
+    );
+    expect(timelineCalls(out)).toEqual([["addLabel", "intro", 2]]);
+  });
+
+  it("moves a label whose grouping holds an HTML-like comment", () => {
+    const out = addLabelToScript(`${timeline}tl.addLabel(("intro" <!-- name\n));`, "intro", 2);
+    expect(timelineCalls(out)).toEqual([["addLabel", "intro", 2]]);
+  });
+
+  it("removes the only property, its U+2028-ended comment and its trailing comma", () => {
+    const out = update(
+      `tl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { ease: "none" // c\u2028, } } }, 0);`,
+      { easeEach: "power1.in", resetKeyframeEases: true },
+    );
+    expect(timelineCalls(out)).toEqual([
+      ["to", "#a", { keyframes: { "0%": { x: 0 }, "100%": {}, easeEach: "power1.in" } }, 0],
+    ]);
+  });
+
+  it("keeps a spread that sits between the removed key and the next one", () => {
+    const script = `${timeline}const rest = { opacity: 0.5 };\ntl.to("#a", { x: 1, ...rest, y: 2 }, 0);`;
+    const out = removePropertyFromAnimation(script, onlyTween(script).id, "x");
+    expect(timelineCalls(out)).toEqual([["to", "#a", { opacity: 0.5, y: 2 }, 0]]);
+  });
+
+  it("keeps a spread between x and y when the arc path replaces them", () => {
+    const script = `${timeline}const rest = { opacity: 0.5 };\ntl.to("#a", { x: 100, ...rest, y: 50 }, 0);`;
+    const out = setArcPathInScript(script, onlyTween(script).id, {
+      enabled: true,
+      autoRotate: false,
+      segments: [],
+    });
+    const [[, , vars]] = timelineCalls(out) as [[string, string, Record<string, unknown>]];
+    expect(vars).toMatchObject({ opacity: 0.5, motionPath: expect.anything() });
+    expect(Object.keys(vars)).not.toContain("x");
+  });
+
+  it("keeps position 0 when it converts a global gsap.set to timeline keyframes", () => {
+    const script = `${timeline}gsap.set("#a", { x: 5 });`;
+    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
+    const calls = timelineCalls(out);
+    expect(calls.map(([method, target, , position]) => [method, target, position])).toEqual([
+      ["to", "#a", 0],
+    ]);
+  });
+
+  it("converts a fromTo whose from vars are in parentheses", () => {
+    const script = `${timeline}tl.fromTo("#a", ({ x: 0 }), { x: 100 }, 1);`;
+    const out = convertToKeyframesFromScript(script, onlyTween(script).id);
+    const calls = timelineCalls(out);
+    expect(calls.map(([method, target, , position]) => [method, target, position])).toEqual([
+      ["to", "#a", 1],
     ]);
   });
 
