@@ -89,8 +89,10 @@ export interface WorkerResult {
   frameStride?: number;
   durationMs: number;
   perf?: CapturePerfSummary;
-  /** Mode of the session that captured this worker's frames, on failure too; absent if it never initialised. */
+  /** Mode of this worker's session once it initialised, on failure too. */
   captureMode?: CaptureSession["captureMode"];
+  /** Mode of the frames this worker kept; absent when none landed. */
+  frameCaptureMode?: CaptureSession["captureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -989,6 +991,7 @@ async function executeWorkerTask(
   let session: CaptureSession | null = null;
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
+  let frameCaptureMode: CaptureSession["captureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -1049,12 +1052,12 @@ async function executeWorkerTask(
         await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
       }
       await initializeSession(activeSession);
+      captureMode = activeSession.captureMode;
       await onLoaded?.(activeSession);
       await preparation?.prepare(activeSession, task.workerId);
       prepared = true;
       if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
     });
-    captureMode = activeSession.captureMode;
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
     logParDebug(
@@ -1066,7 +1069,10 @@ async function executeWorkerTask(
       task,
       captureOptions,
       signal,
-      onFrameCaptured,
+      (workerId, frameIndex, landedFrame) => {
+        frameCaptureMode = activeSession.captureMode;
+        onFrameCaptured?.(workerId, frameIndex, landedFrame);
+      },
       onFrameBuffer,
       phaseTimeoutMs,
       diagnosticFor,
@@ -1086,6 +1092,7 @@ async function executeWorkerTask(
       durationMs: Date.now() - startTime,
       perf,
       captureMode,
+      frameCaptureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
@@ -1114,6 +1121,7 @@ async function executeWorkerTask(
       durationMs: Date.now() - startTime,
       perf,
       captureMode,
+      frameCaptureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
@@ -1561,7 +1569,10 @@ export async function executeParallelCapture(
       cause: representative,
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
-      capturedModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
+      sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
+      frameModes: results.flatMap((result) =>
+        result.frameCaptureMode ? [result.frameCaptureMode] : [],
+      ),
     });
   }
 

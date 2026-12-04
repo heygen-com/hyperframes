@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  ObservedCaptureModes,
   buildRenderPerfSummary,
   capturedBeyondViewport,
   roundDb,
   observedCaptureMode,
   withObservedCapture,
 } from "./perfSummary.js";
-import type { CapturePerfSummary } from "@hyperframes/engine";
+import { CaptureFailure, type CapturePerfSummary } from "@hyperframes/engine";
 import type { RenderJob } from "../renderOrchestrator.js";
 
 describe("roundDb", () => {
@@ -158,6 +159,45 @@ describe("observedCaptureMode", () => {
   it("keeps the stage's mode when no worker reported a screenshot or BeginFrame one", () => {
     expect(observedCaptureMode([perf("drawelement")], "beginframe")).toBe("beginframe");
     expect(observedCaptureMode([], "screenshot")).toBe("screenshot");
+  });
+
+  // fails without the fix: an unused screenshot session's perf relabelled a BeginFrame render.
+  it("names the recorded modes over the sessions' perf", () => {
+    expect(observedCaptureMode([perf("screenshot")], "screenshot", ["beginframe"])).toBe(
+      "beginframe",
+    );
+  });
+});
+
+describe("ObservedCaptureModes", () => {
+  it("counts a frame's mode as a session's too, and a session's alone as no frame", () => {
+    const modes = new ObservedCaptureModes();
+    modes.session("screenshot");
+    modes.frame("beginframe");
+    expect([...modes.sessions].sort()).toEqual(["beginframe", "screenshot"]);
+    expect([...modes.frames]).toEqual(["beginframe"]);
+    modes.reset();
+    expect([...modes.sessions, ...modes.frames]).toEqual([]);
+  });
+
+  it("reads a pool's modes from its results and from the failure it threw", () => {
+    const modes = new ObservedCaptureModes();
+    modes.addPool([
+      { captureMode: "screenshot" },
+      { captureMode: "beginframe", frameCaptureMode: "beginframe" },
+    ]);
+    expect([...modes.frames]).toEqual(["beginframe"]);
+    const failed = new ObservedCaptureModes();
+    failed.addPool(
+      new CaptureFailure({
+        kind: "io",
+        message: "pool failed",
+        sessionModes: ["screenshot"],
+        frameModes: [],
+      }),
+    );
+    expect([...failed.sessions]).toEqual(["screenshot"]);
+    expect([...failed.frames]).toEqual([]);
   });
 });
 

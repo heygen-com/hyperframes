@@ -222,7 +222,7 @@ import { formatCaptureFrameName } from "../utils/paths.js";
 import { findRenderHdrAutoPromotionTrigger, resolveEffectiveHdrMode } from "./render/hdrMode.js";
 import {
   buildRenderPerfSummary,
-  pushCapturedModes,
+  ObservedCaptureModes,
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withObservedCapture,
@@ -1414,8 +1414,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   dedupPerfs: CapturePerfSummary[];
   /** Mutated in place: the workers' page-error console lines, for the render's error count. */
   pageErrorLines?: string[];
-  /** Mutated in place: every mode a session captured in, failed attempts included, since their frames are kept. */
-  capturedModes?: Set<string>;
+  /** Mutated in place: failed attempts' modes too, since their frames are kept. */
+  observedModes?: ObservedCaptureModes;
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
@@ -1507,9 +1507,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
-          pushCapturedModes(workerResults, options.capturedModes);
+          options.observedModes?.addPool(workerResults);
         } catch (error) {
-          pushCapturedModes(error, options.capturedModes);
+          options.observedModes?.addPool(error);
           throw error;
         } finally {
           await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir);
@@ -3384,7 +3384,12 @@ async function executeRenderPipeline(input: {
   // the sub-timeline-wait outcome for a render that fails downstream of a
   // fail-fast (aggregated into the success-path perf summary below too).
   const dedupPerfs: CapturePerfSummary[] = [];
-  const capturedModes = new Set<string>();
+  const observedModes = new ObservedCaptureModes();
+  /** An abandoned attempt's output is gone, so its perf and modes go too. */
+  const startFreshAttempt = (): void => {
+    dedupPerfs.length = 0;
+    observedModes.reset();
+  };
   const layeredCaptureWarnings: CaptureWarning[] = [];
   const recordTransientRetryObservability = (): void => {
     const count = captureAttempts.filter((a) => a.reason === "transient-retry").length;
@@ -5473,6 +5478,7 @@ async function executeRenderPipeline(input: {
                 assertNotAborted,
                 onProgress,
                 dedupPerfs,
+                observedModes,
                 segmentFrames,
                 segmentDir,
                 workerCount: segmentedPlan.workerCount,
@@ -5536,8 +5542,7 @@ async function executeRenderPipeline(input: {
           rmSync(segmentDir, { recursive: true, force: true });
           completedSegments = new Set<number>();
           segmentManifest = emptySegmentManifest();
-          dedupPerfs.length = 0;
-          capturedModes.clear();
+          startFreshAttempt();
           capturePlan = replanAfterFailure(capturePlan, {
             kind: isVerifyError ? "draw_element_verification" : "draw_element_capture",
           });
@@ -5585,6 +5590,7 @@ async function executeRenderPipeline(input: {
           // the branch below run the render normally.
           capturePlan = replanAfterFailure(capturePlan, { kind: "streaming_unavailable" });
           syncCapturePlan();
+          startFreshAttempt();
           if (videoFrameWindow) await extractDeferredVideoFrames();
           // The stage closed every session it opened in its own finally,
           // including a reused probe. Drop the reference so the streaming
@@ -5649,7 +5655,7 @@ async function executeRenderPipeline(input: {
                 assertNotAborted,
                 onProgress,
                 dedupPerfs,
-                capturedModes,
+                observedModes,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -5760,6 +5766,7 @@ async function executeRenderPipeline(input: {
           );
           capturePlan = replanAfterFailure(capturePlan, failure);
           syncCapturePlan();
+          startFreshAttempt();
           updateCaptureObservability({
             forceScreenshot: capturePlan.forceScreenshot,
             deSelfVerifyFallback,
@@ -5924,7 +5931,7 @@ async function executeRenderPipeline(input: {
                 probeSession,
                 captureAttempts,
                 dedupPerfs,
-                capturedModes,
+                observedModes,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,
@@ -5973,8 +5980,7 @@ async function executeRenderPipeline(input: {
           rmSync(framesDir, { recursive: true, force: true });
           mkdirSync(framesDir, { recursive: true });
           resetCaptureAttemptProgress(job);
-          dedupPerfs.length = 0;
-          capturedModes.clear();
+          startFreshAttempt();
           cfg.useDrawElement = false;
           // Same shape as the streaming retry above: `runCaptureStage` was
           // passed the probe and threw before it could close it, so we must
@@ -6127,7 +6133,7 @@ async function executeRenderPipeline(input: {
     observability.checkpoint("pipeline", "artifact validated", { totalElapsedMs: totalElapsed });
     const observabilitySummary = observability.summary({
       lastBrowserConsole,
-      capture: withObservedCapture(captureObservability, dedupPerfs, capturedModes),
+      capture: withObservedCapture(captureObservability, dedupPerfs, observedModes.frames),
       initFallback: mergeWorkerInitObservability(dedupPerfs),
       extraction: extractionObservability,
       compositionHash,
@@ -6330,7 +6336,7 @@ async function executeRenderPipeline(input: {
     const failedStage = audioFailure === undefined ? job.currentStage || "pipeline" : AUDIO_STAGE;
     const observabilitySummary = observability.summary({
       lastBrowserConsole,
-      capture: withObservedCapture(captureObservability, dedupPerfs, capturedModes),
+      capture: withObservedCapture(captureObservability, dedupPerfs, observedModes.sessions),
       initFallback: mergeWorkerInitObservability(dedupPerfs),
       extraction: extractionObservability,
       compositionHash,

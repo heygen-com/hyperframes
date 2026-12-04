@@ -5,21 +5,28 @@ import { join } from "node:path";
 import { renderChunk } from "./renderChunk.js";
 
 // Entry: renderChunk on a 4-worker BeginFrame chunk that encodes while it captures. The first capture
-// reports its sessions' modes only through `capturedModes`, as a pool whose failed batch kept frames does;
+// reports its kept frames' modes only through `observedModes`, as a pool whose failed batch kept frames does;
 // the screenshot retry ends the test.
-const stage = vi.hoisted(() => ({ events: [] as string[], calls: 0, encoders: 0 }));
+const stage = vi.hoisted(() => ({
+  events: [] as string[],
+  calls: 0,
+  encoders: 0,
+  /** Kept frames in both modes, or only screenshot frames beside a BeginFrame session that wrote none. */
+  first: "mixed" as "mixed" | "unused-session",
+}));
 
 vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../render/stages/captureStage.js")>()),
   runCaptureStage: async (input: {
     plan: { forceScreenshot: boolean };
-    capturedModes?: Set<string>;
+    observedModes?: { frame: (mode: string) => void; session: (mode: string) => void };
   }) => {
     stage.calls += 1;
     stage.events.push(`capture ${stage.calls}${input.plan.forceScreenshot ? " screenshot" : ""}`);
     if (stage.calls > 1) throw STOP;
-    input.capturedModes?.add("beginframe");
-    input.capturedModes?.add("screenshot");
+    if (stage.first === "unused-session") input.observedModes?.session("beginframe");
+    else input.observedModes?.frame("beginframe");
+    input.observedModes?.frame("screenshot");
   },
 }));
 vi.mock("../render/stages/encodeStage.js", async (importOriginal) => ({
@@ -57,6 +64,7 @@ beforeEach(() => {
   stage.events = [];
   stage.calls = 0;
   stage.encoders = 0;
+  stage.first = "mixed";
   planDir = mkdtempSync(join(tmpdir(), "hf-chunk-mixed-"));
   const write = (path: string, value: unknown) =>
     writeFileSync(join(planDir, path), typeof value === "string" ? value : JSON.stringify(value));
@@ -94,4 +102,13 @@ it("stops the first encoder before the screenshot retry of a chunk whose session
     "capture 2 screenshot",
     "encoder 2 stopped",
   ]);
+});
+
+// fails without the fix: a BeginFrame session that wrote no frame made a one-mode chunk retry from scratch.
+it("keeps a chunk whose kept frames share one mode, though a session that wrote none ran another", async () => {
+  stage.first = "unused-session";
+  const render = renderChunk(planDir, 0, join(planDir, "chunk.mp4"), { maxCaptureWorkers: 4 });
+  await render.catch(() => {});
+  expect(stage.calls).toBe(1);
+  expect(stage.events).not.toContain("capture 2 screenshot");
 });
