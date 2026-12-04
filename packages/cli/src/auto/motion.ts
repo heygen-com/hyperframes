@@ -343,7 +343,7 @@ export async function measured(
     try {
       const samples = Math.max(8, Math.min(32, Math.round((end - start) * 4) + 1));
       const found = faceSummary(
-        await faceBoxes(probeVideo(clip), start, start + seconds, samples),
+        await faceBoxes(probeVideo(clip, { guarded: true }), start, start + seconds, samples),
       ).boxes;
       const faces = found.map(({ t, box }) => [
         round(t - start, 3),

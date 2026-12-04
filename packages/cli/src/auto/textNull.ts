@@ -1,8 +1,8 @@
 // Words a model left out (null, or "null" printed) show as nothing, never the template's own; no main words, no effect.
 import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
+import { defaultsOf } from "./defaults.js";
 import type { Effect } from "./library.js";
 
-export const NO_MAIN = "its main words were left out";
 const NOTHING = /^(null|undefined)?$/i;
 
 /** Whether a value shows no words: null, empty, or the words a script prints for nothing. */
@@ -45,9 +45,10 @@ export function textNulled(
   const params = objectOf(scrubbed(given.params));
   const slots = { ...given.slots };
   const inPage = (name: string) => effect.template.includes(`data-slot="${name}"`);
+  const walked = defaultsOf(effect.template) ?? {};
   for (const name of new Set([...textNames(effect), ...Object.keys(given.slots)])) {
     if (!leftOut(params[name]) && !leftOut(slots[name])) continue;
-    params[name] = "";
+    params[name] = Array.isArray(walked[name]) ? [] : "";
     delete slots[name];
     if (inPage(name)) slots[name] = "";
   }

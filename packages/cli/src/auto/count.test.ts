@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { cutoutsSpaced, MOST_CUTOUTS } from "./count.js";
+import { cutoutsSpaced, MOST_CUTOUTS, worthIn } from "./count.js";
 import type { Effect } from "./library.js";
 
 const cutting = { needs: ["subject_mask"], slots: ["main_matte"] } as unknown as Effect;
@@ -33,4 +33,21 @@ it("lets the plan's own effects take the cut-outs before a punch-in it was fille
     ...[10, 20, 30, 40].map((start) => ({ effect: "code-body", start })),
   ];
   expect(cutoutsSpaced(rows, allowed).gone).toEqual([{ effect: "punch-in", start: 5 }]);
+});
+
+it("keeps a cut-out on a line the video is about over an earlier one", () => {
+  const rows = [
+    ...[10, 20, 30, 40].map((start) => ({ effect: "code-body", start })),
+    { effect: "frame-break", start: 50, point: true },
+  ];
+  expect(cutoutsSpaced(rows, allowed).gone).toEqual([{ effect: "code-body", start: 40 }]);
+});
+
+it("ranks a row on the point above a striking one, and a striking one above a plain one", () => {
+  const worth = worthIn(allowed);
+  expect(worth({ effect: "glass-chart", point: true })).toBeGreaterThan(
+    worth({ effect: "code-body" }),
+  );
+  expect(worth({ effect: "code-body" })).toBeGreaterThan(worth({ effect: "glass-chart" }));
+  expect(worth({ effect: "punch-in" })).toBe(worth({ effect: "glass-chart" }));
 });

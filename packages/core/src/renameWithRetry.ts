@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
+import { setTimeout as wait } from "node:timers/promises";
 import { removeScratch } from "./removeScratch.js";
 
 // Windows reports EPERM/EACCES/EBUSY while antivirus or a just-exited process holds the file (clears in ms; ~1.3 s of
@@ -121,6 +122,25 @@ export function renameWithRetry(
       }
       removeScratch(from);
       return;
+    }
+  }
+}
+
+export async function publishUnlessCancelled(
+  from: string,
+  to: string,
+  options: { signal?: AbortSignal; platform?: NodeJS.Platform; rename?: typeof renameSync } = {},
+): Promise<void> {
+  const doRename = options.rename ?? renameSync;
+  const platform = options.platform ?? process.platform;
+  for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
+    try {
+      doRename(from, to);
+      return;
+    } catch (error) {
+      if (nextStep(error, attempt, {}, platform, to) !== "wait") throw error;
+      await wait(BACKOFF_MS[attempt], undefined, { signal: options.signal }).catch(() => {});
     }
   }
 }

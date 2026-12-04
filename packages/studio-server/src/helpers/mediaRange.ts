@@ -1,4 +1,4 @@
-export const MAX_OPEN_MEDIA_RANGE_BYTES = 4 * 1024 * 1024;
+export const MAX_OPEN_MEDIA_RANGE_BYTES = 1024 * 1024;
 
 const isMedia = (contentType: string): boolean => /^(audio|video)\//i.test(contentType);
 

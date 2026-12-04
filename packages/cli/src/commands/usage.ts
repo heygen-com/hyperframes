@@ -1,6 +1,5 @@
 import { terminalText } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { readHarnessUsage } from "../utils/harnessUsage.js";
 import type { Example } from "./_examples.js";
 
 export const examples: Example[] = [
@@ -23,6 +22,7 @@ export default defineCommand({
   },
   async run({ args }) {
     const harness = args.harness ?? detectHarness();
+    const { readHarnessUsage } = await import("../utils/harnessUsage.js");
     const usage = await readHarnessUsage(harness);
     if (args.json) console.log(JSON.stringify(usage));
     else if (usage.status === "unknown")
