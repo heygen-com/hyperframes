@@ -176,6 +176,8 @@ Use a higher frame rate only when the source or destination needs it. It creates
 
 The CLI uses the composition’s `data-fps` when present and otherwise defaults to 30 fps.
 
+Motion blur has no flag that turns it on. Add `data-motion-blur="on"` to the composition root and every render of it blurs; `--page-motion-blur off` renders it sharp. See [Motion Blur](/guides/motion-blur).
+
 ## 4:4:4 masters
 
 MP4 output stores colour at half resolution in each direction (4:2:0). Thin
