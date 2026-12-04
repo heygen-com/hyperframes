@@ -1024,6 +1024,72 @@ describe("assemble()", () => {
   );
 
   it.skipIf(NO_FFMPEG)(
+    "refuses a chunk with no video stream instead of publishing a short film",
+    async () => {
+      const chunks: ChunkSliceJson[] = [
+        { index: 0, startFrame: 0, endFrame: 5 },
+        { index: 1, startFrame: 5, endFrame: 10 },
+      ];
+      const planDir = buildPlanDir("mp4", chunks, 10, false);
+      const video = join(planDir, "chunk-0.mp4");
+      const audioOnly = join(planDir, "chunk-1.mp4");
+      makeMp4Chunk(video, 5);
+      makeAacAudio(audioOnly, 5 / 30);
+
+      const outputPath = join(planDir, "output.mp4");
+      await expect(assemble(planDir, [video, audioOnly], null, outputPath)).rejects.toThrow(
+        "could not read chunk 1's colour tags: it has no video stream",
+      );
+      expect(existsSync(outputPath)).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG || process.platform === "win32")(
+    "stops reading chunks once two finished ones prove a colour mismatch",
+    async () => {
+      const chunks: ChunkSliceJson[] = Array.from({ length: 12 }, (_, index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 60, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      const bt709 = ["-colorspace:v", "bt709", "-color_primaries:v", "bt709"];
+      makeTaggedChunk(paths[0]!, 5, "webm", [
+        ...bt709,
+        "-color_trc:v",
+        "bt709",
+        "-color_range",
+        "tv",
+      ]);
+      for (const path of paths.slice(1)) makeTaggedChunk(path, 5, "webm");
+      // Chunks 0 and 1 answer at once; every later read is slow, as on a large job.
+      const launches = join(planDir, "probe-launches.txt");
+      const slowProbe = join(planDir, "slow-ffprobe.sh");
+      writeFileSync(
+        slowProbe,
+        `#!/bin/sh\necho x >> '${launches}'\ncase "$*" in *chunk-0.webm*|*chunk-1.webm*) ;; *) sleep 1 ;; esac\nexec '${FFPROBE}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const previous = process.env.HYPERFRAMES_FFPROBE_PATH;
+      process.env.HYPERFRAMES_FFPROBE_PATH = slowProbe;
+      try {
+        await expect(assemble(planDir, paths, null, join(planDir, "output.webm"))).rejects.toThrow(
+          "chunk 1 is colour-tagged",
+        );
+        // Four readers start chunks 0 to 3; a reader free before chunk 1 answers may take one more each.
+        const started = readFileSync(launches, "utf8").trim().split("\n").length;
+        expect(started).toBeLessThanOrEqual(6);
+      } finally {
+        if (previous === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
+        else process.env.HYPERFRAMES_FFPROBE_PATH = previous;
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
     "refuses a chunk that is a playlist of other files",
     async () => {
       const chunks: ChunkSliceJson[] = [

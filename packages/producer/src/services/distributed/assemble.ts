@@ -58,7 +58,6 @@ import {
   type ProbeVideoFrameInfo,
   runFfprobeJson,
 } from "../render/audioPadTrim.js";
-import { Semaphore } from "../../utils/semaphore.js";
 import { encoderFailureError } from "../render/encoderInterruption.js";
 import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { DISTRIBUTED_RENDER_CAPABILITIES, readPlanProtocolV1 } from "./planProtocol.js";
@@ -405,52 +404,58 @@ async function chunkColour(path: string, container: "mov" | "matroska", signal?:
   const args = ["-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "json"];
   args.push(...localContainerInputArgs(container), "--", path);
   const probe = await runFfprobeJson<{ streams?: Record<string, string>[] }>(args, signal);
-  const stream = probe.streams?.[0] ?? {};
+  const stream = probe.streams?.[0];
+  if (!stream) throw new Error("it has no video stream");
   return COLOUR_FIELDS.map((field) => stream[field] ?? "unknown").join(",");
 }
 
-/** A join keeps one chunk's colour tags for all, so chunks tagged differently would shift colour at the seam. */
+type ChunkColour = { colour: string } | { error: unknown };
+
+/** The lowest chunk that can't be joined: one whose colour can't be read, or that differs from chunk 0's. */
+function firstColourProblem(read: readonly (ChunkColour | undefined)[]): Error | null {
+  const first = read[0];
+  for (const [index, chunk] of read.entries()) {
+    if (chunk === undefined) return null;
+    if ("error" in chunk) {
+      const cause = chunk.error instanceof Error ? chunk.error.message : String(chunk.error);
+      return new Error(`[assemble] could not read chunk ${index}'s colour tags: ${cause}`, {
+        cause: chunk.error,
+      });
+    }
+    if (first && "colour" in first && chunk.colour !== first.colour) {
+      return new Error(
+        `[assemble] chunk ${index} is colour-tagged ${chunk.colour} but chunk 0 is ${first.colour}; ` +
+          "its worker runs another HyperFrames version. Render every chunk with the plan's version.",
+      );
+    }
+  }
+  return null;
+}
+
+/** A join keeps one chunk's colour tags for all, so chunks tagged differently would shift colour at the seam.
+ * Chunks are read in order, a few at a time, and no more start once the finished ones prove a problem. */
 async function assertChunksShareColour(
   chunkPaths: readonly string[],
   container: "mov" | "matroska",
   signal?: AbortSignal,
 ): Promise<void> {
-  const slots = new Semaphore(COLOUR_PROBES_AT_ONCE);
-  let failed = false;
-  const read = await Promise.allSettled(
-    chunkPaths.map(async (path) => {
+  const read: (ChunkColour | undefined)[] = new Array(chunkPaths.length);
+  let next = 0;
+  const reader = async () => {
+    while (next < chunkPaths.length && !firstColourProblem(read)) {
       signal?.throwIfAborted();
-      const release = await slots.acquire();
-      try {
-        signal?.throwIfAborted();
-        // Slots go out in chunk order, so a skipped chunk comes after the failure it waits behind.
-        if (failed) return null;
-        return await chunkColour(path, container, signal);
-      } catch (error) {
-        failed = true;
-        throw error;
-      } finally {
-        release();
-      }
-    }),
-  );
+      const index = next++;
+      read[index] = await chunkColour(chunkPaths[index]!, container, signal).then(
+        (colour) => ({ colour }),
+        (error: unknown) => ({ error }),
+      );
+    }
+  };
+  const readers = Math.min(COLOUR_PROBES_AT_ONCE, chunkPaths.length);
+  await Promise.allSettled(Array.from({ length: readers }, reader));
   signal?.throwIfAborted();
-  const unread = read.findIndex((result) => result.status === "rejected");
-  if (unread !== -1) {
-    const error = (read[unread] as PromiseRejectedResult).reason;
-    const cause = error instanceof Error ? error.message : String(error);
-    throw new Error(`[assemble] could not read chunk ${unread}'s colour tags: ${cause}`, {
-      cause: error,
-    });
-  }
-  const colours = read.map((result) => (result as PromiseFulfilledResult<string | null>).value);
-  const index = colours.findIndex((colour) => colour !== colours[0]);
-  if (index !== -1) {
-    throw new Error(
-      `[assemble] chunk ${index} is colour-tagged ${colours[index]} but chunk 0 is ${colours[0]}; ` +
-        "its worker runs another HyperFrames version. Render every chunk with the plan's version.",
-    );
-  }
+  const problem = firstColourProblem(read);
+  if (problem) throw problem;
 }
 
 /** What a probe of the joined file would report: the chunks' frames at the plan's rate. */
