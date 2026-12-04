@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-// The ready file is created empty and filled half a second later, as a slow disk can show it.
 const writeFileSync = fs.writeFileSync;
 fs.writeFileSync = ((path, data, options) => {
   if (String(path).endsWith("ready.json")) {
