@@ -59,6 +59,7 @@ import {
   keyframeIntervalToGopSize,
   normalizeVp9CpuUsed,
   resolveConfig,
+  resolveCaptureOverrides,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
   renameWithRetry,
@@ -962,7 +963,7 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
+  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame" | "captureOverrides">;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
@@ -977,6 +978,9 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.engineConfig.captureOverrides && {
+      captureOverrides: input.engineConfig.captureOverrides,
+    }),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
@@ -1108,8 +1112,10 @@ function resolveNonMp4EncoderTriple(
 
 /** Test-visible construction of the engine config used by distributed planning. */
 export function resolveDistributedEngineConfig(config: DistributedRenderConfig): EngineConfig {
+  const given = config.producerConfig ?? config.engineConfig ?? resolveConfig();
   return {
-    ...(config.producerConfig ?? config.engineConfig ?? resolveConfig()),
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
     browserGpuMode: "software",
     forceScreenshot: false,
     // Distributed rendering deliberately opts into deterministic BeginFrame

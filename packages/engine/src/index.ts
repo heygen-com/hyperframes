@@ -59,6 +59,7 @@ export type {
 // ── Configuration ──────────────────────────────────────────────────────────────
 export {
   resolveConfig,
+  resolveCaptureOverrides,
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,

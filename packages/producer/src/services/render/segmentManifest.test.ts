@@ -17,7 +17,7 @@ import { previewToken } from "@hyperframes/core/preview-proof";
 import { resolveConfig } from "@hyperframes/engine";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  SEGMENT_CONFIG_EFFECT,
+  SEGMENT_ENGINE_UNKEYED,
   computeSegmentPlanHash,
   hashSegmentFile,
   probeSegmentFrameCount,
@@ -53,7 +53,7 @@ const hashInput: SegmentPlanHashInput = {
   motionBlur: "",
   pageMotionBlur: undefined,
   captureQuality: 80,
-  captureConfig: segmentCaptureConfig(resolveConfig()),
+  captureConfig: segmentCaptureConfig(resolveConfig(), {}),
   forceDrawElement: false,
   forcedScreenshot: false,
 };
@@ -102,36 +102,53 @@ describe("computeSegmentPlanHash", () => {
     expect(
       computeSegmentPlanHash({
         ...hashInput,
-        captureConfig: segmentCaptureConfig(resolveConfig({ lowMemoryMode: true })),
+        captureConfig: segmentCaptureConfig(resolveConfig({ lowMemoryMode: true }), {}),
       }),
     ).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, forcedScreenshot: true })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, forceDrawElement: true })).not.toBe(a);
   });
 
-  it("keys every config setting that can change pixels, and sorts every setting the config has", () => {
+  it("keys every engine setting outside its exclude list", () => {
     const config = resolveConfig();
-    expect(Object.keys(config).filter((key) => !(key in SEGMENT_CONFIG_EFFECT))).toEqual([]);
+
     const changed = (value: unknown) =>
       typeof value === "boolean"
         ? !value
         : typeof value === "number"
           ? value + 1
           : `${String(value)}-other`;
-    for (const [key, effect] of Object.entries(SEGMENT_CONFIG_EFFECT)) {
+    for (const key of Object.keys(config)) {
       const other = { ...config, [key]: changed(config[key as keyof typeof config]) };
-      expect({ key, keyed: segmentCaptureConfig(other) !== segmentCaptureConfig(config) }).toEqual({
+      expect({
         key,
-        keyed: effect === "keyed",
+        keyed: segmentCaptureConfig(other, {}) !== segmentCaptureConfig(config, {}),
+      }).toEqual({
+        key,
+        keyed: !(key in SEGMENT_ENGINE_UNKEYED),
       });
     }
   });
 
+  it("keys every render setting outside its exclude list, so a new one is keyed by default", () => {
+    const engine = resolveConfig();
+    const render = {
+      fps: { num: 30, den: 1 },
+      quality: "high",
+      format: "mp4",
+      videoFrameFormat: "jpg",
+    };
+    const key = (changes: object) => segmentCaptureConfig(engine, { ...render, ...changes });
+    expect(key({ videoFrameFormat: "png" })).not.toBe(key({}));
+    expect(key({ aSettingAddedLater: 1 })).not.toBe(key({}));
+    expect(key({ resumeSegments: true, workers: 8 })).toBe(key({}));
+  });
+
   it("keys the drawElement root-props switch, which the config reads from the environment once", () => {
     vi.stubEnv("HF_FAST_CAPTURE_ROOT_PROPS", "false");
-    const rootPropsOff = segmentCaptureConfig(resolveConfig());
+    const rootPropsOff = segmentCaptureConfig(resolveConfig(), {});
     vi.unstubAllEnvs();
-    expect(rootPropsOff).not.toBe(segmentCaptureConfig(resolveConfig()));
+    expect(rootPropsOff).not.toBe(segmentCaptureConfig(resolveConfig(), {}));
   });
 
   it("reads no capture setting that can change pixels from the environment outside the config", () => {
@@ -167,7 +184,7 @@ describe("computeSegmentPlanHash", () => {
       ],
       // A copy of the GSAP version the page names, and the runtime path the keyed config also holds.
       ...["GSAP_VENDOR_DIR_ENV", "HYPERFRAMES_GSAP_BASE_URL", "PRODUCER_HYPERFRAME_MANIFEST_PATH"],
-      ...["WAYLAND_DISPLAY", "SystemRoot", "HYPERFRAMES_CLIENT", "name"],
+      ...["WAYLAND_DISPLAY", "SystemRoot", "HYPERFRAMES_CLIENT", "name", "NO_PROXY", "no_proxy"],
     ]);
     const packages = join(import.meta.dirname, "..", "..", "..", "..");
     const sources = ["engine/src", "producer/src/services"].flatMap((dir) =>
@@ -180,8 +197,17 @@ describe("computeSegmentPlanHash", () => {
         .filter((file) => file !== join("engine/src", "config.ts")),
     );
     const read = sources.flatMap((file) =>
-      [...readFileSync(join(packages, file), "utf8").matchAll(/process\.env(?:\.(\w+)|\[(\w+)\])/g)]
-        .map((match) => match[1] ?? match[2]!)
+      [
+        ...readFileSync(join(packages, file), "utf8").matchAll(
+          /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b/g,
+        ),
+      ]
+        .flatMap((match) =>
+          match[3] === undefined
+            ? [match[1] ?? match[2]!]
+            : match[3].split(",").map((part) => part.split(/[:=]/)[0]!.trim()),
+        )
+        .filter((name) => name !== "" && !name.startsWith("..."))
         .filter((name) => !name.startsWith("HF_TEST_") && !keepsPixels.has(name))
         .map((name) => `${file}: ${name}`),
     );

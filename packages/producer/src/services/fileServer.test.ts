@@ -406,6 +406,47 @@ describe("createFileServer", () => {
     }
   });
 
+  it.each([
+    [
+      "the environment's switch, for a server started on its own",
+      undefined,
+      ["strict-boundary", 1 / 120, 0.5],
+    ],
+    [
+      "explicit zero step and offset",
+      { strictBoundarySeek: true, seekStep: 0, seekOffsetFraction: 0 },
+      ["strict-boundary", 1 / 600, 0],
+    ],
+  ] as const)(
+    "serves the seek settings from %s",
+    async (_label, captureOverrides, [mode, step, offset]) => {
+      const before = process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+      process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = "strict-boundary";
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+      try {
+        writeEmptyIndex(projectDir);
+        const server = await createFileServer({
+          projectDir,
+          preHeadScripts: [],
+          headScripts: [],
+          captureOverrides,
+        });
+        try {
+          const html = await (await fetch(`${server.url}/index.html`)).text();
+          expect(html).toContain(`var __seekMode = ${JSON.stringify(mode)};`);
+          expect(html).toContain(`var __seekStep = ${step};`);
+          expect(html).toContain(`var __seekOffsetFraction = ${offset};`);
+        } finally {
+          server.close();
+        }
+      } finally {
+        if (before === undefined) delete process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+        else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("tells the browser not to sniff a type, so an image cannot load as a script or stylesheet", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-nosniff-"));
     try {

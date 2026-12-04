@@ -75,6 +75,7 @@ import {
   type EngineConfig,
   extractMediaMetadata,
   resolveConfig,
+  resolveCaptureOverrides,
   type ExtractionResult,
   type ExtractionPhaseBreakdown,
   type VideoFrameFormat,
@@ -3341,9 +3342,10 @@ async function executeRenderPipeline(input: {
   };
   let hdrPerf: HdrPerfCollector | undefined;
   const perfOutputPath = join(workDir, "perf-summary.json");
-  const cfg = { ...(job.config.producerConfig ?? resolveConfig()) };
+  const given = job.config.producerConfig ?? resolveConfig();
+  const cfg = { ...given, captureOverrides: resolveCaptureOverrides(given.captureOverrides) };
   // Read before any gate or fallback changes the config: the segment cache keys on what was asked for.
-  const requestedCaptureConfig = segmentCaptureConfig(cfg);
+  const requestedCaptureConfig = segmentCaptureConfig(cfg, job.config);
   const observability = new RenderObservabilityRecorder({
     pipelineStartMs: pipelineStart,
     log,
