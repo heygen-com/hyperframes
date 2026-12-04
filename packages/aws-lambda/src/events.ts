@@ -120,7 +120,7 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
-  ChunkResults: (Pick<RenderChunkLambdaResult, "CaptureMode"> &
+  ChunkResults: (Required<Pick<RenderChunkLambdaResult, "CaptureMode">> &
     Partial<
       Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "ChunkIndex" | "Attempt" | "ChunkRecordVersion">
     >)[];

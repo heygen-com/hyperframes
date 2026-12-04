@@ -279,6 +279,7 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
       "MixedCaptureModesError",
       "CHUNK_RESULTS_MISMATCH",
+      "WORKFLOW_OUTDATED",
       "ChromeBinaryUnavailableError",
     ];
 

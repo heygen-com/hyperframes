@@ -815,20 +815,22 @@ describe("handler dispatch", () => {
     expect(s3.ops.length).toBe(opsBefore);
   });
 
-  it("assembles past the mode check when an older worker's chunk result carries no mode", async () => {
-    const { s3, assemble } = await planStitched(2);
+  it("refuses, without reading a chunk, a current chunk record with no capture mode", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
     const opsBefore = s3.ops.length;
     const chunks = [
       "s3://bucket/renders/f/chunks/0000.mp4",
       "s3://bucket/renders/f/chunks/0001.mp4",
     ];
     const records = [
-      { ChunkS3Uri: chunks[0] },
-      { ChunkS3Uri: chunks[1], CaptureMode: "beginframe" as const },
+      { ChunkS3Uri: chunks[0], CaptureMode: "beginframe" as const },
+      { ChunkS3Uri: chunks[1] },
     ];
-    const refusal = await assemble(chunks, null, records).catch((error: unknown) => error);
-    expect(refusal).not.toMatchObject({ name: "MixedCaptureModesError" });
-    expect(s3.ops.length).toBeGreaterThan(opsBefore);
+    await expect(assemble(chunks, null, records)).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
   });
 
   const namedChunks = [

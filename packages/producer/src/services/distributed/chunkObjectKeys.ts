@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { CaptureMode } from "@hyperframes/engine";
 import { type DistributedFormat, PLAN_AUDIO_RELATIVE_PATH } from "./shared.js";
 
 /** The chunk record shape the workflows read; a worker reports it so a workflow can refuse an older one. */
@@ -61,11 +62,17 @@ export interface ChunkRecord {
   Attempt?: string;
   ObjectUri?: string;
   ChunkRecordVersion?: number;
+  CaptureMode?: string | null;
+}
+
+export function isCaptureMode(value: unknown): value is CaptureMode {
+  return value === "beginframe" || value === "screenshot" || value === "drawelement";
 }
 
 /**
  * The objects chunk records name, in chunk order. Throws CHUNK_RESULTS_MISMATCH when a record is out of order,
- * names nothing, comes from a worker on another chunk record version, or disagrees with URIs the caller also sent.
+ * names nothing or no capture mode, comes from a worker on another chunk record version, or disagrees with URIs
+ * the caller also sent.
  */
 export function chunkRecordUris(
   records: readonly ChunkRecord[],
@@ -75,6 +82,7 @@ export function chunkRecordUris(
 ): string[] {
   const named = records.map((record, index) => {
     if (record.ChunkRecordVersion !== CHUNK_RECORD_VERSION) return undefined;
+    if (!isCaptureMode(record.CaptureMode)) return undefined;
     if (record.ChunkIndex !== undefined && record.ChunkIndex !== index) return undefined;
     if (record.ObjectUri) return record.ObjectUri;
     if (!prefix || !record.Attempt || !/^[\w-]+$/.test(record.Attempt)) return undefined;

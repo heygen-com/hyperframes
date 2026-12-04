@@ -665,6 +665,7 @@ Resources:
                   - PLAN_ARTIFACT_DIGEST_MISMATCH
                   - MixedCaptureModesError
                   - CHUNK_RESULTS_MISMATCH
+                  - WORKFLOW_OUTDATED
                   - ChromeBinaryUnavailableError
                 MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]

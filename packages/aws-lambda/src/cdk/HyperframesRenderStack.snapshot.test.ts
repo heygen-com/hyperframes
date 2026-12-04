@@ -693,12 +693,13 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
-  it("stops retrying an assemble whose chunk records disagree and a plan whose keys would pass S3's limit, in CDK and SAM", () => {
+  it("stops retrying an assemble whose chunk records disagree or are missing, and a plan whose keys would pass S3's limit, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       const v2 = getV2TaskStates(definition);
       const assembleErrors = new Set<string>();
       collectNonRetryableErrors(v2.AssembleV2, assembleErrors);
       expect(assembleErrors.has("CHUNK_RESULTS_MISMATCH")).toBe(true);
+      expect(assembleErrors.has("WORKFLOW_OUTDATED")).toBe(true);
       const planErrors = new Set<string>();
       collectNonRetryableErrors(v2.PlanV2, planErrors);
       expect(planErrors.has("S3_KEY_TOO_LONG")).toBe(true);

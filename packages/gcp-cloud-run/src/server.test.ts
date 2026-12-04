@@ -342,13 +342,16 @@ describe("dispatch", () => {
       "a capture mode list that disagrees with the records",
       { modes: ["beginframe", "beginframe"] },
     ],
+    ["a current chunk record with no capture mode", { noMode: true }],
   ] as const)("refuses, before reading storage, %s", async (_label, change) => {
     const gcs = new FakeGcs();
     const order: readonly number[] = "order" in change ? change.order : [0, 1];
     const records = order.map((ChunkIndex, index) => ({
       ChunkIndex,
       Attempt: "AbCdEf",
-      CaptureMode: "modes" in change && index === 1 ? "screenshot" : "beginframe",
+      ...("noMode" in change && index === 1
+        ? {}
+        : { CaptureMode: "modes" in change && index === 1 ? "screenshot" : "beginframe" }),
       ChunkRecordVersion:
         index === 1 && "version" in change ? change.version : CHUNK_RECORD_VERSION,
     }));

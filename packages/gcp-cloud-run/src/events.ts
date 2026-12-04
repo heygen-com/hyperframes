@@ -94,7 +94,7 @@ export interface AssembleEvent {
   ChunkGcsUris?: string[];
   ChunkCaptureModes?: (string | null)[];
   /** Each chunk's result in chunk order; assemble names its object from the attempt under `ChunkOutputGcsPrefix`. */
-  ChunkResults: (Pick<RenderChunkResultBody, "CaptureMode"> &
+  ChunkResults: (Required<Pick<RenderChunkResultBody, "CaptureMode">> &
     Partial<Pick<RenderChunkResultBody, "ChunkIndex" | "Attempt" | "ChunkRecordVersion">>)[];
   ChunkOutputGcsPrefix?: string;
   /** Final output GCS URI (`gs://bucket/key.mp4`). */
