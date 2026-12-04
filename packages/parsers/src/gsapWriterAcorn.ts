@@ -22,13 +22,15 @@ import {
   buildMotionPathObjectCode,
   mergePercentageKeyframes,
   plainPercentKey,
-  rawValueCode,
   scriptJson,
   tweenMethodCode,
 } from "./gsapSerialize.js";
 import {
+  argRange,
   parseGsapScriptAcornForWrite,
-  scriptTokensForWrite,
+  tokensFrom,
+  valueRange,
+  wholeRange,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
 } from "./gsapParserAcorn.js";
@@ -61,7 +63,7 @@ type Node = any;
 // Object]", so keep this richer JSON fallback for that path. Keyframe values are
 // always number|string and use the shared serializeValue (recast parity).
 function valueToCode(value: unknown): string {
-  if (typeof value === "string" && value.startsWith("__raw:")) return rawValueCode(value.slice(6));
+  if (typeof value === "string" && value.startsWith("__raw:")) return value.slice(6);
   if (typeof value === "string") return scriptJson(value);
   if (typeof value === "number") return Number.isNaN(value) ? "0" : String(value);
   if (typeof value === "boolean") return String(value);
@@ -164,58 +166,14 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
-/** The parse's tokens from `pos` on: never a tokenizer started mid-script, which can misread a regex or a division. */
-function* tokensFrom(source: string, pos: number): Generator<acorn.Token> {
-  const tokens = scriptTokensForWrite(source);
-  let low = 0;
-  let high = tokens.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (tokens[mid]!.start < pos) low = mid + 1;
-    else high = mid;
-  }
-  for (let i = low; i < tokens.length; i++) yield tokens[i]!;
-}
-
 function firstTokenFrom(source: string, pos: number): acorn.Token | undefined {
   for (const token of tokensFrom(source, pos)) return token;
   return undefined;
 }
 
-/** `node`'s range with the grouping parentheses Acorn leaves out of it, within its list's `[open, close)`. */
-function wholeRange(source: string, node: Node, open: number, close: number): [number, number] {
-  const opens: number[] = [];
-  for (const token of tokensFrom(source, open)) {
-    if (token.start >= node.start) break;
-    if (token.type === acorn.tokTypes.parenL) opens.push(token.start);
-    else opens.length = 0;
-  }
-  let range: [number, number] = [node.start, node.end];
-  for (const token of tokensFrom(source, node.end)) {
-    const start = opens.pop();
-    if (start === undefined || token.type !== acorn.tokTypes.parenR || token.end > close) break;
-    range = [start, token.end];
-  }
-  return range;
-}
-
-function argRange(source: string, callNode: Node, arg: Node): [number, number] {
-  let open = callNode.end - 1;
-  for (const token of tokensFrom(source, callNode.callee.end)) {
-    if (token.type !== acorn.tokTypes.parenL) continue;
-    open = token.end;
-    break;
-  }
-  return wholeRange(source, arg, open, callNode.end - 1);
-}
-
 /** A member of an object or array literal, with its grouping parentheses. */
 function memberRange(source: string, container: Node, member: Node): [number, number] {
   return wholeRange(source, member, container.start + 1, container.end - 1);
-}
-
-function valueRange(source: string, prop: Node): [number, number] {
-  return wholeRange(source, prop.value, prop.key.end, prop.end);
 }
 
 function overwriteArg(ms: MagicString, callNode: Node, arg: Node, code: string): void {
@@ -2372,9 +2330,16 @@ function readNumericLiteralNode(v: Node): number | null {
   return null;
 }
 
+function lastSpreadIn(vars: Node): Node | undefined {
+  return (vars?.properties ?? []).findLast((p: Node) => p.type === "SpreadElement");
+}
+
 function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   const mpProp = findPropertyNode(call.varsArg, "motionPath");
   if (!mpProp) return false;
+  // A spread's own path would take over once ours is gone; an empty one is GSAP's no-op path.
+  const lastSpread = lastSpreadIn(call.varsArg);
+  if (lastSpread) ms.appendLeft(lastSpread.end, ", motionPath: { path: [] }");
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
     removeProp(ms, mpProp, call.varsArg);
@@ -2419,19 +2384,20 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // After the last spread, so the new path wins over one inside it; else on the `{`, where no x/y removal reaches.
-  const lastSpread = (vars.properties ?? []).findLast((p: Node) => p.type === "SpreadElement");
+  const replaced = new Set(["x", "y", "motionPath"]);
+  // After the last spread, so the new path wins over one inside it; else on the `{`, where no removal reaches.
+  const lastSpread = lastSpreadIn(vars);
   if (lastSpread) {
     ms.appendLeft(lastSpread.end, `, motionPath: ${motionPathCode}`);
   } else {
     const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
       const k = isObjectProperty(p) ? propKeyName(p) : undefined;
-      return k !== "x" && k !== "y";
+      return typeof k !== "string" || !replaced.has(k);
     });
     ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${survivesRemoval ? ", " : ""}`);
   }
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
-  removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
+  removePropsByKey(ms, call.varsArg, replaced);
   return true;
 }
 

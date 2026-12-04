@@ -53,19 +53,20 @@ const SCOPE_NODE_TYPES = new Set([
   "ArrowFunctionExpression",
 ]);
 
-function parseProgram(script: string): any {
+function parseProgram(script: string, tokens?: acorn.Token[]): any {
+  const parse = (sourceType: "script" | "module") => {
+    tokens?.splice(0);
+    return acorn.parse(script, {
+      ecmaVersion: "latest",
+      sourceType,
+      locations: true,
+      ...(tokens ? { onToken: tokens } : {}),
+    });
+  };
   try {
-    return acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    return parse("script");
   } catch {
-    return acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "module",
-      locations: true,
-    });
+    return parse("module");
   }
 }
 
@@ -712,8 +713,10 @@ function extractRawPropertySource(
   key: string,
   source: string,
 ): string | undefined {
-  const node = findPropertyNode(varsArgNode, key);
-  return node ? source.slice(node.start, node.end) : undefined;
+  const prop = (varsArgNode?.properties ?? []).find(
+    (p: any) => isObjectProperty(p) && propKeyName(p) === key,
+  );
+  return prop ? source.slice(...valueRange(source, prop)) : undefined;
 }
 
 // fallow-ignore-next-line complexity
@@ -732,7 +735,7 @@ function objectExpressionToRecord(
     if (resolved !== undefined) {
       result[key] = resolved;
     } else {
-      result[key] = `__raw:${source.slice(prop.value.start, prop.value.end)}`;
+      result[key] = `__raw:${source.slice(...valueRange(source, prop))}`;
     }
   }
   return result;
@@ -1019,13 +1022,13 @@ function findAllTweenCalls(
 const PERCENTAGE_KEY_RE = /^(\d+(?:\.\d+)?)%$/;
 
 function tryResolveStringProp(
-  propValue: any,
+  prop: any,
   scope: ScopeBindings,
   source?: string,
 ): string | undefined {
-  const val = resolveNode(propValue, scope);
+  const val = resolveNode(prop.value, scope);
   if (typeof val === "string") return val;
-  return source === undefined ? undefined : `__raw:${source.slice(propValue.start, propValue.end)}`;
+  return source === undefined ? undefined : `__raw:${source.slice(...valueRange(source, prop))}`;
 }
 
 // fallow-ignore-next-line complexity
@@ -1067,9 +1070,9 @@ function parsePercentageKeyframes(
       }
       keyframes.push({ percentage, properties, ...(kfEase ? { ease: kfEase } : {}) });
     } else if (key === "ease") {
-      ease = tryResolveStringProp(prop.value, scope, source) ?? ease;
+      ease = tryResolveStringProp(prop, scope, source) ?? ease;
     } else if (key === "easeEach") {
-      easeEach = tryResolveStringProp(prop.value, scope, source) ?? easeEach;
+      easeEach = tryResolveStringProp(prop, scope, source) ?? easeEach;
     } else {
       return undefined;
     }
@@ -1184,9 +1187,9 @@ function parseSimpleArrayKeyframes(node: any, scope: ScopeBindings): GsapKeyfram
       }
       if (values.length > 0) arrayProps.set(key, values);
     } else if (key === "ease") {
-      ease = tryResolveStringProp(prop.value, scope) ?? ease;
+      ease = tryResolveStringProp(prop, scope) ?? ease;
     } else if (key === "easeEach") {
-      easeEach = tryResolveStringProp(prop.value, scope) ?? easeEach;
+      easeEach = tryResolveStringProp(prop, scope) ?? easeEach;
     }
   }
 
@@ -1383,7 +1386,7 @@ function tweenCallToAnimation(
       : typeof posVal === "string"
         ? posVal
         : hasPositionArg
-          ? `__raw:${source.slice(call.positionArg.start, call.positionArg.end)}`
+          ? `__raw:${source.slice(...argRange(source, call.node, call.positionArg))}`
           : 0;
   let duration = typeof vars.duration === "number" ? vars.duration : undefined;
   const ease = typeof vars.ease === "string" ? vars.ease : undefined;
@@ -1969,8 +1972,61 @@ function parseForWrite(script: string): acorn.Node {
 
 /** Every token of `script` as its write parse read it, so a regex and a division are told apart in context. */
 export function scriptTokensForWrite(script: string): readonly acorn.Token[] {
-  if (writeTokens?.script !== script) parseForWrite(script);
-  return writeTokens!.tokens;
+  if (writeTokens?.script !== script) {
+    const tokens: acorn.Token[] = [];
+    parseProgram(script, tokens);
+    writeTokens = { script, tokens };
+  }
+  return writeTokens.tokens;
+}
+
+/** The parse's tokens from `pos` on: never a tokenizer started mid-script, which can misread a regex or a division. */
+export function* tokensFrom(source: string, pos: number): Generator<acorn.Token> {
+  const tokens = scriptTokensForWrite(source);
+  let low = 0;
+  let high = tokens.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (tokens[mid]!.start < pos) low = mid + 1;
+    else high = mid;
+  }
+  for (let i = low; i < tokens.length; i++) yield tokens[i]!;
+}
+
+/** `node`'s range with the grouping parentheses Acorn leaves out of it, within its list's `[open, close)`. */
+export function wholeRange(
+  source: string,
+  node: any,
+  open: number,
+  close: number,
+): [number, number] {
+  const opens: number[] = [];
+  for (const token of tokensFrom(source, open)) {
+    if (token.start >= node.start) break;
+    if (token.type === acorn.tokTypes.parenL) opens.push(token.start);
+    else opens.length = 0;
+  }
+  let range: [number, number] = [node.start, node.end];
+  for (const token of tokensFrom(source, node.end)) {
+    const start = opens.pop();
+    if (start === undefined || token.type !== acorn.tokTypes.parenR || token.end > close) break;
+    range = [start, token.end];
+  }
+  return range;
+}
+
+export function argRange(source: string, callNode: any, arg: any): [number, number] {
+  let open = callNode.end - 1;
+  for (const token of tokensFrom(source, callNode.callee.end)) {
+    if (token.type !== acorn.tokTypes.parenL) continue;
+    open = token.end;
+    break;
+  }
+  return wholeRange(source, arg, open, callNode.end - 1);
+}
+
+export function valueRange(source: string, prop: any): [number, number] {
+  return wholeRange(source, prop.value, prop.key.end, prop.end);
 }
 
 export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornForWrite | null {

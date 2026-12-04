@@ -33,6 +33,23 @@ const timelineCalls = (script: string) => {
   return calls;
 };
 
+/** As `timelineCalls`, for a script whose tweens run after an await. */
+const settledTimelineCalls = async (script: string) => {
+  const calls: unknown[][] = [];
+  const tl = new Proxy(
+    {},
+    {
+      get:
+        (_t, method) =>
+        (...args: unknown[]) =>
+          calls.push([method, ...args]),
+    },
+  );
+  new Function("gsap", script)({ timeline: () => tl });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return calls;
+};
+
 const update = (tween: string, updates: Parameters<typeof updateAnimationInScript>[2]) => {
   const script = timeline + tween;
   const out = updateAnimationInScript(script, onlyTween(script).id, updates);
@@ -246,6 +263,63 @@ describe("GSAP writer keeps valid timelines valid", () => {
     ];
     expect(arcVars.opacity).toBe(0.5);
     expect(arcVars.motionPath.path.at(-1)).toEqual({ x: 100, y: 50 });
+  });
+
+  it("keeps an awaited grouping it reads back when it changes the duration", async () => {
+    const script = `${timeline}const run = async () => {\n  tl.to("#a", { x: 10, duration: 1 }, (await Promise.resolve(), 2));\n};\nrun();`;
+    const out = updateAnimationInScript(script, onlyTween(script).id, {
+      duration: 3,
+      position: onlyTween(script).position,
+    });
+    expect(await settledTimelineCalls(out)).toEqual([["to", "#a", { x: 10, duration: 3 }, 2]]);
+  });
+
+  it("keeps an awaited grouping it carries over in an ease-only keyframe edit", async () => {
+    const tween = `tl.to("#a", { keyframes: { "0%": { x: (await Promise.resolve(), 2), y: 0 }, "100%": { x: 20, y: 0 } }, duration: 1 }, 0);`;
+    const script = `${timeline}const run = async () => {\n  ${tween}\n};\nrun();`;
+    const anim = onlyTween(script);
+    const out = updateKeyframeInScript(
+      script,
+      anim.id,
+      0,
+      anim.keyframes!.keyframes[0]!.properties,
+      "none",
+    );
+    const [[, , vars]] = (await settledTimelineCalls(out)) as [
+      [string, string, { keyframes: Record<string, unknown> }],
+    ];
+    expect(vars.keyframes["0%"]).toEqual({ x: 2, y: 0, ease: "none" });
+  });
+
+  it("turns the arc off over a spread that holds its own path, and back on", () => {
+    const script = `${timeline}const preset = { motionPath: { path: [{ x: 20, y: 20 }] } };\ntl.to("#a", { x: 100, ...preset, y: 50 }, 0);`;
+    const arc = (source: string, enabled: boolean) =>
+      setArcPathInScript(source, onlyTween(source).id, {
+        enabled,
+        autoRotate: false,
+        segments: [],
+      });
+    const on = arc(script, true);
+    const off = arc(on, false);
+    const [[, , offVars]] = timelineCalls(off) as [[string, string, Record<string, unknown>]];
+    expect(offVars).toEqual({ motionPath: { path: [] }, x: 100, y: 50 });
+    expect(onlyTween(off).arcPath?.enabled ?? false).toBe(false);
+    const again = arc(off, true);
+    const [[, , againVars]] = timelineCalls(again) as [
+      [string, string, { motionPath: { path: { x: number; y: number }[] } }],
+    ];
+    expect(againVars.motionPath.path.at(-1)).toEqual({ x: 100, y: 50 });
+    expect(again.match(/motionPath:/g)).toHaveLength(2);
+    const rotated = setArcPathInScript(again, onlyTween(again).id, {
+      enabled: true,
+      autoRotate: true,
+      segments: [],
+    });
+    expect(rotated.match(/motionPath:/g)).toHaveLength(2);
+    const [[, , rotatedVars]] = timelineCalls(rotated) as [
+      [string, string, { motionPath: { autoRotate?: unknown } }],
+    ];
+    expect(rotatedVars.motionPath.autoRotate).toBe(true);
   });
 
   it("removes a keyframe in parentheses from an array of keyframes", () => {
