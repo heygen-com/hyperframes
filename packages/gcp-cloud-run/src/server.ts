@@ -19,7 +19,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Storage } from "@google-cloud/storage";
@@ -285,6 +285,7 @@ function primeChrome(deps?: HandlerDeps): void {
 // ── Plan ────────────────────────────────────────────────────────────────────
 
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanResultBody> {
+  assertPrefixFitsNames(event.PlanOutputGcsPrefix, event.Config.format);
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.planV2WithPublisher ?? planV2WithPublisher;
@@ -355,12 +356,13 @@ async function handleRenderChunk(
         : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
-    const chunkUri = await uploadChunkOutput(
-      storage,
-      result,
+    const chunkUri = chunkObjectUri(
       event.ChunkOutputGcsPrefix,
       event.ChunkIndex,
+      newChunkAttempt(),
+      event.Format,
     );
+    await uploadChunkOutput(storage, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkGcsUri: chunkUri,
@@ -375,27 +377,48 @@ async function handleRenderChunk(
   }
 }
 
+const GCS_MAX_NAME_BYTES = 1024;
+
+function newChunkAttempt(): string {
+  return randomBytes(4).toString("base64url");
+}
+
+/** The object one chunk attempt writes. */
+function chunkObjectUri(
+  prefix: string,
+  chunkIndex: number,
+  attempt: string,
+  format: DistributedFormat,
+): string {
+  const ext = format === "png-sequence" ? ".tar.gz" : formatExtension(format);
+  return `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${attempt}${ext}`;
+}
+
+/** Refuses, before any work, a prefix under which a render would later write a name longer than GCS allows. */
+function assertPrefixFitsNames(prefix: string, format: DistributedFormat): void {
+  const { key } = parseGcsUri(chunkObjectUri(prefix, 0, newChunkAttempt(), format));
+  const longest = Buffer.byteLength(key);
+  if (longest <= GCS_MAX_NAME_BYTES) return;
+  const error = new Error(
+    `[server] PlanOutputGcsPrefix is too long: a render writes names of ${longest} bytes under it; GCS allows ${GCS_MAX_NAME_BYTES}`,
+  );
+  error.name = "GCS_NAME_TOO_LONG";
+  throw error;
+}
+
 async function uploadChunkOutput(
   storage: Storage,
   result: ChunkResult,
-  prefix: string,
-  chunkIndex: number,
-): Promise<string> {
-  const attemptKey = `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${randomBytes(6).toString("hex")}`;
+  uri: string,
+): Promise<void> {
   if (result.outputKind === "file") {
-    const ext = extname(result.outputPath);
-    const uri = `${attemptKey}${ext}`;
     await uploadFileToGcs(storage, result.outputPath, uri);
-    return uri;
+    return;
   }
-  // frame-dir: upload as a tarball so a single GCS object represents the
-  // chunk. Assemble's png-sequence path expects a directory per chunk; it
-  // untars on its end.
+  // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${attemptKey}.tar.gz`;
   await uploadFileToGcs(storage, tarball, uri, "application/gzip");
-  return uri;
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
@@ -664,6 +687,7 @@ function cleanupDir(dir: string): void {
 const NON_RETRYABLE_ERROR_NAMES = new Set([
   // Handler-boundary guards.
   "GCS_URI_NOT_ALLOWED",
+  "GCS_NAME_TOO_LONG",
   "PLAN_HASH_MISMATCH",
   "PLAN_ARTIFACT_DIGEST_MISMATCH",
   "PLAN_PROTOCOL_UNSUPPORTED",

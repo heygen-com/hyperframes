@@ -361,6 +361,28 @@ describe("handler dispatch", () => {
     expect(s3.ops).toEqual([]);
   });
 
+  it("plans with a prefix whose longest generated key is S3's 1,024 bytes, and refuses one byte more before reading anything", async () => {
+    const plan = (keyBytes: number) => {
+      const s3 = new FakeS3Client();
+      const run = handler(
+        {
+          Action: "plan",
+          ProjectS3Uri: "s3://bucket/project.tar.gz",
+          PlanOutputS3Prefix: `s3://bucket/${"p".repeat(keyBytes)}/`,
+          Config: { fps: 30, width: 1920, height: 1080, format: "mp4" },
+        },
+        { s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client, skipChromeResolution: true },
+      ).catch((error: unknown) => error);
+      return { s3, run };
+    };
+    // An mp4 chunk key adds "/chunks/0000-" + a 6-character attempt + ".mp4": 23 bytes.
+    const fits = plan(1024 - 23);
+    expect(await fits.run).not.toMatchObject({ name: "S3_KEY_TOO_LONG" });
+    const tooLong = plan(1024 - 22);
+    expect(await tooLong.run).toMatchObject({ name: "S3_KEY_TOO_LONG" });
+    expect(tooLong.s3.ops).toEqual([]);
+  });
+
   it("never lets an overlapping chunk attempt that finishes late replace the reported chunk", async () => {
     const tmpRoot = makeTmpRoot();
     const s3 = new FakeS3Client();
@@ -717,13 +739,17 @@ describe("handler dispatch", () => {
       audioS3Uri: string | null = null,
       chunkResults?: {
         ChunkS3Uri?: string;
+        ChunkIndex?: number;
+        Attempt?: string;
         CaptureMode?: "beginframe" | "screenshot" | "drawelement";
       }[],
+      chunkOutputS3Prefix?: string,
     ) =>
       handler(
         {
           Action: "assemble",
           ChunkResults: chunkResults,
+          ChunkOutputS3Prefix: chunkOutputS3Prefix,
           PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
           PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
           PlanHash: planned.PlanHash,
@@ -812,6 +838,39 @@ describe("handler dispatch", () => {
       .map((operation) => operation.uri)
       .filter((uri) => uri.includes("/chunks/"));
     expect([...new Set(read)]).toEqual(namedChunks.map((chunk) => chunk.ChunkS3Uri));
+  });
+
+  it("reads each chunk at the key its index and attempt name under the chunk prefix", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const records = [
+      { ChunkIndex: 0, Attempt: "AbCdEf", CaptureMode: "beginframe" as const },
+      { ChunkIndex: 1, Attempt: "Gh-_12", CaptureMode: "beginframe" as const },
+    ];
+    await assemble(undefined, null, records, "s3://bucket/renders/f/").catch(() => undefined);
+    const read = s3.ops
+      .slice(opsBefore)
+      .map((operation) => operation.uri)
+      .filter((uri) => uri.includes("/chunks/"));
+    expect([...new Set(read)]).toEqual([
+      "s3://bucket/renders/f/chunks/0000-AbCdEf.mp4",
+      "s3://bucket/renders/f/chunks/0001-Gh-_12.mp4",
+    ]);
+  });
+
+  it("refuses, without reading a chunk, records out of chunk order", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const records = [
+      { ChunkIndex: 1, Attempt: "AbCdEf", CaptureMode: "beginframe" as const },
+      { ChunkIndex: 0, Attempt: "Gh-_12", CaptureMode: "beginframe" as const },
+    ];
+    await expect(
+      assemble(undefined, null, records, "s3://bucket/renders/f/"),
+    ).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+    expect(s3.ops.length).toBe(opsBefore);
   });
 
   it("refuses, without reading a chunk, chunk URIs that differ from its checked records", async () => {

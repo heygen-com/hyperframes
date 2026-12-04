@@ -132,6 +132,29 @@ function depsWith(
   };
 }
 
+describe("plan prefix length", () => {
+  it("plans with a prefix whose longest chunk name is GCS's 1,024 bytes, and refuses one byte more before reading anything", async () => {
+    const plan = async (nameBytes: number) => {
+      const gcs = new FakeGcs();
+      const outcome = await dispatch(
+        {
+          Action: "plan",
+          ProjectGcsUri: "gs://b/project.tar.gz",
+          PlanOutputGcsPrefix: `gs://b/${"p".repeat(nameBytes)}/`,
+          Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+        },
+        depsWith(gcs, {}),
+      ).catch((error: unknown) => error);
+      return { gcs, outcome };
+    };
+    // An mp4 chunk name adds "/chunks/0000-" + a 6-character attempt + ".mp4": 23 bytes.
+    expect((await plan(1024 - 23)).outcome).not.toMatchObject({ name: "GCS_NAME_TOO_LONG" });
+    const tooLong = await plan(1024 - 22);
+    expect(tooLong.outcome).toMatchObject({ name: "GCS_NAME_TOO_LONG" });
+    expect(tooLong.gcs.ops).toEqual([]);
+  });
+});
+
 describe("unwrapEvent", () => {
   const plan: PlanEvent = {
     Action: "plan",

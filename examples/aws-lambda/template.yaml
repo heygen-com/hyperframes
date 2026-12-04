@@ -354,6 +354,7 @@ Resources:
                   - CHUNK_EXCEEDS_WORKER_TIMEOUT
                   - ChromeBinaryUnavailableError
                   - SITE_MANIFEST_INVALID
+                  - S3_KEY_TOO_LONG
                 MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]
                 IntervalSeconds: 5
@@ -442,7 +443,10 @@ Resources:
                               PlanHash.$: "$.PlanHash"
                               ChunkOutputS3Prefix.$: "$.ChunkOutputS3Prefix"
                               Format.$: "$.Format"
-                          OutputPath: $.Payload
+                          ResultSelector:
+                            ChunkIndex.$: "$.Payload.ChunkIndex"
+                            Attempt.$: "$.Payload.Attempt"
+                            CaptureMode.$: "$.Payload.CaptureMode"
                           Retry:
                             - ErrorEquals:
                                 - FFMPEG_VERSION_MISMATCH
@@ -522,6 +526,7 @@ Resources:
                           - CHUNK_EXCEEDS_WORKER_TIMEOUT
                           - ChromeBinaryUnavailableError
                           - SITE_MANIFEST_INVALID
+                          - S3_KEY_TOO_LONG
                         MaxAttempts: 0
                       - ErrorEquals: [Lambda.TooManyRequestsException]
                         IntervalSeconds: 5
@@ -553,6 +558,7 @@ Resources:
                 PlanV2ArtifactS3Prefix.$: "$.Plan.PlanV2ArtifactS3Prefix"
                 PlanHash.$: "$.Plan.PlanHash"
                 ChunkResults.$: "$.Render.Chunks"
+                ChunkOutputS3Prefix.$: "$.PlanOutputS3Prefix"
                 AudioS3Uri.$: "$.Render.Audio.AudioS3Uri"
                 OutputS3Uri.$: "$.OutputS3Uri"
                 Format.$: "$.Plan.Format"
@@ -573,6 +579,7 @@ Resources:
                   - PlanV2IntegrityError
                   - PLAN_ARTIFACT_DIGEST_MISMATCH
                   - MixedCaptureModesError
+                  - CHUNK_RESULTS_MISMATCH
                   - ChromeBinaryUnavailableError
                 MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]

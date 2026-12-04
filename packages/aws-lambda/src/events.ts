@@ -120,7 +120,9 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
-  ChunkResults?: Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "CaptureMode">[];
+  ChunkResults?: (Pick<RenderChunkLambdaResult, "CaptureMode"> &
+    Partial<Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "ChunkIndex" | "Attempt">>)[];
+  ChunkOutputS3Prefix?: string;
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
   PlanV2ArtifactS3Prefix: string;
@@ -175,6 +177,7 @@ export interface RenderChunkLambdaResult {
   FramesEncoded: number;
   /** Effective engine mode after browser probing. Emitted by current handlers. */
   CaptureMode?: "beginframe" | "screenshot" | "drawelement";
+  Attempt: string;
   DurationMs: number;
 }
 

@@ -211,11 +211,24 @@ const MAX_ENVELOPE_DEPTH = 4;
 type ResolvedAssembleEvent = AssembleEvent & { ChunkS3Uris: string[] };
 type HandlerEvent = PlanEvent | AudioEvent | RenderChunkEvent | ResolvedAssembleEvent;
 
+/** The object a chunk record names: its own URI, or its attempt's key under the chunk prefix; in chunk order only. */
+function recordUri(event: AssembleEvent, index: number): string | undefined {
+  const chunk = event.ChunkResults?.[index];
+  if (!chunk || (chunk.ChunkIndex !== undefined && chunk.ChunkIndex !== index)) return undefined;
+  return chunk.ChunkS3Uri ?? attemptUri(event, index, chunk.Attempt);
+}
+
+function attemptUri(event: AssembleEvent, index: number, attempt?: string): string | undefined {
+  const prefix = event.ChunkOutputS3Prefix;
+  if (!prefix || !attempt || !/^[\w-]+$/.test(attempt)) return undefined;
+  return chunkObjectUri(prefix, index, attempt, event.Format);
+}
+
 function withChunkUris(
   event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
 ): HandlerEvent {
   if (event.Action !== "assemble") return event;
-  const named = event.ChunkResults?.map((chunk) => chunk?.ChunkS3Uri);
+  const named = event.ChunkResults?.map((_, index) => recordUri(event, index));
   if (named === undefined) return { ...event, ChunkS3Uris: event.ChunkS3Uris ?? [] };
   const given = event.ChunkS3Uris;
   const agrees =
@@ -462,6 +475,7 @@ async function fetchProject(
 // and manifest-last publication must stay ordered and fail together.
 // fallow-ignore-next-line complexity
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanLambdaResult> {
+  assertPrefixFitsKeys(event.PlanOutputS3Prefix, event.Config.format);
   const started = Date.now();
   const config = await planConfig(event, deps);
   const s3 = deps?.s3 ?? getS3Client();
@@ -546,7 +560,7 @@ async function handleAudio(event: AudioEvent, deps?: HandlerDeps): Promise<Audio
       remoteFiles,
     });
     if (!hasAudio) return none();
-    const audioUri = `${trimTrailingSlash(event.PlanOutputS3Prefix)}/audio/${PLAN_AUDIO_RELATIVE_PATH}`;
+    const audioUri = audioObjectUri(event.PlanOutputS3Prefix);
     await uploadFileToS3(s3, audioPath, audioUri, "audio/mp4");
     return {
       Action: "audio",
@@ -611,16 +625,19 @@ async function handleRenderChunk(
       captureMode: result.captureMode,
       ...chunkStageTimings(result, primitiveStarted - started, chromeMs),
     });
-    const chunkUri = await uploadChunkOutput(
-      s3,
-      result,
+    const attempt = newChunkAttempt();
+    const chunkUri = chunkObjectUri(
       event.ChunkOutputS3Prefix,
       event.ChunkIndex,
+      attempt,
+      event.Format,
     );
+    await uploadChunkOutput(s3, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkS3Uri: chunkUri,
       ChunkIndex: event.ChunkIndex,
+      Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
       CaptureMode: result.captureMode,
@@ -644,27 +661,51 @@ function chunkStageTimings(result: ChunkResult, setupMs: number, chromeMs: numbe
   };
 }
 
-async function uploadChunkOutput(
-  s3: S3Client,
-  result: ChunkResult,
+const S3_MAX_KEY_BYTES = 1024;
+
+function newChunkAttempt(): string {
+  return randomBytes(4).toString("base64url");
+}
+
+/** The object one chunk attempt writes; assemble rebuilds it from the chunk's index and attempt. */
+function chunkObjectUri(
   prefix: string,
   chunkIndex: number,
-): Promise<string> {
-  const attemptKey = `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${randomBytes(6).toString("hex")}`;
+  attempt: string,
+  format: DistributedFormat,
+): string {
+  const ext = format === "png-sequence" ? ".tar.gz" : formatExtension(format);
+  return `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${attempt}${ext}`;
+}
+
+function audioObjectUri(prefix: string): string {
+  return `${trimTrailingSlash(prefix)}/audio/${PLAN_AUDIO_RELATIVE_PATH}`;
+}
+
+/** Refuses, before any work, a prefix under which a render would later write a key longer than S3 allows. */
+function assertPrefixFitsKeys(prefix: string, format: DistributedFormat): void {
+  const longest = Math.max(
+    ...[chunkObjectUri(prefix, 0, newChunkAttempt(), format), audioObjectUri(prefix)].map((uri) =>
+      Buffer.byteLength(parseS3Uri(uri).key),
+    ),
+  );
+  if (longest <= S3_MAX_KEY_BYTES) return;
+  const error = new Error(
+    `[handler] PlanOutputS3Prefix is too long: a render writes keys of ${longest} bytes under it; S3 allows ${S3_MAX_KEY_BYTES}`,
+  );
+  error.name = "S3_KEY_TOO_LONG";
+  throw error;
+}
+
+async function uploadChunkOutput(s3: S3Client, result: ChunkResult, uri: string): Promise<void> {
   if (result.outputKind === "file") {
-    const ext = result.outputPath.slice(result.outputPath.lastIndexOf("."));
-    const uri = `${attemptKey}${ext}`;
     await uploadFileToS3(s3, result.outputPath, uri);
-    return uri;
+    return;
   }
-  // frame-dir: upload as a tarball so a single S3 object represents the chunk.
-  // Assemble's png-sequence path expects a directory per chunk; it untars on
-  // its end.
+  // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${attemptKey}.tar.gz`;
   await uploadFileToS3(s3, tarball, uri, "application/gzip");
-  return uri;
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────

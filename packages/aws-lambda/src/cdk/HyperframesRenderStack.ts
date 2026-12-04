@@ -247,6 +247,7 @@ export class HyperframesRenderStack extends Construct {
       "CHUNK_EXCEEDS_WORKER_TIMEOUT",
       "ChromeBinaryUnavailableError",
       "SITE_MANIFEST_INVALID",
+      "S3_KEY_TOO_LONG",
     ];
     const NON_RETRYABLE_CHUNK = [
       "FFMPEG_VERSION_MISMATCH",
@@ -273,6 +274,7 @@ export class HyperframesRenderStack extends Construct {
       "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED",
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
       "MixedCaptureModesError",
+      "CHUNK_RESULTS_MISMATCH",
       "ChromeBinaryUnavailableError",
     ];
 
@@ -341,7 +343,11 @@ export class HyperframesRenderStack extends Construct {
         "ChunkOutputS3Prefix.$": "$.ChunkOutputS3Prefix",
         "Format.$": "$.Format",
       }),
-      outputPath: "$.Payload",
+      resultSelector: {
+        "ChunkIndex.$": "$.Payload.ChunkIndex",
+        "Attempt.$": "$.Payload.Attempt",
+        "CaptureMode.$": "$.Payload.CaptureMode",
+      },
     });
     renderChunkV2Task.addRetry({ errors: NON_RETRYABLE_CHUNK, maxAttempts: 0 });
     renderChunkV2Task.addRetry(THROTTLED_RETRY);
@@ -379,6 +385,7 @@ export class HyperframesRenderStack extends Construct {
         "PlanV2ArtifactS3Prefix.$": "$.Plan.PlanV2ArtifactS3Prefix",
         "PlanHash.$": "$.Plan.PlanHash",
         "ChunkResults.$": "$.Render.Chunks",
+        "ChunkOutputS3Prefix.$": "$.PlanOutputS3Prefix",
         "AudioS3Uri.$": "$.Render.Audio.AudioS3Uri",
         "OutputS3Uri.$": "$.OutputS3Uri",
         "Format.$": "$.Plan.Format",

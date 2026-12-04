@@ -468,52 +468,80 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
-  it("hands assemble whole chunk results, never a path to a field an older worker leaves out, in CDK and SAM", () => {
+  it("keeps each chunk's index, attempt and mode, and hands assemble the chunk prefix, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       const v2 = getV2TaskStates(definition);
       const chunk = requireRecord(v2.RenderChunkV2, "RenderChunkV2 state");
-      expect([chunk.ResultSelector, chunk.OutputPath]).toEqual([undefined, "$.Payload"]);
+      expect(chunk.ResultSelector).toEqual({
+        "ChunkIndex.$": "$.Payload.ChunkIndex",
+        "Attempt.$": "$.Payload.Attempt",
+        "CaptureMode.$": "$.Payload.CaptureMode",
+      });
       const assemble = sentPayload(requireRecord(v2.AssembleV2, "AssembleV2 state"));
-      expect(assemble["ChunkResults.$"]).toBe("$.Render.Chunks");
-      expect(JSON.stringify(assemble)).not.toContain("CaptureMode");
+      expect(assemble).toMatchObject({
+        "ChunkResults.$": "$.Render.Chunks",
+        "ChunkOutputS3Prefix.$": "$.PlanOutputS3Prefix",
+      });
     }
   });
 
-  it("fits the assemble input for 256 chunks with long keys under the 256 KiB task limit, in CDK and SAM", () => {
-    const key = (name: string) => `s3://bucket/${"k".repeat(420)}/${name}`;
-    const state = {
-      Plan: {
-        PlanV2ManifestS3Uri: key("plan.json"),
-        PlanV2ArtifactS3Prefix: key("plan/"),
-        PlanHash: "f".repeat(64),
-        Format: "mp4",
+  it("fits the chunk map, the render branch and the assemble input for 256 chunks with 817-byte keys under 256 KiB, in CDK and SAM", () => {
+    const prefix = `s3://bucket/${"k".repeat(817 - "/chunks/0255-AbCdEf.mp4".length)}`;
+    const uri = (name: string) => `${prefix}/${name}`;
+    expect(Buffer.byteLength(uri("chunks/0255-AbCdEf.mp4")) - "s3://bucket/".length).toBe(817);
+    const workerResponse = (index: number) => ({
+      Payload: {
+        Action: "renderChunk",
+        ChunkS3Uri: uri(`chunks/${String(index).padStart(4, "0")}-AbCdEf.mp4`),
+        ChunkIndex: index,
+        Attempt: "AbCdEf",
+        Sha256: "e".repeat(64),
+        FramesEncoded: 240,
+        CaptureMode: "beginframe",
+        DurationMs: 123456,
       },
-      Render: {
-        Chunks: Array.from({ length: 256 }, (_, index) => ({
-          Action: "renderChunk",
-          ChunkS3Uri: key(`chunks/${String(index).padStart(4, "0")}-0123456789ab.mp4`),
-          ChunkIndex: index,
-          Sha256: "e".repeat(64),
-          FramesEncoded: 240,
-          CaptureMode: "beginframe",
-          DurationMs: 123456,
-        })),
-        Audio: { AudioS3Uri: key("audio.aac") },
-      },
-      OutputS3Uri: key("output.mp4"),
-    };
-    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
-      const payload = sentPayload(
-        requireRecord(getV2TaskStates(definition).AssembleV2, "AssembleV2"),
-      );
-      const input = Object.fromEntries(
-        Object.entries(payload).map(([field, value]) =>
-          field.endsWith(".$")
-            ? [field.slice(0, -2), atPath(state, String(value))]
-            : [field, value],
+    });
+    const resolve = (fields: Record<string, unknown>, from: unknown) =>
+      Object.fromEntries(
+        Object.entries(fields).map(([field, value]) =>
+          field.endsWith(".$") ? [field.slice(0, -2), atPath(from, String(value))] : [field, value],
         ),
       );
-      expect(Buffer.byteLength(JSON.stringify(input))).toBeLessThan(262_144);
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const v2 = getV2TaskStates(definition);
+      const chunk = requireRecord(v2.RenderChunkV2, "RenderChunkV2 state");
+      const selector = requireRecordProperty(chunk, "ResultSelector", "chunk result selector");
+      const chunks = Array.from({ length: 256 }, (_, index) =>
+        resolve(selector, workerResponse(index)),
+      );
+      const render = { Chunks: chunks, Audio: { AudioS3Uri: uri("audio/audio.aac") } };
+      const state = {
+        PlanOutputS3Prefix: prefix,
+        Plan: {
+          PlanV2ManifestS3Uri: uri("plan.json"),
+          PlanV2ArtifactS3Prefix: uri("plan/"),
+          PlanHash: "f".repeat(64),
+          Format: "mp4",
+        },
+        Render: render,
+        OutputS3Uri: uri("output.mp4"),
+      };
+      const assemble = resolve(sentPayload(requireRecord(v2.AssembleV2, "AssembleV2")), state);
+      for (const payload of [chunks, render, assemble]) {
+        expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThan(262_144);
+      }
+    }
+  });
+
+  it("stops retrying an assemble whose chunk records disagree and a plan whose keys would pass S3's limit, in CDK and SAM", () => {
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const v2 = getV2TaskStates(definition);
+      const assembleErrors = new Set<string>();
+      collectNonRetryableErrors(v2.AssembleV2, assembleErrors);
+      expect(assembleErrors.has("CHUNK_RESULTS_MISMATCH")).toBe(true);
+      const planErrors = new Set<string>();
+      collectNonRetryableErrors(v2.PlanV2, planErrors);
+      expect(planErrors.has("S3_KEY_TOO_LONG")).toBe(true);
     }
   });
 
