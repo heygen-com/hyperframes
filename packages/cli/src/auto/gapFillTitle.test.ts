@@ -127,6 +127,18 @@ it("takes a title of one text line, not one already on the video, and keeps the 
   expect(withFilled([old, other], [now])).toEqual([other, now]);
 });
 
+it("passes over a title whose one text slot its template keeps as a list", () => {
+  const word = words[3]!;
+  const stack = {
+    ...effect("serif-overlap-stack", ["words"]),
+    template: `<script>const DEFAULTS = { words: [{ text: "Oh", start: 0.2 }] };</script>`,
+  } as Effect;
+  expect(titleRow(31.4, 46.5, word, words, [stack], new Set())).toBeNull();
+  expect(titleRow(31.4, 46.5, word, words, [stack, ...library], new Set())).toEqual(
+    expect.objectContaining({ effect: "glass-title", slots: { text: "reset took nine days" } }),
+  );
+});
+
 it("opens with a punch-in from the opening's own cut-out when the first effect is taken off", async () => {
   calls.live = [on("p2", 8.6, 20)];
   writeFileSync(join(dir, "cutout-0-8.webm"), "");

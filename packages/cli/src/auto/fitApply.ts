@@ -9,6 +9,7 @@ import { madeLive } from "./layout.js";
 import { APPS } from "./library.js";
 import { inStyle, offStyle, type Placed } from "./plan.js";
 import { closingOf, partsOfWork } from "./parts.js";
+import { TIMED, valuesWrong } from "./paramCheck.js";
 import { placements } from "./placements.js";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
@@ -21,9 +22,6 @@ export interface RowOf {
   end: number;
   series?: Json;
 }
-
-// Only names that are surely times: "to" or "end" may be a figure counted up to.
-const TIMED = /^(at|t|time|delay|when)$|(?:_at|_time|At|Time)$/;
 
 /** A timed value past the effect's length that falls in its seconds of the clip, moved to count from the effect's start. */
 function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
@@ -39,6 +37,18 @@ function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""
   if (isObject(value))
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fromOwnStart(v, row, k)]));
   return value;
+}
+
+/** Why a fit's values cannot play in the row's effect, read as code will place them. */
+export function answerWrong(
+  row: { start: number; end: number },
+  params: JsonObject,
+  page: string,
+  template: string,
+): string[] {
+  const defaults = defaultsOf(page) ?? defaultsOf(template);
+  const placed = inPlace(objectOf(fromOwnStart(params, row)), {}, defaults).params;
+  return valuesWrong(defaults, placed, {}, row.end - row.start);
 }
 
 /** A row's values as the fit gave them, put right by code: top values put in the template's objects, colours off the
@@ -164,6 +174,8 @@ export async function appliedAnswer(
       end: Number(now.end),
       series: now.series,
     };
+    const wrong = answerWrong(row, answer.params, page, p.effect.template);
+    if (wrong.length) return wrong.join("; ");
     try {
       next = [...rows];
       next[at] = await rowMerged(work, row, now, answer.params, page);

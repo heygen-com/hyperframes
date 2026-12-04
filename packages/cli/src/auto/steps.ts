@@ -14,7 +14,7 @@ import {
   SKIPPED,
   wordsSaid,
 } from "./editFit.js";
-import { filledRow, rowMerged } from "./fitApply.js";
+import { answerWrong, filledRow, rowMerged } from "./fitApply.js";
 import { loopAsk } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
@@ -351,6 +351,8 @@ export async function placeStep(
       throw new Refused(`after these edits the page's script does not parse: ${broken.join("; ")}`);
     return made;
   });
+  const wrong = answer.params ? answerWrong(row, answer.params, page, effect.template) : [];
+  if (wrong.length) throw new Refused(`Nothing was written: ${wrong.join("; ")}.`);
   const filled = !answer.params
     ? (now ?? (await rowOf(row, work)))
     : again

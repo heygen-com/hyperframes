@@ -2,9 +2,11 @@
 import { type Clip } from "./clip.js";
 import { Refused } from "./refused.js";
 import { compose, ComposeError } from "./compose.js";
+import { defaultsOf } from "./defaults.js";
 import { isObject, type Json, type JsonObject, listOf, numberText } from "./json.js";
 import { type Effect, holds, reads } from "./library.js";
 import { PAGE_LEFT } from "./pageText.js";
+import { valuesWrong } from "./paramCheck.js";
 import { lastsWithin, onGrid } from "./grid.js";
 import { mixed, type Placed, planWrong } from "./plan.js";
 import { noFingers } from "./said.js";
@@ -97,6 +99,14 @@ export async function placements(given: Json, work: Work, whole = false): Promis
     if (whole && fingers(effect, from, to))
       wrong.push(`${effect.id}: no finger is held up in ${from} to ${to} s`);
     const slots = Object.entries(isObject(one.slots) ? one.slots : {});
+    if (whole)
+      for (const why of valuesWrong(
+        defaultsOf(effect.template),
+        givenOf(effect, one.params),
+        Object.fromEntries(slots),
+        to - from,
+      ))
+        wrong.push(`${effect.id}: ${why}`);
     made.push({
       id: "",
       effect,

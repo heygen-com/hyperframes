@@ -1,6 +1,7 @@
 // A plan that leaves more than ten seconds with no effect is filled in code, not sent back to the model: a punch-in or a
 // title the plan model was shown, on the stretch's key word, never the kind of the effect beside it.
 import { cutoutsSpaced, fillKindAt } from "./count.js";
+import { defaultsOf } from "./defaults.js";
 import { OPENING_S } from "./cutouts.js";
 import { onGrid } from "./grid.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
@@ -193,6 +194,8 @@ export function titleRow(
     if (!isKind(effect.id, TITLES) || used.has(effect.id) || slots.length !== 1) continue;
     // A fill asks HeyGen for nothing: a title over a cut-out would play over an empty one, a black frame.
     if (effect.slots.includes("main_matte")) continue;
+    const ownLine = defaultsOf(effect.template)?.[slots[0]!];
+    if (ownLine !== undefined && ownLine !== null && typeof ownLine !== "string") continue;
     const end = onGrid(Math.min(to, start + effect.usual));
     if (end - start < effect.min - 1e-6) continue;
     const line = lineFrom(words, word, end);
