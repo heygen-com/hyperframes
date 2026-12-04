@@ -221,11 +221,19 @@ export function buildArcPath(
   return { arcPath: { enabled: true, autoRotate, segments }, waypoints };
 }
 
+export interface GsapChildBeforeZero {
+  method: "call" | "add";
+  child: string;
+  position: number | string;
+  start: number;
+}
+
 export interface ParsedGsap {
   animations: GsapAnimation[];
   timelineVar: string;
   preamble: string;
   postamble: string;
+  childrenBeforeZero?: GsapChildBeforeZero[];
   multipleTimelines?: boolean;
   unsupportedTimelinePattern?: boolean;
 }
