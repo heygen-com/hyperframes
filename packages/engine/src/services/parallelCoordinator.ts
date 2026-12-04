@@ -89,6 +89,8 @@ export interface WorkerResult {
   frameStride?: number;
   durationMs: number;
   perf?: CapturePerfSummary;
+  /** Mode of the session that captured this worker's frames, on failure too; absent if it never initialised. */
+  captureMode?: CaptureSession["captureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -986,6 +988,7 @@ async function executeWorkerTask(
 
   let session: CaptureSession | null = null;
   let perf: CapturePerfSummary | undefined;
+  let captureMode: CaptureSession["captureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -1051,6 +1054,7 @@ async function executeWorkerTask(
       prepared = true;
       if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
     });
+    captureMode = activeSession.captureMode;
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
     logParDebug(
@@ -1081,6 +1085,7 @@ async function executeWorkerTask(
       frameStride: task.frameStride,
       durationMs: Date.now() - startTime,
       perf,
+      captureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
@@ -1108,6 +1113,7 @@ async function executeWorkerTask(
       frameStride: task.frameStride,
       durationMs: Date.now() - startTime,
       perf,
+      captureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
@@ -1555,6 +1561,7 @@ export async function executeParallelCapture(
       cause: representative,
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
+      capturedModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
     });
   }
 

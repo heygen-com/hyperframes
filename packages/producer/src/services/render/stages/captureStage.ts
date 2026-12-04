@@ -105,6 +105,7 @@ export interface CaptureStageInput {
    * append-in-place contract as `captureAttempts`.
    */
   dedupPerfs: CapturePerfSummary[];
+  capturedModes?: Set<string>;
   buildCaptureOptions: () => CaptureOptions;
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   abortSignal: AbortSignal | undefined;
@@ -403,6 +404,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       interleaveFrames: input.interleaveFrames,
       dedupPerfs,
       pageErrorLines: workerPageErrors,
+      capturedModes: input.capturedModes,
       openAttempt: input.openAttempt,
       verifyFirstSession: input.verifyFirstSession,
       prepareSession: input.prepareSession,
@@ -659,6 +661,7 @@ async function captureSessionFrames(
   const { job, framesDir, dedupPerfs, assertNotAborted, onProgress } = input;
   const rangeFrames = rangeEnd - rangeStart;
   const reportFrame = (fileIndex: number): void => {
+    input.capturedModes?.add(session.captureMode);
     job.framesRendered = fileIndex + 1;
     checkDiskProjection(fileIndex + 1);
     // Keep status cadence identical to the streaming sequential path; the

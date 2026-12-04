@@ -21,6 +21,7 @@ export class CaptureFailure extends Error {
   readonly cause: unknown;
   readonly workerDiagnostics: readonly CaptureWorkerDiagnostic[];
   readonly pageErrorLines: readonly string[];
+  readonly capturedModes: readonly string[];
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -28,6 +29,7 @@ export class CaptureFailure extends Error {
     cause?: unknown;
     workerDiagnostics?: readonly CaptureWorkerDiagnostic[];
     pageErrorLines?: readonly string[];
+    capturedModes?: readonly string[];
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -39,6 +41,7 @@ export class CaptureFailure extends Error {
       ),
     );
     this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
+    this.capturedModes = Object.freeze([...(input.capturedModes ?? [])]);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
