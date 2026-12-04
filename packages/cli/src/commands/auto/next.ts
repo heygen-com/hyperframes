@@ -1,5 +1,5 @@
 import { nextRound } from "../../auto/next.js";
-import { CliUsageError, failCommand } from "../../utils/commandResult.js";
+import { requestCliExit } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import type { Example } from "../_examples.js";
@@ -27,8 +27,7 @@ export default defineCommand({
     },
     work: {
       type: "string",
-      description: "The run's work folder, relative to the project",
-      required: true,
+      description: "The run's work folder, relative to the project (required)",
     },
     project: projectArg,
     library: { type: "string", description: "The effects library folder (first round only)" },
@@ -53,11 +52,12 @@ export default defineCommand({
     json: jsonArg,
   },
   async run({ args }) {
+    // As the steps bundle does: every outcome is one last line, and the process ends with it, since a round that stops
+    // on `continue` leaves its own work running and the next round must not start beside it.
     const until = Number(args["until-ms"]);
-    if (args["until-ms"] !== undefined && !(until > 0))
-      throw new CliUsageError("--until-ms is a number of milliseconds above 0");
     let line: Awaited<ReturnType<typeof nextRound>>;
     try {
+      if (!args.work) throw new Error("--work is needed");
       line = await nextRound(
         {
           work: String(args.work),
@@ -76,6 +76,6 @@ export default defineCommand({
       line = { type: "error", code: "usage", message: normalizeErrorMessage(err) };
     }
     console.log(JSON.stringify(line));
-    if (line.type === "error") failCommand(1, new Error(line.message));
+    requestCliExit(line.type === "error" ? 1 : 0);
   },
 });
