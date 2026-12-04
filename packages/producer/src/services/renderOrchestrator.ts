@@ -5507,7 +5507,7 @@ async function executeRenderPipeline(input: {
                 workerCount: segmentedPlan.workerCount,
                 browserRecycleEverySegments: resolveSegmentBrowserRecycle(process.env),
                 completedSegments,
-                resumedCaptureMode: segmentManifest.completed[0]?.captureMode,
+                resumedModes: segmentManifest.completed[0],
                 onSegmentComplete: (entry) => {
                   segmentManifest.completed = [
                     ...segmentManifest.completed.filter((e) => e.index !== entry.index),

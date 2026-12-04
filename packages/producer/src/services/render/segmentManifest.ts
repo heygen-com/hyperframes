@@ -38,9 +38,17 @@ export interface SegmentManifestEntry {
   bytes: number;
   /** Hex SHA-256 of the segment file, taken when it finished. */
   sha256: string;
-  /** The launch mode of the session that captured it; one output never mixes modes. */
+  /** The mode that produced its frames; one output never mixes modes. */
   captureMode: CaptureMode;
+  /** The mode its browser launched in, which decides how drawElement drives the compositor. */
+  launchCaptureMode: CaptureMode;
   completedAt: string;
+}
+
+export type SegmentModes = Pick<SegmentManifestEntry, "captureMode" | "launchCaptureMode">;
+
+export function segmentModeKey(modes: SegmentModes): string {
+  return `${modes.captureMode}/${modes.launchCaptureMode}`;
 }
 
 export interface SegmentManifest {
@@ -141,13 +149,24 @@ function hasString(value: object, key: string): boolean {
 }
 
 const ENTRY_NUMBERS = ["index", "startFrame", "endFrame", "bytes"] as const;
-const ENTRY_STRINGS = ["path", "sha256", "captureMode", "completedAt"] as const;
+const ENTRY_STRINGS = ["path", "sha256", "completedAt"] as const;
+const CAPTURE_MODES: Record<CaptureMode, true> = {
+  beginframe: true,
+  screenshot: true,
+  drawelement: true,
+};
+
+function hasCaptureMode(value: object, key: string): boolean {
+  return Object.hasOwn(CAPTURE_MODES, String(Reflect.get(value, key)));
+}
 
 function isEntry(value: unknown): value is SegmentManifestEntry {
   if (typeof value !== "object" || value === null) return false;
   return (
     ENTRY_NUMBERS.every((key) => hasNumber(value, key)) &&
-    ENTRY_STRINGS.every((key) => hasString(value, key))
+    ENTRY_STRINGS.every((key) => hasString(value, key)) &&
+    hasCaptureMode(value, "captureMode") &&
+    hasCaptureMode(value, "launchCaptureMode")
   );
 }
 
@@ -208,6 +227,7 @@ function manifestMac(manifest: SegmentManifest, key: Buffer): string {
       e.bytes,
       e.sha256,
       e.captureMode,
+      e.launchCaptureMode,
     ]),
   ];
   return createHmac("sha256", key).update(JSON.stringify(signed)).digest("hex");
@@ -335,8 +355,6 @@ export async function validateCompletedSegments(
     if (frames !== slice.endFrame - slice.startFrame) continue;
     ok.add(slice.index);
   }
-  const modes = new Set(
-    manifest.completed.filter((e) => ok.has(e.index)).map((e) => e.captureMode),
-  );
+  const modes = new Set(manifest.completed.filter((e) => ok.has(e.index)).map(segmentModeKey));
   return modes.size > 1 ? new Set() : ok;
 }

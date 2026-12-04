@@ -125,6 +125,7 @@ describe("manifest io", () => {
           bytes: 10,
           sha256: "0".repeat(64),
           captureMode: "beginframe",
+          launchCaptureMode: "beginframe",
           completedAt: "2026-09-17T00:00:00.000Z",
         },
       ],
@@ -157,7 +158,10 @@ describe("manifest io", () => {
     expect(readSegmentManifest(dir)).toBeNull();
     writeFileSync(
       join(dir, "segments.json"),
-      JSON.stringify({ ...manifest, completed: [{ ...entry, captureMode: "screenshot" }] }),
+      JSON.stringify({
+        ...manifest,
+        completed: [{ ...entry, captureMode: "screenshot", launchCaptureMode: "screenshot" }],
+      }),
       { mode: 0o600 },
     );
     expect(readSegmentManifest(dir)).not.toBeNull();
@@ -257,6 +261,7 @@ describe("validateCompletedSegments", () => {
     index: number,
     bytes = 2,
     captureMode: SegmentManifestEntry["captureMode"] = "beginframe",
+    launchCaptureMode: SegmentManifestEntry["launchCaptureMode"] = captureMode,
   ): SegmentManifestEntry => ({
     index,
     startFrame: index * 3,
@@ -265,6 +270,7 @@ describe("validateCompletedSegments", () => {
     bytes,
     sha256: XX_SHA256,
     captureMode,
+    launchCaptureMode,
     completedAt: "",
   });
   const KEY = Buffer.alloc(32, 1);
@@ -418,6 +424,42 @@ describe("validateCompletedSegments", () => {
     writeFileSync(segmentOutputPath(dir, 1), "xx");
     expect(await reuses(manifestOf([entry(0), entry(1, 2, "screenshot")]), 6)).toBe(0);
     expect(await reuses(manifestOf([entry(0), entry(1)]), 6)).toBe(2);
+  });
+
+  it("reuses nothing when drawElement segments launched in different modes", async () => {
+    // drawElement drives the compositor with BeginFrame only in a browser that launched with it.
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    writeFileSync(segmentOutputPath(dir, 0), "xx");
+    writeFileSync(segmentOutputPath(dir, 1), "xx");
+    const drawElement = (index: number, launch: "beginframe" | "screenshot") =>
+      entry(index, 2, "drawelement", launch);
+    expect(
+      await reuses(manifestOf([drawElement(0, "beginframe"), drawElement(1, "screenshot")]), 6),
+    ).toBe(0);
+    expect(
+      await reuses(manifestOf([drawElement(0, "screenshot"), drawElement(1, "screenshot")]), 6),
+    ).toBe(2);
+  });
+
+  it("does not read a signed manifest whose capture mode it does not know", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    writeFileSync(segmentOutputPath(dir, 0), "xx");
+    const future = { ...entry(0), captureMode: "webgpu" } as unknown as SegmentManifestEntry;
+    writeSegmentManifest(
+      dir,
+      { version: 1, planHash: "h", totalFrames: 3, segmentFrames: 3, completed: [future] },
+      KEY,
+    );
+    expect(readSegmentManifest(dir)).toBeNull();
+  });
+
+  it("rejects a manifest whose recorded launch mode was edited after signing", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    writeFileSync(segmentOutputPath(dir, 0), "xx");
+    const signed = manifestOf([entry(0, 2, "drawelement", "screenshot")]);
+    expect(
+      await reuses({ ...signed, completed: [entry(0, 2, "drawelement", "beginframe")] }, 3),
+    ).toBe(0);
   });
 
   it("rejects a manifest whose recorded capture mode was edited after signing", async () => {

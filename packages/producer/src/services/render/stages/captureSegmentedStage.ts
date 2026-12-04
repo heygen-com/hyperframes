@@ -47,7 +47,7 @@ import type { SdrSegmentedCapturePlan } from "../capturePlan.js";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "../segmentPlan.js";
 import type { SegmentVideoFrames, SegmentWorkerFrames } from "../segmentVideoFrames.js";
 import { createSegmentQueue } from "../segmentQueue.js";
-import { hashSegmentFile } from "../segmentManifest.js";
+import { hashSegmentFile, segmentModeKey, type SegmentModes } from "../segmentManifest.js";
 import { MixedCaptureModesError } from "../perfSummary.js";
 import { isTargetLossError } from "../segmentRecycle.js";
 import {
@@ -103,7 +103,8 @@ export interface CaptureSegmentedStageInput {
   segmentDir?: string;
   /** Indices the caller already validated as reusable (Phase 2b resume). */
   completedSegments?: ReadonlySet<number>;
-  resumedCaptureMode?: CaptureMode;
+  /** The modes of the segments in `completedSegments`, which all share one. */
+  resumedModes?: SegmentModes;
   /** Called after each segment closes, so the caller can persist a manifest. */
   onSegmentComplete?: (entry: {
     index: number;
@@ -113,6 +114,7 @@ export interface CaptureSegmentedStageInput {
     bytes: number;
     sha256: string;
     captureMode: CaptureMode;
+    launchCaptureMode: CaptureMode;
   }) => void;
   /** Parallel capture sessions pulling from one segment queue. Default 1. */
   workerCount?: number;
@@ -316,7 +318,8 @@ async function captureSegmentToEncoder(
       // finished; absent only in unit tests, whose fake encoder writes none.
       bytes: existsSync(segmentPath) ? statSync(segmentPath).size : 0,
       sha256: existsSync(segmentPath) ? await hashSegmentFile(segmentPath) : "",
-      captureMode: ctx.session.launchCaptureMode,
+      captureMode: ctx.session.captureMode,
+      launchCaptureMode: ctx.session.launchCaptureMode,
     });
     return encodeResult;
   } finally {
@@ -483,7 +486,7 @@ interface SegmentRun {
   recycleEvery: number;
   /** One for all workers, so only the first create() takes the probe session. */
   sessionFactory: SessionFactory;
-  capturedModes: Set<CaptureMode>;
+  capturedModes: Set<string>;
 }
 
 async function createSegmentWorker(run: SegmentRun, id: number): Promise<SegmentWorker> {
@@ -516,7 +519,7 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
       assertNotAborted: input.assertNotAborted,
       onProgress: input.onProgress,
       onSegmentComplete: (entry) => {
-        run.capturedModes.add(entry.captureMode);
+        run.capturedModes.add(segmentModeKey(entry));
         input.onSegmentComplete?.(entry);
       },
     },
@@ -638,7 +641,7 @@ async function runOneSegment(
 
 function assertOneCaptureMode(run: SegmentRun): void {
   const modes = new Set(run.capturedModes);
-  if (run.skipSize > 0 && run.input.resumedCaptureMode) modes.add(run.input.resumedCaptureMode);
+  if (run.skipSize > 0 && run.input.resumedModes) modes.add(segmentModeKey(run.input.resumedModes));
   if (modes.size > 1) throw new MixedCaptureModesError([...modes]);
 }
 
@@ -700,6 +703,9 @@ export async function runCaptureSegmentedStage(
     sessionFactory: input.sessionFactory ?? defaultSessionFactory(input),
     capturedModes: new Set(),
   };
+  // Resumed segments are part of the output, so their mode labels it as fresh frames do.
+  if (skip.size > 0 && input.resumedModes)
+    input.observedModes?.frame(input.resumedModes.captureMode);
   const queue = createSegmentQueue(pending);
   // Built from the plan, not from completion order: workers finish out of
   // order, so the concat list must not depend on who finished when.

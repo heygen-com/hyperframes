@@ -256,7 +256,7 @@ function fakeStageInput(overrides: { totalFrames: number }) {
       browserConsoleBuffer,
       options: { captureBeyondViewport: false },
       workerEncodeEnabled: false,
-      captureMode: "screenshot" as const,
+      captureMode: captureSessionMode,
       launchCaptureMode: "screenshot" as const,
     },
     outputFormat: "mp4",
@@ -266,7 +266,7 @@ function fakeStageInput(overrides: { totalFrames: number }) {
     abortSignal: undefined,
     assertNotAborted: () => {},
     dedupPerfs: [],
-    resumedCaptureMode: "screenshot" as const,
+    resumedModes: { captureMode: captureSessionMode, launchCaptureMode: "screenshot" as const },
     ...overrides,
   };
 }
@@ -609,14 +609,18 @@ describe("runCaptureSegmentedStage", () => {
     };
   }
 
-  function fakeSession(id: number, launchCaptureMode: "beginframe" | "screenshot" = "screenshot") {
+  function fakeSession(
+    id: number,
+    launchCaptureMode: "beginframe" | "screenshot" = "screenshot",
+    captureMode: "beginframe" | "screenshot" | "drawelement" = launchCaptureMode,
+  ) {
     return {
       id,
       isInitialized: true,
       browserConsoleBuffer,
       options: { captureBeyondViewport: false },
       workerEncodeEnabled: false,
-      captureMode: launchCaptureMode,
+      captureMode,
       launchCaptureMode,
     };
   }
@@ -805,7 +809,7 @@ describe("runCaptureSegmentedStage", () => {
     const recorded: string[] = [];
     const run = runCaptureSegmentedStage({
       ...fakeStageInput({ totalFrames: 12 }),
-      resumedCaptureMode: "beginframe",
+      resumedModes: { captureMode: "beginframe", launchCaptureMode: "beginframe" },
       probeSession: null,
       segmentFrames: 3,
       segmentDir: join(fixtureRoot, "mixed-workers"),
@@ -831,12 +835,71 @@ describe("runCaptureSegmentedStage", () => {
     expect(concat).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "drawElement and screenshot frames from browsers that both launched in screenshot",
+      "screenshot",
+      "drawelement",
+      "screenshot",
+      "screenshot",
+    ],
+    [
+      "drawElement frames from browsers that launched in different modes",
+      "drawelement",
+      "drawelement",
+      "beginframe",
+      "screenshot",
+    ],
+  ] as const)("never joins %s", async (_name, mode0, mode1, launch0, launch1) => {
+    const concat = mock(async () => ({ success: true as const }));
+    const run = runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 12 }),
+      probeSession: null,
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, `effective-${mode0}-${launch0}`),
+      workerCount: 2,
+      sessionFactoryForWorker: (workerId: number) => ({
+        create: async () =>
+          workerId === 0 ? fakeSession(0, launch0, mode0) : fakeSession(1, launch1, mode1),
+      }),
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async () => {
+          await new Promise((r) => setTimeout(r, 1));
+          return { buffer: Buffer.alloc(1) };
+        }),
+        concat,
+        closeSession: mock(async () => {}),
+        removeFile: () => {},
+      },
+    });
+    await expect(run).rejects.toThrow(MixedCaptureModesError);
+    expect(concat).not.toHaveBeenCalled();
+  });
+
+  it("labels a video joined only from resumed segments with their recorded mode", async () => {
+    const observedModes = new ObservedCaptureModes();
+    await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 3 }),
+      segmentFrames: 1,
+      segmentDir: join(fixtureRoot, "resumed-label"),
+      completedSegments: new Set([0, 1, 2]),
+      resumedModes: { captureMode: "drawelement", launchCaptureMode: "screenshot" },
+      observedModes,
+      deps: {
+        concat: mock(async () => ({ success: true as const })),
+        closeSession: mock(async () => {}),
+      },
+    });
+    expect([...observedModes.frames]).toEqual(["drawelement"]);
+  });
+
   it("never joins a fresh segment to resumed segments captured in another mode", async () => {
     // The resumed segment was validated against the plan's BeginFrame mode; this run's browser fell back.
     const concat = mock(async () => ({ success: true as const }));
     const run = runCaptureSegmentedStage({
       ...fakeStageInput({ totalFrames: 6 }),
-      resumedCaptureMode: "beginframe",
+      resumedModes: { captureMode: "beginframe", launchCaptureMode: "beginframe" },
       probeSession: null,
       segmentFrames: 3,
       segmentDir: join(fixtureRoot, "mixed-resume"),
