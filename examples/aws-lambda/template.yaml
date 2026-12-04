@@ -442,13 +442,7 @@ Resources:
                               PlanHash.$: "$.PlanHash"
                               ChunkOutputS3Prefix.$: "$.ChunkOutputS3Prefix"
                               Format.$: "$.Format"
-                          ResultSelector:
-                            ChunkS3Uri.$: "$.Payload.ChunkS3Uri"
-                            ChunkIndex.$: "$.Payload.ChunkIndex"
-                            Sha256.$: "$.Payload.Sha256"
-                            FramesEncoded.$: "$.Payload.FramesEncoded"
-                            CaptureMode.$: "$.Payload.CaptureMode"
-                            DurationMs.$: "$.Payload.DurationMs"
+                          OutputPath: $.Payload
                           Retry:
                             - ErrorEquals:
                                 - FFMPEG_VERSION_MISMATCH
@@ -559,7 +553,7 @@ Resources:
                 PlanV2ArtifactS3Prefix.$: "$.Plan.PlanV2ArtifactS3Prefix"
                 PlanHash.$: "$.Plan.PlanHash"
                 ChunkS3Uris.$: "$.Render.Chunks[*].ChunkS3Uri"
-                ChunkCaptureModes.$: "$.Render.Chunks[*].CaptureMode"
+                ChunkResults.$: "$.Render.Chunks"
                 AudioS3Uri.$: "$.Render.Audio.AudioS3Uri"
                 OutputS3Uri.$: "$.OutputS3Uri"
                 Format.$: "$.Plan.Format"

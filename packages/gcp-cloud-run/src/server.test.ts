@@ -78,6 +78,23 @@ function makeMinimalV1PlanDir(dir: string, withAudio: boolean): void {
   writeFileSync(join(dir, "plan.json"), JSON.stringify(planJson));
 }
 
+function chunkResultFor(outputBase: string): ChunkResult {
+  return {
+    outputPath: outputBase,
+    outputKind: "file",
+    framesEncoded: 30,
+    sha256: "b".repeat(64),
+    captureMode: "beginframe",
+    durationMs: 0,
+    planHashMs: 0,
+    sessionBootMs: 0,
+    captureStageMs: 0,
+    encodeStageMs: 0,
+    workers: 1,
+    perfPath: `${outputBase}.perf.json`,
+  };
+}
+
 function depsWith(
   gcs: FakeGcs,
   overrides: Partial<NonNullable<HandlerDeps["primitives"]>> = {},
@@ -278,6 +295,64 @@ describe("dispatch", () => {
     expect(
       gcs.ops.some((operation) => operation.kind === "download" && operation.uri === audioUri),
     ).toBe(true);
+  });
+
+  it("never lets a timed-out chunk attempt that finishes late replace the retry's reported chunk", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, "gs://b/sites/late/project.tar.gz");
+    const root = mkTmp("hf-late-attempt-");
+    let releaseFirst = () => {};
+    const firstHeld = new Promise<void>((release) => (releaseFirst = release));
+    let firstStarted = () => {};
+    const firstRendering = new Promise<void>((started) => (firstStarted = started));
+    let attempts = 0;
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (
+        _dir: string,
+        _config: unknown,
+        publisher: PlanV2ArtifactPublisher,
+      ) => {
+        makeMinimalV1PlanDir(join(root, "v1"), false);
+        return publishPlanV2FromExecutionPlan(join(root, "v1"), publisher);
+      },
+      renderChunk: async (_planDir: string, _index: number, outputBase: string) => {
+        const mode = ++attempts === 1 ? "screenshot" : "beginframe";
+        if (mode === "screenshot") {
+          firstStarted();
+          await firstHeld;
+        }
+        writeFileSync(outputBase, `${mode} bytes`);
+        return { ...chunkResultFor(outputBase), captureMode: mode };
+      },
+    } as Partial<NonNullable<HandlerDeps["primitives"]>>);
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/late/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/late/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
+      throw new Error("expected v2");
+    const chunkEvent = {
+      Action: "renderChunk" as const,
+      PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+      PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+      PlanHash: planned.PlanHash,
+      ChunkIndex: 0,
+      ChunkOutputGcsPrefix: "gs://b/renders/late/",
+      Format: "mp4" as const,
+    };
+    const stale = dispatch(chunkEvent, deps);
+    await firstRendering;
+    const retry = await dispatch(chunkEvent, deps);
+    releaseFirst();
+    await stale;
+    if (retry.Action !== "renderChunk") throw new Error("expected chunk result");
+    expect(retry.CaptureMode).toBe("beginframe");
+    expect(gcs.objects.get(retry.ChunkGcsUri)?.toString()).toBe("beginframe bytes");
   });
 
   it("rejects mixed v1/v2 locators at runtime", async () => {

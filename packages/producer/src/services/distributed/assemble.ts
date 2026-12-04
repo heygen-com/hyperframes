@@ -156,8 +156,8 @@ export async function assemble(
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
-  assertChunksShareCaptureMode(options?.chunkCaptureModes);
   options?.abortSignal?.throwIfAborted();
+  assertChunksShareCaptureMode(options?.chunkCaptureModes);
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();

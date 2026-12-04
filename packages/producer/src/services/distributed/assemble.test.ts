@@ -348,6 +348,23 @@ describe("assertChunksShareCaptureMode", () => {
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
 
+  it("reports a cancel that came first, not the chunks' mixed modes", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("render cancelled"));
+    await expect(
+      assemble(
+        join(runRoot, "no-plan-here"),
+        ["a.mp4", "b.mp4"],
+        null,
+        join(runRoot, "never.mp4"),
+        {
+          chunkCaptureModes: ["beginframe", "screenshot"],
+          abortSignal: controller.signal,
+        },
+      ),
+    ).rejects.toThrow("render cancelled");
+  });
+
   it("refuses chunks captured in different modes before it reads anything", async () => {
     const missingPlanDir = join(runRoot, "no-plan-here");
     await expect(

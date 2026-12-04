@@ -468,6 +468,17 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
+  it("hands assemble whole chunk results, never a path to a field an older worker leaves out, in CDK and SAM", () => {
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const v2 = getV2TaskStates(definition);
+      const chunk = requireRecord(v2.RenderChunkV2, "RenderChunkV2 state");
+      expect([chunk.ResultSelector, chunk.OutputPath]).toEqual([undefined, "$.Payload"]);
+      const assemble = sentPayload(requireRecord(v2.AssembleV2, "AssembleV2 state"));
+      expect(assemble["ChunkResults.$"]).toBe("$.Render.Chunks");
+      expect(JSON.stringify(assemble)).not.toContain("CaptureMode");
+    }
+  });
+
   it("caps chunk fan-out at the concurrency the plan returns, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       for (const name of ["PlanV2"] as const) {

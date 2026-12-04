@@ -341,14 +341,7 @@ export class HyperframesRenderStack extends Construct {
         "ChunkOutputS3Prefix.$": "$.ChunkOutputS3Prefix",
         "Format.$": "$.Format",
       }),
-      resultSelector: {
-        "ChunkS3Uri.$": "$.Payload.ChunkS3Uri",
-        "ChunkIndex.$": "$.Payload.ChunkIndex",
-        "Sha256.$": "$.Payload.Sha256",
-        "FramesEncoded.$": "$.Payload.FramesEncoded",
-        "CaptureMode.$": "$.Payload.CaptureMode",
-        "DurationMs.$": "$.Payload.DurationMs",
-      },
+      outputPath: "$.Payload",
     });
     renderChunkV2Task.addRetry({ errors: NON_RETRYABLE_CHUNK, maxAttempts: 0 });
     renderChunkV2Task.addRetry(THROTTLED_RETRY);
@@ -386,7 +379,7 @@ export class HyperframesRenderStack extends Construct {
         "PlanV2ArtifactS3Prefix.$": "$.Plan.PlanV2ArtifactS3Prefix",
         "PlanHash.$": "$.Plan.PlanHash",
         "ChunkS3Uris.$": "$.Render.Chunks[*].ChunkS3Uri",
-        "ChunkCaptureModes.$": "$.Render.Chunks[*].CaptureMode",
+        "ChunkResults.$": "$.Render.Chunks",
         "AudioS3Uri.$": "$.Render.Audio.AudioS3Uri",
         "OutputS3Uri.$": "$.OutputS3Uri",
         "Format.$": "$.Plan.Format",

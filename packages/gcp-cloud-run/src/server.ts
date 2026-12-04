@@ -16,6 +16,7 @@
  * adapters stay easy to diff.
  */
 
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -380,10 +381,10 @@ async function uploadChunkOutput(
   prefix: string,
   chunkIndex: number,
 ): Promise<string> {
-  const trimmed = trimTrailingSlash(prefix);
+  const attemptKey = `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${randomBytes(6).toString("hex")}`;
   if (result.outputKind === "file") {
     const ext = extname(result.outputPath);
-    const uri = `${trimmed}/chunks/${pad(chunkIndex)}${ext}`;
+    const uri = `${attemptKey}${ext}`;
     await uploadFileToGcs(storage, result.outputPath, uri);
     return uri;
   }
@@ -392,7 +393,7 @@ async function uploadChunkOutput(
   // untars on its end.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${trimmed}/chunks/${pad(chunkIndex)}.tar.gz`;
+  const uri = `${attemptKey}.tar.gz`;
   await uploadFileToGcs(storage, tarball, uri, "application/gzip");
   return uri;
 }

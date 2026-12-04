@@ -361,6 +361,87 @@ describe("handler dispatch", () => {
     expect(s3.ops).toEqual([]);
   });
 
+  it("never lets an overlapping chunk attempt that finishes late replace the reported chunk", async () => {
+    const tmpRoot = makeTmpRoot();
+    const s3 = new FakeS3Client();
+    s3.objects.set("s3://bucket/project.tar.gz", await makeMinimalProjectTar());
+    let releaseFirst = () => {};
+    const firstHeld = new Promise<void>((release) => (releaseFirst = release));
+    let firstStarted = () => {};
+    const firstRendering = new Promise<void>((started) => (firstStarted = started));
+    let attempts = 0;
+    const deps = {
+      s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client,
+      primitives: {
+        planV2WithPublisher: (async (
+          _dir: string,
+          _config: unknown,
+          publisher: PlanV2ArtifactPublisher,
+        ) => {
+          const v1Dir = join(tmpRoot, "v1");
+          makeMinimalV1PlanDir(v1Dir, false);
+          return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+        }) as unknown as typeof import("@hyperframes/producer/distributed").planV2WithPublisher,
+        renderChunk: (async (
+          _planDir: string,
+          _index: number,
+          outputPath: string,
+        ): Promise<ChunkResult> => {
+          const mode = ++attempts === 1 ? "screenshot" : "beginframe";
+          if (mode === "screenshot") {
+            firstStarted();
+            await firstHeld;
+          }
+          writeFileSync(outputPath, `${mode} bytes`);
+          return {
+            outputPath,
+            outputKind: "file",
+            framesEncoded: 30,
+            sha256: "b".repeat(64),
+            durationMs: 1,
+            planHashMs: 0,
+            sessionBootMs: 0,
+            captureStageMs: 1,
+            encodeStageMs: 0,
+            workers: 1,
+            captureMode: mode,
+            perfPath: `${outputPath}.perf.json`,
+          };
+        }) as unknown as typeof import("@hyperframes/producer/distributed").renderChunk,
+      },
+      tmpRoot,
+      skipChromeResolution: true,
+    };
+    const planned = await handler(
+      {
+        Action: "plan",
+        ProjectS3Uri: "s3://bucket/project.tar.gz",
+        PlanOutputS3Prefix: "s3://bucket/renders/late/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
+      throw new Error("expected v2");
+    const chunkEvent = {
+      Action: "renderChunk" as const,
+      PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+      PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+      PlanHash: planned.PlanHash,
+      ChunkIndex: 0,
+      ChunkOutputS3Prefix: "s3://bucket/renders/late/",
+      Format: "mp4" as const,
+    };
+    const stale = handler(chunkEvent, deps);
+    await firstRendering;
+    const retry = await handler(chunkEvent, deps);
+    releaseFirst();
+    await stale;
+    if (retry.Action !== "renderChunk") throw new Error("expected chunk result");
+    expect(retry.CaptureMode).toBe("beginframe");
+    expect(s3.objects.get(retry.ChunkS3Uri)?.toString()).toBe("beginframe bytes");
+  });
+
   it("defaults omitted plan protocol to v2 across plan → chunk → assemble", async () => {
     const tmpRoot = makeTmpRoot();
     const s3 = new FakeS3Client();
@@ -634,12 +715,12 @@ describe("handler dispatch", () => {
     const assemble = (
       chunkS3Uris: string[],
       audioS3Uri: string | null = null,
-      chunkCaptureModes?: (string | null)[],
+      chunkResults?: { CaptureMode?: "beginframe" | "screenshot" | "drawelement" }[],
     ) =>
       handler(
         {
           Action: "assemble",
-          ChunkCaptureModes: chunkCaptureModes,
+          ChunkResults: chunkResults,
           PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
           PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
           PlanHash: planned.PlanHash,
@@ -687,11 +768,29 @@ describe("handler dispatch", () => {
       "s3://bucket/renders/f/chunks/0000.mp4",
       "s3://bucket/renders/f/chunks/0001.mp4",
     ];
-    await expect(assemble(chunks, null, ["beginframe", "screenshot"])).rejects.toMatchObject({
+    const results = [
+      { CaptureMode: "beginframe" as const },
+      { CaptureMode: "screenshot" as const },
+    ];
+    await expect(assemble(chunks, null, results)).rejects.toMatchObject({
       name: "MixedCaptureModesError",
     });
     expect(assembleMock).not.toHaveBeenCalled();
     expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("assembles past the mode check when an older worker's chunk result carries no mode", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    const refusal = await assemble(chunks, null, [{}, { CaptureMode: "beginframe" }]).catch(
+      (error: unknown) => error,
+    );
+    expect(refusal).not.toMatchObject({ name: "MixedCaptureModesError" });
+    expect(s3.ops.length).toBeGreaterThan(opsBefore);
   });
 
   it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)(

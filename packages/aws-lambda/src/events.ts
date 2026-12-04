@@ -120,7 +120,7 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
-  ChunkCaptureModes?: (string | null)[];
+  ChunkResults?: Pick<RenderChunkLambdaResult, "CaptureMode">[];
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
   PlanV2ArtifactS3Prefix: string;

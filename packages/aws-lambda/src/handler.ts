@@ -11,6 +11,7 @@
  * primitive → S3 upload → return small JSON result.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -630,10 +631,10 @@ async function uploadChunkOutput(
   prefix: string,
   chunkIndex: number,
 ): Promise<string> {
-  const trimmed = trimTrailingSlash(prefix);
+  const attemptKey = `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${randomBytes(6).toString("hex")}`;
   if (result.outputKind === "file") {
     const ext = result.outputPath.slice(result.outputPath.lastIndexOf("."));
-    const uri = `${trimmed}/chunks/${pad(chunkIndex)}${ext}`;
+    const uri = `${attemptKey}${ext}`;
     await uploadFileToS3(s3, result.outputPath, uri);
     return uri;
   }
@@ -642,7 +643,7 @@ async function uploadChunkOutput(
   // its end.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${trimmed}/chunks/${pad(chunkIndex)}.tar.gz`;
+  const uri = `${attemptKey}.tar.gz`;
   await uploadFileToS3(s3, tarball, uri, "application/gzip");
   return uri;
 }
@@ -656,7 +657,7 @@ async function handleAssemble(
   event: AssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
-  assertChunksShareCaptureMode(event.ChunkCaptureModes);
+  assertChunksShareCaptureMode(event.ChunkResults?.map((chunk) => chunk.CaptureMode));
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;
