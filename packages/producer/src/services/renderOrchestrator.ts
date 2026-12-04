@@ -6104,7 +6104,7 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
-    const { audioOutputPath, deliverySourcePath, hasAudio } = await mixedAudio();
+    const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
         observability,
@@ -6115,6 +6115,7 @@ async function executeRenderPipeline(input: {
             job,
             videoOnlyPath,
             audioOutputPath,
+            audioPeakVerified,
             audioPcmPath: deliverySourcePath,
             outputPath: stagedOutputPath,
             hasAudio,
