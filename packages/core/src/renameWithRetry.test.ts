@@ -126,6 +126,37 @@ describe("renameWithRetry", () => {
     },
   );
 
+  it("never renames once the job is cancelled, even after a held rename", () => {
+    const controller = new AbortController();
+    const rename = failing("EPERM", 1);
+    const held = () => {
+      if (rename.calls() === 0) controller.abort(new Error("render cancelled"));
+      rename.fn();
+    };
+    expect(() =>
+      renameWithRetry("a", "b", { platform: "win32", rename: held, signal: controller.signal }),
+    ).toThrow("render cancelled");
+    expect(rename.calls()).toBe(1);
+  });
+
+  it("async twin lets a cancel that arrives during a held rename stop the retry", async () => {
+    const controller = new AbortController();
+    const rename = failing("EPERM", 1);
+    const held = async () => {
+      // A signal handler runs on the next turn of the event loop, after the rename has already failed.
+      if (rename.calls() === 0) setImmediate(() => controller.abort(new Error("render cancelled")));
+      rename.fn();
+    };
+    await expect(
+      renameWithRetryAsync("a", "b", {
+        platform: "win32",
+        rename: held,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("render cancelled");
+    expect(rename.calls()).toBe(1);
+  });
+
   it("async twin retries EPERM on win32", async () => {
     const rename = failing("EPERM", 2);
     await renameWithRetryAsync("a", "b", { platform: "win32", rename: async () => rename.fn() });

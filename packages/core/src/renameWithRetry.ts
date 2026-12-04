@@ -12,6 +12,7 @@ interface Options {
   platform?: NodeJS.Platform;
   /** Copy the bytes when Windows keeps refusing (a TEMP that denies delete). Not atomic: scratch files only. */
   copyFallback?: boolean;
+  signal?: AbortSignal;
 }
 
 export function isWindowsHold(error: unknown, platform = process.platform): boolean {
@@ -103,6 +104,7 @@ export function renameWithRetry(
   const doCopy = options.copy ?? copyFileSync;
   const platform = options.platform ?? process.platform;
   for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
     try {
       doRename(from, to);
       return;
@@ -138,6 +140,7 @@ export async function renameWithRetryAsync(
   const doCopy = options.copy ?? copyFile;
   const platform = options.platform ?? process.platform;
   for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
     try {
       await doRename(from, to);
       return;
