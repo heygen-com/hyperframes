@@ -2,14 +2,14 @@
 // 64-bit mdat header); the payloads follow it unchanged and in order (a separate audio file's
 // first, then the chunks'), so storage can copy them into place.
 
-import { createReadStream, createWriteStream, mkdirSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
-import { defaultLogger } from "../../logger.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 // ── Box reading ─────────────────────────────────────────────────────────────
 
@@ -463,6 +463,7 @@ export function fileRange(path: string, signal?: AbortSignal): ReadRange {
     // Read-only, so the mode never applies; an explicit one keeps CodeQL's temp-file rule quiet.
     const file = await open(path, "r", 0o600);
     try {
+      signal?.throwIfAborted();
       const buf = Buffer.alloc(end - start);
       const { bytesRead } = await file.read(buf, 0, buf.length, start);
       return buf.subarray(0, bytesRead);
@@ -500,13 +501,14 @@ export async function writeStitchedMp4(
 ): Promise<void> {
   signal?.throwIfAborted();
   const sourcePaths = audioPath ? [audioPath, ...chunkPaths] : chunkPaths;
-  const layouts = await Promise.all(
+  const reads = await Promise.allSettled(
     sourcePaths.map((path) => readMp4Layout(fileRange(path, signal))),
-  ).catch((error: unknown) => {
-    signal?.throwIfAborted();
-    throw error;
-  });
+  );
   signal?.throwIfAborted();
+  const layouts = reads.map((read) => {
+    if (read.status === "rejected") throw read.reason;
+    return read.value;
+  });
   const header = audioPath
     ? buildStitchedHeader(layouts.slice(1), layouts[0])
     : buildStitchedHeader(layouts);
@@ -527,13 +529,6 @@ export async function writeStitchedMp4(
     throw error;
   } finally {
     if (!out.closed) await new Promise((resolve) => out.destroy().once("close", resolve));
-    try {
-      rmSync(workDir, { recursive: true, force: true });
-    } catch (error) {
-      defaultLogger.warn("[mp4Stitch] failed to remove work dir", {
-        workDir,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    removeWorkDir(workDir);
   }
 }

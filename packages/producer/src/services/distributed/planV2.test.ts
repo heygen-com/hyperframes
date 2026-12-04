@@ -1,5 +1,6 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -1039,6 +1040,36 @@ describe("Plan v2 artifact publisher", () => {
       });
     },
   );
+
+  // fails without the fix: a blob's staging folder that could not be removed failed the whole publish.
+  it("publishes when a blob's staging folder cannot be removed", async () => {
+    const root = tempPath("hf-plan-v2-publisher-held-");
+    const v1 = createV1Plan(root);
+    const destination = join(root, "v2");
+    const realRm = fs.rmSync;
+    const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+      if (String(args[0]).includes(".plan-v2-blob-")) throw new Error("EBUSY: folder held");
+      return realRm(...args);
+    });
+    try {
+      const manifest = await publishPlanV2FromV1(v1, new LocalPlanV2ArtifactPublisher(destination));
+      expect(remove.mock.calls.some(([path]) => String(path).includes(".plan-v2-blob-"))).toBe(
+        true,
+      );
+      for (const artifact of manifest.artifacts) {
+        const blob = join(
+          destination,
+          "artifacts",
+          "sha256",
+          artifact.sha256.slice(0, 2),
+          artifact.sha256,
+        );
+        expect(readFileSync(blob)).toEqual(readFileSync(join(v1, artifact.path)));
+      }
+    } finally {
+      remove.mockRestore();
+    }
+  });
 
   it("produces byte-identical local CAS output through both publication paths", async () => {
     const root = tempPath("hf-plan-v2-publisher-parity-");

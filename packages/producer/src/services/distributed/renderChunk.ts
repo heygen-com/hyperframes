@@ -138,6 +138,7 @@ export {
   RenderChunkValidationError,
 } from "./chunkFrames.js";
 import { noteCaptureActivity } from "../render/shared.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 const LEGACY_DISTRIBUTED_VP9_CPU_USED = 2;
 
@@ -1323,15 +1324,8 @@ export async function renderChunk(
 
     // Clean up only after the hash + perf sidecar landed. Any failure above
     // leaves the framesDir in place for inspection.
-    try {
-      rmSync(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-      rmSync(videoFramesDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    } catch (err) {
-      log.warn("[renderChunk] failed to remove work dir", {
-        workDir,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    removeWorkDir(workDir, log);
+    removeWorkDir(videoFramesDir, log);
 
     return {
       outputPath: outputChunkPath,

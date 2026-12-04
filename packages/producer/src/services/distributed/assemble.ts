@@ -65,6 +65,7 @@ import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { validatePlanV2MaterializedTarget } from "./planV2.js";
 import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 /**
  * Result of {@link assemble}. `fileSize` reflects the final file on disk
@@ -221,14 +222,7 @@ export async function assemble(
       totalMs: Date.now() - start,
     });
   } finally {
-    try {
-      rmSync(workDir, { recursive: true, force: true });
-    } catch (err) {
-      log.warn("[assemble] failed to remove work dir", {
-        workDir,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    removeWorkDir(workDir, log);
   }
 
   const fileSize = existsSync(outputPath) ? statSync(outputPath).size : 0;
@@ -372,7 +366,7 @@ async function writeJoined(
     }),
   );
   if (!padTrimResult.success) {
-    throw stageFailure(ctx.signal, "[assemble] audio pad/trim failed", padTrimResult);
+    throw cancelOrStageFailure(ctx.signal, "[assemble] audio pad/trim failed", padTrimResult);
   }
   ctx.log.info("[assemble] audio normalized for mux", {
     operation: padTrimResult.operation,
@@ -395,7 +389,7 @@ async function writeJoined(
     ),
   );
   if (!muxResult.success) {
-    throw stageFailure(ctx.signal, "[assemble] audio mux failed", muxResult);
+    throw cancelOrStageFailure(ctx.signal, "[assemble] audio mux failed", muxResult);
   }
 }
 
@@ -488,15 +482,14 @@ async function runAssembleFfmpeg(
 ): Promise<void> {
   const result = await runFfmpeg(args, { signal, timeout });
   if (!result.success) {
-    throw stageFailure(signal, `[assemble] ffmpeg ${step} failed`, {
+    throw cancelOrStageFailure(signal, `[assemble] ffmpeg ${step} failed`, {
       error: describeFfmpegFailure(result, timeout),
       failureReason: result.failureReason,
     });
   }
 }
 
-/** A stage a cancel stopped reports the cancel, not the stage's own failure. */
-function stageFailure(
+function cancelOrStageFailure(
   signal: AbortSignal | undefined,
   ...failure: Parameters<typeof encoderFailureError>
 ): Error {

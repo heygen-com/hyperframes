@@ -359,25 +359,32 @@ describe("writeStitchedMp4", () => {
   it("keeps its outcome when its work folder cannot be removed", async () => {
     const files = [fakeChunk(0, [video([500])]).file, fakeChunk(1, [video([480])]).file];
     const paths = [write("a.mp4", files[0]!), write("b.mp4", files[1]!)];
+    const failedRemovals: string[] = [];
     const realRm = fs.rmSync;
     const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
-      if (String(args[0]).includes(".stitch-")) throw new Error("EBUSY: folder held");
-      return realRm(...args);
+      if (!String(args[0]).includes(".stitch-")) return realRm(...args);
+      failedRemovals.push(String(args[0]));
+      throw new Error("EBUSY: folder held");
     });
+    const controller = new AbortController();
+    const realStaging = atomicFile.createStagingDir;
+    const staging = spyOn(atomicFile, "createStagingDir");
     try {
       await writeStitchedMp4(paths, join(dir, "out.mp4"));
       expect(readFileSync(join(dir, "out.mp4")).equals(await stitchInMemory(files))).toBe(true);
-      const controller = new AbortController();
-      const cancelled = writeStitchedMp4(
-        paths,
-        join(dir, "out2.mp4"),
-        undefined,
-        controller.signal,
-      );
-      controller.abort(new Error("render cancelled"));
-      await expect(cancelled).rejects.toThrow("render cancelled");
+      expect(failedRemovals).toHaveLength(1);
+      staging.mockImplementation((...args) => {
+        const made = realStaging(...args);
+        controller.abort(new Error("render cancelled"));
+        return made;
+      });
+      await expect(
+        writeStitchedMp4(paths, join(dir, "out2.mp4"), undefined, controller.signal),
+      ).rejects.toThrow("render cancelled");
+      expect(failedRemovals).toHaveLength(2);
     } finally {
       remove.mockRestore();
+      staging.mockRestore();
     }
   });
 
@@ -389,6 +396,56 @@ describe("writeStitchedMp4", () => {
       controller.abort(new Error("render cancelled"));
       await expect(fileRange(path, controller.signal)(0, 16)).rejects.toThrow("render cancelled");
       expect(opened).not.toHaveBeenCalled();
+    } finally {
+      opened.mockRestore();
+    }
+  });
+
+  it("reads nothing from a file whose open finished after the cancel", async () => {
+    const path = write("a.mp4", fakeChunk(0, [video([500])]).file);
+    const controller = new AbortController();
+    const realOpen = fsPromises.open;
+    const opened = spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      controller.abort(new Error("render cancelled"));
+      return handle;
+    });
+    try {
+      await expect(fileRange(path, controller.signal)(0, 16)).rejects.toThrow("render cancelled");
+    } finally {
+      opened.mockRestore();
+    }
+  });
+
+  it("closes every header read's file before it reports a failed read", async () => {
+    const paths = [join(dir, "gone.mp4"), write("b.mp4", fakeChunk(1, [video([480])]).file)];
+    let releaseReads = () => {};
+    const readsHeld = new Promise<void>((resolve) => (releaseReads = resolve));
+    let open = 0;
+    const realOpen = fsPromises.open;
+    const opened = spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+      const handle = await realOpen(...args).catch((error: unknown) => {
+        setImmediate(releaseReads);
+        throw error;
+      });
+      open += 1;
+      const read = handle.read.bind(handle);
+      const close = handle.close.bind(handle);
+      return Object.assign(handle, {
+        read: async (...readArgs: Parameters<typeof read>) => {
+          await readsHeld;
+          return read(...readArgs);
+        },
+        close: async () => {
+          await close();
+          open -= 1;
+        },
+      });
+    });
+    try {
+      const stitched = writeStitchedMp4(paths, join(dir, "out.mp4"));
+      await expect(stitched).rejects.toThrow("ENOENT");
+      expect(open).toBe(0);
     } finally {
       opened.mockRestore();
     }
