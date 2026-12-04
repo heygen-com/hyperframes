@@ -74,7 +74,7 @@
     "@hyperframes/producer": "workspace:^",
     "hono": "^4.13.16",
     "puppeteer-core": "^25.8.0",
-    "tar": "^7.5.22"
+    "tar": "^7.5.24"
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
