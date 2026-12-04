@@ -261,7 +261,7 @@ function verifyPackedCssUrls(workspace, filename, packedFiles) {
   }
 }
 
-const PACKED_TEST_FILE_PATTERN = /(^|\/)__tests__\/|\.test\.[^/]+$/;
+const PACKED_TEST_FILE_PATTERN = /(?:(?:^|\/)__tests__\/.*|\.test\.[^/]+)$/;
 
 export function listPackedTestFiles(packedFiles) {
   return [...packedFiles].filter((file) => PACKED_TEST_FILE_PATTERN.test(file)).sort();
