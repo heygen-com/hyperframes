@@ -193,14 +193,12 @@ export function isCittyError(error: unknown, code: string): boolean {
   );
 }
 
-// citty's own parse errors (missing argument, bad enum value, unknown or missing subcommand).
 const CITTY_USAGE_CODES = new Set(["EARG", "E_UNKNOWN_COMMAND", "E_NO_COMMAND"]);
 
 export function isCittyUsageError(error: unknown): boolean {
   return [...CITTY_USAGE_CODES].some((code) => isCittyError(error, code));
 }
 
-/** How the root turns a thrown error into an exit: the code and whether it was a usage error. */
 export function commandResultForError(error: unknown): CommandResult {
   if (error instanceof CliResultSignal) return error.result;
   if (error instanceof CliUsageError || error instanceof CliRuntimeError) return error.result;
