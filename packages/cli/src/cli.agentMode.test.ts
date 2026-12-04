@@ -82,6 +82,7 @@ function runAsAgent(args: string[], { ci = true } = {}): Promise<Run> {
         USERPROFILE: home,
         ...(ci ? { CI: "1" } : {}),
         CLAUDE_CODE_CHILD_SESSION: "1",
+        ...(process.env.HF_PROBE_NOCACHE ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : {}),
       },
     });
     let stdout = "";
@@ -89,7 +90,13 @@ function runAsAgent(args: string[], { ci = true } = {}): Promise<Run> {
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+    const began = Date.now();
+    child.on("close", (code, signal) => {
+      console.log(
+        `PROBE ${args.join(" ")} ms=${Date.now() - began} signal=${signal} out=${stdout.length} err=${JSON.stringify(stderr.slice(0, 300))}`,
+      );
+      resolve({ code, signal, stdout, stderr });
+    });
   });
 }
 
@@ -117,7 +124,15 @@ const commands = await registeredCommands();
 // From source, `preview` refuses to load until the studio packages are built; the test job does
 // not build them, so preview is only spawned where they are.
 const studioBuilt = checkStudioWorkspaceBuild(join(srcDir, "..", "..", "..")).length === 0;
-const spawnable = commands.filter((c) => studioBuilt || c.path[0] !== "preview");
+const spawnableInOrder = commands.filter((c) => studioBuilt || c.path[0] !== "preview");
+const spawnable =
+  process.env.HF_PROBE_ORDER === "reverse" ? [...spawnableInOrder].reverse() : spawnableInOrder;
+if (process.env.HF_PROBE_WARM) {
+  const { beforeAll } = await import("vitest");
+  beforeAll(async () => {
+    await runAsAgent([...spawnable[0]!.path, "--help"]);
+  }, 120_000);
+}
 
 describe("agent-mode contract", () => {
   it("finds the registered commands", () => {
