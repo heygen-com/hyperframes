@@ -20,7 +20,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
       kind: string;
       probeSession: unknown;
       completedSegments: number;
-      resumedCaptureMode: string | undefined;
+      resumedModes: unknown;
       segmentDirEntries: string[];
     }>,
     failures: [] as unknown[],
@@ -139,6 +139,7 @@ vi.mock("./render/segmentManifest.js", async (importOriginal) => {
                 bytes: 1,
                 sha256: "",
                 captureMode: "beginframe",
+                launchCaptureMode: "beginframe",
                 completedAt: "",
               },
             ],
@@ -153,7 +154,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
     plan: { kind: string; forceScreenshot: boolean };
     probeSession: unknown;
     completedSegments?: ReadonlySet<number>;
-    resumedCaptureMode?: string;
+    resumedModes?: unknown;
     segmentDir: string;
     onSegmentComplete?: (entry: {
       index: number;
@@ -168,7 +169,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
       kind: input.plan.kind,
       probeSession: input.probeSession,
       completedSegments: input.completedSegments?.size ?? 0,
-      resumedCaptureMode: input.resumedCaptureMode,
+      resumedModes: input.resumedModes,
       segmentDirEntries: existsSync(input.segmentDir) ? readdirSync(input.segmentDir) : [],
     });
     const failure = state.failures.shift();
@@ -271,24 +272,27 @@ it("re-captures every segment, resumed ones too, in screenshot mode when segment
   state.failures = [new MixedCaptureModesError(["beginframe", "screenshot"])];
   await expect(render(true)).rejects.toThrow(RETRY_REACHED);
   expect(
-    state.attempts.map(({ kind, forceScreenshot, completedSegments, resumedCaptureMode }) => ({
+    state.attempts.map(({ kind, forceScreenshot, completedSegments, resumedModes }) => ({
       kind,
       forceScreenshot,
       completedSegments,
-      resumedCaptureMode,
+      resumedModes,
     })),
   ).toEqual([
     {
       kind: "sdr_segmented",
       forceScreenshot: false,
       completedSegments: 1,
-      resumedCaptureMode: "beginframe",
+      resumedModes: expect.objectContaining({
+        captureMode: "beginframe",
+        launchCaptureMode: "beginframe",
+      }),
     },
     {
       kind: "sdr_segmented",
       forceScreenshot: true,
       completedSegments: 0,
-      resumedCaptureMode: undefined,
+      resumedModes: undefined,
     },
   ]);
   expect(state.attempts[1]?.segmentDirEntries).toEqual([]);
