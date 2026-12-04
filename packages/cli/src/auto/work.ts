@@ -135,6 +135,7 @@ export class Work {
   }
 
   async motion(): Promise<Motion> {
+    await this.clip();
     if (this.motionKept) return this.motionKept;
     if (this.has("motion.json")) {
       const kept = await this.json("motion.json");
