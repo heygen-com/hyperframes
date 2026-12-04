@@ -20,20 +20,12 @@ import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
-import { numbersKept, saidNumbers } from "./numbers.js";
-import { mostFor, worthIn } from "./count.js";
-import { cardsCapped, cutoutsPaced, type Fill, filledPlan, shownIn } from "./planFill.js";
+import { mostFor } from "./count.js";
+import { cutoutsPaced } from "./planFill.js";
+import { fillOf, planRepaired } from "./planRepair.js";
 import { captionBand, cutoutAt, hasCutout, layLive, type Live, madeLive } from "./layout.js";
 import { wantsHands } from "./motion.js";
-import {
-  AGAIN_SECONDS,
-  cutOutOf,
-  EMPTY_SECONDS,
-  emptied,
-  fewest,
-  mended,
-  type Placed,
-} from "./plan.js";
+import { AGAIN_SECONDS, cutOutOf, type Placed } from "./plan.js";
 import { closingOf, type PartRow, partsOfWork } from "./parts.js";
 import { chosenRows, placements } from "./placements.js";
 import { faceIn, faceSaid, noFingers, ridesFingers } from "./said.js";
@@ -58,76 +50,25 @@ export const answerIn = async (file: string): Promise<Json> => {
   }
 };
 
-/** The plan's small slips put right in place, and a stretch left empty closed from its spares. */
+/** The plan's repairs, from its small slips to the plan check's own terms, told in mended.json. */
 async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
   const clip = await work.clip();
-  const words = await work.words();
-  const spares = listOf(given.spares).filter(isObject);
+  const allowed = await work.effects();
+  const fingersFor = (placements: Json[]) =>
+    noFingers(chosenRows(placements, allowed), (a, b) => work.handsIn(a, b));
   const rules = {
-    allowed: await work.effects(),
-    words,
+    allowed,
+    words: await work.words(),
     seconds: clip.seconds,
     most: mostFor(clip.seconds),
     again: AGAIN_SECONDS,
-    fingers: await noFingers(chosenRows(listOf(given.placements), await work.effects()), (a, b) =>
-      work.handsIn(a, b),
-    ),
+    fingers: await fingersFor(listOf(given.placements)),
     shots: await work.shots(),
     moments: await pickedMoments(work),
   };
-  let { given: right, said } = mended(given, rules);
-  for (const spare of spares) {
-    const rows = listOf(right.placements)
-      .filter(isObject)
-      .map((r) => ({ start: Number(r.start), end: Number(r.end) }));
-    if (!emptied(rows, clip.seconds, EMPTY_SECONDS)) break;
-    const placements = [...listOf(right.placements), spare];
-    const fingers = await noFingers(chosenRows(placements, await work.effects()), (a, b) =>
-      work.handsIn(a, b),
-    );
-    const tried = mended({ ...right, placements }, { ...rules, fingers }).given;
-    if (listOf(tried.placements).length > listOf(right.placements).length) right = tried;
-  }
-  const counted = numbersKept(right, rules.allowed, saidNumbers(words));
-  const capped = cardsCapped(counted.given, rules.allowed);
-  const filled = filledPlan(capped.given, await fillOf(work));
-  const kept: string[] = [];
-  right = {
-    ...filled.given,
-    placements: fewest(
-      listOf(filled.given.placements).filter(isObject),
-      rules.most,
-      clip.seconds,
-      kept,
-      new Set(
-        listOf(capped.given.placements)
-          .filter(isObject)
-          .map((r) => String(r.effect)),
-      ),
-      worthIn(rules.allowed),
-    ),
-  };
-  said = [...said, ...counted.said, ...capped.said, ...filled.said, ...kept];
+  const { given: right, said } = await planRepaired(given, rules, await fillOf(work), fingersFor);
   await work.write("mended.json", said);
   return right;
-}
-
-async function fillOf(work: Work): Promise<Fill> {
-  const ask = work.has("plan-ask.json") ? objectOf(await work.json("plan-ask.json")) : {};
-  const allowed = await work.effects();
-  return {
-    allowed,
-    moments: await pickedMoments(work),
-    words: await work.words(),
-    seconds: (await work.clip()).seconds,
-    shots: await work.shots(),
-    shown: [
-      ...new Set([
-        ...shownIn(String(objectOf(listOf(ask.parts)[0] ?? null).text ?? "")),
-        ...allowed.keys(),
-      ]),
-    ],
-  };
 }
 
 /** The plan with its cut-outs capped, before any is sent to HeyGen; told beside the mending. */
@@ -185,7 +126,7 @@ export async function partsBegun(
   }
   await handsAhead(answer, work);
   // A style's plan is taken as written: its rules are its own.
-  const right = await cutoutsApart(work.preset ? answer : await mend(answer, work), work);
+  const right = work.preset ? await cutoutsApart(answer, work) : await mend(answer, work);
   await work.write("auto-plan.json", right);
   const { given, made } = await placements(right, work, true);
   cutAhead(made, await work.clip(), work.dir);

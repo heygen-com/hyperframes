@@ -8,9 +8,10 @@ import { nextPicks } from "./nextPick.js";
 import type { Moment } from "./pick.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
 import { type Effect, isKind, TAKEOVERS, TITLES } from "./library.js";
-import { AGAIN_SECONDS, EMPTY_SECONDS, emptied } from "./plan.js";
+import { AGAIN_SECONDS, EMPTY_SECONDS, emptied, holesIn } from "./plan.js";
 import { ridesFingers } from "./said.js";
 import { CARD_MOST, coversPerson } from "./scene.js";
+import { shotsOf } from "./shots.js";
 import type { Word } from "./words.js";
 
 const PUNCH = "punch-in";
@@ -18,7 +19,7 @@ const PUNCH_SECONDS = 2.2;
 const LEAD = 0.3;
 // The opening is filled from its first seconds, as a plan must open by then.
 const OPENS_BY = 1.5;
-const FILLS = 6;
+const FILLS = 12;
 const TITLE_WORDS = 4;
 
 /** The word to land on: the first key word said in the stretch, else its longest word. */
@@ -46,7 +47,21 @@ export interface Fill {
   /** The effects in the order a title is looked for: those the plan model was shown first. */
   shown: string[];
   moments?: Moment[];
+  /** False once the cut-outs are counted: a fill then needs none beyond the opening's own. */
+  newCutouts?: boolean;
 }
+
+/** Whether `id` on `start` to `end` keeps 60 s from each other row of it, as the plan check counts. */
+export const apartFrom = (rows: JsonObject[], id: string, start: number, end: number): boolean =>
+  rows.every(
+    (r) =>
+      r.effect !== id ||
+      Number(r.start) - end >= AGAIN_SECONDS - 1e-3 ||
+      start - Number(r.end) >= AGAIN_SECONDS - 1e-3,
+  );
+
+const cutOutAllowed = (effect: Effect, end: number, fill: Fill): boolean =>
+  fill.newCutouts !== false || !effect.slots.includes("main_matte") || end <= OPENING_S + 1e-3;
 
 /** A title shorter than this is gone before it is read. */
 const READ_LEAST = 1.5;
@@ -98,27 +113,22 @@ function rowFor(
   fill: Fill,
 ): { row: JsonObject; said: string } | null {
   const opening = from < 1e-3;
-  const picked = pickedFor(from, to, rows, fill, true);
+  const picked = pickedFor(from, to, rows, fill, fill.newCutouts !== false);
   if (picked) return picked;
   const word =
     keyWordIn(fill.words, key, from, opening ? Math.min(to, OPENS_BY + 2) : to) ??
     (opening ? (fill.words.find((w) => w.start < to) ?? null) : null);
-  if (!word) return null;
+  if (!word) return standIn(from, to, rows, fill);
   const start = onGrid(
     Math.max(from, opening ? Math.min(word.start - LEAD, OPENS_BY) : word.start - LEAD),
   );
   const gap = `${from} to ${to} s had no effect`;
-  const punchedNear = rows.some(
-    (r) => r.effect === PUNCH && Math.abs(Number(r.start) - start) < AGAIN_SECONDS,
-  );
   const punch = fill.allowed.get(PUNCH);
   const punchEnd = () =>
-    punch &&
-    !punchedNear &&
-    beforeCut(start, Math.min(to, start + PUNCH_SECONDS), punch.min, fill.shots);
+    punch && beforeCut(start, Math.min(to, start + PUNCH_SECONDS), punch.min, fill.shots);
   const punched = () => {
     const end = punchEnd();
-    return end
+    return end && punch && apartFrom(rows, PUNCH, start, end) && cutOutAllowed(punch, end, fill)
       ? {
           row: { effect: PUNCH, start, end, slots: {} },
           said: `${gap}: a punch-in on "${word.text}" at ${start} s`,
@@ -134,10 +144,87 @@ function rowFor(
         }
       : null;
   };
-  return fillKindAt(besides(rows), start) === "punch"
-    ? (punched() ?? titled())
-    : (titled() ?? punched());
+  return (
+    (fillKindAt(besides(rows), start) === "punch"
+      ? (punched() ?? titled())
+      : (titled() ?? punched())) ?? standIn(from, to, rows, fill)
+  );
 }
+
+const textSlotsOf = (effect: Effect): string[] => listOf(effect.meta.text_slots).map(String);
+
+/** An effect a fill may put anywhere: no fingers, no takeover, at most one line of text of its own. */
+function standsAlone(effect: Effect): boolean {
+  const slots = textSlotsOf(effect);
+  const own = slots[0] === undefined ? null : defaultsOf(effect.template)?.[slots[0]];
+  return (
+    !ridesFingers(effect) &&
+    !isKind(effect.id, TAKEOVERS) &&
+    slots.length <= 1 &&
+    (own === undefined || own === null || typeof own === "string")
+  );
+}
+
+const framed = (t: number, from: number, to: number): number => {
+  const at = onGrid(t);
+  return at < from - 1e-6 ? onGrid(at + 1 / 30) : at > to + 1e-6 ? onGrid(at - 1 / 30) : at;
+};
+
+/** The last fill: the first effect that fits whole inside one shot of the stretch, its one line the words said there;
+ * at the opening, in a shot that starts by then. */
+function standIn(
+  from: number,
+  to: number,
+  rows: JsonObject[],
+  fill: Fill,
+): { row: JsonObject; said: string } | null {
+  const used = new Set(rows.map((r) => String(r.effect)));
+  const latest = from < 1e-3 ? OPENS_BY : Math.min(to, from + EMPTY_SECONDS);
+  const effects = [...new Set([...fill.shown, ...fill.allowed.keys()])]
+    .flatMap((id) => fill.allowed.get(id) ?? [])
+    .filter((e) => !used.has(e.id) && standsAlone(e));
+  const inStretch = shotsOf(fill.shots, fill.seconds)
+    .map(([first, last]) => [Math.max(first, from), Math.min(last, to)] as const)
+    .filter(([a, b]) => b > a && a <= latest + 1e-6)
+    .reverse();
+  for (const [a, b] of inStretch) {
+    for (const effect of effects) {
+      const longest = coversPerson(effect) ? Math.min(effect.max, CARD_MOST) : effect.max;
+      const run = Math.min(Math.max(effect.usual, effect.min, READ_LEAST), longest, b - a);
+      const [start, end] = [framed(a, a, b), framed(a + run, a, b)];
+      const long = end - start >= Math.max(effect.min, READ_LEAST) - 1e-3;
+      const slots = long && slotsFor(effect, fill.words, start, end);
+      if (!slots || !apartFrom(rows, effect.id, start, end) || !cutOutAllowed(effect, end, fill))
+        continue;
+      return {
+        row: { effect: effect.id, start, end, slots },
+        said: `${from} to ${to} s had no effect: ${effect.id}, which fits the shot at ${start} s`,
+      };
+    }
+  }
+  return null;
+}
+
+function slotsFor(
+  effect: Effect,
+  words: Word[],
+  start: number,
+  end: number,
+): Record<string, string> | null {
+  const [slot] = textSlotsOf(effect);
+  if (slot === undefined) return {};
+  const word = words.find((w) => w.end > start && w.start < end);
+  const line = word ? lineFrom(words, word, end) : "";
+  return line ? { [slot]: line } : null;
+}
+
+/** Whether the fill finds a row for the empty stretch: the plan check asks for one only there. */
+export const holeFillable = (
+  rows: JsonObject[],
+  hole: [number, number],
+  key: number[][],
+  fill: Fill,
+): boolean => rowFor(hole[0], hole[1], rows, key, fill) !== null;
 
 /** The first of the pick's effects for `from` to `to` that fits there, ahead of anything code makes; at the opening,
  * one that starts by then. */
@@ -180,18 +267,26 @@ const besides = (rows: JsonObject[]) =>
 
 /** The plan with each stretch over ten seconds that has no effect filled, and what was added. */
 export function filledPlan(given: JsonObject, fill: Fill): { given: JsonObject; said: string[] } {
-  const key = listOf(given.key).map((k) => listOf(k).map(Number));
+  const key = keyOf(given);
   let rows = listOf(given.placements).filter(isObject);
   const said: string[] = [];
-  for (let hole = holeIn(rows, fill.seconds), n = 0; hole && n < FILLS; n += 1) {
+  const unfilled = new Set<string>();
+  for (let n = 0; n < FILLS; n += 1) {
+    const hole = holesIn(spans(rows), fill.seconds).find((h) => !unfilled.has(String(h)));
+    if (!hole) break;
     const made = rowFor(hole[0], hole[1], rows, key, fill);
-    if (!made) break;
+    if (!made) {
+      unfilled.add(String(hole));
+      continue;
+    }
     rows = [...rows, made.row].sort((a, b) => Number(a.start) - Number(b.start));
     said.push(made.said);
-    hole = holeIn(rows, fill.seconds);
   }
   return { given: { ...given, placements: rows }, said };
 }
+
+export const keyOf = (given: JsonObject): number[][] =>
+  listOf(given.key).map((k) => listOf(k).map(Number));
 
 /** The plan with each card that hides the person cut to its longest; one that cannot be that short is taken out, for
  * the empty stretch to be filled. */
@@ -258,11 +353,17 @@ export function titleRow(
   return null;
 }
 
-function punchIn(fill: Fill, from: number, to: number, word: Word): JsonObject | null {
+function punchIn(
+  fill: Fill,
+  from: number,
+  to: number,
+  word: Word,
+  rows: JsonObject[],
+): JsonObject | null {
   if (!fill.allowed.get(PUNCH)) return null;
   const at = Math.max(from, word.start - LEAD);
   const end = onGrid(Math.min(to, at + PUNCH_SECONDS));
-  return end && end <= OPENING_S + 1e-3
+  return end && end <= OPENING_S + 1e-3 && apartFrom(rows, PUNCH, onGrid(at), end)
     ? { effect: PUNCH, start: onGrid(at), end, slots: {} }
     : null;
 }
@@ -310,7 +411,7 @@ function putBack(
   const word = wordIn(fill, key, from, to);
   if (!word) return { row: null, said: `${from} to ${to} s left empty: nothing is said there` };
   const used = new Set(rows.map((r) => String(r.effect)));
-  const punched = punchIn(fill, from, to, word);
+  const punched = punchIn(fill, from, to, word, rows);
   const titled = () => titleRow(from, to, word, fill.words, effects, used);
   const row =
     fillKindAt(besides(rows), from) === "punch" ? (punched ?? titled()) : (titled() ?? punched);
