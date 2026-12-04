@@ -100,15 +100,64 @@ describe("nextRound's work folder", () => {
     writeFileSync(join(at, "compositions", "state.json"), "{}");
     await expect(
       nextRound({ ...args, work: "compositions", project: at }, () => {}),
-    ).rejects.toThrow(/not an Auto work folder/);
+    ).rejects.toThrow(/not a folder Auto made/);
     expect(filesOf(join(at, "compositions"))).toEqual(["c.html", "state.json"]);
+  });
+
+  it("refuses a folder whose state.json names another run but holds a user's file", async () => {
+    const at = project();
+    writeFileSync(join(at, "compositions", "c.html"), "<div></div>");
+    writeFileSync(join(at, "compositions", "state.json"), JSON.stringify({ run_id: "zz" }));
+    await expect(
+      nextRound({ ...args, work: "compositions", project: at }, () => {}),
+    ).rejects.toThrow(/not a folder Auto made/);
+    expect(filesOf(join(at, "compositions"))).toEqual(["c.html", "state.json"]);
+  });
+
+  it("refuses assets holding a picture and a state.json of its own", async () => {
+    const at = project();
+    writeFileSync(join(at, "assets", "state.json"), JSON.stringify({ version: 1 }));
+    await expect(nextRound({ ...args, work: "assets", project: at }, () => {})).rejects.toThrow(
+      /not a folder Auto made/,
+    );
+    expect(filesOf(join(at, "assets"))).toEqual(["a.png", "state.json"]);
+  });
+
+  it("refuses an Auto folder of another run that also holds a file Auto never writes", async () => {
+    const at = project();
+    const dir = join(at, ".hyperframes", "auto");
+    mkdirSync(dir, { recursive: true });
+    const state = { project: at, library: "/lib", clip: "c.mp4", run_id: "r0" };
+    writeFileSync(join(dir, "state.json"), JSON.stringify(state));
+    writeFileSync(join(dir, "next.json"), JSON.stringify({ note: "", project: at }));
+    writeFileSync(join(dir, "notes.txt"), "mine");
+    await expect(
+      nextRound({ ...args, work: ".hyperframes/auto", project: at }, () => {}),
+    ).rejects.toThrow(/not a folder Auto made/);
+    expect(filesOf(dir)).toEqual(["next.json", "notes.txt", "state.json"]);
+  });
+
+  it("begins again in a folder a first round left before it wrote its state", async () => {
+    const at = project();
+    const dir = join(at, ".hyperframes", "auto");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "transcript.json"), '{"words":[]}');
+    writeFileSync(join(dir, "base-index.html"), "<html></html>");
+    writeFileSync(join(dir, "next.json"), JSON.stringify({ note: "", project: at }));
+    const failed = nextRound(
+      { ...args, work: ".hyperframes/auto", project: at, transcript: "missing.json" },
+      () => {},
+    );
+    await expect(failed).rejects.toThrow(/ENOENT|no such file/);
+    expect(filesOf(dir)).toEqual([]);
+    expect(filesOf(at)).toContain("index.html");
   });
 
   it("refuses a folder whose state.json Auto did not write", async () => {
     const at = project();
     writeFileSync(join(at, "assets", "state.json"), "not json");
     await expect(nextRound({ ...args, work: "assets", project: at }, () => {})).rejects.toThrow(
-      /not an Auto work folder/,
+      /not a folder Auto made/,
     );
     expect(filesOf(join(at, "assets"))).toEqual(["a.png", "state.json"]);
   });

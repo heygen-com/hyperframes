@@ -99,8 +99,14 @@ export async function matteFilled(
   const out = { ...params };
   const notes: string[] = [];
   for (const [name, shape] of named) {
+    let failed = "";
     const made =
-      shape === "crown" ? await crownTrack(matte, seconds, aspect).catch(() => null) : null;
+      shape === "crown"
+        ? await crownTrack(matte, seconds, aspect).catch((err: unknown) => {
+            failed = err instanceof Error ? err.message : String(err);
+            return null;
+          })
+        : null;
     if (made) {
       out[name] = made;
       notes.push(
@@ -108,7 +114,9 @@ export async function matteFilled(
       );
     } else
       throw new Refused(
-        `${name} could not be read: the cut-out shows no head often enough in these seconds`,
+        failed
+          ? `${name} could not be read: the cut-out could not be decoded (${failed.slice(0, 200)})`
+          : `${name} could not be read: the cut-out shows no head often enough in these seconds`,
       );
   }
   return [out, notes];

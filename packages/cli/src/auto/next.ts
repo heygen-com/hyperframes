@@ -1,6 +1,6 @@
 // `auto next`: one round of a run in a sandbox with no network: the whole run() again over what was kept and
 // what the server answered, ended when nothing can move without a new answer, saying what it waits on.
-import { copyFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
@@ -50,15 +50,17 @@ export interface NextArgs {
 async function begun(args: NextArgs, project: string, dir: string): Promise<void> {
   if (!args.clip || !args.library || !args.runId)
     throw new Refused("the first round of `auto next` needs the clip, --library and --run-id");
+  await mkdir(dir, { recursive: true });
+  await transcriptIn(project, dir, args.transcript);
+  await copyFile(join(project, "index.html"), join(dir, BASE_PAGE));
+  await writeFile(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
+  // The state last: a folder holding it is begun, and one without it begins again.
   const work = await Work.create(
     dir,
     { project, library: resolve(args.library), clip: args.clip, run_id: args.runId },
     () => {},
   );
   await work.close();
-  await transcriptIn(project, dir, args.transcript);
-  await copyFile(join(project, "index.html"), join(dir, BASE_PAGE));
-  await writeFile(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args) }));
 }
 
 // No transcript is a clip with no speech: the run goes on without words, as it cannot transcribe here.
@@ -82,28 +84,60 @@ async function reset(project: string, dir: string): Promise<void> {
 
 export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
 
-/** The run the work folder is for; null when it has no state. A state with no run is not Auto's folder. */
-function runIdIn(dir: string): string | null {
-  if (!existsSync(join(dir, "state.json"))) return null;
-  const state = stateIn(dir);
-  if (!isObject(state) || typeof state.run_id !== "string" || !state.run_id)
-    throw new Refused(`${dir} is not an Auto work folder: its state.json is not one Auto wrote.`);
-  return state.run_id;
-}
+const P = String.raw`(?:p\d+|opening)`;
+const N = String.raw`\d+(?:\.\d+)?`;
+// Every name Auto writes at the top of a work folder; anything else is someone else's, and the folder is not Auto's.
+const OWN = new RegExp(
+  `^(?:${[
+    String.raw`(?:asks|times|notes)\.jsonl`,
+    String.raw`(?:brand|chosen|scene|here|plan|plan-ask|pick-ask|picked|mended|parts|filled|layout|report|loops|looked|look|look-ask|review|captions|captions-shown|captions-review|faces|auto-plan)\.json`,
+    String.raw`start\.md|clip\.jpg|scan|made|snapshots|shots|(?:layout|loop|look|review|caption)-shots`,
+    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}\.jpg`,
+    String.raw`(?:book|layout|layout-ask|look|look-ask|again|again-ask)-${P}\.json|review-ask-\d+-${P}\.json`,
+    String.raw`edit-${P}\.html|src-${P}\.mp4|cut-out-${P}|stand-in-${N}-${N}\.webm`,
+  ].join("|")})$`,
+);
 
-function stateIn(dir: string): unknown {
+/** A name Auto writes, or the temporary one a write cut short leaves beside it. */
+const ownName = (name: string): boolean => {
+  const bare = name.replace(/^\.hf[0-9a-f]{12}\./, "").replace(/\.hf[0-9a-f]{6}\.tmp$/, "");
+  return keptAcrossRounds(bare) || OWN.test(bare);
+};
+
+const jsonIn = (file: string): unknown => {
   try {
-    return JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return null;
   }
+};
+
+/** The run of a folder Auto made for this project: its input names the project, its state is Auto's, it holds
+ * nothing else. Any other folder is refused before anything in it is touched. */
+async function runIdIn(dir: string, project: string): Promise<string> {
+  const input = jsonIn(join(dir, INPUT));
+  const state = jsonIn(join(dir, "state.json"));
+  const filled = (value: unknown, key: string) =>
+    isObject(value) && typeof value[key] === "string" && value[key] !== "";
+  if (
+    !isObject(input) ||
+    input.project !== project ||
+    !["project", "library", "clip", "run_id"].every((key) => filled(state, key)) ||
+    !(await readdir(dir)).every(ownName)
+  )
+    throw new Refused(
+      `${dir} is not a folder Auto made for this project; give --work a new folder.`,
+    );
+  return String(objectOf(state).run_id);
 }
 
-/** The first round, in a folder that is new or empty; on failure only what it made is taken away. */
+/** The first round, in a folder that is new or holds only what a first round cut short made. */
 async function begin(args: NextArgs, project: string, dir: string): Promise<void> {
   const had = existsSync(dir);
-  if (had && (await readdir(dir)).length > 0)
+  const left = had ? await readdir(dir) : [];
+  if (!left.every(ownName))
     throw new Refused(`${dir} holds files Auto did not make; give --work a new folder.`);
+  for (const name of left) await rm(join(dir, name), { recursive: true, force: true });
   await begun(args, project, dir).catch(async (err: unknown) => {
     if (!had) await rm(dir, { recursive: true, force: true });
     else
@@ -117,11 +151,11 @@ async function begin(args: NextArgs, project: string, dir: string): Promise<void
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
   const dir = workFolderIn(project, resolve(project, args.work));
-  // A new run where an earlier run left its folder begins again: none of that run's answers are this one's.
-  const before = runIdIn(dir);
-  // Checked by path, then removed by path: a run is one person's or one server's, so nothing swaps it in between.
-  if (args.runId && before !== null && before !== args.runId)
-    await rm(dir, { recursive: true, force: true });
+  if (existsSync(join(dir, "state.json"))) {
+    const before = await runIdIn(dir, project);
+    // A new run begins again. Checked, then removed, by path: one person or server runs it, so nothing swaps it.
+    if (args.runId && before !== args.runId) await rm(dir, { recursive: true, force: true });
+  }
   if (!existsSync(join(dir, "state.json"))) await begin(args, project, dir);
   await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
