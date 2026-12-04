@@ -191,18 +191,43 @@ function overwriteVarsArg(ms: MagicString, call: TweenCallInfo, objCode: string)
   ms.overwrite(call.varsArg.start, call.varsArg.end, objCode);
 }
 
+/** Objects that already took an entry at a given offset in this edit, so a second entry there gets a separator. */
+const entryOffsets = new WeakMap<MagicString, Set<number>>();
+
+/** Appends `entry` after the last property, so a trailing comma or line comment stays after it. */
+function appendObjectEntry(ms: MagicString, objNode: Node, entry: string): void {
+  const last = objNode.properties.at(-1);
+  const at = last ? last.end : objNode.start + 1;
+  const taken = entryOffsets.get(ms) ?? new Set<number>();
+  entryOffsets.set(ms, taken);
+  ms.appendRight(at, `${last || taken.has(at) ? ", " : ""}${entry}`);
+  taken.add(at);
+}
+
+/** A shorthand `{ duration }` has no value text of its own, so it becomes `duration: <code>`. */
+function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
+  if (prop.shorthand) ms.overwrite(prop.start, prop.end, `${propKeyName(prop)}: ${code}`);
+  else ms.overwrite(prop.value.start, prop.value.end, code);
+}
+
+/** Appends an argument after the last one, so a trailing comma stays after it. */
+function appendCallArg(ms: MagicString, callNode: Node, code: string): void {
+  const last = callNode.arguments.at(-1);
+  if (last) ms.appendRight(last.end, `, ${code}`);
+  else ms.appendLeft(callNode.end - 1, code);
+}
+
 /**
- * Update a property value if it exists, or append a new key: val before the
- * closing `}`. Call with the full ObjectExpression node.
+ * Update a property value if it exists, or append a new key: val after the
+ * last property. Call with the full ObjectExpression node.
  */
 function upsertProp(ms: MagicString, objNode: Node, key: string, value: unknown): void {
   if (objNode?.type !== "ObjectExpression") return;
   const existing = findPropertyNode(objNode, key);
   if (existing) {
-    ms.overwrite(existing.value.start, existing.value.end, valueToCode(value));
+    overwritePropValue(ms, existing, valueToCode(value));
   } else {
-    const sep = objNode.properties.length > 0 ? ", " : "";
-    ms.appendLeft(objNode.end - 1, `${sep}${safeKey(key)}: ${valueToCode(value)}`);
+    appendObjectEntry(ms, objNode, `${safeKey(key)}: ${valueToCode(value)}`);
   }
 }
 
@@ -425,8 +450,7 @@ function overwritePosition(ms: MagicString, call: TweenCallInfo, position: numbe
   if (call.positionArg) {
     ms.overwrite(call.positionArg.start, call.positionArg.end, valueToCode(position));
   } else {
-    const last = call.node.arguments.at(-1);
-    ms.appendLeft(last ? last.end : call.node.end - 1, `, ${valueToCode(position)}`);
+    appendCallArg(ms, call.node, valueToCode(position));
   }
 }
 
@@ -1132,7 +1156,7 @@ function updateObjectKeyframe(
   } else {
     const record: Record<string, number | string> = { ...properties };
     if (ease) record.ease = ease;
-    ms.overwrite(prop.value.start, prop.value.end, recordToCode(record));
+    overwritePropValue(ms, prop, recordToCode(record));
   }
   return ms.toString();
 }
@@ -1392,7 +1416,7 @@ export function addKeyframeToScript(
       }
       if (ease !== undefined) upsertProp(ms, existing.prop.value, "ease", ease);
     } else {
-      ms.overwrite(existing.prop.value.start, existing.prop.value.end, recordToCode(targetRecord));
+      overwritePropValue(ms, existing.prop, recordToCode(targetRecord));
     }
   } else {
     insertNewKeyframe(
@@ -1404,7 +1428,7 @@ export function addKeyframeToScript(
     );
   }
   for (const [prop, rec] of [...endpointOverwrites, ...backfillOverwrites]) {
-    ms.overwrite(prop.value.start, prop.value.end, recordToCode(rec));
+    overwritePropValue(ms, prop, recordToCode(rec));
   }
 
   return ms.toString();
@@ -1430,8 +1454,7 @@ function insertNewKeyframe(
   if (insertBeforeProp) {
     ms.appendLeft(insertBeforeProp.start, `${scriptJson(pctKey)}: ${valueCode}, `);
   } else {
-    const sep = allProps.length > 0 ? ", " : "";
-    ms.appendLeft(kfNode.end - 1, `${sep}${scriptJson(pctKey)}: ${valueCode}`);
+    appendObjectEntry(ms, kfNode, `${scriptJson(pctKey)}: ${valueCode}`);
   }
 }
 
@@ -1875,13 +1898,13 @@ export function materializeKeyframesFromScript(
 
   const kfProp = findPropertyNode(call.varsArg, "keyframes");
   if (kfProp) {
-    ms.overwrite(kfProp.value.start, kfProp.value.end, kfObjCode);
+    overwritePropValue(ms, kfProp, kfObjCode);
   } else if (call.varsArg?.type === "ObjectExpression") {
     const vars = call.varsArg;
     if (vars.properties.length > 0) {
       ms.prependLeft(vars.properties[0].start, `keyframes: ${kfObjCode}, `);
     } else {
-      ms.appendLeft(vars.end - 1, `keyframes: ${kfObjCode}`);
+      appendObjectEntry(ms, vars, `keyframes: ${kfObjCode}`);
     }
   }
 
@@ -2183,7 +2206,7 @@ export function addLabelToScript(script: string, name: string, position: number)
     const ms = new MagicString(script);
     const posArg = existing.expression.arguments?.[1];
     if (posArg) ms.overwrite(posArg.start, posArg.end, valueToCode(position));
-    else ms.appendLeft(existing.expression.end - 1, `, ${valueToCode(position)}`);
+    else appendCallArg(ms, existing.expression, valueToCode(position));
     return ms.toString();
   }
 
@@ -2325,11 +2348,8 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Insert motionPath right after the opening `{` (appendRight at start+1) so the
-  // insertion point can never coincide with the end boundary of the x/y removal
-  // range. upsertProp would appendLeft at `end - 1`, which collides with a
-  // remove-range that ends at the same offset when x/y are the only props —
-  // MagicString then discards the append and the output loses everything.
+  // Insert motionPath right after the opening `{` (appendRight at start+1), so the
+  // insertion point never touches the x/y removal ranges.
   const editable = (vars.properties ?? []).filter(isObjectProperty);
   const survivesRemoval = editable.some((p: Node) => {
     const k = propKeyName(p);
@@ -2391,7 +2411,7 @@ export function updateArcSegmentInScript(
   if (!mpProp) return script;
 
   const ms = new MagicString(script);
-  ms.overwrite(mpProp.value.start, mpProp.value.end, motionPathCode);
+  overwritePropValue(ms, mpProp, motionPathCode);
   return ms.toString();
 }
 
@@ -2410,7 +2430,7 @@ function writeMotionPathValue(
   if (!motionPath) return script;
   const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate });
   const ms = new MagicString(script);
-  ms.overwrite(motionPath.value.start, motionPath.value.end, code);
+  overwritePropValue(ms, motionPath, code);
   return ms.toString();
 }
 
