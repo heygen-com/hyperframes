@@ -853,6 +853,18 @@ function createSseProgressReporter(stream: SseWriter, requestId: string): Progre
   };
 }
 
+function renderFailureLogFields(
+  job: RenderJob,
+  safeError: ReturnType<typeof extractSafeRenderErrorMetadata>,
+): { failedPhase?: string; errorCode?: string } {
+  const failedPhase = job.errorDetails?.observability?.failedPhase;
+  const errorCode = safeError?.errorCode;
+  return {
+    ...(failedPhase ? { failedPhase } : {}),
+    ...(errorCode ? { errorCode } : {}),
+  };
+}
+
 async function writeRenderStreamFailure(input: {
   error: unknown;
   job: RenderJob;
@@ -882,6 +894,7 @@ async function writeRenderStreamFailure(input: {
     elapsedMs,
     error: errorMsg,
     stage: job.currentStage,
+    ...renderFailureLogFields(job, safeError),
   });
   await stream.writeSSE({
     data: JSON.stringify({
@@ -1068,6 +1081,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         durationMs,
         error: errorMsg,
         stage: job.currentStage,
+        ...renderFailureLogFields(job, safeError),
       });
       return c.json(
         {
@@ -1438,7 +1452,7 @@ export function startServer(options: ServerOptions = {}) {
   const healthWorkerPromise: Promise<HealthWorkerHandle | null> =
     process.env.PRODUCER_DISABLE_HEALTH_WORKER === "1"
       ? Promise.resolve(null)
-      : startHealthWorker({ logger: log }).catch((err: Error) => {
+      : startHealthWorker({ logger: log, hostname }).catch((err: Error) => {
           // Don't crash the producer if the worker fails to start — the main
           // /health is still up. Log loudly so the operator notices.
           log.error(`[server] health worker failed to start: ${err.message}`);

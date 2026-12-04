@@ -12,7 +12,7 @@
  * lands relative to the item, so the composition HTML, the installer's target
  * mirroring and the catalog preview renderer all keep working unchanged.
  *
- * Keys are content-addressed: the same image referenced by twenty-five blocks
+ * Keys are content-addressed by the full SHA-256: the same image referenced by twenty-five blocks
  * uploads once and every manifest points at the same URL. It also means a
  * changed image gets a new key, which is the only safe way to publish behind
  * `immutable, max-age=31536000` — a re-upload under the old name would keep
@@ -153,7 +153,7 @@ function hostFile(itemName: string, itemDir: string, file: FileTarget): Plan {
   } finally {
     closeSync(fd);
   }
-  const key = `${digest.slice(0, 16)}${extname(file.path).toLowerCase()}`;
+  const key = `${digest}${extname(file.path).toLowerCase()}`;
   file.url = `${CDN_BASE}/${key}`;
   return { source, key, digest, url: file.url };
 }
@@ -197,6 +197,39 @@ function stage(plans: Plan[]): number {
     }
   }
   return seen.size;
+}
+
+/** What the CDN holds under a key: nothing, or bytes with this digest. */
+async function hostedDigest(key: string): Promise<string | undefined> {
+  const res = await fetch(`${CDN_BASE}/${key}`, { signal: AbortSignal.timeout(120_000) });
+  if (res.status === 403 || res.status === 404) {
+    await res.body?.cancel();
+    return undefined;
+  }
+  if (!res.ok) throw new Error(`Could not check ${CDN_BASE}/${key}: HTTP ${res.status}.`);
+  return createHash("sha256")
+    .update(Buffer.from(await res.arrayBuffer()))
+    .digest("hex");
+}
+
+/**
+ * Leave out of the upload what is already hosted, and stop when a key is taken by other bytes.
+ * Runs before any manifest is written. Returns how many objects are still to upload.
+ */
+async function unstageHosted(plans: Plan[]): Promise<number> {
+  const digests = new Map(plans.map((plan) => [plan.key, plan.digest]));
+  let pending = digests.size;
+  for (const [key, digest] of digests) {
+    const hosted = await hostedDigest(key);
+    if (hosted === undefined) continue;
+    if (hosted !== digest) {
+      rmSync(STAGING_DIR, { recursive: true, force: true });
+      throw new Error(`${key} is already hosted with other bytes. Nothing was changed.`);
+    }
+    unlinkSync(join(STAGING_DIR, key));
+    pending--;
+  }
+  return pending;
 }
 
 function upload(): void {
@@ -264,7 +297,8 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
 
-  const objects = stage(plans);
+  stage(plans);
+  const objects = await unstageHosted(plans);
   writeManifests(items);
   console.log(
     `Staged ${objects} object(s) from ${plans.length} manifest entr(ies) → ${STAGING_DIR}`,

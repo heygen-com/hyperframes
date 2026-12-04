@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FFMPEG_PATH_ENV, getFfmpegBinary, getFfprobeBinary } from "@hyperframes/engine";
 import { AUDIO_SIDECAR_MIN_BYTES, buildAudioSidecar, wantsAudioSidecar } from "./audioSidecar.js";
-
-const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 describe("wantsAudioSidecar", () => {
   it("wants a large mp4, mov or m4v, and nothing small or of another kind", () => {
@@ -20,7 +19,7 @@ describe("wantsAudioSidecar", () => {
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("buildAudioSidecar", () => {
+describe.skipIf(NO_FFMPEG)("buildAudioSidecar", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-audio-sidecar-"));

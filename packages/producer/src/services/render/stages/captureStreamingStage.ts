@@ -55,6 +55,8 @@ import {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  captureMemoryRetryWorkers,
+  classifyCaptureFailure,
   closeCaptureSession,
   createCaptureSession,
   createFrameReorderBuffer,
@@ -69,18 +71,19 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
 import {
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
 import { createStallClock } from "../stallClock.js";
+import type { OpenStallAttempt } from "../observability.js";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -341,7 +344,7 @@ export function createSessionInitBudget(input: {
  * passes it through so the stage doesn't have to reach back for the
  * preset's internal shape.
  */
-export type StreamingEncoderOptions = Parameters<typeof spawnStreamingEncoder>[1];
+export type StreamingEncoderOptions = Parameters<typeof spawnCaptureEncoder>[1];
 
 export interface CaptureStreamingStageInput {
   fileServer: FileServerHandle;
@@ -361,7 +364,7 @@ export interface CaptureStreamingStageInput {
   probeSession: CaptureSession | null;
   /** For the spawn-failure log message context only. */
   outputFormat: string;
-  /** Pre-built encoder options; passed straight to `spawnStreamingEncoder`. */
+  /** Pre-built encoder options; passed straight to `spawnCaptureEncoder`. */
   streamingEncoderOptions: StreamingEncoderOptions;
   /**
    * What the parallel workers capture with — "drawElement", "BeginFrame" or
@@ -382,6 +385,7 @@ export interface CaptureStreamingStageInput {
    * Same append-in-place contract as the disk-capture stage.
    */
   dedupPerfs: CapturePerfSummary[];
+  openAttempt?: OpenStallAttempt;
 }
 
 /** Drain-side safety-net counters for the worker-encode loop (telemetry). */
@@ -816,9 +820,10 @@ export async function runCaptureStreamingStage(
 
   let streamingEncoder: StreamingEncoder | null = null;
   let streamingEncoderClosed = false;
+  input.openAttempt?.();
 
   try {
-    streamingEncoder = await spawnStreamingEncoder(
+    streamingEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       streamingEncoderOptions,
       abortSignal,
@@ -896,6 +901,7 @@ export async function runCaptureStreamingStage(
       let writtenFrames = 0;
       let resumeFrom = 0;
       let resumes = 0;
+      let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
         const parallelReorder = createFrameReorderBuffer(resumeFrom, totalFrames);
@@ -935,11 +941,6 @@ export async function runCaptureStreamingStage(
         const captureLabel = input.parallelCaptureLabel ?? "worker";
         let watchdogArmed = false;
         const stallController = new AbortController();
-        const forwardParentAbort = () => stallController.abort();
-        if (abortSignal) {
-          if (abortSignal.aborted) stallController.abort();
-          else abortSignal.addEventListener("abort", forwardParentAbort, { once: true });
-        }
         const stallTimeoutMs = resolveCaptureStallTimeoutMs();
         let lastCapturedFrames = 0;
         const quiet = createStallClock();
@@ -961,9 +962,7 @@ export async function runCaptureStreamingStage(
             captureLabel === "BeginFrame",
             cfg,
           );
-        const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
-        const stallTimer = setInterval(() => {
-          if (!watchdogArmed || quiet.idle(pollMs) <= budget()) return;
+        const trip = () => {
           stalled = true;
           const stallErr = new ParallelCaptureStallError({
             variant: "drain",
@@ -975,7 +974,15 @@ export async function runCaptureStreamingStage(
           });
           parallelReorder.abort(stallErr);
           stallController.abort();
+        };
+        const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
+        const stallTimer = setInterval(() => {
+          if (watchdogArmed && quiet.idle(pollMs) > budget()) trip();
         }, pollMs);
+        const attemptSignal = input.openAttempt?.(abortSignal) ?? abortSignal;
+        const cancelOrStall = () => (abortSignal?.aborted ? stallController.abort() : trip());
+        if (attemptSignal?.aborted) cancelOrStall();
+        else attemptSignal?.addEventListener("abort", cancelOrStall, { once: true });
 
         try {
           workerResults = await executeParallelCapture(
@@ -1055,6 +1062,31 @@ export async function runCaptureStreamingStage(
             resumes++;
             continue;
           }
+          // The pool stopped itself before memory ran out: a screenshot capture resumes once with the browsers
+          // that fit. A second stop fails, marked so that the caller does not render again.
+          const stop = parallelDrainError ?? err;
+          const memoryStop =
+            abortSignal?.aborted !== true &&
+            captureLabel === "screenshot" &&
+            classifyCaptureFailure(stop).kind === "memory_exhaustion";
+          const fitWorkers =
+            memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
+          if (workerCount > 1 && fitWorkers !== undefined) {
+            memoryRetryUsed = true;
+            const nextWorkers = Math.min(fitWorkers, workerCount - 1);
+            log.warn(
+              "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
+              { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
+            );
+            workerCount = nextWorkers;
+            resumeFrom = writtenFrames;
+            continue;
+          }
+          if (memoryStop && memoryRetryUsed) {
+            const failure = poolFailure(stop, probeSession);
+            if (failure instanceof CaptureStageError) failure.memoryRetryUsed = true;
+            throw failure;
+          }
           // Surface the TYPED drain error (DrawElementVerificationError) so the
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
@@ -1074,7 +1106,7 @@ export async function runCaptureStreamingStage(
           throw poolFailure(err, probeSession);
         } finally {
           clearInterval(stallTimer);
-          abortSignal?.removeEventListener("abort", forwardParentAbort);
+          attemptSignal?.removeEventListener("abort", cancelOrStall);
         }
         if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
         break;
@@ -1160,6 +1192,7 @@ export async function runCaptureStreamingStage(
           await withinInitBudget(completeDeferredDrawElementInit(session), session);
           assertNotAborted();
           lastBrowserConsole = session.browserConsoleBuffer;
+          input.openAttempt?.();
 
           if (session.workerEncodeEnabled) {
             // Worker-encode pipeline: depth-2. Frame N's in-page Worker encodes
@@ -1258,6 +1291,7 @@ export async function runCaptureStreamingStage(
           resume.from = resume.written;
           resumes++;
           resumed = true;
+          input.openAttempt?.();
         } finally {
           attemptClosed = true;
           // Keep the latest console buffer for success and cleanup-error summaries.

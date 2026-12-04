@@ -13,6 +13,7 @@ const signIn = vi.hoisted(() => ({
   hints: [] as unknown[],
   stored: [] as unknown[],
   whileWaiting: undefined as (() => void) | undefined,
+  options: [] as string[],
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
@@ -26,6 +27,7 @@ vi.mock("../auth/client.js", () => ({
 vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
     signIn.hints.push(opts.workspaceHint);
+    signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
     if (opts.persist !== false) signIn.stored.push("by the flow");
     return { tokens: { access_token: "own" } };
@@ -282,6 +284,13 @@ describe("a team member's checkout", () => {
     expect(switching).not.toHaveBeenCalled();
   });
 
+  // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
+  it("gives its sign-in no way to accept a different account", async () => {
+    signedInAs("me0123");
+    await signInToOwnSpace(60_000, stop, vi.fn());
+    expect(signIn.options).not.toContain("confirmAccountSwitch");
+  });
+
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
     signIn.source = "env";
     signedInAs("me0123");
@@ -313,14 +322,37 @@ describe("where a purchase came from", () => {
     );
   });
 
-  it("marks the server's own pricing link as the CLI's, keeping what it already says", () => {
+  it("marks any HyperFrames pricing link as the CLI's, keeping what it already says", () => {
     expect(cliCheckoutLink("https://hyperframes.studio/pricing?feature=reverse&rs=1", "x")).toBe(
       "https://hyperframes.studio/pricing?feature=reverse&rs=1&from=cli&skill=x&utm_source=cli",
+    );
+    expect(
+      cliCheckoutLink("https://dev.hyperframes.studio/pricing?feature=reverse&rs=1", "x"),
+    ).toBe(
+      "https://dev.hyperframes.studio/pricing?feature=reverse&rs=1&from=cli&skill=x&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.dev/pricing?entry=local_studio_share", "")).toBe(
+      "https://hyperframes.dev/pricing?entry=local_studio_share&from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://dev.hyperframes.dev/pricing", "")).toBe(
+      "https://dev.hyperframes.dev/pricing?from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.heygen.com/pricing", "")).toBe(
+      "https://hyperframes.heygen.com/pricing?from=cli&utm_source=cli",
     );
     expect(cliCheckoutLink("https://hyperframes.studio/pricing?from=desktop&skill=y", "x")).toBe(
       "https://hyperframes.studio/pricing?from=desktop&skill=y&utm_source=cli",
     );
     expect(cliCheckoutLink("https://pay.test/credits", "x")).toBe("https://pay.test/credits");
+    expect(cliCheckoutLink("https://evil-hyperframes.studio/pricing", "x")).toBe(
+      "https://evil-hyperframes.studio/pricing",
+    );
+    expect(cliCheckoutLink("https://hyperframes.dev.evil.test/pricing", "x")).toBe(
+      "https://hyperframes.dev.evil.test/pricing",
+    );
+    expect(cliCheckoutLink("http://hyperframes.studio/pricing", "x")).toBe(
+      "http://hyperframes.studio/pricing",
+    );
   });
 
   it("sends a terminal Pro checkout back to the plans page marked as the CLI's, with the skill", async () => {

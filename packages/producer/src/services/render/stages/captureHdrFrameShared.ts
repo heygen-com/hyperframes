@@ -247,7 +247,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
     applyDomLayerMask(session.page, showIds, hideIds),
   );
   const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
-    captureAlphaPng(session.page, width, height),
+    captureAlphaPng(session.page, width, height, session.options?.onScreenshotRetry),
   );
   await timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () =>
     removeDomLayerMask(session.page, hideIds),

@@ -108,6 +108,7 @@ import {
   explainDrawElementDisabled,
   chromeMajorCeiling,
   scaleProtocolTimeoutForComposition,
+  captureMemoryRetryWorkers,
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
@@ -118,6 +119,7 @@ import {
   getDrawElementVerificationDetails,
   augmentProtocolTimeoutError,
   augmentPageNavigationTimeoutError,
+  beginFrameRunsOn,
   createCacheLease,
   displaySize,
   type ChromaSubsampling,
@@ -226,7 +228,7 @@ import {
   roundDb,
   worstSubTimelineWaitOutcome,
 } from "./render/perfSummary.js";
-import { getCaptureStageBrowserConsole } from "./render/captureStageError.js";
+import { CaptureStageError, getCaptureStageBrowserConsole } from "./render/captureStageError.js";
 import { resolveVideoCaptureBeyondViewport } from "./render/captureBeyondViewport.js";
 import {
   type CaptureCalibrationSample,
@@ -236,7 +238,7 @@ import {
   pickAutoGpuModeFromCalibration,
   runCaptureCalibration,
   settleAutoGpuChoice,
-  selectCaptureCalibrationFrames,
+  selectCaptureCalibrationFramesToPrepare,
   shouldCalibrateSoftwareGpu,
 } from "./render/captureCost.js";
 import { gpuChoiceStore, readGpuChoice, writeGpuChoice } from "./render/gpuChoice.js";
@@ -280,7 +282,12 @@ import {
   type VideoLayerPlan,
 } from "./render/videoLayerPassthroughPlan.js";
 import { runAudioStage } from "./render/stages/audioStage.js";
-import { inspectDiskCaptureHeadroom, runCaptureStage } from "./render/stages/captureStage.js";
+import {
+  calibratedDiskCaptureFits,
+  freeDiskBytesAt,
+  inspectDiskCaptureHeadroom,
+  runCaptureStage,
+} from "./render/stages/captureStage.js";
 import {
   type CaptureStreamingStageResult,
   resolveCaptureStallTimeoutMs,
@@ -520,8 +527,7 @@ export interface RenderConfig {
   /**
    * Override the output resolution via Chrome `deviceScaleFactor` (DPR).
    * The composition's authored dimensions are unchanged. See
-   * {@link resolveDeviceScaleFactor} for the integer-scale, aspect, and
-   * HDR constraints.
+   * {@link resolveDeviceScaleFactor} for the aspect and HDR constraints.
    */
   outputResolution?: CanvasResolution;
   /**
@@ -592,6 +598,7 @@ export interface RenderPerfSummary {
   capturePeakMs?: number;
   captureCalibration?: {
     sampledFrames: number[];
+    sampleMs?: number[];
     p95Ms?: number;
     multiplier: number;
     reasons: string[];
@@ -868,6 +875,9 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
 export class RenderQualityError extends Error {
+  /** Set only when the composition's own script threw: rendering it again fails the same way. */
+  readonly code?: "COMPOSITION_SCRIPT_FAILED";
+
   constructor(readonly warnings: readonly RenderWarning[]) {
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
@@ -876,6 +886,10 @@ export class RenderQualityError extends Error {
           .join("\n"),
     );
     this.name = "RenderQualityError";
+    const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
+    if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
+      this.code = "COMPOSITION_SCRIPT_FAILED";
+    }
   }
 }
 
@@ -1142,7 +1156,7 @@ export function buildMissingFrameRetryBatches(
 /**
  * The capture mode this render will REPORT, pre-capture.
  *
- * BeginFrame is Linux-only. Both real entry points enforce that —
+ * BeginFrame runs where `beginFrameRunsOn` allows. Both real entry points enforce that —
  * `frameCapture`'s preMode (`headlessShell && isLinux && !forceScreenshot`) and
  * `browserManager`'s requestedCaptureMode (`process.platform === "linux"`) —
  * but the observability field derived the mode from `forceScreenshot` alone,
@@ -1174,8 +1188,11 @@ export function buildMissingFrameRetryBatches(
 export function resolveObservedCaptureMode(
   forceScreenshot: boolean,
   platform: NodeJS.Platform = process.platform,
+  windowsBeginFrame = false,
 ): "screenshot" | "beginframe" {
-  return forceScreenshot || platform !== "linux" ? "screenshot" : "beginframe";
+  return forceScreenshot || !beginFrameRunsOn(platform, windowsBeginFrame)
+    ? "screenshot"
+    : "beginframe";
 }
 
 /**
@@ -1189,10 +1206,11 @@ export function fallbackCaptureModeLabel(args: {
   forceScreenshot: boolean;
   useDrawElement: boolean;
   platform?: NodeJS.Platform;
+  windowsBeginFrame?: boolean;
 }): CaptureSession["captureMode"] {
   if (args.forceScreenshot) return "screenshot";
   if (args.useDrawElement) return "drawelement";
-  return resolveObservedCaptureMode(false, args.platform);
+  return resolveObservedCaptureMode(false, args.platform, args.windowsBeginFrame);
 }
 
 /**
@@ -1212,12 +1230,14 @@ export function fallbackCaptureModeLabel(args: {
 export function createCaptureObservabilityUpdater(
   observability: RenderCaptureObservability,
   platform: NodeJS.Platform = process.platform,
+  windowsBeginFrame = false,
 ): (patch: Partial<RenderCaptureObservability>) => void {
   return (patch: Partial<RenderCaptureObservability>): void => {
     Object.assign(observability, patch);
     observability.captureMode = resolveObservedCaptureMode(
       Boolean(observability.forceScreenshot),
       platform,
+      windowsBeginFrame,
     );
   };
 }
@@ -1294,7 +1314,7 @@ export function firstFrameWindowMs(probeStartupMs: number | undefined): number {
   return Math.max(FIRST_FRAME_STALL_MS, Math.min(FIRST_FRAME_STALL_CEILING_MS, fromStartup));
 }
 
-/** The no-progress rule for capture stages that have no watchdog of their own: disk, HDR, chunk. Once
+/** The no-progress rule that ends a capture stage, even one stuck on a call that never returns. Once
  * `totalFrames` have landed the frame count can no longer change, so the stage is judged on the tail budget. */
 export function frameStallRule(
   job: { framesRendered?: number },
@@ -1404,6 +1424,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
+  let memoryRetriesUsed = 0;
   // Set when the *previous* iteration retried after a transient browser death,
   // so the attempt it spawns is tagged `"transient-retry"` (vs the worker-halving
   // `"retry"`) for telemetry. Reset after each attempt is recorded.
@@ -1606,6 +1627,30 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         missingRanges = remaining;
         attempt++;
         pendingTransientRetry = true;
+        continue;
+      }
+
+      // The pool stopped itself before memory ran out: capture the missing frames once more with the browsers
+      // that fit. A second stop fails below.
+      const fitWorkers =
+        memoryRetriesUsed === 0 && failure.kind === "memory_exhaustion"
+          ? captureMemoryRetryWorkers(error)
+          : undefined;
+      if (options.allowRetry && currentWorkers > 1 && fitWorkers !== undefined) {
+        memoryRetriesUsed++;
+        const nextWorkers = Math.min(fitWorkers, currentWorkers - 1);
+        options.log.warn(
+          "[Render] Capture stopped before memory ran out; retrying missing frames with fewer workers.",
+          {
+            fromWorkers: currentWorkers,
+            toWorkers: nextWorkers,
+            missingFrames: remainingCount,
+            error: failure.message,
+          },
+        );
+        currentWorkers = nextWorkers;
+        missingRanges = remaining;
+        attempt++;
         continue;
       }
 
@@ -2851,10 +2896,20 @@ export function resolveParallelCaptureMode(args: {
   headlessShellPath: string | undefined;
   forceScreenshot: boolean;
   deviceScaleFactor?: number;
+  windowsBeginFrame?: boolean;
+  /** Sub-frame motion blur captures by screenshot. */
+  motionBlur?: boolean;
+  /** The probe session's own mode, when one ran: it wins over the prediction. */
+  probedMode?: CaptureSession["captureMode"];
 }): "screenshot" | "beginframe" {
+  if (args.probedMode) return args.probedMode === "beginframe" ? "beginframe" : "screenshot";
   const supersampling = (args.deviceScaleFactor ?? 1) !== 1;
   const headlessShell = args.headlessShellPath !== undefined;
-  return headlessShell && args.platform === "linux" && !args.forceScreenshot && !supersampling
+  return headlessShell &&
+    beginFrameRunsOn(args.platform, args.windowsBeginFrame ?? false) &&
+    !args.forceScreenshot &&
+    !supersampling &&
+    !args.motionBlur
     ? "beginframe"
     : "screenshot";
 }
@@ -2875,9 +2930,11 @@ export function resolveParallelCaptureMode(args: {
 export function isCaptureParallelStreamRouterEnabled(
   env: Readonly<Record<string, string | undefined>>,
   resolvedMode: "screenshot" | "beginframe",
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   const raw = env.HF_CAPTURE_PARALLEL_STREAM?.trim().toLowerCase();
-  if (raw === undefined || raw === "") return resolvedMode === "beginframe";
+  // The default was measured on Linux BeginFrame; elsewhere a launch can still fall back to screenshot after routing.
+  if (raw === undefined || raw === "") return resolvedMode === "beginframe" && platform === "linux";
   if (raw === "false" || raw === "0" || raw === "off" || raw === "no") return false;
   return true;
 }
@@ -3294,7 +3351,11 @@ async function executeRenderPipeline(input: {
   const chunkedEncodeSize = cfg.chunkSizeFrames;
   const captureObservability: RenderCaptureObservability = {
     forceScreenshot: Boolean(cfg.forceScreenshot),
-    captureMode: resolveObservedCaptureMode(Boolean(cfg.forceScreenshot)),
+    captureMode: resolveObservedCaptureMode(
+      Boolean(cfg.forceScreenshot),
+      process.platform,
+      cfg.windowsBeginFrame,
+    ),
     browserGpuMode: cfg.browserGpuMode,
     protocolTimeoutMs: cfg.protocolTimeout,
     pageNavigationTimeoutMs: cfg.pageNavigationTimeout,
@@ -3302,7 +3363,11 @@ async function executeRenderPipeline(input: {
   };
   let extractionObservability: RenderExtractionObservability | undefined;
   let compositionHash: string | undefined;
-  const updateCaptureObservability = createCaptureObservabilityUpdater(captureObservability);
+  const updateCaptureObservability = createCaptureObservabilityUpdater(
+    captureObservability,
+    process.platform,
+    cfg.windowsBeginFrame,
+  );
   // Function-scoped (not inside the try) so both the success path AND the catch
   // can read it — the catch records transient-retry burn on renders that still
   // failed, which is the more actionable signal for tuning the retry cap.
@@ -4021,6 +4086,7 @@ async function executeRenderPipeline(input: {
     // all, while the renderer composites their extracted frames separately.
     // Set once the route is known (HDR just below, layered after page-side compositing is decided).
     let routePageMotionBlur: CaptureOptions["pageMotionBlur"];
+    let screenshotRetries = 0;
     const buildCaptureOptions = (): CaptureOptions => ({
       ...captureOptions,
       recordReferenceBackground,
@@ -4061,6 +4127,10 @@ async function executeRenderPipeline(input: {
           chromeGpuProcessSeenLastSample: stats.gpuProcessSeenLastSample,
           chromeMemorySamples: stats.samples,
         });
+      },
+      onScreenshotRetry: () => {
+        screenshotRetries += 1;
+        updateCaptureObservability({ screenshotRetries });
       },
     });
     const buildPrepCaptureOptions = () => stopPrepSessionOnScriptFailure(buildCaptureOptions());
@@ -4411,6 +4481,7 @@ async function executeRenderPipeline(input: {
           fallbackCaptureModeLabel({
             forceScreenshot: captureForceScreenshot,
             useDrawElement: cfg.useDrawElement,
+            windowsBeginFrame: cfg.windowsBeginFrame,
           })
         );
       },
@@ -4421,6 +4492,7 @@ async function executeRenderPipeline(input: {
           fallbackCaptureModeLabel({
             forceScreenshot: captureForceScreenshot,
             useDrawElement: cfg.useDrawElement,
+            windowsBeginFrame: cfg.windowsBeginFrame,
           });
         if (mode === "screenshot") return "captureScreenshot";
         if (mode === "drawelement") return "drawElement";
@@ -4445,7 +4517,7 @@ async function executeRenderPipeline(input: {
       // those here, outside its timing, and removed when it ends however it ends.
       const calibrationFrames = videoFrameWindow
         ? await buildSegmentVideoFrames().forFrames(
-            selectCaptureCalibrationFrames(totalFrames),
+            selectCaptureCalibrationFramesToPrepare(totalFrames),
             "calibration",
           )
         : undefined;
@@ -4582,6 +4654,16 @@ async function executeRenderPipeline(input: {
 
     // Low-memory safe-mode's single-worker pin lives inside
     // resolveRenderWorkerCount so its "why workers=N" logging stays coherent.
+    const parallelCaptureModeNow = () =>
+      resolveParallelCaptureMode({
+        platform: process.platform,
+        headlessShellPath: resolveHeadlessShellPath(cfg),
+        forceScreenshot: captureForceScreenshot,
+        deviceScaleFactor: captureOptions.deviceScaleFactor,
+        windowsBeginFrame: cfg.windowsBeginFrame,
+        motionBlur: job.config.motionBlur !== undefined,
+        probedMode: probeSession?.captureMode,
+      });
     const appleGpuDiskCapture = isAppleGpuDiskCapture({
       platform: process.platform,
       browserGpuMode: resolvedBrowserGpuMode,
@@ -4590,15 +4672,7 @@ async function executeRenderPipeline(input: {
         hasShaderTransitions: compiled.hasShaderTransitions && !isGif,
         isPngSequence,
       }),
-      parallelStream: isCaptureParallelStreamRouterEnabled(
-        process.env,
-        resolveParallelCaptureMode({
-          platform: process.platform,
-          headlessShellPath: resolveHeadlessShellPath(cfg),
-          forceScreenshot: captureForceScreenshot,
-          deviceScaleFactor: captureOptions.deviceScaleFactor,
-        }),
-      ),
+      parallelStream: isCaptureParallelStreamRouterEnabled(process.env, parallelCaptureModeNow()),
     });
     workerCount = resolveRenderWorkerCount(
       totalFrames,
@@ -4793,12 +4867,7 @@ async function executeRenderPipeline(input: {
     // (both DE predicates require useDrawElement; this requires its negation).
     // Reads `cfg.useDrawElement` after the clamp above, so it sees the
     // capture mode this render will actually use.
-    const parallelCaptureMode = resolveParallelCaptureMode({
-      platform: process.platform,
-      headlessShellPath: resolveHeadlessShellPath(cfg),
-      forceScreenshot: captureForceScreenshot,
-      deviceScaleFactor: captureOptions.deviceScaleFactor,
-    });
+    const parallelCaptureMode = parallelCaptureModeNow();
     const captureParallelStreamRouterEnabled = isCaptureParallelStreamRouterEnabled(
       process.env,
       parallelCaptureMode,
@@ -4840,6 +4909,33 @@ async function executeRenderPipeline(input: {
       // set the kill switch — i.e. exactly the population the Phase 1b flip
       // would move. Observability-only, no log noise on the default path.
       updateCaptureObservability({ captureParallelStream: "eligible_off" });
+    }
+
+    // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
+    // once: past this point a disk shortfall can only fail the render.
+    const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    if (
+      workerCount > 1 &&
+      captureCalibration !== undefined &&
+      !captureParallelStreamArgs.layeredOrEffectRoute &&
+      !explainStreamingEncodeGate(
+        cfg,
+        outputFormat,
+        workerCount,
+        job.duration,
+        forcedParallelStream,
+      ).enabled &&
+      explainStreamingEncodeGate(cfg, outputFormat, 1, job.duration).enabled &&
+      !calibratedDiskCaptureFits(captureCalibration.samples, totalFrames, freeDiskBytesAt(workDir))
+    ) {
+      log.info(
+        `[Render] ${workerCount}-worker capture would store more frames than the disk has room for; ` +
+          "streaming them into the encoder on one worker instead.",
+      );
+      observability.checkpoint("worker_resolution", "disk lacks room; streaming on one worker", {
+        workerCount,
+      });
+      workerCount = 1;
     }
 
     if (workerCount > 1 && probeSession) {
@@ -5292,6 +5388,7 @@ async function executeRenderPipeline(input: {
           motionBlur: job.config.motionBlur ? JSON.stringify(job.config.motionBlur) : "",
           pageMotionBlur: job.config.pageMotionBlur,
           captureQuality: captureOptions.quality,
+          captureMode: parallelCaptureMode,
         });
         const segmentDir = segmentDirFor(projectDir, segmentPlanHash);
         const manifestKey = loadResumeKeyOrWarn(job.config.resumeSegments === true, log);
@@ -5504,7 +5601,7 @@ async function executeRenderPipeline(input: {
             observability,
             "capture_streaming",
             captureStageObservationData(),
-            () =>
+            (openAttempt) =>
               runCaptureStreamingStage({
                 fileServer: activeFileServer,
                 workDir,
@@ -5552,7 +5649,9 @@ async function executeRenderPipeline(input: {
                     : parallelCaptureMode === "beginframe"
                       ? "BeginFrame"
                       : "screenshot",
+                openAttempt,
               }),
+            { stall: frameStallRule(job, totalFrames, perfStages.browserProbeMs) },
           );
         };
         let streamingRes;
@@ -5574,6 +5673,7 @@ async function executeRenderPipeline(input: {
           const isEncoderDeath = isRetryableEncoderDeath(err);
           const isCancellation =
             err instanceof RenderCancelledError || executionSignal.aborted === true;
+          if (err instanceof CaptureStageError && err.memoryRetryUsed) throw err;
           if (
             !shouldRetryViaPinnedFallback({
               isVerifyError,
@@ -5792,10 +5892,7 @@ async function executeRenderPipeline(input: {
           !cfg.useDrawElement &&
           workerSizing !== undefined &&
           canEncodeWhileCapturing(encodeInput, capturePlan.workerCount, cpuBudget())
-            ? encodeWhileCapturing(encodeInput, totalFrames, {
-                workerCount: capturePlan.workerCount,
-                cpuCount: cpuBudget(),
-              })
+            ? encodeWhileCapturing(encodeInput, totalFrames)
             : null;
         const captureFrameStart = Date.now();
         const invokeDiskCapture = (diskPlan: SdrDiskCapturePlan) =>
@@ -6004,6 +6101,10 @@ async function executeRenderPipeline(input: {
         height: outputHeight,
       }),
     );
+    await commitArtifactTransaction(artifactTransaction, () => {
+      assertRenderActive?.();
+      assertNotAborted();
+    });
 
     const totalElapsed = Date.now() - pipelineStart;
 
@@ -6097,16 +6198,12 @@ async function executeRenderPipeline(input: {
       // directory, not a single file — the captured frames already live in
       // `framesDir` under workDir during a debug run anyway, and an HLS
       // render's pre-segmentation `video-only.mp4` is already in workDir.
-      if (!isPngSequence && !isHls && existsSync(stagedOutputPath)) {
+      if (!isPngSequence && !isHls && existsSync(outputPath)) {
         const debugOutput = join(workDir, `output${videoExt}`);
-        copyFileSync(stagedOutputPath, debugOutput);
+        copyFileSync(outputPath, debugOutput);
       }
     }
 
-    await commitArtifactTransaction(artifactTransaction, () => {
-      assertRenderActive?.();
-      assertNotAborted();
-    });
     job.outputPath = outputPath;
     updateJobStatus(job, "complete", "Render complete", 100, onProgress);
     await eventPublisher.flush();

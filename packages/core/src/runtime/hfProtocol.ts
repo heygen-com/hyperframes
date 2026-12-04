@@ -47,6 +47,7 @@ export interface HfProtocol {
   setPausedVideoFrameProvider?: (provider: PausedVideoFrameProvider | null) => void;
   setLoopStart?: (seconds: number | null) => void;
   redraws?: number;
+  draftDraws?: (element: Element, part: "translate" | "size" | "rotate") => boolean;
   audioMeter?: {
     start(): void;
     stop(): void;

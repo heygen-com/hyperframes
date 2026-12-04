@@ -2,6 +2,7 @@ import { emptyStyleBlocks, hasScriptWithSrc, replaceBlockComments } from "../lin
 import type { LintContext, HyperframeLintFinding, ExtractedBlock, OpenTag } from "../context";
 import selectorParser from "postcss-selector-parser";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { subcompositionDimensionFindings } from "./subcompositionDimensions";
 import {
   findHtmlTag,
   extractTimelineRegistryKeys,
@@ -2002,6 +2003,8 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
       },
     ];
   },
+
+  subcompositionDimensionFindings,
 ];
 
 const CLIP_MEDIA_TAGS = new Set<string>(["img", "video", "audio"]);

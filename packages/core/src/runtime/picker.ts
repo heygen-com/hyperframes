@@ -1,5 +1,5 @@
 import type { RuntimeJson, RuntimeOutboundMessage, RuntimePickerElementInfo } from "./types";
-import { PREVIEW_VIDEO_FRAME_ATTR } from "../studioPreviewMark";
+import { PREVIEW_VIDEO_FRAME_ATTR, previewElementSourceFile } from "../studioPreviewMark";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { swallow } from "./diagnostics";
 import { isElementNode } from "./domRealm";
@@ -296,7 +296,16 @@ export function createPickerModule(deps: PickerModuleDeps): PickerModule {
       textContent: el.textContent ? el.textContent.trim().slice(0, 200) : null,
       src: unproxiedSrc(el) || el.getAttribute("data-composition-src") || null,
       dataAttributes,
+      sourceFile: previewElementSourceFile(el) ?? null,
+      animatedByGsap: isAnimatedByGsap(el),
     };
+  }
+
+  function isAnimatedByGsap(el: Element): boolean {
+    const view = el.ownerDocument.defaultView as
+      | (Window & { gsap?: { getTweensOf?: (target: Element) => unknown[] } })
+      | null;
+    return (view?.gsap?.getTweensOf?.(el)?.length ?? 0) > 0;
   }
 
   function getPickInfosFromPoint(
