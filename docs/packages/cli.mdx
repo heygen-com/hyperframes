@@ -2096,6 +2096,10 @@ npx hyperframes auto run clip.mp4 --library .hyperframes/effects --json
 npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt --note "keep it calm"
 ```
 
+The clip is checked the way `check` and `snapshot` check a video: a regular file
+inside the project, not a private one, that reads as media. Auto refuses any
+other clip before it decodes or sends anything.
+
 `--library` is a folder of effects (each with `effect.json`, `SKILL.md` and
 `template/`), with `looks/`, `styles/` and, for `--style <id>`, a preset at
 `presets/<id>/`. `run` reads the clip on your machine (words, stills, the
