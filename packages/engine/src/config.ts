@@ -68,6 +68,8 @@ export interface EngineConfig {
   expectedChromiumMajor?: number;
   /** Force screenshot capture mode (skip BeginFrame even on Linux). */
   forceScreenshot: boolean;
+  /** Windows may request BeginFrame too (`PRODUCER_WINDOWS_BEGINFRAME=true`), behind the startup probe. */
+  windowsBeginFrame: boolean;
   /**
    * Static-frame dedup: reuse byte-identical frames instead of re-seeking +
    * re-screenshotting (anchor-verified at init). Default ON; disable via
@@ -307,6 +309,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   browserTimeout: 120_000,
   protocolTimeout: 300_000,
   forceScreenshot: false,
+  windowsBeginFrame: false,
   staticFrameDedup: true,
   videoLayerPassthrough: false,
   useDrawElement: true,
@@ -359,11 +362,15 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "hyperframesVersion",
 ] as const;
 
+// Added after the snapshot format shipped: a snapshot written before one gets its default.
+const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
+
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
   "allowSoftwareWebGpu",
   "enableBrowserPool",
   "forceScreenshot",
+  "windowsBeginFrame",
   "staticFrameDedup",
   "videoLayerPassthrough",
   "useDrawElement",
@@ -558,14 +565,21 @@ function validateOptionalEngineConfigFields(config: Record<string, unknown>): vo
  * snapshot would skip the orchestrator's `resolveConfig()` fallback entirely.
  */
 export function validateEngineConfigSnapshot(value: unknown): asserts value is EngineConfig {
+  parseEngineConfigSnapshot(value);
+}
+
+/** The snapshot, validated, with any field added after it was written set to its default. */
+export function parseEngineConfigSnapshot(value: unknown): EngineConfig {
   if (!isPlainObject(value)) throw new Error("Engine config snapshot must be a plain object");
-  validateRequiredEngineConfigFields(value);
-  validateEngineConfigScalars(value);
-  validateEngineConfigParallelism(value);
-  validateEngineConfigVp9(value);
-  validateEngineConfigRuntime(value);
-  validateEngineConfigHdr(value);
-  validateOptionalEngineConfigFields(value);
+  const config: Record<string, unknown> = { ...LATER_ENGINE_CONFIG_DEFAULTS, ...value };
+  validateRequiredEngineConfigFields(config);
+  validateEngineConfigScalars(config);
+  validateEngineConfigParallelism(config);
+  validateEngineConfigVp9(config);
+  validateEngineConfigRuntime(config);
+  validateEngineConfigHdr(config);
+  validateOptionalEngineConfigFields(config);
+  return config as unknown as EngineConfig;
 }
 
 /**
@@ -918,6 +932,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
       : undefined,
 
     forceScreenshot: envBool("PRODUCER_FORCE_SCREENSHOT", DEFAULT_CONFIG.forceScreenshot),
+    windowsBeginFrame: envBool("PRODUCER_WINDOWS_BEGINFRAME", DEFAULT_CONFIG.windowsBeginFrame),
     staticFrameDedup: resolveStaticFrameDedup(),
     videoLayerPassthrough: envBool(
       "HF_VIDEO_LAYER_PASSTHROUGH",
