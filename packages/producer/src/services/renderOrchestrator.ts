@@ -3535,6 +3535,8 @@ async function executeRenderPipeline(input: {
     // via the explicit `forceScreenshot` parameter rather than reading
     // `cfg.forceScreenshot` directly.
     let captureForceScreenshot = compileResult.forceScreenshot;
+    // The segment cache keys on this request, not on a probe stall or calibration fallback that changes routing.
+    const requestedScreenshot = compileResult.forceScreenshot;
     // drawElement release telemetry: why default DE disengaged (if it did),
     // whether self-verify fell back, and the drain-side counters.
     const deCompileGate = compileResult.deCompileGate;
@@ -5405,8 +5407,6 @@ async function executeRenderPipeline(input: {
         const segmentFrames = resolveSegmentFrames(process.env);
         // One binding for the hash and the encoder so the two cannot drift.
         const segmentImageFormat = captureOptions.format || "jpeg";
-        // What this render asked for, before any retry replans it: an explicit screenshot render is not a retry.
-        const requestedScreenshot = capturePlan.forceScreenshot;
         const forceDrawElement = process.env.HF_FORCE_DRAWELEMENT === "1";
         const segmentCacheHash = (forcedScreenshot: boolean) =>
           computeSegmentPlanHash({
@@ -5450,11 +5450,12 @@ async function executeRenderPipeline(input: {
         });
         let segmentManifest = emptySegmentManifest();
         let completedSegments: ReadonlySet<number> = new Set<number>();
-        // A forced plan launches in screenshot mode. Otherwise only a probe whose init finished knows the modes.
+        // Forced: screenshot, unless the drawElement override lets the browser pick. Else only a finished probe knows.
         const modesToRun = (forcedScreenshot: boolean): SegmentModes | undefined => {
           if (forcedScreenshot) {
-            const captureMode = forceDrawElement ? "drawelement" : "screenshot";
-            return { captureMode, launchCaptureMode: "screenshot" };
+            return forceDrawElement
+              ? undefined
+              : { captureMode: "screenshot", launchCaptureMode: "screenshot" };
           }
           const launchCaptureMode = probeSession?.launchCaptureMode;
           return probeSession?.captureMode && launchCaptureMode && !probeSession.deInitDeferred

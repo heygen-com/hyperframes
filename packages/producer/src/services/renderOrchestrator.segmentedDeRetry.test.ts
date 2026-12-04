@@ -32,6 +32,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     probeLaunchMode: undefined as string | undefined,
     probeMode: "drawelement",
     probeDeferred: false,
+    probeStalled: false,
     warnings: [] as string[],
     sessions: [] as object[],
     closed: [] as object[],
@@ -93,6 +94,7 @@ vi.mock("./render/stages/probeStage.js", () => ({
     duration: 40,
     totalFrames: 1200,
     browserProbeMs: 0,
+    beginFrameStalled: state.probeStalled,
   }),
 }));
 vi.mock("./render/stages/extractVideosStage.js", async (importOriginal) => ({
@@ -235,6 +237,7 @@ beforeEach(() => {
   state.probeLaunchMode = undefined;
   state.probeMode = "drawelement";
   state.probeDeferred = false;
+  state.probeStalled = false;
   state.warnings = [];
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
   vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "");
@@ -423,7 +426,7 @@ it("never continues an explicitly forced screenshot render as the retry of an un
   ).toEqual([{ forceScreenshot: false, completedSegments: 0 }]);
 });
 
-it("resumes a screenshot retry's drawElement segments under the forced drawElement override", async () => {
+it("resumes nothing under the drawElement override, since the browser decides its capture mode", async () => {
   vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
   const shared = freshDirs();
   state.failures = [
@@ -432,6 +435,40 @@ it("resumes a screenshot retry's drawElement segments under the forced drawEleme
   ];
   await expect(render(true, shared)).rejects.toThrow();
   state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(
+    state.attempts.map(({ forceScreenshot, completedSegments }) => ({
+      forceScreenshot,
+      completedSegments,
+    })),
+  ).toEqual([{ forceScreenshot: false, completedSegments: 0 }]);
+});
+
+it("continues a screenshot retry when a BeginFrame stall moves the resume onto screenshot", async () => {
+  const shared = freshDirs();
+  state.failures = [
+    new MixedCaptureModesError(["drawelement/screenshot", "screenshot/screenshot"]),
+    new Error("killed"),
+  ];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  state.probeStalled = true;
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(
+    state.attempts.map(({ forceScreenshot, completedSegments }) => ({
+      forceScreenshot,
+      completedSegments,
+    })),
+  ).toEqual([{ forceScreenshot: true, completedSegments: 1 }]);
+});
+
+it("continues the screenshot segments of a BeginFrame-stalled run when the resume's probe is healthy", async () => {
+  const shared = freshDirs();
+  state.probeStalled = true;
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  state.probeStalled = false;
   await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
   expect(
     state.attempts.map(({ forceScreenshot, completedSegments }) => ({
