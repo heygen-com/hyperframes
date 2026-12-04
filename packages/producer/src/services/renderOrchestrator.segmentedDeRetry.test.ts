@@ -33,6 +33,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     probeMode: "drawelement",
     probeDeferred: false,
     probeStalled: false,
+    probeDeRiskFrames: undefined as Set<number> | undefined,
     warnings: [] as string[],
     sessions: [] as object[],
     closed: [] as object[],
@@ -55,6 +56,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
     session.captureMode = state.probeMode;
     session.launchCaptureMode = state.probeLaunchMode;
     session.deInitDeferred = state.probeDeferred;
+    session.deRiskFrames = state.probeDeRiskFrames;
   },
   closeCaptureSession: async (session: object) => {
     state.closed.push(session);
@@ -238,6 +240,7 @@ beforeEach(() => {
   state.probeMode = "drawelement";
   state.probeDeferred = false;
   state.probeStalled = false;
+  state.probeDeRiskFrames = undefined;
   state.warnings = [];
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
   vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "");
@@ -262,7 +265,7 @@ function freshDirs(): { root: string; cache: string } {
 function render(
   resumeSegments = false,
   { root, cache } = freshDirs(),
-  config: { forceScreenshot?: boolean; useDrawElement?: boolean } = {},
+  config: { forceScreenshot?: boolean; useDrawElement?: boolean; lowMemoryMode?: boolean } = {},
 ): Promise<void> {
   vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -476,6 +479,46 @@ it("continues the screenshot segments of a BeginFrame-stalled run when the resum
       completedSegments,
     })),
   ).toEqual([{ forceScreenshot: true, completedSegments: 1 }]);
+});
+
+it("never continues a low-memory render's screenshot segments once low memory is off", async () => {
+  const shared = freshDirs();
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared, { lowMemoryMode: true })).rejects.toThrow();
+  state.attempts = [];
+  state.probeMode = "beginframe";
+  state.probeLaunchMode = "beginframe";
+  await expect(render(true, shared, { lowMemoryMode: false })).rejects.toThrow(RETRY_REACHED);
+  expect(
+    state.attempts.map(({ forceScreenshot, completedSegments }) => ({
+      forceScreenshot,
+      completedSegments,
+    })),
+  ).toEqual([{ forceScreenshot: false, completedSegments: 0 }]);
+});
+
+it("resumes nothing from a probe the capture stage won't capture with", async () => {
+  const shared = freshDirs();
+  state.probeLaunchMode = "screenshot";
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  state.probeDeRiskFrames = new Set([3]);
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+});
+
+it("under the drawElement override, resumes an unforced render only in the modes its probe reports", async () => {
+  vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
+  const shared = freshDirs();
+  state.probeLaunchMode = "screenshot";
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  state.probeMode = "screenshot";
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([1, 0]);
 });
 
 it("resumes none of a drawElement render's segments when the resume forces screenshot capture", async () => {
