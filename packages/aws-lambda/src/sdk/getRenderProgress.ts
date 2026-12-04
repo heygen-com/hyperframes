@@ -196,8 +196,7 @@ function findChunkMapRun(events: HistoryEvent[]): ChunkMapRun | null {
   return run;
 }
 
-/** States a finished chunk runs: its task, its version check and its record. */
-const CHUNK_STATES = 3;
+const STATES_PER_FINISHED_CHUNK = 3;
 
 /** Exact chunk frames and cost from the chunk results the Map's output carries. */
 function addChunkResults(
@@ -209,7 +208,7 @@ function addChunkResults(
   const chunks = (parseJson(mapOutput) as { Chunks?: unknown } | null)?.Chunks;
   for (const chunk of Array.isArray(chunks) ? chunks : []) {
     summary.lambdasInvoked++;
-    summary.stateTransitions += CHUNK_STATES;
+    summary.stateTransitions += STATES_PER_FINISHED_CHUNK;
     summary.lambdaInvocations.push(billedInvocation(chunk, memoryMb, architecture));
     applyPayloadFrameCounts(chunk, "RenderChunk", (delta) => {
       summary.framesRendered += delta;
@@ -227,7 +226,7 @@ async function addRunningMapRun(
   const res = await sfn.send(new DescribeMapRunCommand({ mapRunArn }));
   const { total = 0, pending = 0, succeeded = 0, failed = 0 } = res.itemCounts ?? {};
   summary.lambdasInvoked += total - pending;
-  summary.stateTransitions += succeeded * CHUNK_STATES + (total - pending - succeeded);
+  summary.stateTransitions += succeeded * STATES_PER_FINISHED_CHUNK + (total - pending - succeeded);
   if (summary.totalFrames !== null && total > 0) {
     summary.framesRendered += Math.floor((summary.totalFrames * succeeded) / total);
   }
