@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { JsonObject } from "./json.js";
-import { fittedRow, retakeRows, spansOf } from "./retake.js";
+import { spansOf } from "./nextPick.js";
+import { fittedRow, retakeRows } from "./retake.js";
 
 const moments = [
   {

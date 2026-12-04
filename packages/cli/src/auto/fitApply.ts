@@ -246,3 +246,16 @@ export async function appliedAnswer(
     return reasonOf(err);
   }
 }
+
+/** The effect's page and plan row as they are now, and what puts them back and makes it live as it was. */
+export async function versionOf(work: Work, p: Placed): Promise<() => Promise<void>> {
+  const page = await editedPage(work, p);
+  const found = await rowFileOf(work, p);
+  return async () => {
+    await work.write(editFile(p.id), page);
+    if (found) await work.write(found.file, found.rows);
+    const placed =
+      found && (await placements(found.rows, work)).made.find((one) => one.id === p.id);
+    await madeLive(placed ?? p, work);
+  };
+}

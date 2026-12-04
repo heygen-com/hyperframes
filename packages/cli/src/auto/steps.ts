@@ -73,6 +73,7 @@ async function mend(given: JsonObject, work: Work): Promise<JsonObject> {
       work.handsIn(a, b),
     ),
     shots: await work.shots(),
+    moments: await pickedMoments(work),
   };
   let { given: right, said } = mended(given, rules);
   for (const spare of spares) {
@@ -116,6 +117,7 @@ async function fillOf(work: Work): Promise<Fill> {
   const allowed = await work.effects();
   return {
     allowed,
+    moments: await pickedMoments(work),
     words: await work.words(),
     seconds: (await work.clip()).seconds,
     shots: await work.shots(),

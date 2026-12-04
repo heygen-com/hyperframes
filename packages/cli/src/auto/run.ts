@@ -12,7 +12,7 @@ import {
   withoutCutouts,
 } from "./cutoutWait.js";
 import type { Json } from "./json.js";
-import { appliedAnswer } from "./fitApply.js";
+import { appliedAnswer, versionOf } from "./fitApply.js";
 import { actionOf, answered, lastGate, type Looped, loopOn } from "./effectLoop.js";
 import { captionsChosen } from "./captionsChosen.js";
 import { askInSeries } from "./seriesFit.js";
@@ -20,6 +20,8 @@ import { retakesOf } from "./retake.js";
 import { keptLayout, LAYOUT_FILE } from "./layoutKept.js";
 import { type Done, finishStep } from "./look.js";
 import { SKIPPED } from "./editFit.js";
+
+const PASSED = "its fit passed on it";
 import type { Mailbox } from "./mailbox.js";
 import { cutOutOf } from "./plan.js";
 import { momentsOf, PICKED_FILE, pickedOf } from "./pick.js";
@@ -156,24 +158,25 @@ async function runSteps(
     emit({ type: "step", step: "place", message: "Adding effects and fixing each one" });
     await layers();
     const waits: Promise<void>[] = [];
+    const cutoutLanded = new Map<string, Promise<void>>();
     const placedIn = (placing: Placing) => {
       for (const { id, reason } of placing.dropped) left.set(id, reason);
       tellLayers(placing.layers);
       for (const { id } of placing.cutouts) {
         const p = all.find((one) => one.id === id);
         if (!p) continue;
-        waits.push(
-          inTime(cutouts.of(p), cutoutsBy)
-            .then(async (file) => {
-              if (file === null) return void noCutout.push({ id, reason: lateReason });
-              const done = await cutoutStep(work, id, file);
-              for (const one of done.dropped) left.set(one.id, one.reason);
-              tellLayers(done.layers);
-            })
-            .catch((err: unknown) => {
-              noCutout.push({ id, reason: `its cut-out did not come: ${reasonOf(err)}` });
-            }),
-        );
+        const wait = inTime(cutouts.of(p), cutoutsBy)
+          .then(async (file) => {
+            if (file === null) return void noCutout.push({ id, reason: lateReason });
+            const done = await cutoutStep(work, id, file);
+            for (const one of done.dropped) left.set(one.id, one.reason);
+            tellLayers(done.layers);
+          })
+          .catch((err: unknown) => {
+            noCutout.push({ id, reason: `its cut-out did not come: ${reasonOf(err)}` });
+          });
+        cutoutLanded.set(id, wait);
+        waits.push(wait);
       }
     };
     // An item of a series after its first is asked once the first is finished, to match it.
@@ -236,9 +239,13 @@ async function runSteps(
           ),
         );
         placedIn(placing);
-        const started = await work.startedAt(`loop ${placing.placed[0]?.p.id ?? k}`);
+        if (first.action === "skip")
+          for (const { id } of placing.dropped) left.set(id, `${PASSED}: ${first.result}`);
         const live = placing.placed[0]?.p;
         if (!looping || !live || first.action === "skip" || first.action === "done") return;
+        await cutoutLanded.get(live.id);
+        if (noCutout.some((one) => one.id === live.id)) return;
+        const started = await work.startedAt(`loop ${live.id}`);
         const book = await bookOf(work, live);
         const looped = await work.timed(`loop ${live.id}`, () =>
           loopOn(
@@ -259,10 +266,15 @@ async function runSteps(
             first,
             started,
             true,
+            () => versionOf(work, live),
           ),
         );
         loops.push(looped);
-        if (looped.ended === "skip") skipped.push({ id: live.id, reason: SKIPPED });
+        if (looped.ended === "skip")
+          skipped.push({
+            id: live.id,
+            reason: `${PASSED}: ${looped.rounds.at(-1)?.result ?? ""}`,
+          });
       } catch (err) {
         unlessFatal(err);
         const rows = JSON.parse(await readFile(work.file("parts.json"), "utf8")) as {
@@ -277,7 +289,9 @@ async function runSteps(
     const retaken = new Set<string>();
     for (let wave = 0; wave < RETAKE_WAVES; wave += 1) {
       const gone = [
-        ...[...left].filter(([, why]) => why === SKIPPED || why.startsWith(NOT_WRITTEN)),
+        ...[...left].filter(
+          ([, why]) => why === SKIPPED || why.startsWith(PASSED) || why.startsWith(NOT_WRITTEN),
+        ),
         ...skipped.map((one) => [one.id, one.reason] as const),
       ]
         .map(([id]) => id)
@@ -292,7 +306,7 @@ async function runSteps(
       emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
     await Promise.all(waits);
     const takenOut = [...left.values()].some(
-      (reason) => reason === SKIPPED || reason.startsWith(NOT_WRITTEN),
+      (reason) => reason === SKIPPED || reason.startsWith(PASSED) || reason.startsWith(NOT_WRITTEN),
     );
     for (const { id, reason } of skipped) left.set(id, reason);
     if (noCutout.length || takenOut || skipped.length) {

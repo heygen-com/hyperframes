@@ -4,6 +4,8 @@ import { cutoutsSpaced, fillKindAt } from "./count.js";
 import { defaultsOf } from "./defaults.js";
 import { OPENING_S } from "./cutouts.js";
 import { onGrid } from "./grid.js";
+import { nextPicks } from "./nextPick.js";
+import type { Moment } from "./pick.js";
 import { isObject, type JsonObject, listOf } from "./json.js";
 import { type Effect, isKind, TITLES } from "./library.js";
 import { AGAIN_SECONDS, EMPTY_SECONDS, emptied } from "./plan.js";
@@ -42,7 +44,11 @@ export interface Fill {
   shots: number[];
   /** The effects in the order a title is looked for: those the plan model was shown first. */
   shown: string[];
+  moments?: Moment[];
 }
+
+/** A title shorter than this is gone before it is read. */
+const READ_LEAST = 1.5;
 
 const spans = (rows: JsonObject[]) =>
   rows.map((r) => ({ start: Number(r.start), end: Number(r.end) }));
@@ -69,8 +75,13 @@ function titleFor(
   const used = new Set(rows.map((r) => String(r.effect)));
   for (const id of fill.shown) {
     const effect = fill.allowed.get(id);
-    if (!effect || used.has(id) || !isKind(id, TITLES)) continue;
-    const end = beforeCut(start, Math.min(to, start + effect.usual), effect.min, fill.shots);
+    if (!effect || used.has(id) || !isKind(id, TITLES) || effect.max < READ_LEAST) continue;
+    const end = beforeCut(
+      start,
+      Math.min(to, start + Math.max(effect.usual, READ_LEAST)),
+      Math.max(effect.min, READ_LEAST),
+      fill.shots,
+    );
     if (end !== null) return { effect, end };
   }
   return null;
@@ -86,6 +97,8 @@ function rowFor(
   fill: Fill,
 ): { row: JsonObject; said: string } | null {
   const opening = from < 1e-3;
+  const picked = pickedFor(from, to, rows, fill, true);
+  if (picked) return picked;
   const word =
     keyWordIn(fill.words, key, from, opening ? Math.min(to, OPENS_BY + 2) : to) ??
     (opening ? (fill.words.find((w) => w.start < to) ?? null) : null);
@@ -123,6 +136,35 @@ function rowFor(
   return fillKindAt(besides(rows), start) === "punch"
     ? (punched() ?? titled())
     : (titled() ?? punched());
+}
+
+/** The first of the pick's effects for `from` to `to` that fits there, ahead of anything code makes; at the opening,
+ * one that starts by then. */
+function pickedFor(
+  from: number,
+  to: number,
+  rows: JsonObject[],
+  fill: Fill,
+  cutouts: boolean,
+): { row: JsonObject; said: string } | null {
+  const used = new Set(rows.map((r) => String(r.effect)));
+  const [row] = nextPicks(
+    { start: from, end: to },
+    { start: from, end: to },
+    fill.moments ?? [],
+    fill.allowed,
+    (r, e) =>
+      !used.has(e.id) &&
+      (cutouts || !e.slots.includes("main_matte")) &&
+      !(from < 1e-3 && Number(r.start) > OPENS_BY) &&
+      beforeCut(Number(r.start), Number(r.end), e.min, fill.shots) === Number(r.end),
+  );
+  return row
+    ? {
+        row,
+        said: `${from} to ${to} s had no effect: ${String(row.effect)}, picked for these seconds`,
+      }
+    : null;
 }
 
 /** Rows as the fill's alternation reads them: which are punch-ins, which titles. */
@@ -194,13 +236,19 @@ export function titleRow(
   const start = onGrid(Math.max(from, word.start - LEAD));
   for (const effect of effects) {
     const slots = listOf(effect.meta.text_slots).map(String);
-    if (!isKind(effect.id, TITLES) || used.has(effect.id) || slots.length !== 1) continue;
+    if (
+      !isKind(effect.id, TITLES) ||
+      used.has(effect.id) ||
+      slots.length !== 1 ||
+      effect.max < READ_LEAST
+    )
+      continue;
     // A fill asks HeyGen for nothing: a title over a cut-out would play over an empty one, a black frame.
     if (effect.slots.includes("main_matte")) continue;
     const ownLine = defaultsOf(effect.template)?.[slots[0]!];
     if (ownLine !== undefined && ownLine !== null && typeof ownLine !== "string") continue;
-    const end = onGrid(Math.min(to, start + effect.usual));
-    if (end - start < effect.min - 1e-6) continue;
+    const end = onGrid(Math.min(to, start + Math.max(effect.usual, READ_LEAST)));
+    if (end - start < Math.max(effect.min, READ_LEAST) - 1e-6) continue;
     const line = lineFrom(words, word, end);
     if (line) return { effect: effect.id, start, end, slots: { [slots[0]!]: line } };
   }
@@ -236,6 +284,12 @@ function putBack(
   const to = freeUntil(from, rows, fill);
   if (rows.some((r) => Number(r.start) < to && Number(r.end) > from))
     return { row: null, said: "" };
+  const picked = pickedFor(from, to, rows, fill, false);
+  if (picked)
+    return {
+      row: picked.row,
+      said: `${from} to ${to} s: ${String(picked.row.effect)}, picked for these seconds, in its place`,
+    };
   const word = wordIn(fill, key, from, to);
   if (!word) return { row: null, said: `${from} to ${to} s left empty: nothing is said there` };
   const used = new Set(rows.map((r) => String(r.effect)));

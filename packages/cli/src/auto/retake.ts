@@ -5,6 +5,7 @@ import { isObject, type JsonObject, listOf, objectOf } from "./json.js";
 import type { Moment } from "./pick.js";
 import { cutOutOf, type Placed } from "./plan.js";
 import { placements } from "./placements.js";
+import { spansOf } from "./nextPick.js";
 import { pickedMoments } from "./read.js";
 import { fitAskOf, layHere, partsOfWork } from "./steps.js";
 import type { Work } from "./work.js";
@@ -17,12 +18,6 @@ interface Span {
 const EARLIER_S = 0.3;
 
 const overlaps = (a: Span, b: Span) => a.start < b.end - 1e-3 && b.start < a.end - 1e-3;
-
-export const spansOf = (at: string): Span[] =>
-  at.split(",").flatMap((one) => {
-    const found = /([\d.]+)\s*-\s*([\d.]+)/.exec(one);
-    return found ? [{ start: Number(found[1]), end: Number(found[2]) }] : [];
-  });
 
 /** Rows to try in a gone effect's stead, best first: the pick's effects for its moment over the moment's seconds, a
  * series item's after the rest, then the plan's spares inside the stretch it leaves free. None is an effect already

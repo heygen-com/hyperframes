@@ -5,6 +5,8 @@ import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } fr
 import { findLast } from "./json.js";
 import { effectsCounted, mostFor, worthIn } from "./count.js";
 import { onGrid } from "./grid.js";
+import { nextPicks } from "./nextPick.js";
+import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Word } from "./words.js";
 
@@ -76,6 +78,7 @@ export interface Rules {
   /** Whether an effect that rides raised fingers has none up in these seconds. */
   fingers: (effect: Effect, from: number, to: number) => boolean;
   shots: number[];
+  moments?: Moment[];
 }
 
 const isInt = (v: unknown): v is number => Number.isInteger(v);
@@ -105,7 +108,8 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   }
   let rows: JsonObject[] = [];
   const placements = listOf(given.placements).filter(isObject);
-  for (const one of [...placements].sort((a, b) => Number(a.start) - Number(b.start))) {
+  const sorted = [...placements].sort((a, b) => Number(a.start) - Number(b.start));
+  for (const [k, one] of sorted.entries()) {
     const effect = allowed.get(String(one.effect));
     const drop = (why: string) =>
       said.push(`${String(one.effect)} at ${String(one.start)} s dropped: ${why}`);
@@ -130,12 +134,27 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       rows,
       (each) => each.effect === one.effect && !(one.series && each.series === one.series),
     );
-    if (same && start - Number(same.end) < again) drop(`again within ${again} s`);
-    else if (fingers(effect, start, end)) drop("no finger is held up");
-    else {
+    const why =
+      same && start - Number(same.end) < again
+        ? `again within ${again} s`
+        : fingers(effect, start, end)
+          ? "no finger is held up"
+          : null;
+    if (!why) {
       const from = onGrid(start);
       rows.push({ ...one, start: from, end: onGrid(from + end - start) });
+      continue;
     }
+    const free = { start: Number(before?.end ?? 0), end: Number(sorted[k + 1]?.start ?? closes) };
+    const [instead] = nextPicks({ start, end }, free, rules.moments ?? [], allowed, (row, e) => {
+      const [from, to] = [Number(row.start), Number(row.end)];
+      const twice = rows.some(
+        (r) => r.effect === row.effect && Math.abs(Number(r.start) - from) < again,
+      );
+      return row.effect !== one.effect && !twice && to <= closes + 1e-3 && !fingers(e, from, to);
+    });
+    drop(instead ? `${why}; ${String(instead.effect)} in its place` : why);
+    if (instead) rows.push({ ...instead, ...(one.point === true ? { point: true } : {}) });
   }
   rows = fewest(rows, most, seconds, said, undefined, worthIn(allowed));
   const count = (name: Json) => rows.filter((r) => r.series === name).length;
