@@ -62,7 +62,7 @@ async function runCli(args: string[], cwd = home): Promise<Run> {
   process.argv = ["node", "cli.ts", ...args];
   await import("./cli.js");
   await vi.dynamicImportSettled();
-  return { code: code ?? process.exitCode ?? 0, ...out };
+  return { code: code ?? Number(process.exitCode ?? 0), ...out };
 }
 
 // The first load of the CLI's module graph is slow on a cold Windows runner; pay it here, not in a test.
