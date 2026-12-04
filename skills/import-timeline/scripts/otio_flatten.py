@@ -188,9 +188,11 @@ NESTED = object()  # a nested composition: transitions to one are not applied
 
 
 class Flattener:
-    def __init__(self, otio, has_audio_tracks):
+    def __init__(self, otio):
         self.otio = otio
-        self.has_audio_tracks = has_audio_tracks
+        # Set by any enabled audio track the traversal reaches, at any depth: a nested stack's audio
+        # plays like a top-level track's, so it decides the video audio policy the same way.
+        self.has_audio_tracks = False
         self.clips = []
         self.transitions = []
         self.warnings = []
@@ -245,6 +247,8 @@ class Flattener:
     def track(self, track, origin, key, window):
         otio = self.otio
         audio = track.kind == otio.schema.TrackKind.Audio
+        if audio:
+            self.has_audio_tracks = True
         previous = GAP
         pending = None
         cursor = 0.0  # items sit end to end; a transition takes no time of its own
@@ -451,13 +455,21 @@ class Flattener:
                 "playbackRate": rate,
                 "freeze": freeze,
                 "sequence": sequence,
-                # A video-only track means the editor kept sound inside the video file.
-                "hasAudio": kind == "video" and not freeze and sequence is None and not self.has_audio_tracks,
+                # Provisional: muted afterwards if the edit has an audio track anywhere (see mute_video).
+                "hasAudio": kind == "video" and not freeze and sequence is None,
             }
         )
         for effect in other_effects:
             self.note_effect(effect, label)
         return clip_id
+
+
+    def mute_video(self):
+        """A video-only edit keeps sound inside the video files; with audio tracks, the video is muted,
+        or the same sound would play twice. Decided once traversal has seen every track."""
+        if self.has_audio_tracks:
+            for c in self.clips:
+                c["hasAudio"] = False
 
 
 def collapse(warnings):
@@ -529,6 +541,15 @@ def pick_fps(flattener, timeline):
     return chosen
 
 
+TIME_EPSILON = 1e-6  # seconds: well under a frame at any rate, well over float error on a long film
+
+
+def places_for(gap):
+    """Decimals for the seconds in a timeline-length warning: one, or three when one would show the
+    gap as 0.0 and its two ends as the same time."""
+    return 1 if gap >= 0.05 else 3
+
+
 def flatten(path, adapter=None, width=None, height=None, extract_to=None):
     otio = load_otio()
     suffix = os.path.splitext(path)[1].lower()
@@ -557,12 +578,10 @@ def flatten(path, adapter=None, width=None, height=None, extract_to=None):
         raise ValueError(f"expected a Timeline, found {type(timeline).__name__}")
     stack = timeline.tracks
 
-    has_audio = any(
-        t.kind == otio.schema.TrackKind.Audio for t in stack if isinstance(t, otio.schema.Track)
-    )
-    flattener = Flattener(otio, has_audio)
+    flattener = Flattener(otio)
     flattener.warnings.extend(notes)
     flattener.composition(stack, 0.0, (), (-math.inf, math.inf))
+    flattener.mute_video()
     if not flattener.clips:
         detail = "; ".join(flattener.warnings[:3])
         raise ValueError("no usable clip was found" + (f" ({detail})" if detail else ""))
@@ -585,13 +604,16 @@ def flatten(path, adapter=None, width=None, height=None, extract_to=None):
     except Exception:  # noqa: BLE001 - no usable range anywhere: nothing to compare with
         timeline_end = None
     duration = flattener.max_end
-    if timeline_end is not None and timeline_end - flattener.max_end > 1.0 / float(fps):
+    # Any real trailing time counts, a single frame included; the margin only absorbs float noise.
+    if timeline_end is not None and timeline_end - flattener.max_end > TIME_EPSILON:
         duration = timeline_end
         lost = [d for d in flattener.dropped if d[2] is not None and d[2] > flattener.max_end + 1e-6]
         names = ", ".join(f'"{label}" ({start:.1f}-{end:.1f} s: {why})' for label, start, end, why in lost[:3])
+        gap = timeline_end - flattener.max_end
+        p = places_for(gap)
         flattener.warnings.append(
-            f"the timeline is {timeline_end:.1f} s long but the last clip imported ends at "
-            f"{flattener.max_end:.1f} s, so the final {timeline_end - flattener.max_end:.1f} s is empty"
+            f"the timeline is {timeline_end:.{p}f} s long but the last clip imported ends at "
+            f"{flattener.max_end:.{p}f} s, so the final {gap:.{p}f} s is empty"
             + (f"; skipped there: {names}" if names else "")
         )
     flattener.warnings = collapse(flattener.warnings)

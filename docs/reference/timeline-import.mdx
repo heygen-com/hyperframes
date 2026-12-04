@@ -171,7 +171,8 @@ A transition next to a gap, or at the start or end of a track, is a fade from or
 to nothing. Write it with `"from": null` or `"to": null`. The clip fades in or
 out on its own and shows whatever lies beneath, which is the black background
 when nothing does. Fading in can start early on the clip's head handle; fading
-out can play on over its tail handle.
+out can play on over its tail handle, but not past the composition's `duration`:
+the render stops there, so a fade that ends the film finishes by then.
 
 ## Where a clip starts in its file
 

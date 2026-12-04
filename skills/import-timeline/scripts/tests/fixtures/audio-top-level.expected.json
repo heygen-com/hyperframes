@@ -1,0 +1,50 @@
+{
+  "$schema": "https://hyperframes.heygen.com/schema/timeline-import.json",
+  "schema": "hyperframes-timeline/1",
+  "fps": {
+    "num": 24,
+    "den": 1
+  },
+  "width": 640,
+  "height": 360,
+  "duration": 2.0,
+  "mediaRoot": null,
+  "clips": [
+    {
+      "id": "c1-picture",
+      "label": "picture",
+      "kind": "video",
+      "start": 0.0,
+      "duration": 2.0,
+      "end": 2.0,
+      "trackIndex": 0,
+      "src": "media/a.mp4",
+      "mediaStart": 0.0,
+      "mediaOrigin": 0.0,
+      "volume": null,
+      "playbackRate": null,
+      "freeze": false,
+      "sequence": null,
+      "hasAudio": false
+    },
+    {
+      "id": "c2-sound",
+      "label": "sound",
+      "kind": "audio",
+      "start": 0.0,
+      "duration": 2.0,
+      "end": 2.0,
+      "trackIndex": 1,
+      "src": "media/m.wav",
+      "mediaStart": 0.0,
+      "mediaOrigin": 0.0,
+      "volume": null,
+      "playbackRate": null,
+      "freeze": false,
+      "sequence": null,
+      "hasAudio": false
+    }
+  ],
+  "transitions": [],
+  "warnings": []
+}

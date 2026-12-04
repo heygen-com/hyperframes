@@ -1075,6 +1075,46 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual([t["kind"] for t in out["transitions"]], ["dissolve"])
         self.assertEqual(out["warnings"], [])
 
+    # ---- regressions from review: the audio policy at any depth, and a one-frame tail ----
+
+    def test_audio_fixtures_match_their_expected_json(self):
+        for name in ("audio-top-level", "audio-nested"):
+            with self.subTest(name=name):
+                self.assert_matches(f"{name}.otio", f"{name}.expected.json")
+
+    def test_a_separate_audio_track_mutes_the_video_whether_flat_or_nested(self):
+        # The same picture and sound, as two top-level tracks and inside a nested stack: muting the
+        # video in one and not the other would play the sound twice in the nested edit.
+        top = self.flatten_fixture("audio-top-level.otio")
+        nested = self.flatten_fixture("audio-nested.otio")
+        for out in (top, nested):
+            kinds = [(c["kind"], c["hasAudio"]) for c in out["clips"]]
+            self.assertEqual(kinds, [("video", False), ("audio", False)])
+        self.assertEqual(top["clips"], nested["clips"])
+
+    def test_a_disabled_nested_audio_track_leaves_the_videos_sound(self):
+        tl = otio.adapters.read_from_file(str(FIXTURES / "audio-nested.otio"))
+        tl.tracks[0][0][1].enabled = False  # the nested A1
+        out = flat.flatten(write(tl))
+        self.assertEqual([(c["kind"], c["hasAudio"]) for c in out["clips"]], [("video", True)])
+
+    def test_tail_fixtures_match_their_expected_json(self):
+        for name in ("tail-gap", "tail-skipped"):
+            with self.subTest(name=name):
+                self.assert_matches(f"{name}.otio", f"{name}.expected.json")
+
+    def test_a_one_frame_tail_keeps_the_timelines_length(self):
+        # 48 frames of picture, then one frame of gap or of an offline clip, at 24 fps.
+        for name in ("tail-gap", "tail-skipped"):
+            with self.subTest(name=name):
+                out = self.flatten_fixture(f"{name}.otio")
+                self.assertAlmostEqual(out["duration"], 49 / 24, places=6)
+                warning = next(w for w in out["warnings"] if w.startswith("the timeline is"))
+                self.assertIn("2.042 s long but the last clip imported ends at 2.000 s", warning)
+                self.assertIn("the final 0.042 s is empty", warning)
+        skipped = self.flatten_fixture("tail-skipped.otio")
+        self.assertIn('skipped there: "offline"', skipped["warnings"][-1])
+
 
 if __name__ == "__main__":
     unittest.main()
