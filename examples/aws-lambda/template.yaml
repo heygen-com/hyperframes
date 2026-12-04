@@ -534,7 +534,7 @@ Resources:
                               BackoffRate: 2
                               MaxDelaySeconds: 60
                           Next: ChunkRecordCurrent
-                        # A rollback or a mid-run deploy can serve a chunk from another build than the one checked before the plan.
+                        # A rollback or mid-run deploy can serve a chunk from a build the plan's check never saw.
                         ChunkRecordCurrent:
                           Type: Choice
                           Choices:
