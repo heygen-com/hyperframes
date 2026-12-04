@@ -28,6 +28,8 @@ import {
 import {
   argRange,
   parseGsapScriptAcornForWrite,
+  propKeyName,
+  readValue,
   tokensFrom,
   valueRange,
   wholeRange,
@@ -113,10 +115,6 @@ function buildTweenStatementCode(timelineVar: string, anim: Omit<GsapAnimation, 
 
 function isObjectProperty(prop: Node): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
-}
-
-function propKeyName(prop: Node): string | undefined {
-  return prop?.key?.name ?? prop?.key?.value;
 }
 
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
@@ -1031,7 +1029,7 @@ function readValueNode(prop: Node, source: string): number | string {
   ) {
     return -v.argument.value;
   }
-  return `__raw:${source.slice(...valueRange(source, prop))}`;
+  return `__raw:${readValue(source, prop)}`;
 }
 
 /**
@@ -2330,16 +2328,19 @@ function readNumericLiteralNode(v: Node): number | null {
   return null;
 }
 
-function lastSpreadIn(vars: Node): Node | undefined {
-  return (vars?.properties ?? []).findLast((p: Node) => p.type === "SpreadElement");
+/** The last spread or computed key, either of which may set a key the writer can't see. */
+function lastOpaqueMember(vars: Node): Node | undefined {
+  return (vars?.properties ?? []).findLast(
+    (p: Node) => p.type === "SpreadElement" || (p.computed && propKeyName(p) === undefined),
+  );
 }
 
 function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   const mpProp = findPropertyNode(call.varsArg, "motionPath");
   if (!mpProp) return false;
-  // A spread's own path would take over once ours is gone; an empty one is GSAP's no-op path.
-  const lastSpread = lastSpreadIn(call.varsArg);
-  if (lastSpread) ms.appendLeft(lastSpread.end, ", motionPath: { path: [] }");
+  // A spread's or computed key's own path would take over once ours is gone; an empty one is GSAP's no-op path.
+  const opaque = lastOpaqueMember(call.varsArg);
+  if (opaque) ms.appendLeft(opaque.end, ", motionPath: { path: [] }");
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
     removeProp(ms, mpProp, call.varsArg);
@@ -2385,10 +2386,10 @@ function enableArcPath(
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
   const replaced = new Set(["x", "y", "motionPath"]);
-  // After the last spread, so the new path wins over one inside it; else on the `{`, where no removal reaches.
-  const lastSpread = lastSpreadIn(vars);
-  if (lastSpread) {
-    ms.appendLeft(lastSpread.end, `, motionPath: ${motionPathCode}`);
+  // After the last spread or computed key, so the new path wins over theirs; else on the `{`, where no removal reaches.
+  const opaque = lastOpaqueMember(vars);
+  if (opaque) {
+    ms.appendLeft(opaque.end, `, motionPath: ${motionPathCode}`);
   } else {
     const survivesRemoval = (vars.properties ?? []).some((p: Node) => {
       const k = isObjectProperty(p) ? propKeyName(p) : undefined;

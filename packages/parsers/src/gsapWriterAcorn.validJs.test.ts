@@ -322,6 +322,42 @@ describe("GSAP writer keeps valid timelines valid", () => {
     expect(rotatedVars.motionPath.autoRotate).toBe(true);
   });
 
+  it("keeps a computed key named like an arc key when it turns the arc on", () => {
+    const script = `${timeline}const motionPath = "opacity";\ntl.to("#a", { x: 100, [motionPath]: 0.35, y: 50 }, 0);`;
+    const on = setArcPathInScript(script, onlyTween(script).id, {
+      enabled: true,
+      autoRotate: false,
+      segments: [],
+    });
+    const [[, , vars]] = timelineCalls(on) as [[string, string, Record<string, unknown>]];
+    expect(vars.opacity).toBe(0.35);
+    expect(vars).toHaveProperty("motionPath");
+  });
+
+  it("turns the arc off over a later computed key that holds a path", () => {
+    const script = `${timeline}const k = "motionPath";\ntl.to("#a", { motionPath: { path: [{ x: 0, y: 0 }, { x: 100, y: 50 }] }, [k]: { path: [{ x: 9, y: 9 }] } }, 0);`;
+    const off = setArcPathInScript(script, onlyTween(script).id, {
+      enabled: false,
+      autoRotate: false,
+      segments: [],
+    });
+    const [[, , vars]] = timelineCalls(off) as [[string, string, Record<string, unknown>]];
+    expect(vars).toEqual({ motionPath: { path: [] }, x: 100, y: 50 });
+  });
+
+  it("reads a grouped stagger and immediateRender as their values, and keeps a comma list's group", () => {
+    const extras = (vars: string) =>
+      onlyTween(`${timeline}let n = 0;\ntl.to(".a", ${vars}, 0);`).extras;
+    expect(extras("{ opacity: 0, stagger: (0.2) }")?.stagger).toBe("__raw:0.2");
+    expect(extras("{ opacity: 0, stagger: ({ each: 0.2 }) }")?.stagger).toBe("__raw:{ each: 0.2 }");
+    expect(extras("{ opacity: 0, duration: 0, immediateRender: (true) }")?.immediateRender).toBe(
+      "__raw:true",
+    );
+    expect(extras("{ opacity: 0, stagger: (n++, 0.2) }")?.stagger).toBe("__raw:(n++, 0.2)");
+    const grouped = onlyTween(`${timeline}tl.to(".a", { opacity: 0, stagger: (0.2) }, 0);`);
+    expect(grouped.keyframes?.keyframes.length).toBeGreaterThan(0);
+  });
+
   it("removes a keyframe in parentheses from an array of keyframes", () => {
     const script = `${timeline}tl.to("#a", { keyframes: [({x:1,duration:1}), {x:2,duration:1}, ({x:3,duration:1})] }, 0);`;
     const [first] = onlyTween(script).keyframes!.keyframes;

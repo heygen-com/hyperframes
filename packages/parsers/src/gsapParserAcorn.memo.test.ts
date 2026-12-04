@@ -30,4 +30,11 @@ describe("parseGsapScriptAcorn memo", () => {
     expect(parseGsapScriptAcorn(`${SCRIPT}\ntl.to("#b", { y: 5 }, 1);`).animations).toHaveLength(2);
     expect(acornParse.calls).toBeGreaterThan(callsAfterFirst);
   });
+
+  it("reads a grouped comma-list position from its one parse", () => {
+    const before = acornParse.calls;
+    const parsed = parseGsapScriptAcorn(`${SCRIPT}\nlet n = 0;\ntl.to("#c", { y: 5 }, (n++, 2));`);
+    expect(parsed.animations[1]!.position).toBe("__raw:(n++, 2)");
+    expect(acornParse.calls - before).toBe(1);
+  });
 });

@@ -691,7 +691,9 @@ function isObjectProperty(prop: any): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
 }
 
-function propKeyName(prop: any): string | undefined {
+/** A property's key as written; a computed key only when it is a string literal (`[k]` names whatever `k` holds). */
+export function propKeyName(prop: any): string | undefined {
+  if (prop?.computed) return typeof prop.key?.value === "string" ? prop.key.value : undefined;
   return prop?.key?.name ?? prop?.key?.value;
 }
 
@@ -716,7 +718,7 @@ function extractRawPropertySource(
   const prop = (varsArgNode?.properties ?? []).find(
     (p: any) => isObjectProperty(p) && propKeyName(p) === key,
   );
-  return prop ? source.slice(...valueRange(source, prop)) : undefined;
+  return prop ? readValue(source, prop) : undefined;
 }
 
 // fallow-ignore-next-line complexity
@@ -729,13 +731,13 @@ function objectExpressionToRecord(
   if (node?.type !== "ObjectExpression") return result;
   for (const prop of node.properties ?? []) {
     if (!isObjectProperty(prop)) continue;
-    const key = prop.key?.name ?? prop.key?.value;
+    const key = propKeyName(prop);
     if (!key) continue;
     const resolved = resolveNode(prop.value, scope);
     if (resolved !== undefined) {
       result[key] = resolved;
     } else {
-      result[key] = `__raw:${source.slice(...valueRange(source, prop))}`;
+      result[key] = `__raw:${readValue(source, prop)}`;
     }
   }
   return result;
@@ -1028,7 +1030,7 @@ function tryResolveStringProp(
 ): string | undefined {
   const val = resolveNode(prop.value, scope);
   if (typeof val === "string") return val;
-  return source === undefined ? undefined : `__raw:${source.slice(...valueRange(source, prop))}`;
+  return source === undefined ? undefined : `__raw:${readValue(source, prop)}`;
 }
 
 // fallow-ignore-next-line complexity
@@ -1043,7 +1045,7 @@ function parsePercentageKeyframes(
 
   for (const prop of node.properties ?? []) {
     if (prop.type !== "ObjectProperty" && prop.type !== "Property") continue;
-    const key = prop.key?.value ?? prop.key?.name;
+    const key = propKeyName(prop);
     if (typeof key !== "string") continue;
 
     const pctMatch = PERCENTAGE_KEY_RE.exec(key);
@@ -1095,7 +1097,7 @@ function computeKeyframesTotalDuration(
   source: string,
 ): number | undefined {
   const kfNode = (varsNode.properties ?? []).find(
-    (p: any) => (p.key?.name ?? p.key?.value) === "keyframes",
+    (p: any) => propKeyName(p) === "keyframes",
   )?.value;
   if (!kfNode || kfNode.type !== "ArrayExpression") return undefined;
   const durations: unknown[] = [];
@@ -1110,9 +1112,7 @@ function computeKeyframesTotalDuration(
 function staticKeyName(prop: any): string | undefined {
   if (prop.type !== "ObjectProperty" && prop.type !== "Property") return undefined;
   if (prop.method || (prop.kind && prop.kind !== "init")) return undefined;
-  const key = prop.computed
-    ? prop.key?.type === "Literal" && prop.key.value
-    : (prop.key?.name ?? prop.key?.value);
+  const key = propKeyName(prop);
   return typeof key === "string" ? key : undefined;
 }
 
@@ -1175,7 +1175,7 @@ function parseSimpleArrayKeyframes(node: any, scope: ScopeBindings): GsapKeyfram
 
   for (const prop of node.properties ?? []) {
     if (prop.type !== "ObjectProperty" && prop.type !== "Property") continue;
-    const key = prop.key?.name ?? prop.key?.value;
+    const key = propKeyName(prop);
     if (typeof key !== "string") continue;
 
     if (prop.value?.type === "ArrayExpression") {
@@ -1222,7 +1222,7 @@ function parseKeyframesNode(
 
   for (const prop of props) {
     if (prop.type !== "ObjectProperty" && prop.type !== "Property") continue;
-    const key = prop.key?.value ?? prop.key?.name;
+    const key = propKeyName(prop);
     if (typeof key === "string" && PERCENTAGE_KEY_RE.test(key)) {
       hasPercentageKey = true;
       break;
@@ -1386,7 +1386,7 @@ function tweenCallToAnimation(
       : typeof posVal === "string"
         ? posVal
         : hasPositionArg
-          ? `__raw:${source.slice(...argRange(source, call.node, call.positionArg))}`
+          ? `__raw:${readArg(source, call.node, call.positionArg)}`
           : 0;
   let duration = typeof vars.duration === "number" ? vars.duration : undefined;
   const ease = typeof vars.ease === "string" ? vars.ease : undefined;
@@ -2029,6 +2029,16 @@ export function valueRange(source: string, prop: any): [number, number] {
   return wholeRange(source, prop.value, prop.key.end, prop.end);
 }
 
+/** A value as readers see it: bare, except a comma list keeps its group, the one value that reads differently bare. */
+const readSlice = (source: string, node: any, range: () => [number, number]) =>
+  source.slice(...(node.type === "SequenceExpression" ? range() : [node.start, node.end]));
+
+export const readValue = (source: string, prop: any) =>
+  readSlice(source, prop.value, () => valueRange(source, prop));
+
+const readArg = (source: string, callNode: any, arg: any) =>
+  readSlice(source, arg, () => argRange(source, callNode, arg));
+
 export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornForWrite | null {
   try {
     const ast: any = parseForWrite(script);
@@ -2095,7 +2105,9 @@ export function parseGsapScriptAcorn(script: string): ParsedGsap {
 
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   try {
-    const ast = parseProgram(script);
+    const tokens: acorn.Token[] = [];
+    const ast = parseProgram(script, tokens);
+    writeTokens = { script, tokens };
     const scope = collectScopeBindings(ast);
     const detection = findTimelineVar(ast, scope);
     const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };
