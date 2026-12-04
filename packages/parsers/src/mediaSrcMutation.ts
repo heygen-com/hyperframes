@@ -205,7 +205,38 @@ function selectorFromDomLookup(
   return method === "getElementById" ? `#${value}` : value;
 }
 
-// Loop variables over a querySelectorAll result resolve to the iterated selector.
+function loopCallbackParam(callback: acorn.AnyNode | null | undefined, name: string): boolean {
+  if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression") {
+    return false;
+  }
+  const param = callback.params[0];
+  return param?.type === "Identifier" && param.name === name;
+}
+
+function forEachLoopSelector(
+  ancestor: acorn.CallExpression,
+  name: string,
+  scope: Scope,
+): string | undefined {
+  if (ancestor.callee.type !== "MemberExpression" || memberName(ancestor.callee) !== "forEach") {
+    return undefined;
+  }
+  if (!loopCallbackParam(ancestor.arguments[0], name)) return undefined;
+  return selectorFromDomLookup(traceTarget(ancestor.callee.object, scope));
+}
+
+function forOfLoopSelector(
+  ancestor: acorn.ForOfStatement,
+  name: string,
+  scope: Scope,
+): string | undefined {
+  const declaration = ancestor.left;
+  if (declaration.type !== "VariableDeclaration") return undefined;
+  const declarator = declaration.declarations[0];
+  if (declarator?.id.type !== "Identifier" || declarator.id.name !== name) return undefined;
+  return selectorFromDomLookup(traceTarget(ancestor.right, scope));
+}
+
 function selectorFromLoopTarget(
   node: acorn.Expression | acorn.Super | null | undefined,
   ancestors: readonly acorn.AnyNode[],
@@ -217,23 +248,15 @@ function selectorFromLoopTarget(
   for (let i = ancestors.length - 1; i >= 0; i--) {
     const ancestor = ancestors[i];
     if (!ancestor) continue;
-    if (ancestor.type === "CallExpression" && ancestor.callee.type === "MemberExpression") {
-      if (memberName(ancestor.callee) !== "forEach") continue;
-      const callback = ancestor.arguments[0];
-      if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
-        continue;
-      const param = callback.params[0];
-      if (param?.type !== "Identifier" || param.name !== node.name) continue;
-      return selectorFromDomLookup(traceTarget(ancestor.callee.object, scope));
-    }
-    if (ancestor.type === "ForOfStatement") {
-      const declaration = ancestor.left;
-      if (declaration.type !== "VariableDeclaration") continue;
-      const declarator = declaration.declarations[0];
-      if (declarator?.id.type !== "Identifier" || declarator.id.name !== node.name) continue;
-      return selectorFromDomLookup(traceTarget(ancestor.right, scope));
-    }
+    const selector = loopSelectorAt(ancestor, node.name, scope);
+    if (selector) return selector;
   }
+  return undefined;
+}
+
+function loopSelectorAt(ancestor: acorn.AnyNode, name: string, scope: Scope): string | undefined {
+  if (ancestor.type === "CallExpression") return forEachLoopSelector(ancestor, name, scope);
+  if (ancestor.type === "ForOfStatement") return forOfLoopSelector(ancestor, name, scope);
   return undefined;
 }
 
@@ -308,9 +331,7 @@ export function extractMediaSrcMutations(script: string): MediaSrcMutation[] {
 
 export function hasUntracedSrcWrite(script: string): boolean {
   try {
-    return srcWrites(script).some(
-      ({ target, selector }) => !selector && !madeAsNonMedia(target),
-    );
+    return srcWrites(script).some(({ target, selector }) => !selector && !madeAsNonMedia(target));
   } catch {
     return false;
   }

@@ -169,7 +169,7 @@ describe("extractMediaSrcMutations", () => {
 
 describe("hasUntracedSrcWrite", () => {
   it.each([
-    [`document.querySelectorAll("video").forEach((el) => { el.src = "b.mp4"; });`, true],
+    [`document.querySelectorAll("video").forEach((el) => { el.src = "b.mp4"; });`, false],
     [`for (const el of list) el.setAttribute("src", "b.mp4");`, true],
     [`player.src = "b.mp4";`, true],
     [`const v = document.createElement("video"); v.src = "b.mp4";`, true],
