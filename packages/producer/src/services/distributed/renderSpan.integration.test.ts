@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as atomicFile from "@hyperframes/core/atomic-file";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRenderJob, executeRenderJob, RenderCancelledError } from "../renderOrchestrator.js";
@@ -128,9 +136,10 @@ describe("renderSpan", () => {
     }
   }, 240_000);
 
-  it("stops when it is cancelled while its parts are stitched, with no output written", async () => {
+  it("stops when it is cancelled while its parts are stitched, leaving the earlier output whole", async () => {
     const controller = new AbortController();
     const outputPath = join(root, "cancelled-stitch.mp4");
+    writeFileSync(outputPath, "finished render");
     const realStaging = atomicFile.createStagingDir;
     const staging = spyOn(atomicFile, "createStagingDir").mockImplementation((...args) => {
       const dir = realStaging(...args);
@@ -156,7 +165,7 @@ describe("renderSpan", () => {
         ),
       ).rejects.toBeInstanceOf(RenderCancelledError);
       expect(controller.signal.aborted).toBe(true);
-      expect(existsSync(outputPath)).toBe(false);
+      expect(readFileSync(outputPath, "utf8")).toBe("finished render");
     } finally {
       staging.mockRestore();
     }

@@ -328,7 +328,7 @@ describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
 
   it.skipIf(NO_FFMPEG)(
-    "a join cancelled while its stitched mp4 is staged publishes nothing and reports the cancel",
+    "a join cancelled while its stitched mp4 is staged leaves the earlier output whole and reports the cancel",
     async () => {
       const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
         index,
@@ -343,6 +343,7 @@ describe("assemble()", () => {
       const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.mp4`));
       for (const path of paths) makeMp4Chunk(path, 5);
       const outputDir = mkdtempSync(join(runRoot, "stitch-cancel-"));
+      writeFileSync(join(outputDir, "output.mp4"), "finished render");
       const controller = new AbortController();
       // The cancel lands the moment the stitch has made its staging folder.
       const realStaging = atomicFile.createStagingDir;
@@ -358,7 +359,8 @@ describe("assemble()", () => {
           }),
         ).rejects.toThrow("render cancelled");
         expect(staging).toHaveBeenCalled();
-        expect(readdirSync(outputDir)).toEqual([]);
+        expect(readdirSync(outputDir)).toEqual(["output.mp4"]);
+        expect(readFileSync(join(outputDir, "output.mp4"), "utf8")).toBe("finished render");
       } finally {
         staging.mockRestore();
       }

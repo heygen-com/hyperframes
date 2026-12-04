@@ -4,11 +4,11 @@
 
 import { createReadStream, createWriteStream, mkdirSync, rmSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { renameWithRetryAsync } from "@hyperframes/engine";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 
 // ── Box reading ─────────────────────────────────────────────────────────────
 
@@ -511,7 +511,9 @@ export async function writeStitchedMp4(
       await copyPayload(path, layouts[i]!, i, out, signal);
     out.end();
     await finished(out);
-    await renameWithRetryAsync(join(workDir, "out.mp4"), outputPath, { ...(signal && { signal }) });
+    await publishUnlessCancelled(join(workDir, "out.mp4"), outputPath, {
+      ...(signal && { signal }),
+    });
   } catch (error) {
     signal?.throwIfAborted();
     throw error;

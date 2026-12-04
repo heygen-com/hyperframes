@@ -1,10 +1,9 @@
 // @vitest-environment node
 import {
   chmodSync,
-  copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -12,7 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { catchHeldRename, renameWithRetry, renameWithRetryAsync } from "./renameWithRetry.js";
+import {
+  catchHeldRename,
+  publishUnlessCancelled,
+  renameWithRetry,
+  renameWithRetryAsync,
+} from "./renameWithRetry.js";
 
 function failing(code: string, times: number) {
   let calls = 0;
@@ -135,76 +139,6 @@ describe("renameWithRetry", () => {
     },
   );
 
-  it("async twin lets a cancel that arrives during a held rename stop the retry", async () => {
-    const controller = new AbortController();
-    const rename = failing("EPERM", 1);
-    const held = async () => {
-      // A signal handler runs on the next turn of the event loop, after the rename has already failed.
-      if (rename.calls() === 0) setImmediate(() => controller.abort(new Error("render cancelled")));
-      rename.fn();
-    };
-    await expect(
-      renameWithRetryAsync("a", "b", {
-        platform: "win32",
-        rename: held,
-        signal: controller.signal,
-      }),
-    ).rejects.toThrow("render cancelled");
-    expect(rename.calls()).toBe(1);
-  });
-
-  it("async twin takes back a rename the cancel caught already submitted", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-rename-cancel-"));
-    try {
-      const [from, to] = [join(dir, "out.part"), join(dir, "out.mp4")];
-      writeFileSync(from, "video");
-      const controller = new AbortController();
-      let runQueued = () => {};
-      const queueFree = new Promise<void>((resolve) => (runQueued = resolve));
-      // A one-slot queue: the rename is submitted, then waits behind other file work.
-      const queued = async (a: string, b: string) => {
-        await queueFree;
-        renameSync(a, b);
-      };
-      const publishing = renameWithRetryAsync(from, to, {
-        rename: queued,
-        signal: controller.signal,
-      });
-      controller.abort(new Error("render cancelled"));
-      runQueued();
-      await expect(publishing).rejects.toThrow("render cancelled");
-      expect(existsSync(to)).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("async twin takes back a copy fallback the cancel caught under way", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-rename-cancel-"));
-    try {
-      const [from, to] = [join(dir, "out.part"), join(dir, "out.mp4")];
-      writeFileSync(from, "video");
-      const controller = new AbortController();
-      const rename = failing("EPERM", 99);
-      const copying = async (a: string, b: string) => {
-        controller.abort(new Error("render cancelled"));
-        copyFileSync(a, b);
-      };
-      await expect(
-        renameWithRetryAsync(from, to, {
-          platform: "win32",
-          copyFallback: true,
-          rename: async () => rename.fn(),
-          copy: copying,
-          signal: controller.signal,
-        }),
-      ).rejects.toThrow("render cancelled");
-      expect(existsSync(to)).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("async twin retries EPERM on win32", async () => {
     const rename = failing("EPERM", 2);
     await renameWithRetryAsync("a", "b", { platform: "win32", rename: async () => rename.fn() });
@@ -274,5 +208,76 @@ describe("catchHeldRename", () => {
     });
     expect(held).toMatchObject({ code: "EBUSY" });
     expect(rename.calls()).toBe(3);
+  });
+});
+
+describe("publishUnlessCancelled", () => {
+  // Each case starts with a finished render already at the destination: a cancel must leave it whole.
+  function published() {
+    const dir = mkdtempSync(join(tmpdir(), "hf-publish-"));
+    const [from, to] = [join(dir, "out.part"), join(dir, "out.mp4")];
+    writeFileSync(from, "new render");
+    writeFileSync(to, "finished render");
+    return {
+      from,
+      to,
+      now: () => readFileSync(to, "utf8"),
+      done: () => rmSync(dir, { recursive: true, force: true }),
+    };
+  }
+
+  it("publishes the new file over the old one, riding out a Windows hold", async () => {
+    const file = published();
+    try {
+      const held = failing("EPERM", 2);
+      const rename = (a: string, b: string) => {
+        held.fn();
+        renameSync(a, b);
+      };
+      await publishUnlessCancelled(file.from, file.to, { platform: "win32", rename });
+      expect(file.now()).toBe("new render");
+      expect(held.calls()).toBe(3);
+    } finally {
+      file.done();
+    }
+  });
+
+  it("leaves the finished render whole when the job is cancelled before the rename", async () => {
+    const file = published();
+    try {
+      const controller = new AbortController();
+      controller.abort(new Error("render cancelled"));
+      await expect(
+        publishUnlessCancelled(file.from, file.to, { signal: controller.signal }),
+      ).rejects.toThrow("render cancelled");
+      expect(file.now()).toBe("finished render");
+    } finally {
+      file.done();
+    }
+  });
+
+  it("leaves the finished render whole when the cancel lands while a held rename waits", async () => {
+    const file = published();
+    try {
+      const controller = new AbortController();
+      const held = failing("EPERM", 1);
+      const rename = (a: string, b: string) => {
+        // A signal handler runs on a later turn of the event loop, after this attempt failed.
+        if (held.calls() === 0) setImmediate(() => controller.abort(new Error("render cancelled")));
+        held.fn();
+        renameSync(a, b);
+      };
+      await expect(
+        publishUnlessCancelled(file.from, file.to, {
+          platform: "win32",
+          rename,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow("render cancelled");
+      expect(held.calls()).toBe(1);
+      expect(file.now()).toBe("finished render");
+    } finally {
+      file.done();
+    }
   });
 });
