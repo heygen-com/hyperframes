@@ -8,6 +8,7 @@ import {
   resolveConfig,
 } from "@hyperframes/engine";
 import { CaptureStageError } from "./render/captureStageError.js";
+import { MixedCaptureModesError } from "./render/perfSummary.js";
 import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 
 // Entry: executeRenderJob on the segmented route, with the segmented stage scripted per attempt.
@@ -19,6 +20,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
       kind: string;
       probeSession: unknown;
       completedSegments: number;
+      resumedCaptureMode: string | undefined;
       segmentDirEntries: string[];
     }>,
     failures: [] as unknown[],
@@ -123,7 +125,24 @@ vi.mock("./render/segmentManifest.js", async (importOriginal) => {
     segmentManifestKey: () => state.resumeKey,
     readSegmentManifest: (dir: string) =>
       state.resumable
-        ? { version: 1, planHash: "", totalFrames: 1200, segmentFrames: 600, completed: [] }
+        ? {
+            version: 1,
+            planHash: "",
+            totalFrames: 1200,
+            segmentFrames: 600,
+            completed: [
+              {
+                index: 0,
+                startFrame: 0,
+                endFrame: 600,
+                path: "",
+                bytes: 1,
+                sha256: "",
+                captureMode: "beginframe",
+                completedAt: "",
+              },
+            ],
+          }
         : actual.readSegmentManifest(dir),
     validateCompletedSegments: async () => new Set(state.resumable ? [0] : []),
   };
@@ -134,6 +153,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
     plan: { kind: string; forceScreenshot: boolean };
     probeSession: unknown;
     completedSegments?: ReadonlySet<number>;
+    resumedCaptureMode?: string;
     segmentDir: string;
     onSegmentComplete?: (entry: {
       index: number;
@@ -148,6 +168,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
       kind: input.plan.kind,
       probeSession: input.probeSession,
       completedSegments: input.completedSegments?.size ?? 0,
+      resumedCaptureMode: input.resumedCaptureMode,
       segmentDirEntries: existsSync(input.segmentDir) ? readdirSync(input.segmentDir) : [],
     });
     const failure = state.failures.shift();
@@ -157,6 +178,8 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
     const path = join(input.segmentDir, "segment_00000.mp4");
     writeFileSync(path, "drawElement segment");
     input.onSegmentComplete?.({ index: 0, startFrame: 0, endFrame: 600, path, bytes: 19 });
+    // The real stage throws a mixed-mode refusal after its sessions closed, outside the capture wrapper.
+    if (failure instanceof MixedCaptureModesError) throw failure;
     throw new CaptureStageError({ cause: failure, browserConsole: [] });
   },
 }));
@@ -240,6 +263,34 @@ it("re-captures every segment, including resumed ones, after a drawElement failu
   state.failures = [new DrawElementCaptureError(640, "suspect small frame")];
   await expect(render(true)).rejects.toThrow(RETRY_REACHED);
   expect(state.attempts.map((a) => a.completedSegments)).toEqual([1, 0]);
+  expect(state.attempts[1]?.segmentDirEntries).toEqual([]);
+});
+
+it("re-captures every segment, resumed ones too, in screenshot mode when segments mixed capture modes", async () => {
+  state.resumable = true;
+  state.failures = [new MixedCaptureModesError(["beginframe", "screenshot"])];
+  await expect(render(true)).rejects.toThrow(RETRY_REACHED);
+  expect(
+    state.attempts.map(({ kind, forceScreenshot, completedSegments, resumedCaptureMode }) => ({
+      kind,
+      forceScreenshot,
+      completedSegments,
+      resumedCaptureMode,
+    })),
+  ).toEqual([
+    {
+      kind: "sdr_segmented",
+      forceScreenshot: false,
+      completedSegments: 1,
+      resumedCaptureMode: "beginframe",
+    },
+    {
+      kind: "sdr_segmented",
+      forceScreenshot: true,
+      completedSegments: 0,
+      resumedCaptureMode: undefined,
+    },
+  ]);
   expect(state.attempts[1]?.segmentDirEntries).toEqual([]);
 });
 

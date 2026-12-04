@@ -64,6 +64,14 @@ export function capturedBeyondViewport(
   return used.length > 0 ? used.includes(true) : fallback;
 }
 
+/** Sessions of one output launched in different modes: one BeginFrame check failed and that session fell back alone. */
+export class MixedCaptureModesError extends Error {
+  constructor(readonly modes: readonly string[]) {
+    super(`capture sessions reported inconsistent modes: ${modes.join(",")}`);
+    this.name = "MixedCaptureModesError";
+  }
+}
+
 /** The capture mode the workers' sessions ran: screenshot if any fell back to it, `fallback` when none reported. */
 export function observedCaptureMode(
   perfs: ReadonlyArray<CapturePerfSummary>,

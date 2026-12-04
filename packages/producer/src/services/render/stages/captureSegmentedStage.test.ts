@@ -10,6 +10,7 @@ afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 import { createCapturePlan } from "../capturePlan.js";
 import { segmentOutputPath } from "../segmentPlan.js";
 import { runCaptureSegmentedStage } from "./captureSegmentedStage.js";
+import { MixedCaptureModesError } from "../perfSummary.js";
 
 const writeFrame = mock((_buffer: Buffer) => true);
 const closeEncoder = mock(async () => ({ success: true, durationMs: 123, fileSize: 42 }));
@@ -78,6 +79,7 @@ mock.module("@hyperframes/engine", () => ({
       options: { captureBeyondViewport: false },
       workerEncodeEnabled: sessionWorkerEncodeEnabled,
       captureMode: captureSessionMode,
+      launchCaptureMode: "screenshot" as const,
     };
   },
   createFrameReorderBuffer: () => ({
@@ -255,6 +257,7 @@ function fakeStageInput(overrides: { totalFrames: number }) {
       options: { captureBeyondViewport: false },
       workerEncodeEnabled: false,
       captureMode: "screenshot" as const,
+      launchCaptureMode: "screenshot" as const,
     },
     outputFormat: "mp4",
     streamingEncoderOptions: { fps: { num: 30, den: 1 }, width: 16, height: 16 },
@@ -263,6 +266,7 @@ function fakeStageInput(overrides: { totalFrames: number }) {
     abortSignal: undefined,
     assertNotAborted: () => {},
     dedupPerfs: [],
+    resumedCaptureMode: "screenshot" as const,
     ...overrides,
   };
 }
@@ -605,14 +609,15 @@ describe("runCaptureSegmentedStage", () => {
     };
   }
 
-  function fakeSession(id: number) {
+  function fakeSession(id: number, launchCaptureMode: "beginframe" | "screenshot" = "screenshot") {
     return {
       id,
       isInitialized: true,
       browserConsoleBuffer,
       options: { captureBeyondViewport: false },
       workerEncodeEnabled: false,
-      captureMode: "screenshot" as const,
+      captureMode: launchCaptureMode,
+      launchCaptureMode,
     };
   }
 
@@ -792,6 +797,62 @@ describe("runCaptureSegmentedStage", () => {
     ).rejects.toThrow(/Session closed/);
     // Exactly one retry: initial session + one recycle, not a loop.
     expect(next).toBe(2);
+  });
+
+  it("never joins segments whose sessions launched in different capture modes", async () => {
+    // Worker 1's BeginFrame check failed, so its browser fell back to screenshot alone.
+    const concat = mock(async () => ({ success: true as const }));
+    const recorded: string[] = [];
+    const run = runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 12 }),
+      resumedCaptureMode: "beginframe",
+      probeSession: null,
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, "mixed-workers"),
+      workerCount: 2,
+      sessionFactoryForWorker: (workerId: number) => ({
+        create: async () => fakeSession(workerId, workerId === 1 ? "screenshot" : "beginframe"),
+      }),
+      onSegmentComplete: (e) => recorded.push(e.captureMode),
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async () => {
+          await new Promise((r) => setTimeout(r, 1));
+          return { buffer: Buffer.alloc(1) };
+        }),
+        concat,
+        closeSession: mock(async () => {}),
+        removeFile: () => {},
+      },
+    });
+
+    await expect(run).rejects.toThrow(MixedCaptureModesError);
+    expect(new Set(recorded)).toEqual(new Set(["beginframe", "screenshot"]));
+    expect(concat).not.toHaveBeenCalled();
+  });
+
+  it("never joins a fresh segment to resumed segments captured in another mode", async () => {
+    // The resumed segment was validated against the plan's BeginFrame mode; this run's browser fell back.
+    const concat = mock(async () => ({ success: true as const }));
+    const run = runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 6 }),
+      resumedCaptureMode: "beginframe",
+      probeSession: null,
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, "mixed-resume"),
+      completedSegments: new Set([0]),
+      sessionFactory: { create: async () => fakeSession(0, "screenshot") },
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async () => ({ buffer: Buffer.alloc(1) })),
+        concat,
+        closeSession: mock(async () => {}),
+        removeFile: () => {},
+      },
+    });
+
+    await expect(run).rejects.toThrow(MixedCaptureModesError);
+    expect(concat).not.toHaveBeenCalled();
   });
 
   it("distributes 7 segments over 3 workers, each frame once, concat in index order", async () => {

@@ -124,6 +124,7 @@ describe("manifest io", () => {
           path: join(dir, "segment_00000.mp4"),
           bytes: 10,
           sha256: "0".repeat(64),
+          captureMode: "beginframe",
           completedAt: "2026-09-17T00:00:00.000Z",
         },
       ],
@@ -132,6 +133,34 @@ describe("manifest io", () => {
     expect(readSegmentManifest(dir)).toEqual(manifest);
     writeFileSync(join(dir, "segments.json"), "{not json");
     expect(readSegmentManifest(dir)).toBeNull();
+  });
+
+  it("does not read a manifest written before segments recorded their capture mode", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    const entry = {
+      index: 0,
+      startFrame: 0,
+      endFrame: 3,
+      path: "p",
+      bytes: 1,
+      sha256: "",
+      completedAt: "",
+    };
+    const manifest = {
+      version: 1,
+      planHash: "h",
+      totalFrames: 3,
+      segmentFrames: 3,
+      completed: [entry],
+    };
+    writeFileSync(join(dir, "segments.json"), JSON.stringify(manifest), { mode: 0o600 });
+    expect(readSegmentManifest(dir)).toBeNull();
+    writeFileSync(
+      join(dir, "segments.json"),
+      JSON.stringify({ ...manifest, completed: [{ ...entry, captureMode: "screenshot" }] }),
+      { mode: 0o600 },
+    );
+    expect(readSegmentManifest(dir)).not.toBeNull();
   });
 
   it("skips linked manifests even when they contain a valid checkpoint", () => {
@@ -224,13 +253,18 @@ describe("validateCompletedSegments", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const XX_SHA256 = createHash("sha256").update("xx").digest("hex");
-  const entry = (index: number, bytes = 2): SegmentManifestEntry => ({
+  const entry = (
+    index: number,
+    bytes = 2,
+    captureMode: SegmentManifestEntry["captureMode"] = "beginframe",
+  ): SegmentManifestEntry => ({
     index,
     startFrame: index * 3,
     endFrame: index * 3 + 3,
     path: segmentOutputPath(dir, index),
     bytes,
     sha256: XX_SHA256,
+    captureMode,
     completedAt: "",
   });
   const KEY = Buffer.alloc(32, 1);
@@ -375,6 +409,22 @@ describe("validateCompletedSegments", () => {
     writeFileSync(segmentOutputPath(dir, 0), "xx");
     const signed = manifestOf([entry(0, 3)]);
     expect(await reuses({ ...signed, completed: [entry(0, 2)] }, 3)).toBe(0);
+  });
+
+  it("reuses nothing when the finished segments were captured in different modes", async () => {
+    // A worker whose BeginFrame check failed captured its segment in screenshot mode alone.
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    writeFileSync(segmentOutputPath(dir, 0), "xx");
+    writeFileSync(segmentOutputPath(dir, 1), "xx");
+    expect(await reuses(manifestOf([entry(0), entry(1, 2, "screenshot")]), 6)).toBe(0);
+    expect(await reuses(manifestOf([entry(0), entry(1)]), 6)).toBe(2);
+  });
+
+  it("rejects a manifest whose recorded capture mode was edited after signing", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    writeFileSync(segmentOutputPath(dir, 0), "xx");
+    const signed = manifestOf([entry(0, 2, "screenshot")]);
+    expect(await reuses({ ...signed, completed: [entry(0)] }, 3)).toBe(0);
   });
 
   it("re-captures a segment replaced by a different file of the same size, without probing it", async () => {

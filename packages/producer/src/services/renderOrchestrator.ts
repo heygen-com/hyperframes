@@ -222,6 +222,7 @@ import { formatCaptureFrameName } from "../utils/paths.js";
 import { findRenderHdrAutoPromotionTrigger, resolveEffectiveHdrMode } from "./render/hdrMode.js";
 import {
   buildRenderPerfSummary,
+  MixedCaptureModesError,
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withObservedCapture,
@@ -5470,6 +5471,7 @@ async function executeRenderPipeline(input: {
                 workerCount: segmentedPlan.workerCount,
                 browserRecycleEverySegments: resolveSegmentBrowserRecycle(process.env),
                 completedSegments,
+                resumedCaptureMode: segmentManifest.completed[0]?.captureMode,
                 onSegmentComplete: (entry) => {
                   segmentManifest.completed = [
                     ...segmentManifest.completed.filter((e) => e.index !== entry.index),
@@ -5487,32 +5489,35 @@ async function executeRenderPipeline(input: {
         } catch (err) {
           const isVerifyError = isDrawElementVerificationError(err);
           const isDeStall = isDeRendererStallError(err);
+          const mixedModes = err instanceof MixedCaptureModesError;
           if (
-            (!isVerifyError && !isDrawElementCaptureError(err) && !isDeStall) ||
+            (!mixedModes && !isVerifyError && !isDrawElementCaptureError(err) && !isDeStall) ||
             err instanceof RenderCancelledError ||
             executionSignal.aborted === true
           ) {
             throw err;
           }
-          deSelfVerifyFallback = isVerifyError;
-          const t = deVerifyFallbackTelemetry(err);
-          deFallbackReason = isVerifyError
-            ? t.reason
-            : isDeStall
-              ? "de_renderer_stall"
-              : "capture_error";
-          deFallbackFailedDb = t.failedDb;
-          deFallbackFrameIndex = t.frameIndex;
-          deFallbackThresholdDb = t.thresholdDb;
-          log.warn(
-            "[Render] drawElement capture failed on the segmented path; re-rendering via screenshot",
-            {
-              error: err instanceof Error ? err.message : String(err),
-            },
-          );
+          if (!mixedModes) {
+            deSelfVerifyFallback = isVerifyError;
+            const t = deVerifyFallbackTelemetry(err);
+            deFallbackReason = isVerifyError
+              ? t.reason
+              : isDeStall
+                ? "de_renderer_stall"
+                : "capture_error";
+            deFallbackFailedDb = t.failedDb;
+            deFallbackFrameIndex = t.frameIndex;
+            deFallbackThresholdDb = t.thresholdDb;
+          }
+          const why = mixedModes
+            ? "segments were captured in different modes"
+            : "drawElement capture failed";
+          log.warn(`[Render] ${why} on the segmented path; re-rendering via screenshot`, {
+            error: err instanceof Error ? err.message : String(err),
+          });
           observability.checkpoint(
             "capture_segmented",
-            "drawElement capture failed; retrying with a fresh screenshot session",
+            `${why}; retrying with a fresh screenshot session`,
           );
           if (probeSession) {
             lastBrowserConsole = probeSession.browserConsoleBuffer;
@@ -5530,7 +5535,11 @@ async function executeRenderPipeline(input: {
           segmentManifest = emptySegmentManifest();
           dedupPerfs.length = 0;
           capturePlan = replanAfterFailure(capturePlan, {
-            kind: isVerifyError ? "draw_element_verification" : "draw_element_capture",
+            kind: mixedModes
+              ? "mixed_capture_modes"
+              : isVerifyError
+                ? "draw_element_verification"
+                : "draw_element_capture",
           });
           syncCapturePlan();
           updateCaptureObservability({

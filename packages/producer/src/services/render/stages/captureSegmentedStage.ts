@@ -27,6 +27,7 @@ import {
   resolveDeVerifyMinDb,
   shouldDisableBrowserPoolForParallelWorker,
   type BeforeCaptureHook,
+  type CaptureMode,
   type CaptureOptions,
   type CapturePerfSummary,
   type CaptureSession,
@@ -46,6 +47,7 @@ import { planSegments, segmentOutputPath, type SegmentSlice } from "../segmentPl
 import type { SegmentVideoFrames, SegmentWorkerFrames } from "../segmentVideoFrames.js";
 import { createSegmentQueue } from "../segmentQueue.js";
 import { hashSegmentFile } from "../segmentManifest.js";
+import { MixedCaptureModesError } from "../perfSummary.js";
 import { isTargetLossError } from "../segmentRecycle.js";
 import {
   OPENING_CAPTURE_SESSION,
@@ -99,6 +101,7 @@ export interface CaptureSegmentedStageInput {
   segmentDir?: string;
   /** Indices the caller already validated as reusable (Phase 2b resume). */
   completedSegments?: ReadonlySet<number>;
+  resumedCaptureMode?: CaptureMode;
   /** Called after each segment closes, so the caller can persist a manifest. */
   onSegmentComplete?: (entry: {
     index: number;
@@ -107,6 +110,7 @@ export interface CaptureSegmentedStageInput {
     path: string;
     bytes: number;
     sha256: string;
+    captureMode: CaptureMode;
   }) => void;
   /** Parallel capture sessions pulling from one segment queue. Default 1. */
   workerCount?: number;
@@ -308,6 +312,7 @@ async function captureSegmentToEncoder(
       // finished; absent only in unit tests, whose fake encoder writes none.
       bytes: existsSync(segmentPath) ? statSync(segmentPath).size : 0,
       sha256: existsSync(segmentPath) ? await hashSegmentFile(segmentPath) : "",
+      captureMode: ctx.session.launchCaptureMode,
     });
     return encodeResult;
   } finally {
@@ -474,6 +479,7 @@ interface SegmentRun {
   recycleEvery: number;
   /** One for all workers, so only the first create() takes the probe session. */
   sessionFactory: SessionFactory;
+  capturedModes: Set<CaptureMode>;
 }
 
 async function createSegmentWorker(run: SegmentRun, id: number): Promise<SegmentWorker> {
@@ -502,7 +508,10 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
       abortSignal: input.abortSignal,
       assertNotAborted: input.assertNotAborted,
       onProgress: input.onProgress,
-      onSegmentComplete: input.onSegmentComplete,
+      onSegmentComplete: (entry) => {
+        run.capturedModes.add(entry.captureMode);
+        input.onSegmentComplete?.(entry);
+      },
     },
   };
 }
@@ -619,6 +628,12 @@ async function runOneSegment(
   return "done";
 }
 
+function assertOneCaptureMode(run: SegmentRun): void {
+  const modes = new Set(run.capturedModes);
+  if (run.skipSize > 0 && run.input.resumedCaptureMode) modes.add(run.input.resumedCaptureMode);
+  if (modes.size > 1) throw new MixedCaptureModesError([...modes]);
+}
+
 /**
  * A full resume hit: nothing to capture, so no browser round-trip. The probe
  * the orchestrator handed in is still ours to close, as the worker finally
@@ -675,6 +690,7 @@ export async function runCaptureSegmentedStage(
     workerCount: Math.max(1, input.workerCount ?? 1),
     recycleEvery: input.browserRecycleEverySegments ?? 0,
     sessionFactory: input.sessionFactory ?? defaultSessionFactory(input),
+    capturedModes: new Set(),
   };
   const queue = createSegmentQueue(pending);
   // Built from the plan, not from completion order: workers finish out of
@@ -722,6 +738,7 @@ export async function runCaptureSegmentedStage(
   }
 
   if (fellBackToStreaming) return { success: false };
+  assertOneCaptureMode(run);
 
   await concatSegments(
     deps.concat,

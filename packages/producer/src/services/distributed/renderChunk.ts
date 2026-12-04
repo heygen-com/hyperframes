@@ -72,6 +72,7 @@ import {
   frameStallRule,
 } from "../renderOrchestrator.js";
 import { RenderObservabilityRecorder, observeRenderStage } from "../render/observability.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import {
   canEncodeWhileCapturing,
   encodeWhileCapturing,
@@ -365,14 +366,6 @@ export async function createVerifiedDistributedCaptureSession(
 
 function isCaptureMode(value: string): value is CaptureMode {
   return value === "beginframe" || value === "screenshot" || value === "drawelement";
-}
-
-/** Workers of one chunk launched in different modes: one worker's BeginFrame check failed and it fell back alone. */
-export class MixedCaptureModesError extends Error {
-  constructor(readonly modes: readonly string[]) {
-    super(`[renderChunk] capture workers reported inconsistent modes: ${modes.join(",")}`);
-    this.name = "MixedCaptureModesError";
-  }
 }
 
 export function observedChunkCaptureMode(

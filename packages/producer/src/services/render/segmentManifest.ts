@@ -28,6 +28,7 @@ import { isPathInside } from "@hyperframes/parsers/asset-paths";
 import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import type { CaptureMode } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
   index: number;
@@ -37,6 +38,8 @@ export interface SegmentManifestEntry {
   bytes: number;
   /** Hex SHA-256 of the segment file, taken when it finished. */
   sha256: string;
+  /** The launch mode of the session that captured it; one output never mixes modes. */
+  captureMode: CaptureMode;
   completedAt: string;
 }
 
@@ -137,16 +140,14 @@ function hasString(value: object, key: string): boolean {
   return key in value && typeof Reflect.get(value, key) === "string";
 }
 
+const ENTRY_NUMBERS = ["index", "startFrame", "endFrame", "bytes"] as const;
+const ENTRY_STRINGS = ["path", "sha256", "captureMode", "completedAt"] as const;
+
 function isEntry(value: unknown): value is SegmentManifestEntry {
   if (typeof value !== "object" || value === null) return false;
   return (
-    hasNumber(value, "index") &&
-    hasNumber(value, "startFrame") &&
-    hasNumber(value, "endFrame") &&
-    hasString(value, "path") &&
-    hasNumber(value, "bytes") &&
-    hasString(value, "sha256") &&
-    hasString(value, "completedAt")
+    ENTRY_NUMBERS.every((key) => hasNumber(value, key)) &&
+    ENTRY_STRINGS.every((key) => hasString(value, key))
   );
 }
 
@@ -200,7 +201,14 @@ function manifestMac(manifest: SegmentManifest, key: Buffer): string {
     manifest.planHash,
     manifest.totalFrames,
     manifest.segmentFrames,
-    manifest.completed.map((e) => [e.index, e.startFrame, e.endFrame, e.bytes, e.sha256]),
+    manifest.completed.map((e) => [
+      e.index,
+      e.startFrame,
+      e.endFrame,
+      e.bytes,
+      e.sha256,
+      e.captureMode,
+    ]),
   ];
   return createHmac("sha256", key).update(JSON.stringify(signed)).digest("hex");
 }
@@ -327,5 +335,8 @@ export async function validateCompletedSegments(
     if (frames !== slice.endFrame - slice.startFrame) continue;
     ok.add(slice.index);
   }
-  return ok;
+  const modes = new Set(
+    manifest.completed.filter((e) => ok.has(e.index)).map((e) => e.captureMode),
+  );
+  return modes.size > 1 ? new Set() : ok;
 }
