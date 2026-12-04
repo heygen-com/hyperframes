@@ -15,7 +15,6 @@ interface LintParsedGsap {
     duration?: number;
     ease?: string;
     extras?: Record<string, unknown>;
-    /** The vars may hold keys the parser could not read (a spread, or not an object literal). */
     hasUnresolvedVars?: boolean;
     resolvedStart?: number;
     /** True for an off-timeline `gsap.set(...)` (applied once at load). */
@@ -120,7 +119,6 @@ function unwrapRaw(value: unknown): string | number | undefined {
   return code.replace(/^\s*["']|["']\s*$/g, "");
 }
 
-/** The tween's immediateRender as written: a literal, absent (GSAP's default), or "unread". */
 function readImmediateRender(
   animation: LintParsedGsap["animations"][number],
 ): boolean | "unread" | undefined {
@@ -1247,7 +1245,6 @@ export const gsapRules: LintRule<LintContext>[] = [
       // gsap_repeated_fromto_without_baseline
       const fromToWindowsBySelector = new Map<string, GsapWindow[]>();
       for (const win of gsapWindows) {
-        // Only a tween known to render at build time can strand its from-values.
         if (
           win.method !== "fromTo" ||
           win.immediateRender === false ||

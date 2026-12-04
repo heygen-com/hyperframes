@@ -755,7 +755,6 @@ interface TimelineDefaults {
   durationUnresolved?: boolean;
 }
 
-/** True when the vars argument may hold keys static evaluation could not read. */
 function varsMayHideKeys(varsNode: any): boolean {
   if (!varsNode) return false;
   if (varsNode.type !== "ObjectExpression") return true;
