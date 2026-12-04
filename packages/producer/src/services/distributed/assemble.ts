@@ -56,6 +56,7 @@ import {
   defaultProbeVideoFrameInfo,
   padOrTrimAudioToVideoFrameCount,
   type ProbeVideoFrameInfo,
+  runFfprobeJson,
 } from "../render/audioPadTrim.js";
 import { encoderFailureError } from "../render/encoderInterruption.js";
 import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
@@ -165,6 +166,7 @@ export async function assemble(
 
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
+    await assertChunksShareColour(chunkPaths, "mov", options?.abortSignal);
     await writeStitchedMp4(chunkPaths, outputPath, separateAudio ? audioPath : undefined);
     return {
       ...referenceBackgroundResult(plan[REFERENCE_BACKGROUND_FIELD]),
@@ -201,6 +203,7 @@ export async function assemble(
   };
 
   try {
+    await assertChunksShareColour(chunkPaths, containerOf(ctx.format), ctx.signal);
     const videoSources = cfrEncoder ? [await reencodeCfr(ctx, chunkPaths, cfrEncoder)] : chunkPaths;
     const finalPath = join(workDir, `output.${format}`);
     const audio = audioPath !== null && existsSync(audioPath) ? audioPath : null;
@@ -282,11 +285,7 @@ interface JoinContext {
 // container), so a single file is read directly; every write also sets output `-r`.
 function videoInputArgs(ctx: JoinContext, videoSources: readonly string[]): string[] {
   return videoSources.length === 1
-    ? [
-        ...localContainerInputArgs(ctx.format === "webm" ? "matroska" : "mov"),
-        "-i",
-        videoSources[0]!,
-      ]
+    ? [...localContainerInputArgs(containerOf(ctx.format)), "-i", videoSources[0]!]
     : ["-r", ctx.fpsArg, ...concatListInputArgs(writeVideoConcatList(ctx.workDir, videoSources))];
 }
 
@@ -394,15 +393,79 @@ async function writeJoined(
   }
 }
 
+const COLOUR_FIELDS = ["color_space", "color_transfer", "color_primaries", "color_range"];
+const COLOUR_PROBES_AT_ONCE = 4;
+
+const containerOf = (format: DistributedFormat) => (format === "webm" ? "matroska" : "mov");
+
+/** One chunk's stream colour tags, read through the same local-container boundary as the join. */
+async function chunkColour(path: string, container: "mov" | "matroska", signal?: AbortSignal) {
+  const entries = `stream=${COLOUR_FIELDS.join(",")}`;
+  const args = ["-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "json"];
+  args.push(...localContainerInputArgs(container), "--", path);
+  const probe = await runFfprobeJson<{ streams?: Record<string, string>[] }>(args, signal);
+  const stream = probe.streams?.[0];
+  if (!stream) throw new Error("it has no video stream");
+  return COLOUR_FIELDS.map((field) => stream[field] ?? "unknown").join(",");
+}
+
+type ChunkColour = { colour: string } | { error: unknown };
+
+/** The lowest read chunk that can't be joined: one whose colour can't be read, or that differs from chunk 0's. Chunks
+ * start in order and every started read settles first, so the one reported is the lowest of all. */
+function firstColourProblem(read: readonly (ChunkColour | undefined)[]): Error | null {
+  const first = read[0];
+  for (const [index, chunk] of read.entries()) {
+    if (chunk === undefined) continue;
+    if ("error" in chunk) {
+      const cause = chunk.error instanceof Error ? chunk.error.message : String(chunk.error);
+      return new Error(`[assemble] could not read chunk ${index}'s colour tags: ${cause}`, {
+        cause: chunk.error,
+      });
+    }
+    if (first && "colour" in first && chunk.colour !== first.colour) {
+      return new Error(
+        `[assemble] chunk ${index} is colour-tagged ${chunk.colour} but chunk 0 is ${first.colour}; ` +
+          "its worker runs another HyperFrames version. Render every chunk with the plan's version.",
+      );
+    }
+  }
+  return null;
+}
+
+/** A join keeps one chunk's colour tags for all, so chunks tagged differently would shift colour at the seam.
+ * Chunks are read in order, a few at a time, and no more start once any finished one proves a problem. */
+async function assertChunksShareColour(
+  chunkPaths: readonly string[],
+  container: "mov" | "matroska",
+  signal?: AbortSignal,
+): Promise<void> {
+  const read: (ChunkColour | undefined)[] = new Array(chunkPaths.length);
+  let next = 0;
+  const reader = async () => {
+    while (next < chunkPaths.length && !firstColourProblem(read)) {
+      signal?.throwIfAborted();
+      const index = next++;
+      read[index] = await chunkColour(chunkPaths[index]!, container, signal).then(
+        (colour) => ({ colour }),
+        (error: unknown) => ({ error }),
+      );
+    }
+  };
+  const readers = Math.min(COLOUR_PROBES_AT_ONCE, chunkPaths.length);
+  await Promise.allSettled(Array.from({ length: readers }, reader));
+  signal?.throwIfAborted();
+  const problem = firstColourProblem(read);
+  if (problem) throw problem;
+}
+
 /** What a probe of the joined file would report: the chunks' frames at the plan's rate. */
 async function probeJoinedFrameInfo(
   videoPaths: readonly string[],
   ctx: JoinContext,
 ): Promise<ProbeVideoFrameInfo> {
   const infos = await Promise.all(
-    videoPaths.map((path) =>
-      defaultProbeVideoFrameInfo(path, ctx.signal, ctx.format === "webm" ? "matroska" : "mov"),
-    ),
+    videoPaths.map((path) => defaultProbeVideoFrameInfo(path, ctx.signal, containerOf(ctx.format))),
   );
   return {
     frameCount: infos.reduce((sum, info) => sum + info.frameCount, 0),
