@@ -10,6 +10,7 @@ afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 import { createCapturePlan } from "../capturePlan.js";
 import { segmentOutputPath } from "../segmentPlan.js";
 import { runCaptureSegmentedStage } from "./captureSegmentedStage.js";
+import { ObservedCaptureModes } from "../perfSummary.js";
 
 const writeFrame = mock((_buffer: Buffer) => true);
 const closeEncoder = mock(async () => ({ success: true, durationMs: 123, fileSize: 42 }));
@@ -840,6 +841,59 @@ describe("runCaptureSegmentedStage", () => {
     expect(concatInputs).toEqual(
       Array.from({ length: 7 }, (_, i) => segmentOutputPath(stableDir, i)),
     );
+  });
+
+  // fails without the fix: the session that opened was closed before its mode was recorded.
+  it("names the mode of a session that opened when another worker's failed to", async () => {
+    const observedModes = new ObservedCaptureModes();
+    const closeSession = mock(async () => {});
+    await expect(
+      runCaptureSegmentedStage({
+        ...fakeStageInput({ totalFrames: 6 }),
+        probeSession: null,
+        segmentFrames: 3,
+        segmentDir: join(fixtureRoot, "open-fails"),
+        workerCount: 2,
+        observedModes,
+        sessionFactoryForWorker: (workerId: number) => ({
+          create: async () => {
+            if (workerId === 1) throw new Error("browser failed to launch");
+            return fakeSession(workerId);
+          },
+        }),
+        deps: {
+          spawnEncoder: mock(async () => okEncoder()),
+          captureFrame: mock(async () => ({ buffer: Buffer.alloc(1) })),
+          concat: mock(async () => ({ success: true as const })),
+          closeSession,
+          removeFile: () => {},
+        },
+      }),
+    ).rejects.toThrow("browser failed to launch");
+    expect(closeSession).toHaveBeenCalledTimes(1);
+    expect([...observedModes.sessions]).toEqual(["screenshot"]);
+    expect([...observedModes.frames]).toEqual([]);
+  });
+
+  it("names a segment's mode once its encode finished", async () => {
+    const observedModes = new ObservedCaptureModes();
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 6 }),
+      probeSession: null,
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, "segment-modes"),
+      observedModes,
+      sessionFactory: { create: async () => fakeSession(0) },
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async () => ({ buffer: Buffer.alloc(1) })),
+        concat: mock(async () => ({ success: true as const })),
+        closeSession: mock(async () => {}),
+        removeFile: () => {},
+      },
+    });
+    expect(result.success).toBe(true);
+    expect([...observedModes.frames]).toEqual(["screenshot"]);
   });
 
   it("gives each parallel worker its own browser and the probe session to one worker", async () => {

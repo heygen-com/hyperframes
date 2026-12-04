@@ -81,6 +81,7 @@ import {
 } from "../render/stages/encodeStage.js";
 import { frameCacheOptions } from "../render/frameCacheBudget.js";
 import { runCaptureStage } from "../render/stages/captureStage.js";
+import { ObservedCaptureModes } from "../render/perfSummary.js";
 import { createCapturePlan } from "../render/capturePlan.js";
 import {
   type ChunkSliceJson,
@@ -376,10 +377,8 @@ export class MixedCaptureModesError extends Error {
   }
 }
 
-export function observedChunkCaptureMode(
-  perfs: readonly Pick<CapturePerfSummary, "captureMode">[],
-): CaptureMode {
-  const modes = [...new Set(perfs.map((perf) => perf.captureMode))];
+export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
+  const modes = [...new Set(captured)];
   if (modes.length > 1) throw new MixedCaptureModesError(modes);
   const [mode] = modes;
   if (!mode || !isCaptureMode(mode)) {
@@ -403,6 +402,7 @@ export function shouldRetryChunkCaptureWithScreenshot(error: unknown): boolean {
     /HeadlessExperimental\.beginFrame/i.test(failure.message) ||
     /beginFrame probe timeout/i.test(failure.message) ||
     failure.message.includes(PROBE_SELECTED_SCREENSHOT) ||
+    error instanceof MixedCaptureModesError ||
     /Another frame is pending|Frame still pending/i.test(failure.message)
   );
 }
@@ -881,6 +881,7 @@ export async function renderChunk(
     let encodeStageMs = 0;
     let captureMode: CaptureMode | undefined;
     const capturePerfs: CapturePerfSummary[] = [];
+    const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
     let forceScreenshotForChunk = encoder.forceScreenshot;
     let shownBoxes: Map<string, ShownBox> | undefined;
@@ -1176,6 +1177,7 @@ export async function renderChunk(
                 // This sink records each worker's effective capture mode so a
                 // fallback remains observable to adapters and smoke tests.
                 dedupPerfs: capturePerfs,
+                observedModes,
                 buildCaptureOptions: () => captureOptions,
                 createRenderVideoFrameInjector: createChunkVideoFrameInjector,
                 abortSignal: undefined,
@@ -1196,9 +1198,11 @@ export async function renderChunk(
             throw captureError;
           });
 
-          return observedChunkCaptureMode(capturePerfs);
+          return observedChunkCaptureMode(observedModes.frames);
         },
-        resetForScreenshotRetry: () => {
+        resetForScreenshotRetry: async () => {
+          await overlap.current?.abort();
+          overlap.current = null;
           // A mode switch is a whole-chunk retry. Do not allow successfully
           // captured BeginFrame files or attempt telemetry to mix with the
           // screenshot result.
@@ -1207,6 +1211,7 @@ export async function renderChunk(
           sharedBoxes.fullSize();
           mkdirSync(framesDir, { recursive: true });
           capturePerfs.length = 0;
+          observedModes.reset();
           captureAttempts.length = 0;
           job.framesRendered = 0;
         },

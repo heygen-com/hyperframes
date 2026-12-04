@@ -103,6 +103,7 @@ import {
   writeCompiledArtifacts,
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
+import { ObservedCaptureModes } from "./render/perfSummary.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -274,6 +275,183 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(retryTasks.map((t) => [t.startFrame, t.endFrame, t.frameStride])).toEqual([
         [14, 23, 4],
       ]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("drops a worker's frame file that landed without a record, so the retry captures it again", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-late-frame-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-late-frame-frames-"));
+    const actual =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    const land = (outputDir: string, frame: number, body: string, onProgress?: Progress) => {
+      mkdirSync(outputDir, { recursive: true });
+      const path = join(outputDir, formatCaptureFrameName(frame, "jpg"));
+      writeFileSync(path, body);
+      onProgress?.({ landedFrame: { index: frame, path } });
+    };
+    vi.mocked(executeParallelCapture)
+      .mockImplementationOnce(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+        const [first, second] = tasks;
+        land(first!.outputDir, 0, "beginframe", onProgress as Progress);
+        land(first!.outputDir, 1, "beginframe", onProgress as Progress);
+        // Its worker's deadline already passed: the file lands, its record never does.
+        land(second!.outputDir, 2, "late screenshot");
+        throw new CaptureFailure({
+          kind: "transient_browser",
+          message: "[Parallel] Capture failed: worker 1 timed out",
+          sessionModes: ["beginframe", "screenshot"],
+          frameModes: ["beginframe"],
+        });
+      })
+      .mockImplementation(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+        for (const task of tasks) {
+          for (let frame = task.startFrame; frame < task.endFrame; frame++) {
+            land(task.outputDir, frame, "beginframe", onProgress as Progress);
+          }
+        }
+        return tasks.map((task) => ({
+          workerId: task.workerId,
+          framesCaptured: task.endFrame - task.startFrame,
+          startFrame: task.startFrame,
+          endFrame: task.endFrame,
+          durationMs: 1,
+          captureMode: "beginframe" as const,
+          frameCaptureMode: "beginframe" as const,
+        }));
+      });
+    const observedModes = new ObservedCaptureModes();
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        observedModes,
+      });
+      expect(readFileSync(join(framesDir, formatCaptureFrameName(2, "jpg")), "utf8")).toBe(
+        "beginframe",
+      );
+      expect([...observedModes.frames]).toEqual(["beginframe"]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("never lets a writer left from an abandoned capture overwrite a later capture's frame", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stale-writer-work-"));
+    const framesDirs = [0, 1].map(() => mkdtempSync(join(tmpdir(), "hf-stale-writer-frames-")));
+    const actual =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    let abandonedFrame = "";
+    const capture = (body: string) =>
+      vi
+        .mocked(executeParallelCapture)
+        .mockImplementationOnce(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+          const task = tasks[0]!;
+          mkdirSync(task.outputDir, { recursive: true });
+          const path = join(task.outputDir, formatCaptureFrameName(0, "jpg"));
+          writeFileSync(path, body);
+          (onProgress as Progress)({ landedFrame: { index: 0, path } });
+          // The abandoned capture's worker writes once more, after this capture recorded its frame.
+          if (abandonedFrame) writeFileSync(abandonedFrame, "stale beginframe");
+          abandonedFrame = path;
+          return [];
+        });
+    capture("beginframe");
+    capture("screenshot");
+    const run = (framesDir: string) =>
+      executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 1,
+        initialWorkerCount: 1,
+        allowRetry: false,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+      });
+    try {
+      await run(framesDirs[0]!);
+      await run(framesDirs[1]!);
+      expect(readFileSync(join(framesDirs[1]!, formatCaptureFrameName(0, "jpg")), "utf8")).toBe(
+        "screenshot",
+      );
+    } finally {
+      for (const dir of [workDir, ...framesDirs]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the modes of a failed attempt whose frames it kept, beside the retry's", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-modes-retry-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-modes-retry-frames-"));
+    const write = (frames: number[]) =>
+      frames.forEach((i) =>
+        writeFileSync(join(framesDir, formatCaptureFrameName(i, "jpg")), "captured-frame"),
+      );
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture)
+      .mockImplementationOnce(async () => {
+        write([0, 1, 2]);
+        throw new CaptureFailure({
+          kind: "transient_browser",
+          message: "[Parallel] Capture failed: Target closed",
+          sessionModes: ["beginframe"],
+          frameModes: ["beginframe"],
+        });
+      })
+      .mockImplementation(async () => {
+        write([3]);
+        return [
+          {
+            workerId: 0,
+            framesCaptured: 1,
+            startFrame: 3,
+            endFrame: 4,
+            durationMs: 1,
+            captureMode: "screenshot",
+            frameCaptureMode: "screenshot",
+          },
+        ];
+      });
+    const observedModes = new ObservedCaptureModes();
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        observedModes,
+      });
+      expect(executeParallelCapture).toHaveBeenCalledTimes(2);
+      expect([...observedModes.frames].sort()).toEqual(["beginframe", "screenshot"]);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });

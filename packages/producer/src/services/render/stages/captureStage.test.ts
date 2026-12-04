@@ -7,6 +7,7 @@ import { createRenderJob, isTransientCaptureRetryEligible } from "../../renderOr
 import { formatCaptureFrameName } from "../../../utils/paths.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { summarizeBrowserDiagnostics } from "../observability.js";
+import { ObservedCaptureModes } from "../perfSummary.js";
 
 // Mock only the engine session primitives; `classifyCaptureFailure` stays
 // real so the retry decision is exercised.
@@ -521,6 +522,67 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
       rmSync(framesDir, { recursive: true, force: true });
     }
   });
+
+  // fails without the fix at frame 0: a session that wrote nothing counted as a kept frame's mode.
+  it.each([
+    { diesAt: 2, frames: ["beginframe", "screenshot"] },
+    { diesAt: 0, frames: ["screenshot"] },
+  ])(
+    "names the modes of the frames kept when the first session dies at frame $diesAt",
+    async ({ diesAt, frames }) => {
+      const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-modes-"));
+      let sessionCount = 0;
+      createCaptureSession.mockImplementation(async () => {
+        sessionCount++;
+        // The replacement browser's BeginFrame check failed, so it captures in screenshot mode.
+        return {
+          isInitialized: false,
+          browserConsoleBuffer: [],
+          options: { captureBeyondViewport: false, format: "jpeg" },
+          workerEncodeEnabled: false,
+          outputDir: framesDir,
+          captureMode: sessionCount === 1 ? "beginframe" : "screenshot",
+        };
+      });
+      captureFrame.mockImplementation(async (_session: unknown, frameIndex: number) => {
+        if (sessionCount === 1 && frameIndex === diesAt) {
+          throw new Error("Protocol error (Page.captureScreenshot): Target closed");
+        }
+        writeFileSync(join(framesDir, formatCaptureFrameName(frameIndex, "jpg")), "captured-frame");
+      });
+      const observedModes = new ObservedCaptureModes();
+      try {
+        await runCaptureStage({
+          fileServer: { url: "http://localhost:0" } as never,
+          workDir: framesDir,
+          framesDir,
+          job: createRenderJob({ fps: { num: 30, den: 1 }, quality: "draft" }),
+          totalFrames: 4,
+          cfg: DEFAULT_CONFIG,
+          plan: { workerCount: 1, forceScreenshot: false },
+          log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } as never,
+          probeSession: null,
+          captureAttempts: [],
+          dedupPerfs: [],
+          observedModes,
+          buildCaptureOptions: () => ({
+            width: 64,
+            height: 64,
+            fps: { num: 30, den: 1 },
+            format: "jpeg",
+          }),
+          createRenderVideoFrameInjector: () => null,
+          abortSignal: undefined,
+          assertNotAborted: () => {},
+        });
+        expect(createCaptureSession).toHaveBeenCalledTimes(2);
+        expect([...observedModes.frames]).toEqual(frames);
+        expect([...observedModes.sessions].sort()).toEqual(["beginframe", "screenshot"]);
+      } finally {
+        rmSync(framesDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("pipelined: hands the engine film frames inside a frameRange and names files from 0", async () => {
     const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-pipelined-range-"));

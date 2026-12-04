@@ -34,6 +34,7 @@ import {
   type StreamingEncoder,
   type StreamingEncoderResult,
 } from "@hyperframes/engine";
+import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
@@ -94,6 +95,7 @@ export interface CaptureSegmentedStageInput {
   onProgress?: ProgressCallback;
   /** Mutated in place, same contract as the streaming stage. */
   dedupPerfs: CapturePerfSummary[];
+  observedModes?: ObservedCaptureModes;
   segmentFrames: number;
   /** Stable directory for segments; defaults to `${workDir}/segments`. */
   segmentDir?: string;
@@ -179,6 +181,7 @@ class SegmentEncoderSpawnError extends Error {
 
 interface SegmentCaptureContext {
   session: CaptureSession;
+  observedModes?: ObservedCaptureModes;
   frames?: SegmentWorkerFrames;
   job: RenderJob;
   cfg: EngineConfig;
@@ -299,6 +302,7 @@ async function captureSegmentToEncoder(
     if (!encodeResult.success) {
       throw encoderFailureError(`Segment ${segment.index} encode failed`, encodeResult);
     }
+    ctx.observedModes?.frame(ctx.session.captureMode);
     ctx.onSegmentComplete?.({
       index: segment.index,
       startFrame: segment.startFrame,
@@ -480,12 +484,15 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
   const { input, deps } = run;
   const factory = input.sessionFactoryForWorker?.(id) ?? run.sessionFactory;
   const frames = input.segmentVideoFrames?.forWorker();
+  const session = await factory.create(frames && (() => frames.hook));
+  input.observedModes?.session(session.captureMode);
   return {
     id,
     factory,
     sessionSegments: 0,
     ctx: {
-      session: await factory.create(frames && (() => frames.hook)),
+      session,
+      observedModes: input.observedModes,
       frames,
       job: input.job,
       cfg: input.cfg,
@@ -531,6 +538,7 @@ async function recycleWorkerSession(
   await run.deps.closeSession(worker.ctx.session);
   const { frames } = worker.ctx;
   worker.ctx.session = await worker.factory.create(frames && (() => frames.hook));
+  run.input.observedModes?.session(worker.ctx.session.captureMode);
   worker.sessionSegments = 0;
   if (why === "cadence") run.totals.browserRecycles += 1;
   run.input.log.info(`[Render] segment browser recycled (${why})`, {
