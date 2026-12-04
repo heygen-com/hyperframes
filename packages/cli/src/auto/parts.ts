@@ -31,6 +31,19 @@ export async function planned(work: Work): Promise<Placed[]> {
   return work.checked("auto-plan.json", async (given) => (await placements(given, work)).made);
 }
 
+/** How far an effect may run: to the next effect's start, the next shot change or the clip's end, whichever comes first. */
+export async function roomOf(
+  work: Work,
+  row: { id: string; start: number; end: number },
+): Promise<number> {
+  const later = (await partsOfWork(work))
+    .flat()
+    .filter((r) => r.id !== row.id && r.start >= row.end - 1e-3)
+    .map((r) => r.start);
+  const shot = (await work.shots()).find((t) => t > row.start + 0.1);
+  return Math.min(...later, shot ?? Infinity, (await work.clip()).seconds);
+}
+
 /** The last effect of the plan, which carries the logo when the brand has one. */
 export async function closingOf(work: Work): Promise<string | null> {
   if (!work.brand?.logo) return null;

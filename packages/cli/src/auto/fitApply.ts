@@ -6,10 +6,11 @@ import { applied, brokenScripts, editedPage, editFile, type FitAnswer } from "./
 import { emptied1, inPlace, mergedInto, samplesLeft } from "./fit.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { madeLive } from "./layout.js";
-import { APPS, type Effect } from "./library.js";
-import { inStyle, offStyle, type Placed } from "./plan.js";
-import { closingOf, partsOfWork } from "./parts.js";
-import { TIMED, valuesWrong } from "./paramCheck.js";
+import { APPS, composeSeconds, type Effect } from "./library.js";
+import { cutOutOf, inStyle, offStyle, type Placed } from "./plan.js";
+import { closingOf, partsOfWork, roomOf } from "./parts.js";
+import { latestTime, TIMED, valuesWrong } from "./paramCheck.js";
+import { onGrid } from "./grid.js";
 import { placements } from "./placements.js";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
@@ -37,6 +38,34 @@ function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""
   if (isObject(value))
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fromOwnStart(v, row, k)]));
   return value;
+}
+
+/** Seconds an effect gets after its last timed part, for its way out. */
+export const OUT_S = 0.4;
+
+/** The end a fit's times ask for, so the effect plays out: its last time and its way out, while the seconds after it are
+ * free (`room`) and it composes that long. One with a cut-out keeps the plan's end, as its cut-out is of those seconds. */
+export async function endFor(
+  row: { start: number; end: number },
+  params: JsonObject,
+  effect: Effect,
+  room: () => Promise<number>,
+): Promise<number> {
+  const wanted = row.start + latestTime(objectOf(fromOwnStart(params, row))) + OUT_S;
+  if (wanted <= row.end + 1e-3 || cutOutOf([{ effect }]).length) return row.end;
+  const longest = row.start + composeSeconds(effect).max;
+  return Math.max(row.end, onGrid(Math.min(wanted, await room(), longest)));
+}
+
+/** The row made as long as the fit's times ask, where there is room. */
+export async function playedOut<T extends RowOf>(
+  work: Work,
+  row: T,
+  params: JsonObject | null | undefined,
+  effect: Effect,
+): Promise<T> {
+  if (!params) return row;
+  return { ...row, end: await endFor(row, params, effect, () => roomOf(work, row)) };
 }
 
 /** Why a fit's values cannot play in the row's effect, read as code will place them. */
@@ -185,13 +214,18 @@ export async function appliedAnswer(
   const now = objectOf(rows[at]);
   let next = rows;
   if (answer.params) {
-    const row: RowOf = {
-      id: p.id,
-      effect: String(now.effect),
-      start: Number(now.start),
-      end: Number(now.end),
-      series: now.series,
-    };
+    const row = await playedOut(
+      work,
+      {
+        id: p.id,
+        effect: String(now.effect),
+        start: Number(now.start),
+        end: Number(now.end),
+        series: now.series,
+      },
+      answer.params,
+      p.effect,
+    );
     const wrong = answerWrong(row, answer.params, page, p.effect.template);
     if (wrong.length) return wrong.join("; ");
     try {

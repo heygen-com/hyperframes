@@ -8,7 +8,9 @@ import { type JsonObject, listOf, objectOf } from "./json.js";
 import { captionBand } from "./layout.js";
 import { type Effect, handbook, WITHOUT } from "./library.js";
 import { wantsHands } from "./motion.js";
-import { type Placed, sheetText } from "./plan.js";
+import { cutOutOf, type Placed, sheetText } from "./plan.js";
+import { roomOf } from "./parts.js";
+import type { Word } from "./words.js";
 import { fitStyleText } from "./preset.js";
 import { faceIn, faceSaid, handsSaid } from "./said.js";
 import type { Work } from "./work.js";
@@ -87,6 +89,14 @@ function occluderLine(effect: Effect): string {
   return `params.${key}: "${now}" keeps ${how}; set "${off}" to switch it off and put the card on top if the keyed cut-out looks dirty in a frame.${options.length ? ` Allowed: ${options.map((o) => `"${o}"`).join(", ")}.` : ""}`;
 }
 
+/** The seconds free after an effect, for its fit to finish what it shows in: none for one cut out, whose cut-out is of its
+ * own seconds, or when less than half a second is free. */
+export function roomLine(p: Placed, room: number, words: Word[]): string | null {
+  if (cutOutOf([p]).length || room - p.end < 0.5) return null;
+  const after = words.filter((w) => w.start >= p.end && w.start < room);
+  return `Nothing else plays until ${number(room - p.start)} s from its start: when what it shows needs longer than ${number(p.end - p.start)} s to play out, time it as it needs, up to then, and the effect is made as long as its last time and its way out.${after.length ? ` Words said in those seconds: ${after.map((w) => `${w.text}@${(w.start - p.start).toFixed(2)}`).join(" ")}` : ""}`;
+}
+
 /** Per effect, the facts its fit is given on its first ask, and the picture of its three stills (null when none was made). */
 export async function fitBookOf(
   work: Work,
@@ -104,12 +114,13 @@ export async function fitBookOf(
   return async (p) => {
     const inside = words.filter((w) => w.end > p.start && w.start < p.end);
     const image = work.file(`${p.id}.jpg`);
-    const [stills, hands, light] = await Promise.all([
+    const [stills, hands, light, room] = await Promise.all([
       sheet(clip.path, between(p.start, p.end, STILLS), image, STILLS).catch(() => null),
       wantsHands(p.effect.meta, needsOf(p.effect))
         ? work.handsIn(p.start, p.end).catch(() => null)
         : null,
       lightSaid(clip.path, (p.start + p.end) / 2, clip).catch(() => ""),
+      roomOf(work, p).catch(() => p.end),
     ]);
     const box = faceIn(motion, clip, p.start, p.end);
     const text = [
@@ -121,6 +132,7 @@ export async function fitBookOf(
             .slice(0, 14)
             .map((w) => w.text)
             .join(" ")}`,
+      roomLine(p, room, words),
       stills &&
         `The picture is ${stills.length} stills of these seconds, left to right, at ${stills.map((t) => number(Math.max(0, Number(t) - p.start))).join(", ")} s from the effect's start.`,
       [faceSaid(box), headBox(box, clip.width, clip.height)].filter(Boolean).join(" "),

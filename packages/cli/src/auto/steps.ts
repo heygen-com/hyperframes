@@ -14,7 +14,7 @@ import {
   SKIPPED,
   wordsSaid,
 } from "./editFit.js";
-import { answerWrong, filledRow, rowMerged } from "./fitApply.js";
+import { answerWrong, filledRow, playedOut, rowMerged } from "./fitApply.js";
 import { loopAsk } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
@@ -368,12 +368,14 @@ export async function placeStep(
   _last: boolean,
   again: string | null = null,
 ): Promise<Placing> {
-  const { k, row, effect } = await partFor(work, part, again);
+  const { k, row: asPlanned, effect } = await partFor(work, part, again);
   const answer = answerOf(await answerIn(fitFile));
   if (answer === SKIP) {
-    const out = { placed: [], cutouts: [], dropped: [{ id: row.id, reason: SKIPPED }] };
+    const out = { placed: [], cutouts: [], dropped: [{ id: asPlanned.id, reason: SKIPPED }] };
     return { ...out, layers: await remember(work, out) };
   }
+  // Made as long as its times ask where the seconds after it are free, so the effect plays out instead of being cut off.
+  const row = await playedOut(work, asPlanned, answer.params, effect);
   const file = `auto-plan-${k}.json`;
   const before = again && work.has(file) ? listOf(await work.json(file)).filter(isObject) : [];
   const at = before.findIndex(
