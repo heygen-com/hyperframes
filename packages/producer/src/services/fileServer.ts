@@ -720,7 +720,6 @@ export interface FileServerOptions {
   bodyScripts?: string[];
   /** Actual render fps so page-side runtime quantization matches the output container. */
   fps?: Fps;
-  /** The render's capture switches; the seek ones shape the page's runtime. */
   captureOverrides?: CaptureOverrides;
   /** Strip embedded runtime scripts from HTML before injection. Default: true. */
   stripEmbeddedRuntime?: boolean;
