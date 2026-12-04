@@ -489,9 +489,12 @@ function truePeak(channel: Float32Array): number {
   return peak;
 }
 
+const playedChannels = ({ channels }: AudioSignal): Float32Array[] =>
+  channels.length === 1 ? [channels[0]!, channels[0]!] : channels;
+
 export function loudness(signal: AudioSignal): Loudness {
   const [shelf, highPass] = kWeighting(signal.sampleRate);
-  const sums = signal.channels.map((channel) =>
+  const sums = playedChannels(signal).map((channel) =>
     squareSums(filtered(filtered(channel, shelf), highPass)),
   );
   const momentary = blockPowers(sums, signal.sampleRate, 0.4, 0.1);

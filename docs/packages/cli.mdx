@@ -2110,17 +2110,19 @@ With `--json`, `run` prints one event per line:
 | `{"type":"beat","seconds":N}` | every 10 s while the run goes on |
 
 The same run in steps, each offline, its input and output files in one work
-folder, for a server that makes the model calls itself:
+folder, for a server that makes the model calls itself. The work folder is
+inside the project; Auto refuses one outside it on every system. A step run from
+a folder that does not hold the work folder needs `--project <dir>`:
 
 | Step | Reads | Writes |
 | --- | --- | --- |
-| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out work/` | the project | `plan-ask.json` |
-| `auto parts --plan work/plan.json --work work/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
-| `auto place --fit work/fit-<k>.json --work work/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
-| `auto cutout --id <id> --file <webm> --work work/` | a cut-out of `source` | that effect in `index.html` |
-| `auto look --work work/` | the project | `look-ask.json`: one look call per effect |
-| `auto faults --work work/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit work/again-<id>.json` |
-| `auto finish --work work/` | `look.json`, if any | the `done` event |
+| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out .hyperframes/auto/` | the project | `plan-ask.json` |
+| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
+| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per effect |
+| `auto faults --work .hyperframes/auto/` | `look.json` | `again-ask-<id>.json`, placed with `place --again <id> --fit .hyperframes/auto/again-<id>.json` |
+| `auto finish --work .hyperframes/auto/` | `look.json`, if any | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
@@ -2207,6 +2209,12 @@ How it uses the machine, and when it gives up:
 | `--debug`                                                | off                                        | Keep intermediates and write diagnostics under the Producer `.debug` directory                                     |
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
+
+Source video is decoded on the processor, except on macOS, where VideoToolbox
+decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
+`PRODUCER_LINUX_NVDEC=true` decodes SDR sources without alpha with CUDA (`-hwaccel
+cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again on
+the processor.
 
 A local render brings in images, video, audio, fonts and CSS that the project
 references from outside its folder. It leaves out scripts from outside the
@@ -3109,6 +3117,12 @@ long source fits. Media inside sub-compositions, looping clips, clips with
 `data-var-src` and files a script names keep their full length. A file no
 plain string names, such as one a script builds a path to or one picked through
 `--variables`, stays in the zip, as do animated GIFs inside sub-compositions.
+
+Under `--json`, each re-encode prints its progress on stderr as
+`{"event":"reencode_progress","file":…,"percent":…,"done_seconds":…,"total_seconds":…}`,
+once per whole percent, so a wrapper can tell a long encode from a stalled one. When the
+file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
+about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`

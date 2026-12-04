@@ -129,24 +129,19 @@ describe("auth/loopback", () => {
     await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
   });
 
-  // fails without the fix: the second browser's request ended the wait with "opened in a second browser".
-  it("tells a second browser to go back to the first and keeps waiting", async () => {
+  // fails without the fix: the wait went on, and the first of two browsers could finish the sign-in.
+  it("stops the sign-in when a second browser opens the full start address", async () => {
     const handle = await startLoopback({ state: "s", timeoutMs: 5_000 });
     active = handle;
-    const settled = vi.fn();
-    handle.result.then(settled, settled);
-    const headers = await signInTab(handle);
+    const stopped = expect(handle.result).rejects.toThrow(/opened in a second browser/);
+    await signInTab(handle);
 
     const second = await fetch(handle.startUrl(SIGN_IN_PAGE), { redirect: "manual" });
 
     expect(second.status).toBe(400);
     expect(second.headers.get("set-cookie")).toBeNull();
-    expect(await second.text()).toContain("Your terminal is still waiting");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(settled).not.toHaveBeenCalled();
-
-    await fetch(`${handle.redirectUri}?code=the_code&state=s`, { headers });
-    await expect(handle.result).resolves.toMatchObject({ code: "the_code" });
+    expect(await second.text()).toContain("Run the login again from your terminal");
+    await stopped;
   });
 
   // fails without the fix: the bare address was answered 302 with the sign-in page and the cookie,

@@ -157,6 +157,11 @@ export const VIDEO_FRAME_FORMATS = ["auto", "jpg", "png"] as const;
 export type VideoFrameFormat = (typeof VIDEO_FRAME_FORMATS)[number];
 
 /** Runtime guard for {@link VideoFrameFormat} over an untrusted value. */
+const nvdecRequested = (
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+) => platform === "linux" && env.PRODUCER_LINUX_NVDEC === "true";
+
 export function isVideoFrameFormat(value: unknown): value is VideoFrameFormat {
   return typeof value === "string" && (VIDEO_FRAME_FORMATS as readonly string[]).includes(value);
 }
@@ -1474,12 +1479,12 @@ async function extractVideoFramesRangeUnredacted(
   const isMacOS = process.platform === "darwin";
   const toneMappedToSdr = options.toneMapHdrToSdr === true && isHdr && (await toneMapsWithZscale());
   const keepsHdrForChrome = isHdr && isMacOS && !toneMappedToSdr;
+  const opaque = !metadata.hasAlpha && !codecMayHaveAlpha(metadata.videoCodec);
   const decodeWithVideoToolbox =
-    keepsHdrForChrome ||
-    (isMacOS &&
-      !metadata.hasAlpha &&
-      !codecMayHaveAlpha(metadata.videoCodec) &&
-      (await isFfmpegHwaccelAvailable("videotoolbox")));
+    keepsHdrForChrome || (isMacOS && opaque && (await isFfmpegHwaccelAvailable("videotoolbox")));
+  const decodeWithCuda =
+    nvdecRequested() && !isHdr && opaque && (await isFfmpegHwaccelAvailable("cuda"));
+  const optionalHwaccel = decodeWithVideoToolbox ? "videotoolbox" : decodeWithCuda ? "cuda" : null;
 
   const sampleAtOutputFps = !options.finalFrameOnly;
   if (options.frameRanges && (!sampleAtOutputFps || metadata.isVFR)) {
@@ -1608,13 +1613,13 @@ async function extractVideoFramesRangeUnredacted(
       ? options.frameRanges.reduce((sum, range) => sum + range.frames, 0)
       : totalFrames,
   });
-  let processResult = await extract(decodeWithVideoToolbox ? ["-hwaccel", "videotoolbox"] : []);
+  let processResult = await extract(optionalHwaccel ? ["-hwaccel", optionalHwaccel] : []);
   const ffmpegExitedFailing =
     processResult.terminationReason === "exit" &&
     !processResult.success &&
     !processResult.failureReason;
-  const videoToolboxWasOptional = decodeWithVideoToolbox && !keepsHdrForChrome;
-  if (ffmpegExitedFailing && videoToolboxWasOptional && !DISK_FULL.test(processResult.stderr))
+  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
+  if (ffmpegExitedFailing && hwaccelWasOptional && !DISK_FULL.test(processResult.stderr))
     processResult = await extract([]);
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (

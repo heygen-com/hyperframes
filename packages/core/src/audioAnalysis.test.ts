@@ -132,18 +132,28 @@ describe("envelope", () => {
 });
 
 describe("loudness", () => {
-  it("reads a full-scale 997 Hz sine in one channel at -3.01 LUFS, as BS.1770 specifies", () => {
-    const sine = signal(3, (t) => Math.sin(2 * Math.PI * 997 * t));
+  it("reads a full-scale 997 Hz sine on both channels at 0 LUFS, -3.01 per channel as BS.1770 specifies", () => {
+    const sine = signal(3, (t) => Math.sin(2 * Math.PI * 997 * t), 2);
     const measured = loudness(sine);
-    expect(measured.lufsIntegrated).toBeCloseTo(-3.0, 1);
+    expect(measured.lufsIntegrated).toBeCloseTo(0, 1);
     expect(measured.samplePeakDb).toBeCloseTo(0, 1);
     expect(measured.clipping.count).toBeGreaterThan(0);
   });
 
-  it("sums channels: the same sine in two channels is 3 dB louder", () => {
-    const one = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t)));
-    const two = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t), 2));
-    expect(two.lufsIntegrated! - one.lufsIntegrated!).toBeCloseTo(3.01, 1);
+  // fails without the fix: a mono clip read 3 dB below the same clip copied to both channels, as renders play it.
+  it("reads a mono clip like its stereo render, which plays it on both channels", () => {
+    const mono = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t)));
+    const stereo = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t), 2));
+    expect(mono.lufsIntegrated).toBeCloseTo(stereo.lufsIntegrated!, 1);
+  });
+
+  it("sums channels: a sine on one channel of two is 3 dB below the same sine on both", () => {
+    const both = signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t), 2);
+    const oneSide = {
+      ...both,
+      channels: [both.channels[0]!, new Float32Array(both.channels[0]!.length)],
+    };
+    expect(loudness(both).lufsIntegrated! - loudness(oneSide).lufsIntegrated!).toBeCloseTo(3.01, 1);
   });
 
   it("sees an inter-sample peak above the sample peak", () => {

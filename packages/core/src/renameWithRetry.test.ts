@@ -97,13 +97,43 @@ describe("renameWithRetry", () => {
     },
   );
 
+  // fails without the fix: a file the permission list protects was waited on as if held (8 attempts, about 1.3 s).
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "gives up at once on win32 when the target file refuses an open for writing, and still waits for a held one",
+    async () => {
+      const folder = mkdtempSync(join(tmpdir(), "hf-rename-onto-protected-"));
+      const target = join(folder, "index.html");
+      writeFileSync(target, "<div></div>");
+      try {
+        const held = failing("EPERM", 2);
+        renameWithRetry("a", target, { platform: "win32", rename: held.fn });
+        expect(held.calls()).toBe(3);
+        chmodSync(target, 0o444);
+        const denied = failing("EPERM", 99);
+        expect(() =>
+          renameWithRetry("a", target, { platform: "win32", rename: denied.fn }),
+        ).toThrow(/EPERM/);
+        expect(denied.calls()).toBe(1);
+        const later = failing("EACCES", 99);
+        await expect(
+          renameWithRetryAsync("a", target, { platform: "win32", rename: async () => later.fn() }),
+        ).rejects.toThrow(/EACCES/);
+        expect(later.calls()).toBe(1);
+      } finally {
+        chmodSync(target, 0o644);
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("async twin retries EPERM on win32", async () => {
     const rename = failing("EPERM", 2);
     await renameWithRetryAsync("a", "b", { platform: "win32", rename: async () => rename.fn() });
     expect(rename.calls()).toBe(3);
   });
 
-  it("copies when win32 keeps refusing the rename, and fails with the rename error if the copy fails too", async () => {
+  // Each case waits out the full backoff (about 1.3 s); three in one test came near its 5 s limit on a busy machine.
+  it("copies when win32 keeps refusing the rename", () => {
     const copied: string[] = [];
     renameWithRetry("a", "b", {
       platform: "win32",
@@ -112,13 +142,20 @@ describe("renameWithRetry", () => {
       copy: (from, to) => void copied.push(`${from}>${to}`),
     });
     expect(copied).toEqual(["a>b"]);
+  });
+
+  it("async twin copies when win32 keeps refusing the rename", async () => {
+    const copied: string[] = [];
     await renameWithRetryAsync("a", "c", {
       platform: "win32",
       copyFallback: true,
       rename: async () => failing("EPERM", 99).fn(),
       copy: async (from, to) => void copied.push(`${from}>${to}`),
     });
-    expect(copied).toEqual(["a>b", "a>c"]);
+    expect(copied).toEqual(["a>c"]);
+  });
+
+  it("fails with the rename error when the copy fallback fails too", () => {
     const broken = () => {
       throw new Error("copy denied");
     };

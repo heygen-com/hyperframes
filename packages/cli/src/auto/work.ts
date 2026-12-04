@@ -1,13 +1,13 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
 import { selfCommand } from "./cutouts.js";
 import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
+import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
@@ -48,9 +48,10 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "state.json"), JSON.stringify(kept, null, 1));
-    return new Work(resolve(dir), kept, onStatus);
+    const at = resolve(workFolder(state.project, dir, { make: true }));
+    await mkdir(at, { recursive: true });
+    await writeOver(join(at, "state.json"), JSON.stringify(kept, null, 1));
+    return new Work(at, kept, onStatus);
   }
 
   static async open(
@@ -58,12 +59,16 @@ export class Work {
     onStatus?: (message: string) => void,
     project?: string,
   ): Promise<Work> {
-    const given = await readJson(join(dir, "state.json")).catch(() =>
+    // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
+    const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
+    const stateFile = ownOrMissing(join(at, "state.json"));
+    const given = await readJson(stateFile).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
+    workFolder(project ?? String(state.project), at);
     return new Work(
-      resolve(dir),
+      at,
       {
         project: project ?? String(state.project),
         library: String(state.library),
@@ -82,15 +87,15 @@ export class Work {
   }
 
   async json(name: string): Promise<Json> {
-    return readJson(this.file(name));
+    return readJson(ownOrMissing(this.file(name)));
   }
 
   async write(name: string, value: Json | string): Promise<void> {
-    await writeFile(this.file(name), typeof value === "string" ? value : JSON.stringify(value));
+    await writeOver(this.file(name), typeof value === "string" ? value : JSON.stringify(value));
   }
 
   has(name: string): boolean {
-    return existsSync(this.file(name));
+    return isOwnFile(this.file(name));
   }
 
   get reader(): BodyReader {
@@ -113,7 +118,7 @@ export class Work {
       this.state.project,
       await this.clip(),
       this.file("transcript.json"),
-      (clip) => transcribe(this.state.project, clip),
+      (clip, into) => transcribe(this.state.project, clip, into),
       Number(process.env.HF_AUTO_TRANSCRIPT_WAIT) || 0,
     );
     return this.wordsKept;
@@ -202,7 +207,7 @@ export class Work {
 
   /** What `check` makes of the plan in `name`, made again only when the file has changed. */
   async checked(name: string, check: (given: Json) => Promise<Placed[]>): Promise<Placed[]> {
-    const text = await readFile(this.file(name), "utf8");
+    const text = await readFile(ownOrMissing(this.file(name)), "utf8");
     const kept = this.checkedKept.get(name);
     if (kept?.text === text) return kept.made;
     const made = check(JSON.parse(text));
@@ -227,7 +232,7 @@ export class Work {
     try {
       return await work();
     } finally {
-      await appendFile(
+      await appendTo(
         this.file("times.jsonl"),
         `${JSON.stringify({ stage, seconds: round((Date.now() - from) / 1000, 1), at: new Date().toISOString() })}\n`,
       );
@@ -235,18 +240,18 @@ export class Work {
   }
 
   async noted(line: JsonObject): Promise<void> {
-    await appendFile(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
+    await appendTo(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
   }
 }
 
 const execFileAsync = promisify(execFile);
 
-/** The CLI's own transcribe, run as a command so its model and progress stay its own. */
-async function transcribe(project: string, clip: string): Promise<void> {
-  const [command, args] = selfCommand(["transcribe", clip]);
+/** The CLI's own transcribe on HeyGen's speech model, run as a command; with no HeyGen sign-in it fails and says so. */
+export async function transcribe(project: string, clip: string, into: string): Promise<void> {
+  const [command, args] = selfCommand(["transcribe", clip, "--dir", into, "--engine", "heygen"]);
   await execFileAsync(command, args, {
     cwd: project,
-    timeout: 600_000,
+    timeout: 660_000,
     maxBuffer: 64 * 1024 * 1024,
   });
 }

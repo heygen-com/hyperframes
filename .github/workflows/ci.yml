@@ -116,6 +116,8 @@ jobs:
         run: sh scripts/check-large-files.sh --range "$BASE_SHA" HEAD
       - name: Reject symbolic links outside the allowlist
         run: node scripts/check-symlinks.mjs
+      - name: Keep the agent plugin's scripts off packages its install skips
+        run: node --test scripts/check-plugin-root-deps.test.mjs && node scripts/check-plugin-root-deps.mjs
       - name: Reject values shaped like a live HeyGen API key
         run: node scripts/check-committed-keys.mjs
       - name: Find a release-only diff
@@ -362,9 +364,14 @@ jobs:
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
+      # A budget a pull request raises is judged against its base; the merge queue checks sizes only.
+      - name: Read the base branch's size budgets
+        if: github.event_name == 'pull_request'
+        run: bash scripts/ci/base-file.sh scripts/package-size-budgets.json /tmp/base-size-budgets.json
       - run: bun run verify:packed-manifests
         env:
           PACK_KEEP_DIR: ${{ startsWith(github.head_ref, 'release/v') && format('{0}/release-tarballs', runner.temp) || '' }}
+          SIZE_BUDGETS_BASE_FILE: ${{ github.event_name == 'pull_request' && '/tmp/base-size-budgets.json' || '' }}
       - name: Keep the release tarballs
         if: startsWith(github.head_ref, 'release/v')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -700,7 +707,11 @@ jobs:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run --filter '@hyperframes/{core,engine}' test
+      - run: bun run --filter '@hyperframes/core' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+      - run: bun run --filter '@hyperframes/engine' test
 
   test-cli:
     name: Test (cli ${{ matrix.shard }}/3)
@@ -742,10 +753,18 @@ jobs:
       - run: bun run generate:catalog
         if: needs.changes.outputs.docs_catalog == 'true'
       - run: node --test packages/share/tests/*.test.mjs
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
       - run: bun run test:scripts
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
-      - run: bun run --filter '@hyperframes/{lint,parsers,studio-server,sdk,player,aws-lambda,gcp-cloud-run,sdk-playground,shader-transitions,inspector}' test
+      - run: bun run --filter '@hyperframes/{lint,parsers,sdk,player,sdk-playground,shader-transitions,inspector}' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+      # gcp-cloud-run reads the same clock from its bunfig.toml: NODE_OPTIONS does not reach `bun test`.
+      - run: bun run --filter '@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}' test
 
   flake-gate:
     name: Flake gate
@@ -836,8 +855,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Install FFmpeg for integration tests
-        if: matrix.lane == 'integration'
+      # Both lanes: a unit test that needs FFmpeg skips itself without it, and a skipped test proves nothing.
+      - name: Install FFmpeg
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Protocol } from "puppeteer-core";
 import { COMPOSITION_SOURCE_URL, SCENE_CALLBACK_ERROR_PREFIX } from "@hyperframes/core";
 import type { CapturePerfSummary, CaptureSession } from "./frameCapture.js";
@@ -964,6 +964,59 @@ describe("pollHfReady", () => {
     } as unknown as Parameters<typeof pollHfReady>[0];
 
     await expect(pollHfReady(page, 60_000)).rejects.toThrow(startupError);
+  });
+
+  describe("when one answer from the page outlasts the timeout", () => {
+    const TIMEOUT_MS = 45_000;
+    const notReadyDiag = {
+      renderReady: false,
+      hasHf: true,
+      hasSeek: true,
+      hasPlayer: true,
+      duration: 12,
+      hasTimeline: true,
+      declaredDuration: 12,
+      pendingBuildReadyKeys: [],
+      rejectedBuildReadyKeys: [],
+    };
+
+    // The first answer takes longer than the whole timeout; `later` is what
+    // the page answers once the deadline has passed.
+    function slowPage(later: unknown) {
+      let asked = 0;
+      return {
+        evaluate: async (expr: unknown) => {
+          if (expr === HF_READY_DIAGNOSTIC_EXPR) return notReadyDiag;
+          asked += 1;
+          if (asked > 1) return later;
+          vi.setSystemTime(Date.now() + TIMEOUT_MS + 1);
+          return false;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("continues when the page became ready during that answer", async () => {
+      await expect(pollHfReady(slowPage(true), TIMEOUT_MS)).resolves.toBeUndefined();
+    });
+
+    it("still fails when the page is not ready after it", async () => {
+      await expect(pollHfReady(slowPage(false), TIMEOUT_MS)).rejects.toThrow(
+        "window.__hf not ready after 45000ms",
+      );
+    });
+
+    it("reports a start-up error that landed during it", async () => {
+      await expect(pollHfReady(slowPage("runtime failed"), TIMEOUT_MS)).rejects.toThrow(
+        "runtime failed",
+      );
+    });
   });
 });
 

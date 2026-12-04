@@ -16,7 +16,7 @@ import {
 import {
   createCaptureCalibrationConfig,
   measureCaptureCostFromSession,
-  selectCaptureCalibrationFrames,
+  selectCaptureCalibrationFramesToPrepare,
 } from "../render/captureCost.js";
 import {
   buildChunkCaptureOptions,
@@ -49,7 +49,7 @@ export async function measurePlanSecondsPerFrame(input: {
 }): Promise<number> {
   const { planDir, workDir, planVideos, fps, log } = input;
   const fpsRatio = { num: fps, den: 1 };
-  const sampled = selectCaptureCalibrationFrames(input.totalFrames);
+  const sampled = selectCaptureCalibrationFramesToPrepare(input.totalFrames);
   const extracted = [
     ...rebuildExtractedFramesFromPlanDir(
       planDir,
