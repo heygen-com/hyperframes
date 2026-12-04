@@ -2,11 +2,13 @@
 // had for them, fitted and looked at like the rest, so a stretch is filled by a choice for what is said there.
 import { fitBookOf } from "./fitBook.js";
 import { isObject, type JsonObject, listOf, objectOf } from "./json.js";
+import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Moment } from "./pick.js";
 import { cutOutOf, type Placed } from "./plan.js";
 import { placements } from "./placements.js";
 import { overlaps, type Span, spansOf } from "./nextPick.js";
 import { pickedMoments } from "./read.js";
+import { ridesFingers } from "./said.js";
 import { fitAskOf, layHere, partsOfWork } from "./steps.js";
 import type { Work } from "./work.js";
 
@@ -90,6 +92,9 @@ async function placedRow(work: Work, row: JsonObject): Promise<Placed | null> {
   }
 }
 
+export const standsIn = (effect: Effect): boolean =>
+  !cutOutOf([{ effect }]).length && !ridesFingers(effect) && !isKind(effect.id, TAKEOVERS);
+
 /** For each gone effect, one in its stead added as a part of its own: the fit inputs written, as [part number, file]. */
 export async function retakesOf(
   work: Work,
@@ -114,7 +119,7 @@ export async function retakesOf(
     const free = freeAround(one, busy, clip.seconds);
     for (const asked of retakeRows(one, free, moments, spares, tried)) {
       const effect = effects.get(String(asked.effect));
-      if (!effect || cutOutOf([{ effect }]).length) continue;
+      if (!effect || !standsIn(effect)) continue;
       const row = fittedRow(asked, effect, free, new Set(parts.flat().map((r) => r.id)));
       const p = row && (await placedRow(work, row));
       if (!row || !p || busy.some((b) => overlaps(b, p)) || parts.flat().some((r) => r.id === p.id))

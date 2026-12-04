@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import type { JsonObject } from "./json.js";
 import { spansOf } from "./nextPick.js";
-import { fittedRow, heldSpans, retakeRows } from "./retake.js";
+import type { Effect } from "./library.js";
+import { fittedRow, heldSpans, retakeRows, standsIn } from "./retake.js";
 
 const moments = [
   {
@@ -100,4 +101,13 @@ it("keeps a part still being fitted holding its seconds, and frees what is gone 
     { start: 3, end: 6.5 },
     { start: 8, end: 11 },
   ]);
+});
+
+it("never retakes with a cut-out, finger or takeover effect, which no plan check refuses there", () => {
+  const one = (id: string, slots = ["main"], meta = {}) =>
+    ({ id, slots, meta, min: 1.5, max: 4 }) as unknown as Effect;
+  expect(standsIn(one("glass-chart"))).toBe(true);
+  expect(standsIn(one("headline-wall"))).toBe(false);
+  expect(standsIn(one("finger-count", ["main"], { follows: { a: { of: "index" } } }))).toBe(false);
+  expect(standsIn(one("outline", ["main", "main_matte"]))).toBe(false);
 });
