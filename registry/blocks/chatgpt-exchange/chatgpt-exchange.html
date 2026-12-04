@@ -1256,8 +1256,11 @@
           tl.to(pd.stages[stage], { autoAlpha: 1, duration: 0.08 }, at + 0.06);
         });
       };
-      swapPredict(charT[CONFIG.prompt.indexOf(" ai ") + 1], 1);
-      swapPredict(charT[CONFIG.prompt.length - 1], 2);
+      swapPredict(
+        charT[graphemes(CONFIG.prompt.slice(0, CONFIG.prompt.indexOf(" ai ") + 1)).length],
+        1,
+      );
+      swapPredict(charT[chars.length - 1], 2);
 
       /* ---- 3. send. Tap ignites: bubble flight + keyboard down + header morph */
       const tSend = typeEnd + T.sendPad;

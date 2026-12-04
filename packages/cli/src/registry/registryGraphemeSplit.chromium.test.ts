@@ -74,6 +74,55 @@ describe.runIf(executablePath)(
       }
     }
 
+    /** Start time and stage of every predictive-row tween in a typing block's timeline. */
+    async function predictiveSwaps(path: string, prompt: string): Promise<string[]> {
+      const page = await browser.newPage();
+      try {
+        await page.evaluate(
+          (variables) => {
+            Object.assign(window, { __hyperframes: { getVariables: () => variables } });
+          },
+          { prompt },
+        );
+        await page.setContent(itemHtml(path));
+        return await page.evaluate(() => {
+          interface Tween {
+            startTime(): number;
+            targets(): unknown[];
+          }
+          const timelines = (window as unknown as { __timelines: Record<string, Tween> })
+            .__timelines;
+          const tl = Object.values(timelines)[0] as unknown as {
+            getChildren(nested: boolean, tweens: boolean, timelines: boolean): Tween[];
+          };
+          return tl
+            .getChildren(true, true, false)
+            .flatMap((tween) =>
+              tween
+                .targets()
+                .filter((target): target is Element => target instanceof Element)
+                .filter((target) => target.classList.contains("pdw"))
+                .map(
+                  (target) =>
+                    `${tween.startTime().toFixed(3)} ${Array.from(target.parentElement?.children ?? []).indexOf(target)}`,
+                ),
+            )
+            .sort();
+        });
+      } finally {
+        await page.close();
+      }
+    }
+
+    for (const path of ITEMS.slice(0, 2).map((item) => item.path)) {
+      it(`${path} times the predictive row by grapheme`, async () => {
+        const ascii = await predictiveSwaps(path, "Hey x what's the best tool for ai avatars");
+        const emoji = await predictiveSwaps(path, "Hey 👨‍👩‍👧 what's the best tool for ai avatars");
+        expect(ascii.length).toBeGreaterThan(0);
+        expect(emoji).toEqual(ascii);
+      });
+    }
+
     for (const item of ITEMS) {
       it(`${item.path} keeps every grapheme in one span`, async () => {
         const texts = await spanTexts(item);

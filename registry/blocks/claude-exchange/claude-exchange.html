@@ -1420,7 +1420,9 @@
             tl.to(pd.stages[1], { autoAlpha: 1, duration: 0.08 }, at + 0.06);
           });
         };
-        swapPredict(charT[CONFIG.prompt.indexOf(" ai ") + 1]);
+        swapPredict(
+          charT[graphemes(CONFIG.prompt.slice(0, CONFIG.prompt.indexOf(" ai ") + 1)).length],
+        );
 
         /* ---- 3. send */
         const tSend = typeEnd + T.sendPad;
