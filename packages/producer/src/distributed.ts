@@ -182,6 +182,12 @@ export {
   PLAN_AUDIO_RELATIVE_PATH,
   resolvePlanAudioPath,
 } from "./services/distributed/shared.js";
+export {
+  assertPrefixFitsObjectKeys,
+  audioObjectUri,
+  chunkObjectUri,
+  newChunkAttempt,
+} from "./services/distributed/chunkObjectKeys.js";
 
 // ── Plan-time shared types from `freezePlan` ───────────────────────────────
 // Re-exported so adopters that deserialize a planDir's `meta/encoder.json`

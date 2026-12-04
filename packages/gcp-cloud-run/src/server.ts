@@ -16,7 +16,6 @@
  * adapters stay easy to diff.
  */
 
-import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -27,6 +26,9 @@ import { Hono } from "hono";
 import {
   assemble,
   assertChunksShareCaptureMode,
+  assertPrefixFitsObjectKeys,
+  chunkObjectUri,
+  newChunkAttempt,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -285,7 +287,10 @@ function primeChrome(deps?: HandlerDeps): void {
 // ── Plan ────────────────────────────────────────────────────────────────────
 
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanResultBody> {
-  assertPrefixFitsNames(event.PlanOutputGcsPrefix, event.Config.format);
+  assertPrefixFitsObjectKeys(event.PlanOutputGcsPrefix, event.Config.format, {
+    field: "PlanOutputGcsPrefix",
+    name: "GCS_NAME_TOO_LONG",
+  });
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.planV2WithPublisher ?? planV2WithPublisher;
@@ -375,35 +380,6 @@ async function handleRenderChunk(
   } finally {
     cleanupDir(work);
   }
-}
-
-const GCS_MAX_NAME_BYTES = 1024;
-
-function newChunkAttempt(): string {
-  return randomBytes(4).toString("base64url");
-}
-
-/** The object one chunk attempt writes. */
-function chunkObjectUri(
-  prefix: string,
-  chunkIndex: number,
-  attempt: string,
-  format: DistributedFormat,
-): string {
-  const ext = format === "png-sequence" ? ".tar.gz" : formatExtension(format);
-  return `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${attempt}${ext}`;
-}
-
-/** Refuses, before any work, a prefix under which a render would later write a name longer than GCS allows. */
-function assertPrefixFitsNames(prefix: string, format: DistributedFormat): void {
-  const { key } = parseGcsUri(chunkObjectUri(prefix, 0, newChunkAttempt(), format));
-  const longest = Buffer.byteLength(key);
-  if (longest <= GCS_MAX_NAME_BYTES) return;
-  const error = new Error(
-    `[server] PlanOutputGcsPrefix is too long: a render writes names of ${longest} bytes under it; GCS allows ${GCS_MAX_NAME_BYTES}`,
-  );
-  error.name = "GCS_NAME_TOO_LONG";
-  throw error;
 }
 
 async function uploadChunkOutput(

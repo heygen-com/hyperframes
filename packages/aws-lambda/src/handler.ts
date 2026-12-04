@@ -11,7 +11,6 @@
  * primitive → S3 upload → return small JSON result.
  */
 
-import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -20,6 +19,10 @@ import { S3Client } from "@aws-sdk/client-s3";
 import {
   assemble,
   assertChunksShareCaptureMode,
+  assertPrefixFitsObjectKeys,
+  audioObjectUri,
+  chunkObjectUri,
+  newChunkAttempt,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
@@ -475,7 +478,10 @@ async function fetchProject(
 // and manifest-last publication must stay ordered and fail together.
 // fallow-ignore-next-line complexity
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanLambdaResult> {
-  assertPrefixFitsKeys(event.PlanOutputS3Prefix, event.Config.format);
+  assertPrefixFitsObjectKeys(event.PlanOutputS3Prefix, event.Config.format, {
+    field: "PlanOutputS3Prefix",
+    name: "S3_KEY_TOO_LONG",
+  });
   const started = Date.now();
   const config = await planConfig(event, deps);
   const s3 = deps?.s3 ?? getS3Client();
@@ -659,42 +665,6 @@ function chunkStageTimings(result: ChunkResult, setupMs: number, chromeMs: numbe
     encodeStageMs,
     durationMs,
   };
-}
-
-const S3_MAX_KEY_BYTES = 1024;
-
-function newChunkAttempt(): string {
-  return randomBytes(4).toString("base64url");
-}
-
-/** The object one chunk attempt writes; assemble rebuilds it from the chunk's index and attempt. */
-function chunkObjectUri(
-  prefix: string,
-  chunkIndex: number,
-  attempt: string,
-  format: DistributedFormat,
-): string {
-  const ext = format === "png-sequence" ? ".tar.gz" : formatExtension(format);
-  return `${trimTrailingSlash(prefix)}/chunks/${pad(chunkIndex)}-${attempt}${ext}`;
-}
-
-function audioObjectUri(prefix: string): string {
-  return `${trimTrailingSlash(prefix)}/audio/${PLAN_AUDIO_RELATIVE_PATH}`;
-}
-
-/** Refuses, before any work, a prefix under which a render would later write a key longer than S3 allows. */
-function assertPrefixFitsKeys(prefix: string, format: DistributedFormat): void {
-  const longest = Math.max(
-    ...[chunkObjectUri(prefix, 0, newChunkAttempt(), format), audioObjectUri(prefix)].map((uri) =>
-      Buffer.byteLength(parseS3Uri(uri).key),
-    ),
-  );
-  if (longest <= S3_MAX_KEY_BYTES) return;
-  const error = new Error(
-    `[handler] PlanOutputS3Prefix is too long: a render writes keys of ${longest} bytes under it; S3 allows ${S3_MAX_KEY_BYTES}`,
-  );
-  error.name = "S3_KEY_TOO_LONG";
-  throw error;
 }
 
 async function uploadChunkOutput(s3: S3Client, result: ChunkResult, uri: string): Promise<void> {
