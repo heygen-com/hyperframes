@@ -63,6 +63,8 @@ function rateFor(words: Word[], shots: number[], seconds: number): number {
 export const countFor = (words: Word[], shots: number[], seconds: number): number =>
   forSeconds(rateFor(words, shots, seconds), seconds);
 export const mostFor = (seconds: number): number => forSeconds(A_MINUTE.most, seconds);
+export const effectsCounted = (rows: { series?: unknown }[]): number =>
+  rows.filter((r) => !r.series).length + new Set(rows.map((r) => r.series).filter(Boolean)).size;
 export const leastFor = (seconds: number): number => forSeconds(A_MINUTE.least, seconds);
 
 export const needsCutout = (effect: Effect | undefined): boolean =>

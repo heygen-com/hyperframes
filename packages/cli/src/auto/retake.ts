@@ -14,6 +14,8 @@ interface Span {
   end: number;
 }
 
+const EARLIER_S = 0.3;
+
 const overlaps = (a: Span, b: Span) => a.start < b.end - 1e-3 && b.start < a.end - 1e-3;
 
 export const spansOf = (at: string): Span[] =>
@@ -22,29 +24,58 @@ export const spansOf = (at: string): Span[] =>
     return found ? [{ start: Number(found[1]), end: Number(found[2]) }] : [];
   });
 
-/** Rows to try in a gone effect's stead, best first: the pick's other effects for its moment on its seconds, then the
- * plan's spares inside the stretch it leaves free. None is an effect already tried in this video. */
+/** Rows to try in a gone effect's stead, best first: the pick's effects for its moment over the moment's seconds, a
+ * series item's after the rest, then the plan's spares inside the stretch it leaves free. None is an effect already
+ * tried in this video, but for the gone one itself when its moment starts earlier than it did: the words that carry it
+ * were said before it began. */
 export function retakeRows(
-  gone: Span,
+  gone: Span & { effect: string },
   free: Span,
   moments: Moment[],
   spares: JsonObject[],
   tried: Set<string>,
 ): JsonObject[] {
-  const picked: JsonObject[] = moments
-    .filter((m) => !m.series && spansOf(m.at).some((one) => overlaps(one, gone)))
-    .flatMap((m) => m.ids)
-    .map((effect) => ({ effect, start: gone.start, end: gone.end, params: {}, slots: {} }));
+  const picked: JsonObject[] = [...moments]
+    .sort((a, b) => Number(!!a.series) - Number(!!b.series))
+    .flatMap((m) => {
+      const span = spansOf(m.at).find((one) => overlaps(one, gone));
+      if (!span) return [];
+      const start = Math.max(free.start, Math.min(span.start, gone.start));
+      const end = Math.min(free.end, Math.max(span.end, gone.end));
+      const again = start < gone.start - EARLIER_S;
+      return m.ids
+        .filter((id) => !tried.has(id) || (again && id === gone.effect))
+        .map((effect) => ({ effect, start, end, params: {}, slots: {} }));
+    });
   const spared: JsonObject[] = spares
     .filter((s) => Number(s.start) >= free.start - 1e-3 && Number(s.end) <= free.end + 1e-3)
+    .filter((s) => !tried.has(String(s.effect)))
     .map((s) => ({ ...s, params: objectOf(s.params), slots: {} }));
-  const seen = new Set(tried);
+  const seen = new Set<string>();
   return [...picked, ...spared].filter((row) => {
     const id = String(row.effect);
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
   });
+}
+
+/** The row within the effect's own lengths and the free stretch, moved on a tenth at a time off a start whose id is
+ * taken (an id is its start), or null when it cannot fit. */
+export function fittedRow(
+  row: JsonObject,
+  lengths: { min: number; max: number },
+  free: Span,
+  taken: Set<string>,
+): JsonObject | null {
+  let start = Number(row.start);
+  for (let k = 0; k < 10 && taken.has(`p${Math.round(start * 10)}`); k += 1) start += 0.1;
+  if (taken.has(`p${Math.round(start * 10)}`)) return null;
+  const end = Math.min(
+    free.end,
+    Math.max(start + lengths.min, Math.min(Number(row.end), start + lengths.max)),
+  );
+  return end - start >= lengths.min - 1e-3 ? { ...row, start, end } : null;
 }
 
 const freeAround = (gone: Span, busy: Span[], seconds: number): Span => ({
@@ -79,11 +110,12 @@ export async function retakesOf(work: Work, goneIds: string[]): Promise<[number,
   const out: [number, string][] = [];
   for (const one of gone) {
     const free = freeAround(one, busy, clip.seconds);
-    for (const row of retakeRows(one, free, moments, spares, tried)) {
-      const effect = effects.get(String(row.effect));
+    for (const asked of retakeRows(one, free, moments, spares, tried)) {
+      const effect = effects.get(String(asked.effect));
       if (!effect || cutOutOf([{ effect }]).length) continue;
-      const p = await placedRow(work, row);
-      if (!p || busy.some((b) => overlaps(b, p)) || parts.flat().some((r) => r.id === p.id))
+      const row = fittedRow(asked, effect, free, new Set(parts.flat().map((r) => r.id)));
+      const p = row && (await placedRow(work, row));
+      if (!row || !p || busy.some((b) => overlaps(b, p)) || parts.flat().some((r) => r.id === p.id))
         continue;
       const k = parts.length + 1;
       await work.write(`auto-plan-${k}.json`, [row]);

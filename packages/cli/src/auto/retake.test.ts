@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { JsonObject } from "./json.js";
-import { retakeRows, spansOf } from "./retake.js";
+import { fittedRow, retakeRows, spansOf } from "./retake.js";
 
 const moments = [
   {
@@ -29,9 +29,9 @@ it("reads a moment's seconds, one span or several", () => {
   ]);
 });
 
-it("tries the pick's other effects for the gone moment first, then the plan's spares in the free stretch", () => {
+it("tries the pick's other effects over the moment's seconds first, then the plan's spares in the free stretch", () => {
   const rows = retakeRows(
-    { start: 35.6, end: 39.3 },
+    { effect: "purple-label-chips", start: 35.6, end: 39.3 },
     { start: 30.8, end: 43.6 },
     moments,
     spares,
@@ -47,13 +47,42 @@ it("tries the pick's other effects for the gone moment first, then the plan's sp
   expect(rows[2]).toMatchObject({ start: 31.3, end: 34, params: { from: "morning" } });
 });
 
-it("never takes a series item's effects or one already tried in the video", () => {
+it("tries a series item's effects after the rest, and never one already tried", () => {
   const rows = retakeRows(
-    { start: 21.5, end: 24 },
+    { effect: "tilted-question", start: 21.5, end: 24 },
     { start: 21.5, end: 26 },
     moments,
     spares,
-    new Set(["typed-receipt"]),
+    new Set(["tilted-question"]),
   );
-  expect(rows).toEqual([]);
+  expect(rows).toEqual([
+    { effect: "numbered-action-cards", start: 21.5, end: 24, params: {}, slots: {} },
+  ]);
+});
+
+it("tries the gone effect again from its moment's start when it began after the words that carry it", () => {
+  const follow = [
+    { at: "39.3-44.6", says: "follow along", ids: ["follow-pill", "calendar-sticker"] },
+  ];
+  const rows = retakeRows(
+    { effect: "follow-pill", start: 40.2, end: 43.8 },
+    { start: 35, end: 44.9 },
+    follow,
+    [],
+    new Set(["follow-pill"]),
+  );
+  expect(rows.map((r) => [r.effect, r.start, r.end])).toEqual([
+    ["follow-pill", 39.3, 44.6],
+    ["calendar-sticker", 39.3, 44.6],
+  ]);
+});
+
+it("moves a row off a taken start and keeps it within the effect's lengths and the free stretch", () => {
+  const row = { effect: "calendar-sticker", start: 40.2, end: 44.6 };
+  const free = { start: 35, end: 44.9 };
+  expect(fittedRow(row, { min: 2, max: 4 }, free, new Set(["p402"]))).toMatchObject({
+    end: expect.closeTo(44.3, 5),
+    start: expect.closeTo(40.3, 5),
+  });
+  expect(fittedRow(row, { min: 2, max: 4 }, { start: 35, end: 41.5 }, new Set())).toBeNull();
 });

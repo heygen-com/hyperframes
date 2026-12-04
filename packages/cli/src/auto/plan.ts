@@ -3,7 +3,7 @@
 // is refused with the reason, for the plan to be asked again.
 import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
-import { mostFor } from "./count.js";
+import { effectsCounted, mostFor } from "./count.js";
 import { onGrid } from "./grid.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import type { Word } from "./words.js";
@@ -163,7 +163,7 @@ export function fewest(
   said: string[],
 ): JsonObject[] {
   const rows = [...given];
-  while (rows.length > most) {
+  while (effectsCounted(rows) > most) {
     const room = (k: number) =>
       Number(rows[k]!.start) -
       Number(rows[k - 1]?.end ?? -9) +
@@ -209,8 +209,10 @@ export const cutOutOf = <T extends { effect: Effect }>(made: T[]): T[] =>
 export function mixed(made: Placed[], seconds: number): string[] {
   const wrong: string[] = [];
   const most = mostFor(seconds);
-  if (made.length > most)
-    wrong.push(`a clip of ${seconds} s takes at most ${most} effects; ${made.length} were given`);
+  if (effectsCounted(made) > most)
+    wrong.push(
+      `a clip of ${seconds} s takes at most ${most} effects, a series counting as one; ${effectsCounted(made)} were given`,
+    );
   made.forEach((each, k) => {
     const before = made[k - 1];
     if (before && each.start < before.end - 1e-3)
