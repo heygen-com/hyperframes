@@ -34,6 +34,9 @@ const FILES: readonly PinnedFile[] = [
   },
 ];
 
+export const openCvFiles = (): { path: string; bytes: number }[] =>
+  FILES.map((file) => ({ path: join(OPENCV_DIR, file.name), bytes: file.bytes }));
+
 /** The parts of the OpenCV API the measuring tools use. */
 export interface Mat {
   rows: number;

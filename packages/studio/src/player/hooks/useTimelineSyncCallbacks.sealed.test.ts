@@ -58,6 +58,24 @@ function processWith(
   };
 }
 
+/** The kinds of the requests Studio sends the frame, for `wrapHandedOverPort`. */
+function requestKinds() {
+  const kinds: unknown[] = [];
+  const wrapHandedOverPort = (port: MessagePort) => {
+    const end = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      postMessage(request: { kind?: unknown }) {
+        kinds.push(request.kind);
+        port.postMessage(request);
+      },
+      close: () => port.close(),
+    };
+    port.onmessage = (event) => end.onmessage?.(event);
+    return end as unknown as MessagePort;
+  };
+  return { kinds, wrapHandedOverPort };
+}
+
 const boxClip = {
   id: "box",
   label: "box",
@@ -510,3 +528,83 @@ it.each(["unsealed", "sealed"])(
     expect(rows).toEqual(["intro@2+10"]);
   },
 );
+
+it("reads the frame's document at most twice for a burst of timeline messages, and lands the last one", async () => {
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const { kinds, wrapHandedOverPort } = requestKinds();
+  const { sync, process } = processWith(sealedPreviewFrame({ wrapHandedOverPort }).iframe);
+
+  for (let duration = 1; duration <= 20; duration += 1)
+    process({ clips: [{ ...boxClip, duration }], durationInFrames: 600 });
+
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(20));
+  expect(kinds.filter((kind) => kind === "document-markup").length).toBeLessThanOrEqual(2);
+});
+
+it("reads timeline messages spaced through a scrub about once a window, the newest last, and a lone one at once", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const { kinds, wrapHandedOverPort } = requestKinds();
+  const { sync, process } = processWith(sealedPreviewFrame({ wrapHandedOverPort }).iframe);
+  const copies = () => kinds.filter((kind) => kind === "document-markup").length;
+  const send = (duration: number) =>
+    process({ clips: [{ ...boxClip, duration }], durationInFrames: 600 });
+
+  send(1);
+  await vi.waitFor(() => expect(copies()).toBe(1));
+  for (let duration = 2; duration <= 12; duration += 1) {
+    await vi.advanceTimersByTimeAsync(30);
+    send(duration);
+  }
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.duration).toBe(12));
+  // 11 messages over 330 ms: the lone first, then one read per 200 ms window.
+  expect(copies()).toBe(3);
+});
+
+it("drops a read that waited out a scrub when the frame reloads before it starts", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const sealed = sealedPreviewFrame();
+  const { sync, process, load } = processWith(sealed.iframe);
+
+  process({ clips: [boxClip], durationInFrames: 600 });
+  await vi.waitFor(() => expect(sync).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(30);
+  process({ clips: [{ ...boxClip, duration: 7 }], durationInFrames: 600 });
+  sealed.reload();
+  load();
+  await vi.advanceTimersByTimeAsync(300);
+  await previewDocumentCopy(sealed.iframe);
+  await previewClipParents(sealed.iframe);
+
+  expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).not.toContain(7);
+});
+
+// fails without the fix: messages every 80 ms never left the 200 ms window quiet, so no read after the first ran.
+it("still reads the newest timeline while messages keep coming faster than the window", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="0" data-duration="2"></div>
+  </div>`;
+  const sealed = sealedPreviewFrame();
+  const { sync, process } = processWith(sealed.iframe, adapterOf(2));
+
+  process({ clips: [boxClip], durationInFrames: 600 });
+  await vi.waitFor(() => expect(sync).toHaveBeenCalled());
+  for (let i = 0; i < 12; i++) {
+    await vi.advanceTimersByTimeAsync(80);
+    process({ clips: [{ ...boxClip, duration: 7 }], durationInFrames: 600 });
+  }
+  await vi.advanceTimersByTimeAsync(20);
+
+  expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).toContain(7);
+});

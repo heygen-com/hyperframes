@@ -12,6 +12,9 @@ Choose one installation method per agent. Plugins receive updates through the
 agent's plugin manager. [Standalone skills](/guides/skills) remain available for
 OpenCode and other agents, or when you prefer the smaller core-only install.
 
+Prefer an app to a terminal? [The HyperFrames Studio app](https://hyperframes.studio/studio) installs Claude Code, Codex
+and other agents for you, with the HyperFrames skills built in.
+
 | Agent | Installation route |
 | --- | --- |
 | Claude Code | HyperFrames' GitHub marketplace |
@@ -22,7 +25,7 @@ OpenCode and other agents, or when you prefer the smaller core-only install.
 | Codex | Use your existing HyperFrames plugin; directory updates are published separately |
 | OpenCode | Use standalone skills |
 
-You need Node.js 22+ and npm for the local CLI, plus FFmpeg for rendering.
+You need Node.js 22.19+ and npm for the local CLI, plus FFmpeg for rendering.
 Install on each machine you use; a plugin does not synchronize your machines.
 
 ## Claude Code
@@ -35,7 +38,17 @@ claude plugin install hyperframes@hyperframes
 claude plugin details hyperframes
 ```
 
+Inside a Claude Code session, the same two steps are slash commands:
+
+```text
+/plugin marketplace add heygen-com/hyperframes
+/plugin install hyperframes@hyperframes
+```
+
 The inventory should include `hyperframes`, `hyperframes-cli`, and `media-use`.
+`/plugin` may say the packages the plugin lists were not installed, because its
+`bun.lock` lists more than one workspace. That is expected: the plugin's scripts use
+only Node's built-in modules, and a check in CI keeps it that way.
 Start a new session or run `/reload-plugins`, then try:
 
 ```text
