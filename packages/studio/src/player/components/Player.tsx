@@ -2,31 +2,32 @@ import { buildProjectApiPath } from "../../utils/projectRouting";
 import { forwardRef, useEffect, useRef, useState } from "react";
 import { installAcceleratedCanvasTracker } from "@hyperframes/core/page-motion-blur";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { HyperframesLoader } from "../../components/ui";
+import { PreviewFailed } from "./PreviewFailed";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
 import {
   clearFrameRef,
+  DEFAULT_PREVIEW_ERROR,
   enableInteractiveIframe,
+  expectTicketedPage,
   handFrameToRef,
   hideWhileLoading,
-  staleTokenSwap,
+  type PreviewFailure,
+  previewPath,
+  TOKEN_OR_TICKET_TIMED_OUT,
 } from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import {
   type DocumentTicket,
+  documentTicketMissing,
   fetchDocumentTicket,
   previewUnderFrameToken,
   underCurrentFrameToken,
   underDocumentTicket,
 } from "../lib/frameToken";
-import {
-  expectPreviewDocument,
-  retirePreviewEditingClient,
-  watchStudioNavigations,
-} from "../lib/previewChannel";
+import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 // Importing "@hyperframes/player" registers a class extending HTMLElement at
 // module load, which throws under SSR, hence the dynamic import behind a
@@ -65,6 +66,8 @@ interface PlayerProps {
   sandboxOrigin?: "opaque";
 }
 
+type AttemptRole = "first" | "retry" | "background";
+
 interface HyperframesPlayerElement extends HTMLElement {
   iframeElement: HTMLIFrameElement;
   ready?: boolean;
@@ -86,7 +89,6 @@ function getShaderTransitionLoading(event: Event): boolean | null {
 
 const COMPOSITION_LOADING_OVERLAY_DELAY_MS = 400;
 const PREVIEW_BOOT_DEADLINE_MS = 5000;
-const DEFAULT_PREVIEW_ERROR = "The composition preview did not become ready.";
 
 export function shouldShowCompositionLoadingOverlay(compositionLoading: boolean): boolean {
   return compositionLoading;
@@ -101,25 +103,6 @@ export function readPreviewErrorMessage(event: Event): string {
 
 const studioDraws = (wait: boolean, loadingUi: PlayerProps["loadingUi"]) =>
   wait && loadingUi !== "host";
-
-async function playerSrc(
-  previewSource: string,
-  opaque: boolean,
-  onStale: (fresh: string) => void,
-): Promise<string> {
-  const url = new URL(previewSource, window.location.origin);
-  applyPreviewVariablesToUrl(url);
-  const src = url.pathname + url.search;
-  return opaque ? previewUnderFrameToken(src, onStale) : src;
-}
-
-function expectTicketedPage(
-  iframe: HTMLIFrameElement,
-  sealed: boolean,
-  ticket: DocumentTicket | null,
-): void {
-  if (sealed) expectPreviewDocument(iframe, ticket?.secret ?? null);
-}
 
 const runtimeBootedIn = (iframe: HTMLIFrameElement) =>
   (iframe.contentWindow as IframeWindow | null)?.__playerReady === true;
@@ -176,6 +159,11 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const [painted, setPainted] = useState(false);
     const [compositionOverlayDeferred, setCompositionOverlayDeferred] = useState(true);
     const [previewError, setPreviewError] = useState<string | null>(null);
+    const failPreview = (message: string, cause = message) => {
+      onPreviewErrorRef.current?.(cause);
+      setPreviewError(message);
+      setCompositionLoading(false);
+    };
 
     // eslint-disable-next-line no-restricted-syntax
     useEffect(() => {
@@ -200,224 +188,230 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       // The Studio server puts the runtime in every page it answers a project preview frame with; a direct URL may be any page.
       const carriesRuntime = !directUrl;
 
-      let canceled = false;
-      let cleanup: (() => void) | undefined;
-      let replacement: (() => void) | null = null;
-
       const opaque = host.sandboxOrigin === "opaque";
+      const reads = new AbortController();
+      const plainSrc = previewPath(previewSource);
+      // The attempt whose callbacks count, the player showing, and the one loading to take its place.
+      let current = 0;
+      let shown: { iframe: HTMLIFrameElement; unmount: () => void } | null = null;
+      let candidate: (() => void) | null = null;
+      let knownSrc: string | null = null;
+      const isCurrent = (id: number) => id === current && !reads.signal.aborted;
+      const retireCandidate = () => {
+        candidate?.();
+        candidate = null;
+      };
 
-      const swap = staleTokenSwap(() => canceled);
-      const source = playerSrc(previewSource, opaque, swap.onStale);
-      const ticketed = opaque ? fetchDocumentTicket(previewSource) : null;
+      const fail = (id: number, role: AttemptRole, failure: PreviewFailure) => {
+        if (isCurrent(id) && role !== "background") failPreview(failure.message, failure.cause);
+      };
+      const settle = (
+        id: number,
+        role: AttemptRole,
+        read: string | null,
+        ticket: DocumentTicket | null,
+        decorate: (src: string) => string,
+      ) => {
+        if (!isCurrent(id)) return;
+        if (read === null || (opaque && documentTicketMissing(read, ticket)))
+          return fail(id, role, TOKEN_OR_TICKET_TIMED_OUT);
+        knownSrc = read;
+        mount(id, role, decorate(read), ticket);
+      };
+      const begin = (
+        role: AttemptRole,
+        read: string | Promise<string | null>,
+        decorate = (src: string) => src,
+      ): number => {
+        const id = ++current;
+        retireCandidate();
+        if (typeof read === "string" && !opaque) settle(id, role, read, null, decorate);
+        else {
+          const ticket = opaque ? fetchDocumentTicket(plainSrc, reads.signal) : null;
+          void Promise.all([read, ticket]).then(([src, t]) => settle(id, role, src, t, decorate));
+        }
+        return id;
+      };
 
-      void Promise.all([loadPlayerModule(), source, ticketed]).then((opened) => {
-        const [, primed, firstTicket] = opened;
-        if (canceled) return;
-        let shownIframe: HTMLIFrameElement | null = null;
-        // A new player loads beside the shown one and takes its place once loaded, as a shadow reload does.
-        let remounts = 0;
-        const remount = async (src: string, retrying = false) => {
-          const asked = ++remounts;
-          const ticket = opaque ? await fetchDocumentTicket(src) : null;
-          if (canceled || asked !== remounts) return;
-          replacement?.();
-          replacement = null;
-          const retired = { iframe: shownIframe, unmount: cleanup };
-          let promoted = false;
-          const unmount = mount(src, ticket, retrying, (live, nextUnmount) => {
-            promoted = true;
-            retired.unmount?.();
-            cleanup = nextUnmount;
-            replacement = null;
-            shownIframe = live;
-            if (retired.iframe) announcePreviewPromoted({ retired: retired.iframe, live });
+      const retryPreview = () => {
+        retryCountRef.current += 1;
+        const attempt = retryCountRef.current;
+        setPreviewError(null);
+        setCompositionLoading(true);
+        const from = knownSrc ?? plainSrc;
+        begin("retry", opaque ? underCurrentFrameToken(from, reads.signal) : from, (src) => {
+          const retryUrl = new URL(src, window.location.origin);
+          retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
+          return retryUrl.pathname + retryUrl.search;
+        });
+      };
+      retryPreviewRef.current = retryPreview;
+
+      const mount = (id: number, role: AttemptRole, src: string, ticket: DocumentTicket | null) => {
+        const asCandidate = shown !== null;
+        // Create the web component imperatively to avoid JSX custom-element typing.
+        const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
+        const iframe = player.iframeElement;
+        const isShown = () => shown?.iframe === iframe;
+        const stopWatchingLoads = watchStudioNavigations(iframe);
+        expectTicketedPage(iframe, opaque, ticket);
+        const preventToggle = (e: Event) => e.stopImmediatePropagation();
+        const handleShaderTransitionState = (event: Event) => {
+          const loading = getShaderTransitionLoading(event);
+          if (loading !== null && isShown()) setShaderTransitionLoading(loading);
+        };
+        let loadedDocument: Document | null = null;
+        let assetPoll: ReturnType<typeof setInterval> | null = null;
+        const promote = () => {
+          const retired = shown;
+          shown = { iframe, unmount };
+          candidate = null;
+          hideWhileLoading(player, false);
+          handFrameToRef(ref, iframe);
+          retired?.unmount();
+          if (retired) announcePreviewPromoted({ retired: retired.iframe, live: iframe });
+          handleLoad();
+          if (player.painted) handlePainted();
+        };
+        const handleReady = () => {
+          if (!isCurrent(id) && !isShown()) return;
+          if (!isShown()) promote();
+          setPreviewError(null);
+          setCompositionLoading(false);
+          if (iframe.contentDocument && runtimeBootedIn(iframe)) handleLoad();
+        };
+        const handlePainted = () => {
+          if (!isShown()) return;
+          setPainted(true);
+          onPainted?.({ iframe, startedAt: loadStartedAtRef.current, loadId: loadIdRef.current });
+        };
+        const handleError = (event: Event) => {
+          const failure = { message: readPreviewErrorMessage(event) };
+          if (isShown()) return failPreview(failure.message);
+          if (candidate === unmount) candidate = null;
+          unmount();
+          fail(id, role, failure);
+        };
+        let connecting = false;
+        const isPreNavigationBlankLoad = () =>
+          connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
+        const handleLoad = () => {
+          if (isPreNavigationBlankLoad() || !isShown()) return;
+          const doc = iframe.contentDocument;
+          if (doc && doc === loadedDocument) return;
+          loadedDocument = doc;
+          loadCountRef.current++;
+          setLoaded(true);
+          setPreviewError(null);
+          setShaderTransitionLoading(false);
+          setCompositionLoading(!player.ready);
+          setPainted(Boolean(player.painted));
+          // Reveal animation on reload (hot-reload, composition switch)
+          if (loadCountRef.current > 1) {
+            container.classList.remove("preview-revealing");
+            void container.offsetWidth;
+            container.classList.add("preview-revealing");
+            const onEnd = () => container.classList.remove("preview-revealing");
+            container.addEventListener("animationend", onEnd, { once: true });
+          }
+          onLoadRef.current();
+          announcePreviewDocumentLoaded(iframe);
+
+          // The media overlay stays up until every <video>/<audio> and Lottie asset can play, for at most 10 s.
+          // A later load skips it: its assets are cached, and the overlay would only flash.
+          if (assetPollRef.current) clearInterval(assetPollRef.current);
+          assetPollRef.current = null;
+          const load = loadCountRef.current;
+          waitForPreviewAssets(iframe, {
+            refresh: load > 1,
+            pollRef: assetPollRef,
+            isCurrent: () => loadCountRef.current === load && isShown(),
+            setLoading: setAssetsLoading,
           });
-          if (!promoted) replacement = unmount;
+          assetPoll = assetPollRef.current;
         };
-        const mount = (
-          src: string,
-          ticket: DocumentTicket | null,
-          retrying: boolean,
-          takeOver?: (live: HTMLIFrameElement, unmount: () => void) => void,
-        ): (() => void) => {
-          // Create the web component imperatively to avoid JSX custom-element typing.
-          const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
-          const retryPreview = () => {
-            retryCountRef.current += 1;
-            const attempt = retryCountRef.current;
-            setPreviewError(null);
-            setCompositionLoading(true);
-            const load = (current: string) => {
-              const retryUrl = new URL(current, window.location.origin);
-              retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
-              void remount(retryUrl.pathname + retryUrl.search, true);
-            };
-            const askAgain = () => underCurrentFrameToken(swap.src(primed));
-            swap.retry(primed, load, opaque ? askAgain : undefined);
-          };
-          retryPreviewRef.current = retryPreview;
-          const iframe = player.iframeElement;
-          const stopWatchingLoads = watchStudioNavigations(iframe);
-          expectTicketedPage(iframe, opaque, ticket);
-          const preventToggle = (e: Event) => e.stopImmediatePropagation();
-          const handleShaderTransitionState = (event: Event) => {
-            const loading = getShaderTransitionLoading(event);
-            if (loading !== null) setShaderTransitionLoading(loading);
-          };
-          let loadedDocument: Document | null = null;
-          const handleReady = () => {
-            setPreviewError(null);
-            setCompositionLoading(false);
-            if (iframe.contentDocument && runtimeBootedIn(iframe)) handleLoad();
-          };
-          const handlePainted = () => {
-            setPainted(true);
-            onPainted?.({ iframe, startedAt: loadStartedAtRef.current, loadId: loadIdRef.current });
-          };
-          const handleError = (event: Event) => {
-            const message = readPreviewErrorMessage(event);
-            onPreviewErrorRef.current?.(message);
-            setPreviewError(message);
-            setCompositionLoading(false);
-          };
-          let connecting = false;
-          const isPreNavigationBlankLoad = () =>
-            connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
-          let takeOverOnLoad: (() => void) | undefined;
-          const handleLoad = () => {
-            if (isPreNavigationBlankLoad()) return;
-            const promote = takeOverOnLoad;
-            takeOverOnLoad = undefined;
-            promote?.();
-            const doc = iframe.contentDocument;
-            if (doc && doc === loadedDocument) return;
-            loadedDocument = doc;
-            loadCountRef.current++;
-            setLoaded(true);
-            setPreviewError(null);
-            setShaderTransitionLoading(false);
-            setCompositionLoading(!player.ready);
-            setPainted(Boolean(player.painted));
-            // Reveal animation on reload (hot-reload, composition switch)
-            if (loadCountRef.current > 1) {
-              container.classList.remove("preview-revealing");
-              void container.offsetWidth;
-              container.classList.add("preview-revealing");
-              const onEnd = () => container.classList.remove("preview-revealing");
-              container.addEventListener("animationend", onEnd, { once: true });
-            }
-            onLoadRef.current();
-            announcePreviewDocumentLoaded(iframe);
 
-            // Show a loading overlay until every `<video>`/`<audio>` and Lottie
-            // asset is ready. Without this users can click play before audio has
-            // buffered — the runtime is resilient (queued play() resolves once
-            // data arrives), but the overlay communicates why the first frame
-            // or first audio beat may lag.
-            //
-            // Skip the overlay on subsequent loads (content refreshes via
-            // refreshPlayer). The browser has already cached the assets from
-            // the first load, so they resolve near-instantly and the overlay
-            // just creates a disruptive flash.
-            //
-            // Poll with a 10 s safety cap (100 ticks × 100 ms). If the cap
-            // trips we hide the overlay so the UI doesn't appear stuck forever,
-            // but we log a debug warning so the case is diagnosable — a long
-            // cold video or a broken asset can legitimately exceed 10 s on a
-            // slow network.
-            if (assetPollRef.current) clearInterval(assetPollRef.current);
+        const unmount = () => {
+          iframe.removeEventListener("load", handleLoad);
+          player.removeEventListener("click", preventToggle, { capture: true });
+          player.removeEventListener("shadertransitionstate", handleShaderTransitionState);
+          player.removeEventListener("ready", handleReady);
+          player.removeEventListener("painted", handlePainted);
+          player.removeEventListener("error", handleError);
+          if (assetPoll !== null && assetPollRef.current === assetPoll) {
+            clearInterval(assetPoll);
             assetPollRef.current = null;
-            const load = loadCountRef.current;
-            waitForPreviewAssets(iframe, {
-              refresh: load > 1,
-              pollRef: assetPollRef,
-              isCurrent: () => loadCountRef.current === load,
-              setLoading: setAssetsLoading,
-            });
-          };
-
-          const unmount = () => {
-            iframe.removeEventListener("load", handleLoad);
-            player.removeEventListener("click", preventToggle, { capture: true });
-            player.removeEventListener("shadertransitionstate", handleShaderTransitionState);
-            player.removeEventListener("ready", handleReady);
-            player.removeEventListener("painted", handlePainted);
-            player.removeEventListener("error", handleError);
-            if (assetPollRef.current) clearInterval(assetPollRef.current);
-            assetPollRef.current = null;
-            retirePreviewEditingClient(iframe);
-            stopWatchingLoads();
-            // `remove()` rather than `container.removeChild(player)`: by the time
-            // this cleanup runs the element may already be detached — React can
-            // re-render the container, a crossfade refresh can swap it, or a
-            // translation/extension can reparent it. `removeChild` then throws
-            // NotFoundError, which the error boundary turns into a full-screen
-            // "Something went wrong". `remove()` is a no-op when already detached.
-            player.remove();
-            if (retryPreviewRef.current === retryPreview) retryPreviewRef.current = null;
-            clearFrameRef(ref, iframe);
-          };
-          takeOverOnLoad =
-            takeOver &&
-            (() => {
-              hideWhileLoading(player, false);
-              handFrameToRef(ref, iframe);
-              takeOver(iframe, unmount);
-            });
-
-          // Attach lifecycle listeners before assigning src or connecting the
-          // custom element. A warm local iframe can otherwise finish before
-          // Studio observes its load and never initialize the timeline.
-          iframe.addEventListener("load", handleLoad);
-          player.addEventListener("click", preventToggle, { capture: true });
-          player.addEventListener("shadertransitionstate", handleShaderTransitionState);
-          player.addEventListener("ready", handleReady);
-          player.addEventListener("painted", handlePainted);
-          player.addEventListener("error", handleError);
-
-          // Sealed before the ref (useTimelinePlayer's bridge) sees the frame, never unsealed: a host may seal it too.
-          if (opaque) player.toggleAttribute("sandbox-origin", true);
-          if (opaque && carriesRuntime) player.toggleAttribute("src-carries-runtime", true);
-          if (!takeOver) {
-            shownIframe = iframe;
-            handFrameToRef(ref, iframe);
           }
-
-          player.setAttribute("shader-capture-scale", "1");
-          player.setAttribute("shader-loading", "player");
-          player.setAttribute("low-power-idle", "");
-          player.toggleAttribute("no-load-timeout", noLoadTimeout === true && !retrying);
-          player.setAttribute("width", String(portrait ? 1080 : 1920));
-          player.setAttribute("height", String(portrait ? 1920 : 1080));
-          player.style.width = "100%";
-          player.style.height = "100%";
-          player.style.display = "block";
-          player.style.background = "transparent";
-          loadStartedAtRef.current = performance.now();
-          loadIdRef.current += 1;
-          player.setAttribute("src", underDocumentTicket(src, ticket));
-          hideWhileLoading(player, !!takeOver);
-          connecting = true;
-          try {
-            container.appendChild(player);
-          } finally {
-            connecting = false;
-          }
-          watchPreviewFrame(iframe);
-
-          enableInteractiveIframe(player);
-          return unmount;
+          retirePreviewEditingClient(iframe);
+          stopWatchingLoads();
+          // `remove()`, not `removeChild`: the element may be detached already, and a throw reaches the error boundary.
+          player.remove();
+          clearFrameRef(ref, iframe);
         };
-        cleanup = mount(swap.src(primed), firstTicket, false);
-        swap.show((fresh) => void remount(fresh));
-      });
+
+        // Attach lifecycle listeners before assigning src or connecting the
+        // custom element. A warm local iframe can otherwise finish before
+        // Studio observes its load and never initialize the timeline.
+        iframe.addEventListener("load", handleLoad);
+        player.addEventListener("click", preventToggle, { capture: true });
+        player.addEventListener("shadertransitionstate", handleShaderTransitionState);
+        player.addEventListener("ready", handleReady);
+        player.addEventListener("painted", handlePainted);
+        player.addEventListener("error", handleError);
+
+        // Sealed before the ref (useTimelinePlayer's bridge) sees the frame, never unsealed: a host may seal it too.
+        if (opaque) player.toggleAttribute("sandbox-origin", true);
+        if (opaque && carriesRuntime) player.toggleAttribute("src-carries-runtime", true);
+        if (asCandidate) candidate = unmount;
+        else {
+          shown = { iframe, unmount };
+          handFrameToRef(ref, iframe);
+        }
+
+        player.setAttribute("shader-capture-scale", "1");
+        player.setAttribute("shader-loading", "player");
+        player.setAttribute("low-power-idle", "");
+        player.toggleAttribute(
+          "no-load-timeout",
+          noLoadTimeout === true && !asCandidate && role !== "retry",
+        );
+        player.setAttribute("width", String(portrait ? 1080 : 1920));
+        player.setAttribute("height", String(portrait ? 1920 : 1080));
+        player.style.width = "100%";
+        player.style.height = "100%";
+        player.style.display = "block";
+        player.style.background = "transparent";
+        loadStartedAtRef.current = performance.now();
+        loadIdRef.current += 1;
+        player.setAttribute("src", underDocumentTicket(src, ticket));
+        hideWhileLoading(player, asCandidate);
+        connecting = true;
+        try {
+          container.appendChild(player);
+        } finally {
+          connecting = false;
+        }
+        watchPreviewFrame(iframe);
+
+        enableInteractiveIframe(player);
+      };
+
+      let firstId = 0;
+      const onStale = (fresh: string) => {
+        if (isCurrent(firstId)) begin("background", Promise.resolve(fresh));
+      };
+      const first = opaque ? previewUnderFrameToken(plainSrc, onStale, reads.signal) : plainSrc;
+      firstId = begin(
+        "first",
+        loadPlayerModule().then(() => first),
+      );
 
       return () => {
-        canceled = true;
-        replacement?.();
-        replacement = null;
-        cleanup?.();
-        cleanup = undefined;
+        reads.abort();
+        retryPreviewRef.current = null;
+        retireCandidate();
+        shown?.unmount();
+        shown = null;
       };
     });
 
@@ -570,23 +564,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           </div>
         )}
         {previewError && (
-          <div
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/90 px-6 text-center"
-            data-hyperframes-ignore=""
-            data-testid="composition-preview-error"
-          >
-            <div className="max-w-sm">
-              <p className="text-sm font-semibold text-white">Preview failed to load</p>
-              <p className="mt-1 text-xs text-neutral-400">{previewError}</p>
-              <button
-                type="button"
-                className="mt-4 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
-                onClick={() => retryPreviewRef.current?.()}
-              >
-                Retry preview
-              </button>
-            </div>
-          </div>
+          <PreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
         )}
       </div>
     );

@@ -1,5 +1,11 @@
+// @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { FRAME_TOKEN_DEADLINE_MS, previewUnderFrameToken, primeFrameToken } from "./frameToken";
+import {
+  FRAME_TOKEN_DEADLINE_MS,
+  fetchDocumentTicket,
+  previewUnderFrameToken,
+  primeFrameToken,
+} from "./frameToken";
 
 const PRIMED = "P".repeat(43);
 const CURRENT = "C".repeat(43);
@@ -80,14 +86,75 @@ it("hands back the path under the current token when a primed one is stale, and 
 });
 
 // fails without the fix: a token lookup that never answered left the preview waiting forever.
-it("gives up on a token lookup that never answers at the deadline, and loads the preview without one", async () => {
+it("gives up on a token lookup that never answers at the deadline, and hands back no path without a token", async () => {
   vi.useFakeTimers();
   try {
     answer("pending");
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
     await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
-    await expect(loaded).resolves.toBe("/api/projects/demo/preview");
+    await expect(loaded).resolves.toBeNull();
   } finally {
     vi.useRealTimers();
   }
+});
+
+const answerInTurn = (tokens: unknown[]) =>
+  vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(
+      async () => ({ ok: true, json: async () => ({ token: tokens.shift() }) }) as Response,
+    );
+
+// fails without the fix: an empty token in a 200 answer ended the lookup, though the next answer had a usable one.
+it("asks again past an answer without a usable token, and loads under the next one that is", async () => {
+  vi.useFakeTimers();
+  try {
+    answerInTurn(["", "short", CURRENT]);
+    const loaded = previewUnderFrameToken("/api/projects/demo/preview");
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await expect(loaded).resolves.toBe(`/api/projects/demo/preview/~${CURRENT}`);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a token outside the server's 43-character form went into the preview address.
+it("never puts a token outside the server's form into the address", async () => {
+  vi.useFakeTimers();
+  try {
+    answerInTurn(Array.from({ length: 10 }, () => "not/a token"));
+    const loaded = previewUnderFrameToken("/api/projects/demo/preview");
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await expect(loaded).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: any non-empty ticket ended the lookup, so a page loaded on a ticket the server never minted.
+it("asks again past a ticket outside the server's form, and takes the next one that is", async () => {
+  vi.useFakeTimers();
+  try {
+    const answers = [
+      { ticket: "t", secret: "s" },
+      { ticket: PRIMED, secret: CURRENT },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => ({ ok: true, json: async () => answers.shift() ?? null }) as Response,
+    );
+    const ticket = fetchDocumentTicket("/api/projects/demo/preview");
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await expect(ticket).resolves.toEqual({ ticket: PRIMED, secret: CURRENT });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a host-primed token outside the server's form went into the preview address.
+it("never loads under a primed token outside the server's form", async () => {
+  answer(CURRENT);
+  primeFrameToken({ projectId: "demo", token: "short" });
+  await expect(previewUnderFrameToken("/api/projects/demo/preview")).resolves.toBe(
+    `/api/projects/demo/preview/~${CURRENT}`,
+  );
 });
