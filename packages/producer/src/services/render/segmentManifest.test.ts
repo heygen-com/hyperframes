@@ -190,6 +190,7 @@ describe("computeSegmentPlanHash", () => {
       HF_DE_PARALLEL_STALL_MS: "a time limit",
       PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS: "a time limit",
       HYPERFRAMES_COMPILE_TIMEOUT_MS: "a time limit",
+      HF_POST_SEEK_SETTLE_MS: "a time limit",
       HF_DE_BATCH: "how many drawElement frames go in one batch",
       HF_DE_PARALLEL_STREAM:
         "how drawElement frames spread across workers; segments and chunks record their mode",
