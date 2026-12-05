@@ -16,6 +16,7 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "COMPILE_TIMEOUT",
   "COMPOSITION_SCRIPT_FAILED",
   "COMPOSITION_SETUP_REJECTED",
+  "PAGE_ASSET_NOT_READY",
   "RENDER_BLOCKED",
 ]);
 
@@ -30,7 +31,7 @@ export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean
     if (setupPassedEarlier) seen.code = undefined;
   }
   if (found && !setupPassedEarlier && error instanceof Error && !("code" in error && error.code)) {
-    Object.assign(error, { code: SETUP_REJECTED });
+    Object.assign(error, { code: SETUP_REJECTED, owner: "user", retryable: false });
   }
   return error;
 }

@@ -2109,6 +2109,14 @@ export class CompositionSetupError extends Error {
     super(message);
     this.name = "CompositionSetupError";
   }
+
+  get owner(): "user" | undefined {
+    return this.code ? "user" : undefined;
+  }
+
+  get retryable(): false | undefined {
+    return this.code ? false : undefined;
+  }
 }
 
 /**
@@ -2850,6 +2858,9 @@ function recordReadiness(session: CaptureSession, warnings: readonly CaptureWarn
 
 /** Thrown when a font or picture has not settled by the ready limit: the video could silently lack it. */
 export class PageNotReadyError extends Error {
+  readonly code = "PAGE_ASSET_NOT_READY" as const;
+  readonly retryable = true as const;
+
   constructor(what: "font" | "picture", name?: string) {
     const named = terminalText(name ?? "")
       .trim()
