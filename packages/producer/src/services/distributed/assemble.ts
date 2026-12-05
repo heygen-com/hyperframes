@@ -238,7 +238,6 @@ export async function assemble(
   };
 }
 
-/** Frames captured in different modes do not match, so one output never joins them. */
 /** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
 export function assertAssembleMayStart(options?: {
   abortSignal?: AbortSignal;
