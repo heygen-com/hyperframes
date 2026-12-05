@@ -1,4 +1,4 @@
-import en from "./locales/en.json";
+import en from "./locales/en";
 import zhCN from "./locales/zh-CN.json";
 import zhTW from "./locales/zh-TW.json";
 import ja from "./locales/ja.json";

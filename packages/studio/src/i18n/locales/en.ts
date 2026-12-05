@@ -1,4 +1,4 @@
-{
+const en = {
   "language.select": "Language",
   "common.cancel": "Cancel",
   "common.retry": "Retry",
@@ -15,7 +15,8 @@
   "header.capturing": "Capturing…",
   "header.capture": "Capture",
   "header.inspector": "Inspector",
-  "header.ffmpegMissing": "FFmpeg is not installed. Opens the Renders panel with the install command.",
+  "header.ffmpegMissing":
+    "FFmpeg is not installed. Opens the Renders panel with the install command.",
   "header.renderInProgress": "A render is already in progress",
   "header.exportHint": "Render and export this composition",
   "render.rendering": "Rendering…",
@@ -118,7 +119,8 @@
   "timeline.addBeat": "Add beat at playhead",
   "timeline.beatExists": "A beat already exists at the playhead",
   "timeline.hideThumbnails": "Hide thumbnails: labels only",
-  "timeline.showThumbnails": "Show thumbnails: posters stay visible; richer previews appear on interaction",
+  "timeline.showThumbnails":
+    "Show thumbnails: posters stay visible; richer previews appear on interaction",
   "timeline.zoomSelection": "Zoom to selected clips",
   "timeline.selectToZoom": "Select a clip to zoom the timeline",
   "timeline.fitWidth": "Fit timeline to width",
@@ -137,7 +139,8 @@
   "timeline.dropOrDescribe": "Drop media here or describe your video to start",
   "timeline.describe": "Describe your video to start creating",
   "render.format.mp4": "Best for general use. Smallest file, universal playback.",
-  "render.format.mov": "Transparent video. Works in Final Cut Pro, DaVinci Resolve, and most video editors. Large files.",
+  "render.format.mov":
+    "Transparent video. Works in Final Cut Pro, DaVinci Resolve, and most video editors. Large files.",
   "render.format.webm": "Transparent video for web. Smaller than MOV but limited editor support.",
   "render.format.gif": "Animated image for docs and chat. No audio; up to 30 fps.",
   "render.gpu": "Use GPU encoding",
@@ -175,5 +178,7 @@
   "files.newFolder": "New Folder",
   "files.empty": "No files yet.",
   "files.createHint": "No files yet. Use + above to create one.",
-  "files.title": "Files"
-}
+  "files.title": "Files",
+};
+
+export default en;
