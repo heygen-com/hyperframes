@@ -822,6 +822,22 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
+  it("runs neither the plan nor a chunk again after a rejected composition setup, in CDK and SAM", () => {
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const terminalIn = Object.entries(lambdaTasks(definition.States)).flatMap(
+        ([taskName, task]) => {
+          const errors = new Set<string>();
+          collectNonRetryableErrors(task, errors);
+          return errors.has("COMPOSITION_SETUP_REJECTED") ? [taskName] : [];
+        },
+      );
+      expect(terminalIn).toHaveLength(3);
+      expect(terminalIn.some((taskName) => /Chunk/i.test(taskName))).toBe(true);
+      expect(terminalIn.some((taskName) => /Plan/i.test(taskName))).toBe(true);
+      expect(terminalIn.some((taskName) => /Assemble/i.test(taskName))).toBe(false);
+    }
+  });
+
   it("gives Lambda throttles a minutes-long backoff ahead of the catch-all, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       for (const [taskName, task] of Object.entries(lambdaTasks(definition.States))) {
