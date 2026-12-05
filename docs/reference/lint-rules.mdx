@@ -529,6 +529,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Move the `window.__timelines[id] = tl` assignment to the end of the async build callback, after the tweens are added.
 
+### `gsap_timeline_registered_behind_network_fetch`
+
+**Error.** A GSAP timeline is first registered after an awaited `fetch()` or D3 data request, in its promise callback, or in a local helper called from those paths. A slow or failed request can leave the timeline unavailable during preview or render.
+
+**Fix.** Prepare the data before rendering. Build and register the paused timeline synchronously.
+
 ### `gsap_timeline_return_used_as_tween`
 
 **Error.** Code captures the return of `tl.to()`/`tl.from()`/`tl.set()` expecting the tween, but those methods return the timeline itself — so a later `kill()` or overwrite hits the whole timeline.
