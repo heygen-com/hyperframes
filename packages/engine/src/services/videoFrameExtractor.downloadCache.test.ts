@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VideoElement } from "../types.js";
 import { runFfmpeg } from "../utils/runFfmpeg.js";
 
@@ -32,7 +32,13 @@ const { extractAllVideoFrames } = await import("./videoFrameExtractor.js");
 
 describe.skipIf(process.platform === "win32")("extractAllVideoFrames downloaded sources", () => {
   const dir = mkdtempSync(join(tmpdir(), "hf-extract-render-owned-"));
-  const cacheDir = join(dir, "cache");
+  // Each test starts with an empty cache, so a hit or a miss is its own render's.
+  let cacheDir = "";
+  let cacheCount = 0;
+  beforeEach(() => {
+    cacheCount += 1;
+    cacheDir = join(dir, `cache-${cacheCount}`);
+  });
   let red = "";
   let blue = "";
   let green = "";

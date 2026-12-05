@@ -3644,6 +3644,41 @@ describe("SVG draw-on rules", () => {
     expect(finding).toBeUndefined();
   });
 
+  it("gsap_repeated_fromto_without_baseline: leaves a tween whose immediateRender it cannot read", async () => {
+    const shapes = [
+      // the hinted fix written as an expression, in a loop
+      `for (let i = 0; i < 2; i++) {
+        tl.fromTo("#ring", { opacity: i, scale: 1 - i * 0.6 }, { opacity: 1 - i, duration: 0.5, immediateRender: i === 0 }, 5 + i * 5);
+      }`,
+      // a spread of shared options
+      `const later = { immediateRender: false };
+      tl.fromTo("#ring", { opacity: 0, scale: 1 }, { opacity: 1, duration: 0.5 }, 5);
+      tl.fromTo("#ring", { opacity: 1, scale: 0.4 }, { opacity: 0, duration: 0.5, ...later }, 10);`,
+      // a helper's options parameter
+      `function pop(at, opts) {
+        tl.fromTo("#ring", { opacity: 0, scale: 1 }, { opacity: 1, duration: 0.5, ...opts }, at);
+      }
+      pop(5, {});
+      pop(10, { immediateRender: false });`,
+    ];
+    for (const shape of shapes) {
+      const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"><div id="ring"></div></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    ${shape}
+    window.__timelines.main = tl;
+  </script>
+</body></html>`;
+      const result = await lintHyperframeHtml(html);
+      const codes = result.findings.map((candidate) => candidate.code);
+      expect(codes, shape).not.toContain("gsap_repeated_fromto_without_baseline");
+    }
+  });
+
   it("gsap_repeated_fromto_without_baseline: accepts an earlier timeline set baseline", async () => {
     const html = `
 <html><body>

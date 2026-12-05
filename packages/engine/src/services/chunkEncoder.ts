@@ -31,11 +31,17 @@ import {
   buildVideoToolboxRateControlArgs,
   mapPresetForGpuEncoder,
 } from "../utils/gpuEncoder.js";
-import { type HdrTransfer, getHdrEncoderColorParams, hdrFrameTagsFilter } from "../utils/hdr.js";
+import {
+  type HdrTransfer,
+  getHdrEncoderColorParams,
+  hdrFrameTagsFilter,
+  streamColourTagArgs,
+} from "../utils/hdr.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
   SDR_CAPTURE_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
+  sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
 import {
   describeFfmpegFailure,
@@ -50,7 +56,7 @@ import type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.typ
 import { appendVp9CpuUsedArg } from "./vp9Options.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
-import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
 import {
   concatListInputArgs,
   concatListText,
@@ -327,6 +333,10 @@ export function buildEncoderArgs(
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   appendRateCapArgs(args, options);
 
+  // SDR frames are BT.709 pixels and are tagged so; HDR frames are BT.2020 with their transfer.
+  // HDR static mastering metadata goes only into the software libx265 params below.
+  args.push(...streamColourTagArgs(codec === "h265" ? options.hdr : undefined));
+
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {
       const encoderName = getGpuEncoderName(gpuEncoder, codec);
@@ -456,6 +466,7 @@ export function buildEncoderArgs(
     args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
 
     // `-auto-alt-ref 0` is mandatory for chunk concat-copy: libvpx-vp9's
     // alt-ref frames can reference frames in either direction inside a
@@ -485,46 +496,7 @@ export function buildEncoderArgs(
     return [...args, "-y", outputPath];
   }
 
-  // Color space metadata — tags the output so players interpret colors correctly.
-  //
-  // Default (no options.hdr): Chrome screenshots are sRGB/bt709 pixels and
-  // we tag them truthfully as bt709. Tagging as bt2020 when pixels are bt709
-  // causes browsers to apply the wrong color transform, producing visible
-  // orange/warm shifts.
-  //
-  // HDR (options.hdr provided): the caller asserts the input pixels are
-  // already in the BT.2020 color space (e.g. extracted HDR video frames or a
-  // pre-tagged source). We tag the output as BT.2020 + the corresponding
-  // transfer (smpte2084 for PQ, arib-std-b67 for HLG). HDR static mastering
-  // metadata (master-display, max-cll) is embedded only in the SW libx265
-  // path above; GPU H.265 + HDR carries the color tags but not the static
-  // metadata, which is acceptable for previews but not for HDR-aware delivery.
   if (codec === "h264" || codec === "h265") {
-    if (options.hdr) {
-      const transferTag = options.hdr.transfer === "pq" ? "smpte2084" : "arib-std-b67";
-      args.push(
-        "-colorspace:v",
-        "bt2020nc",
-        "-color_primaries:v",
-        "bt2020",
-        "-color_trc:v",
-        transferTag,
-        "-color_range",
-        "tv",
-      );
-    } else {
-      args.push(
-        "-colorspace:v",
-        "bt709",
-        "-color_primaries:v",
-        "bt709",
-        "-color_trc:v",
-        "bt709",
-        "-color_range",
-        "tv",
-      );
-    }
-
     // Range conversion: Chrome's full-range capture → limited/TV range; SDR also
     // converts to the BT.709 matrix it is tagged with.
     const hdrTags = options.hdr ? hdrFrameTagsFilter(options.hdr.transfer) : undefined;
@@ -1129,8 +1101,10 @@ export async function applyFaststart(
 ): Promise<MuxResult> {
   // faststart is MP4-only (moves moov atom to file start for streaming).
   // WebM and MOV don't need it — skip the re-mux.
-  if (outputPath.endsWith(".webm") || outputPath.endsWith(".mov")) {
-    if (inputPath !== outputPath) copyFileSync(inputPath, outputPath);
+  if (/\.(webm|mov)$/i.test(outputPath)) {
+    if (inputPath !== outputPath) {
+      copyFileSync(toWin32LongPath(inputPath), toWin32LongPath(outputPath));
+    }
     return { success: true, outputPath, durationMs: 0 };
   }
   const args = ["-i", inputPath, "-c", "copy", "-movflags", "+faststart"];

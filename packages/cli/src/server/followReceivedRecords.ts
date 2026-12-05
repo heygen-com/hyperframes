@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Context, Hono } from "hono";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { requestSubPath } from "@hyperframes/studio-server";
@@ -13,6 +14,7 @@ import {
   recordReceivedArrivals,
   relistHistoryWrites,
   relistReceivedContent,
+  relistReceivedContentIn,
 } from "../utils/receivedRecordFollow.js";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -36,6 +38,20 @@ const busy = (c: Context) =>
   );
 
 const notFound = (c: Context) => c.json({ error: "not found" }, 404);
+
+const settling = new Map<string, Promise<unknown>>();
+
+/** One record-changing request at a time per project in this process; other writers rely on the record lock. */
+function oneAtATime<T>(projectDir: string, work: () => Promise<T>): Promise<T> {
+  const key = resolve(projectDir);
+  const run = (settling.get(key) ?? Promise.resolve()).then(work, work);
+  const settled = run.catch(() => undefined);
+  settling.set(key, settled);
+  void settled.then(() => {
+    if (settling.get(key) === settled) settling.delete(key);
+  });
+  return run;
+}
 
 const jsonBody = (c: Context): Promise<unknown> =>
   c.req.raw
@@ -70,6 +86,15 @@ async function startedChange(
   { from, to }: { from: string; to?: string },
 ): Promise<ReceivedChange | null> {
   if (!(await keepListedInFolder(projectDir, from))) return null;
+  const moveRewritesReferencesAnywhere = to !== undefined;
+  const relisted = await relistReceivedContentIn(
+    projectDir,
+    moveRewritesReferencesAnywhere ? projectDir : from,
+  ).then(
+    () => true,
+    () => false,
+  );
+  if (!relisted) return null;
   return plannedReceivedChange(projectDir, from, to)
     .then(recordReceivedArrivals)
     .catch(() => null);
@@ -77,38 +102,42 @@ async function startedChange(
 
 /**
  * Follows a Studio rename, move or delete in the received-files records. Before the files move, every file listed in
- * a record inside a moved or deleted folder is listed in the project's own record, the received content leaving a
- * listed path is kept, and a renamed file is listed under the path it moves to; when that fails, the request is refused.
- * Afterwards an old line goes once its file is listed where it sits; a non-media file deleted or made media stays.
+ * a moved or deleted folder's records, and every unlisted file holding received content there (anywhere, for a move), is
+ * listed; a renamed file is listed where it moves to; else the request is refused. Afterwards an old line goes once its
+ * file is listed where it sits; a non-media file deleted or made media stays.
  */
 function followMovesAndDeletes(app: Hono, projectDir: string): void {
   app.on(["PATCH", "DELETE"], "/api/projects/:id/files/*", async (c, next) => {
     if (requestSubPath(c.req.url, "projects/:id/files") === null) return notFound(c);
-    const requested = await requestedChange(c, projectDir);
-    if (requested === null) return next();
-    const change = await startedChange(projectDir, requested);
-    if (change === null) return busy(c);
-    await next();
-    await (c.res.ok ? dropReceivedLeavers(change) : dropReceivedArrivals(change)).catch(warn);
+    return oneAtATime(projectDir, async () => {
+      const requested = await requestedChange(c, projectDir);
+      if (requested === null) return next();
+      const change = await startedChange(projectDir, requested);
+      if (change === null) return busy(c);
+      await next();
+      await (c.res.ok ? dropReceivedLeavers(change) : dropReceivedArrivals(change)).catch(warn);
+    });
   });
 }
 
 /** Undo, redo and restore: every file they write that holds received content is listed again. */
 function followHistory(app: Hono, projectDir: string): void {
   const routes = ["step", "undo", "restore"].map((name) => `/api/projects/:id/history/${name}`);
-  app.on("POST", routes, async (c, next) => {
-    await next();
-    if (!c.res.ok) return;
-    const sent: unknown = await c.res
-      .clone()
-      .json()
-      .catch(() => null);
-    const entry = isObject(sent) && isObject(sent.entry) ? sent.entry : sent;
-    const files = listAt(entry, "files").flatMap((file) =>
-      textAt(file, "path").map((path) => ({ path })),
-    );
-    await relistHistoryWrites(projectDir, { files }).catch(warn);
-  });
+  app.on("POST", routes, (c, next) =>
+    oneAtATime(projectDir, async () => {
+      await next();
+      if (!c.res.ok) return;
+      const sent: unknown = await c.res
+        .clone()
+        .json()
+        .catch(() => null);
+      const entry = isObject(sent) && isObject(sent.entry) ? sent.entry : sent;
+      const files = listAt(entry, "files").flatMap((file) =>
+        textAt(file, "path").map((path) => ({ path })),
+      );
+      await relistHistoryWrites(projectDir, { files }).catch(warn);
+    }),
+  );
 }
 
 const SAVES_NAMING_THE_FILE = [
@@ -139,17 +168,18 @@ async function savedPaths(c: Context): Promise<string[] | null> {
  * received; when the record cannot take it, the save is refused.
  */
 function followSaves(app: Hono, projectDir: string): void {
-  const relistBeforeSave = async (c: Context, next: () => Promise<void>) => {
-    const saved = await savedPaths(c);
-    if (saved === null) return notFound(c);
-    const paths = saved.flatMap((path) => writablePath(projectDir, path) ?? []);
-    try {
-      await relistReceivedContent(projectDir, paths.filter(isFile));
-    } catch {
-      return busy(c);
-    }
-    return next();
-  };
+  const relistBeforeSave = (c: Context, next: () => Promise<void>) =>
+    oneAtATime(projectDir, async () => {
+      const saved = await savedPaths(c);
+      if (saved === null) return notFound(c);
+      const paths = saved.flatMap((path) => writablePath(projectDir, path) ?? []);
+      try {
+        await relistReceivedContent(projectDir, paths.filter(isFile));
+      } catch {
+        return busy(c);
+      }
+      return next();
+    });
   app.put("/api/projects/:id/files/*", relistBeforeSave);
   app.on(
     "POST",

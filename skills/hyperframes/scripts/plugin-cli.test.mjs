@@ -76,7 +76,11 @@ test("manifest pins and standalone selectors use the same exact release syntax",
   for (const version of ["1.0.0-rc.1+build.2", "01.2.3", "1.0.0-01", "1.0.0-rc..1"]) {
     writeFileSync(join(root, "plugin.json"), JSON.stringify({ name: "hyperframes", version }));
     const select = () =>
-      invocation(["--cli-version", version, "--version"], { version: null, platform: "linux" });
+      invocation(["--cli-version", version, "--version"], {
+        version: null,
+        platform: "linux",
+        npmCwd: "/home/person",
+      });
     if (version === "1.0.0-rc.1+build.2") {
       assert.equal(pluginVersion(root), version);
       assert.ok(select().args.includes(`hyperframes@${version}`));
@@ -206,7 +210,14 @@ test("Windows launches npx through Node without shell argument interpretation", 
     "a & b",
   ]);
   assert.throws(
-    () => invocation([], { version: "1.2.3", platform: "win32", env: {}, pathExists: () => false }),
+    () =>
+      invocation([], {
+        version: "1.2.3",
+        platform: "win32",
+        env: {},
+        pathExists: () => false,
+        npmCwd: String.raw`C:\Users\person`,
+      }),
     /Cannot find npx/,
   );
 });
@@ -380,12 +391,16 @@ for (const [layout, bundle, workDir] of [
 }
 
 test("starts npx in the home folder and never falls back to a shared folder", () => {
-  assert.equal(
-    npmFolder("/home/person", () => true),
-    "/home/person",
+  const folder = (uid, mode) => () => ({ isDirectory: () => true, uid, mode });
+  assert.equal(npmFolder("/home/person", folder(501, 0o40755), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", folder(501, 0o40777), null), "/home/person");
+  assert.throws(() => npmFolder("", folder(501, 0o40755), 501), /Cannot find your home folder/);
+  assert.throws(
+    () => npmFolder("/home/gone", () => undefined, 501),
+    /Cannot find your home folder/,
   );
-  assert.throws(() => npmFolder("", () => true), /Cannot find your home folder/);
-  assert.throws(() => npmFolder("/home/gone", () => false), /Cannot find your home folder/);
+  assert.throws(() => npmFolder("/home/other", folder(502, 0o40755), 501), /another account/);
+  assert.throws(() => npmFolder("/home/shared", folder(501, 0o40777), 501), /another account/);
   // Helper scripts never start npx, so they run without a home folder.
   const script = invocation(["--script", "helper.mjs"], {
     version: "1.2.3",

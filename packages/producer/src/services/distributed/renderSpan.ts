@@ -3,7 +3,7 @@ import {
   referenceBackgroundResult,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
@@ -11,6 +11,7 @@ import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { plan, type DistributedRenderConfig } from "./plan.js";
 import { renderChunk } from "./renderChunk.js";
 import { RenderCancelledError } from "../renderOrchestrator.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 export interface RenderSpanResult extends ReferenceBackgroundResult {
   startFrame: number;
@@ -103,7 +104,10 @@ export async function renderSpan(
       parts.push(part);
     }
     throwIfAborted(config.abortSignal);
-    await writeStitchedMp4(parts, outputPath);
+    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
+      throwIfAborted(config.abortSignal);
+      throw error;
+    });
     return {
       ...referenceBackgroundResult(planned[REFERENCE_BACKGROUND_FIELD]),
       startFrame,
@@ -111,6 +115,6 @@ export async function renderSpan(
       framesEncoded: endFrame - startFrame,
     };
   } finally {
-    rmSync(workDir, { recursive: true, force: true });
+    removeWorkDir(workDir);
   }
 }

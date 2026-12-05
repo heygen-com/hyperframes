@@ -55,6 +55,8 @@ import {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  captureMemoryRetryWorkers,
+  classifyCaptureFailure,
   closeCaptureSession,
   createCaptureSession,
   createFrameReorderBuffer,
@@ -69,18 +71,20 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
 import {
+  type ObservedCaptureModes,
   pushWorkerDedupPerfs,
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
 import { createStallClock } from "../stallClock.js";
+import type { OpenStallAttempt } from "../observability.js";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -178,11 +182,9 @@ function stallBudgetMs(
  * caller fails fast to the exactly-once fresh-session fallback instead of
  * waiting out the ~5min CDP protocol timeout.
  *
- * `signal` is read only at trip time to label the rejection, never to cancel
- * the race early — a parent abort during a wedge still has to wait out the
- * same deadline (nothing can unstick the underlying call), but the message
- * must say "aborted", not "stalled", so downstream logs/telemetry don't
- * misreport a deliberate cancellation as a capture failure.
+ * `signal` rejects the race as soon as it aborts so the caller's finally
+ * closes the browser immediately instead of waiting out the stall deadline,
+ * and labels the rejection as aborted rather than stalled.
  */
 function captureModeLabel(mode: CaptureSession["captureMode"]): string {
   if (mode === "drawelement") return "drawElement";
@@ -196,6 +198,18 @@ export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
   captureStep: "opening the capture session",
 };
+
+export async function openCaptureSessionWithinBudget(
+  withinInitBudget: ReturnType<typeof createSessionInitBudget>,
+  opening: Promise<CaptureSession>,
+): Promise<CaptureSession> {
+  try {
+    return await withinInitBudget(opening, OPENING_CAPTURE_SESSION);
+  } catch (error) {
+    void opening.then(closeCaptureSession).catch(() => {});
+    throw error;
+  }
+}
 
 const OPENING_RISK_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -234,14 +248,36 @@ export function raceAgainstStall<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const abortError = () =>
+      new Error(
+        `[Render] Sequential ${captureModeLabel(input.session.captureMode)} capture aborted ` +
+          `while a capture call was in flight (frame ${input.frameIndex}/${input.totalFrames}).`,
+      );
+    if (signal?.aborted) {
+      promise.catch(() => {});
+      reject(abortError());
+      return;
+    }
     const clock = createStallClock();
-    const trip = () =>
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError());
+    };
+    const trip = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(
         signal?.aborted
-          ? new Error(
-              `[Render] Sequential ${captureModeLabel(input.session.captureMode)} capture aborted ` +
-                `while a capture call was in flight (frame ${input.frameIndex}/${input.totalFrames}).`,
-            )
+          ? abortError()
           : new SequentialCaptureStallError(
               input.session,
               input.stallTimeoutMs,
@@ -249,9 +285,10 @@ export function raceAgainstStall<T>(
               input.totalFrames,
             ),
       );
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const deadline = Math.max(0, deadlineMs);
     let wait = Math.min(deadline, DE_STALL_POLL_MS);
-    let timer: ReturnType<typeof setTimeout>;
     const look = () => {
       const idle = clock.idle(wait);
       if (idle >= deadline) return trip();
@@ -261,11 +298,15 @@ export function raceAgainstStall<T>(
     timer = setTimeout(look, wait);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(value);
       },
       (error) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(error);
       },
     );
@@ -304,7 +345,7 @@ export function createSessionInitBudget(input: {
  * passes it through so the stage doesn't have to reach back for the
  * preset's internal shape.
  */
-export type StreamingEncoderOptions = Parameters<typeof spawnStreamingEncoder>[1];
+export type StreamingEncoderOptions = Parameters<typeof spawnCaptureEncoder>[1];
 
 export interface CaptureStreamingStageInput {
   fileServer: FileServerHandle;
@@ -324,7 +365,7 @@ export interface CaptureStreamingStageInput {
   probeSession: CaptureSession | null;
   /** For the spawn-failure log message context only. */
   outputFormat: string;
-  /** Pre-built encoder options; passed straight to `spawnStreamingEncoder`. */
+  /** Pre-built encoder options; passed straight to `spawnCaptureEncoder`. */
   streamingEncoderOptions: StreamingEncoderOptions;
   /**
    * What the parallel workers capture with — "drawElement", "BeginFrame" or
@@ -345,6 +386,8 @@ export interface CaptureStreamingStageInput {
    * Same append-in-place contract as the disk-capture stage.
    */
   dedupPerfs: CapturePerfSummary[];
+  observedModes?: ObservedCaptureModes;
+  openAttempt?: OpenStallAttempt;
 }
 
 /** Drain-side safety-net counters for the worker-encode loop (telemetry). */
@@ -550,6 +593,7 @@ interface RiskFrameCapture {
   /** Opens the screenshot session; it gets a no-progress window of its own, a browser launch is slow. */
   open: () => Promise<void>;
   capture: (frameIndex: number, time: number) => Promise<Buffer>;
+  mode: () => string | undefined;
 }
 
 async function runWorkerEncodePipelineLoop(
@@ -565,6 +609,7 @@ async function runWorkerEncodePipelineLoop(
   abortSignal: AbortSignal | undefined,
   resume: { from: number; written: number },
   risk?: RiskFrameCapture,
+  observedModes?: ObservedCaptureModes,
 ): Promise<void> {
   /** A frame whose encode is in flight; `trusted` frames came from the screenshot session. */
   type Pending = { idx: number; encodeResult: Promise<Buffer>; trusted?: boolean };
@@ -575,6 +620,10 @@ async function runWorkerEncodePipelineLoop(
   // a screenshot-session frame is that ground truth already.
   const guardFrame = (item: Pending, buf: Buffer): Promise<Buffer> =>
     item.trusted ? Promise.resolve(buf) : guard(session, item.idx, buf);
+  const writeFrame = async (item: Pending, buf: Buffer): Promise<void> => {
+    ensureFrameWritten(await currentEncoder.writeFrame(buf), item.idx, currentEncoder);
+    observedModes?.frame(item.trusted ? risk?.mode() : session.captureMode);
+  };
   const captureRisk = async (idx: number): Promise<Buffer> => {
     await raceAgainstStall(
       risk!.open(),
@@ -609,7 +658,7 @@ async function runWorkerEncodePipelineLoop(
     assertNotAborted();
     const buf = await guardFrame(prev, await prev.encodeResult);
     await reorderBuffer.waitForFrame(prev.idx);
-    ensureFrameWritten(await currentEncoder.writeFrame(buf), prev.idx, currentEncoder);
+    await writeFrame(prev, buf);
     reorderBuffer.advanceTo(prev.idx + 1);
     job.framesRendered = prev.idx + 1;
     resume.written = prev.idx + 1;
@@ -638,7 +687,7 @@ async function runWorkerEncodePipelineLoop(
       assertNotAborted();
       const buf = await guardFrame(item, await item.encodeResult);
       await reorderBuffer.waitForFrame(item.idx);
-      ensureFrameWritten(await currentEncoder.writeFrame(buf), item.idx, currentEncoder);
+      await writeFrame(item, buf);
       reorderBuffer.advanceTo(item.idx + 1);
       job.framesRendered = item.idx + 1;
       resume.written = item.idx + 1;
@@ -779,9 +828,10 @@ export async function runCaptureStreamingStage(
 
   let streamingEncoder: StreamingEncoder | null = null;
   let streamingEncoderClosed = false;
+  input.openAttempt?.();
 
   try {
-    streamingEncoder = await spawnStreamingEncoder(
+    streamingEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       streamingEncoderOptions,
       abortSignal,
@@ -859,6 +909,7 @@ export async function runCaptureStreamingStage(
       let writtenFrames = 0;
       let resumeFrom = 0;
       let resumes = 0;
+      let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
         const parallelReorder = createFrameReorderBuffer(resumeFrom, totalFrames);
@@ -898,11 +949,6 @@ export async function runCaptureStreamingStage(
         const captureLabel = input.parallelCaptureLabel ?? "worker";
         let watchdogArmed = false;
         const stallController = new AbortController();
-        const forwardParentAbort = () => stallController.abort();
-        if (abortSignal) {
-          if (abortSignal.aborted) stallController.abort();
-          else abortSignal.addEventListener("abort", forwardParentAbort, { once: true });
-        }
         const stallTimeoutMs = resolveCaptureStallTimeoutMs();
         let lastCapturedFrames = 0;
         const quiet = createStallClock();
@@ -924,9 +970,7 @@ export async function runCaptureStreamingStage(
             captureLabel === "BeginFrame",
             cfg,
           );
-        const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
-        const stallTimer = setInterval(() => {
-          if (!watchdogArmed || quiet.idle(pollMs) <= budget()) return;
+        const trip = () => {
           stalled = true;
           const stallErr = new ParallelCaptureStallError({
             variant: "drain",
@@ -938,7 +982,15 @@ export async function runCaptureStreamingStage(
           });
           parallelReorder.abort(stallErr);
           stallController.abort();
+        };
+        const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
+        const stallTimer = setInterval(() => {
+          if (watchdogArmed && quiet.idle(pollMs) > budget()) trip();
         }, pollMs);
+        const attemptSignal = input.openAttempt?.(abortSignal) ?? abortSignal;
+        const cancelOrStall = () => (abortSignal?.aborted ? stallController.abort() : trip());
+        if (attemptSignal?.aborted) cancelOrStall();
+        else attemptSignal?.addEventListener("abort", cancelOrStall, { once: true });
 
         try {
           workerResults = await executeParallelCapture(
@@ -1001,6 +1053,7 @@ export async function runCaptureStreamingStage(
             },
           );
         } catch (err) {
+          input.observedModes?.addPool(err);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1017,6 +1070,31 @@ export async function runCaptureStreamingStage(
             resumeFrom = writtenFrames;
             resumes++;
             continue;
+          }
+          // The pool stopped itself before memory ran out: a screenshot capture resumes once with the browsers
+          // that fit. A second stop fails, marked so that the caller does not render again.
+          const stop = parallelDrainError ?? err;
+          const memoryStop =
+            abortSignal?.aborted !== true &&
+            captureLabel === "screenshot" &&
+            classifyCaptureFailure(stop).kind === "memory_exhaustion";
+          const fitWorkers =
+            memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
+          if (workerCount > 1 && fitWorkers !== undefined) {
+            memoryRetryUsed = true;
+            const nextWorkers = Math.min(fitWorkers, workerCount - 1);
+            log.warn(
+              "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
+              { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
+            );
+            workerCount = nextWorkers;
+            resumeFrom = writtenFrames;
+            continue;
+          }
+          if (memoryStop && memoryRetryUsed) {
+            const failure = poolFailure(stop, probeSession);
+            if (failure instanceof CaptureStageError) failure.memoryRetryUsed = true;
+            throw failure;
           }
           // Surface the TYPED drain error (DrawElementVerificationError) so the
           // orchestrator's verify-retry handler recognizes it — the worker pool
@@ -1037,12 +1115,13 @@ export async function runCaptureStreamingStage(
           throw poolFailure(err, probeSession);
         } finally {
           clearInterval(stallTimer);
-          abortSignal?.removeEventListener("abort", forwardParentAbort);
+          attemptSignal?.removeEventListener("abort", cancelOrStall);
         }
         if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
         break;
       }
       pushWorkerDedupPerfs(workerResults, dedupPerfs);
+      input.observedModes?.addPool(workerResults);
       const workerPageErrors: string[] = [];
       pushWorkerPageErrors(workerResults, workerPageErrors);
       if (parallelGuardRan) {
@@ -1069,19 +1148,14 @@ export async function runCaptureStreamingStage(
           abortSignal,
         });
         const openSession = async (): Promise<CaptureSession> => {
-          const opening = createCaptureSession(
-            fileServer.url,
-            framesDir,
-            buildCaptureOptions(),
-            videoInjector,
-            captureCfg,
+          assertNotAborted();
+          return openCaptureSessionWithinBudget(
+            withinInitBudget,
+            createCaptureSession(fileServer.url, framesDir, buildCaptureOptions(), videoInjector, {
+              ...captureCfg,
+              signal: abortSignal,
+            }),
           );
-          try {
-            return await withinInitBudget(opening, OPENING_CAPTURE_SESSION);
-          } catch (error) {
-            void opening.then(closeCaptureSession, () => {});
-            throw error;
-          }
         };
         const session = probeSession ?? (await openSession());
         captureBeyondViewport = session.options.captureBeyondViewport;
@@ -1105,6 +1179,7 @@ export async function runCaptureStreamingStage(
               useDrawElement: false,
               staticFrameDedup: false,
               enableBrowserPool: false,
+              signal: abortSignal,
             },
           );
           if (attemptClosed) {
@@ -1113,6 +1188,7 @@ export async function runCaptureStreamingStage(
           }
           riskSession = opened;
           await initializeSession(opened);
+          input.observedModes?.session(opened.captureMode);
           return opened;
         };
 
@@ -1125,8 +1201,10 @@ export async function runCaptureStreamingStage(
           // until the injector exists (attached by prepareCaptureSessionForReuse
           // above) — complete it now so drawElement runs VERIFIED on video comps.
           await withinInitBudget(completeDeferredDrawElementInit(session), session);
+          input.observedModes?.session(session.captureMode);
           assertNotAborted();
           lastBrowserConsole = session.browserConsoleBuffer;
+          input.openAttempt?.();
 
           if (session.workerEncodeEnabled) {
             // Worker-encode pipeline: depth-2. Frame N's in-page Worker encodes
@@ -1160,8 +1238,10 @@ export async function runCaptureStreamingStage(
                     },
                     capture: async (frameIndex, time) =>
                       (await captureFrameToBuffer(riskSession!, frameIndex, time)).buffer,
+                    mode: () => riskSession?.captureMode,
                   }
                 : undefined,
+              input.observedModes,
             );
           } else {
             const stallTimeoutMs = resolveCaptureStallTimeoutMs();
@@ -1185,6 +1265,7 @@ export async function runCaptureStreamingStage(
               await verifyDrawElementSample(session, i, buffer, { log, verifyMinDb });
               await reorderBuffer.waitForFrame(i);
               ensureFrameWritten(await currentEncoder.writeFrame(buffer), i, currentEncoder);
+              input.observedModes?.frame(session.captureMode);
               reorderBuffer.advanceTo(i + 1);
               job.framesRendered = i + 1;
               resume.written = i + 1;
@@ -1225,6 +1306,7 @@ export async function runCaptureStreamingStage(
           resume.from = resume.written;
           resumes++;
           resumed = true;
+          input.openAttempt?.();
         } finally {
           attemptClosed = true;
           // Keep the latest console buffer for success and cleanup-error summaries.

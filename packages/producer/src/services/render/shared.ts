@@ -112,16 +112,13 @@ export function projectBrowserEndToCompositionTimeline(
  * `deviceScaleFactor`. The composition's intrinsic dimensions stay the
  * page-layout viewport; the screenshot lands at output dims via DPR.
  *
- * Upsampling must be by a whole number — fractional DPRs above 1 introduce
- * visible aliasing and we'd rather fail loudly than produce a blurry
- * 4K render. A smaller preset (720p, 480p) takes a DPR under 1, so Chrome
- * rasterizes straight at the smaller size.
+ * Any scale factor works: a larger preset (1920×1080 to 2560×1440 is 4/3) or
+ * a smaller one (720p, 480p) is rasterized by Chrome straight at its size.
  *
  * Throws on:
  *   - HDR + outputResolution (HDR compositor processes raw pixel buffers
  *     at composition dimensions and would need parallel scaling).
  *   - Aspect-ratio mismatch (e.g. landscape composition → portrait-4k).
- *   - Non-integer upsampling ratio.
  */
 export function resolveDeviceScaleFactor(input: {
   compositionWidth: number;
