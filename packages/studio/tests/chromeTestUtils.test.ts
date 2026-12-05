@@ -1,6 +1,7 @@
 import { TimeoutError, type Browser } from "puppeteer-core";
 import { describe, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "./chromeTestUtils";
+import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
 
 vi.mock("../vite.browser", () => ({
   findSystemChrome: () => "/test/chrome",
@@ -136,4 +137,15 @@ describe("launchTestChrome", () => {
     await expect(launchTestChrome(launch)).rejects.toThrow("no such file");
     expect(launch).toHaveBeenCalledOnce();
   });
+});
+
+describe("browser project", () => {
+  it("gives a browser test's beforeAll time for every Chrome launch attempt", async () => {
+    const { default: config } = await import("../vitest.config");
+    const projects = (config.test?.projects ?? []) as {
+      test?: { name?: string; hookTimeout?: number };
+    }[];
+    const browser = projects.find((project) => project.test?.name === "browser");
+    expect(browser?.test?.hookTimeout).toBeGreaterThan(LAUNCH_TIMEOUT_MS * LAUNCH_ATTEMPTS);
+  }, 30_000); // loading the real vite config took over 5 s on a busy CI runner
 });
