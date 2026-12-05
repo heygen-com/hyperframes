@@ -49,9 +49,16 @@ export function runtimeElementWindow(
   }
 
   const isMedia = tag === "video" || tag === "audio";
+  const inheritedHost =
+    (rawNode.hasAttribute("data-composition-id") ? rawNode.parentElement : rawNode)?.closest(
+      "[data-composition-id]",
+    ) ?? null;
+  const fallbackStart = inheritedHost
+    ? options.resolver.resolveStartForElement(inheritedHost, 0)
+    : 0;
   const start = isMedia
     ? options.resolver.resolveMediaStartForElement(rawNode)
-    : options.resolver.resolveStartForElement(rawNode, 0);
+    : options.resolver.resolveStartForElement(rawNode, fallbackStart);
   let duration = options.resolver.resolveDurationForElement(rawNode);
   const compId = rawNode.getAttribute("data-composition-id");
   if (compId) {
