@@ -1577,6 +1577,91 @@
       "source": "/quickstart-0",
       "destination": "/quickstart",
       "permanent": true
+    },
+    {
+      "source": "/docs",
+      "destination": "/introduction",
+      "permanent": true
+    },
+    {
+      "source": "/docs/quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/guides/quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/guides/cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/reference/cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/skills",
+      "destination": "/guides/skills",
+      "permanent": true
+    },
+    {
+      "source": "/guides/audio",
+      "destination": "/guides/voice-and-audio",
+      "permanent": true
+    },
+    {
+      "source": "/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/guides/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/developers/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/developers/composition",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/guides/captions",
+      "destination": "/guides/captions-and-recuts",
+      "permanent": true
+    },
+    {
+      "source": "/studio-app/connect-agent",
+      "destination": "/studio-app/connect-your-agent",
+      "permanent": true
+    },
+    {
+      "source": "/guides/claude-code",
+      "destination": "/guides/with-claude-code",
+      "permanent": true
+    },
+    {
+      "source": "/templates",
+      "destination": "/examples",
+      "permanent": true
+    },
+    {
+      "source": "/guides/templates",
+      "destination": "/examples",
+      "permanent": true
     }
   ],
   "integrations": {
