@@ -113,6 +113,7 @@ export class CompositionProbe {
   private _limitReportedBeforeLoad = false;
   private _preparedDocumentUnwritten = false;
   private _frameError: string | null = null;
+  private _awaitingRuntime = false;
 
   get failed(): boolean {
     if (this._failure === null || this._failure.deadline) return false;
@@ -131,14 +132,23 @@ export class CompositionProbe {
     this._navigationPending = true;
     this._timedFromNavigation = true;
     this._frameError = null;
+    this._awaitingRuntime = false;
     this._endPreparation();
   }
 
   reportFrameError(value: unknown): void {
-    if (this._frameError !== null || (!this._navigationPending && this._interval === null)) return;
+    const watching = this._interval !== null || this._awaitingRuntime;
+    if (this._frameError !== null || (!this._navigationPending && !watching)) return;
     this._frameError = firstAuthorError([value]);
-    if (this._frameError !== null && this._interval !== null)
+    if (this._frameError !== null && watching)
       this._settle({ kind: "error", message: this._frameError });
+  }
+
+  showBeforeRuntimeUnlessBroken(): boolean {
+    if (this._frameError !== null) return false;
+    this.stop();
+    this._awaitingRuntime = true;
+    return true;
   }
 
   markPreparation(): void {
@@ -299,6 +309,7 @@ export class CompositionProbe {
       this._runtimeScript = null;
     }
     if (!this.failed) this._failure = null;
+    this._awaitingRuntime = false;
     if (this._interval !== null) {
       clearInterval(this._interval);
       this._interval = null;

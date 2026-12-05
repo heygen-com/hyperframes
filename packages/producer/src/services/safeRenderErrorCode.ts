@@ -15,7 +15,25 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "COMPOSITION_TOO_LARGE",
   "COMPILE_TIMEOUT",
   "COMPOSITION_SCRIPT_FAILED",
+  "COMPOSITION_SETUP_REJECTED",
+  "RENDER_BLOCKED",
 ]);
+
+const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
+
+export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean): E {
+  let found = false;
+  let seen: unknown = error;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++, seen = seen.cause) {
+    if (!("code" in seen) || seen.code !== SETUP_REJECTED) continue;
+    found = true;
+    if (setupPassedEarlier) seen.code = undefined;
+  }
+  if (found && !setupPassedEarlier && error instanceof Error && !("code" in error && error.code)) {
+    Object.assign(error, { code: SETUP_REJECTED });
+  }
+  return error;
+}
 
 /**
  * Preserve only bounded producer error codes across JSON/SSE. Never derive a

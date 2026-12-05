@@ -80,23 +80,20 @@ async function render(name: string, segmented: boolean, workers: number): Promis
       error() {},
       debug() {},
     },
-    producerConfig: resolveConfig({ browserGpuMode: "software" }),
+    producerConfig: resolveConfig({
+      browserGpuMode: "software",
+      captureOverrides: { segmentedCapture: segmented },
+    }),
   });
-  const saved = {
-    capture: process.env.HF_SEGMENTED_CAPTURE,
-    frames: process.env.HF_SEGMENT_FRAMES,
-  };
-  process.env.HF_SEGMENTED_CAPTURE = String(segmented);
+  const savedFrames = process.env.HF_SEGMENT_FRAMES;
   process.env.HF_SEGMENT_FRAMES = String(SECOND_SESSION_FIRST);
   try {
     const output = join(root, `${name}.mp4`);
     await executeRenderJob(job, root, output);
     return { levels: frameLevels(output, WIDTH, HEIGHT), phases, workerCount };
   } finally {
-    if (saved.capture === undefined) delete process.env.HF_SEGMENTED_CAPTURE;
-    else process.env.HF_SEGMENTED_CAPTURE = saved.capture;
-    if (saved.frames === undefined) delete process.env.HF_SEGMENT_FRAMES;
-    else process.env.HF_SEGMENT_FRAMES = saved.frames;
+    if (savedFrames === undefined) delete process.env.HF_SEGMENT_FRAMES;
+    else process.env.HF_SEGMENT_FRAMES = savedFrames;
   }
 }
 

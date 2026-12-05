@@ -84,6 +84,35 @@ describe("buildRenderPerfSummary drawElement gate reason", () => {
   });
 });
 
+describe("observedCaptureMode with launch modes", () => {
+  it("labels drawElement frames with the mode their browser launched in", () => {
+    expect(observedCaptureMode([], "beginframe", ["drawelement"], ["screenshot"])).toBe(
+      "screenshot",
+    );
+  });
+});
+
+describe("buildRenderPerfSummary drawElement mode", () => {
+  it("labels the mode from the frames the output kept, not from the sessions that ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [{ captureMode: "beginframe" }],
+      capturedModes: new Set(["screenshot"]),
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement?.mode).toBe("screenshot");
+  });
+
+  it("reports the resumed segments' mode when every segment was resumed and no session ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [],
+      capturedModes: new Set(["drawelement"]),
+      drawElement: { selfVerifyFallback: false },
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement).toMatchObject({ mode: "drawelement", workerEncode: false });
+  });
+});
+
 describe("buildRenderPerfSummary capture phases", () => {
   it("weights each worker's phase averages by the frames it captured", () => {
     const summary = buildRenderPerfSummary({

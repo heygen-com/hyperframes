@@ -120,6 +120,7 @@ describe("watchGeometry", () => {
   });
 
   const setUp = () => {
+    now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((run) => {
       frames.set(++lastFrame, run);

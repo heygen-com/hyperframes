@@ -2379,9 +2379,17 @@ against a single-encoder streaming render, and buys three things:
 - Scratch is encoded video rather than raw frames, at any duration.
 - The browser restarts at segment boundaries, so a session never accumulates
   the tens of thousands of frames where Chrome starts losing its target.
-- A crash costs one segment. `--resume` re-runs the render and reuses the
-  segments a previous attempt finished, after re-validating each one; a
-  resumed render is byte-identical to an uninterrupted one.
+- A crash usually costs one segment. `--resume` re-runs the render and reuses
+  the segments a previous attempt finished, after re-validating each one. A
+  resumed render matches an uninterrupted one in the same capture mode. When
+  the earlier attempt fell back to screenshot capture, the resume continues in
+  screenshot mode, so its frames can differ from a fresh render that keeps
+  drawElement or BeginFrame capture. A resume reuses
+  segments only when it can tell, before capturing, which capture mode the run
+  will use. When it can't, it captures every segment again, and so does each
+  later resume that can't tell. That happens while drawElement setup waits
+  for the capture stage, when the probe page leaves some frames to screenshot
+  capture, and in a screenshot render under `HF_FORCE_DRAWELEMENT`.
 
 Segments live in the local HyperFrames cache under `segments/<project-key>/<plan-hash>/`.
 Run `--resume` from the same project location with the same render settings.
