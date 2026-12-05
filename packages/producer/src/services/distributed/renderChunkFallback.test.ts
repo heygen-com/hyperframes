@@ -12,12 +12,12 @@ import {
   createChunkVideoFrameInjectorFactory,
   createVerifiedDistributedCaptureSession,
   type ChunkResult,
-  MixedCaptureModesError,
   observedChunkCaptureMode,
   runCaptureWithScreenshotFallback,
   shouldRetryChunkCaptureWithScreenshot,
 } from "./renderChunk.js";
 import { CaptureStageError } from "../render/captureStageError.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 
 const originalProbeTimeout = process.env.PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS;
 

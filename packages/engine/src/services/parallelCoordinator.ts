@@ -946,7 +946,7 @@ export async function verifyDiskDrawElementSamples(
   if (streaming || session.captureMode !== "drawelement") return;
   const truths = session.deVerifyFrames;
   if (!truths || truths.size === 0) return;
-  const verifyMinDb = resolveDeVerifyMinDb();
+  const verifyMinDb = resolveDeVerifyMinDb(session.config?.captureOverrides?.verifyMinDb);
   const ext = session.options.format === "png" ? "png" : "jpg";
   const offset = task.outputFrameOffset ?? 0;
   for (const idx of selectVerifySampleIndicesForTask(truths.keys(), task)) {
