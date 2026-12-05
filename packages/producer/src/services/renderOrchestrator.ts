@@ -213,6 +213,7 @@ import { shouldWindowVideoFrames, trackSegmentFramePeak } from "./render/videoFr
 import { resolveSegmentBrowserRecycle } from "./render/segmentRecycle.js";
 import {
   computeSegmentPlanHash,
+  hashReferencedAssets,
   probeSegmentFrameCount,
   readSegmentManifest,
   segmentDirFor,
@@ -5401,6 +5402,12 @@ async function executeRenderPipeline(input: {
         const segmentImageFormat = captureOptions.format || "jpeg";
         const segmentPlanHash = computeSegmentPlanHash({
           compositionHash: compositionHash ?? "",
+          referencedAssetHash: hashReferencedAssets({
+            htmlDocuments: [compiled.html, ...compiled.subCompositions.values()],
+            projectDir,
+            externalAssets: compiled.externalAssets,
+            subCompositions: compiled.subCompositions,
+          }),
           cliVersion: process.env.npm_package_version ?? "dev",
           totalFrames,
           segmentFrames,

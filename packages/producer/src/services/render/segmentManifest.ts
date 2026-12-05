@@ -11,6 +11,7 @@ import {
   closeSync,
   constants,
   createReadStream,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -24,10 +25,22 @@ import {
   hyperframesCacheDir,
 } from "@hyperframes/core/cache-dir";
 import { isSafePath, realpath } from "@hyperframes/core/safe-path";
-import { isPathInside } from "@hyperframes/parsers/asset-paths";
+import { isPathInside, rewriteSrcsetUrls } from "@hyperframes/parsers/asset-paths";
+import {
+  cleanAssetUrl,
+  isRemoteOrInlineUrl,
+  isUnresolvedAssetPlaceholder,
+  resolveExistingLocalAsset,
+} from "@hyperframes/parsers/asset-resolution";
+import { cssImportMatches, cssUrlMatches } from "@hyperframes/parsers/css-url-scans";
+import {
+  decodeAuthoredAttribute,
+  scanHtmlOpeningTags,
+} from "@hyperframes/parsers/html-attribute-spans";
 import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { sha256File, sha256Hex } from "./stages/planHash.js";
 
 export interface SegmentManifestEntry {
   index: number;
@@ -52,6 +65,8 @@ export interface SegmentManifest {
 
 export interface SegmentPlanHashInput {
   compositionHash: string;
+  /** Content hash of every local file the compiled composition references. */
+  referencedAssetHash: string;
   cliVersion: string;
   totalFrames: number;
   segmentFrames: number;
@@ -85,6 +100,7 @@ const MANIFEST_FILENAME = "segments.json";
 export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
   const ordered = [
     input.compositionHash,
+    input.referencedAssetHash,
     input.cliVersion,
     String(input.totalFrames),
     String(input.segmentFrames),
@@ -106,6 +122,94 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");
   if (delivery.some((v) => v !== "")) ordered.push(...delivery.map(String));
   return createHash("sha256").update(ordered.join(" ")).digest("hex").slice(0, 16);
+}
+
+export interface ReferencedAssetHashInput {
+  htmlDocuments: readonly string[];
+  projectDir: string;
+  externalAssets?: ReadonlyMap<string, string>;
+  subCompositions?: ReadonlyMap<string, string>;
+}
+
+const ASSET_URL_ATTRS = new Set(["src", "href", "poster"]);
+
+function collectAssetUrls(html: string, urls: Set<string>): void {
+  for (const tag of scanHtmlOpeningTags(html)) {
+    if (!tag.closed) continue;
+    for (const attr of tag.attributes) {
+      if (attr.kind !== "value") continue;
+      const value = decodeAuthoredAttribute(attr.value).trim();
+      if (!value) continue;
+      if (attr.name === "srcset") {
+        rewriteSrcsetUrls(value, (url) => {
+          urls.add(url);
+          return url;
+        });
+      } else if (ASSET_URL_ATTRS.has(attr.name)) {
+        urls.add(value);
+      }
+    }
+  }
+  for (const match of cssUrlMatches(html)) {
+    const url = match.parts[2];
+    if (url) urls.add(url);
+  }
+  for (const match of cssImportMatches(html)) {
+    const url = match.parts[2] ?? match.parts[4];
+    if (url) urls.add(url);
+  }
+}
+
+function assetKey(path: string): string {
+  return path.split(/[\\/]+/).join("/");
+}
+
+function missingAssetKey(url: string): string {
+  return assetKey(cleanAssetUrl(url)).replace(/^\.\//, "").replace(/^\//, "");
+}
+
+function referencedAssetEntry(
+  input: ReferencedAssetHashInput,
+  url: string,
+): { key: string; sha256: string } | null {
+  const trimmed = url.trim();
+  if (!trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed)) {
+    return null;
+  }
+  const external =
+    input.externalAssets?.get(trimmed) ?? input.externalAssets?.get(cleanAssetUrl(trimmed));
+  if (external) {
+    return {
+      key: assetKey(cleanAssetUrl(trimmed)),
+      sha256: existsSync(external) ? sha256File(external) : "missing",
+    };
+  }
+  const local = resolveExistingLocalAsset(input.projectDir, trimmed);
+  if (local) return { key: assetKey(local.rootRelativePath), sha256: sha256File(local.resolved) };
+  const key = missingAssetKey(trimmed);
+  return key ? { key, sha256: "missing" } : null;
+}
+
+export function hashReferencedAssets(input: ReferencedAssetHashInput): string {
+  const entries = new Map<string, string>();
+  for (const [srcPath, html] of input.subCompositions ?? []) {
+    entries.set(assetKey(srcPath), sha256Hex(html));
+  }
+  const urls = new Set<string>();
+  for (const html of input.htmlDocuments) collectAssetUrls(html, urls);
+  for (const url of urls) {
+    const entry = referencedAssetEntry(input, url);
+    if (entry && !entries.has(entry.key)) entries.set(entry.key, entry.sha256);
+  }
+  const hash = createHash("sha256");
+  hash.update("hyperframes-referenced-assets-v1\0", "utf8");
+  for (const key of [...entries.keys()].sort()) {
+    hash.update(key, "utf8");
+    hash.update("\0", "utf8");
+    hash.update(entries.get(key) ?? "", "utf8");
+    hash.update("\0", "utf8");
+  }
+  return hash.digest("hex");
 }
 
 export function segmentDirFor(projectDir: string, planHash: string): string {

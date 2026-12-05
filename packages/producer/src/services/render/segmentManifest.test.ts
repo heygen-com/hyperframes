@@ -15,6 +15,7 @@ import { previewToken } from "@hyperframes/core/preview-proof";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   computeSegmentPlanHash,
+  hashReferencedAssets,
   hashSegmentFile,
   probeSegmentFrameCount,
   readSegmentManifest,
@@ -30,6 +31,7 @@ import { segmentOutputPath } from "./segmentPlan.js";
 
 const hashInput: SegmentPlanHashInput = {
   compositionHash: "abc",
+  referencedAssetHash: "assets-a",
   cliVersion: "0.8.50",
   totalFrames: 9000,
   segmentFrames: 3000,
@@ -70,6 +72,7 @@ describe("computeSegmentPlanHash", () => {
     expect(computeSegmentPlanHash({ ...hashInput, segmentFrames: 1500 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, quality: 18 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, compositionHash: "abd" })).not.toBe(a);
+    expect(computeSegmentPlanHash({ ...hashInput, referencedAssetHash: "assets-b" })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, cliVersion: "0.8.51" })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, totalFrames: 8999 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, fps: { num: 60, den: 1 } })).not.toBe(a);
@@ -101,6 +104,35 @@ describe("computeSegmentPlanHash", () => {
     expect(
       computeSegmentPlanHash({ ...hashInput, compositionHash: "ab", cliVersion: "c0.8.50" }),
     ).not.toBe(computeSegmentPlanHash({ ...hashInput, compositionHash: "abc" }));
+  });
+});
+
+describe("hashReferencedAssets", () => {
+  let dir = "";
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("changes when a referenced file changes in place at the same path", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    const html = '<img src="swatch.png">';
+    writeFileSync(join(dir, "swatch.png"), "red");
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    writeFileSync(join(dir, "swatch.png"), "blue");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+    writeFileSync(join(dir, "swatch.png"), "red");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).toBe(before);
+  });
+
+  it("covers css url and srcset references", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    writeFileSync(join(dir, "bg.png"), "a");
+    writeFileSync(join(dir, "wide.png"), "b");
+    const html = '<style>.x{background:url(bg.png)}</style><img srcset="wide.png 2x">';
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    writeFileSync(join(dir, "wide.png"), "c");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+    writeFileSync(join(dir, "wide.png"), "b");
+    writeFileSync(join(dir, "bg.png"), "d");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
   });
 });
 

@@ -122,6 +122,7 @@ describe("resolveDeliveryEncoderOptions", () => {
 describe("computeSegmentPlanHash", () => {
   const base = {
     compositionHash: "c",
+    referencedAssetHash: "assets",
     cliVersion: "v",
     totalFrames: 300,
     segmentFrames: 100,
