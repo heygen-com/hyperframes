@@ -8,6 +8,7 @@
 import { describe, it, expect } from "vitest";
 import { parseMutable } from "./model.js";
 import { applyOp, validateOp } from "./mutate.js";
+import { parseGsapScriptAcorn } from "@hyperframes/core/gsap-parser-acorn";
 import { applyPatchesToDocument } from "./apply-patches.js";
 import { serializeDocument } from "./serialize.js";
 
@@ -1034,6 +1035,50 @@ window.__timelines["t"] = tl;`;
       properties: { duration: 3 },
     } as const;
     expect(code(validateOp(parsed(), duration))).toBe("ok");
+  });
+});
+
+describe("validateOp on tweens whose members the writer can't all see", () => {
+  const html = (tween: string) =>
+    makeHtml(`var tl = gsap.timeline({ paused: true });
+${tween}
+window.__timelines["t"] = tl;`);
+  const code = (r: ReturnType<typeof validateOp>) => (r.ok ? "ok" : r.code);
+
+  it.each([
+    [
+      "a computed callback in a spread object",
+      `tl.to("#a", { ...{ ["onComplete"]: () => 1 }, x: 100, duration: 1 }, 0);`,
+    ],
+    [
+      "vars named by a variable",
+      `const vars = { x: 100, onComplete: () => 1, duration: 1 };\ntl.to("#a", vars, 0);`,
+    ],
+  ])("refuses converting a tween with %s to keyframes, and applies nothing", (_label, tween) => {
+    const parsed = parseMutable(html(tween));
+    const animationId = parseGsapScriptAcorn(`var tl = gsap.timeline();\n${tween}`).animations[0]!
+      .id;
+    const op = { type: "convertToKeyframes", animationId } as const;
+    expect(code(validateOp(parsed, op))).toBe("E_TWEEN_NOT_EDITABLE");
+    expect(applyOp(parsed, op)).toEqual({ forward: [], inverse: [] });
+  });
+
+  it("refuses a split whose new clip would inherit a value from a tween with a computed key", () => {
+    const parsed = parseMutable(
+      html(
+        `const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, duration: 1 }, 0);`,
+      ),
+    );
+    const op = {
+      type: "splitAnimations",
+      originalId: "a",
+      newId: "b",
+      splitTime: 2,
+      elementStart: 0,
+      elementDuration: 4,
+    } as const;
+    expect(code(validateOp(parsed, op))).toBe("E_TWEEN_NOT_EDITABLE");
+    expect(applyOp(parsed, op)).toEqual({ forward: [], inverse: [] });
   });
 });
 

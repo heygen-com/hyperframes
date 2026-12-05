@@ -170,4 +170,57 @@ describe("an edit the writer can't make safely", () => {
     expect(((await res.json()) as { error: string }).error).toMatch(/can't edit/);
     expect(await animations(hono)).toEqual(before);
   });
+
+  const post = (hono: Hono, body: object) =>
+    hono.request("http://localhost/projects/demo/gsap-mutations/comp.html", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("refuses keyframe replacement on an id it can't find, never adding a second tween", async () => {
+    const hono = app(`tl.to("#a", { x: 100, duration: 1 }, 0);`);
+    const before = await animations(hono);
+    const res = await post(hono, {
+      type: "replace-with-keyframes",
+      animationId: "#a-to-0-missing",
+      targetSelector: "#a",
+      position: 0,
+      duration: 1,
+      keyframes: [
+        { percentage: 0, properties: { x: 0 } },
+        { percentage: 100, properties: { x: 100 } },
+      ],
+    });
+    expect(res.status).toBe(404);
+    expect(await animations(hono)).toEqual(before);
+  });
+
+  it("refuses an ease reset across keyframes beside a computed key", async () => {
+    const hono = app(
+      `const ease = "opacity";\ntl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { x: 100, [ease]: 0.35 } }, duration: 1 }, 0);`,
+    );
+    const [tween] = await animations(hono);
+    const res = await post(hono, {
+      type: "update-meta",
+      animationId: tween!.id,
+      updates: { easeEach: "none", resetKeyframeEases: true },
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("refuses a split whose new clip would inherit a value from a tween with a computed key", async () => {
+    const hono = app(
+      `const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, duration: 1 }, 0);`,
+    );
+    const res = await post(hono, {
+      type: "split-animations",
+      originalId: "a",
+      newId: "b",
+      splitTime: 2,
+      elementStart: 0,
+      elementDuration: 4,
+    });
+    expect(res.status).toBe(400);
+  });
 });

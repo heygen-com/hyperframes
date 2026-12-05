@@ -85,6 +85,7 @@ import {
   updateArcSegmentInScript,
   removeArcPathFromScript,
   hasComputedKeyOrMethod,
+  splitTouchesUneditableTween,
   unrollDynamicAnimations,
   clipQueryRoot,
   clipTweenMatcher,
@@ -1776,6 +1777,16 @@ const MEMBER_EDIT_OPS = new Set<EditOp["type"]>([
 
 /** The one check every op that rebuilds, removes or copies a tween's members passes, in validation and in apply. */
 function memberEditRefusal(parsed: ParsedDocument, op: EditOp): CanResult | null {
+  if (op.type === "splitAnimations") {
+    const script = getGsapScript(parsed.document);
+    return script && splitTouchesUneditableTween(script, op)
+      ? canErr(
+          "E_TWEEN_NOT_EDITABLE",
+          `A GSAP animation on "#${op.originalId}" before the cut has a computed key or a method, which a split could lose.`,
+          "Edit that tween in the script, or give its keys plain names.",
+        )
+      : null;
+  }
   const setsValues =
     op.type === "setGsapTween" &&
     Boolean(op.properties.properties ?? op.properties.toProperties ?? op.properties.fromProperties);

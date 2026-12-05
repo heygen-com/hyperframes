@@ -25,6 +25,7 @@ import {
 } from "./gsapSerialize.js";
 import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
 import { isFunctionNode, isTimelineRooted } from "./gsapInline.js";
+import { hasOpaqueMember } from "./gsapWriterAcorn.js";
 
 // acorn nodes are structurally untyped here.
 type Node = any;
@@ -231,6 +232,17 @@ function declaredFunctions(stmt: Node): Array<[string, Node[]]> {
 const collectHelperBodies = (statements: Node[]): Map<string, Node[]> =>
   new Map(statements.flatMap(declaredFunctions));
 
+/** A statement with an object a rebuild could lose members of; unrolling rewrites its tweens from the model. */
+function holdsOpaqueVars(stmt: Node): boolean {
+  let opaque = false;
+  acornWalk.simple(stmt, {
+    ObjectExpression(node: Node) {
+      opaque ||= hasOpaqueMember(node);
+    },
+  });
+  return opaque;
+}
+
 /** Left as authored when literal tweens can't encode the timing or keyframes, or it does more than add tweens. */
 function dropStatementsUnsafeToUnroll(
   byStatement: Map<Node, GsapAnimation[]>,
@@ -245,7 +257,9 @@ function dropStatementsUnsafeToUnroll(
         a.hasUnresolvedKeyframes,
     );
     const bodyStmts = unknownTiming ? null : bodyOf(stmt, ctx.helpers);
-    if (bodyStmts === null || !onlyAddsTweens(bodyStmts, ctx)) byStatement.delete(stmt);
+    if (bodyStmts === null || !onlyAddsTweens(bodyStmts, ctx) || bodyStmts.some(holdsOpaqueVars)) {
+      byStatement.delete(stmt);
+    }
   }
 }
 

@@ -60,7 +60,11 @@ import {
 } from "../helpers/finiteMutation.js";
 import type { GsapAnimation } from "@hyperframes/parsers";
 import { classifyPropertyGroup } from "@hyperframes/parsers/gsap-constants";
-import { findTimelineScript, parseGsapScriptAcorn } from "@hyperframes/parsers/gsap-parser-acorn";
+import {
+  findTimelineScript,
+  parseGsapScriptAcorn,
+  parseGsapScriptAcornForWrite,
+} from "@hyperframes/parsers/gsap-parser-acorn";
 import { unrollComputedTimeline } from "@hyperframes/parsers";
 import {
   updateAnimationInScript,
@@ -93,6 +97,7 @@ import {
   trimTrailingKeyframeSpans,
   clipQueryRoot,
   isTweenEditable,
+  splitTouchesUneditableTween,
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import {
   removeElementFromHtml,
@@ -1411,17 +1416,23 @@ const MEMBER_EDIT_MUTATION_TYPES = new Set<string>([
   "split-into-property-groups",
 ]);
 
+function refusesUneditableTween(body: GsapMutationRequest, script: string): boolean {
+  if (body.type === "split-animations") return splitTouchesUneditableTween(script, body);
+  const resetsEases = body.type === "update-meta" && body.updates?.resetKeyframeEases === true;
+  return (
+    (MEMBER_EDIT_MUTATION_TYPES.has(body.type) || resetsEases) &&
+    "animationId" in body &&
+    !isTweenEditable(script, body.animationId)
+  );
+}
+
 async function executeGsapMutation(
   body: GsapMutationRequest,
   block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
   respond: (data: unknown, status?: number) => Response,
   writer: "recast" | "acorn",
 ): Promise<GsapMutationResult | Response> {
-  if (
-    MEMBER_EDIT_MUTATION_TYPES.has(body.type) &&
-    "animationId" in body &&
-    !isTweenEditable(block.scriptText, body.animationId)
-  ) {
+  if (refusesUneditableTween(body, block.scriptText)) {
     return respond(
       {
         error:
@@ -1907,6 +1918,10 @@ function executeGsapMutationAcorn(
       return result.script;
     }
     case "replace-with-keyframes": {
+      const located = parseGsapScriptAcornForWrite(block.scriptText)?.located;
+      if (!located?.some((l) => l.id === body.animationId)) {
+        return respond({ error: "animation not found" }, 404);
+      }
       if (keyframesWritePosition(body.keyframes) || keyframesWriteRotation(body.keyframes)) {
         stripStudioEditsFromTarget(block.document, body.targetSelector);
       }

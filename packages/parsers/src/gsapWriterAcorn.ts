@@ -117,19 +117,43 @@ function isObjectProperty(prop: Node): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
 }
 
-/** A computed key or a method: rebuilding, removing or copying members could lose it, misread it or break it. */
+/** A member a rebuild could lose or misread: a computed key, a method, a spread in an array, or one in a spread literal. */
+export function hasOpaqueMember(node: Node): boolean {
+  if (node?.type === "ArrayExpression") {
+    return (node.elements ?? []).some(
+      (e: Node) => e?.type === "SpreadElement" || hasOpaqueMember(e),
+    );
+  }
+  return (node?.properties ?? []).some(
+    (p: Node) =>
+      p.computed ||
+      p.method ||
+      (p.kind !== undefined && p.kind !== "init") ||
+      (p.type === "SpreadElement"
+        ? hasOpaqueMember(p.argument)
+        : isObjectProperty(p) && hasOpaqueMember(p.value)),
+  );
+}
+
+/** Vars the writer can't see member by member (a variable, a call), or with a member a rebuild could lose. */
 export function hasComputedKeyOrMethod(call: TweenCallInfo): boolean {
-  const opaque = (node: Node): boolean =>
-    node?.type === "ArrayExpression"
-      ? (node.elements ?? []).some(opaque)
-      : (node?.properties ?? []).some(
-          (p: Node) =>
-            p.computed ||
-            p.method ||
-            (p.kind !== undefined && p.kind !== "init") ||
-            (isObjectProperty(p) && opaque(p.value)),
-        );
+  const opaque = (arg: Node) =>
+    arg != null && (arg.type !== "ObjectExpression" || hasOpaqueMember(arg));
   return opaque(call.varsArg) || opaque(call.fromArg);
+}
+
+/** Whether a split would copy or rebuild a tween the writer can't edit: one that starts before the cut. */
+export function splitTouchesUneditableTween(
+  script: string,
+  opts: Pick<SplitAnimationsOptions, "originalId" | "splitTime">,
+): boolean {
+  const selector = `#${opts.originalId}`;
+  return (parseGsapScriptAcornForWrite(script)?.located ?? []).some(
+    ({ animation, call }) =>
+      animation.targetSelector === selector &&
+      (typeof animation.position === "number" ? animation.position : 0) < opts.splitTime &&
+      hasComputedKeyOrMethod(call),
+  );
 }
 
 /** Whether member edits may touch this tween; an id no tween has is left to the edit's own not-found answer. */
@@ -403,8 +427,8 @@ export function updateAnimationInScript(
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
   if (!target || (updates.properties && target.animation.hasUnresolvedKeyframes)) return script;
-  if ((updates.properties || updates.fromProperties) && hasComputedKeyOrMethod(target.call))
-    return script;
+  const rebuilds = updates.properties || updates.fromProperties || updates.resetKeyframeEases;
+  if (rebuilds && hasComputedKeyOrMethod(target.call)) return script;
 
   const ms = new MagicString(script);
   const { call }: { call: TweenCallInfo } = target;
@@ -2879,7 +2903,6 @@ type SplitCtx = {
   originalSelector: string;
   newSelector: string;
   newElementStart: number;
-  computedKeyOrMethodIds: Set<string>;
 };
 
 function applyKeyframedTweenSplit(
@@ -2923,10 +2946,6 @@ function applyTweenSplit(
   // Wholly after — move to the new element.
   if (pos >= ctx.splitTime)
     return updateAnimationSelectorInScript(result, anim.id, ctx.newSelector);
-  if (ctx.computedKeyOrMethodIds.has(anim.id)) {
-    skippedSelectors.push(`${ctx.originalSelector} (computed key or method spanning split)`);
-    return result;
-  }
   // Spans the split — interpolate the midpoint from the FORWARD baseline.
   const fromSource = anim.fromProperties ?? baselineBefore;
   return buildSpanningSplit(result, anim, pos, dur, fromSource, ctx);
@@ -2953,6 +2972,10 @@ export function splitAnimationsInScript(
 
   const matching = animations.filter((a) => a.targetSelector === originalSelector);
   if (matching.length === 0) return { script, skippedSelectors };
+  if (splitTouchesUneditableTween(script, opts)) {
+    skippedSelectors.push(`${originalSelector} (computed key or method before the cut)`);
+    return { script, skippedSelectors };
+  }
 
   let result = script;
   const newElementStart = opts.splitTime;
@@ -2970,16 +2993,7 @@ export function splitAnimationsInScript(
 
   // Reverse iteration: updateAnimationSelectorInScript mutates selectors which
   // can shift count-based ID suffixes for later animations.
-  const computedKeyOrMethodIds = new Set(
-    parsed.located.filter((l) => hasComputedKeyOrMethod(l.call)).map((l) => l.animation.id),
-  );
-  const ctx = {
-    splitTime: opts.splitTime,
-    originalSelector,
-    newSelector,
-    newElementStart,
-    computedKeyOrMethodIds,
-  };
+  const ctx = { splitTime: opts.splitTime, originalSelector, newSelector, newElementStart };
   for (let i = matching.length - 1; i >= 0; i--) {
     const anim = matching[i];
     if (!anim) continue;

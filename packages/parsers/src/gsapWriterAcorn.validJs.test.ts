@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseGsapScriptAcorn, parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
+import { unrollComputedTimeline } from "./gsapUnroll.js";
 import {
   addKeyframeToScript,
   addLabelToScript,
@@ -14,6 +15,7 @@ import {
   resizeKeyframedTweenInScript,
   setArcPathInScript,
   splitAnimationsInScript,
+  isTweenEditable,
   splitIntoPropertyGroupsFromScript,
   unrollDynamicAnimations,
   updateArcSegmentInScript,
@@ -406,7 +408,7 @@ describe("GSAP writer keeps valid timelines valid", () => {
         elementDuration: 2,
       };
       const out = splitAnimationsInScript(script, split);
-      expect(out.skippedSelectors).toEqual(["#a (computed key or method spanning split)"]);
+      expect(out.skippedSelectors).toEqual(["#a (computed key or method before the cut)"]);
       expect(out.script.endsWith(tween)).toBe(true);
       expect(out.script).not.toMatch(/tl\.(to|fromTo)\("#b"/);
     },
@@ -521,6 +523,62 @@ describe("GSAP writer keeps valid timelines valid", () => {
     ];
     const elements = ["#a", "#b"].map((selector) => ({ selector, keyframes }));
     expect(unrollDynamicAnimations(script, id, elements)).toBe(script);
+  });
+
+  it("refuses a split whose new clip would inherit a value from a tween with a computed key", () => {
+    const script = `${timeline}const pick = () => "opacity";\ntl.to("#a", { x: 100, [pick()]: 0.35, duration: 1 }, 0);`;
+    const split = {
+      originalId: "a",
+      newId: "b",
+      splitTime: 2,
+      elementStart: 0,
+      elementDuration: 4,
+    };
+    expect(splitAnimationsInScript(script, split)).toEqual({
+      script,
+      skippedSelectors: ["#a (computed key or method before the cut)"],
+    });
+  });
+
+  it.each([
+    [
+      "vars named by a variable",
+      `const vars = { x: 100, onComplete: () => 1, duration: 1 };\ntl.to("#a", vars, 0);`,
+    ],
+    [
+      "a computed key in a spread object",
+      `tl.to("#a", { ...{ ["onComplete"]: () => 1 }, x: 100, duration: 1 }, 0);`,
+    ],
+    [
+      "a computed key in a spread waypoint",
+      `const k = "x";\ntl.to("#a", { motionPath: { path: [{ x: 0, y: 0 }, { ...{ [k]: 250 }, y: 50 }] }, duration: 2 }, 0);`,
+    ],
+    [
+      "a spread inside a path",
+      `const end = [{ x: 100, y: 40 }];\ntl.to("#a", { motionPath: { path: [{ x: 0, y: 0 }, ...end] }, duration: 2 }, 0);`,
+    ],
+  ])("treats a tween with %s as not editable", (_label, tween) => {
+    const script = timeline + tween;
+    expect(isTweenEditable(script, onlyTween(script).id)).toBe(false);
+  });
+
+  it("keeps a tween with a named spread of plain values editable", () => {
+    const script = `${timeline}const preset = { y: 50 };\ntl.to("#a", { x: 100, ...preset, duration: 1 }, 0);`;
+    expect(isTweenEditable(script, onlyTween(script).id)).toBe(true);
+  });
+
+  it("leaves a helper's tween with a computed key as written when it unrolls the timeline", () => {
+    const script = `${timeline}const opacity = "opacity";\nfunction show(sel) {\n  tl.to(sel, { x: 100, [opacity]: 0.35, duration: 1 }, 0);\n}\nshow("#a");`;
+    expect(unrollComputedTimeline(script)).toBe(script);
+  });
+
+  it("declines to reset keyframe eases beside a computed key", () => {
+    const script = `${timeline}const ease = "opacity";\ntl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { x: 100, [ease]: 0.35 } }, duration: 1 }, 0);`;
+    const out = updateAnimationInScript(script, onlyTween(script).id, {
+      easeEach: "none",
+      resetKeyframeEases: true,
+    });
+    expect(out).toBe(script);
   });
 
   it("gives a tween in a called helper one id and its string-literal keys on read and write", () => {
