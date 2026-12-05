@@ -28,6 +28,7 @@ describe.skipIf(!hasBrowser)("a real page whose setup always rejects", () => {
   let origin: string;
   let outputDir: string;
   let media = "";
+  let icon = NO_ICON;
   let held: ServerResponse[] = [];
   let mediaAsked = (): void => {};
   let keepsBrowser: CaptureSession | undefined;
@@ -55,7 +56,7 @@ describe.skipIf(!hasBrowser)("a real page whose setup always rejects", () => {
       }
       if (!req.url?.startsWith("/index.html")) return void res.writeHead(404).end();
       res.writeHead(200, { "content-type": "text/html" });
-      const head = `<!doctype html><html><head>${NO_ICON}</head><body>${ROOT}${media}`;
+      const head = `<!doctype html><html><head>${icon}</head><body>${ROOT}${media}`;
       if (!media) return void res.end(head + REJECTS);
       // The script that rejects is sent only once the server has the media request in hand.
       mediaAsked = () => res.end(REJECTS);
@@ -78,8 +79,9 @@ describe.skipIf(!hasBrowser)("a real page whose setup always rejects", () => {
   });
 
   // Opens the page and returns what initializeSession threw, with how many media requests were still open then.
-  async function setupFailure(withMedia: string) {
+  async function setupFailure(withMedia: string, withIcon = NO_ICON) {
     media = withMedia;
+    icon = withIcon;
     const session = await newSession();
     try {
       const thrown = await initializeSession(session).then(
@@ -101,6 +103,16 @@ describe.skipIf(!hasBrowser)("a real page whose setup always rejects", () => {
 
   it("gets the code when everything the page asked for has arrived", async () => {
     expect(await setupFailure("")).toEqual({
+      name: "CompositionSetupError",
+      rejected: true,
+      code: "COMPOSITION_SETUP_REJECTED",
+      stillLoading: 0,
+    });
+  }, 60_000);
+
+  // Bites on a full Chrome only: it asks this server for /favicon.ico and gets a 404. The headless shell asks for none.
+  it("gets the code on a page that declares no icon, whatever the browser's own icon request is answered", async () => {
+    expect(await setupFailure("", "")).toEqual({
       name: "CompositionSetupError",
       rejected: true,
       code: "COMPOSITION_SETUP_REJECTED",
