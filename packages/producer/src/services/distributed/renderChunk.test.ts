@@ -1488,6 +1488,13 @@ describe("extractDeferredVideoFramesForChunk", () => {
 });
 
 describe("chunkEngineConfig", () => {
+  it("keeps the two settings a plan from before the capture plan locked", () => {
+    const encoder = { forceScreenshot: false, captureOverrides: { seekOffsetFraction: 0.2 } };
+    expect(chunkEngineConfig(encoder, resolveConfig()).captureOverrides).toEqual({
+      seekOffsetFraction: 0.2,
+    });
+  });
+
   it("captures in the plan's mode, whatever the worker's own PRODUCER_WINDOWS_BEGINFRAME says", () => {
     const optedInWorker = { ...resolveConfig(), windowsBeginFrame: true };
     expect(chunkEngineConfig({ forceScreenshot: false }, optedInWorker).windowsBeginFrame).toBe(

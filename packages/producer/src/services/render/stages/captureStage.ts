@@ -642,7 +642,7 @@ async function ensureSessionReady(
   }
   // Deferred drawElement init (probe-initialized video comps). The disk path has no
   // drain-time self-verification, so only the explicit fast-capture opt-in completes it.
-  if (process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE === "true") {
+  if (session.config?.captureOverrides?.drawElementOptIn === true) {
     await createSessionInitBudget(budget)(completeDeferredDrawElementInit(session), session);
   }
 }
