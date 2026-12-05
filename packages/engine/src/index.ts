@@ -58,6 +58,14 @@ export type {
 
 // ── Configuration ──────────────────────────────────────────────────────────────
 export {
+  capturePlanOf,
+  ENGINE_CONFIG_ROLES,
+  isKeyedSetting,
+  withCapturePlan,
+  type CapturePlan,
+  type ConfigRole,
+} from "./configRoles.js";
+export {
   resolveConfig,
   resolveCaptureOverrides,
   readCaptureOverrides,

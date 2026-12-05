@@ -14,10 +14,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { previewToken } from "@hyperframes/core/preview-proof";
-import { resolveConfig } from "@hyperframes/engine";
+import { isKeyedSetting, resolveConfig } from "@hyperframes/engine";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  SEGMENT_ENGINE_UNKEYED,
   adoptSegments,
   computeSegmentPlanHash,
   hashSegmentFile,
@@ -110,7 +109,7 @@ describe("computeSegmentPlanHash", () => {
     expect(computeSegmentPlanHash({ ...hashInput, forceDrawElement: true })).not.toBe(a);
   });
 
-  it("keys every engine setting outside its exclude list", () => {
+  it("keys every capture and machine engine setting, and no host one", () => {
     const config = resolveConfig();
 
     const changed = (value: unknown) =>
@@ -126,7 +125,7 @@ describe("computeSegmentPlanHash", () => {
         keyed: segmentCaptureConfig(other, {}) !== segmentCaptureConfig(config, {}),
       }).toEqual({
         key,
-        keyed: !(key in SEGMENT_ENGINE_UNKEYED),
+        keyed: isKeyedSetting(key),
       });
     }
   });

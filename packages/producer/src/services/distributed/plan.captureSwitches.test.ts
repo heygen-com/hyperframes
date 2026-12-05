@@ -35,7 +35,7 @@ describe("plan() and explicit capture switches", () => {
     const engineConfig = { ...resolveConfig(), captureOverrides: { seekOffsetFraction: 0.2 } };
     await plan(dir, { fps: 30, width: 320, height: 240, format: "mp4", engineConfig }, planDir);
     const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
-    expect(meta.captureOverrides).toEqual({
+    expect(meta.capturePlan.captureOverrides).toEqual({
       seekOffsetFraction: 0.2,
       verifyMinDb: 32,
       strictBoundarySeek: false,
@@ -88,5 +88,19 @@ describe("plan() and explicit capture switches", () => {
       if (before === undefined) delete process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
       else process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = before;
     }
+  }, 60_000);
+
+  it("sends every capture setting to the chunk workers, so a worker's own dedup can't change a chunk", async () => {
+    const dir = join(runRoot, "dedup-lock");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = join(runRoot, "dedup-lock-plan");
+    const engineConfig = { ...resolveConfig(), staticFrameDedup: false };
+    await plan(dir, { fps: 30, width: 320, height: 240, format: "mp4", engineConfig }, planDir);
+    const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
+    const worker = { ...resolveConfig(), staticFrameDedup: true, chromePath: "/worker/chrome" };
+    const chunk = chunkEngineConfig(meta, worker);
+    expect(chunk.staticFrameDedup).toBe(false);
+    expect(chunk.chromePath).toBe("/worker/chrome");
   }, 60_000);
 });

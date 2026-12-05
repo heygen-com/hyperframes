@@ -32,7 +32,7 @@ import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPla
 import { canonicalJsonStringify } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { createOwnedRenderDir, listAbandonedRenderDirs } from "./renderDirOwner.js";
-import type { CaptureMode, EngineConfig } from "@hyperframes/engine";
+import { isKeyedSetting, type CaptureMode, type EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
   index: number;
@@ -97,30 +97,6 @@ export interface SegmentPlanHashInput {
   forcedScreenshot: boolean;
 }
 
-/** Engine settings that can't change a segment's pixels or bytes; every other one is keyed, a new one included. */
-export const SEGMENT_ENGINE_UNKEYED = {
-  concurrency: "how many workers capture, not what they capture",
-  coresPerWorker: "worker sizing",
-  minParallelFrames: "when to go parallel",
-  largeRenderThreshold: "when to go parallel",
-  enableBrowserPool: "browser reuse",
-  browserTimeout: "a time limit",
-  protocolTimeout: "a time limit",
-  beginFrameFirstFrameDeadlineMs: "a time limit",
-  ffmpegEncodeTimeout: "a time limit",
-  ffmpegProcessTimeout: "a time limit",
-  ffmpegStreamingTimeout: "a time limit",
-  playerReadyTimeout: "a time limit",
-  renderReadyTimeout: "a time limit",
-  pageNavigationTimeout: "a time limit",
-  audioGain: "audio is mixed after the video segments",
-  frameDataUriCacheLimit: "a cache size",
-  frameDataUriCacheBytesLimitMb: "a cache size",
-  extractCacheDir: "where extracted frames are cached",
-  extractCacheMaxBytes: "a cache size",
-  debug: "logging",
-} as const satisfies Partial<Record<keyof EngineConfig, string>>;
-
 /** Render settings that can't change a segment's pixels or bytes; every other one is keyed, a new one included. */
 const SEGMENT_RENDER_UNKEYED = {
   resumeSegments: "turns this cache on",
@@ -142,7 +118,7 @@ export function segmentCaptureConfig(cfg: EngineConfig, render: object): string 
   const sent =
     variables === undefined ? render : { ...render, variables: JSON.stringify(variables) };
   const keyed = {
-    engine: keyedSettings(cfg, SEGMENT_ENGINE_UNKEYED),
+    engine: Object.fromEntries(Object.entries(cfg).filter(([key]) => isKeyedSetting(key))),
     render: keyedSettings(sent, SEGMENT_RENDER_UNKEYED),
   };
   return canonicalJsonStringify(JSON.parse(JSON.stringify(keyed)));
