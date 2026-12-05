@@ -54,6 +54,7 @@ import {
   createDiskCaptureProjection,
   diskCaptureRemedy,
   diskCaptureShortfallError,
+  isMeasuredDiskShortfallError,
   measureCaptureFrameBytes,
   estimateDiskCaptureBytes,
   inspectDiskCaptureHeadroom,
@@ -228,6 +229,39 @@ describe("createDiskCaptureProjection", () => {
       freeDiskBytes: () => 5000e6,
     });
     expect(() => check(10)).not.toThrow();
+  });
+});
+
+describe("isMeasuredDiskShortfallError", () => {
+  it("detects a measured shortfall directly", () => {
+    expect(
+      isMeasuredDiskShortfallError(diskCaptureShortfallError(10e9, 1e9, "/frames", "measured", "")),
+    ).toBe(true);
+  });
+
+  it("rejects an estimate-basis shortfall: the up-front guess never proves disk cannot finish", () => {
+    expect(
+      isMeasuredDiskShortfallError(diskCaptureShortfallError(10e9, 1e9, "/frames", "estimate", "")),
+    ).toBe(false);
+  });
+
+  it("rejects plain errors", () => {
+    expect(isMeasuredDiskShortfallError(new Error("boom"))).toBe(false);
+    expect(isMeasuredDiskShortfallError(undefined)).toBe(false);
+  });
+
+  it("finds a measured shortfall through the CaptureStageError wrap the orchestrator receives", () => {
+    const shortfall = diskCaptureShortfallError(10e9, 1e9, "/frames", "measured", "");
+    const wrapped = new CaptureStageError({ cause: shortfall, browserConsole: [] });
+    expect(isMeasuredDiskShortfallError(wrapped)).toBe(true);
+    expect(isMeasuredDiskShortfallError(new Error("outer", { cause: wrapped }))).toBe(true);
+  });
+
+  it("does not mistake a drawElement verification error for a disk shortfall", () => {
+    const de = new Error("drawElement self-verify failed", {
+      cause: Object.assign(new Error("x"), { deVerificationFailure: true }),
+    });
+    expect(isMeasuredDiskShortfallError(de)).toBe(false);
   });
 });
 
@@ -446,6 +480,40 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     await expect(runCaptureStage(makeInput(2, workDir, framesDir))).rejects.toThrow(
       /measured from the first 10 frames.*render it on one worker/s,
     );
+  });
+
+  it("parallel: the shortfall rejection carries the measured tag the orchestrator degrades on", async () => {
+    const { workDir, framesDir } = makeDirs();
+    freeBytes.mockReturnValue({ bavail: 8_000_000, bsize: 1 });
+    executeParallelCapture.mockImplementation(
+      async (
+        _url: string,
+        attemptWorkDir: string,
+        _tasks: unknown,
+        _opts: unknown,
+        _hook: unknown,
+        _signal: unknown,
+        onProgress: (p: {
+          capturedFrames: number;
+          totalFrames: number;
+          activeWorkers: number;
+        }) => void,
+      ) => {
+        const workerDir = join(attemptWorkDir, "worker-0");
+        mkdirSync(workerDir, { recursive: true });
+        for (let i = 0; i < 10; i++) {
+          writeFileSync(join(workerDir, formatCaptureFrameName(i, "jpg")), oneMb);
+        }
+        onProgress({ capturedFrames: 10, totalFrames: 20, activeWorkers: 2 });
+        return [];
+      },
+    );
+
+    const error = await runCaptureStage(makeInput(2, workDir, framesDir)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CaptureStageError);
+    // The tag must survive every wrap between the projection throw and the
+    // orchestrator's disk catch — otherwise the degrade never fires.
+    expect(isMeasuredDiskShortfallError(error)).toBe(true);
   });
 });
 
