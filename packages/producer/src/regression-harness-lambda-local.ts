@@ -23,6 +23,7 @@
  */
 
 import {
+  createReadStream,
   type Dirent,
   existsSync,
   mkdirSync,
@@ -31,8 +32,11 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
+import { S3Client } from "@aws-sdk/client-s3";
 import { downloadS3ObjectToFile, tarDirectory, untarDirectory } from "@hyperframes/aws-lambda";
 import { handler } from "@hyperframes/aws-lambda/handler";
 import type {
@@ -71,7 +75,22 @@ export async function runLambdaLocalRender(
 ): Promise<LambdaLocalRenderResult> {
   const s3Root = join(input.tempRoot, "s3");
   mkdirSync(s3Root, { recursive: true });
+  // The fake presigns to loopback, which the public-only proxy refuses; production reads public S3.
+  // Never restored: suites run in parallel, and one finishing must not restrict another mid-render.
+  process.env.PRODUCER_RESTRICT_PAGE_NETWORK = "false";
+  const fakeS3 = await startFakeS3(s3Root);
+  try {
+    return await renderThroughHandler(input, s3Root, fakeS3);
+  } finally {
+    await fakeS3.close();
+  }
+}
 
+async function renderThroughHandler(
+  input: RunLambdaLocalInput,
+  s3Root: string,
+  fakeS3: FilesystemBackedFakeS3,
+): Promise<LambdaLocalRenderResult> {
   // STEP 0: stage the project as a tar.gz at the fake-S3 path the Plan
   // event will reference, mirroring what `deploySite` does in prod.
   const projectKey = `sites/harness/${Date.now()}/project.tar.gz`;
@@ -83,7 +102,6 @@ export async function runLambdaLocalRender(
     listSiteFiles(input.projectDir, undefined, "include"),
   );
 
-  const fakeS3 = new FilesystemBackedFakeS3(s3Root);
   const deps: HandlerDeps = {
     s3: fakeS3 as unknown as HandlerDeps["s3"],
     // The handler resolves a Chrome path via `@sparticuz/chromium` by
@@ -254,19 +272,73 @@ function measureDirectoryBytes(path: string): number {
   return bytes;
 }
 
+/** A fake S3 whose objects are also served over loopback HTTP, so presigned ranged reads work. */
+export async function startFakeS3(root: string): Promise<FilesystemBackedFakeS3> {
+  const server = createServer((req, res) => fake.serveHttp(req, res));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const fake = new FilesystemBackedFakeS3(root, endpoint, async () => {
+    server.closeAllConnections();
+    await new Promise<void>((done) => server.close(() => done()));
+  });
+  return fake;
+}
+
 /**
- * Minimum AWS-SDK-shaped fake S3 the handler's `send(GetObject)` and
- * `send(PutObject)` calls land in. Stores blobs on the local filesystem
- * under `root/<key>` so the harness can pre-stage inputs (tarball'd
- * project) and post-inspect outputs (per-chunk artifacts, final video)
- * without going through a real S3 endpoint.
+ * Minimum AWS-SDK-shaped fake S3 the handler's `send(...)` calls land in. Stores blobs on the
+ * local filesystem under `root/<key>`. `config` and `middlewareStack` come from a real client
+ * aimed at the loopback endpoint, so `getSignedUrl` presigns URLs that `serveHttp` answers.
  */
-class FilesystemBackedFakeS3 {
+export class FilesystemBackedFakeS3 {
   private downloadedBytes = 0;
   private uploadedBytes = 0;
   private readonly metadata = new Map<string, Record<string, string>>();
+  private readonly checksums = new Map<string, string>();
+  readonly config: S3Client["config"];
+  readonly middlewareStack: S3Client["middlewareStack"];
 
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    endpoint: string,
+    readonly close: () => Promise<void>,
+  ) {
+    const signer = new S3Client({
+      region: "us-east-1",
+      endpoint,
+      forcePathStyle: true,
+      credentials: { accessKeyId: "harness", secretAccessKey: "harness" },
+    });
+    this.config = signer.config;
+    this.middlewareStack = signer.middlewareStack;
+  }
+
+  /** Answers a presigned path-style GET (`/<bucket>/<key>`), honouring `Range` as S3 does. */
+  serveHttp(req: IncomingMessage, res: ServerResponse): void {
+    const key = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname).slice(
+      `/${FAKE_BUCKET}/`.length,
+    );
+    const path = resolve(this.root, key);
+    if (!path.startsWith(resolve(this.root) + sep) || !existsSync(path)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const size = statSync(path).size;
+    const range = byteRange(req.headers.range, size);
+    if (!range) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+      return;
+    }
+    const { start, end } = range;
+    res.writeHead(range.partial ? 206 : 200, {
+      "Accept-Ranges": "bytes",
+      "Content-Length": end - start + 1,
+      ...(range.partial ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+    });
+    this.downloadedBytes += end - start + 1;
+    const body = createReadStream(path, { start, end });
+    res.on("close", () => body.destroy());
+    body.pipe(res);
+  }
 
   get transferBytes(): { downloaded: number; uploaded: number } {
     return {
@@ -301,11 +373,15 @@ class FilesystemBackedFakeS3 {
       ContentLength: readExisting(input, path).length,
       LastModified: new Date(),
       Metadata: this.metadata.get(input.Key),
+      ChecksumSHA256: input.ChecksumMode === "ENABLED" ? this.checksums.get(input.Key) : undefined,
     }),
     PutObjectCommand: async (input, path) => {
       const bytes = await drain(input.Body);
       this.store(path, bytes);
       if (input.Metadata) this.metadata.set(input.Key, input.Metadata);
+      // Trusts the sent checksum; S3 rejects a wrong one before storing.
+      if (input.ChecksumSHA256) this.checksums.set(input.Key, input.ChecksumSHA256);
+      else this.checksums.delete(input.Key);
       return { ETag: `"fake-${bytes.length}"` };
     },
     CopyObjectCommand: async (input, path) => {
@@ -330,6 +406,7 @@ class FilesystemBackedFakeS3 {
       const parts = this.partsOf(input);
       const order = input.MultipartUpload?.Parts ?? [];
       this.store(path, Buffer.concat(order.map((part) => parts.get(part.PartNumber)!)));
+      this.checksums.delete(input.Key);
       this.uploads.delete(input.UploadId!);
       return { ETag: `"fake-complete"` };
     },
@@ -363,6 +440,8 @@ interface FakeS3Input {
   Key: string;
   Body?: unknown;
   Metadata?: Record<string, string>;
+  ChecksumSHA256?: string;
+  ChecksumMode?: string;
   Range?: string;
   UploadId?: string;
   PartNumber?: number;
@@ -375,6 +454,17 @@ function readExisting(input: FakeS3Input, path: string): Buffer {
   if (existsSync(path)) return readFileSync(path);
   const err = new Error(`FakeS3: no object ${input.Bucket}/${input.Key}`);
   throw Object.assign(err, { $metadata: { httpStatusCode: 404 } });
+}
+
+/** The inclusive span a `Range` header asks of `size` bytes, or null when S3 would answer 416. */
+function byteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number; partial: boolean } | null {
+  const match = /^bytes=(\d+)-(\d*)$/.exec(header ?? "");
+  const start = match ? Number(match[1]) : 0;
+  const end = Math.min(match?.[2] ? Number(match[2]) : size - 1, size - 1);
+  return start <= end ? { start, end, partial: match !== null } : null;
 }
 
 function sliceRange(bytes: Buffer, range: string | undefined): Buffer {
