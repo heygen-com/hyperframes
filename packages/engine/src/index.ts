@@ -62,6 +62,7 @@ export {
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,
+  parseEngineConfigSnapshot,
   DEFAULT_CONFIG,
   scaleProtocolTimeoutForComposition,
   shouldClampToScreenshotForConcreteGpu,
@@ -77,6 +78,7 @@ export {
   SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
 } from "./utils/sdrCaptureColor.js";
+export { beginFrameRunsOn } from "./services/beginFramePlatform.js";
 export {
   DEFAULT_VP9_CPU_USED,
   MAX_VP9_CPU_USED,
@@ -96,6 +98,7 @@ export {
 // ── Browser management ─────────────────────────────────────────────────────────
 export { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 export {
+  absorbBrowserPipeErrors,
   acquireBrowser,
   setHostHandlesSigint,
   releaseBrowser,
@@ -105,6 +108,7 @@ export {
   resolveBrowserGpuMode,
   probedHardwareGpu,
   buildChromeArgs,
+  DISABLE_FRAME_RATE_LIMIT_FLAG,
   compositionRequiresWebGpu,
   assertWebGpuAdapterAvailable,
   usesSoftwareWebGpu,
@@ -139,6 +143,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
@@ -162,15 +167,18 @@ export {
   type StaticVerificationOutcome,
   VfxFailureError,
   ImageMissingFromFrameError,
+  PageNotReadyError,
   waitForImagesReady,
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
   applyVideoMetadataHints,
+  readChromeCpuSeconds,
 } from "./services/frameCapture.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
@@ -306,10 +314,13 @@ export {
 export { qualifyVideoLayer } from "./services/videoLayerPassthrough.js";
 export { isSelfOrAncestorHidden } from "./services/mediaHidden.js";
 export {
+  createCacheLease,
   directorySizeBytes,
   gcExtractionCache,
   privateCacheRoot,
+  type CacheLease,
 } from "./services/extractionCache.js";
+export { ownerRecordState, processOwnerRecord, type OwnerRecord } from "./utils/processOwner.js";
 
 export {
   resolveReferencedStart,
@@ -344,6 +355,7 @@ export type {
 
 // ── Parallel rendering ─────────────────────────────────────────────────────────
 export {
+  captureMemoryRetryWorkers,
   calculateOptimalWorkers,
   computeWorkerSizing,
   selectVerifySampleIndicesForTask,
@@ -360,6 +372,7 @@ export {
   type WorkerSizingBound,
   type WorkerSizingConfig,
   type LandedFrame,
+  type ParallelCaptureHooks,
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
 } from "./services/parallelCoordinator.js";
@@ -549,6 +562,9 @@ export {
   queryElementStacking,
   measureVideoShownBoxes,
   measureVideoShownBoxRanges,
+  measureVideoShownBoxPart,
+  mergeVideoShownBoxParts,
+  type ShownBoxPart,
   type ShownBox,
   type ShownBoxRange,
   type VideoElementBounds,

@@ -11,6 +11,20 @@ import {
 import { receivedFileState } from "./lib/received-env.mjs";
 
 const opens = vi.hoisted(() => ({ path: "", seen: 0, replacing: 0 }));
+// Both rules walk under the one budget in walk-budget.mjs; a small cap keeps the too-many-folders case to a few
+// dozen folders, which a Windows runner makes in milliseconds where 20,001 took past 30 s.
+const WALK_CAP = vi.hoisted(() => 50);
+
+vi.mock("./lib/walk-budget.mjs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./lib/walk-budget.mjs")>();
+  return {
+    walkBudget: () => {
+      const within = real.walkBudget();
+      let seen = 0;
+      return (entries: number) => within(entries) && (seen += entries) <= WALK_CAP;
+    },
+  };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -118,7 +132,7 @@ const FIXTURES: [string, Arrange, "received" | "unchecked" | null][] = [
   [
     "more folders than the scan allows",
     (_root, project) => {
-      for (let i = 0; i <= 20_000; i++) mkdirSync(join(project, `d${i}`));
+      for (let i = 0; i <= WALK_CAP; i++) mkdirSync(join(project, `d${i}`));
     },
     "unchecked",
   ],
@@ -410,3 +424,11 @@ it.each([
     expect(receivedFileState(project, ".env", { atOrAboveOnly: true })).toBe(expected);
   },
 );
+
+it("both rules' real walk budget lists 20,000 folders and stops at the next one", async () => {
+  const { walkBudget } =
+    await vi.importActual<typeof import("./lib/walk-budget.mjs")>("./lib/walk-budget.mjs");
+  const within = walkBudget();
+  expect(within(20_000)).toBe(true);
+  expect(within(1)).toBe(false);
+});

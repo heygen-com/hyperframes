@@ -1,0 +1,58 @@
+// `hyperframes auto`'s local steps on their own, for a sandbox that runs them as one bundled file without the
+// whole CLI: `node auto-steps.mjs <step> [flags]`. Each prints the same JSON object as `hyperframes auto <step>`.
+// Snapshots and transcripts (HeyGen's, signed in) come from a HyperFrames CLI: HF_AUTO_CLI, else `hyperframes` on
+// PATH, so pin it beside the bundle. `read` downloads hand and pose tracking into the cache on first use.
+import { useCli } from "./auto/cutouts.js";
+import {
+  failureOf,
+  type StepName,
+  STEPS,
+  StepUsageError,
+  stepOutput,
+} from "./auto/stepCommands.js";
+import { nextRound } from "./auto/next.js";
+import { flagsOf, roundOf } from "./auto/stepFlags.js";
+import { terminalText } from "./media-use/lib/terminal-text.mjs";
+
+const isStep = (name: string | undefined): name is StepName => STEPS.some((step) => step === name);
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function useNamedCli(named: string | undefined): void {
+  if (named && /\.[cm]?js$/.test(named)) useCli(process.execPath, [named]);
+  else useCli(named || "hyperframes");
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [name, ...rest] = argv;
+  if (name === "next") return next(rest);
+  try {
+    if (!isStep(name)) throw new StepUsageError(`the step is one of ${STEPS.join(", ")}`);
+    const { values, positionals } = flagsOf(rest);
+    useNamedCli(process.env.HF_AUTO_CLI);
+    const status = (message: string) => console.error(terminalText(message));
+    const output = await stepOutput(name, { ...values, clip: positionals[0] }, status);
+    console.log(JSON.stringify({ ok: true, ...output }));
+    return 0;
+  } catch (err) {
+    console.log(JSON.stringify(failureOf(err, messageOf(err))));
+    return 1;
+  }
+}
+
+/** One round of a run whose model calls and cut-outs the server makes: events, then the line the server acts on. */
+async function next(args: string[]): Promise<number> {
+  try {
+    const round = roundOf(args);
+    useNamedCli(process.env.HF_AUTO_CLI);
+    const line = await nextRound(round, (event) => console.log(JSON.stringify(event)));
+    console.log(JSON.stringify(line));
+    return line.type === "error" ? 1 : 0;
+  } catch (err) {
+    console.log(JSON.stringify({ type: "error", code: "usage", message: messageOf(err) }));
+    return 1;
+  }
+}
+
+const code = await main(process.argv.slice(2));
+process.stdout.once("finish", () => process.exit(code)).end();
