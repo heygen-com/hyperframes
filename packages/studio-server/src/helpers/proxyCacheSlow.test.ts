@@ -1,5 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,8 +15,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const slow = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
   reads: 0,
-  /** Holds the second stat of this path, the check just before a removal. */
-  holdRecheck: null as { path: string; until: Promise<void>; seen: number } | null,
+  /** Holds the sweep's read of the copy locks, its last wait on the disk before it removes anything. */
+  holdLocks: null as { until: Promise<void>; reached: boolean } | null,
+  /** Holds an asynchronous removal of this path, as a slow disk does. */
+  holdUnlink: null as { path: string; until: Promise<void>; reached: boolean } | null,
   /** Another process removes this path just as the sweep unlinks it. */
   goneAtUnlink: null as string | null,
   /** The stat of this path fails as an unreadable disk does. */
@@ -18,16 +28,24 @@ const slow = vi.hoisted(() => ({
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
+  const names = [
+    "readdirSync",
+    "readFileSync",
+    "statSync",
+    "lstatSync",
+    "existsSync",
+    "unlinkSync",
+  ] as const;
   const counted = Object.fromEntries(
-    (["readdirSync", "readFileSync", "statSync", "lstatSync", "existsSync"] as const).map(
-      (name) => [
-        name,
-        (...args: unknown[]) => {
-          slow.blocking.push(`${name} ${String(args[0])}`);
-          return (actual[name] as (...a: unknown[]) => unknown)(...args);
-        },
-      ],
-    ),
+    names.map((name) => [
+      name,
+      (...args: unknown[]) => {
+        slow.blocking.push(`${name} ${String(args[0])}`);
+        if (name === "unlinkSync" && String(args[0]) === slow.goneAtUnlink)
+          actual.rmSync(String(args[0]), { force: true });
+        return (actual[name] as (...a: unknown[]) => unknown)(...args);
+      },
+    ]),
   );
   return { ...actual, ...counted, default: { ...actual, ...counted } };
 });
@@ -37,17 +55,23 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const readdir = (async (...args: Parameters<typeof actual.readdir>) => {
     slow.reads += 1;
     if (slow.gate) await slow.gate;
+    if (slow.holdLocks && slow.reads === 2) {
+      slow.holdLocks.reached = true;
+      await slow.holdLocks.until;
+    }
     return actual.readdir(...args);
   }) as typeof actual.readdir;
   const stat = (async (...args: Parameters<typeof actual.stat>) => {
-    const held = slow.holdRecheck;
-    if (held && String(args[0]) === held.path && ++held.seen === 2) await held.until;
     if (String(args[0]) === slow.unreadable)
       throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     return actual.stat(...args);
   }) as typeof actual.stat;
   const unlink = (async (...args: Parameters<typeof actual.unlink>) => {
     if (String(args[0]) === slow.goneAtUnlink) await actual.rm(args[0], { force: true });
+    if (slow.holdUnlink && String(args[0]) === slow.holdUnlink.path) {
+      slow.holdUnlink.reached = true;
+      await slow.holdUnlink.until;
+    }
     return actual.unlink(...args);
   }) as typeof actual.unlink;
   const fake = { readdir, stat, unlink };
@@ -57,41 +81,44 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const { cleanupProxyCache } = await import("./proxyCache.js");
 const roots: string[] = [];
 
+const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
+const TWO_HOURS = 2 * 60 * 60 * 1000;
+const DEAD_PID = 2 ** 22 + 7;
 const hex = (seed: string, length = 64) =>
   createHash("sha256").update(seed).digest("hex").slice(0, length);
 
-/** An old file named `name` in `cache`, last changed `age` ms before `now`. */
-function oldFile(cache: string, name: string, now: number, age = 40 * DAY, bytes = 4): string {
+/** An old file named `name` in `cache`, last changed `age` ms before NOW. */
+function oldFile(cache: string, name: string, age = 40 * DAY, bytes = 4): string {
   const path = join(cache, name);
   writeFileSync(path, Buffer.alloc(bytes));
-  utimesSync(path, new Date(now - age), new Date(now - age));
+  utimesSync(path, new Date(NOW - age), new Date(NOW - age));
   return path;
 }
 
-/** Holds the sweep's last check of `path` until the returned release runs. */
-function holdLastCheck(path: string): () => void {
-  let release = () => {};
-  slow.holdRecheck = { path, until: new Promise((resolve) => (release = resolve)), seen: 0 };
-  return release;
-}
-
-function cacheWithOldProxy(now: number): { cache: string; old: string } {
+function cacheWithOldProxy(): { cache: string; old: string } {
   const root = mkdtempSync(join(tmpdir(), "hf-proxy-cache-slow-"));
   roots.push(root);
   const cache = join(root, ".transcode-cache");
   mkdirSync(cache);
-  const old = join(cache, `${createHash("sha256").update(root).digest("hex")}.mp4`);
-  writeFileSync(old, Buffer.alloc(4));
-  const at = new Date(now - 40 * 24 * 60 * 60 * 1000);
-  utimesSync(old, at, at);
-  return { cache, old };
+  return { cache, old: oldFile(cache, `${hex(root)}.mp4`) };
 }
+
+/** Holds the sweep at its lock read, its last wait before removals, which an aged staged input makes it do. */
+function holdLockRead(cache: string): () => void {
+  oldFile(cache, `.in-${DEAD_PID}-${randomUUID()}-${hex("staged")}.mov`, TWO_HOURS);
+  let release = () => {};
+  slow.holdLocks = { until: new Promise((resolve) => (release = resolve)), reached: false };
+  return release;
+}
+
+const idleSweep = { now: NOW, maxIdleMs: 1, minSweepIntervalMs: 0 };
 
 afterEach(() => {
   slow.gate = null;
   slow.reads = 0;
-  slow.holdRecheck = null;
+  slow.holdLocks = null;
+  slow.holdUnlink = null;
   slow.goneAtUnlink = null;
   slow.unreadable = null;
   slow.blocking = [];
@@ -100,75 +127,71 @@ afterEach(() => {
 
 describe("cleanupProxyCache on a slow disk", () => {
   it("runs one sweep at a time: another asked while one waits on the disk is skipped", async () => {
-    const now = 1_800_000_000_000;
-    const first = cacheWithOldProxy(now);
-    const second = cacheWithOldProxy(now);
+    const first = cacheWithOldProxy();
+    const second = cacheWithOldProxy();
     let release = () => {};
     slow.gate = new Promise((resolve) => (release = resolve));
-    const options = { now, maxIdleMs: 1, minSweepIntervalMs: 0 };
 
-    const waiting = cleanupProxyCache(first.cache, options);
+    const waiting = cleanupProxyCache(first.cache, idleSweep);
     await vi.waitFor(() => expect(slow.reads).toBe(1));
-    const meanwhile = await cleanupProxyCache(second.cache, options);
+    const meanwhile = await cleanupProxyCache(second.cache, idleSweep);
     release();
 
     expect(meanwhile.skipped).toBe(true);
     expect(slow.reads).toBe(1);
     expect((await waiting).removed).toEqual([first.old]);
-    expect((await cleanupProxyCache(second.cache, options)).removed).toEqual([second.old]);
+    expect((await cleanupProxyCache(second.cache, idleSweep)).removed).toEqual([second.old]);
   });
 
   it("keeps a file touched after the sweep read the folder", async () => {
-    const now = 1_800_000_000_000;
-    const { cache, old } = cacheWithOldProxy(now);
-    let release = () => {};
-    slow.holdRecheck = { path: old, until: new Promise((resolve) => (release = resolve)), seen: 0 };
+    const { cache, old } = cacheWithOldProxy();
+    const release = holdLockRead(cache);
 
-    const sweep = cleanupProxyCache(cache, { now, maxIdleMs: 1, minSweepIntervalMs: 0 });
-    await vi.waitFor(() => expect(slow.holdRecheck?.seen).toBe(2));
-    const touched = new Date(now);
-    utimesSync(old, touched, touched);
+    const sweep = cleanupProxyCache(cache, idleSweep);
+    await vi.waitFor(() => expect(slow.holdLocks?.reached).toBe(true));
+    utimesSync(old, new Date(NOW), new Date(NOW));
     release();
 
-    expect((await sweep).removed).toEqual([]);
+    expect((await sweep).removed).not.toContain(old);
   });
 
-  // fails without the fix: the claim was read before the last stat, so a claim made during it was missed.
-  it("keeps a proxy claimed while the sweep checks it one last time", async () => {
-    const now = 1_800_000_000_000;
-    const { cache, old } = cacheWithOldProxy(now);
+  // fails without the fix: a claim made while the removal waited on the disk lost its file.
+  it("a claim made while the sweep removes files keeps its file, or finds it already gone", async () => {
+    const { cache, old } = cacheWithOldProxy();
     const claimed = new Set<string>();
-    const release = holdLastCheck(old);
+    let release = () => {};
+    slow.holdUnlink = {
+      path: old,
+      until: new Promise((resolve) => (release = resolve)),
+      reached: false,
+    };
+
+    let done = false;
+    const sweep = cleanupProxyCache(cache, { ...idleSweep, protectedPaths: claimed }).finally(
+      () => (done = true),
+    );
+    await vi.waitFor(() => expect(slow.holdUnlink?.reached || done).toBe(true));
+    const thereAtClaim = existsSync(old);
+    claimed.add(old);
+    release();
+    await sweep;
+
+    expect(existsSync(old)).toBe(thereAtClaim);
+  });
+
+  it("keeps a piece whose copy is claimed after the sweep read the folder", async () => {
+    const { cache } = cacheWithOldProxy();
+    const output = join(cache, `${hex("output")}.mp4`);
+    const piece = oldFile(cache, `.part-${hex("output")}-${hex("version", 32)}-0.mp4`, TWO_HOURS);
+    const claimed = new Set<string>();
+    const release = holdLockRead(cache);
 
     const sweep = cleanupProxyCache(cache, {
-      now,
-      maxIdleMs: 1,
+      now: NOW,
       minSweepIntervalMs: 0,
       protectedPaths: claimed,
     });
-    await vi.waitFor(() => expect(slow.holdRecheck?.seen).toBe(2));
-    claimed.add(old);
-    release();
-
-    expect((await sweep).removed).toEqual([]);
-  });
-
-  // fails without the fix: removal checked only the piece's own path, not the copy it belongs to.
-  it("keeps a piece whose copy is claimed after the sweep read the folder", async () => {
-    const now = 1_800_000_000_000;
-    const { cache } = cacheWithOldProxy(now);
-    const output = join(cache, `${hex("output")}.mp4`);
-    const piece = oldFile(
-      cache,
-      `.part-${hex("output")}-${hex("version", 32)}-0.mp4`,
-      now,
-      2 * 60 * 60 * 1000,
-    );
-    const claimed = new Set<string>();
-    const release = holdLastCheck(piece);
-
-    const sweep = cleanupProxyCache(cache, { now, minSweepIntervalMs: 0, protectedPaths: claimed });
-    await vi.waitFor(() => expect(slow.holdRecheck?.seen).toBe(2));
+    await vi.waitFor(() => expect(slow.holdLocks?.reached).toBe(true));
     claimed.add(output);
     release();
 
@@ -177,62 +200,82 @@ describe("cleanupProxyCache on a slow disk", () => {
 
   // fails without the fix: a last check of the time alone removes a new file that carries the old time.
   it("keeps a file replaced after the folder was read, even with the old time and size", async () => {
-    const now = 1_800_000_000_000;
-    const { cache, old } = cacheWithOldProxy(now);
-    const release = holdLastCheck(old);
+    const { cache, old } = cacheWithOldProxy();
+    const release = holdLockRead(cache);
 
-    const sweep = cleanupProxyCache(cache, { now, maxIdleMs: 1, minSweepIntervalMs: 0 });
-    await vi.waitFor(() => expect(slow.holdRecheck?.seen).toBe(2));
-    const replacement = oldFile(cache, ".replacement", now);
-    renameSync(replacement, old);
+    const sweep = cleanupProxyCache(cache, idleSweep);
+    await vi.waitFor(() => expect(slow.holdLocks?.reached).toBe(true));
+    renameSync(oldFile(cache, ".replacement"), old);
     release();
 
-    expect((await sweep).removed).toEqual([]);
+    expect((await sweep).removed).not.toContain(old);
   });
 
-  // fails without the fix: the unlink's missing-file error ended the sweep before the next file.
+  // fails without the fix: a missing file at removal ended the sweep before the next file.
   it("goes on past a file another process removes at the same moment", async () => {
-    const now = 1_800_000_000_000;
-    const { cache, old } = cacheWithOldProxy(now);
-    const later = oldFile(cache, `${hex("later")}.mp4`, now, 39 * DAY);
+    const { cache, old } = cacheWithOldProxy();
+    const later = oldFile(cache, `${hex("later")}.mp4`, 39 * DAY);
     slow.goneAtUnlink = old;
 
-    const swept = await cleanupProxyCache(cache, { now, maxIdleMs: 1, minSweepIntervalMs: 0 });
-
-    expect(swept.removed).toEqual([later]);
+    expect((await cleanupProxyCache(cache, idleSweep)).removed).toEqual([later]);
   });
 
   // fails without the fix: every stat error read as a missing file, so a failing disk looked like a clean sweep.
   it("fails when a file cannot be read, rather than reporting a clean sweep", async () => {
-    const now = 1_800_000_000_000;
-    const { cache, old } = cacheWithOldProxy(now);
+    const { cache, old } = cacheWithOldProxy();
     slow.unreadable = old;
 
-    await expect(
-      cleanupProxyCache(cache, { now, maxIdleMs: 1, minSweepIntervalMs: 0 }),
-    ).rejects.toThrow(/EACCES/);
+    await expect(cleanupProxyCache(cache, idleSweep)).rejects.toThrow(/EACCES/);
   });
 
   // fails without the fix: the copy-lock check and the link check read the disk with blocking calls.
-  it("reads the folder, its locks and its links with no blocking call", async () => {
-    const now = 1_800_000_000_000;
-    const { cache } = cacheWithOldProxy(now);
+  it("walks the folder and reads its locks with no blocking call; only a removal touches the disk at once", async () => {
+    const { cache } = cacheWithOldProxy();
     const staged = oldFile(
       cache,
       `.in-${process.pid}-${randomUUID()}-${hex("input")}.mov`,
-      now,
-      2 * 60 * 60 * 1000,
+      TWO_HOURS,
     );
     writeFileSync(join(cache, `.lock-${hex("other")}.mp4`), String(process.pid + 1));
     slow.blocking = [];
 
     const swept = await cleanupProxyCache(cache, {
-      now,
+      now: NOW,
       minSweepIntervalMs: 0,
       staleTempMs: 60_000,
     });
 
     expect(swept.removed).toContain(staged);
-    expect(slow.blocking).toEqual([]);
+    const away = slow.blocking.filter(
+      (call) => !swept.removed.some((path) => call.endsWith(` ${path}`)),
+    );
+    expect(away).toEqual([]);
+  });
+
+  // fails without the fix: every sweep read every lock marker, and a folder among them failed it.
+  it("an ordinary eviction reads no lock, and a stray lock folder stops nothing", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    mkdirSync(join(cache, `.lock-${hex("stray")}.mp4`));
+
+    expect((await cleanupProxyCache(cache, idleSweep)).removed).toEqual([old]);
+    expect(slow.reads).toBe(1);
+  });
+
+  // fails without the fix: each staged input re-read every lock before its removal.
+  it("reads the locks once for a sweep, however many staged inputs it removes", async () => {
+    const { cache } = cacheWithOldProxy();
+    for (const n of [1, 2, 3])
+      oldFile(cache, `.in-${DEAD_PID}-${randomUUID()}-${hex(`in${n}`)}.mov`, TWO_HOURS);
+    mkdirSync(join(cache, `.lock-${hex("stray")}.mp4`));
+    writeFileSync(join(cache, `.lock-${hex("other")}.mp4`), String(DEAD_PID + 1));
+
+    const swept = await cleanupProxyCache(cache, {
+      now: NOW,
+      minSweepIntervalMs: 0,
+      staleTempMs: 60_000,
+    });
+
+    expect(swept.removed.filter((path) => path.includes(".in-"))).toHaveLength(3);
+    expect(slow.reads).toBe(2);
   });
 });

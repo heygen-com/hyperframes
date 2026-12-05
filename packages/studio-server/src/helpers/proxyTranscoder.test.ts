@@ -719,6 +719,52 @@ describe("resolveProxy on a source that changes", () => {
     }
   });
 
+  // fails without the fix: a proxy another job made while this one queued went out with no hold, so a sweep took it.
+  it("keeps a proxy another job made while this one waited for a slot", async () => {
+    const sweeps: Promise<unknown>[] = [];
+    vi.stubEnv("HYPERFRAMES_PROXY_MAX_CONCURRENCY", "1");
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_MAX_BYTES", "1");
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_SWEEP_INTERVAL_MS", "1");
+    try {
+      vi.doMock("./proxyCache.js", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("./proxyCache.js")>();
+        const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
+          const sweep = actual.cleanupProxyCache(...args);
+          sweeps.push(sweep);
+          return sweep;
+        };
+        return { ...actual, cleanupProxyCache };
+      });
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const [first, second] = [join(projectDir, "first.mov"), join(projectDir, "second.mov")];
+      writeFileSync(first, "first-bytes");
+      writeFileSync(second, "second-bytes");
+
+      const making = resolveProxy(projectDir, first, "h264");
+      await flush();
+      const waiting = resolveProxy(projectDir, second, "h264");
+      await flush();
+      const madeMeanwhile = await getProxyCachePath(projectDir, second);
+      writeFileSync(madeMeanwhile, "made-by-another-job");
+      utimesSync(madeMeanwhile, new Date(1_000), new Date(1_000));
+      succeed(calls[0]!, "first-proxy");
+      await making;
+      expect(await waiting).toBe(madeMeanwhile);
+      await Promise.all(sweeps);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await resolveProxy(projectDir, first, "h264");
+      await Promise.all(sweeps);
+
+      expect(calls).toHaveLength(1);
+      expect(readFileSync(madeMeanwhile, "utf8")).toBe("made-by-another-job");
+    } finally {
+      vi.doUnmock("./proxyCache.js");
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("the converter's input when the cache is swept", () => {
     const HOURS = 2 * 60 * 60 * 1000;
     afterEach(() => void vi.useRealTimers());

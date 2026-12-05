@@ -501,7 +501,6 @@ function servedFromCache(cachePath: string): string {
   const now = new Date();
   // expected: a concurrent cleanup may have removed the entry; the next request's miss path recreates it
   void utimes(cachePath, now, now).catch(() => undefined);
-  handOut(cachePath);
   maintainProxyCache(dirname(cachePath));
   return cachePath;
 }
@@ -1548,7 +1547,66 @@ function reachQueueInAskOrder<T>(projectDir: string, looked: Promise<T>): Promis
  * `priority` moves the copy ahead of every normal queued copy; a `signal`
  * lets this caller leave (see the detachment note at the top of this file).
  */
-export async function resolveProxy(
+export const resolveProxy = (...args: Parameters<typeof findProxy>): Promise<string> =>
+  findProxy(...args).then(handOut);
+
+function startProxyJob(
+  source: Awaited<ReturnType<typeof canonicalizeProxySource>>,
+  version: ProxyJob["version"],
+  cachePath: string,
+  variant: ProxyVariant,
+  box: PreviewProxyBox | undefined,
+  options: ResolveProxyOptions,
+): { promise: Promise<string>; job: ProxyJob } {
+  if (!options.priority && queueIsFull()) {
+    proxyActivity += 1;
+    throw new ProxyCapacityError();
+  }
+  const job: ProxyJob = {
+    cachePath,
+    version,
+    priority: options.priority === true,
+    background: options.background === true,
+    callers: 0,
+    abandoned: new AbortController(),
+    progress: new Set(),
+  };
+  const promise = transcodeToCache(
+    job,
+    source.projectDir,
+    source.sourcePath,
+    cachePath,
+    variant,
+    box,
+    options.limitSeconds,
+  )
+    .catch((err: unknown) => {
+      if (!(err instanceof ProxyDroppedError) && !job.abandoned.signal.aborted) {
+        rememberFailure(cachePath, err);
+      }
+      throw err;
+    })
+    .finally(() => {
+      forget(job);
+      proxyActivity += 1;
+    });
+  const entry = { promise, job };
+  inFlight.set(cachePath, entry);
+  return entry;
+}
+
+function followProgress(
+  job: ProxyJob,
+  joined: Promise<string>,
+  listener: NonNullable<ResolveProxyOptions["onProgress"]>,
+): void {
+  job.progress.add(listener);
+  if (job.lastProgress) listener(job.lastProgress);
+  const stop = (): void => void job.progress.delete(listener);
+  joined.then(stop, stop);
+}
+
+async function findProxy(
   projectDir: string,
   absoluteSourcePath: string,
   variant: ProxyVariant = "h264",
@@ -1572,52 +1630,11 @@ export async function resolveProxy(
     failedTranscodes.delete(cachePath);
   }
 
-  let entry = inFlight.get(cachePath);
-  if (!entry) {
-    if (!options.priority && queueIsFull()) {
-      proxyActivity += 1;
-      throw new ProxyCapacityError();
-    }
-    const job: ProxyJob = {
-      cachePath,
-      version,
-      priority: options.priority === true,
-      background: options.background === true,
-      callers: 0,
-      abandoned: new AbortController(),
-      progress: new Set(),
-    };
-    const promise = transcodeToCache(
-      job,
-      source.projectDir,
-      source.sourcePath,
-      cachePath,
-      variant,
-      box,
-      options.limitSeconds,
-    )
-      .catch((err: unknown) => {
-        if (!(err instanceof ProxyDroppedError) && !job.abandoned.signal.aborted) {
-          rememberFailure(cachePath, err);
-        }
-        throw err;
-      })
-      .finally(() => {
-        forget(job);
-        proxyActivity += 1;
-      });
-    entry = { promise, job };
-    inFlight.set(cachePath, entry);
-  }
+  const entry =
+    inFlight.get(cachePath) ?? startProxyJob(source, version, cachePath, variant, box, options);
   if (options.priority) prioritize(entry.job);
-  const listener = options.onProgress;
   const joined = joinJob(entry.promise, entry.job, options.signal);
-  if (listener) {
-    entry.job.progress.add(listener);
-    if (entry.job.lastProgress) listener(entry.job.lastProgress);
-    const stop = (): void => void entry.job.progress.delete(listener);
-    joined.then(stop, stop);
-  }
+  if (options.onProgress) followProgress(entry.job, joined, options.onProgress);
   return options.waitMs === undefined ? joined : waitForProxy(joined, options.waitMs);
 }
 
@@ -1678,7 +1695,10 @@ const stillsInFlight = new Map<string, StillJob>();
 
 /** One JPEG of the source at a time (to a tenth of a second), sized like the copy's box. A
  * caller's `signal` detaches that caller; once no caller is left, the still's ffmpeg is ended. */
-export async function resolveStill(
+export const resolveStill = (...args: Parameters<typeof findStill>): Promise<string> =>
+  findStill(...args).then(handOut);
+
+async function findStill(
   projectDir: string,
   absoluteSourcePath: string,
   atSeconds: number,
@@ -1774,7 +1794,6 @@ async function makeStill(
   } finally {
     await rm(tempPath, { force: true });
   }
-  handOut(cachePath);
   maintainProxyCache(dirname(cachePath));
   return cachePath;
 }

@@ -1,5 +1,5 @@
-import { lstat, readdir, stat, unlink } from "node:fs/promises";
-import type { Stats } from "node:fs";
+import { lstat, readdir, stat } from "node:fs/promises";
+import { statSync, unlinkSync, type Stats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
 import { copyLockOwners, processIsAlive } from "./proxyLock.js";
@@ -111,29 +111,39 @@ function leftoverIsDead(entry: CacheEntry, ownership: Ownership): boolean {
   return !copyIsRunning && Math.abs(now - entry.modifiedAt) >= STALE_PIECE_MS;
 }
 
-async function readCacheInventory(
-  cacheDir: string,
-  ownership: Ownership,
-): Promise<{ entries: CacheEntry[]; staleTemps: CacheEntry[] }> {
-  const entries: CacheEntry[] = [];
-  const staleTemps: CacheEntry[] = [];
+async function readCacheFiles(cacheDir: string): Promise<CacheEntry[]> {
+  const files: CacheEntry[] = [];
   for (const dirent of await readdir(cacheDir, { withFileTypes: true })) {
     if (!dirent.isFile()) continue;
     const path = join(cacheDir, dirent.name);
     const found = await stat(path).catch(missingAsUndefined);
     if (!found) continue;
-    const entry = {
+    files.push({
       path,
       name: dirent.name,
       size: found.size,
       modifiedAt: found.mtimeMs,
       ino: found.ino,
-    };
-    if (isLeftoverName(dirent.name)) {
+    });
+  }
+  return files;
+}
+
+const isAgedStagedInput = (entry: CacheEntry, now: number, staleTempMs: number): boolean =>
+  STAGED_INPUT_NAME.test(entry.name) && now - entry.modifiedAt >= staleTempMs;
+
+function sortCacheFiles(
+  files: CacheEntry[],
+  ownership: Ownership,
+): { entries: CacheEntry[]; staleTemps: CacheEntry[] } {
+  const entries: CacheEntry[] = [];
+  const staleTemps: CacheEntry[] = [];
+  for (const entry of files) {
+    if (isLeftoverName(entry.name)) {
       if (leftoverIsDead(entry, ownership)) staleTemps.push(entry);
     } else if (
-      TRANSCODER_PROXY_NAME.test(dirent.name) &&
-      PROXY_EXTENSIONS.has(extname(dirent.name))
+      TRANSCODER_PROXY_NAME.test(entry.name) &&
+      PROXY_EXTENSIONS.has(extname(entry.name))
     ) {
       entries.push(entry);
     }
@@ -155,46 +165,45 @@ const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
     ? leftoverIsDead(entry, ownership)
     : !ownership.protectedPaths.has(entry.path);
 
-async function removeIfStillFree(
-  entry: CacheEntry,
-  ownership: Ownership,
-  dryRun: boolean,
-): Promise<boolean> {
-  const lockOwners = STAGED_INPUT_NAME.test(entry.name)
-    ? await copyLockOwners(dirname(entry.path))
-    : ownership.lockOwners;
-  const now = await stat(entry.path).catch(missingAsUndefined);
-  if (!sameFile(now, entry) || !isFree(entry, { ...ownership, lockOwners })) return false;
-  return dryRun || unlink(entry.path).then(() => true, vanished);
+function removeIfStillFree(entry: CacheEntry, ownership: Ownership, dryRun: boolean): boolean {
+  const now = statSync(entry.path, { throwIfNoEntry: false });
+  if (!sameFile(now, entry) || !isFree(entry, ownership)) return false;
+  if (dryRun) return true;
+  try {
+    unlinkSync(entry.path);
+    return true;
+  } catch (error) {
+    return vanished(error);
+  }
 }
 
-async function evictCacheEntries(
+function evictCacheEntries(
   entries: CacheEntry[],
   staleTemps: CacheEntry[],
   { maxIdleMs, maxBytes, dryRun, ownership }: EvictOptions,
-): Promise<Omit<ProxyCacheCleanupResult, "skipped">> {
+): Omit<ProxyCacheCleanupResult, "skipped"> {
   const bytesBefore = entries.reduce((total, entry) => total + entry.size, 0);
   let bytesAfter = bytesBefore;
   const removed: string[] = [];
-  const remove = async (entry: CacheEntry, countsTowardBudget: boolean): Promise<void> => {
-    if (!(await removeIfStillFree(entry, ownership, dryRun))) return;
+  const remove = (entry: CacheEntry, countsTowardBudget: boolean): void => {
+    if (!removeIfStillFree(entry, ownership, dryRun)) return;
     removed.push(entry.path);
     if (countsTowardBudget) bytesAfter -= entry.size;
   };
 
-  for (const entry of staleTemps) await remove(entry, false);
+  for (const entry of staleTemps) remove(entry, false);
   const kept: CacheEntry[] = [];
   for (const entry of entries) {
     if (
       !ownership.protectedPaths.has(entry.path) &&
       ownership.now - entry.modifiedAt >= maxIdleMs
     ) {
-      await remove(entry, true);
+      remove(entry, true);
     } else kept.push(entry);
   }
   for (const entry of kept) {
     if (bytesAfter <= maxBytes) break;
-    await remove(entry, true);
+    remove(entry, true);
   }
   return { removed, bytesBefore, bytesAfter };
 }
@@ -228,14 +237,18 @@ export async function cleanupProxyCache(
     if (!found?.isDirectory()) {
       return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     }
+    const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
+    const files = await readCacheFiles(cacheDir);
     const ownership: Ownership = {
       protectedPaths: options.protectedPaths ?? new Set<string>(),
-      lockOwners: await copyLockOwners(cacheDir),
-      now,
-      staleTempMs: options.staleTempMs ?? defaults.staleTempMs,
+      lockOwners: files.some((file) => isAgedStagedInput(file, now, staleTempMs))
+        ? await copyLockOwners(cacheDir)
+        : new Set<number>(),
+      now: now,
+      staleTempMs,
     };
-    const inventory = await readCacheInventory(cacheDir, ownership);
-    const evicted = await evictCacheEntries(inventory.entries, inventory.staleTemps, {
+    const { entries, staleTemps } = sortCacheFiles(files, ownership);
+    const evicted = evictCacheEntries(entries, staleTemps, {
       maxIdleMs: options.maxIdleMs ?? defaults.maxIdleMs,
       maxBytes: options.maxBytes ?? defaults.maxBytes,
       dryRun: options.dryRun ?? false,

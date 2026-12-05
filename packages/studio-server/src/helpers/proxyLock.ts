@@ -11,9 +11,11 @@ function lockPathFor(cachePath: string): string {
 
 export async function copyLockOwners(cacheDir: string): Promise<Set<number>> {
   const owners = new Set<number>();
-  for (const name of await readdir(cacheDir)) {
-    if (!name.startsWith(".lock-")) continue;
-    const pid = Number(await readFile(join(cacheDir, name), "utf8").catch(missingAsUndefined));
+  for (const marker of await readdir(cacheDir, { withFileTypes: true })) {
+    if (!marker.isFile() || !marker.name.startsWith(".lock-")) continue;
+    const pid = Number(
+      await readFile(join(cacheDir, marker.name), "utf8").catch(missingAsUndefined),
+    );
     if (pid) owners.add(pid);
   }
   return owners;
