@@ -17,6 +17,7 @@ import type { Fps } from "@hyperframes/core";
 import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
+  type CaptureOverrides,
   type ReferenceBackgroundResult,
   type ProresProfile,
 } from "@hyperframes/engine";
@@ -75,6 +76,8 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    */
   vp9CpuUsed?: number;
   windowsBeginFrame?: true;
+  useDrawElement?: boolean;
+  captureOverrides?: CaptureOverrides;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
   closedGop: true;

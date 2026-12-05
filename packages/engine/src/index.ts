@@ -59,6 +59,9 @@ export type {
 // ── Configuration ──────────────────────────────────────────────────────────────
 export {
   resolveConfig,
+  resolveCaptureOverrides,
+  readCaptureOverrides,
+  CAPTURE_OVERRIDE_DEFAULTS,
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,
@@ -71,6 +74,7 @@ export {
   resolveExtractCacheDir,
   defaultExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
+  type CaptureOverrides,
   type EngineConfig,
   type ExtractCacheDirResolution,
 } from "./config.js";
