@@ -252,30 +252,6 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
-  // Player marks a reload's player at creation (inert, no loading card); promotion alone gives both back.
-  it("gives a reload's player clicks, focus and its loading card back once it is promoted", () => {
-    const { getApi, gen, root } = beginReload();
-    const shadow = makeShadowWithSpies();
-    const player = document.createElement("hyperframes-player");
-    player.toggleAttribute("inert", true);
-    player.setAttribute("assets-loading-ui", "none");
-    player.attachShadow({ mode: "open" }).append(shadow.iframe);
-    document.body.append(player);
-
-    act(() => getApi().setShadowIframeNode(shadow.iframe));
-    expect(player.hasAttribute("inert")).toBe(true);
-    expect(player.getAttribute("assets-loading-ui")).toBe("none");
-
-    act(() => {
-      getApi().onShadowIframeLoad(gen);
-      getApi().onShadowReadyChange(gen, true);
-    });
-    expect(getApi().iframeRef.current).toBe(shadow.iframe);
-    expect(player.hasAttribute("inert")).toBe(false);
-    expect(player.hasAttribute("assets-loading-ui")).toBe(false);
-    unmount(root);
-  });
-
   it("keeps a playing film playing through a reload, from where the live frame had reached", () => {
     const { getApi, root } = renderTimelinePlayerHarness();
     const { adapter: liveAdapter, win } = makeAdapterWindow();

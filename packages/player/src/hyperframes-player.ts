@@ -429,10 +429,8 @@ class HyperframesPlayer extends HTMLElement {
         break;
       case ASSETS_LOADING_UI_ATTR:
         if (val === "none") this.shaderLoader.hideAssetsLoading();
-        else if (oldVal === "none" && this.hasAttribute(BUFFERING_ATTR))
-          this.shaderLoader.showAssetsLoading("Buffering", "");
-        else if (oldVal === "none" && this.hasAttribute(ASSETS_LOADING_ATTR))
-          this.shaderLoader.showAssetsLoading();
+        else if (oldVal === "none" && !this.shaderLoader.drawingShaderLoad)
+          this._showHeldLoadingCard();
         break;
       case LOW_POWER_IDLE_ATTR:
         this._sendControl("set-idle-heartbeat", { slow: val !== null });
@@ -1690,6 +1688,11 @@ class HyperframesPlayer extends HTMLElement {
       this.setAttribute(ASSETS_LOADING_ATTR, "");
       if (this.assetsLoadingUi !== "none") this.shaderLoader.showAssetsLoading();
     }, ASSETS_LOADING_SHOW_DELAY_MS);
+  }
+
+  private _showHeldLoadingCard(): void {
+    if (this.hasAttribute(BUFFERING_ATTR)) this.shaderLoader.showAssetsLoading("Buffering", "");
+    else if (this.hasAttribute(ASSETS_LOADING_ATTR)) this.shaderLoader.showAssetsLoading();
   }
 
   private _setBuffering(buffering: boolean): void {

@@ -30,6 +30,10 @@ export class ShaderLoaderState {
     this._el = elements;
   }
 
+  get drawingShaderLoad(): boolean {
+    return this._el.root.classList.contains("hfp-visible") && !this._drawingAssets;
+  }
+
   show(): void {
     if (this._hideTimeout) {
       clearTimeout(this._hideTimeout);

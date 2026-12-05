@@ -5021,6 +5021,28 @@ describe("HyperframesPlayer asset-ready gate", () => {
     player.remove();
   });
 
+  // fails without the fix: switching the card back on replaced a running shader load's progress with Buffering.
+  it("keeps a shader load's progress when assets-loading-ui switches back during buffering", async () => {
+    const player = (await createConnectedPlayer()) as PlayerInternal & {
+      _onMessage: (event: MessageEvent) => void;
+    };
+    player.setAttribute("assets-loading-ui", "none");
+    player._onMessage(
+      new MessageEvent("message", {
+        source: player.iframe.contentWindow,
+        data: { source: "hf-preview", type: "state", frame: 30, isPlaying: true, buffering: true },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    player.shaderLoader.update({ loading: true, ready: false }, "player");
+    const showSpy = vi.spyOn(player.shaderLoader, "showAssetsLoading");
+
+    player.removeAttribute("assets-loading-ui");
+
+    expect(showSpy).not.toHaveBeenCalled();
+    player.remove();
+  });
+
   it("keeps a shader load drawn over the loading card when assets-loading-ui switches to none", async () => {
     const player = await createConnectedPlayer();
     const { doc } = createStalledVideoDoc();

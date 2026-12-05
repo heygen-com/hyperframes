@@ -449,6 +449,33 @@ describe("a host's sandbox origin", () => {
     ]);
   });
 
+  // fails without the fix: a replacement that took over after promotion kept the reload's inert mark.
+  it("gives the player that takes over the role its slot has then, not the one it was made under", async () => {
+    let answer!: (response: Response) => void;
+    stubLookups(() => new Promise<Response>((resolve) => (answer = resolve)));
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    const { player, rerender } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+      shadow: true,
+    });
+    await settle();
+    answer({ ok: true, json: async () => ({ token }) } as Response);
+    await settle();
+    const replacement = shown();
+    expect(replacement).not.toBe(player);
+
+    await rerender({ shadow: false });
+    expect(player.hasAttribute("inert")).toBe(false);
+    expect(player.hasAttribute("assets-loading-ui")).toBe(false);
+
+    act(() => void replacement.iframeElement.dispatchEvent(new Event("load")));
+    expect(player.isConnected).toBe(false);
+    expect(replacement.hasAttribute("inert")).toBe(false);
+    expect(replacement.hasAttribute("assets-loading-ui")).toBe(false);
+  });
+
   it("marks a shown preview's player as nothing of the kind", async () => {
     stubFrameToken({ token });
     const { player } = await mountPlayer({
@@ -933,6 +960,31 @@ describe("ready to show", () => {
     await twoFrames();
     expect(host.textContent).not.toContain("Preparing preview assets");
     expect(onReadyToShowChange).not.toHaveBeenCalledWith(true);
+  });
+
+  // fails without the fix: the reload's player kept cover state, so going live mounted the cover and reported loading.
+  it("goes live once its assets settle with no cover and no loading report", async () => {
+    const onReadyToShowChange = vi.fn();
+    const onCompositionLoadingChange = vi.fn();
+    const { host, player, rerender } = await mountPlayer({ shadow: true, onReadyToShowChange });
+    const el = player as TestHyperframesPlayer;
+    document.body.appendChild(el.iframeElement);
+    const audio = el.iframeElement.contentDocument!.createElement("audio");
+    Object.defineProperty(audio, "readyState", { value: 0, configurable: true });
+    Object.defineProperty(audio, "networkState", { value: 2, configurable: true });
+    el.iframeElement.contentDocument!.body.appendChild(audio);
+    loadAndReady(el);
+    painted(el);
+    await flushEffects();
+
+    audio.remove();
+    while (!onReadyToShowChange.mock.calls.some(([ready]) => ready === true)) {
+      await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+    }
+    await rerender({ shadow: false, onCompositionLoadingChange });
+    await flushEffects();
+    expect(host.textContent).not.toContain("Preparing preview assets");
+    expect(onCompositionLoadingChange).not.toHaveBeenCalledWith(true);
   });
 
   it("draws no loader of its own when the host draws one, and still says the preview is loading", async () => {

@@ -14,8 +14,8 @@ import {
   staleTokenSwap,
 } from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
-import { markShadowPlayer } from "../lib/shadowPlayer";
-import { loaderCovers } from "./loaderCovers";
+import { markShadowPlayer, showUnderRole, useShadowRole } from "../lib/shadowPlayer";
+import { loaderCovers, useAssetCover } from "./loaderCovers";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import {
   type DocumentTicket,
@@ -150,7 +150,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const containerRef = useRef<HTMLDivElement>(null);
     const loadCountRef = useRef(0);
     const assetPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const assetFadeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const retryPreviewRef = useRef<(() => void) | null>(null);
     const loadStartedAtRef = useRef(0);
     const loadIdRef = useRef(0);
@@ -163,12 +162,9 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     onReadyToShowChangeRef.current = onReadyToShowChange;
     const onPreviewErrorRef = useRef(onPreviewError);
     onPreviewErrorRef.current = onPreviewError;
-    const shadowRef = useRef(shadow);
-    shadowRef.current = shadow;
+    const role = useShadowRole(shadow);
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
-    const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
-    const [assetOverlayFading, setAssetOverlayFading] = useState(false);
     const [assetWaitLong, setAssetWaitLong] = useState(false);
     const [shaderTransitionLoading, setShaderTransitionLoading] = useState(false);
     const [compositionLoading, setCompositionLoading] = useState(true);
@@ -241,7 +237,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         ): (() => void) => {
           // Create the web component imperatively to avoid JSX custom-element typing.
           const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
-          markShadowPlayer(player, shadowRef.current === true);
+          markShadowPlayer(player, role.shadow);
           const retryPreview = () => {
             retryCountRef.current += 1;
             const attempt = retryCountRef.current;
@@ -361,6 +357,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             takeOver &&
             (() => {
               hideWhileLoading(player, false);
+              showUnderRole(role, player);
               handFrameToRef(ref, iframe);
               takeOver(iframe, unmount);
             });
@@ -380,6 +377,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           if (opaque && carriesRuntime) player.toggleAttribute("src-carries-runtime", true);
           if (!takeOver) {
             shownIframe = iframe;
+            role.shown = player;
             handFrameToRef(ref, iframe);
           }
 
@@ -432,32 +430,10 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       return () => clearTimeout(timer);
     }, [assetsLoading]);
 
-    useEffect(() => {
-      if (assetFadeRef.current) {
-        clearTimeout(assetFadeRef.current);
-        assetFadeRef.current = null;
-      }
-
-      if (assetsLoading === true) {
-        setAssetOverlayVisible(true);
-        setAssetOverlayFading(false);
-        return;
-      }
-
-      setAssetOverlayFading(true);
-      assetFadeRef.current = setTimeout(() => {
-        setAssetOverlayVisible(false);
-        setAssetOverlayFading(false);
-        assetFadeRef.current = null;
-      }, 240);
-
-      return () => {
-        if (assetFadeRef.current) {
-          clearTimeout(assetFadeRef.current);
-          assetFadeRef.current = null;
-        }
-      };
-    }, [assetsLoading]);
+    const { visible: assetOverlayVisible, fading: assetOverlayFading } = useAssetCover(
+      assetsLoading,
+      shadow,
+    );
 
     const handleContinueAnyway = () => {
       if (assetPollRef.current) {

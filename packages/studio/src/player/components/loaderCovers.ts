@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import type { AssetWaitState } from "./previewAssetWait";
+
 export function shouldShowCompositionLoadingOverlay(compositionLoading: boolean): boolean {
   return compositionLoading;
 }
@@ -28,4 +31,24 @@ export function loaderCovers(state: {
     showCompositionOverlay: compositionWaitShown && studioDraws,
     showAssetOverlay: assetWaitShown && studioDraws,
   };
+}
+
+export function useAssetCover(assetsLoading: AssetWaitState, shadow: boolean | undefined) {
+  const [visible, setVisible] = useState(false);
+  const [fading, setFading] = useState(false);
+  useEffect(() => {
+    if (shadow) return;
+    if (assetsLoading === true) {
+      setVisible(true);
+      setFading(false);
+      return;
+    }
+    setFading(true);
+    const timer = setTimeout(() => {
+      setVisible(false);
+      setFading(false);
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [assetsLoading, shadow]);
+  return { visible, fading };
 }
