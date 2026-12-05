@@ -41,6 +41,7 @@ import {
 } from "../utils/runFfmpeg.js";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } from "../utils/hdr.js";
+import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
   SDR_CAPTURE_TO_BT709_FILTER,
@@ -494,7 +495,18 @@ export function buildStreamingArgs(
 /**
  * Spawn a streaming FFmpeg encoder that accepts frame buffers on stdin.
  */
-export async function spawnStreamingEncoder(
+export function spawnStreamingEncoder(
+  outputPath: string,
+  options: StreamingEncoderOptions,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
+): Promise<StreamingEncoder> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () =>
+    spawnStreamingEncoderOnce(outputPath, options, signal, config),
+  );
+}
+
+async function spawnStreamingEncoderOnce(
   outputPath: string,
   options: StreamingEncoderOptions,
   signal?: AbortSignal,
