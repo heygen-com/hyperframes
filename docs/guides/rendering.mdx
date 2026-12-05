@@ -426,6 +426,8 @@ The render server compiles each composition on its own thread and stops a compil
 
 When a composition's own script throws while the page starts, and every script and data request it made was answered, the render server's error carries the code `COMPOSITION_SCRIPT_FAILED`. Rendering the same composition again fails the same way, so fix the script. When a script could not be loaded, or a `fetch` or XHR request failed in that render, the error gets no code, because another render can succeed once the file is reachable. A missing image or font does not change this.
 
+When a promise the composition registered on `window.__hf.buildReady` rejects, the error can carry the code `COMPOSITION_SETUP_REJECTED`. Rendering the same composition again fails the same way, so fix the setup that rejects. The error gets no code when another render or another machine could succeed: another `buildReady` promise was still pending, a request failed, was given up by the page or was still unanswered in that render (an image, font or stylesheet counts), the browser refused or took away a WebGL context, or the page asked for a WebGPU adapter. A shader that fails to compile on one GPU after the WebGL context was created is not told apart from a mistake in the composition, and neither is a GPU failure inside a web worker.
+
 <Tip>
   Always watch the exported file itself. Preview proves that the project can play; the output file
   proves that the delivery is correct.

@@ -67,7 +67,12 @@ export function recordBuildReadyRejection(key: string, error: unknown): string {
     `window.__hf.buildReady[${JSON.stringify(key)}] rejected: ${detail}. ` +
     `The composition reported that its own setup failed, so it cannot be rendered. Fix that ` +
     `setup, or resolve the promise only once the scene is drawable.`;
-  (window as Window & { __hfStartupError?: string }).__hfStartupError = message;
+  const w = window as Window & {
+    __hfStartupError?: string;
+    __hfBuildReadyRejection?: { key: string; message: string };
+  };
+  w.__hfStartupError = message;
+  w.__hfBuildReadyRejection = { key, message };
   return message;
 }
 

@@ -3,8 +3,20 @@ import { CaptureFailure, classifyCaptureFailure } from "@hyperframes/engine";
 import { EncoderInterruptedError } from "./encoderInterruption.js";
 import { withWorkerPageErrors } from "./perfSummary.js";
 
+const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
+
+function setupRejectedIn(error: unknown): boolean {
+  let seen = error;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
+    if ("code" in seen && seen.code === SETUP_REJECTED) return true;
+    seen = seen.cause;
+  }
+  return false;
+}
+
 export class CaptureStageError extends CaptureFailure {
   readonly browserConsole: string[];
+  readonly code?: typeof SETUP_REJECTED;
   memoryRetryUsed = false;
 
   constructor(input: { cause: unknown; browserConsole: string[] }) {
@@ -17,6 +29,7 @@ export class CaptureStageError extends CaptureFailure {
       pageErrorLines: classified.pageErrorLines,
     });
     this.name = "CaptureStageError";
+    if (setupRejectedIn(input.cause)) this.code = SETUP_REJECTED;
     this.browserConsole = withWorkerPageErrors(input.browserConsole, [
       ...classified.pageErrorLines,
     ]);

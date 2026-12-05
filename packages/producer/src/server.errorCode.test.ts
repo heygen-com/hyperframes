@@ -154,6 +154,25 @@ describe("VARIABLES_INVALID", () => {
   });
 });
 
+describe("COMPOSITION_SETUP_REJECTED", () => {
+  const setupFailure = (code: string) =>
+    Object.assign(new Error("buildReady rejected at /tmp/job/index.html?token=secret"), { code });
+
+  it("is what both error responses send for a rejected setup promise, and nothing from its message", () => {
+    expect(extractSafeRenderErrorMetadata(setupFailure("COMPOSITION_SETUP_REJECTED"))).toEqual({
+      errorCode: "COMPOSITION_SETUP_REJECTED",
+      errorOwner: undefined,
+      retryable: undefined,
+    });
+  });
+
+  it("is not replaced by a code the producer does not list", () => {
+    expect(
+      extractSafeRenderErrorMetadata(setupFailure("COMPOSITION_SETUP_UNKNOWN")),
+    ).toBeUndefined();
+  });
+});
+
 describe("COMPOSITION_SCRIPT_FAILED", () => {
   const scriptFailure = (scriptThrew?: boolean) =>
     new RenderQualityError([

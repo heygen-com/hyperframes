@@ -255,6 +255,10 @@ export interface CaptureSession {
   scriptLoadCauses?: ScriptLoadCause[];
   /** A fetch or XHR failed or answered HTTP >= 400: a throw after it may not repeat. */
   dataRequestFailed?: boolean;
+  /** A request of any kind failed or answered HTTP >= 400: a rejected setup after it may not repeat. */
+  requestFailed?: boolean;
+  /** Requests the page sent that have neither finished nor failed. */
+  requestsInFlight?: Set<unknown>;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
@@ -1802,6 +1806,7 @@ async function constructCaptureSession(
     }
   });
   await installMediaPageHooks(page, options);
+  await page.evaluateOnNewDocument(recordRefusedGpuContexts);
   // Fast capture: record accelerated canvases (webgl/webgl2/webgpu) and force
   // preserveDrawingBuffer before any page script can create a context — their
   // paint records freeze at the first frame, so captureDrawElementFrame
@@ -2081,6 +2086,127 @@ export async function evaluateHfDiagnostic(page: Page): Promise<HfDiagnostic> {
   return (await page.evaluate(HF_READY_DIAGNOSTIC_EXPR)) as HfDiagnostic;
 }
 
+/**
+ * The composition's own setup failed before the first frame. `code` is set by
+ * {@link pollHfReadyForSession} only when rendering again fails the same way.
+ */
+export class CompositionSetupError extends Error {
+  code?: "COMPOSITION_SETUP_REJECTED";
+
+  constructor(
+    message: string,
+    /** A `buildReady` promise rejected and none was still pending. */
+    readonly rejectedOnly: boolean,
+  ) {
+    super(message);
+    this.name = "CompositionSetupError";
+  }
+}
+
+const BUILD_READY_REJECTION_IS_THE_STARTUP_ERROR_EXPR = `!!(window.__hfBuildReadyRejection && window.__hfBuildReadyRejection.message === window.__hfStartupError)`;
+
+async function startupError(page: Page, message: string): Promise<Error> {
+  try {
+    if ((await page.evaluate(BUILD_READY_REJECTION_IS_THE_STARTUP_ERROR_EXPR)) !== true) {
+      return new Error(message);
+    }
+    const diag = await evaluateHfDiagnostic(page);
+    return new CompositionSetupError(message, diag.pendingBuildReadyKeys.length === 0);
+  } catch {
+    return new Error(message);
+  }
+}
+
+/**
+ * Records in the page that it was refused a GPU context, lost one, or asked for
+ * a WebGPU adapter, without changing what the page gets back: every call goes to
+ * the browser's own function with the same receiver and arguments, and its
+ * result or error is returned as is.
+ */
+export function recordRefusedGpuContexts(): void {
+  const w = window as Window & { __hfGpuContextRefused?: boolean };
+  const refused = (): void => {
+    w.__hfGpuContextRefused = true;
+  };
+  const isGpu = (type: unknown): boolean =>
+    type === "webgl" || type === "webgl2" || type === "experimental-webgl" || type === "webgpu";
+  for (const canvas of [
+    typeof HTMLCanvasElement === "undefined" ? undefined : HTMLCanvasElement,
+    typeof OffscreenCanvas === "undefined" ? undefined : OffscreenCanvas,
+  ]) {
+    if (!canvas) continue;
+    const proto = canvas.prototype as unknown as {
+      getContext: (this: EventTarget, ...args: unknown[]) => unknown;
+    };
+    const orig = proto.getContext;
+    proto.getContext = function getContext(this: EventTarget, type: unknown) {
+      // oxlint-disable-next-line prefer-rest-params
+      const args = Array.from(arguments);
+      if (!isGpu(type)) return orig.apply(this, args);
+      let context: unknown;
+      try {
+        context = orig.apply(this, args);
+      } catch (error) {
+        refused();
+        throw error;
+      }
+      if (context === null) refused();
+      else this.addEventListener("webglcontextlost", refused);
+      return context;
+    };
+  }
+  const gpu = (navigator as unknown as { gpu?: { requestAdapter: (...a: unknown[]) => unknown } })
+    .gpu;
+  if (gpu && typeof gpu.requestAdapter === "function") {
+    const orig = gpu.requestAdapter;
+    gpu.requestAdapter = function requestAdapter(this: unknown, ...args: unknown[]) {
+      refused();
+      return orig.apply(this, args);
+    };
+  }
+}
+
+async function gpuContextRefused(page: Page): Promise<boolean> {
+  const answers = await Promise.all(
+    page.frames().map((frame) =>
+      frame.evaluate(`window.__hfGpuContextRefused === true`).then(
+        (refused) => refused !== false,
+        () => true,
+      ),
+    ),
+  );
+  return answers.some(Boolean);
+}
+
+/**
+ * {@link pollHfReady}, and a rejected setup gets the code `COMPOSITION_SETUP_REJECTED`
+ * when nothing outside the composition can explain it: no request failed,
+ * answered HTTP >= 400 or is still unanswered, and no frame was refused a GPU
+ * context, lost one, or asked for a WebGPU adapter.
+ */
+export async function pollHfReadyForSession(
+  session: Pick<CaptureSession, "requestFailed" | "requestsInFlight" | "scriptLoadFailures">,
+  page: Page,
+  timeoutMs: number,
+  intervalMs?: number,
+): Promise<void> {
+  try {
+    await pollHfReady(page, timeoutMs, intervalMs);
+  } catch (error) {
+    if (
+      error instanceof CompositionSetupError &&
+      error.rejectedOnly &&
+      !session.requestFailed &&
+      !session.requestsInFlight?.size &&
+      session.scriptLoadFailures.length === 0 &&
+      !(await gpuContextRefused(page))
+    ) {
+      error.code = "COMPOSITION_SETUP_REJECTED";
+    }
+    throw error;
+  }
+}
+
 export async function pollHfReady(
   page: Page,
   timeoutMs: number,
@@ -2099,7 +2225,7 @@ export async function pollHfReady(
 
   while (Date.now() < deadline) {
     const state = await page.evaluate(stateExpr);
-    if (typeof state === "string") throw new Error(state);
+    if (typeof state === "string") throw await startupError(page, state);
     if (state) return;
 
     const elapsed = timeoutMs - (deadline - Date.now());
@@ -2138,7 +2264,9 @@ export async function pollHfReady(
 
   const diag = await evaluateHfDiagnostic(page);
   const stateAfterSlowLastAnswer = await page.evaluate(stateExpr);
-  if (typeof stateAfterSlowLastAnswer === "string") throw new Error(stateAfterSlowLastAnswer);
+  if (typeof stateAfterSlowLastAnswer === "string") {
+    throw await startupError(page, stateAfterSlowLastAnswer);
+  }
   if (stateAfterSlowLastAnswer) return;
 
   if (diag.hasSeek && diag.duration === 0) {
@@ -3192,6 +3320,10 @@ export function recordFailedRequest(
   const resourceType = request.resourceType();
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
+  session.requestsInFlight?.delete(request);
+  if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED || isDataRequest(resourceType)) {
+    session.requestFailed = true;
+  }
   if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
     if (isDataRequest(resourceType)) session.dataRequestFailed = true;
     if (resourceType === "script") {
@@ -3335,6 +3467,10 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     appendBrowserDiagnostic(session, text);
   });
 
+  const requestsInFlight = new Set<unknown>();
+  session.requestsInFlight = requestsInFlight;
+  page.on("request", (request) => requestsInFlight.add(request));
+  page.on("requestfinished", (request) => requestsInFlight.delete(request));
   page.on("requestfailed", (request) => recordFailedRequest(session, request));
 
   const servedScriptUrlDigests = new Set<string>();
@@ -3356,6 +3492,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
       return;
     }
 
+    session.requestFailed = true;
     if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
@@ -3454,7 +3591,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
 
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
-    await pollHfReady(page, pageReadyTimeout);
+    await pollHfReadyForSession(session, page, pageReadyTimeout);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
@@ -3605,7 +3742,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     // uses rAF polling internally, which won't fire in beginFrame mode).
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
-    await pollHfReady(page, pageReadyTimeout);
+    await pollHfReadyForSession(session, page, pageReadyTimeout);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
