@@ -62,6 +62,7 @@ import {
   probeBeginFrameLiveness,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
+  withCapturePlan,
   type ShownBox,
   cpuBudget,
 } from "@hyperframes/engine";
@@ -76,6 +77,7 @@ import {
   observeRenderStage,
   type RenderObservationData,
 } from "../render/observability.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import {
   canEncodeWhileCapturing,
   encodeWhileCapturing,
@@ -144,6 +146,7 @@ export {
 } from "./chunkFrames.js";
 import { noteCaptureActivity } from "../render/shared.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { isCaptureMode } from "./chunkObjectKeys.js";
 
 const LEGACY_DISTRIBUTED_VP9_CPU_USED = 2;
 
@@ -388,18 +391,6 @@ export async function createVerifiedDistributedCaptureSession(
   }
 }
 
-function isCaptureMode(value: string): value is CaptureMode {
-  return value === "beginframe" || value === "screenshot" || value === "drawelement";
-}
-
-/** Workers of one chunk launched in different modes: one worker's BeginFrame check failed and it fell back alone. */
-export class MixedCaptureModesError extends Error {
-  constructor(readonly modes: readonly string[]) {
-    super(`[renderChunk] capture workers reported inconsistent modes: ${modes.join(",")}`);
-    this.name = "MixedCaptureModesError";
-  }
-}
-
 export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
   const modes = [...new Set(captured)];
   if (modes.length > 1) throw new MixedCaptureModesError(modes);
@@ -617,13 +608,18 @@ export function resolvePresetForLockedEncoder<
   return basePreset;
 }
 
-/** A chunk's engine config: the plan's locked capture decisions over this worker's own defaults and env. */
+/** A chunk's engine config: the plan's capture settings and locked decisions over this worker's own machine. */
 export function chunkEngineConfig(
-  encoder: Pick<LockedRenderConfig, "forceScreenshot" | "windowsBeginFrame">,
+  encoder: Pick<
+    LockedRenderConfig,
+    "forceScreenshot" | "windowsBeginFrame" | "capturePlan" | "useDrawElement" | "captureOverrides"
+  >,
   base: EngineConfig = resolveConfig(),
 ): EngineConfig {
   return {
-    ...base,
+    ...(encoder.capturePlan
+      ? withCapturePlan(base, encoder.capturePlan)
+      : legacyChunkConfig(encoder, base)),
     browserGpuMode: "software",
     forceScreenshot: encoder.forceScreenshot,
     // `encoder.forceScreenshot=false` is a locked distributed-render
@@ -631,6 +627,18 @@ export function chunkEngineConfig(
     // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
+  };
+}
+
+/** A plan from before `capturePlan` locked two settings; the rest stay this worker's own, as they always did. */
+function legacyChunkConfig(
+  encoder: Pick<LockedRenderConfig, "useDrawElement" | "captureOverrides">,
+  base: EngineConfig,
+): EngineConfig {
+  return {
+    ...base,
+    ...(encoder.useDrawElement !== undefined && { useDrawElement: encoder.useDrawElement }),
+    ...(encoder.captureOverrides && { captureOverrides: encoder.captureOverrides }),
   };
 }
 
@@ -853,6 +861,7 @@ export async function renderChunk(
       // These dimensions are frozen by the controller from the render job, so
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
+      captureOverrides: cfg.captureOverrides,
     });
 
     const captureOptions = buildChunkCaptureOptions({

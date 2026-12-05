@@ -28,6 +28,7 @@ import {
 import type { IframeWindow, PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
 import { previewFrameOpaque, previewSeekPainted } from "../lib/previewChannel";
+import { previewFirstErrorFrom } from "../lib/bridgePlayback";
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
@@ -74,13 +75,14 @@ function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | u
 }
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
-  if (!iframe?.contentDocument) return "";
-  const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
-    STUDIO_PREVIEW_ERROR_KINDS
-  ];
-  const origin = Array.isArray(kinds)
-    ? (kinds[0] as { origin?: unknown } | undefined)?.origin
-    : null;
+  let origin: unknown = null;
+  if (iframe && previewFrameOpaque(iframe)) origin = previewFirstErrorFrom(iframe);
+  else if (iframe?.contentDocument) {
+    const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
+      STUDIO_PREVIEW_ERROR_KINDS
+    ];
+    origin = Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null;
+  }
   return typeof origin === "string" ? ` Its first page error came from: ${origin}.` : "";
 }
 
@@ -222,8 +224,8 @@ export function useShadowPreviewReload({
               : sealed
                 ? "its runtime to report a timeline"
                 : "its timeline to be ready";
-      const got = sealed ? " Its page had got to: sealed." : pageGotTo(shadow);
-      const errorFrom = sealed ? "" : firstErrorFrom(shadow);
+      const got = pageGotTo(shadow);
+      const errorFrom = firstErrorFrom(shadow);
       const retryAfterMs = sealed ? undefined : pageRetryAfterMs(shadow);
       shadowGenRef.current += 1;
       const failedGen = shadowGenRef.current;
