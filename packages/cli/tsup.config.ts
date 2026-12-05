@@ -106,6 +106,7 @@ var __dirname = __hf_dirname(__filename);`,
       ...sourceAliases(resolve(__dirname, "../producer"), [".", "./distributed"]),
       ...sourceAliases(resolve(__dirname, "../engine"), [
         ".",
+        "./alpha-blit",
         "./chrome-host-ceiling",
         "./chrome-startup",
         "./network-policy",

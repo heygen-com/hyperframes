@@ -125,11 +125,19 @@ describe("useElementLifecycleOps — deleting a canvas multi-selection", () => {
 
   it("reports an HTTP write failure instead of only toasting", async () => {
     removeOk = false;
-    const ops = mountDeleteOps({ projectIdRef: { current: "p1" } });
+    const showToast = vi.fn();
+    const ops = mountDeleteOps({ projectIdRef: { current: "p1" }, showToast });
 
     await expect(ops.handleDomEditElementsDelete([selectionFor("a")])).resolves.toEqual({
       ok: false,
       reason: "persist-failed",
+    });
+    expect(showToast).toHaveBeenLastCalledWith(expect.any(String), undefined, {
+      operation: "delete",
+      error_class: "StudioSaveHttpError",
+      error_key: "http",
+      server_why: "other",
+      block_reason: undefined,
     });
   });
 

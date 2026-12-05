@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
+import { buildElementLabel } from "./elementLabel";
 import { createPickerModule } from "./picker";
 
 // jsdom does not implement CSS.escape — polyfill a compact spec-adjacent
@@ -169,6 +170,58 @@ describe("createPickerModule", () => {
         "Every frame of this film was made by hand over three…",
       ]);
       expect(candidatesUnder(() => [word], "label")).toEqual([`${"x".repeat(55)}…`]);
+    });
+
+    it("labels a very long text from its start, without splitting the whole text", () => {
+      const para = document.createElement("p");
+      para.textContent = "x".repeat(1_000_000);
+      const split = vi.spyOn(Array, "from");
+      const label = buildElementLabel(para);
+      const longest = Math.max(
+        0,
+        ...split.mock.calls.map(([value]) => (typeof value === "string" ? value.length : 0)),
+      );
+      split.mockRestore();
+
+      expect(label).toBe(`${"x".repeat(55)}…`);
+      expect(longest).toBeGreaterThan(0);
+      expect(longest).toBeLessThan(1000);
+    });
+
+    it("counts a label's characters, not their code units", () => {
+      const para = document.createElement("p");
+      para.textContent = "😀".repeat(56);
+      expect(buildElementLabel(para)).toBe("😀".repeat(56));
+      para.textContent = "😀".repeat(57);
+      expect(buildElementLabel(para)).toBe(`${"😀".repeat(55)}…`);
+    });
+
+    // fails without the fix: a host outside the frame got no file and no animation state for a pick, so it could
+    // not tell which file to save to, or whether the element needs a GSAP edit rather than an element patch.
+    it("says which file a picked element comes from and whether GSAP animates it", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const scene = document.createElement("div");
+      scene.setAttribute("data-composition-file", "scenes/intro.html");
+      const title = document.createElement("h2");
+      title.id = "title";
+      scene.append(title);
+      const note = document.createElement("p");
+      note.id = "note";
+      document.body.append(scene, note);
+      const view = window as Window & { gsap?: { getTweensOf: (el: Element) => unknown[] } };
+      view.gsap = { getTweensOf: (el) => (el === title ? [{}] : []) };
+      try {
+        expect(candidatesUnder(() => [title], "sourceFile")).toEqual(["scenes/intro.html"]);
+        expect(candidatesUnder(() => [note], "sourceFile")).toEqual([null]);
+        expect(candidatesUnder(() => [scene], "sourceFile")).toEqual([null]);
+        expect(candidatesUnder(() => [title], "animatedByGsap")).toEqual([true]);
+        expect(candidatesUnder(() => [note], "animatedByGsap")).toEqual([false]);
+        delete view.gsap;
+        expect(candidatesUnder(() => [title], "animatedByGsap")).toEqual([false]);
+      } finally {
+        delete view.gsap;
+      }
     });
 
     it("includes the element classes needed by host hover identifiers", () => {
