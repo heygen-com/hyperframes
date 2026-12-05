@@ -73,6 +73,7 @@ import {
 import { matchHtmlBodyCssHeightFirst, matchHtmlBodyCssWidthFirst } from "@hyperframes/parsers";
 import {
   type EngineConfig,
+  type CaptureOverrides,
   extractMediaMetadata,
   resolveConfig,
   resolveCaptureOverrides,
@@ -1817,20 +1818,9 @@ export function shouldUseStreamingEncode(
   ).enabled;
 }
 
-/**
- * Integer tuning knob from the environment. Matches the convention the
- * surrounding DE thresholds already use: unset OR set-but-empty falls back to
- * the default (a blank var is not a kill switch), and so does anything
- * non-numeric — a typo must never silently disable a routing guard.
- */
-export function envInt(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw.trim() === "") return fallback;
-  const parsed = Number(raw);
-  // Integer-only, per the name: a fractional threshold would compare
-  // sensibly against integer counts but silently means something the knob
-  // never promised, so treat it as a typo and fall back (review nit).
-  return Number.isInteger(parsed) ? parsed : fallback;
+/** A threshold switch, or its default when unset or not a whole number: a typo must never disable a routing guard. */
+export function integerSwitch(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isInteger(value) ? value : fallback;
 }
 
 /**
@@ -2424,10 +2414,8 @@ export function resolveDeShortBand(args: {
 
 /** Single-worker drawElement inversion floor; off (0) by default: parallel screenshot capture was
  * ~25% faster wherever it fired. HF_DE_SINGLE_MIN_FRAMES=<n> turns it back on. */
-export function resolveDeSingleMinFrames(env: NodeJS.ProcessEnv): number {
-  const raw = env.HF_DE_SINGLE_MIN_FRAMES;
-  const value = raw === undefined || raw.trim() === "" ? 0 : Number(raw);
-  return Number.isFinite(value) ? value : 0;
+export function resolveDeSingleMinFrames(overrides: CaptureOverrides): number {
+  return overrides.deSingleMinFrames ?? 0;
 }
 
 /**
@@ -2593,12 +2581,8 @@ export function resolveInversionRetryPlan(args: {
  * unsetting the var, because under a default-ON flag unsetting means ON.
  * Pure; exported for tests.
  */
-export function isDeParallelRouterEnabled(
-  env: Readonly<Record<string, string | undefined>>,
-): boolean {
-  const raw = env.HF_DE_PARALLEL_ROUTER?.trim().toLowerCase();
-  if (raw === undefined || raw === "") return true;
-  return !(raw === "false" || raw === "0" || raw === "off" || raw === "no");
+export function isDeParallelRouterEnabled(overrides: CaptureOverrides): boolean {
+  return overrides.deParallelRouter !== false;
 }
 
 export function shouldPreferParallelDrawElement(args: {
@@ -2951,15 +2935,12 @@ export function resolveParallelCaptureMode(args: {
  * switches cannot disagree; any other explicit value is an opt-in.
  */
 export function isCaptureParallelStreamRouterEnabled(
-  env: Readonly<Record<string, string | undefined>>,
+  overrides: CaptureOverrides,
   resolvedMode: "screenshot" | "beginframe",
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const raw = env.HF_CAPTURE_PARALLEL_STREAM?.trim().toLowerCase();
   // The default was measured on Linux BeginFrame; elsewhere a launch can still fall back to screenshot after routing.
-  if (raw === undefined || raw === "") return resolvedMode === "beginframe" && platform === "linux";
-  if (raw === "false" || raw === "0" || raw === "off" || raw === "no") return false;
-  return true;
+  return overrides.captureParallelStream ?? (resolvedMode === "beginframe" && platform === "linux");
 }
 
 /**
@@ -2998,11 +2979,9 @@ export const SEGMENTED_MIN_SECONDS_AFTER_SOAK = 600;
 /** No duration routes to segmented capture until the soak gate is cleared. */
 const DEFAULT_SEGMENTED_MIN_SECONDS = Number.POSITIVE_INFINITY;
 
-function resolveSegmentedMinSeconds(env: Readonly<Record<string, string | undefined>>): number {
-  const raw = env.HF_SEGMENTED_MIN_SECONDS;
-  if (raw === undefined || raw.trim() === "") return DEFAULT_SEGMENTED_MIN_SECONDS;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_SEGMENTED_MIN_SECONDS;
+function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
+  const seconds = overrides.segmentedMinSeconds;
+  return seconds !== undefined && seconds >= 0 ? seconds : DEFAULT_SEGMENTED_MIN_SECONDS;
 }
 
 /**
@@ -3017,19 +2996,18 @@ function resolveSegmentedMinSeconds(env: Readonly<Record<string, string | undefi
  * compositor.
  */
 export function shouldSegmentCapture(args: {
-  env: Readonly<Record<string, string | undefined>>;
+  overrides: CaptureOverrides;
   durationSeconds: number;
   outputFormat: string;
   layeredOrEffectRoute: boolean;
   /** shouldUseStreamingEncode(cfg, format, 1, duration) at the call site. */
   streamingOk: boolean;
 }): boolean {
-  const raw = args.env.HF_SEGMENTED_CAPTURE?.trim().toLowerCase();
-  if (raw === "false" || raw === "0" || raw === "off" || raw === "no") return false;
+  if (args.overrides.segmentedCapture === false) return false;
   if (!args.streamingOk || args.layeredOrEffectRoute) return false;
   if (args.outputFormat !== "mp4" && args.outputFormat !== "mov") return false;
-  if (raw === "true") return true;
-  return args.durationSeconds >= resolveSegmentedMinSeconds(args.env);
+  if (args.overrides.segmentedCapture === true) return true;
+  return args.durationSeconds >= resolveSegmentedMinSeconds(args.overrides);
 }
 
 /** Worker sizing's Apple-GPU budget fits only frames written to disk by screenshot workers. */
@@ -3109,7 +3087,7 @@ export function calibrationCaptureConfig(
 ): EngineConfig {
   const parallelKeepsDrawElement = !shouldClampDefaultDrawElement({
     useDrawElement: cfg.useDrawElement,
-    fastCaptureExplicitOptIn: env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE === "true",
+    fastCaptureExplicitOptIn: cfg.captureOverrides?.drawElementOptIn === true,
     useStreamingEncode: true,
     workerCount: 2,
     deParallelStreamVerified: env.HF_DE_PARALLEL_STREAM === "true",
@@ -3821,7 +3799,7 @@ async function executeRenderPipeline(input: {
     // the final plan is checked against this below.
     const segmentsCapture = (layeredOrEffectRoute: boolean): boolean =>
       shouldSegmentCapture({
-        env: process.env,
+        overrides: cfg.captureOverrides ?? {},
         durationSeconds: probeResult.duration,
         outputFormat,
         layeredOrEffectRoute,
@@ -4265,7 +4243,7 @@ async function executeRenderPipeline(input: {
     // because when every multi-worker resolution would be inverted to 1 anyway,
     // the calibration stage (a throwaway Chrome launch + timeline-spread sample
     // captures, seconds of wall clock) buys nothing and is skipped.
-    const deSingleMinFrames = resolveDeSingleMinFrames(process.env);
+    const deSingleMinFrames = resolveDeSingleMinFrames(cfg.captureOverrides ?? {});
     // Short-comp band: 31% of fleet renders (24h, 0.7.78+) are DE-eligible
     // comps clamped to parallel screenshot purely because they sit under this
     // floor. A controlled sweep (fixed synthetic content, {250,400,600,900}f,
@@ -4281,8 +4259,8 @@ async function executeRenderPipeline(input: {
     // at the LOWEST-motion case is safe for every motion level, so the short
     // band opens only below `deShortBandMaxElements`. Above it the
     // HF_DE_SINGLE_MIN_FRAMES floor stands (off by default).
-    const deShortBandMinFrames = envInt("HF_DE_SHORT_MIN_FRAMES", 250);
-    const deShortBandMaxElements = envInt("HF_DE_SHORT_MAX_ELEMENTS", 2500);
+    const deShortBandMinFrames = integerSwitch(cfg.captureOverrides?.shortBandMinFrames, 250);
+    const deShortBandMaxElements = integerSwitch(cfg.captureOverrides?.shortBandMaxElements, 2500);
     // `source` is load-bearing, not diagnostic: the probe is CONDITIONAL
     // (probeStage's `needsBrowser` — unknown duration, unresolved
     // compositions, or specific media cases), so a known-duration media-free
@@ -4404,7 +4382,7 @@ async function executeRenderPipeline(input: {
     // duplicated init costs CPU, not wall-clock. Below ~700f the win thins
     // toward ~+10% while still paying 3 hardware-GPU browsers, so the floor
     // stays. Harness: plans/drawelement-fast-capture/de-crossover-bench.sh.
-    const deParallelRouterEnabled = isDeParallelRouterEnabled(process.env);
+    const deParallelRouterEnabled = isDeParallelRouterEnabled(cfg.captureOverrides ?? {});
     const deParallelMinFramesRaw = process.env.HF_DE_PARALLEL_MIN_FRAMES;
     const deParallelMinFramesNum =
       deParallelMinFramesRaw === undefined || deParallelMinFramesRaw.trim() === ""
@@ -4717,7 +4695,10 @@ async function executeRenderPipeline(input: {
         hasShaderTransitions: compiled.hasShaderTransitions && !isGif,
         isPngSequence,
       }),
-      parallelStream: isCaptureParallelStreamRouterEnabled(process.env, parallelCaptureModeNow()),
+      parallelStream: isCaptureParallelStreamRouterEnabled(
+        cfg.captureOverrides ?? {},
+        parallelCaptureModeNow(),
+      ),
     });
     workerCount = resolveRenderWorkerCount(
       totalFrames,
@@ -4914,7 +4895,7 @@ async function executeRenderPipeline(input: {
     // capture mode this render will actually use.
     const parallelCaptureMode = parallelCaptureModeNow();
     const captureParallelStreamRouterEnabled = isCaptureParallelStreamRouterEnabled(
-      process.env,
+      cfg.captureOverrides ?? {},
       parallelCaptureMode,
     );
     const captureParallelStreamArgs = {

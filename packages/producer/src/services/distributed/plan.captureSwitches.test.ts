@@ -65,4 +65,28 @@ describe("plan() and explicit capture switches", () => {
       else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
     }
   }, 60_000);
+
+  it("locks the controller's drawElement decision, so a worker that opts in captures the same way", async () => {
+    const dir = join(runRoot, "drawelement-lock");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = join(runRoot, "drawelement-lock-plan");
+    const engineConfig = { ...resolveConfig(), useDrawElement: false };
+    await plan(
+      dir,
+      { fps: 30, width: 320, height: 240, format: "png-sequence", engineConfig },
+      planDir,
+    );
+    const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
+    const before = process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
+    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = "true";
+    try {
+      const worker = resolveConfig();
+      expect(worker.useDrawElement).toBe(true);
+      expect(chunkEngineConfig(meta, worker).useDrawElement).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
+      else process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = before;
+    }
+  }, 60_000);
 });
