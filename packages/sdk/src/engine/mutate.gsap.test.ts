@@ -1054,6 +1054,10 @@ window.__timelines["t"] = tl;`);
       "vars named by a variable",
       `const vars = { x: 100, onComplete: () => 1, duration: 1 };\ntl.to("#a", vars, 0);`,
     ],
+    [
+      "a named spread",
+      `const preset = { opacity: 0.5, onComplete: () => 1 };\ntl.to("#a", { ...preset, x: 100, duration: 1 }, 0);`,
+    ],
   ])("refuses converting a tween with %s to keyframes, and applies nothing", (_label, tween) => {
     const parsed = parseMutable(html(tween));
     const animationId = parseGsapScriptAcorn(`var tl = gsap.timeline();\n${tween}`).animations[0]!

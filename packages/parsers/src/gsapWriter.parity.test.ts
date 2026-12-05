@@ -596,7 +596,9 @@ tl.to("#a", { duration: 2, keyframes: ${keyframes} }, 0);`;
         expect(parseGsapScriptAcorn(script).animations[0]!.hasUnresolvedKeyframes).toBe(true);
         const result = split(script, { ...opts, splitTime: 1 });
         expect(result.script).toContain(`tl.to("#a", { duration: 2, keyframes: ${keyframes} }, 0)`);
-        expect(result.skippedSelectors).toContain("#a (keyframes spanning split)");
+        const declined =
+          /^#a \((keyframes spanning split|vars the editor can't read in full before the cut)\)$/;
+        expect(result.skippedSelectors).toContainEqual(expect.stringMatching(declined));
       });
 
       it(`${writer}: moves ${shape} after the split whole`, () => {

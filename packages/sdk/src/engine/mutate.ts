@@ -84,7 +84,7 @@ import {
   setArcPathInScript,
   updateArcSegmentInScript,
   removeArcPathFromScript,
-  hasComputedKeyOrMethod,
+  hasUneditableVars,
   splitTouchesUneditableTween,
   unrollDynamicAnimations,
   clipQueryRoot,
@@ -1747,14 +1747,14 @@ function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanR
       );
 }
 
-/** The writer leaves a tween with a computed key or a method as written; say so instead of an empty patch. */
+/** The writer leaves a tween whose vars aren't one plain object as written; say so instead of an empty patch. */
 function gsapTweenNotEditable(parsed: ParsedDocument, animationId: string): CanResult | null {
   const call = locateGsapAnimation(parsed, animationId)?.call;
-  return call && hasComputedKeyOrMethod(call)
+  return call && hasUneditableVars(call)
     ? canErr(
         "E_TWEEN_NOT_EDITABLE",
-        `GSAP animation "${animationId}" has a computed key or a method, which this edit could lose or change.`,
-        "Edit that tween in the script, or give its keys plain names.",
+        `GSAP animation "${animationId}" has settings that aren't one plain object, which this edit could lose or change.`,
+        "Edit that tween in the script, or write its settings as one object of plain keys and values.",
       )
     : null;
 }
@@ -1782,8 +1782,8 @@ function memberEditRefusal(parsed: ParsedDocument, op: EditOp): CanResult | null
     return script && splitTouchesUneditableTween(script, op)
       ? canErr(
           "E_TWEEN_NOT_EDITABLE",
-          `A GSAP animation on "#${op.originalId}" before the cut has a computed key or a method, which a split could lose.`,
-          "Edit that tween in the script, or give its keys plain names.",
+          `A GSAP animation on "#${op.originalId}" that the cut keeps or copies has settings that aren't one plain object, which a split could lose.`,
+          "Edit that tween in the script, or write its settings as one object of plain keys and values.",
         )
       : null;
   }

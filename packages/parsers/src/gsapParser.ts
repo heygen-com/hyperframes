@@ -66,6 +66,7 @@ import {
 import type { PropertyGroupName } from "./gsapConstants";
 import { BUILTIN_VAR_KEYS, DROPPED_VAR_KEYS, EXTRAS_KEYS, isTweenConfigKey } from "./gsapConstants";
 import { clipTweenMatcher, hasExplicitTime } from "./clipTweens";
+import { hasUneditableVars } from "./gsapPlainVars";
 import {
   findObjectArrayKeyframeIndex,
   getCompatibleObjectArrayKeyframeTiming,
@@ -1793,7 +1794,7 @@ export function dedupePositionWritesInScript(
   if (posWrites.length <= 1) return script;
   const keeper = posWrites.find((l) => l.id === keepId) ?? posWrites[posWrites.length - 1]!;
   for (const l of posWrites) {
-    if (l === keeper) continue;
+    if (l === keeper || hasUneditableVars(l.call)) continue;
     removeCallFromAst(l.call);
   }
   return recast.print(parsed.ast).code;

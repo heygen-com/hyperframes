@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerFileRoutes } from "./files";
 import { stubAdapter } from "./stubAdapter.test-helpers";
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -167,7 +168,7 @@ describe("an edit the writer can't make safely", () => {
       }),
     });
     expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toMatch(/can't edit/);
+    expect(((await res.json()) as { error: string }).error).toMatch(/one plain object/);
     expect(await animations(hono)).toEqual(before);
   });
 
@@ -178,23 +179,57 @@ describe("an edit the writer can't make safely", () => {
       body: JSON.stringify(body),
     });
 
-  it("refuses keyframe replacement on an id it can't find, never adding a second tween", async () => {
-    const hono = app(`tl.to("#a", { x: 100, duration: 1 }, 0);`);
-    const before = await animations(hono);
-    const res = await post(hono, {
-      type: "replace-with-keyframes",
-      animationId: "#a-to-0-missing",
-      targetSelector: "#a",
-      position: 0,
-      duration: 1,
-      keyframes: [
-        { percentage: 0, properties: { x: 0 } },
-        { percentage: 100, properties: { x: 100 } },
-      ],
-    });
-    expect(res.status).toBe(404);
-    expect(await animations(hono)).toEqual(before);
+  const replaceX = (animationId: string) => ({
+    type: "replace-with-keyframes",
+    animationId,
+    targetSelector: "#a",
+    position: 0,
+    duration: 1,
+    keyframes: [
+      { percentage: 0, properties: { x: 0 } },
+      { percentage: 100, properties: { x: 100 } },
+    ],
   });
+
+  it.each(["acorn", "recast"])(
+    "refuses, in %s, keyframe replacement on a tween with a named spread, leaving it as written",
+    async (writer) => {
+      vi.stubEnv("HYPERFRAMES_GSAP_WRITER", writer);
+      const hono = app(
+        `const preset = { opacity: 0.5, onComplete: () => 1 };\ntl.to("#a", { ...preset, x: 100, duration: 1 }, 0);`,
+      );
+      const before = await animations(hono);
+      const res = await post(hono, replaceX(before[0]!.id));
+      expect(res.status).toBe(400);
+      expect(await animations(hono)).toEqual(before);
+    },
+  );
+
+  it.each(["acorn", "recast"])(
+    "refuses, in %s, keyframe replacement on an id it can't find, never adding a second tween",
+    async (writer) => {
+      vi.stubEnv("HYPERFRAMES_GSAP_WRITER", writer);
+      const hono = app(`tl.to("#a", { x: 100, duration: 1 }, 0);`);
+      const before = await animations(hono);
+      const res = await post(hono, replaceX("#a-to-0-missing"));
+      expect(res.status).toBe(404);
+      expect(await animations(hono)).toEqual(before);
+    },
+  );
+
+  it.each(["acorn", "recast"])(
+    "keeps, in %s, a position write whose vars it can't read when a move consolidates the rest",
+    async (writer) => {
+      vi.stubEnv("HYPERFRAMES_GSAP_WRITER", writer);
+      const hono = app(
+        `const preset = { opacity: 0.4 };\ntl.set("#a", { x: 25, ...preset }, 0);\ntl.to("#a", { x: 100, duration: 1 }, 1);`,
+      );
+      const before = await animations(hono);
+      const res = await post(hono, { type: "consolidate-position-writes", targetSelector: "#a" });
+      expect(res.status).toBe(200);
+      expect((await animations(hono)).map((a) => a.method)).toEqual(before.map((a) => a.method));
+    },
+  );
 
   it("refuses an ease reset across keyframes beside a computed key", async () => {
     const hono = app(

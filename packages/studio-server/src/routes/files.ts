@@ -1320,10 +1320,13 @@ export type GsapMutationRequest =
 
 type GsapMutationResult = string | { script: string; skippedSelectors: string[] };
 
+/** The replaced script, or null when no tween has the id: replacing then would only add a second tween. */
 function replaceInPlaceUnlessSetOrUnknown(
   scriptText: string,
   body: Extract<GsapMutationRequest, { type: "replace-with-keyframes" }>,
-): string {
+): string | null {
+  const located = parseGsapScriptAcornForWrite(scriptText)?.located;
+  if (!located?.some((l) => l.id === body.animationId)) return null;
   const edit = { ...body, easeEach: resolveReplacementEaseEach(scriptText, body) };
   const inPlace = replaceTweenWithKeyframesInScript(scriptText, body.animationId, edit);
   if (inPlace !== null) return inPlace;
@@ -1389,7 +1392,7 @@ const HOLD_SYNC_MUTATION_TYPES = new Set<string>([
   "delete-all-for-selector",
 ]);
 
-// Edits that rebuild, remove or copy a tween's members; a computed key or a method there could be lost or changed.
+// Edits that rebuild, remove or copy a tween's members; vars that aren't one plain object could lose some.
 const MEMBER_EDIT_MUTATION_TYPES = new Set<string>([
   "update-property",
   "add-property",
@@ -1436,7 +1439,7 @@ async function executeGsapMutation(
     return respond(
       {
         error:
-          "The editor can't edit this animation: it has a computed key or a method. Edit it in the script.",
+          "The editor can only edit an animation whose settings are one plain object. Edit this one in the script.",
       },
       400,
     );
@@ -1918,14 +1921,12 @@ function executeGsapMutationAcorn(
       return result.script;
     }
     case "replace-with-keyframes": {
-      const located = parseGsapScriptAcornForWrite(block.scriptText)?.located;
-      if (!located?.some((l) => l.id === body.animationId)) {
-        return respond({ error: "animation not found" }, 404);
-      }
+      const replaced = replaceInPlaceUnlessSetOrUnknown(block.scriptText, body);
+      if (replaced === null) return respond({ error: "animation not found" }, 404);
       if (keyframesWritePosition(body.keyframes) || keyframesWriteRotation(body.keyframes)) {
         stripStudioEditsFromTarget(block.document, body.targetSelector);
       }
-      return replaceInPlaceUnlessSetOrUnknown(block.scriptText, body);
+      return replaced;
     }
     case "split-animations": {
       if (
@@ -2261,10 +2262,12 @@ async function executeGsapMutationRecast(
       return result.script;
     }
     case "replace-with-keyframes": {
+      const replaced = replaceInPlaceUnlessSetOrUnknown(block.scriptText, body);
+      if (replaced === null) return respond({ error: "animation not found" }, 404);
       if (keyframesWritePosition(body.keyframes) || keyframesWriteRotation(body.keyframes)) {
         stripStudioEditsFromTarget(block.document, body.targetSelector);
       }
-      return replaceInPlaceUnlessSetOrUnknown(block.scriptText, body);
+      return replaced;
     }
     case "split-animations": {
       if (

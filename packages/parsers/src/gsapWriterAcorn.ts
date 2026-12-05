@@ -51,6 +51,9 @@ import {
 import type { SplitAnimationsOptions, SplitAnimationsResult } from "./gsapSerialize.js";
 import * as acornWalk from "acorn-walk";
 import { clipQueryRoot, clipTweenMatcher, hasExplicitTime } from "./clipTweens.js";
+import { hasUneditableVars } from "./gsapPlainVars.js";
+
+export { hasUneditableVars, isPlainVars } from "./gsapPlainVars.js";
 
 export { clipQueryRoot, clipTweenMatcher, hasExplicitTime };
 
@@ -117,32 +120,18 @@ function isObjectProperty(prop: Node): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
 }
 
-/** A member a rebuild could lose: a computed key, a method, a spread in an array, or one in a spread literal. */
-export function hasOpaqueMember(node: Node): boolean {
-  if (node?.type === "ArrayExpression") {
-    return (node.elements ?? []).some(
-      (e: Node) => e?.type === "SpreadElement" || hasOpaqueMember(e),
-    );
-  }
-  return (node?.properties ?? []).some(
-    (p: Node) =>
-      p.computed ||
-      p.method ||
-      (p.kind !== undefined && p.kind !== "init") ||
-      (p.type === "SpreadElement"
-        ? hasOpaqueMember(p.argument)
-        : isObjectProperty(p) && hasOpaqueMember(p.value)),
-  );
+/** Where a split places a tween: its own number, else the start the parse resolved (a `">"` or a label). */
+function splitStart(anim: GsapAnimation): number {
+  return typeof anim.position === "number" ? anim.position : (anim.resolvedStart ?? 0);
 }
 
-/** Vars the writer can't see member by member (a variable, a call), or with a member a rebuild could lose. */
-export function hasComputedKeyOrMethod(call: TweenCallInfo): boolean {
-  const opaque = (arg: Node) =>
-    arg != null && (arg.type !== "ObjectExpression" || hasOpaqueMember(arg));
-  return opaque(call.varsArg) || opaque(call.fromArg);
+/** A tween the split only retargets; every other one is kept, cut or feeds the new clip's starting state. */
+function movesWhollyPastCut(anim: GsapAnimation, splitTime: number): boolean {
+  const start = splitStart(anim);
+  return start >= splitTime && (authorsKeyframes(anim) || start + (anim.duration ?? 0) > splitTime);
 }
 
-/** Whether a split would copy or rebuild a tween the writer can't edit: one that starts before the cut. */
+/** Whether a split would copy or rebuild a tween the writer can't edit. */
 export function splitTouchesUneditableTween(
   script: string,
   opts: Pick<SplitAnimationsOptions, "originalId" | "splitTime">,
@@ -151,8 +140,8 @@ export function splitTouchesUneditableTween(
   return (parseGsapScriptAcornForWrite(script)?.located ?? []).some(
     ({ animation, call }) =>
       animation.targetSelector === selector &&
-      (typeof animation.position === "number" ? animation.position : 0) < opts.splitTime &&
-      hasComputedKeyOrMethod(call),
+      !movesWhollyPastCut(animation, opts.splitTime) &&
+      hasUneditableVars(call),
   );
 }
 
@@ -161,7 +150,7 @@ export function isTweenEditable(script: string, animationId: string): boolean {
   const call = parseGsapScriptAcornForWrite(script)?.located.find(
     (l) => l.id === animationId,
   )?.call;
-  return !call || !hasComputedKeyOrMethod(call);
+  return !call || !hasUneditableVars(call);
 }
 
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
@@ -428,7 +417,7 @@ export function updateAnimationInScript(
   const target = parsed.located.find((l) => l.id === animationId);
   if (!target || (updates.properties && target.animation.hasUnresolvedKeyframes)) return script;
   const rebuilds = updates.properties || updates.fromProperties || updates.resetKeyframeEases;
-  if (rebuilds && hasComputedKeyOrMethod(target.call)) return script;
+  if (rebuilds && hasUneditableVars(target.call)) return script;
 
   const ms = new MagicString(script);
   const { call }: { call: TweenCallInfo } = target;
@@ -890,7 +879,7 @@ export function dedupePositionWritesInScript(
   const keeper = posWrites.find((l) => l.id === keepId) ?? posWrites[posWrites.length - 1]!;
   const ms = new MagicString(script);
   for (const l of posWrites) {
-    if (l === keeper) continue;
+    if (l === keeper || hasUneditableVars(l.call)) continue;
     removeCallFromMagicString(ms, l.call, script);
   }
   return ms.toString();
@@ -1242,7 +1231,7 @@ export function updateKeyframeInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || target.animation.hasUnresolvedKeyframes || hasComputedKeyOrMethod(target.call)) {
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUneditableVars(target.call)) {
     return script;
   }
 
@@ -1364,7 +1353,7 @@ function locateWithKeyframes(
   const target =
     parsed.located.find((l) => l.id === animationId) ??
     parsed.located.find((l) => l.id === convertedId);
-  if (!target || target.animation.hasUnresolvedKeyframes || hasComputedKeyOrMethod(target.call)) {
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUneditableVars(target.call)) {
     return null;
   }
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
@@ -1410,7 +1399,7 @@ function ensureKeyframesNode(
 
   const parsed = parseGsapScriptAcornForWrite(script);
   const target = parsed?.located.find((l) => l.id === animationId);
-  if (!target || target.animation.hasUnresolvedKeyframes || hasComputedKeyOrMethod(target.call)) {
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUneditableVars(target.call)) {
     return null;
   }
 
@@ -1593,7 +1582,7 @@ export function removeKeyframeFromScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || target.animation.hasUnresolvedKeyframes || hasComputedKeyOrMethod(target.call)) {
+  if (!target || target.animation.hasUnresolvedKeyframes || hasUneditableVars(target.call)) {
     return script;
   }
 
@@ -1747,7 +1736,7 @@ export function removePropertyFromAnimation(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
   const { call } = target;
   const objNode = from ? (call.method === "fromTo" ? call.fromArg : null) : call.varsArg;
   if (!objNode) return script;
@@ -1768,7 +1757,7 @@ export function removeAllKeyframesFromScript(script: string, animationId: string
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
   const kfs = target.animation.keyframes?.keyframes;
   if (!kfs || kfs.length === 0) return script;
 
@@ -1865,7 +1854,7 @@ export function convertToKeyframesFromScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
   const { animation, call } = target;
   if (authorsKeyframes(animation)) return script;
   const isSet = call.method === "set";
@@ -1964,7 +1953,7 @@ export function materializeKeyframesFromScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
 
   const { call } = target;
   const sorted = [...keyframes].sort((a, b) => a.percentage - b.percentage);
@@ -2020,8 +2009,7 @@ export function replaceTweenWithKeyframesInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   const target = parsed?.located.find((l) => l.id === animationId);
   const call = target?.call;
-  if (!target || call?.varsArg?.type !== "ObjectExpression" || hasComputedKeyOrMethod(call))
-    return null;
+  if (!target || call?.varsArg?.type !== "ObjectExpression" || hasUneditableVars(call)) return null;
   const { animation } = target;
   if (animation.method !== "to" && animation.method !== "from" && animation.method !== "fromTo")
     return null;
@@ -2209,7 +2197,7 @@ export function splitIntoPropertyGroupsFromScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, ids: [animationId] };
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return { script, ids: [animationId] };
+  if (!target || hasUneditableVars(target.call)) return { script, ids: [animationId] };
   const { animation } = target;
   if (animation.hasUnresolvedKeyframes) return { script, ids: [animationId] };
 
@@ -2468,7 +2456,7 @@ export function setArcPathInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
   const ms = new MagicString(script);
   const handled = config.enabled
     ? enableArcPath(ms, target.call, target.animation, config)
@@ -2485,7 +2473,7 @@ export function updateArcSegmentInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
 
   const { call, animation } = target;
   if (!animation.arcPath?.enabled) return script;
@@ -2540,7 +2528,7 @@ export function updateMotionPathPointInScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   const target = parsed?.located.find((entry) => entry.id === animationId);
-  if (!target?.animation.arcPath?.enabled || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target?.animation.arcPath?.enabled || hasUneditableVars(target.call)) return script;
   const waypoints = extractArcWaypoints(target.animation);
   if (waypoints.length < 2 || pointIndex < 0 || pointIndex >= waypoints.length) return script;
   const next = waypoints.map((waypoint, index) => (index === pointIndex ? { ...point } : waypoint));
@@ -2566,7 +2554,7 @@ export function addMotionPathPointInScript(
     !target ||
     !arc?.enabled ||
     hasCubicSegments(arc.segments) ||
-    hasComputedKeyOrMethod(target.call)
+    hasUneditableVars(target.call)
   ) {
     return script;
   }
@@ -2590,7 +2578,7 @@ export function removeMotionPathPointInScript(
     !target ||
     !arc?.enabled ||
     hasCubicSegments(arc.segments) ||
-    hasComputedKeyOrMethod(target.call)
+    hasUneditableVars(target.call)
   ) {
     return script;
   }
@@ -2815,7 +2803,7 @@ function computeForwardBaselines(
   const acc: Record<string, number | string> = {};
   for (const anim of matching) {
     before.push({ ...acc });
-    const pos = typeof anim.position === "number" ? anim.position : 0;
+    const pos = splitStart(anim);
     const dur = anim.duration ?? 0;
     const animEnd = pos + dur;
 
@@ -2934,7 +2922,7 @@ function applyTweenSplit(
   ctx: SplitCtx,
   skippedSelectors: string[],
 ): string {
-  const pos = typeof anim.position === "number" ? anim.position : 0;
+  const pos = splitStart(anim);
   const dur = anim.duration ?? 0;
   const animEnd = pos + dur;
 
@@ -2973,7 +2961,9 @@ export function splitAnimationsInScript(
   const matching = animations.filter((a) => a.targetSelector === originalSelector);
   if (matching.length === 0) return { script, skippedSelectors };
   if (splitTouchesUneditableTween(script, opts)) {
-    skippedSelectors.push(`${originalSelector} (computed key or method before the cut)`);
+    skippedSelectors.push(
+      `${originalSelector} (vars the editor can't read in full before the cut)`,
+    );
     return { script, skippedSelectors };
   }
 
@@ -3282,7 +3272,7 @@ export function unrollDynamicAnimations(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = parsed.located.find((l) => l.id === animationId);
-  if (!target || hasComputedKeyOrMethod(target.call)) return script;
+  if (!target || hasUneditableVars(target.call)) return script;
 
   const ms = new MagicString(script);
   const loopNode = findEnclosingLoopNode(target.call.ancestors);
