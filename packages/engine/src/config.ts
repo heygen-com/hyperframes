@@ -416,7 +416,7 @@ export function readCaptureOverrides(
   return captureOverridesFor(undefined, (key) => env[key]);
 }
 
-/** A caller's capture switches, else the environment's, with every default the render depends on written in. */
+/** A caller's capture switches laid over the environment's, with every default the render depends on written in. */
 export function resolveCaptureOverrides(given?: CaptureOverrides): CaptureOverrides {
   return captureOverridesFor({ captureOverrides: given }, (key) => process.env[key]);
 }
@@ -425,7 +425,13 @@ function captureOverridesFor(
   config: Pick<EngineConfig, "captureOverrides"> | undefined,
   env: (key: string) => string | undefined,
 ): CaptureOverrides {
-  const chosen = config?.captureOverrides ?? captureOverridesFromEnv(env);
+  const given = Object.entries(config?.captureOverrides ?? {}).filter(
+    ([, value]) => value !== undefined,
+  );
+  const chosen: CaptureOverrides = {
+    ...captureOverridesFromEnv(env),
+    ...Object.fromEntries(given),
+  };
   const defaults = Object.entries(CAPTURE_OVERRIDE_DEFAULTS).filter(
     ([key]) => chosen[key as keyof CaptureOverrides] === undefined,
   );

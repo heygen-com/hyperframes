@@ -10,12 +10,14 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   closeSync,
   constants,
+  copyFileSync,
   createReadStream,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -29,6 +31,7 @@ import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
 import { canonicalJsonStringify } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { createOwnedRenderDir, listAbandonedRenderDirs } from "./renderDirOwner.js";
 import type { CaptureMode, EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
@@ -195,6 +198,52 @@ export function segmentDirFor(projectDir: string, planHash: string): string {
     throw new Error("Invalid segment cache directory");
   }
   return dir;
+}
+
+const SEGMENT_RUN = /^run-/;
+
+/** This render's own segment folder in the cache: only it writes there, so its join reads only its own files. */
+export function openSegmentRun(cacheDir: string): string {
+  ensurePrivateCacheDir(cacheDir, hyperframesCacheDir());
+  return createOwnedRenderDir(join(cacheDir, "run-"));
+}
+
+/** Removes the segment folders of renders that exited; a live render's folder stays. */
+export function reclaimEndedSegmentRuns(cacheDir: string): void {
+  for (const dir of listAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN })) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      // Reclaiming an ended render's folder is best-effort; it must never fail the render that found it.
+    }
+  }
+}
+
+/** Copies a cached checkpoint into this render's folder; a file another render already removed is not copied. */
+function copyIfPresent(from: string, to: string): void {
+  try {
+    copyFileSync(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+/**
+ * Points each entry at this render's own copy of its checkpoint, so validation hashes and the join reads that copy.
+ * Every entry stays, since the manifest's signature covers the list; one outside the cache gets no copy and fails.
+ */
+export function adoptSegments(
+  manifest: SegmentManifest,
+  cacheDir: string,
+  runDir: string,
+): SegmentManifest {
+  const completed = manifest.completed.map((entry) => {
+    if (!Number.isInteger(entry.index)) return entry;
+    const path = segmentOutputPath(runDir, entry.index);
+    if (isSafePath(cacheDir, entry.path)) copyIfPresent(entry.path, path);
+    return { ...entry, path };
+  });
+  return { ...manifest, completed };
 }
 
 function hasNumber(value: object, key: string): boolean {

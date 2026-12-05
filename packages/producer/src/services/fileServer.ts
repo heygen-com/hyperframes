@@ -14,8 +14,8 @@ import { serve } from "@hono/node-server";
 import {
   answerOwnLoopbackHostOnly,
   boundedPageText,
-  resolveCaptureOverrides,
   CAPTURE_OVERRIDE_DEFAULTS,
+  resolveCaptureOverrides,
   settleOnBrowserSafePort,
   type CaptureOverrides,
 } from "@hyperframes/engine";
@@ -819,7 +819,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   // Default scripts: Hyperframe runtime in <head>, render mode in </body>
   const headScripts = options.headScripts ?? [getVerifiedHyperframeRuntimeSource()];
   const bodyScripts = options.bodyScripts ?? [
-    buildRenderModeScript(options.fps, resolveCaptureOverrides(options.captureOverrides)),
+    buildRenderModeScript(options.fps, options.captureOverrides ?? resolveCaptureOverrides()),
     HF_BRIDGE_SCRIPT,
   ];
 
