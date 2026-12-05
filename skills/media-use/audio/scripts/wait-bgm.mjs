@@ -9,9 +9,7 @@
 // Always exits 0 for normal pipeline use: missing/failed BGM should not block a
 // voice/captions/SFX render. Structural invocation errors still exit 1.
 //
-// Usage:
-//   node wait-bgm.mjs --audio-meta ./audio_meta.json --hyperframes . \
-//     [--timeout-ms 120000] [--interval-ms 2000] [--out ./bgm_status.json]
+// Usage: see USAGE below, or run with --help.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -20,7 +18,27 @@ import { recordInManifest } from "./lib/media-record.mjs";
 import { engineBgmLog, projectPath } from "./lib/project-path.mjs";
 import { terminalText } from "../../scripts/lib/terminal-text.mjs";
 
+const USAGE = `Usage: node wait-bgm.mjs [--audio-meta ./audio_meta.json] [--hyperframes .]
+                         [--timeout-ms 120000] [--interval-ms 2000] [--out <dir>/bgm_status.json]
+
+Waits for music that audio.mjs is generating in the background (bgm_pending: true),
+then writes bgm_status.json with status ready | failed | timeout | missing | disabled.
+Music already in place (a retrieved track) is reported ready at once. Exits 0 whatever
+the music did; only a missing or broken audio_meta.json exits 1.
+
+Options:
+  --audio-meta <path>   the engine's audio_meta.json. Default: ./audio_meta.json
+  --hyperframes <dir>   the project folder. Default: .
+  --timeout-ms <n>      longest wait. Default: 120000
+  --interval-ms <n>     time between looks, at least 250. Default: 2000
+  --out <path>          status file. Default: <project>/bgm_status.json
+  -h, --help            show this help and exit`;
+
 const argv = process.argv.slice(2);
+if (argv.includes("--help") || argv.includes("-h")) {
+  console.log(USAGE);
+  process.exit(0);
+}
 const flag = (name, def) => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def;
@@ -117,12 +135,39 @@ const base = {
 };
 
 if (!base.enabled) {
+  // No background job: music named in audio_meta.json (a retrieved track, or one an earlier run
+  // finished) is already in place, or it is not there; with no music named, BGM is off.
+  const track = bgmPath ? statSync(bgmAbsPath, { throwIfNoEntry: false }) : null;
+  if (track?.isFile()) {
+    const how = [base.provider, base.mode].filter(Boolean).join(" ");
+    const status = writeStatus({
+      ...base,
+      status: "ready",
+      ready: true,
+      waited_ms: 0,
+      size_bytes: track.size,
+      message: `BGM already in place at ${bgmPath}${how ? ` (${how})` : ""}; nothing to wait for.`,
+    });
+    console.log(terminalText(`✓ bgm: ready (${status.message})`));
+    process.exit(0);
+  }
+  if (bgmPath) {
+    const status = writeStatus({
+      ...base,
+      status: "missing",
+      ready: false,
+      waited_ms: 0,
+      message: `audio_meta.json names ${bgmPath}, but there is no file there; assemble-index will skip BGM.`,
+    });
+    console.log(terminalText(`! bgm: missing (${status.message})`));
+    process.exit(0);
+  }
   const status = writeStatus({
     ...base,
     status: "disabled",
     ready: false,
     waited_ms: 0,
-    message: "BGM not requested or disabled in audio_meta.json.",
+    message: "No BGM in audio_meta.json (not requested, or disabled).",
   });
   console.log(terminalText(`✓ bgm: ${status.status} (${status.message})`));
   process.exit(0);

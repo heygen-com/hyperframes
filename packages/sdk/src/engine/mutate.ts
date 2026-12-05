@@ -19,6 +19,10 @@ import type {
 } from "../types.js";
 import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
+import {
+  holdsCompositionRoot,
+  type HoldsCompositionRootOptions,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
@@ -396,7 +400,11 @@ function partnerDuration(
   return (edit.start ?? grabbedStart) + edit.duration - partnerStart;
 }
 
-export function applyOp(parsed: ParsedDocument, op: EditOp): MutationResult {
+export function applyOp(
+  parsed: ParsedDocument,
+  op: EditOp,
+  externalRefs?: HoldsCompositionRootOptions,
+): MutationResult {
   const gsap = applyGsapOp(parsed, op);
   if (gsap !== undefined) return gsap;
   switch (op.type) {
@@ -413,7 +421,7 @@ export function applyOp(parsed: ParsedDocument, op: EditOp): MutationResult {
     case "moveElement":
       return handleMoveElement(parsed, targets(op.target), op.x, op.y);
     case "removeElement":
-      return handleRemoveElement(parsed, targets(op.target));
+      return handleRemoveElement(parsed, targets(op.target), externalRefs);
     case "addElement":
       return handleAddElement(parsed, op.parent, op.index, op.html);
     case "reorderElements":
@@ -767,13 +775,26 @@ function handleSetHold(
   return result;
 }
 
-function handleRemoveElement(parsed: ParsedDocument, ids: HfId[]): MutationResult {
+function resolveRemovable(
+  document: Document,
+  id: HfId,
+  externalRefs?: HoldsCompositionRootOptions,
+): Element | null {
+  const el = resolveScoped(document, id);
+  return el && !holdsCompositionRoot(document, el, externalRefs) ? el : null;
+}
+
+function handleRemoveElement(
+  parsed: ParsedDocument,
+  ids: HfId[],
+  externalRefs?: HoldsCompositionRootOptions,
+): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   const origScript = getGsapScript(parsed.document);
   let currentScript = origScript;
 
   for (const id of ids) {
-    const el = resolveScoped(parsed.document, id);
+    const el = resolveRemovable(parsed.document, id, externalRefs);
     if (!el) continue;
     const parentEl = el.parentElement;
     const parentId = parentEl?.getAttribute("data-hf-id") ?? null;
@@ -1742,7 +1763,11 @@ function validateArcSegment(
 
 /** Dry-run validation — returns CanResult for the given op against current document state. */
 // fallow-ignore-next-line complexity
-export function validateOp(parsed: ParsedDocument, op: EditOp): CanResult {
+export function validateOp(
+  parsed: ParsedDocument,
+  op: EditOp,
+  externalRefs?: HoldsCompositionRootOptions,
+): CanResult {
   switch (op.type) {
     case "setStyle":
     case "setText":
@@ -1761,6 +1786,16 @@ export function validateOp(parsed: ParsedDocument, op: EditOp): CanResult {
           `Element(s) not found: ${missing.join(", ")}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
+      if (op.type === "removeElement") {
+        const protectedIds = ids.filter(
+          (id) => resolveRemovable(parsed.document, id, externalRefs) === null,
+        );
+        if (protectedIds.length > 0)
+          return canErr(
+            "E_INVALID_ARGS",
+            `Cannot remove composition root: ${protectedIds.join(", ")}.`,
+          );
+      }
       const refusal =
         op.type === "setTiming" && op.linked !== false
           ? planLinkedTiming(parsed, ids, op).refusal

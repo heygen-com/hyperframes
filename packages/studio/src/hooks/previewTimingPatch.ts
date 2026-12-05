@@ -1,4 +1,8 @@
-import { applyAuthoredTiming, RUNTIME_STAMPED_ATTR } from "@hyperframes/core/studio-preview-mark";
+import {
+  applyAuthoredTiming,
+  isRemovableNode,
+  RUNTIME_STAMPED_ATTR,
+} from "@hyperframes/core/studio-preview-mark";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
 import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
@@ -80,6 +84,29 @@ async function patchSealedTiming(
   return editPreviewElement(iframe, found.handle, { attributes }).drawn;
 }
 
+const frameRemovedHandles = new WeakMap<HTMLIFrameElement, Set<string>>();
+
+export function noteFrameRemovedHandles(
+  iframe: HTMLIFrameElement | null,
+  handles: readonly string[],
+): void {
+  if (!iframe || !handles.length) return;
+  const shown = shownPreviewFrame(iframe);
+  const held = frameRemovedHandles.get(shown) ?? new Set<string>();
+  for (const handle of handles) held.add(handle);
+  frameRemovedHandles.set(shown, held);
+}
+
+function consumeFrameRemovedHandles(
+  iframe: HTMLIFrameElement,
+  handles: readonly string[],
+): boolean {
+  const held = frameRemovedHandles.get(iframe);
+  if (!held || !handles.length || !handles.every((handle) => held.has(handle))) return false;
+  for (const handle of handles) held.delete(handle);
+  return true;
+}
+
 export function removeIframeTimelineElements(
   given: HTMLIFrameElement | null,
   elements: TimelineElement[],
@@ -93,6 +120,10 @@ export function removeIframeTimelineElements(
       return selected && currentLoadHandle(iframe, selected);
     });
     const known = handles.length > 0 && handles.every((handle) => handle !== undefined);
+    if (known && consumeFrameRemovedHandles(iframe, handles)) {
+      inOrder(iframe, async () => syncContentDuration(iframe, await previewDocumentCopy(iframe)));
+      return;
+    }
     if (writesWaiting(iframe) || !known) {
       inOrder(iframe, () => removeSealedElements(iframe, elements, activeCompositionPath));
       return;
@@ -111,8 +142,9 @@ export function removeIframeTimelineElements(
   let removed = false;
   for (const element of elements) {
     const el = findTimelineElementInIframe(iframe, element, activeCompositionPath);
-    el?.remove();
-    removed ||= el !== null;
+    if (!isRemovableNode(el)) continue;
+    el.remove();
+    removed = true;
   }
   if (removed) void syncContentDuration(iframe, iframe?.contentDocument ?? null);
 }

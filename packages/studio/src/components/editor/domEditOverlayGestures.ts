@@ -6,10 +6,15 @@ import type {
   StudioPathOffsetSnapshot,
   StudioRotationSnapshot,
 } from "./manualEdits";
+import type { LayoutBox } from "./manualEditsDom";
 import type { ManualOffsetDragMember } from "./manualOffsetDrag";
 import type { StudioElementLook } from "./gestureUndoRevert";
 import type { CssRotationTarget, RotationCommit } from "./rotationDraft";
-import type { GroupOverlayItem, OverlayRect } from "./domEditOverlayGeometry";
+import {
+  resolveDomEditGroupOverlayRect,
+  type GroupOverlayItem,
+  type OverlayRect,
+} from "./domEditOverlayGeometry";
 import type { SnapContext } from "./snapTargetCollection";
 import type { SnapGuidesState } from "./SnapGuideOverlay";
 import type { PreviewMouseDownOptions } from "../../hooks/usePreviewInteraction";
@@ -68,6 +73,7 @@ export interface GestureState {
   originHeight: number;
   actualWidth: number;
   actualHeight: number;
+  startLayout: LayoutBox | null;
   actualRotation: number;
   /** Null when GSAP owns the rotate; else where its CSS turn is drawn and saved, read at press. */
   plainRotation: CssRotationTarget | null;
@@ -82,6 +88,7 @@ export interface GestureState {
   lastSnappedDx?: number;
   lastSnappedDy?: number;
   travelled?: boolean;
+  rawStep?: RawStep;
   /** Corner the resize gesture grabbed (resize gestures only). */
   resizeHandle?: ResizeHandle;
   /** Last anchoring translation applied during a corner resize (overlay px). */
@@ -100,7 +107,10 @@ export interface GroupGestureState {
   lastSnappedDx?: number;
   lastSnappedDy?: number;
   travelled?: boolean;
+  rawStep?: RawStep;
 }
+
+export type RawStep = { x: number; y: number; showReadout: () => void };
 
 /** Only the pressing pointer's moves with its button held drive a gesture, not Chromium's buttonless resends. */
 export function movesGesture(
@@ -108,6 +118,79 @@ export function movesGesture(
   e: { pointerId: number; buttons: number },
 ): boolean {
   return e.pointerId === gesture.pointerId && (e.buttons & 1) === 1;
+}
+
+function drawOutline(
+  outline: (HTMLElement | null)[],
+  rect: { left?: number; top?: number; width?: number; height?: number },
+) {
+  for (const el of outline) {
+    for (const side of ["left", "top", "width", "height"] as const) {
+      const v = rect[side];
+      if (el && v !== undefined) el.style[side] = `${v}px`;
+    }
+  }
+}
+
+function drawGroupOutline(overlay: HTMLElement | null, items: GroupOverlayItem[]) {
+  if (!overlay) return;
+  const boxes = new Map<string, HTMLElement>();
+  for (const box of overlay.querySelectorAll<HTMLElement>("[data-dom-edit-group-member]")) {
+    boxes.set(box.dataset.domEditGroupMember ?? "", box);
+  }
+  for (const item of items) drawOutline([boxes.get(item.key) ?? null], item.rect);
+  const bounds = resolveDomEditGroupOverlayRect(items.map((item) => item.rect));
+  const groupBox = overlay.querySelector<HTMLElement>("[data-dom-edit-group-box]");
+  if (bounds) drawOutline([groupBox], bounds);
+}
+
+function drawSelectionOutline(
+  box: HTMLElement | null | undefined,
+  handles: HTMLElement | null | undefined,
+  rect: { left: number; top: number; width: number; height: number },
+  options?: { syncCropFrame?: boolean },
+) {
+  drawOutline([box ?? null, handles ?? null], rect);
+  const chrome = box?.closest<HTMLElement>("[data-dom-edit-chrome]");
+  if (!chrome) return;
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  chrome.style.transformOrigin = `${cx}px ${cy}px`;
+  if (!options?.syncCropFrame) return;
+  const cropFrame = chrome.parentElement?.querySelector<HTMLElement>("[data-dom-edit-crop-frame]");
+  if (!cropFrame) return;
+  const w = Number.parseFloat(cropFrame.style.width);
+  const h = Number.parseFloat(cropFrame.style.height);
+  cropFrame.style.left = `${Number.isFinite(w) ? cx - w / 2 : rect.left}px`;
+  cropFrame.style.top = `${Number.isFinite(h) ? cy - h / 2 : rect.top}px`;
+}
+
+type DraftOutlineOptions = Pick<
+  UseDomEditOverlayGesturesOptions,
+  "waitingPressRef" | "setOverlayRect" | "boxRef" | "handlesRef"
+>;
+
+/** A gesture's outline: React's rect moves with the drawn box, so its later commit never draws an older step. */
+export function drawDraftOverlayRect(
+  opts: DraftOutlineOptions,
+  next: OverlayRect,
+  syncCropFrame = false,
+): void {
+  if (opts.waitingPressRef.current) return;
+  opts.setOverlayRect(next);
+  drawSelectionOutline(opts.boxRef.current, opts.handlesRef.current, next, { syncCropFrame });
+}
+
+export function drawDraftGroupOutline(
+  opts: Pick<
+    UseDomEditOverlayGesturesOptions,
+    "waitingPressRef" | "setGroupOverlayItems" | "overlayRef"
+  >,
+  next: GroupOverlayItem[],
+): void {
+  if (opts.waitingPressRef.current) return;
+  opts.setGroupOverlayItems(next);
+  drawGroupOutline(opts.overlayRef.current, next);
 }
 
 export interface BlockedMoveState {
@@ -245,6 +328,7 @@ export type UseDomEditOverlayGesturesOptions = {
   overlayRef: RefObject<HTMLDivElement | null>;
   iframeRef: RefObject<HTMLIFrameElement | null>;
   boxRef: RefObject<HTMLDivElement | null>;
+  handlesRef: RefObject<HTMLDivElement | null>;
   selectionRef: RefObject<DomEditSelection | null>;
   hoverSelectionRef: RefObject<DomEditSelection | null>;
   overlayRectRef: RefObject<OverlayRect | null>;
@@ -293,7 +377,7 @@ export type UseDomEditOverlayGesturesOptions = {
 
 export function isDomEditGestureTap(
   g: { startX: number; startY: number; travelled?: boolean },
-  e: React.PointerEvent,
+  e: Pick<PointerEvent, "clientX" | "clientY">,
 ) {
   return (
     !g.travelled &&

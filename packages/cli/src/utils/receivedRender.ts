@@ -1,9 +1,13 @@
-import { closeSync, openSync, readdirSync, readSync, statSync, type Dirent } from "node:fs";
+import { type Dirent } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
 import { isPathInside, terminalText } from "@hyperframes/core";
 import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
-import { linksOutside, mayHoldLoadedFiles, receivedRecordStatus } from "./privateProjectFile.js";
-import { contentHash } from "./receivedContent.js";
+import {
+  linksOutside,
+  mayHoldLoadedFiles,
+  receivedRecordStatusSteps,
+} from "./privateProjectFile.js";
+import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
 import {
   htmlReferences,
@@ -145,24 +149,31 @@ const MEDIA_SIGNATURES: Record<string, (bytes: Buffer) => boolean> = {
   ".otf": (bytes) => ascii(bytes, 0, "OTTO"),
 };
 
-function firstBytes(path: string): Buffer | null {
-  let fd: number | undefined;
+function* isFileSteps(path: string): Steps<boolean> {
   try {
-    fd = openSync(path, "r");
-    const head = Buffer.alloc(SIGNATURE_BYTES);
-    return head.subarray(0, readSync(fd, head, 0, SIGNATURE_BYTES, 0));
+    return (yield* step("stat", path)).isFile();
   } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
+    return false;
   }
 }
 
-export function isMediaFontOrImage(path: string): boolean {
-  const matches = MEDIA_SIGNATURES[extname(path).toLowerCase()];
-  const bytes = matches && isFile(path) ? firstBytes(path) : null;
-  return bytes !== null && matches !== undefined && matches(bytes);
+function* realOrNullSteps(path: string): Steps<string | null> {
+  try {
+    return yield* step("realpath", path);
+  } catch {
+    return null;
+  }
 }
+
+function* isMediaFontOrImageSteps(path: string): Steps<boolean> {
+  const matches = MEDIA_SIGNATURES[extname(path).toLowerCase()];
+  if (!matches || !(yield* isFileSteps(path))) return false;
+  const bytes = yield* step("head", path, SIGNATURE_BYTES);
+  return bytes !== null && matches(bytes);
+}
+
+export const isMediaFontOrImage = (path: string): boolean =>
+  runSteps(isMediaFontOrImageSteps(path));
 
 interface Target {
   identity: string;
@@ -172,9 +183,9 @@ interface Target {
 const NOTHING_THERE = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 // What a path reaches with links followed; "missing" when nothing can be read through it, null when its identity is unknown.
-function targetOf(path: string): Target | "missing" | null {
+function* targetOf(path: string): Steps<Target | "missing" | null> {
   try {
-    const stat = statSync(path, { bigint: true });
+    const stat = yield* step("statBig", path);
     if (stat.ino === 0n) return null;
     return { identity: `${stat.dev}:${stat.ino}`, isDirectory: stat.isDirectory() };
   } catch (error) {
@@ -182,19 +193,19 @@ function targetOf(path: string): Target | "missing" | null {
   }
 }
 
-function receivedIdentities(listed: string[]): Set<string> | null {
+function* receivedIdentities(listed: string[]): Steps<Set<string> | null> {
   const identities = new Set<string>();
   for (const path of listed) {
-    const target = targetOf(path);
+    const target = yield* targetOf(path);
     if (target === null || target === "missing" || target.isDirectory) return null;
     identities.add(target.identity);
   }
   return identities;
 }
 
-function listDir(dir: string): Dirent[] | null {
+function* listDir(dir: string): Steps<Dirent[] | null> {
   try {
-    return readdirSync(dir, { withFileTypes: true });
+    return yield* step("readdir", dir);
   } catch {
     return null;
   }
@@ -204,24 +215,25 @@ export const isMediaName = (path: string): boolean =>
   MEDIA_SIGNATURES[extname(path).toLowerCase()] !== undefined;
 
 // A linked folder is checked when it leads to a folder inside the project, which the walk lists under its own name.
-function linkedFolderChecked(path: string, realProjectDir: string): boolean {
-  const real = realOrNull(path);
+function* linkedFolderChecked(path: string, realProjectDir: string): Steps<boolean> {
+  const real = yield* realOrNullSteps(path);
   return real !== null && isPathInside(real, realProjectDir);
 }
 
 // The entry's path when it reaches a received file under a name that is not media; undefined when that cannot be told.
-function receivedAlias(
+function* receivedAlias(
   dir: string,
   entry: Dirent,
   received: ReadonlySet<string>,
   realProjectDir: string,
-): string | null | undefined {
+): Steps<string | null | undefined> {
   const path = join(dir, entry.name);
   if (isMediaName(path) && !entry.isSymbolicLink()) return null;
-  const target = targetOf(path);
+  const target = yield* targetOf(path);
   if (target === "missing") return null;
   if (target === null) return undefined;
-  if (target.isDirectory) return linkedFolderChecked(path, realProjectDir) ? null : undefined;
+  if (target.isDirectory)
+    return (yield* linkedFolderChecked(path, realProjectDir)) ? null : undefined;
   return !isMediaName(path) && received.has(target.identity) ? path : null;
 }
 
@@ -233,13 +245,13 @@ interface AliasWalk {
 }
 
 // Queues the folder's subfolders and records its aliases; false when an entry cannot be checked.
-function walkListing(walk: AliasWalk, dir: string, listing: Dirent[]): boolean {
+function* walkListing(walk: AliasWalk, dir: string, listing: Dirent[]): Steps<boolean> {
   for (const entry of listing) {
     if (entry.isDirectory()) {
       walk.pending.push(join(dir, entry.name));
       continue;
     }
-    const alias = receivedAlias(dir, entry, walk.received, walk.realProjectDir);
+    const alias = yield* receivedAlias(dir, entry, walk.received, walk.realProjectDir);
     if (alias === undefined) return false;
     if (alias !== null) walk.aliases.push(alias);
   }
@@ -247,14 +259,17 @@ function walkListing(walk: AliasWalk, dir: string, listing: Dirent[]): boolean {
 }
 
 // Project files that reach a received file, links followed, under a name that is not media; null when the walk could not check every file, including one through a linked folder that leads outside the project.
-function nonMediaAliases(projectDir: string, received: ReadonlySet<string>): string[] | null {
+function* nonMediaAliases(
+  projectDir: string,
+  received: ReadonlySet<string>,
+): Steps<string[] | null> {
   const withinBudget = walkBudget();
-  const realProjectDir = realOrNull(projectDir) ?? projectDir;
+  const realProjectDir = (yield* realOrNullSteps(projectDir)) ?? projectDir;
   const walk: AliasWalk = { received, realProjectDir, pending: [projectDir], aliases: [] };
   for (let dir = walk.pending.pop(); dir !== undefined; dir = walk.pending.pop()) {
-    const listing = listDir(dir);
+    const listing = yield* listDir(dir);
     if (listing === null || !withinBudget(listing.length)) return null;
-    if (!walkListing(walk, dir, listing)) return null;
+    if (!(yield* walkListing(walk, dir, listing))) return null;
   }
   return walk.aliases;
 }
@@ -266,62 +281,78 @@ interface Refusal {
 
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
 
-function holderIn(
+function* holderIn(
   dir: string,
   listing: Dirent[],
   walk: { projectDir: string; known: Set<string>; pending: string[] },
-) {
+): Steps<string | undefined> {
   for (const entry of listing) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (mayHoldLoadedFiles(walk.projectDir, path)) walk.pending.push(path);
-    } else if (entry.isFile() && !isMediaName(path) && walk.known.has(contentHash(path) ?? "")) {
-      return path;
+    } else if (entry.isFile() && !isMediaName(path)) {
+      if (walk.known.has((yield* step("contentHash", path)) ?? "")) return path;
     }
   }
   return undefined;
 }
 
-function receivedContentHolder(projectDir: string, hashes: string[]): string | null | undefined {
+function* receivedContentHolder(
+  projectDir: string,
+  hashes: string[],
+): Steps<string | null | undefined> {
   if (hashes.length === 0) return undefined;
   const withinBudget = walkBudget();
   const walk = { projectDir, known: new Set(hashes), pending: [projectDir] };
   for (let dir = walk.pending.pop(); dir !== undefined; dir = walk.pending.pop()) {
-    const listing = listDir(dir);
+    const listing = yield* listDir(dir);
     if (listing === null || !withinBudget(listing.length)) return null;
-    const holder = holderIn(dir, listing, walk);
+    const holder = yield* holderIn(dir, listing, walk);
     if (holder !== undefined) return holder;
   }
   return undefined;
 }
 
-function receivedContentRefusal(projectDir: string, hashes: string[]): Refusal | null {
-  const holder = receivedContentHolder(projectDir, hashes);
+function* receivedContentRefusal(
+  projectDir: string,
+  hashes: string[],
+  realProjectDir: string,
+): Steps<Refusal | null> {
+  const holder = yield* receivedContentHolder(projectDir, hashes);
   if (holder === undefined) return null;
   if (holder === null) {
     const reason = `Could not check every project file for content that came from someone else, ${READS_NOTHING_OUTSIDE}`;
     return { reason, alwaysWarn: true };
   }
-  const shown = relative(realOrNull(projectDir) ?? projectDir, holder);
+  const shown = relative(realProjectDir, holder);
   const reason = `${shown} holds the content of a file that came from someone else, ${READS_NOTHING_OUTSIDE}`;
   return { reason, alwaysWarn: false };
 }
 
-function nonMediaRefusal(listed: string[], shown: (path: string) => string): Refusal | null {
-  const nonMedia = listed.find((path) => !isMediaFontOrImage(path));
+function* nonMediaRefusal(
+  listed: string[],
+  shown: (path: string) => string,
+): Steps<Refusal | null> {
+  let nonMedia: string | undefined;
+  for (const path of listed)
+    if (!(yield* isMediaFontOrImageSteps(path))) {
+      nonMedia = path;
+      break;
+    }
   if (nonMedia === undefined) return null;
-  const what = isFile(nonMedia)
+  const what = (yield* isFileSteps(nonMedia))
     ? "is not a media, font or image file"
     : "is gone but still listed; take its line out of the received-files record that lists it to clear this";
   const reason = `${shown(nonMedia)} came from someone else and ${what}, ${READS_NOTHING_OUTSIDE}`;
   return { reason, alwaysWarn: false };
 }
 
-function receivedRefusal(
+function* receivedRefusal(
   projectDir: string,
   record: { path: string; listed: string[] | null; hashes: string[] } | "unchecked",
-): Refusal | null {
-  const shown = (path: string) => relative(realOrNull(projectDir) ?? projectDir, path);
+): Steps<Refusal | null> {
+  const realProjectDir = (yield* realOrNullSteps(projectDir)) ?? projectDir;
+  const shown = (path: string) => relative(realProjectDir, path);
   if (record === "unchecked") {
     const reason = `Could not check every project folder for a received-files record, ${READS_NOTHING_OUTSIDE}`;
     return { reason, alwaysWarn: true };
@@ -329,12 +360,20 @@ function receivedRefusal(
   if (record.listed === null) {
     return { reason: `Could not read ${record.path}, ${READS_NOTHING_OUTSIDE}`, alwaysWarn: true };
   }
-  const listedRefusal = nonMediaRefusal(record.listed, shown);
+  const listedRefusal = yield* nonMediaRefusal(record.listed, shown);
   if (listedRefusal !== null) return listedRefusal;
-  const contentRefusal = receivedContentRefusal(projectDir, record.hashes);
+  const contentRefusal = yield* receivedContentRefusal(projectDir, record.hashes, realProjectDir);
   if (contentRefusal !== null || record.listed.length === 0) return contentRefusal;
-  const received = receivedIdentities(record.listed);
-  const aliases = received === null ? null : nonMediaAliases(projectDir, received);
+  return yield* aliasRefusal(projectDir, record.listed, shown);
+}
+
+function* aliasRefusal(
+  projectDir: string,
+  listed: string[],
+  shown: (path: string) => string,
+): Steps<Refusal | null> {
+  const received = yield* receivedIdentities(listed);
+  const aliases = received === null ? null : yield* nonMediaAliases(projectDir, received);
   if (aliases === null) {
     const reason = `Could not check every project file for another name of a received file, ${READS_NOTHING_OUTSIDE}`;
     return { reason, alwaysWarn: true };
@@ -352,10 +391,34 @@ export function outsideAssetsAllowed(
   warn: (line: string) => void,
 ): boolean {
   const absProjectDir = resolve(projectDir);
-  const record = receivedRecordStatus(absProjectDir);
-  const refusal = record === null ? null : receivedRefusal(absProjectDir, record);
+  const refusal = runSteps(outsideAssetsRefusal(absProjectDir));
   if (refusal === null) return true;
   const refused = refusedReferences(outsideReferences(absProjectDir, entryFile ?? "index.html"));
   if (refusal.alwaysWarn || refused !== "") warn(terminalText(`${refusal.reason}${refused}`));
   return false;
+}
+
+function* outsideAssetsRefusal(absProjectDir: string): Steps<Refusal | null> {
+  const record = yield* receivedRecordStatusSteps(absProjectDir);
+  return record === null ? null : yield* receivedRefusal(absProjectDir, record);
+}
+
+export async function outsideAssetsAllowedOff(
+  projectDir: string,
+  warn: (line: string) => void,
+): Promise<boolean> {
+  const refusal = await runStepsOff(outsideAssetsRefusal(resolve(projectDir)));
+  if (refusal !== null) warn(terminalText(refusal.reason));
+  return refusal === null;
+}
+
+export async function outsideAssetsDecisionOff(
+  projectDir: string,
+  warn: (line: string) => void,
+): Promise<{ allowed: boolean; inputs: Map<string, string> }> {
+  const { value: refusal, inputs } = await runStepsOffStamped(
+    outsideAssetsRefusal(resolve(projectDir)),
+  );
+  if (refusal !== null) warn(terminalText(refusal.reason));
+  return { allowed: refusal === null, inputs };
 }

@@ -9,10 +9,19 @@ import benchmark from "./benchmark.js";
 const producer = vi.hoisted(() => ({
   executeRenderJob:
     vi.fn<(_job: unknown, _projectDir: string, outputPath: string) => Promise<void>>(),
+  loggerLevels: [] as string[],
+  jobLoggers: [] as unknown[],
 }));
 vi.mock("../utils/producer.js", () => ({
   loadProducer: async () => ({
-    createRenderJob: (config: unknown) => ({ config }),
+    createConsoleLogger: (level: string) => {
+      producer.loggerLevels.push(level);
+      return { level };
+    },
+    createRenderJob: (config: { logger?: unknown }) => {
+      producer.jobLoggers.push(config.logger);
+      return { config };
+    },
     executeRenderJob: producer.executeRenderJob,
   }),
 }));
@@ -28,6 +37,8 @@ beforeEach(() => {
   clock = 0;
   vi.spyOn(Date, "now").mockImplementation(() => clock++);
   producer.executeRenderJob.mockReset();
+  producer.loggerLevels = [];
+  producer.jobLoggers = [];
   producer.executeRenderJob.mockResolvedValue(undefined);
   consumeCommandResult();
 });
@@ -77,6 +88,15 @@ describe.each([true, false])("benchmark (json=%s)", (json) => {
   it("succeeds when every configuration renders", async () => {
     expect(await runBenchmark(json)).toMatchObject({ exitCode: 0, kind: "success" });
     expect(producer.executeRenderJob).toHaveBeenCalledTimes(5);
+  });
+
+  // fails without the fix: each run printed the producer's [INFO] trace (~165 lines a run).
+  it("hands every run a logger that keeps the producer's trace out", async () => {
+    await runBenchmark(json);
+    expect(producer.loggerLevels).toEqual(["warn"]);
+    expect(producer.jobLoggers).toHaveLength(5);
+    expect(producer.jobLoggers.every((logger) => logger === producer.jobLoggers[0])).toBe(true);
+    expect(producer.jobLoggers[0]).toEqual({ level: "warn" });
   });
 
   it("keeps the successful run when the other configurations fail", async () => {

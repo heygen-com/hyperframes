@@ -17,6 +17,7 @@ import keyframesCommand from "./keyframes.js";
 import {
   collectCompositions,
   collectShotSelectors,
+  onionShotOptions,
   resolveScope,
   singleFileStage,
   surfaceComposition,
@@ -186,6 +187,43 @@ describe("keyframes shot output", () => {
     const outputDir = join(projectDir, "nested", "proofs");
     ensureShotOutputDir(join(outputDir, "shot.png"));
     expect(existsSync(outputDir)).toBe(true);
+  });
+});
+
+describe("keyframes with several timelines in one file", () => {
+  // fails without the fix: only the first (empty) timeline was read, so nothing surfaced.
+  it("surfaces the tweens of every timeline, not just the first", () => {
+    const html = wrap(`
+      const grainTl = gsap.timeline({ paused: true });
+      window.__timelines["grain"] = grainTl;
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#dot", { x: 100, duration: 1 }, 0);
+      tl.to("#dot", { x: 200, duration: 1 }, 2);
+      window.__timelines["main"] = tl;
+    `);
+    const { tweens } = surfaceComposition(html, "index.html", "index.html");
+    expect(tweens.map((t) => [t.target, t.start])).toEqual([
+      ["#dot", 0],
+      ["#dot", 2],
+    ]);
+  });
+
+  it("places a nested timeline at its add() position and leaves an unknown one unplaced", () => {
+    const html = wrap(`
+      const tl = gsap.timeline({ paused: true });
+      const scene = gsap.timeline();
+      scene.to("#dot", { x: 100, duration: 1 }, 0.5);
+      const later = gsap.timeline();
+      later.to("#box", { y: 50, duration: 1 }, 0);
+      tl.add(scene, 3);
+      tl.add(later, "outro");
+      window.__timelines["main"] = tl;
+    `);
+    const { tweens } = surfaceComposition(html, "index.html", "index.html");
+    expect(tweens.map((t) => [t.target, t.start])).toEqual([
+      ["#dot", 3.5],
+      ["#box", null],
+    ]);
   });
 });
 
@@ -646,4 +684,58 @@ describe("keyframes text output", () => {
       expect(output).not.toContain("\u0007");
     },
   );
+});
+
+describe("keyframes --shot numeric flags", () => {
+  it("keeps the defaults when the flags are unset", () => {
+    expect(onionShotOptions({})).toMatchObject({ samples: 9, from: null, to: null });
+  });
+
+  it("accepts valid samples and times", () => {
+    expect(onionShotOptions({ samples: "60", from: "0", to: "1.5" })).toMatchObject({
+      samples: 60,
+      from: 0,
+      to: 1.5,
+    });
+  });
+
+  it.each(["abc", "0", "-3", "2.5", "61", ""])("rejects --samples %j as a usage error", (value) => {
+    expect(() => onionShotOptions({ samples: value })).toThrow(
+      expect.objectContaining({
+        message: "--samples must be an integer from 1 to 60",
+        result: expect.objectContaining({ exitCode: 2, kind: "usage_error" }),
+      }),
+    );
+  });
+
+  it.each([
+    ["--from", "abc"],
+    ["--from", "-1"],
+    ["--to", "xyz"],
+    ["--to", ""],
+    ["--to", "Infinity"],
+  ] as const)("rejects %s %j as a usage error", (flag, value) => {
+    const args = flag === "--from" ? { from: value } : { to: value };
+    expect(() => onionShotOptions(args)).toThrow(
+      expect.objectContaining({
+        message: `${flag} must be a number of seconds, 0 or more`,
+        result: expect.objectContaining({ exitCode: 2, kind: "usage_error" }),
+      }),
+    );
+  });
+
+  it("reports a bad flag before checking for animated elements or opening a browser", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-flags-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "index.html"), wrap(""));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+
+    await expect(
+      runCommand(keyframesCommand, {
+        rawArgs: [dir, "--shot", join(dir, "shot.png"), "--samples", "abc"],
+      }),
+    ).rejects.toThrow("--samples must be an integer from 1 to 60");
+    expect(existsSync(join(dir, "shot.png"))).toBe(false);
+  });
 });

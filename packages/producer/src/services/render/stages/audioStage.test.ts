@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { parseMasterFxChain, type AudioElement, type VideoElement } from "@hyperframes/engine";
+import {
+  AudioFxRenderError,
+  parseMasterFxChain,
+  type AudioElement,
+  type VideoElement,
+} from "@hyperframes/engine";
 
 const { processCompositionAudioMock, constrainAacTruePeakMock } = vi.hoisted(() => ({
   processCompositionAudioMock: vi.fn(),
@@ -390,10 +395,22 @@ describe("runAudioStage", () => {
         stage: "internal",
         reason: "internal",
         owner: "system",
-        retryable: false,
+        retryable: true,
         detail: "Audio FX failed for track bgm: browser launch failed",
       },
     ]);
+  });
+
+  it.each([
+    {
+      thrown: new AudioFxRenderError("Audio FX failed for track bgm: browser crashed"),
+      retryable: true,
+    },
+    { thrown: new AudioFxRenderError("Not a WAV file: bgm.wav", false), retryable: false },
+  ])("keeps an FX rejection's own retry class: $thrown.message", async ({ thrown, retryable }) => {
+    processCompositionAudioMock.mockRejectedValue(thrown);
+    const result = await runAudioStage(makeInput());
+    expect(result.audioFailures?.[0]?.retryable).toBe(retryable);
   });
 
   it("bounds the synthesised failure's detail", async () => {

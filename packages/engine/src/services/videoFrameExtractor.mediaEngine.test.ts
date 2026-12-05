@@ -92,6 +92,41 @@ describe.skipIf(process.platform === "win32")("extraction decode on the Mac's me
     expect(hwaccel(args)).toBeNull();
   });
 
+  // fails without the fix: a Linux host with a hardware decoder decoded every source on the processor.
+  it("decodes with CUDA on Linux when PRODUCER_LINUX_NVDEC asks, and on the processor when that fails", async () => {
+    vi.stubEnv("PRODUCER_LINUX_NVDEC", "true");
+    try {
+      const { args, frames } = await extractOn("linux", clips.h264, "linux-nvdec");
+      expect(hwaccel(args)).toBe("cuda");
+      const decodes = vi
+        .mocked(runFfmpeg)
+        .mock.calls.map(([callArgs]) => callArgs)
+        .filter((callArgs) => callArgs.includes(clips.h264) && callArgs.includes("-vf"));
+      // With no hardware decoder on this machine, the first run fails and the extraction reruns without it.
+      expect(decodes.map(hwaccel)).toEqual(decodes.length === 1 ? ["cuda"] : ["cuda", null]);
+      expect(frames.length).toBe(10);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("asks for CUDA only on Linux, only when asked, and never for a codec that may carry alpha", async () => {
+    const asked = async (os: NodeJS.Platform, clip: string, id: string) => {
+      vi.mocked(runFfmpeg).mockClear();
+      return hwaccel((await extractOn(os, clip, id)).args);
+    };
+    expect(await asked("linux", clips.h264, "linux-no-flag")).toBeNull();
+    vi.stubEnv("PRODUCER_LINUX_NVDEC", "true");
+    try {
+      expect(await asked("linux", clips.vp9, "linux-vp9")).toBeNull();
+      expect(await asked("darwin", clips.h264, "mac-flag")).toBe("videotoolbox");
+      probe.hasVideoToolbox = false;
+      expect(await asked("linux", clips.h264, "linux-no-cuda")).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("gives a failed decode's last stderr lines without its paths or URLs", async () => {
     probe.hasVideoToolbox = false;
     // With spaces in the name, only the exact path hides all of it.

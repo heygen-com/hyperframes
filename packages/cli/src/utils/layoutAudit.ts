@@ -458,16 +458,18 @@ function uniqueSortedTimes(times: number[]): number[] {
   return [...new Set(rounded)].sort((a, b) => a - b);
 }
 
+export const MAX_TRANSITION_SAMPLES = 1000;
+
 export interface TransitionSampleOptions {
   duration: number;
   boundaries: number[];
-  /** Optional hard limit on the returned sample count. No limit when absent. */
+  /** Hard limit on the returned sample count, MAX_TRANSITION_SAMPLES when absent. */
   cap?: number;
 }
 
 export interface TransitionSamples {
   times: number[];
-  /** Sample times omitted because of `cap`. Always 0 when no cap is given. */
+  /** Sample times omitted because of `cap`. */
   dropped: number;
 }
 
@@ -477,14 +479,13 @@ export interface TransitionSamples {
  * boundaries. Boundary frames are where transient overlaps live (#1380), but
  * sampling exactly at a boundary can land on an element at opacity 0 — the
  * segment midpoints catch the window where both sides of a transition are
- * partially visible. Every collected boundary is sampled unless the caller
- * passes an explicit `cap`, in which case the result is an evenly-strided
- * subset and `dropped` reports how many sample times were omitted.
+ * partially visible. Past `cap` the result is an evenly-strided subset and
+ * `dropped` reports how many sample times were omitted.
  */
 export function buildTransitionSampleTimes({
   duration,
   boundaries,
-  cap,
+  cap = MAX_TRANSITION_SAMPLES,
 }: TransitionSampleOptions): TransitionSamples {
   if (!Number.isFinite(duration) || duration <= 0) return { times: [], dropped: 0 };
   const inRange = uniqueSortedTimes(
@@ -498,7 +499,7 @@ export function buildTransitionSampleTimes({
     withMidpoints.push(roundTime((current + next) / 2));
   }
   const merged = uniqueSortedTimes(withMidpoints);
-  if (cap === undefined || merged.length <= Math.max(2, cap)) {
+  if (merged.length <= Math.max(2, cap)) {
     return { times: merged, dropped: 0 };
   }
   const limit = Math.max(2, cap);

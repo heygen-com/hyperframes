@@ -45,7 +45,9 @@ describe("previewConfigPayload", () => {
     onTestFinished(() => rmSync(home, { recursive: true, force: true }));
     vi.stubEnv("HOME", home);
     vi.stubEnv("LOCALAPPDATA", home);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const env = {
       HYPERFRAMES_PREVIEW_PROJECT_DIR: "/tmp/video",
       HYPERFRAMES_PREVIEW_PROJECT_NAME: "video",
@@ -64,7 +66,9 @@ describe("previewConfigPayload", () => {
     onTestFinished(() => rmSync(home, { recursive: true, force: true }));
     vi.stubEnv("HOME", home);
     vi.stubEnv("LOCALAPPDATA", home);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const nonce = newPreviewNonce();
     const endpoint = { address: "127.0.0.1", port: 5190 };
     const answer = previewConfigPayload({}, 1, "dev", challenge(nonce, endpoint))!;

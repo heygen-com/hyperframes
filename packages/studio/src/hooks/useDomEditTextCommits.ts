@@ -60,10 +60,7 @@ export interface UseDomEditTextCommitsParams {
   previewIframeRef: React.MutableRefObject<HTMLIFrameElement | null>;
   showToast: (message: string, tone?: "error" | "info") => void;
   domEditSelection: DomEditSelection | null;
-  applyDomSelection: (
-    selection: DomEditSelection | null,
-    options?: { revealPanel?: boolean; additive?: boolean; preserveGroup?: boolean },
-  ) => void;
+  applyDomSelection: UseDomSelectionReturn["applyDomSelection"];
   refreshDomEditSelectionFromPreview: (selection: DomEditSelection) => void;
   buildDomSelectionFromTarget: UseDomSelectionReturn["buildDomSelectionFromTarget"];
   persistDomEditOperations: PersistDomEditOperations;

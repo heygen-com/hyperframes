@@ -3,6 +3,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupMounted, mountHost } from "./ui/mountHost.testHelpers";
+import { isMacPlatform } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { shouldIgnorePlaybackShortcutTarget } from "../player/lib/playbackShortcuts";
 
@@ -155,6 +156,60 @@ it("takes a host's history props over the shell's", async () => {
 
   expect(onRedo).toHaveBeenCalledTimes(1);
   expect(handleRedo).not.toHaveBeenCalled();
+});
+
+it("shows the undo key a host has remapped, as key chips after the label", async () => {
+  const { setStudioKeys } = await import("../player/components/studioShortcuts");
+  editHistory.canUndo = true;
+  setStudioKeys({ undo: "alt+u" });
+  try {
+    const host = mount(<TimelineHistoryButtons />);
+    act(() => button(host, "Undo").focus());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const tip = document.querySelector('[role="tooltip"]');
+    const keys = Array.from(tip?.querySelectorAll("kbd") ?? [], (k) => k.textContent);
+
+    expect(tip?.getAttribute("aria-label")).toBe(isMacPlatform() ? "Undo, ⌥U" : "Undo, Alt+U");
+    expect(keys).toEqual(isMacPlatform() ? ["⌥", "U"] : ["Alt", "U"]);
+  } finally {
+    setStudioKeys(null);
+  }
+});
+
+/** Tooltip's default hover delay, which the history buttons keep. */
+const HOVER_DELAY_MS = 400;
+
+it("still shows the key on a disabled Undo or Redo", async () => {
+  const host = mount(<TimelineHistoryButtons />);
+
+  for (const [label, keys] of [
+    ["Undo", isMacPlatform() ? ["⌘", "Z"] : ["Ctrl", "Z"]],
+    ["Redo", isMacPlatform() ? ["⌘", "⇧", "Z"] : ["Ctrl", "Shift", "Z"]],
+  ] as const) {
+    const wrapper = button(host, label).parentElement;
+    if (!wrapper) throw new Error(`no hover wrapper: ${label}`);
+    act(() => {
+      wrapper.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, composed: true }));
+      wrapper.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, composed: true }));
+      wrapper.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, composed: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, HOVER_DELAY_MS + 50));
+    });
+    const tip = document.querySelector('[role="tooltip"]');
+
+    expect(button(host, label).disabled, label).toBe(true);
+    expect(
+      Array.from(tip?.querySelectorAll("kbd") ?? [], (k) => k.textContent),
+      label,
+    ).toEqual(keys);
+    act(() => {
+      wrapper.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false, composed: true }));
+      wrapper.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false, composed: true }));
+    });
+  }
 });
 
 it("keeps a button disabled when it has no handler, whatever canUndo/canRedo say", () => {
