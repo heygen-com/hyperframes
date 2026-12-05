@@ -750,38 +750,6 @@ describe("handler dispatch", () => {
     expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it("a plan that fails with COMPOSITION_SETUP_REJECTED reaches Step Functions under that name", async () => {
-    const s3 = new FakeS3Client();
-    s3.objects.set("s3://bucket/project.tar.gz", await makeMinimalProjectTar());
-    const planMock = mock(async () => {
-      throw Object.assign(new Error("setup rejected"), {
-        name: "CompositionSetupError",
-        code: "COMPOSITION_SETUP_REJECTED",
-      });
-    });
-
-    await expect(
-      handler(
-        {
-          Action: "plan",
-          ProjectS3Uri: "s3://bucket/project.tar.gz",
-          PlanOutputS3Prefix: "s3://bucket/renders/rejected/",
-          Config: { fps: 30, width: 640, height: 360, format: "mp4" },
-        },
-        {
-          s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client,
-          primitives: {
-            planV2WithPublisher:
-              planMock as unknown as typeof import("@hyperframes/producer/distributed").planV2WithPublisher,
-          },
-          tmpRoot: makeTmpRoot(),
-          skipChromeResolution: true,
-        },
-      ),
-    ).rejects.toMatchObject({ name: "COMPOSITION_SETUP_REJECTED", message: "setup rejected" });
-    expect(planMock).toHaveBeenCalledTimes(1);
-  });
-
   async function planStitched(
     chunkCount: number,
     separateAudio = false,

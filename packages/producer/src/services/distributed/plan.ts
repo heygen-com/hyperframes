@@ -970,6 +970,7 @@ function buildLockedRenderConfig(input: {
   runtimeEnv: Record<string, string>;
   chunksCarryAudio: boolean;
   separateAudio: boolean;
+  setupChecked: boolean;
 }): LockedRenderConfig {
   const { config, forceScreenshot, deviceScaleFactor, ffmpegVersion } = input;
   const { encoder, pixelFormat, preset } = resolveEncoderTriple(config);
@@ -979,6 +980,7 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.setupChecked && { setupChecked: true }),
     capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
@@ -1420,6 +1422,7 @@ async function compilePlanComposition(
     subTimelineWaitMemo: {},
   });
   logPlanStage(log, "probe", stageStarted);
+  const setupChecked = probeResult.probeSession !== null;
   if (!probeResult.probeSession) {
     stageStarted = Date.now();
     Object.assign(
@@ -1481,6 +1484,7 @@ async function compilePlanComposition(
     width,
     height,
     totalFrames,
+    setupChecked,
   };
 }
 
@@ -1558,6 +1562,7 @@ export async function buildLocalExecutionPlan(
     width,
     height,
     totalFrames,
+    setupChecked,
   } = c;
 
   // ── Chunking decisions ── (before extraction so an impossible plan fails fast; graded
@@ -1779,6 +1784,7 @@ export async function buildLocalExecutionPlan(
     runtimeEnv,
     chunksCarryAudio,
     separateAudio,
+    setupChecked: setupChecked || frameCostOutcome.value !== undefined,
   });
 
   // ── Freeze the plan ──
