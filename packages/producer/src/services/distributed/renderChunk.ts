@@ -952,6 +952,9 @@ export async function renderChunk(
         boxesMeasured();
         if (pass) log.info("[renderChunk] video boxes measured", { chunkIndex, ...pass });
       });
+      const rememberSetup: ParallelCaptureHooks["prepareSession"] = async () => {
+        setupPassedEarlier = true;
+      };
       const measureShare: ParallelCaptureHooks["prepareSession"] = async (session, worker) => {
         setupPassedEarlier = true;
         if (sharedBoxes.settled()) return;
@@ -1226,7 +1229,7 @@ export async function renderChunk(
                 openAttempt,
                 verifyFirstSession:
                   forceScreenshot || !verifyInWorker ? undefined : verifyFirstWorker,
-                prepareSession: forceScreenshot || !verifyInWorker ? undefined : measureShare,
+                prepareSession: forceScreenshot || !verifyInWorker ? rememberSetup : measureShare,
                 onSessionUnprepared: () => sharedBoxes.fullSize(),
               }),
             { stall: frameStallRule(job, framesInChunk, undefined) },

@@ -75,6 +75,7 @@ import {
 } from "../renderOrchestrator.js";
 import { closeFileServerSafely } from "../fileServer.js";
 import { measurePlanSecondsPerFrame } from "./planFrameCost.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   buildWeightedChunkSlices,
   planFrameWeights,
@@ -1535,6 +1536,9 @@ async function extractPlanVideos(c: PlanComposition, deferRangeExtraction: boole
   return extractResult;
 }
 
+/** Mutable so tests can substitute the frame-cost session; the plan always calls through it. */
+export const planDependencies = { measurePlanSecondsPerFrame };
+
 export async function buildLocalExecutionPlan(
   projectDir: string,
   config: DistributedRenderConfig,
@@ -1680,6 +1684,7 @@ export async function buildLocalExecutionPlan(
     height,
   });
   stageStarted = Date.now();
+  const timeFrames = planDependencies.measurePlanSecondsPerFrame;
   const [audioOutcome, overlapOutcome, frameCostOutcome] = await Promise.allSettled([
     separateAudio
       ? null
@@ -1696,7 +1701,7 @@ export async function buildLocalExecutionPlan(
       }
     })(),
     measureFrameCost
-      ? measurePlanSecondsPerFrame({
+      ? timeFrames({
           planDir,
           workDir,
           html: compiled.html,
@@ -1716,7 +1721,9 @@ export async function buildLocalExecutionPlan(
   ]);
   if (audioOutcome.status === "rejected") throw audioOutcome.reason;
   if (overlapOutcome.status === "rejected") throw overlapOutcome.reason;
-  if (frameCostOutcome.status === "rejected") throw frameCostOutcome.reason;
+  if (frameCostOutcome.status === "rejected") {
+    throw settleSetupRejectedCode(frameCostOutcome.reason, setupChecked);
+  }
   if (frameCostOutcome.value !== undefined) {
     log.info("[plan] measured frame cost", { secondsPerFrame: frameCostOutcome.value });
     maxParallel = resolveMaxParallelChunks(
