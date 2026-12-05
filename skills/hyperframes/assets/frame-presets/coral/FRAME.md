@@ -23,28 +23,91 @@ colors:
 
 typography:
   # — reading ramp (Inter) —
-  body:          { fontFamily: "Inter", cqw: 1.0,  weight: 400, lineHeight: 1.7 }
-  body-light:    { fontFamily: "Inter", cqw: 1.5,  weight: 300, lineHeight: 1.5, note: "pull-quote voice" }
+  body: { fontFamily: "Inter", cqw: 1.0, weight: 400, lineHeight: 1.7 }
+  body-light:
+    { fontFamily: "Inter", cqw: 1.5, weight: 300, lineHeight: 1.5, note: "pull-quote voice" }
   section-label: { fontFamily: "Inter", px: 12, weight: 700, tracking: "4px", upper: true }
-  item-label:    { fontFamily: "Inter", px: 11, weight: 700, tracking: "3px", upper: true }
+  item-label: { fontFamily: "Inter", px: 11, weight: 700, tracking: "3px", upper: true }
   quote-attribution: { fontFamily: "Inter", px: 14, weight: 600, tracking: "3px", upper: true }
-  quote-role:    { fontFamily: "Inter", px: 12, weight: 400, tracking: "1px" }
+  quote-role: { fontFamily: "Inter", px: 12, weight: 400, tracking: "1px" }
   # — display / hero ramp (Bebas Neue, uppercase, tracked) —
-  card-title:    { fontFamily: "Bebas Neue", cqw: 1.9, weight: 400, lineHeight: 1.1, tracking: "1px", upper: true }
+  card-title:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 1.9,
+      weight: 400,
+      lineHeight: 1.1,
+      tracking: "1px",
+      upper: true,
+    }
   sidebar-value: { fontFamily: "Bebas Neue", cqw: 2.3, weight: 400, lineHeight: 1.0, upper: true }
-  bar-title:     { fontFamily: "Bebas Neue", cqw: 2.3, weight: 400, lineHeight: 1.0, tracking: "2px", upper: true }
-  card-stat:     { fontFamily: "Bebas Neue", cqw: 2.5, weight: 400, lineHeight: 1.0, upper: true }
-  column-title:  { fontFamily: "Bebas Neue", cqw: 3.7, weight: 400, lineHeight: 1.0, tracking: "2px", upper: true }
-  section-headline:{ fontFamily: "Bebas Neue", cqw: 4.2, weight: 400, lineHeight: 1.0, tracking: "2px", upper: true }
-  stat-numeral:  { fontFamily: "Bebas Neue", cqw: 5.0, weight: 400, lineHeight: 1.0, upper: true }
-  hero-title:    { fontFamily: "Bebas Neue", cqw: 6.5, weight: 400, lineHeight: 0.9, tracking: "4px", upper: true }
-  jumbo-feature: { fontFamily: "Bebas Neue", cqw: 9.0, weight: 400, lineHeight: 1.0, tracking: "12px", upper: true }
+  bar-title:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 2.3,
+      weight: 400,
+      lineHeight: 1.0,
+      tracking: "2px",
+      upper: true,
+    }
+  card-stat: { fontFamily: "Bebas Neue", cqw: 2.5, weight: 400, lineHeight: 1.0, upper: true }
+  column-title:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 3.7,
+      weight: 400,
+      lineHeight: 1.0,
+      tracking: "2px",
+      upper: true,
+    }
+  section-headline:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 4.2,
+      weight: 400,
+      lineHeight: 1.0,
+      tracking: "2px",
+      upper: true,
+    }
+  stat-numeral: { fontFamily: "Bebas Neue", cqw: 5.0, weight: 400, lineHeight: 1.0, upper: true }
+  hero-title:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 6.5,
+      weight: 400,
+      lineHeight: 0.9,
+      tracking: "4px",
+      upper: true,
+    }
+  jumbo-feature:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 9.0,
+      weight: 400,
+      lineHeight: 1.0,
+      tracking: "12px",
+      upper: true,
+    }
   # — decorative —
-  background-numeral: { fontFamily: "Bebas Neue", cqw: 10.0, weight: 400, color: "rgba(0,0,0,0.12)", note: "wallpaper numeral inside a coral region" }
-  giant-mark:    { fontFamily: "Bebas Neue", cqw: 14.0, weight: 400, color: "rgba(0,0,0,0.35)", note: "decorative quote mark inside a coral region" }
+  background-numeral:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 10.0,
+      weight: 400,
+      color: "rgba(0,0,0,0.12)",
+      note: "wallpaper numeral inside a coral region",
+    }
+  giant-mark:
+    {
+      fontFamily: "Bebas Neue",
+      cqw: 14.0,
+      weight: 400,
+      color: "rgba(0,0,0,0.35)",
+      note: "decorative quote mark inside a coral region",
+    }
 
 spacing:
-  pad-x: "5cqw"       # standard horizontal frame padding
+  pad-x: "5cqw" # standard horizontal frame padding
   pad-y: "4cqw"
   pad-col: "3cqw"
   gap-grid: "1.7cqw"
