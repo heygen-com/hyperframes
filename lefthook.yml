@@ -38,6 +38,10 @@ pre-commit:
       # fallow reuses one base-snapshot cache per checkout; `audit-cache prune` drops caches unused for a day,
       # including those of removed checkouts. The commit gets the audit's own status.
       run: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE sh -c 'node_modules/.bin/fallow audit --base origin/main --fail-on-issues; status=$?; node_modules/.bin/fallow audit-cache prune --max-age-days 1 > /dev/null; exit $status'
+    # CI's "comment share may not rise" step, same merge-base with origin/main, so a commit passing here passes CI.
+    - name: comment-ratchet
+      glob: "packages/*/src/**/*.{ts,tsx}"
+      run: node scripts/comment-ratchet.mjs
     - name: cli-process-ownership
       glob: "packages/cli/src/**/*.ts"
       run: bun run check:cli-process-ownership
