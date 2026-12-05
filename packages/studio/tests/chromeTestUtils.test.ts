@@ -147,5 +147,5 @@ describe("browser project", () => {
     }[];
     const browser = projects.find((project) => project.test?.name === "browser");
     expect(browser?.test?.hookTimeout).toBeGreaterThan(LAUNCH_TIMEOUT_MS * LAUNCH_ATTEMPTS);
-  });
+  }, 30_000); // loading the real vite config took over 5 s on a busy CI runner
 });
