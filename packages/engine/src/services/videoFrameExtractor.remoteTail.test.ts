@@ -198,15 +198,10 @@ describe.skipIf(!HAS_FFMPEG)(
       mkdirSync(join(dir, "local"));
       const encoded = join(dir, "encoded.mp4");
       const local = join(dir, "local", "rec.mp4");
-      // 120 unevenly spaced frames ending in a red one near 3.9 s; the remux stretches that last packet to end the
-      // stream at 4 s, an average of exactly 30 fps, so the stored facts look like a constant rate.
-      const run = (bin: string, args: string[]) => {
-        const done = spawnSync(bin, ["-v", "error", ...args], { encoding: "utf-8" });
-        expect(done.status).toBe(0);
-        return done.stdout;
-      };
-      run(getFfmpegBinary(), [
-        ...["-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:rate=60:duration=3.9"],
+      // 120 unevenly spaced frames (62, every third of the rest, then a red one near 3.9 s). The remux stretches the
+      // last packet to end the stream at 4 s: exactly 30 fps on average, so the stored facts look constant.
+      const encode = spawnSync(getFfmpegBinary(), [
+        ...["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:rate=60:duration=3.9"],
         ...["-f", "lavfi", "-i", "color=c=red:s=160x90:d=0.1:r=10"],
         ...[
           "-filter_complex",
@@ -214,16 +209,22 @@ describe.skipIf(!HAS_FFMPEG)(
         ],
         ...["-map", "[v]", "-fps_mode", "vfr", "-c:v", "libx264", "-bf", "0", encoded],
       ]);
-      const packets = Number(
-        run(getFfprobeBinary(), [
-          ...["-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets"],
-          ...["-of", "csv=p=0", encoded],
-        ]).trim(),
+      expect(encode.status).toBe(0);
+      const counted = spawnSync(
+        getFfprobeBinary(),
+        [
+          ...["-v", "error", "-select_streams", "v", "-count_packets"],
+          ...["-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", "--", encoded],
+        ],
+        { encoding: "utf-8" },
       );
-      run(getFfmpegBinary(), [
-        ...["-y", "-i", encoded, "-c", "copy"],
+      const packets = Number(counted.stdout.trim());
+      expect(packets).toBe(120);
+      const remux = spawnSync(getFfmpegBinary(), [
+        ...["-v", "error", "-y", "-i", encoded, "-c", "copy"],
         ...["-bsf:v", `setts=duration=if(eq(N\\,${packets - 1})\\,4/TB-PTS\\,DURATION)`, local],
       ]);
+      expect(remux.status).toBe(0);
       const body = readFileSync(local);
       const facts = await buildProbeFactsText(local);
       server = createServer((req, res) => {
