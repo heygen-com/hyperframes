@@ -2,7 +2,12 @@ import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "puppeteer-core";
 import { resolveHeadlessShellPath } from "./browserManager.js";
-import { measureVideoShownBoxRanges, measureVideoShownBoxes } from "./videoFrameInjector.js";
+import {
+  measureVideoShownBoxPart,
+  measureVideoShownBoxRanges,
+  measureVideoShownBoxes,
+  mergeVideoShownBoxParts,
+} from "./videoFrameInjector.js";
 import { closeTestChrome, launchTestChrome } from "./__fixtures__/loopback.js";
 
 const chromePath = resolveHeadlessShellPath();
@@ -59,6 +64,54 @@ describe.skipIf(!hasBrowser)("measureVideoShownBoxes in Chrome", () => {
       late: { largest: { width: 640, height: 360 }, smallest: { width: 640, height: 360 } },
     });
     await page.close();
+  });
+
+  it("shares of the frames measured on separate pages merge to what one pass measures", async () => {
+    const ids = ["zoom", "late", "graded", "lane-clip", "natural", "missing"];
+    const times = [0, 0.25, 0.5, 1];
+    const whole = await open(page1, 2);
+    const first = await open(page1, 2);
+    const second = await open(page1, 2);
+    const parts = await Promise.all([
+      // `late` is never laid out in this share, which must not drop the box the other share saw
+      measureVideoShownBoxPart(first, ids, [0, 0.25]),
+      measureVideoShownBoxPart(second, ids, [0.5, 1]),
+    ]);
+    expect(mergeVideoShownBoxParts(parts)).toEqual(await measureVideoShownBoxes(whole, ids, times));
+    expect(mergeVideoShownBoxParts(parts).get("late")).toEqual({ width: 640, height: 360 });
+    await Promise.all([whole, first, second].map((page) => page.close()));
+  });
+
+  it("a video one share sees at full size keeps full size, whatever box another share measured", async () => {
+    // `#zoom` is laid out normally until t=0.5, then switches to `object-fit: none`.
+    const html = page1.replace(
+      'document.getElementById("late").style.display',
+      'document.getElementById("zoom").style.objectFit = t >= 0.5 ? "none" : "";\n      document.getElementById("late").style.display',
+    );
+    const first = await open(html, 1);
+    const second = await open(html, 1);
+    const parts = await Promise.all([
+      measureVideoShownBoxPart(first, ["zoom", "late"], [0, 0.25]),
+      measureVideoShownBoxPart(second, ["zoom", "late"], [0.5, 1]),
+    ]);
+    expect(Object.fromEntries(mergeVideoShownBoxParts(parts))).toEqual({
+      late: { width: 320, height: 180 },
+    });
+    await Promise.all([first, second].map((page) => page.close()));
+  });
+
+  it("a canvas seen in any share keeps every video full size", async () => {
+    const plain = await open(page1, 1);
+    const withCanvas = await open(
+      page1.replace("<script>", '<canvas width="10" height="10"></canvas><script>'),
+      1,
+    );
+    const parts = await Promise.all([
+      measureVideoShownBoxPart(plain, ["zoom"], [0]),
+      measureVideoShownBoxPart(withCanvas, ["zoom"], [1]),
+    ]);
+    expect(mergeVideoShownBoxParts(parts).size).toBe(0);
+    await Promise.all([plain, withCanvas].map((page) => page.close()));
   });
 
   it("keeps every video full size when the page has a canvas that could sample it", async () => {

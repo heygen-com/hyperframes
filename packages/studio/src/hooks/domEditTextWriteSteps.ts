@@ -26,7 +26,7 @@ export async function resyncDomTextSelectionFromPreview(
   refreshTimelineRowText(refreshed);
   const nextSelection = await buildDomSelectionFromTarget(refreshed);
   if (!nextSelection) return;
-  applyDomSelection(nextSelection, { revealPanel: false, preserveGroup: true });
+  applyDomSelection(nextSelection, { revealPanel: false, preserveGroup: true, announce: false });
 }
 
 type TextResync = Pick<

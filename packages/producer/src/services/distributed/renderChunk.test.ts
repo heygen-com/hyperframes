@@ -42,6 +42,7 @@ import { join } from "node:path";
 import {
   type CaptureOptions,
   extractVideoFramesRange,
+  resolveConfig,
   VideoSourceExtractionError,
 } from "@hyperframes/engine";
 import { HOST_CHROME_FAILURE_PATTERNS } from "./__test_utils__/hostChromeFailures.js";
@@ -61,8 +62,10 @@ import {
   PLAN_HASH_MISMATCH,
   renderChunk,
   RenderChunkValidationError,
+  chunkCaptureSizingLog,
   resolveChunkCaptureWorkers,
   resolveLockedVp9CpuUsed,
+  chunkEngineConfig,
   resolvePresetForLockedEncoder,
 } from "./renderChunk.js";
 
@@ -1118,6 +1121,57 @@ describe("interleavesCapture", () => {
   });
 });
 
+describe("chunkCaptureSizingLog", () => {
+  const machineSizing = {
+    workers: 3,
+    boundBy: "memory" as const,
+    cpuBasedWorkers: 6,
+    memoryBasedWorkers: 3,
+    frameBasedWorkers: 8,
+  };
+
+  it("names the worker count, what bound it, and the wall time per frame", () => {
+    expect(
+      chunkCaptureSizingLog({
+        chunkIndex: 2,
+        framesEncoded: 240,
+        workers: 5,
+        machineSizing,
+        maxCaptureWorkers: 5,
+        captureMode: "beginframe",
+        captureStageMs: 18_750,
+      }),
+    ).toEqual({
+      chunkIndex: 2,
+      frames: 240,
+      workers: 5,
+      machineSizedWorkers: 3,
+      boundBy: "memory",
+      cpuBasedWorkers: 6,
+      memoryBasedWorkers: 3,
+      frameBasedWorkers: 8,
+      maxCaptureWorkers: 5,
+      captureMode: "beginframe",
+      captureStageMs: 18_750,
+      captureMsPerFrame: 78.1,
+    });
+  });
+
+  it("reports no per-frame time for a chunk that encoded no frame", () => {
+    const line = chunkCaptureSizingLog({
+      chunkIndex: 0,
+      framesEncoded: 0,
+      workers: 1,
+      machineSizing,
+      maxCaptureWorkers: undefined,
+      captureMode: "screenshot",
+      captureStageMs: 12,
+    });
+    expect(line.captureMsPerFrame).toBeNull();
+    expect(line.maxCaptureWorkers).toBeNull();
+  });
+});
+
 describe("resolveChunkCaptureWorkers", () => {
   it("keeps the machine-wide sizing when the runtime sets no budget", () => {
     expect(resolveChunkCaptureWorkers(121, 3, undefined)).toBe(3);
@@ -1430,5 +1484,18 @@ describe("extractDeferredVideoFramesForChunk", () => {
     }
     expect(caught).toBeInstanceOf(RenderChunkValidationError);
     expect((caught as RenderChunkValidationError).code).toBe(MISSING_PLAN_ARTIFACT);
+  });
+});
+
+describe("chunkEngineConfig", () => {
+  it("captures in the plan's mode, whatever the worker's own PRODUCER_WINDOWS_BEGINFRAME says", () => {
+    const optedInWorker = { ...resolveConfig(), windowsBeginFrame: true };
+    expect(chunkEngineConfig({ forceScreenshot: false }, optedInWorker).windowsBeginFrame).toBe(
+      false,
+    );
+    expect(
+      chunkEngineConfig({ forceScreenshot: false, windowsBeginFrame: true }, resolveConfig())
+        .windowsBeginFrame,
+    ).toBe(true);
   });
 });

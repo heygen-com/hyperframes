@@ -70,12 +70,13 @@ The whole-film pass (beat sheet, cuts, phone width, the craft warnings) is `revi
 - `npx hyperframes keyframes --shot motion.png --selector '#id'` draws the real element's samples over time with its path (9 samples; `--samples N`). `--layout strip` for motion in place, `--from`/`--to` for one stretch, `--angle iso|top|side|'yaw,pitch'` for 3D, `--ghost` for a `<canvas>`.
 - `npx hyperframes snapshot --range 2,4 --frames 8` samples one stretch; `--composition <id>` samples one scene; `--at <t,…>` exact instants; `--zoom '#id'` a sharp crop; `--angle iso` depth and overlap.
 - Against a reference video: `snapshot --at <t,…> --against ref.mp4` writes a side-by-side sheet.
-- Assert intent instead of eyeballing it: a `<name>.motion.json` next to the composition makes `check` verify it on the seeked timeline, as errors (`motion_appears_late`, `motion_out_of_order`, `motion_off_frame`, `motion_frozen`):
+- Assert intent instead of eyeballing it: a `<name>.motion.json` next to the composition makes `check` verify it on the seeked timeline, as errors (`motion_appears_late`, `motion_out_of_order`, `motion_off_frame`, `motion_hidden_in_window`, `motion_frozen`):
 
 ```json
 {
   "assertions": [
     { "kind": "appearsBy", "selector": "#headline", "bySec": 0.5 },
+    { "kind": "visibleDuring", "selector": "#headline", "fromSec": 0.5, "toSec": 2.5 },
     { "kind": "before", "a": "#headline", "b": "#cta" },
     { "kind": "staysInFrame", "selector": ".card" },
     { "kind": "keepsMoving", "withinSelector": ".scene" }
@@ -85,11 +86,12 @@ The whole-film pass (beat sheet, cuts, phone width, the craft warnings) is `revi
 
 ## Common faults
 
-| Symptom                          | Usual cause                                                                                                                                    |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Blank or frozen scene            | Timeline registered before an async build finished, `visibility` tweened on a `.clip`, or a host id that differs from its scene's timeline key |
-| Stutter or drift between renders | Layout measured in `onUpdate`, `requestAnimationFrame` or clock time; two timelines on one property                                            |
-| Jump at a cut                    | Outgoing and incoming states differ at the seam: snapshot just before and after it                                                             |
-| Ease looks off at a handoff      | Speeds don't match across the seam: mirror the ease (`power3.in` out, `power3.out` in)                                                         |
+| Symptom                            | Usual cause                                                                                                                                                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blank or frozen scene              | Timeline registered before an async build finished, `visibility` tweened on a `.clip`, or a host id that differs from its scene's timeline key                                                             |
+| Stutter or drift between renders   | Layout measured in `onUpdate`, `requestAnimationFrame` or clock time; two timelines on one property                                                                                                        |
+| Jump at a cut                      | Outgoing and incoming states differ at the seam: snapshot just before and after it                                                                                                                         |
+| Layer left over after a scrub back | A layer gets its first `visibility` tween at or after one on a layer around it, so it keeps the value it inherited there; show and hide nested layers with `autoAlpha` (`check`: `gsap_nested_visibility`) |
+| Ease looks off at a handoff        | Speeds don't match across the seam: mirror the ease (`power3.in` out, `power3.out` in)                                                                                                                     |
 
 Studio's keyframe diamonds and motion-path handles rewrite the GSAP script in the composition file, so the person may have changed motion since you wrote it.

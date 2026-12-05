@@ -21,7 +21,7 @@ export function servePausedVideoFrames(iframe: HTMLIFrameElement): void {
   served.set(iframe, client);
   const { port1, port2 } = new MessageChannel();
   const host = pausedFrameHost(port1, project);
-  closeOnNextDocument(iframe, host.close);
+  client.ready.then(() => closeOnNextDocument(iframe, host.close), host.close);
   client
     .request("serve-paused-frames", { channel: port2 }, { transfer: [port2] })
     .then(({ served: on }) => on || host.close(), host.close);
@@ -67,6 +67,15 @@ function projectFileOf(path: string, project: string): string | null {
   return parts.some((part) => part === "" || part === "." || part === "..") ? null : relative;
 }
 
+function decodeAskHints(ask: PausedFrameAsk): Omit<PausedVideoDecodeAsk, "source" | "time"> {
+  const hints: Omit<PausedVideoDecodeAsk, "source" | "time"> = {};
+  if (ask.frameRate !== undefined) hints.frameRate = ask.frameRate;
+  if (ask.variableFrameRate !== undefined) hints.variableFrameRate = ask.variableFrameRate;
+  if (ask.seekMode !== undefined) hints.seekMode = ask.seekMode;
+  if (ask.maxWidth !== undefined) hints.maxWidth = ask.maxWidth;
+  return hints;
+}
+
 const loadDecoder = () =>
   import("./pausedVideoDecoder").then(({ createPausedVideoDecoder }) => createPausedVideoDecoder());
 
@@ -94,8 +103,11 @@ export function pausedFrameHost(
     if (!(await files).has(relative)) throw new Error("Preview source is not a project file");
     const url = new URL(`${project}/preview/${encodeUrlPath(relative)}`, location.origin);
     for (const [key, value] of Object.entries(ask.params)) url.searchParams.set(key, value);
-    const { frameRate, variableFrameRate } = ask;
-    return { source: url.pathname + url.search, time: ask.time, frameRate, variableFrameRate };
+    return {
+      source: url.pathname + url.search,
+      time: ask.time,
+      ...decodeAskHints(ask),
+    };
   };
 
   const send = async (id: number, frames: PausedVideoFrame[], signal: AbortSignal) => {

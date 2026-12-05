@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { RegistryItem } from "@hyperframes/core";
-import { catalogRow, countUnindexed, pickByName, searchMissReport } from "./catalog.js";
+import {
+  catalogRow,
+  countUnindexed,
+  pickByName,
+  promoteNameMatches,
+  searchMissReport,
+} from "./catalog.js";
 
 /** The whole registry, which is what "in this registry" has to be measured against. */
 const registryNames = new Set(["fade-through", "whip-pan", "count-up"]);
@@ -48,6 +54,35 @@ describe("pickByName", () => {
     );
 
     expect(missing).toBe(0);
+  });
+});
+
+describe("promoteNameMatches", () => {
+  const pool = ["rgb-glitch-text", "glitch", "glitch-burst", "caption-glitch-rgb", "fade"].map(
+    item,
+  );
+
+  it("puts the move the query names first, then names starting with it", () => {
+    const ranked = ["rgb-glitch-text", "caption-glitch-rgb", "glitch", "glitch-burst"].map(item);
+    expect(promoteNameMatches("glitch", ranked, pool).map(({ name }) => name)).toEqual([
+      "glitch",
+      "glitch-burst",
+      "rgb-glitch-text",
+      "caption-glitch-rgb",
+    ]);
+  });
+
+  it("brings back a named move the ranker left out, and reads spaces as dashes", () => {
+    const ranked = ["fade"].map(item);
+    expect(promoteNameMatches("Glitch Burst", ranked, pool).map(({ name }) => name)).toEqual([
+      "glitch-burst",
+      "fade",
+    ]);
+  });
+
+  it("leaves the ranking alone when no name matches", () => {
+    const ranked = ["fade", "glitch"].map(item);
+    expect(promoteNameMatches("make it pop", ranked, pool)).toEqual(ranked);
   });
 });
 
@@ -736,6 +771,31 @@ describe("catalog meaning search, on a terminal", () => {
 
     expect(output).toContain("1 of 4 moves are missing from the on-device index");
     expect(output).toContain("Re-run with --on-device to refresh it.");
+  });
+
+  it("says which total each count is out of under --type", async () => {
+    state.registry.push(component("push-in"));
+
+    const output = await runCatalog({ query: "make a number count up", type: "block" });
+
+    expect(output).toContain("top 2 of 2 moves · on-device meaning search");
+    expect(output).toContain("1 of all 4 moves in the registry are missing");
+    expect(output).toContain("2 moves. Run");
+  });
+
+  it("lists the move the query names first on the word tier", async () => {
+    state.modelStatus = "declined";
+    state.ranking = null;
+    state.registry = [block("count-up-fancy"), block("number-roll", ["count"]), block("count-up")];
+
+    const output = await runCatalog({ query: "count up" });
+    const names = output
+      .split("\n")
+      .map((line) => line.split(/\s+/)[0])
+      .filter((name) => state.registry.some((entry) => entry.name === name));
+
+    expect(names).toEqual(["count-up", "count-up-fancy", "number-roll"]);
+    expect(output).toContain("3 of 3 moves match · local word match");
   });
 
   it("says nothing when the index covers the registry", async () => {

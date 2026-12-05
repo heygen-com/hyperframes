@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { FFMPEG, HAS_FFMPEG, frameLevels } from "./frameLevelsTestFixtures.js";
+import { frameLevels } from "./frameLevelsTestFixtures.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -99,7 +100,7 @@ async function render(name: string, segmented: boolean, workers: number): Promis
   }
 }
 
-describe.skipIf(!HAS_FFMPEG)(
+describe.skipIf(NO_FFMPEG)(
   "color-graded video at a capture session's first frame — real render (#5548)",
   () => {
     let reference: Render;

@@ -74,6 +74,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    * replay those with the historical distributed VP9 value.
    */
   vp9CpuUsed?: number;
+  windowsBeginFrame?: true;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
   closedGop: true;

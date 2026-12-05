@@ -1,4 +1,4 @@
-import { decodePng } from "@hyperframes/engine/alpha-blit";
+import { decodePng, encodePng } from "@hyperframes/engine/alpha-blit";
 import type { Rgba } from "../commands/contrast-bg.js";
 
 // Screenshots are measured here, in Node: nothing read from one goes back into the composition's page.
@@ -11,6 +11,30 @@ export interface FramePixels {
 
 export function framePixels(pngBase64: string): FramePixels {
   return decodePng(Buffer.from(pngBase64, "base64"));
+}
+
+/** `box` of the frame as a PNG, each pixel drawn `scale` times as wide and tall. */
+export function cropFrame(
+  { width, height, data }: FramePixels,
+  box: { x: number; y: number; width: number; height: number },
+  scale: number,
+): Buffer {
+  const left = Math.min(width - 1, Math.max(0, Math.floor(box.x)));
+  const top = Math.min(height - 1, Math.max(0, Math.floor(box.y)));
+  const cropWidth =
+    (Math.max(left + 1, Math.min(width, Math.ceil(box.x + box.width))) - left) * scale;
+  const cropHeight =
+    (Math.max(top + 1, Math.min(height, Math.ceil(box.y + box.height))) - top) * scale;
+  const pixels = new Uint8Array(cropWidth * cropHeight * 4);
+  for (let y = 0; y < cropHeight; y++) {
+    const from = ((top + Math.floor(y / scale)) * width + left) * 4;
+    const row = y * cropWidth * 4;
+    for (let x = 0; x < cropWidth; x++) {
+      const at = from + Math.floor(x / scale) * 4;
+      for (let c = 0; c < 4; c++) pixels[row + x * 4 + c] = data[at + c] ?? 0;
+    }
+  }
+  return encodePng(cropWidth, cropHeight, pixels);
 }
 
 // A frame moved when enough pixels changed by more than render noise (antialiasing, dither) on some channel.

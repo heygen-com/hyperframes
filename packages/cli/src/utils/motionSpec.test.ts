@@ -118,11 +118,17 @@ describe("parseMotionSpec", () => {
   });
 
   it("rejects visibleDuring when toSec <= fromSec", () => {
-    const result = parseMotionSpec({
+    const lessThan = parseMotionSpec({
       assertions: [{ kind: "visibleDuring", selector: "#limit", fromSec: 3, toSec: 2 }],
     });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.errors[0]).toContain("greater than");
+    expect(lessThan.ok).toBe(false);
+    if (!lessThan.ok) expect(lessThan.errors[0]).toContain("greater than");
+
+    const equal = parseMotionSpec({
+      assertions: [{ kind: "visibleDuring", selector: "#limit", fromSec: 3, toSec: 3 }],
+    });
+    expect(equal.ok).toBe(false);
+    if (!equal.ok) expect(equal.errors[0]).toContain("greater than");
   });
 
   it("rejects visibleDuring when fromSec or toSec is negative or invalid", () => {

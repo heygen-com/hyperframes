@@ -1363,13 +1363,14 @@ describe("buildEncoderArgs color space", () => {
     expect(args.join(" ")).not.toContain("pad=");
   });
 
-  it("does not add color metadata for VP9", () => {
+  it("tags VP9 BT.709 and converts its frames to it", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "vp9", preset: "good", quality: 23 },
       inputArgs,
       "out.webm",
     );
-    expect(args).not.toContain("-colorspace:v");
+    expect(args[args.indexOf("-colorspace:v") + 1]).toBe("bt709");
+    expect(args[args.indexOf("-vf") + 1]).toBe(SDR_CAPTURE_TO_BT709_FILTER);
   });
 
   it("adds video_track_timescale for h264", () => {
@@ -2066,6 +2067,69 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
 
     expect(streamTagsThrough(args, x265)).toBe(`bt2020nc,${trc},bt2020`);
   });
+
+  // ProRes is limited range by definition: some FFmpeg builds write that range into a MOV, others write none.
+  it.each([
+    ["webm", "libvpx-vp9", ["tv"]],
+    ["mov", "prores", [undefined, "tv"]],
+  ] as const)(
+    "tags a %s BT.709 and delivers its frames' colour and alpha in it",
+    (format, decoder, ranges) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-sdr-alpha-"));
+      try {
+        const png = join(dir, "frame.png");
+        const out = join(dir, `out.${format}`);
+        const synth = [
+          "-v",
+          "error",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0xC83C2880:s=64x16,format=rgba",
+        ];
+        expect(
+          spawnSync(ffmpeg, [...synth, "-frames:v", "1", "-pix_fmt", "rgba", png]).status,
+        ).toBe(0);
+        const { codec, preset, quality, pixelFormat } = getEncoderPreset("standard", format);
+        const options = { ...tinyFrame, codec, preset, quality, pixelFormat };
+        expect(spawnSync(ffmpeg, buildEncoderArgs(options, ["-i", png], out)).status).toBe(0);
+
+        const entries = "stream=color_space,color_transfer,color_primaries,color_range";
+        const probe = ["-v", "error", "-show_entries", entries, "-of", "json", "--", out];
+        const [stream] = JSON.parse(spawnSync(getFfprobeBinary(), probe).stdout.toString()).streams;
+        const { color_range: range, ...tags } = stream;
+        expect(tags).toEqual({
+          color_space: "bt709",
+          color_transfer: "bt709",
+          color_primaries: "bt709",
+        });
+        expect(ranges).toContain(range);
+
+        const decode = ["-v", "error", "-c:v", decoder, "-i", out, "-vf"];
+        const asBt709 = "scale=in_color_matrix=bt709:in_range=tv,format=rgba,crop=1:1:8:8";
+        const rgba = spawnSync(ffmpeg, [
+          ...decode,
+          asBt709,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-",
+        ]);
+        expect(rgba.status).toBe(0);
+        expect(rgba.stdout).toHaveLength(4);
+        const delivered = [...rgba.stdout];
+        const worst = Math.max(
+          ...delivered.map((v, i) => Math.abs(v - [0xc8, 0x3c, 0x28, 0x80][i]!)),
+        );
+        expect(worst, `delivered ${delivered}`).toBeLessThanOrEqual(2);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it("keeps the rightmost 8 columns of a 1080-wide (16n + 8) mp4", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-sdr-right-edge-"));
