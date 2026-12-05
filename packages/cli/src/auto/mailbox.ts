@@ -66,6 +66,7 @@ export class Mailbox {
     label: string,
     body: JsonObject,
     budget?: { job: string; ms: number },
+    made?: () => Promise<JsonObject>,
   ): Promise<JsonObject> {
     const base = `${kind}-${slug(label)}`;
     const n = (this.seen.get(base) ?? 0) + 1;
@@ -77,6 +78,13 @@ export class Mailbox {
     // A job's time runs over all its attempts, as Desktop's does: each need is given what is left of it.
     const within = budget ? budget.ms - (Date.now() - (await this.since(budget.job))) : null;
     if (within !== null && within <= 0) throw lateFor(budget);
+    // Made here rather than by the server, and kept as its answer, so a later round reads it back like any other.
+    if (made) {
+      const given = await busyWith(made);
+      await mkdir(join(this.dir, "answers"), { recursive: true });
+      await writeOver(answer, JSON.stringify(given));
+      return given;
+    }
     const need = {
       id,
       kind,
@@ -160,13 +168,17 @@ export function failureIn(answer: JsonObject): Error | null {
 const jobOf = (label: string, request: AskRequest) =>
   `${label}\n${request.parts.map((part) => ("text" in part ? part.text : "")).join("\n")}`;
 
-/** Model calls through the mailbox: the server makes them with the same function the Auto service answers with. */
+/** Model calls through the mailbox: the server makes them with the same function the Auto service answers with, or,
+ * with `direct`, the run asks the service itself and keeps each answer in the mailbox for the rounds after. */
 export class MailboxAsker implements Asker {
-  constructor(private readonly mailbox: Mailbox) {}
+  constructor(
+    private readonly mailbox: Mailbox,
+    private readonly direct: Asker | null = null,
+  ) {}
 
   async ask(
     request: AskRequest,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
     about?: { label: string; withinMs?: number },
   ): Promise<Answer> {
     const answer = await this.mailbox.need(
@@ -174,6 +186,9 @@ export class MailboxAsker implements Asker {
       `${about?.label ?? request.job} a${request.attempt}`,
       { request: request as unknown as JsonObject },
       about?.withinMs ? { job: jobOf(about.label, request), ms: about.withinMs } : undefined,
+      this.direct
+        ? async () => (await this.direct!.ask(request, signal, about)) as unknown as JsonObject
+        : undefined,
     );
     const failed = failureIn(answer);
     if (failed) throw failed;

@@ -3,7 +3,7 @@
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AskError } from "./ask.js";
+import { AskError, HttpAsker } from "./ask.js";
 import { keepFramesIn } from "./clip.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
@@ -206,11 +206,14 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     layers,
     step,
   }));
+  // A server whose sandbox reaches its Auto service names it (HF_AUTO_API_URL): the run then asks it and cuts out on
+  // HeyGen itself, as on Desktop, and only the render waits on the server.
+  const direct = process.env.HF_AUTO_API_URL ? new HttpAsker() : null;
   const ran = (async (): Promise<Line> => {
-    const done = await run(work, new MailboxAsker(mailbox), told, {
+    const done = await run(work, new MailboxAsker(mailbox, direct), told, {
       note: String(input.note ?? ""),
       layoutCheck: true,
-      mailbox,
+      ...(direct ? {} : { mailbox }),
     });
     const rendered = await mailbox.need("render", "final", { project: "." });
     const failed = isObject(rendered.error) ? objectOf(rendered.error) : null;
