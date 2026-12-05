@@ -89,6 +89,34 @@ describe("T6c — updateAnimationInScript", () => {
     expect(result).toContain('"power3.out"');
   });
 
+  it("updates the duration GSAP receives when the tween defines it twice", () => {
+    const script = `
+const tl = gsap.timeline({ paused: true });
+tl.to("#hero", { duration: 1, opacity: 1, "duration": 3 }, 0);`;
+    const [animation] = parseGsapScriptAcorn(script).animations;
+    expect(animation?.duration).toBe(3);
+
+    const edited = updateAnimationInScript(script, animation!.id, { duration: 2 });
+    const durations: number[] = [];
+    new Function("gsap", edited)({
+      timeline: () => ({
+        to: (_target: string, vars: { duration: number }) => durations.push(vars.duration),
+      }),
+    });
+
+    expect(durations).toEqual([2]);
+    expect(edited).toBe(script.replace('"duration": 3', '"duration": 2'));
+    expect(parseGsapScriptAcorn(edited).animations[0]?.duration).toBe(2);
+  });
+
+  it("reads the last repeat value for timeline inspection", () => {
+    const script = `
+const tl = gsap.timeline({ paused: true });
+tl.to("#hero", { opacity: 1, repeat: 1, repeat: 3 }, 0);`;
+
+    expect(parseGsapScriptAcorn(script).animations[0]?.inspectionTiming?.repeat).toBe(3);
+  });
+
   it("updates position arg in-place", () => {
     const result = updateAnimationInScript(SCRIPT_A, "#hero-to-200-visual", {
       position: 0.5,
