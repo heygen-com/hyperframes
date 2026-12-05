@@ -444,6 +444,18 @@ describe("dispatch", () => {
     ): Promise<PlanV2Manifest> => {
       const v1Dir = join(root, "v1");
       makeMinimalV1PlanDir(v1Dir, true);
+      const planJson = JSON.parse(readFileSync(join(v1Dir, "plan.json"), "utf8"));
+      planJson.chunkCount = 2;
+      planJson.totalFrames = 60;
+      writeFileSync(
+        join(v1Dir, "meta", "chunks.json"),
+        JSON.stringify([
+          { index: 0, startFrame: 0, endFrame: 30 },
+          { index: 1, startFrame: 30, endFrame: 60 },
+        ]),
+      );
+      planJson.planHash = recomputePlanHashFromPlanDir(v1Dir);
+      writeFileSync(join(v1Dir, "plan.json"), JSON.stringify(planJson));
       return publishPlanV2FromExecutionPlan(v1Dir, publisher);
     };
     let stagedPaths: string[] = [];
@@ -483,7 +495,13 @@ describe("dispatch", () => {
         PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
         PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
         PlanHash: planned.PlanHash,
-        ChunkGcsUris: chunks,
+        ChunkResults: chunks.map((ChunkGcsUri, ChunkIndex) => ({
+          ChunkIndex,
+          Attempt: "AbCdEf",
+          CaptureMode: "beginframe",
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+          ChunkGcsUri,
+        })),
         AudioGcsUri: null,
         OutputGcsUri: "gs://b/renders/v2/output.mp4",
         Format: "mp4",
