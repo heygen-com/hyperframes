@@ -271,7 +271,7 @@ Resources:
               # omitted PlanProtocol has to be caught before any StringEquals rule.
               - Variable: $.PlanProtocol
                 IsPresent: false
-                Next: !If [HasVideoFunction, WarmRender, PlanV2]
+                Next: !If [HasVideoFunction, WarmRender, CheckVideoWorker]
               # Only a stack with the arm64 video function has a cold x86 function to warm.
               # Without one the compared value can never match.
               - Variable: $.PlanProtocol
@@ -279,28 +279,90 @@ Resources:
                 Next: WarmRender
               - Variable: $.PlanProtocol
                 StringEquals: v2
-                Next: PlanV2
+                Next: CheckVideoWorker
               - Variable: $.PlanProtocol
                 IsPresent: true
                 Next: UnsupportedPlanProtocol
-            Default: PlanV2
+            Default: CheckVideoWorker
 
-          # The audio task runs on this function once the plan is done; starting its container now hides the cold start.
+          # This function runs the audio and assemble apart from the video function, so its build is checked too.
+          # The call also starts its container, which hides the cold start.
           WarmRender:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke
             Parameters:
               FunctionName: !GetAtt RenderFunction.Arn
-              InvocationType: Event
               Payload:
                 Action: warm
-            ResultPath: null
-            Catch:
-              - ErrorEquals:
-                  - States.ALL
-                ResultPath: null
+            ResultSelector:
+              Payload.$: "$.Payload"
+            ResultPath: $.RenderFunction
+            Retry:
+              - ErrorEquals: [Lambda.TooManyRequestsException]
+                IntervalSeconds: 5
+                MaxAttempts: 10
+                BackoffRate: 2
+                MaxDelaySeconds: 60
+                JitterStrategy: FULL
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 2
+                MaxAttempts: 4
+            Next: RenderFunctionCurrent
+
+          RenderFunctionCurrent:
+            Type: Choice
+            Choices:
+              - And:
+                  - Variable: $.RenderFunction.Payload.ChunkRecordVersion
+                    IsPresent: true
+                  - Variable: $.RenderFunction.Payload.ChunkRecordVersion
+                    NumericEquals: 2
+                Next: CheckVideoWorker
+            Default: VideoWorkerOutdated
+
+          # An older worker's chunk records fail the map after its uploads, so its version is checked first.
+          CheckVideoWorker:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName:
+                !If [
+                  HasVideoFunction,
+                  !GetAtt VideoFunctionStack.Outputs.FunctionArn,
+                  !GetAtt RenderFunction.Arn,
+                ]
+              Payload:
+                Action: warm
+            ResultSelector:
+              Payload.$: "$.Payload"
+            ResultPath: $.VideoWorker
+            Retry:
+              - ErrorEquals: [Lambda.TooManyRequestsException]
+                IntervalSeconds: 5
+                MaxAttempts: 10
+                BackoffRate: 2
+                MaxDelaySeconds: 60
+                JitterStrategy: FULL
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 2
+                MaxAttempts: 4
+            Next: VideoWorkerCurrent
+
+          VideoWorkerCurrent:
+            Type: Choice
+            Choices:
+              - And:
+                  - Variable: $.VideoWorker.Payload.ChunkRecordVersion
+                    IsPresent: true
+                  - Variable: $.VideoWorker.Payload.ChunkRecordVersion
+                    NumericEquals: 2
                 Next: PlanV2
-            Next: PlanV2
+            Default: VideoWorkerOutdated
+
+          VideoWorkerOutdated:
+            Type: Fail
+            Error: VIDEO_WORKER_OUTDATED
+            Cause: "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release."
 
           UnsupportedPlanProtocol:
             Type: Fail
@@ -354,6 +416,7 @@ Resources:
                   - CHUNK_EXCEEDS_WORKER_TIMEOUT
                   - ChromeBinaryUnavailableError
                   - SITE_MANIFEST_INVALID
+                  - S3_KEY_TOO_LONG
                 MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]
                 IntervalSeconds: 5
@@ -443,11 +506,7 @@ Resources:
                               ChunkOutputS3Prefix.$: "$.ChunkOutputS3Prefix"
                               Format.$: "$.Format"
                           ResultSelector:
-                            ChunkS3Uri.$: "$.Payload.ChunkS3Uri"
-                            ChunkIndex.$: "$.Payload.ChunkIndex"
-                            Sha256.$: "$.Payload.Sha256"
-                            FramesEncoded.$: "$.Payload.FramesEncoded"
-                            DurationMs.$: "$.Payload.DurationMs"
+                            Payload.$: "$.Payload"
                           Retry:
                             - ErrorEquals:
                                 - FFMPEG_VERSION_MISMATCH
@@ -462,6 +521,7 @@ Resources:
                                 - PLAN_ARTIFACT_DIGEST_MISMATCH
                                 - ChromeBinaryUnavailableError
                                 - ImageMissingFromFrameError
+                                - CHUNK_RESULTS_MISMATCH
                               MaxAttempts: 0
                             - ErrorEquals: [Lambda.TooManyRequestsException]
                               IntervalSeconds: 5
@@ -474,7 +534,44 @@ Resources:
                               MaxAttempts: 4
                               BackoffRate: 2
                               MaxDelaySeconds: 60
+                          Next: ChunkRecordCurrent
+                        # A rollback or mid-run deploy can serve a chunk from a build the plan's check never saw.
+                        ChunkRecordCurrent:
+                          Type: Choice
+                          Choices:
+                            - And:
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  IsPresent: true
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  NumericEquals: 2
+                                - Variable: $.Payload.CaptureMode
+                                  IsPresent: true
+                              Next: ChunkRecord
+                            - And:
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  IsPresent: true
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  NumericEquals: 2
+                              Next: ChunkRecordWithoutMode
+                          Default: ChunkWorkerOutdated
+                        ChunkRecord:
+                          Type: Pass
+                          Parameters:
+                            ChunkIndex.$: "$.Payload.ChunkIndex"
+                            Attempt.$: "$.Payload.Attempt"
+                            CaptureMode.$: "$.Payload.CaptureMode"
+                            FramesEncoded.$: "$.Payload.FramesEncoded"
+                            DurationMs.$: "$.Payload.DurationMs"
+                            ChunkRecordVersion.$: "$.Payload.ChunkRecordVersion"
                           End: true
+                        ChunkRecordWithoutMode:
+                          Type: Fail
+                          Error: CHUNK_RESULTS_MISMATCH
+                          Cause: "A current chunk record names no capture mode, so its chunk can't be joined."
+                        ChunkWorkerOutdated:
+                          Type: Fail
+                          Error: VIDEO_WORKER_OUTDATED
+                          Cause: "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release."
                     End: true
               - StartAt: AudioNeeded
                 States:
@@ -527,6 +624,7 @@ Resources:
                           - CHUNK_EXCEEDS_WORKER_TIMEOUT
                           - ChromeBinaryUnavailableError
                           - SITE_MANIFEST_INVALID
+                          - S3_KEY_TOO_LONG
                         MaxAttempts: 0
                       - ErrorEquals: [Lambda.TooManyRequestsException]
                         IntervalSeconds: 5
@@ -557,7 +655,8 @@ Resources:
                 PlanV2ManifestS3Uri.$: "$.Plan.PlanV2ManifestS3Uri"
                 PlanV2ArtifactS3Prefix.$: "$.Plan.PlanV2ArtifactS3Prefix"
                 PlanHash.$: "$.Plan.PlanHash"
-                ChunkS3Uris.$: "$.Render.Chunks[*].ChunkS3Uri"
+                ChunkResults.$: "$.Render.Chunks"
+                ChunkOutputS3Prefix.$: "$.PlanOutputS3Prefix"
                 AudioS3Uri.$: "$.Render.Audio.AudioS3Uri"
                 OutputS3Uri.$: "$.OutputS3Uri"
                 Format.$: "$.Plan.Format"
@@ -577,6 +676,9 @@ Resources:
                   - PLAN_V2_INTEGRITY_UNRECOVERABLE
                   - PlanV2IntegrityError
                   - PLAN_ARTIFACT_DIGEST_MISMATCH
+                  - MixedCaptureModesError
+                  - CHUNK_RESULTS_MISMATCH
+                  - WORKFLOW_OUTDATED
                   - ChromeBinaryUnavailableError
                 MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]

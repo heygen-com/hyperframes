@@ -43,7 +43,13 @@ import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
-import { installRuntimeControlBridge, postRuntimeMessage, setRuntimeProtocolFps } from "./bridge";
+import {
+  installRuntimeControlBridge,
+  postPageStep,
+  postRuntimeMessage,
+  recordStartupFailure,
+  setRuntimeProtocolFps,
+} from "./bridge";
 import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
@@ -240,12 +246,7 @@ import type {
 } from "./types";
 import type { PlayerAPI } from "../core.types";
 import { parseFps } from "../fps";
-import {
-  recordBuildReadyRejection,
-  recordStartupError,
-  SCENE_CALLBACK_ERROR_PREFIX,
-  swallow,
-} from "./diagnostics";
+import { recordBuildReadyRejection, SCENE_CALLBACK_ERROR_PREFIX, swallow } from "./diagnostics";
 import { readTimelineDurationSeconds } from "./timelineDuration";
 import {
   CHANGE_DRIVEN_SERVICE_MIN_INTERVAL_MS,
@@ -4366,6 +4367,7 @@ export function initSandboxRuntimeModular(): void {
     (err) => {
       if (err instanceof BuildReadyRejection) {
         buildReadyRejectionMessage = recordBuildReadyRejection(err.key, err.reason);
+        postPageStep("startup-error");
         return;
       }
       swallow("runtime.init.buildReady", err);
@@ -5717,7 +5719,7 @@ export function initSandboxRuntimeModular(): void {
       postTimeline();
     } catch (err) {
       window.__renderReady = false;
-      recordStartupError(err);
+      recordStartupFailure(err);
       throw err;
     }
     postState(true);

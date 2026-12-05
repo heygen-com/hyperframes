@@ -148,7 +148,7 @@ export async function runLambdaLocalRender(
   const planResult: PlanLambdaResult = planResponse;
 
   // STEP B: render every chunk through the handler.
-  const chunkUris: string[] = [];
+  const chunkResults: RenderChunkLambdaResult[] = [];
   const chunks: LambdaLocalRenderResult["chunks"] = [];
   for (let i = 0; i < planResult.ChunkCount; i++) {
     const shared = {
@@ -169,7 +169,7 @@ export async function runLambdaLocalRender(
       throw new Error(`lambda-local: renderChunk action returned ${chunkResponse.Action}`);
     }
     const chunkResult: RenderChunkLambdaResult = chunkResponse;
-    chunkUris.push(chunkResult.ChunkS3Uri);
+    chunkResults.push(chunkResult);
     chunks.push({
       index: i,
       path: fakeS3Path(s3Root, chunkResult.ChunkS3Uri),
@@ -183,7 +183,7 @@ export async function runLambdaLocalRender(
   );
   const assembleShared = {
     Action: "assemble" as const,
-    ChunkS3Uris: chunkUris,
+    ChunkResults: chunkResults,
     AudioS3Uri: planResult.AudioS3Uri,
     OutputS3Uri: finalUri,
     Format: input.format,
