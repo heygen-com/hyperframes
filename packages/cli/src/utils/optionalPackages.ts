@@ -298,7 +298,12 @@ export function loadBesideCli(name: PinnedPackage, cliUrl = import.meta.url): un
 
 export function runNpm(args: string[], signal?: AbortSignal, cwd?: string): Promise<void> {
   const npm = buildNpmCommand(args);
-  const child = spawn(npm.command, npm.args, { stdio: ["ignore", "pipe", "pipe"], signal, cwd });
+  const child = spawn(npm.command, npm.args, {
+    stdio: ["ignore", "pipe", "pipe"],
+    signal,
+    cwd,
+    windowsHide: true,
+  });
   return new Promise((resolve, reject) => {
     let output = "";
     child.stdout.on("data", (chunk) => (output += chunk));

@@ -151,6 +151,7 @@ function assertPinnedCheckout(git: string): void {
     encoding: "utf-8",
     stdio: ["ignore", "pipe", "ignore"],
     timeout: 10_000,
+    windowsHide: true,
   }).trim();
   if (head === WHISPER_COMMIT) return;
   rmSync(BUILD_DIR, { recursive: true, force: true });
