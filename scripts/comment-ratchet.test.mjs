@@ -2,7 +2,7 @@
 // Each rule gets a test that fails when that rule alone is removed.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -193,8 +193,9 @@ test("only package source is graded, never tests or declarations", () => {
 });
 
 // Drives the entry point on a real two-commit repo, so the merge-base and diff wiring are tested.
-function runCli(t, base, head) {
-  const root = mkdtempSync(path.join(tmpdir(), "comment-ratchet-"));
+// `after` edits the checkout once the head is committed and may return the CLI to run; `args` go to it.
+function runCli(t, base, head, { after = () => {}, args = [], prefix = "comment-ratchet-" } = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), prefix));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (entries) => {
     for (const [rel, body] of Object.entries(entries)) {
@@ -212,9 +213,10 @@ function runCli(t, base, head) {
   for (const rel of Object.keys(base)) if (!(rel in head)) rmSync(path.join(root, rel));
   write(head);
   run("add", "-A");
-  run(...identity, "commit", "-qm", "head", "--no-gpg-sign");
+  run(...identity, "commit", "-qm", "head", "--no-gpg-sign", "--allow-empty");
+  const script = after({ root, write, run }) ?? RATCHET;
   const env = { ...process.env, COMMENT_CHECK_BASE: baseSha };
-  const cli = spawnSync(process.execPath, [RATCHET], { cwd: root, encoding: "utf8", env });
+  const cli = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8", env });
   return { status: cli.status, output: `${cli.stdout}${cli.stderr}` };
 }
 
@@ -292,4 +294,59 @@ test("the CLI fails a new package whose files are all heavy with comments", (t) 
   );
   assert.equal(status, 1, output);
   assert.match(output, /NEW file over its package's comment share: packages\/fresh\/src\/a\.ts/);
+});
+
+const OTHER = "packages/web/src/b.ts";
+const commented = `// why b is two\n${code}`;
+
+test("--staged ignores unstaged edits and deletions", (t) => {
+  const base = { [FILE]: code, [OTHER]: code };
+  const after = ({ root, write }) => {
+    write({ [FILE]: commented });
+    rmSync(path.join(root, OTHER));
+  };
+  assert.equal(
+    runCli(t, base, { ...base, [FILE]: `${code}export const d = 4;\n` }, { after }).status,
+    1,
+  );
+  const { status, output } = runCli(t, base, base, { after, args: ["--staged"] });
+  assert.equal(status, 0, output);
+});
+
+test("--staged fails a staged comment the working tree no longer has", (t) => {
+  const after = ({ write, run }) => {
+    write({ [FILE]: commented });
+    run("add", FILE);
+    write({ [FILE]: code });
+  };
+  const { status, output } = runCli(
+    t,
+    { [FILE]: code },
+    { [FILE]: code },
+    { after, args: ["--staged"] },
+  );
+  assert.equal(status, 1, output);
+  assert.match(output, /RAISED comment share: packages\/web\/src\/a\.ts/);
+});
+
+test("the CLI runs from a checkout path with spaces", (t) => {
+  const scripts = path.dirname(RATCHET);
+  const after = ({ root }) => {
+    mkdirSync(path.join(root, "scripts"));
+    for (const name of ["comment-ratchet.mjs", "check-comment-citations.mjs"])
+      copyFileSync(path.join(scripts, name), path.join(root, "scripts", name));
+    symlinkSync(path.join(scripts, "..", "node_modules"), path.join(root, "node_modules"));
+    return path.join(root, "scripts", "comment-ratchet.mjs");
+  };
+  const { status, output } = runCli(
+    t,
+    { [FILE]: code },
+    { [FILE]: commented },
+    {
+      after,
+      prefix: "comment ratchet ",
+    },
+  );
+  assert.equal(status, 1, output);
+  assert.match(output, /RAISED comment share/);
 });

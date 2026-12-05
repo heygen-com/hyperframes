@@ -4,8 +4,9 @@
 // may not gain a comment block over 12 lines. A new file may not open above its package's share.
 // Rules and reasons: CONTRIBUTING.md, "Comments". Line counting is owned by the citation checker.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { extname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { commentBlocks, generatedPaths } from "./check-comment-citations.mjs";
 
 const MAX_BLOCK_LINES = 12;
@@ -20,6 +21,35 @@ export const isSource = (path) =>
 const packageOf = (path) => path.split("/").slice(0, 2).join("/");
 
 const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 256e6 });
+
+// `--staged` (the pre-commit hook) grades the index, so unstaged edits never decide a commit.
+const STAGED = process.argv.includes("--staged");
+let index;
+function staged(file) {
+  if (!index) {
+    const paths = git(["ls-files", "packages"]).split("\n").filter(isSource);
+    const out = execFileSync("git", ["cat-file", "--batch"], {
+      input: paths.map((path) => `:${path}\n`).join(""),
+      maxBuffer: 256e6,
+    });
+    index = new Map();
+    let at = 0;
+    for (const path of paths) {
+      const eol = out.indexOf(10, at);
+      const [, type, size] = out.subarray(at, eol).toString().split(" ");
+      if (type !== "blob") {
+        at = eol + 1;
+        continue;
+      }
+      index.set(path, out.subarray(eol + 1, eol + 1 + Number(size)).toString("utf8"));
+      at = eol + 2 + Number(size);
+    }
+  }
+  const text = index.get(file);
+  if (text === undefined) throw new Error(`comment-ratchet: ${file} is not in the index`);
+  return text;
+}
+const read = (file) => (STAGED ? staged(file) : readFileSync(file, "utf8"));
 
 // `-M` names both paths of a rename, so a renamed file keeps its own history instead of being
 // graded as new.
@@ -106,7 +136,7 @@ function packageTotal(dir, isNew, generated) {
     .filter((file) => isSource(file) && !isNew.has(file) && !generated.has(file))
     .reduce(
       (sum, file) => {
-        const entry = measure(readFileSync(file, "utf8"), extname(file));
+        const entry = measure(read(file), extname(file));
         return { lines: sum.lines + entry.lines, comment: sum.comment + entry.comment };
       },
       { lines: 0, comment: 0 },
@@ -118,15 +148,17 @@ function packageShare(pkg, isNew, generated) {
   return share(own.lines > 0 ? own : packageTotal("packages", isNew, generated));
 }
 
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+// Real paths on both sides: a checkout path with spaces or a symlink must still run the CLI.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const ref = git(["merge-base", process.env.COMMENT_CHECK_BASE ?? "origin/main", "HEAD"]).trim();
   const generated = generatedPaths(
     process.cwd(),
     ref,
     git(["ls-files", "packages"]).split("\n").filter(Boolean),
   );
-  // Against the working tree, where contents are read from; in CI that is HEAD.
-  const changed = changedPaths(git(["diff", "--name-status", "-M", ref, "--", "packages"]))
+  // Against what is read: the working tree (HEAD in CI), or the index with --staged.
+  const against = STAGED ? ["--cached", ref] : [ref];
+  const changed = changedPaths(git(["diff", "--name-status", "-M", ...against, "--", "packages"]))
     .filter(({ status, to }) => status !== "D" && isSource(to) && !generated.has(to))
     .sort((a, b) => a.to.localeCompare(b.to));
 
@@ -135,7 +167,7 @@ if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
   const shares = new Map();
   const problems = [];
   for (const { to, onBase } of graded) {
-    const head = measure(readFileSync(to, "utf8"), extname(to));
+    const head = measure(read(to), extname(to));
     const pkg = packageOf(to);
     if (onBase === null && !shares.has(pkg)) shares.set(pkg, packageShare(pkg, isNew, generated));
     const base = onBase === null ? null : measure(onBase, extname(to));
