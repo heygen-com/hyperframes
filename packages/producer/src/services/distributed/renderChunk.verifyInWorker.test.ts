@@ -12,7 +12,7 @@ const stage = vi.hoisted(() => ({
     screenshot: boolean;
     verify: ((session: unknown) => Promise<void>) | undefined;
     prepare: ((session: unknown, worker: unknown) => Promise<void>) | undefined;
-    landed?: (frame: never) => void;
+    landed?: (frame: { index: number; path: string }) => void;
   }[],
   run: undefined as
     | undefined
@@ -33,7 +33,7 @@ vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
     observedModes?: { frame: (mode: string) => void };
     verifyFirstSession?: (session: unknown) => Promise<void>;
     prepareSession?: (session: unknown, worker: unknown) => Promise<void>;
-    onFrameLanded?: (frame: never) => void;
+    onFrameLanded?: (frame: { index: number; path: string }) => void;
   }) => {
     stage.calls.push({
       screenshot: input.plan.forceScreenshot,
@@ -188,7 +188,7 @@ it("a rejected setup is final for a multi-worker chunk only while none of its se
   expect(await outcome()).toMatchObject({ message: "setup rejected", code: undefined });
   // A pool that landed a frame passed setup, so the pool the same capture stage starts after it is not the first.
   stage.run = async () => {
-    stage.calls.at(-1)?.landed?.(undefined as never);
+    stage.calls.at(-1)?.landed?.({ index: 0, path: "frame_000000.jpg" });
     return rejected();
   };
   expect(await outcome()).toMatchObject({ message: "setup rejected", code: undefined });
