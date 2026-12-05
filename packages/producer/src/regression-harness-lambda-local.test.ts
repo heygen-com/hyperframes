@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GetObjectCommand, HeadObjectCommand, type S3Client } from "@aws-sdk/client-s3";
@@ -33,10 +34,19 @@ describe("lambda-local fake S3", () => {
     const head = await s3.send(new HeadObjectCommand({ ...target, ChecksumMode: "ENABLED" }));
     expect(head.ChecksumSHA256).toBe(Buffer.from(sha256, "hex").toString("base64"));
     const url = await getSignedUrl(s3, new GetObjectCommand(target), { expiresIn: 60 });
-    const ranged = await fetch(url, { headers: { Range: "bytes=4-9" } });
-    expect(ranged.status).toBe(206);
-    expect(await ranged.text()).toBe("456789");
-    const pastEnd = await fetch(url, { headers: { Range: "bytes=99-" } });
-    expect(pastEnd.status).toBe(416);
+    expect(await getRange(url, "bytes=4-9")).toEqual({ status: 206, body: "456789" });
+    expect((await getRange(url, "bytes=99-")).status).toBe(416);
   });
 });
+
+// The unit lane stubs fetch offline; node:http to a loopback address still answers.
+function getRange(url: string, range: string): Promise<{ status?: number; body: string }> {
+  return new Promise((done, fail) => {
+    get(url, { headers: { Range: range } }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => (body += chunk));
+      res.on("end", () => done({ status: res.statusCode, body }));
+    }).on("error", fail);
+  });
+}
