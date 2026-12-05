@@ -1536,9 +1536,6 @@ async function extractPlanVideos(c: PlanComposition, deferRangeExtraction: boole
   return extractResult;
 }
 
-/** Mutable so tests can substitute the frame-cost session; the plan always calls through it. */
-export const planDependencies = { measurePlanSecondsPerFrame };
-
 export async function buildLocalExecutionPlan(
   projectDir: string,
   config: DistributedRenderConfig,
@@ -1684,7 +1681,6 @@ export async function buildLocalExecutionPlan(
     height,
   });
   stageStarted = Date.now();
-  const timeFrames = planDependencies.measurePlanSecondsPerFrame;
   const [audioOutcome, overlapOutcome, frameCostOutcome] = await Promise.allSettled([
     separateAudio
       ? null
@@ -1701,7 +1697,7 @@ export async function buildLocalExecutionPlan(
       }
     })(),
     measureFrameCost
-      ? timeFrames({
+      ? measurePlanSecondsPerFrame({
           planDir,
           workDir,
           html: compiled.html,

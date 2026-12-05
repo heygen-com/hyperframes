@@ -18,7 +18,7 @@
  * available on the host — CI runs the real check inside `Dockerfile.test`.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
 import { effectiveChunkFrames } from "./chunkWeights.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -49,7 +49,7 @@ import { HOST_CHROME_FAILURE_PATTERNS } from "./__test_utils__/hostChromeFailure
 import { defaultLogger } from "../../logger.js";
 import { RenderQualityError } from "../renderOrchestrator.js";
 import { assemble } from "./assemble.js";
-import { plan, planDependencies } from "./plan.js";
+import { plan } from "./plan.js";
 import { materializePlanV2Target, planV2, readPlanV2Manifest } from "./planV2.js";
 import { resolvePlanAudioPath } from "./shared.js";
 import {
@@ -645,6 +645,7 @@ describe("renderChunk() — a setup the composition rejects", () => {
         "<script>window.__timelines = { root: { duration: () => 0.16667, time: () => 0, seek() {}, pause() {} } };</script>\n</body>",
       );
     expect(probed).not.toContain("data-duration");
+    const realFrameTiming = (await import("./planFrameCost.js")).measurePlanSecondsPerFrame;
 
     // Plans the composition with a frame-timing session whose setup rejects, and returns the code plan() throws.
     async function rejectedPlanCode(name: string, html: string): Promise<unknown> {
@@ -653,12 +654,13 @@ describe("renderChunk() — a setup the composition rejects", () => {
       mkdirSync(projectDir, { recursive: true });
       mkdirSync(outDir, { recursive: true });
       writeFileSync(join(projectDir, "index.html"), html, "utf-8");
-      const original = planDependencies.measurePlanSecondsPerFrame;
       let timed = 0;
-      planDependencies.measurePlanSecondsPerFrame = async () => {
-        timed++;
-        throw Object.assign(new Error("setup rejected"), { code: "COMPOSITION_SETUP_REJECTED" });
-      };
+      mock.module("./planFrameCost.js", () => ({
+        measurePlanSecondsPerFrame: async () => {
+          timed++;
+          throw Object.assign(new Error("setup rejected"), { code: "COMPOSITION_SETUP_REJECTED" });
+        },
+      }));
       try {
         await plan(
           projectDir,
@@ -671,7 +673,7 @@ describe("renderChunk() — a setup the composition rejects", () => {
         expect(timed).toBe(1);
         return (error as { code?: unknown }).code;
       } finally {
-        planDependencies.measurePlanSecondsPerFrame = original;
+        mock.module("./planFrameCost.js", () => ({ measurePlanSecondsPerFrame: realFrameTiming }));
       }
     }
 
