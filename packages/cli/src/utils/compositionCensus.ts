@@ -158,7 +158,7 @@ function detectGsap(doc: Document): boolean {
  * rather than risk OOMing linkedom on a hostile file.
  */
 export function buildCompositionCensus(html: string): CompositionCensus {
-  if (html.length > MAX_HTML_BYTES) return emptyCensus();
+  if (Buffer.byteLength(html, "utf8") > MAX_HTML_BYTES) return emptyCensus();
   const doc = parseHTML(html).document as unknown as Document;
 
   const count = (selector: string): number => doc.querySelectorAll(selector).length;
