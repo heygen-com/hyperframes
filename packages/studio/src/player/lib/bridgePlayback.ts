@@ -59,7 +59,6 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       firstErrorFrom: null,
     };
     mirrors.set(frame, mirror);
-    iframe.addEventListener("load", () => void (mirror!.loaded = true), { once: true });
   }
   mirror.iframe = iframe;
   return mirror;
@@ -67,7 +66,8 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
 
 /** Starts mirroring a preview frame Studio built; call it before the frame loads. */
 export function watchPreviewFrame(iframe: HTMLIFrameElement): void {
-  mirrorOf(iframe);
+  const mirror = mirrorOf(iframe);
+  if (mirror) iframe.addEventListener("load", () => void (mirror.loaded = true), { once: true });
 }
 
 /** The composition size a registered frame's runtime last posted. */
