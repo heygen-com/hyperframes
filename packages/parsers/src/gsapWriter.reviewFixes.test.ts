@@ -326,3 +326,38 @@ tl.to(".a", { x: 100, duration: 1, delay: 0.3 }, 0);`;
     expect(out).toContain("duration: 1");
   });
 });
+
+// ── #9438 — rebuilds keep methods and spreads as written ──
+
+describe("#9438 — vars rebuilds preserve methods and spreads", () => {
+  const METHOD = `var tl = gsap.timeline({ paused: true });
+tl.to(".a", { x: 100, duration: 1, onComplete() { return 1; } }, 0);`;
+
+  it("keeps a method in method form when another property changes", () => {
+    const id = parseGsapScriptAcornForWrite(METHOD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(METHOD, id, { properties: { x: 200 } });
+    expect(out).toContain("onComplete() { return 1; }");
+    expect(out).not.toContain("onComplete: ()");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a method in method form when converting to keyframes", () => {
+    const id = parseGsapScriptAcornForWrite(METHOD)?.located[0]?.id ?? "";
+    const out = convertToKeyframesFromScript(METHOD, id);
+    expect(out).toContain("keyframes:");
+    expect(out).toContain("onComplete() { return 1; }");
+    expect(out).not.toContain("onComplete: ()");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a spread on a replace-properties edit", () => {
+    const SPREAD = `var tl = gsap.timeline({ paused: true });
+const more = { opacity: 0.5 };
+tl.to(".a", { ...more, x: 100, duration: 1 }, 0);`;
+    const id = parseGsapScriptAcornForWrite(SPREAD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(SPREAD, id, { properties: { x: 200 } });
+    expect(out).toContain("...more");
+    expect(out).toContain("x: 200");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+});
