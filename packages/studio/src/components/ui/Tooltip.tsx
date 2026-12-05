@@ -15,6 +15,9 @@ import {
 import { cn } from "./cn";
 import { floatingMotion, POPUP_LAYER } from "./Menu";
 
+/** Default hover delay in ms before opening a tooltip. */
+export const TOOLTIP_HOVER_DELAY_MS = 400;
+
 interface TooltipProps {
   label: string;
   /** A single element, wrapped in a box-less span so a disabled one still gets hover. */
@@ -27,6 +30,12 @@ interface TooltipProps {
   lines?: number;
   /** A shortcut such as `keyHint(...)` returns, drawn as key chips after the label and read after it. */
   shortcut?: string;
+  /** Controlled open state. */
+  open?: boolean;
+  /** Controlled open-change handler (for example, dismissing on Escape). */
+  onOpenChange?: (open: boolean) => void;
+  /** External positioning anchor; skips the Trigger wrapper span so the child keeps its exact DOM parent. */
+  anchor?: Element | null | (() => Element | null);
 }
 
 /** Matches the old bubble's gap from its trigger, and its viewport margin. */
@@ -64,13 +73,16 @@ function ShortcutChips({ shortcut }: { shortcut: string }) {
 export function Tooltip({
   label,
   children,
-  delay = 400,
+  delay = TOOLTIP_HOVER_DELAY_MS,
   side = "top",
   disabled = false,
   lines,
   shortcut,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  anchor,
 }: TooltipProps) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
   const boxRef = useRef<HTMLSpanElement>(null);
   const tooltipId = useId();
   const text = lines ? (
@@ -83,17 +95,25 @@ export function Tooltip({
   ) : (
     label
   );
+  const useTrigger = anchor === undefined;
+  const open = controlledOpen ?? internalOpen;
+  const onOpenChange = controlledOnOpenChange ?? setInternalOpen;
+  const describedChild = cloneElement(children, {
+    "aria-describedby": open && !disabled ? tooltipId : children.props["aria-describedby"],
+  });
 
   return (
-    <BaseTooltip.Root open={open} onOpenChange={setOpen} disabled={disabled}>
-      <BaseTooltip.Trigger delay={delay} render={<span ref={boxRef} className="contents" />}>
-        {cloneElement(children, {
-          "aria-describedby": open && !disabled ? tooltipId : children.props["aria-describedby"],
-        })}
-      </BaseTooltip.Trigger>
+    <BaseTooltip.Root open={open} onOpenChange={onOpenChange} disabled={disabled}>
+      {useTrigger ? (
+        <BaseTooltip.Trigger delay={delay} render={<span ref={boxRef} className="contents" />}>
+          {describedChild}
+        </BaseTooltip.Trigger>
+      ) : (
+        describedChild
+      )}
       <BaseTooltip.Portal>
         <BaseTooltip.Positioner
-          anchor={() => boxRef.current?.firstElementChild ?? null}
+          anchor={anchor ?? (() => boxRef.current?.firstElementChild ?? null)}
           side={side}
           sideOffset={SIDE_OFFSET}
           collisionPadding={VIEWPORT_MARGIN}
