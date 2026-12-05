@@ -17,6 +17,7 @@
  */
 
 import type {
+  ChunkReceiptFields,
   DistributedFormat,
   SerializableDistributedRenderConfig,
 } from "@hyperframes/producer/distributed";
@@ -168,13 +169,8 @@ export interface AudioLambdaResult {
 }
 
 /** A current chunk's receipt: `renderChunk` returns one and assemble takes them back in `ChunkResults`. */
-export interface ChunkReceipt {
+export interface ChunkReceipt extends ChunkReceiptFields {
   ChunkS3Uri?: string;
-  ChunkIndex?: number;
-  Attempt?: string;
-  /** Effective engine mode after browser probing. */
-  CaptureMode: "beginframe" | "screenshot" | "drawelement";
-  ChunkRecordVersion: number;
 }
 
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes per §2.4. */

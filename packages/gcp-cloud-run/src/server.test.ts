@@ -604,6 +604,64 @@ describe("createApp HTTP mapping", () => {
     expect(gcs.ops).toEqual([]);
   });
 
+  const assembleRequest = (gcs: FakeGcs, fields: Record<string, unknown>) =>
+    createApp(depsWith(gcs)).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+        PlanHash: PLAN_HASH,
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+        ...fields,
+      }),
+    });
+  const receipt = (ChunkIndex: number, more: Record<string, unknown> = {}) => ({
+    ChunkIndex,
+    Attempt: "AbCdEf",
+    CaptureMode: "beginframe",
+    ChunkRecordVersion: CHUNK_RECORD_VERSION,
+    ...more,
+  });
+
+  it("assembles from the full receipts renderChunk returns, without a chunk prefix", async () => {
+    const gcs = new FakeGcs();
+    const ChunkResults = [0, 1].map((i) =>
+      receipt(i, { ChunkGcsUri: `gs://b/renders/r1/chunks/000${i}-AbCdEf.mp4` }),
+    );
+    const res = await assembleRequest(gcs, { ChunkResults });
+    expect(await res.json()).not.toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+  });
+
+  it.each([
+    [
+      "two receipts naming one object",
+      {
+        ChunkResults: [0, 1].map((i) =>
+          receipt(i, { ChunkGcsUri: "gs://b/renders/r1/chunks/0000-AbCdEf.mp4" }),
+        ),
+      },
+    ],
+    ["a chunk URI list that is a string as long as the list", { ChunkGcsUris: "ab" }],
+    ["a numeric prefix", { ChunkOutputGcsPrefix: 7 }],
+    ["a capture mode list that is a string as long as the list", { ChunkCaptureModes: "ab" }],
+    ["a numeric attempt", { ChunkResults: [receipt(0, { Attempt: 123 }), receipt(1)] }],
+  ])("refuses %s with a typed 400, never a crash", async (_label, fields) => {
+    const gcs = new FakeGcs();
+    const res = await assembleRequest(gcs, {
+      ChunkResults: [receipt(0), receipt(1)],
+      ChunkOutputGcsPrefix: "gs://b/renders/r1",
+      ...fields,
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+    expect(gcs.ops).toEqual([]);
+  });
+
   it("refuses a malformed chunk record collection with a typed 400, never a crash", async () => {
     for (const ChunkResults of [[null], "chunks", {}]) {
       const gcs = new FakeGcs();

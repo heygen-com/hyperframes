@@ -266,6 +266,7 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
       "ChromeBinaryUnavailableError",
       "ImageMissingFromFrameError",
+      "CHUNK_RESULTS_MISMATCH",
     ];
     const NON_RETRYABLE_ASSEMBLE = [
       "FFMPEG_VERSION_MISMATCH",

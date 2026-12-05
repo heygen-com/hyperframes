@@ -269,11 +269,13 @@ function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): Plan
   }
   const chunks = JSON.parse(readFileSync(chunksJsonPath, "utf-8")) as ChunkSliceJson[];
   if (chunkPaths.length !== chunks.length) {
-    throw new Error(
+    const error = new Error(
       `[assemble] chunkPaths length (${chunkPaths.length}) does not match ` +
         `chunks.json length (${chunks.length}). Adapters must pass one path ` +
         `per chunk, ordered by index.`,
     );
+    error.name = "CHUNK_RESULTS_MISMATCH";
+    throw error;
   }
   for (const [index, entry] of chunkPaths.entries()) {
     if (typeof entry !== "string" && entry.length === 0) {

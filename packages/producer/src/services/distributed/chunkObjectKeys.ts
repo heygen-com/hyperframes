@@ -56,57 +56,80 @@ export function assertPrefixFitsObjectKeys(
   throw error;
 }
 
-/** What assemble needs from one chunk's result: where its attempt wrote, or the object itself. */
-export interface ChunkRecord {
+/** The fields of a current chunk receipt every provider shares; each adds its own object-URI field. */
+export interface ChunkReceiptFields {
   ChunkIndex?: number;
   Attempt?: string;
-  ObjectUri?: string;
-  ChunkRecordVersion?: number;
-  CaptureMode?: string | null;
+  /** Effective engine mode after browser probing. */
+  CaptureMode: CaptureMode;
+  ChunkRecordVersion: number;
 }
 
 export function isCaptureMode(value: unknown): value is CaptureMode {
   return value === "beginframe" || value === "screenshot" || value === "drawelement";
 }
 
-/**
- * The objects chunk records name, in order. CHUNK_RESULTS_MISMATCH: a record out of order, naming no object or
- * mode, from another chunk record version, or disagreeing with URIs the caller also sent.
- */
-export function chunkRecordUris(
-  records: readonly ChunkRecord[],
-  given: readonly string[] | undefined,
-  prefix: string | undefined,
-  format: DistributedFormat,
-): string[] {
-  const named = records.map((record, index) => {
-    if (record.ChunkRecordVersion !== CHUNK_RECORD_VERSION) return undefined;
-    if (!isCaptureMode(record.CaptureMode)) return undefined;
-    if (record.ChunkIndex !== undefined && record.ChunkIndex !== index) return undefined;
-    if (record.ObjectUri) return record.ObjectUri;
-    if (!prefix || !record.Attempt || !/^[\w-]+$/.test(record.Attempt)) return undefined;
-    return chunkObjectUri(prefix, index, record.Attempt, format);
-  });
-  const agrees =
-    !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
-  if (agrees && named.every((uri): uri is string => typeof uri === "string")) return named;
-  throw chunkResultsMismatch();
+const isString = (value: unknown): value is string => typeof value === "string";
+
+/** A current receipt for chunk `index`: version, mode, index and attempt all typed and in place. */
+function isCurrentReceipt(r: Record<string, unknown>, index: number): boolean {
+  const attemptOk = r.Attempt === undefined || (isString(r.Attempt) && /^[\w-]+$/.test(r.Attempt));
+  const indexOk = r.ChunkIndex === undefined || r.ChunkIndex === index;
+  return (
+    r.ChunkRecordVersion === CHUNK_RECORD_VERSION &&
+    isCaptureMode(r.CaptureMode) &&
+    indexOk &&
+    attemptOk
+  );
 }
 
-/** An assemble request's chunk records; a request without them comes from a workflow older than its workers. */
-export function requireChunkRecords<T extends object>(
-  records: readonly T[] | undefined,
-): readonly T[] {
-  if (Array.isArray(records)) {
-    if (records.every((record) => typeof record === "object" && record !== null)) return records;
+type ReceiptLocator = { uriField: string; prefix?: string; format: DistributedFormat };
+
+const derivedUri = (r: Record<string, unknown>, index: number, locator: ReceiptLocator) =>
+  locator.prefix !== undefined && isString(r.Attempt)
+    ? chunkObjectUri(locator.prefix, index, r.Attempt, locator.format)
+    : undefined;
+
+/** One receipt's object: its own URI, else the one its attempt names under the prefix; both must agree. */
+function receiptUri(receipt: unknown, index: number, locator: ReceiptLocator): string | undefined {
+  if (typeof receipt !== "object" || receipt === null) return undefined;
+  const r = receipt as Record<string, unknown>;
+  if (!isCurrentReceipt(r, index)) return undefined;
+  const derived = derivedUri(r, index, locator);
+  const own = r[locator.uriField];
+  if (own === undefined) return derived;
+  return isString(own) && own !== "" && (derived ?? own) === own ? own : undefined;
+}
+
+/**
+ * The one check of an assemble request's receipts: one current receipt per chunk, in order, each naming an object
+ * no other names, every locator typed. Else CHUNK_RESULTS_MISMATCH; no receipts at all means an outdated workflow.
+ */
+export function chunkReceiptUris(request: {
+  receipts: unknown;
+  uriField: string;
+  given: unknown;
+  prefix: unknown;
+  format: DistributedFormat;
+}): string[] {
+  if (request.receipts === undefined) {
+    const error = new Error(
+      "assemble got chunk URIs without chunk records: redeploy the workflow with the workers",
+    );
+    error.name = "WORKFLOW_OUTDATED";
+    throw error;
+  }
+  const { receipts, given, prefix } = request;
+  const typedGiven = given === undefined || (Array.isArray(given) && given.every(isString));
+  if (!Array.isArray(receipts) || !typedGiven || (prefix !== undefined && !isString(prefix))) {
     throw chunkResultsMismatch();
   }
-  if (records !== undefined) throw chunkResultsMismatch();
-  const error = new Error(
-    "assemble got chunk URIs without chunk records: redeploy the workflow with the workers",
-  );
-  error.name = "WORKFLOW_OUTDATED";
-  throw error;
+  const locator = { uriField: request.uriField, prefix, format: request.format };
+  const named = receipts.map((receipt, index) => receiptUri(receipt, index, locator));
+  const agrees =
+    !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
+  if (agrees && named.every(isString) && new Set(named).size === named.length) return named;
+  throw chunkResultsMismatch();
 }
 
 /** A receipt's capture mode; a chunk whose renderer observed none can't be joined, so it is refused here. */

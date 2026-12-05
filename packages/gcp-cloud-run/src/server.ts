@@ -29,11 +29,10 @@ import {
   assertPrefixFitsObjectKeys,
   CHUNK_RECORD_VERSION,
   chunkObjectUri,
-  chunkRecordUris,
+  chunkReceiptUris,
   chunkResultsMismatch,
   newChunkAttempt,
   receiptCaptureMode,
-  requireChunkRecords,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -208,22 +207,22 @@ type HandlerEvent = PlanEvent | RenderChunkEvent | ResolvedAssembleEvent;
 
 function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): HandlerEvent {
   if (event.Action !== "assemble") return event;
-  const records = requireChunkRecords(event.ChunkResults);
-  const modes = records.map((chunk) => chunk.CaptureMode ?? null);
-  const given = event.ChunkCaptureModes;
-  if (given && (given.length !== modes.length || given.some((mode, i) => mode !== modes[i]))) {
-    throw chunkResultsMismatch();
-  }
-  return {
-    ...event,
-    ChunkGcsUris: chunkRecordUris(
-      records,
-      event.ChunkGcsUris,
-      event.ChunkOutputGcsPrefix,
-      event.Format,
-    ),
-    ChunkCaptureModes: modes,
-  };
+  const ChunkGcsUris = chunkReceiptUris({
+    receipts: event.ChunkResults,
+    uriField: "ChunkGcsUri",
+    given: event.ChunkGcsUris,
+    prefix: event.ChunkOutputGcsPrefix,
+    format: event.Format,
+  });
+  const modes = event.ChunkResults.map((chunk) => chunk.CaptureMode);
+  const given: unknown = event.ChunkCaptureModes;
+  const agrees =
+    given === undefined ||
+    (Array.isArray(given) &&
+      given.length === modes.length &&
+      given.every((m, i) => m === modes[i]));
+  if (!agrees) throw chunkResultsMismatch();
+  return { ...event, ChunkGcsUris, ChunkCaptureModes: modes };
 }
 
 export function unwrapEvent(event: CloudRunEvent): PlanEvent | RenderChunkEvent | AssembleEvent {

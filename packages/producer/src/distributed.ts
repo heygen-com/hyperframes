@@ -187,12 +187,11 @@ export {
   audioObjectUri,
   CHUNK_RECORD_VERSION,
   chunkObjectUri,
-  chunkRecordUris,
+  chunkReceiptUris,
   chunkResultsMismatch,
-  type ChunkRecord,
+  type ChunkReceiptFields,
   newChunkAttempt,
   receiptCaptureMode,
-  requireChunkRecords,
 } from "./services/distributed/chunkObjectKeys.js";
 
 // ── Plan-time shared types from `freezePlan` ───────────────────────────────

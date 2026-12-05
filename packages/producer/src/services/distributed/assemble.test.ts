@@ -1398,7 +1398,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it("rejects when chunkPaths.length does not match chunks.json length", async () => {
+  it("rejects, as a chunk results mismatch, chunk paths that don't cover every planned chunk", async () => {
     const chunks: ChunkSliceJson[] = [
       { index: 0, startFrame: 0, endFrame: 5 },
       { index: 1, startFrame: 5, endFrame: 10 },
@@ -1412,6 +1412,7 @@ describe("assemble()", () => {
     }
     expect(caught).toBeDefined();
     expect((caught as Error).message).toContain("does not match");
+    expect((caught as Error).name).toBe("CHUNK_RESULTS_MISMATCH");
   });
 
   it("rejects a planDir missing plan.json", async () => {

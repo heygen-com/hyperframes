@@ -23,6 +23,7 @@
  */
 
 import type {
+  ChunkReceiptFields,
   DistributedFormat,
   SerializableDistributedRenderConfig,
 } from "@hyperframes/producer/distributed";
@@ -150,12 +151,8 @@ export type PlanV2ResultBody = PlanResultBody;
 
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes. */
 /** A current chunk's receipt: `renderChunk` returns one and assemble takes them back in `ChunkResults`. */
-export interface ChunkReceipt {
-  ChunkIndex?: number;
-  Attempt?: string;
-  /** Effective engine mode after browser probing. */
-  CaptureMode: "beginframe" | "screenshot" | "drawelement";
-  ChunkRecordVersion: number;
+export interface ChunkReceipt extends ChunkReceiptFields {
+  ChunkGcsUri?: string;
 }
 
 export interface RenderChunkResultBody extends ChunkReceipt {

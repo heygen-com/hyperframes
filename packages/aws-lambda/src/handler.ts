@@ -23,10 +23,9 @@ import {
   audioObjectUri,
   CHUNK_RECORD_VERSION,
   chunkObjectUri,
-  chunkRecordUris,
+  chunkReceiptUris,
   newChunkAttempt,
   receiptCaptureMode,
-  requireChunkRecords,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
@@ -223,18 +222,16 @@ function withChunkUris(
   event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
 ): HandlerEvent {
   if (event.Action !== "assemble") return event;
-  const records = requireChunkRecords(event.ChunkResults).map((chunk) => ({
-    ...chunk,
-    ObjectUri: chunk.ChunkS3Uri,
-  }));
+  const ChunkS3Uris = chunkReceiptUris({
+    receipts: event.ChunkResults,
+    uriField: "ChunkS3Uri",
+    given: event.ChunkS3Uris,
+    prefix: event.ChunkOutputS3Prefix,
+    format: event.Format,
+  });
   return {
     ...event,
-    ChunkS3Uris: chunkRecordUris(
-      records,
-      event.ChunkS3Uris,
-      event.ChunkOutputS3Prefix,
-      event.Format,
-    ),
+    ChunkS3Uris,
   };
 }
 

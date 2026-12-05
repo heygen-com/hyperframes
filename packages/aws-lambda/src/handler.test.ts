@@ -966,6 +966,69 @@ describe("handler dispatch", () => {
     expect(s3.ops.length).toBe(opsBefore);
   });
 
+  it("refuses, without reading a chunk, two receipts that name the same chunk object", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const first = {
+      ChunkS3Uri: "s3://bucket/renders/f/chunks/0000-a1.mp4",
+      CaptureMode: "beginframe" as const,
+    };
+    await expect(assemble(undefined, null, [first, first])).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses a receipt whose own object differs from the one its index and attempt name", async () => {
+    const { assemble } = await planStitched(2);
+    const receipts = [
+      {
+        ChunkIndex: 0,
+        Attempt: "AbCdEf",
+        ChunkS3Uri: "s3://bucket/renders/f/chunks/0001-AbCdEf.mp4",
+      },
+      { ChunkIndex: 1, Attempt: "Gh-_12" },
+    ].map((receipt) => ({ ...receipt, CaptureMode: "beginframe" as const }));
+    await expect(
+      assemble(undefined, null, receipts, "s3://bucket/renders/f/"),
+    ).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+  });
+
+  it.each([
+    ["a chunk URI list that is a string as long as the list", { ChunkS3Uris: "ab" }],
+    ["a numeric prefix", { ChunkOutputS3Prefix: 7 }],
+    ["a numeric attempt", { attempt: 123 }],
+  ])("refuses %s as a mismatch, never a TypeError", async (_label, shape) => {
+    const { planned, deps, assembleMock } = await planStitched(2);
+    const { attempt = "AbCdEf", ...fields } = shape as { attempt?: unknown } & Record<
+      string,
+      unknown
+    >;
+    const receipts = [0, 1].map((ChunkIndex) => ({
+      ChunkIndex,
+      Attempt: attempt,
+      CaptureMode: "beginframe",
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
+    }));
+    const request = {
+      Action: "assemble",
+      PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+      PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+      PlanHash: planned.PlanHash,
+      ChunkResults: receipts,
+      ChunkOutputS3Prefix: "s3://bucket/renders/f/",
+      AudioS3Uri: null,
+      OutputS3Uri: "s3://bucket/renders/f/output.mp4",
+      Format: "mp4",
+      ...fields,
+    } as unknown as AssembleEvent;
+    await expect(handler(request, deps)).rejects.toMatchObject({ name: "CHUNK_RESULTS_MISMATCH" });
+    expect(assembleMock).not.toHaveBeenCalled();
+  });
+
   it("refuses a malformed chunk record collection as a mismatch, never a TypeError", async () => {
     const { s3, assembleMock, planned, deps } = await planStitched(2);
     const opsBefore = s3.ops.length;

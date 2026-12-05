@@ -712,6 +712,14 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
+  it("stops retrying a chunk whose receipt can't be joined, in CDK and SAM", () => {
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const chunkErrors = new Set<string>();
+      collectNonRetryableErrors(getV2TaskStates(definition).RenderChunkV2, chunkErrors);
+      expect(chunkErrors.has("CHUNK_RESULTS_MISMATCH")).toBe(true);
+    }
+  });
+
   it("stops retrying an assemble whose chunk records disagree or are missing, and a plan whose keys would pass S3's limit, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       const v2 = getV2TaskStates(definition);
