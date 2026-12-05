@@ -89,6 +89,14 @@ describe("buildCompositionCensus", () => {
     expect(c.structuralAttributes.dataCompositionSrc).toBe(true);
   });
 
+  it("detects filter, transform, and mask in minified <style> rules", () => {
+    const html = `<html><head><style>.box{color:red;filter:blur(4px);transform:translateX(2px);mask:url(mask.svg)}</style></head><body><div class="box"></div></body></html>`;
+    const c = buildCompositionCensus(html);
+    expect(c.structuralAttributes.filter).toBe(true);
+    expect(c.structuralAttributes.transform).toBe(true);
+    expect(c.structuralAttributes.mask).toBe(true);
+  });
+
   it("reports absent attributes as false on minimal HTML", () => {
     const c = buildCompositionCensus(MINIMAL_HTML);
     expect(c.structuralAttributes.clipPath).toBe(false);
