@@ -41,14 +41,46 @@ it("loads the page under the project's frame token, where the files it names loa
   expect(fetchFrameToken).toHaveBeenCalledWith("/api/projects/demo/frame-token");
 });
 
-it("shows no page when the server gives no token by the deadline", async () => {
+// fails without the fix: with no token by the deadline the page stayed blank, with nothing to try again.
+it("shows the failed load with Retry preview when no token comes by the deadline, and Retry loads the page", async () => {
   vi.useFakeTimers();
   try {
     fetchFrameToken.mockResolvedValue(null);
     await shown("/api/projects/demo/preview/storyboard.html");
     await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
-    expect(fetchFrameToken.mock.calls.length).toBeGreaterThan(1);
     expect(document.querySelector("iframe")).toBeNull();
+    const retry = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Retry preview",
+    );
+    if (!retry) throw new Error("retry action did not render");
+
+    fetchFrameToken.mockResolvedValue(TOKEN);
+    act(() => retry.click());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(document.querySelector("iframe")?.getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${TOKEN}/storyboard.html`,
+    );
+    expect(document.querySelector('[data-testid="composition-preview-error"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a closed page kept asking for its token until the deadline.
+it("stops asking for the token once the page is closed", async () => {
+  vi.useFakeTimers();
+  try {
+    fetchFrameToken.mockResolvedValue(null);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<PageAsWritten url="/api/projects/demo/preview/a.html" />));
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    const asked = fetchFrameToken.mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+    act(() => root.unmount());
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    expect(fetchFrameToken).toHaveBeenCalledTimes(asked);
   } finally {
     vi.useRealTimers();
   }

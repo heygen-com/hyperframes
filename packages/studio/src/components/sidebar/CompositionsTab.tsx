@@ -174,7 +174,7 @@ function CompCard({
     setLivePreviewLoaded(false);
   };
   const name = comp.replace(/^compositions\//, "").replace(/\.html$/, "");
-  const frameSrc = useFrameTokenedSrc(compositionPreviewUrl(projectId, comp), hovered);
+  const { src: frameSrc } = useFrameTokenedSrc(compositionPreviewUrl(projectId, comp), hovered);
   const thumbnailUrl = compositionCardThumbnailUrl(projectId, comp, contentRevision);
   const [thumbnailBox, nearViewport] = useNearViewport<HTMLDivElement>();
   const timelineSessionEpoch = usePlayerStore((state) => state.timelineSessionEpoch);

@@ -4,6 +4,7 @@ import { installAcceleratedCanvasTracker } from "@hyperframes/core/page-motion-b
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { HyperframesLoader } from "../../components/ui";
+import { PreviewFailed } from "./PreviewFailed";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
 import {
@@ -17,6 +18,7 @@ import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import {
   type DocumentTicket,
+  documentTicketMissing,
   fetchDocumentTicket,
   previewUnderFrameToken,
   underCurrentFrameToken,
@@ -205,11 +207,16 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       let replacement: (() => void) | null = null;
 
       const opaque = host.sandboxOrigin === "opaque";
+      const reads = new AbortController();
+      const ticketMissing = (src: string, ticket: DocumentTicket | null) =>
+        opaque && documentTicketMissing(src, ticket);
 
       const swap = staleTokenSwap(() => canceled);
       const plainSrc = previewPath(previewSource);
-      const source = opaque ? previewUnderFrameToken(plainSrc, swap.onStale) : plainSrc;
-      const ticketed = opaque ? fetchDocumentTicket(previewSource) : null;
+      const source = opaque
+        ? previewUnderFrameToken(plainSrc, swap.onStale, reads.signal)
+        : plainSrc;
+      const ticketed = opaque ? fetchDocumentTicket(previewSource, reads.signal) : null;
 
       void Promise.all([loadPlayerModule(), source, ticketed]).then((opened) => {
         const [, primed, firstTicket] = opened;
@@ -219,8 +226,9 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         let remounts = 0;
         const remount = async (src: string, retrying = false) => {
           const asked = ++remounts;
-          const ticket = opaque ? await fetchDocumentTicket(src) : null;
+          const ticket = opaque ? await fetchDocumentTicket(src, reads.signal) : null;
           if (canceled || asked !== remounts) return;
+          if (ticketMissing(src, ticket)) return failPreview(DEFAULT_PREVIEW_ERROR);
           replacement?.();
           replacement = null;
           const retired = { iframe: shownIframe, unmount: cleanup };
@@ -246,7 +254,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
             void remount(retryUrl.pathname + retryUrl.search, true);
           };
-          const askAgain = () => underCurrentFrameToken(swap.src(primed) ?? plainSrc);
+          const askAgain = () => underCurrentFrameToken(swap.src(primed) ?? plainSrc, reads.signal);
           swap.retry(primed, load, opaque ? askAgain : undefined);
         };
         retryPreviewRef.current = retryPreview;
@@ -405,13 +413,14 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           return unmount;
         };
         const shown = swap.src(primed);
-        if (shown === null) failPreview(DEFAULT_PREVIEW_ERROR);
+        if (shown === null || ticketMissing(shown, firstTicket)) failPreview(DEFAULT_PREVIEW_ERROR);
         else cleanup = mount(shown, firstTicket, false);
         swap.show((fresh) => void remount(fresh));
       });
 
       return () => {
         canceled = true;
+        reads.abort();
         retryPreviewRef.current = null;
         replacement?.();
         replacement = null;
@@ -569,23 +578,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           </div>
         )}
         {previewError && (
-          <div
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/90 px-6 text-center"
-            data-hyperframes-ignore=""
-            data-testid="composition-preview-error"
-          >
-            <div className="max-w-sm">
-              <p className="text-sm font-semibold text-white">Preview failed to load</p>
-              <p className="mt-1 text-xs text-neutral-400">{previewError}</p>
-              <button
-                type="button"
-                className="mt-4 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
-                onClick={() => retryPreviewRef.current?.()}
-              >
-                Retry preview
-              </button>
-            </div>
-          </div>
+          <PreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
         )}
       </div>
     );

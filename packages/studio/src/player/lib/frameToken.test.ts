@@ -91,3 +91,36 @@ it("gives up on a token lookup that never answers at the deadline, and hands bac
     vi.useRealTimers();
   }
 });
+
+const answerInTurn = (tokens: unknown[]) =>
+  vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(
+      async () => ({ ok: true, json: async () => ({ token: tokens.shift() }) }) as Response,
+    );
+
+// fails without the fix: an empty token in a 200 answer ended the lookup, though the next answer had a usable one.
+it("asks again past an answer without a usable token, and loads under the next one that is", async () => {
+  vi.useFakeTimers();
+  try {
+    answerInTurn(["", "short", CURRENT]);
+    const loaded = previewUnderFrameToken("/api/projects/demo/preview");
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await expect(loaded).resolves.toBe(`/api/projects/demo/preview/~${CURRENT}`);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a token outside the server's 43-character form went into the preview address.
+it("never puts a token outside the server's form into the address", async () => {
+  vi.useFakeTimers();
+  try {
+    answerInTurn(Array.from({ length: 10 }, () => "not/a token"));
+    const loaded = previewUnderFrameToken("/api/projects/demo/preview");
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await expect(loaded).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

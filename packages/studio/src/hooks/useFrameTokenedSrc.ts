@@ -1,17 +1,25 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { underCurrentFrameToken } from "../player/lib/frameToken";
 
-/** `url` under its project's current frame token once that comes; null until then, or when none comes. */
-export function useFrameTokenedSrc(url: string, wanted = true): string | null {
-  const [src, setSrc] = useState<string | null>(null);
+type FrameTokenedSrc = { src: string | null; failed: boolean };
+const WAITING: FrameTokenedSrc = { src: null, failed: false };
+
+/** `url` under its project's current frame token once that comes; failed when none came by the deadline. */
+export function useFrameTokenedSrc(
+  url: string,
+  wanted = true,
+): FrameTokenedSrc & { retry: () => void } {
+  const [state, setState] = useState(WAITING);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    setSrc(null);
+    setState(WAITING);
     if (!wanted) return;
-    let live = true;
-    void underCurrentFrameToken(url).then((under) => live && setSrc(under));
-    return () => {
-      live = false;
-    };
-  }, [url, wanted]);
-  return src;
+    const reads = new AbortController();
+    void underCurrentFrameToken(url, reads.signal).then((src) => {
+      if (!reads.signal.aborted) setState({ src, failed: src === null });
+    });
+    return () => reads.abort();
+  }, [url, wanted, attempt]);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return { ...state, retry };
 }
