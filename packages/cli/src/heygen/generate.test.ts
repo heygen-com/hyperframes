@@ -1754,6 +1754,20 @@ describe("pickVoice", () => {
     expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
   });
 
+  // fails without the fix: the pick was read from the folder of the nearest index.html, not the named project.
+  it("reads back the voice kept in the project the command names, past an index.html nearer the output", async () => {
+    heygen();
+    const dir = fresh();
+    mkdirSync(join(dir, "scene"));
+    writeFileSync(join(dir, "scene/index.html"), "<html></html>");
+    const atRoot = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(atRoot)).name).toBe("Lin");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const nested = { ...atRoot, out: join(dir, "scene/b.mp3"), project: dir };
+    expect((await pickVoice(nested)).picked).toContain("picked earlier for --voice Chinese");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
   it("writes no pick with keep: false (--plan), and reads one already kept", async () => {
     heygen();
     const dir = fresh();

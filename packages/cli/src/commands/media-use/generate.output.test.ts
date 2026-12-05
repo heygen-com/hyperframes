@@ -54,3 +54,24 @@ it("hands generate the project it checked --out against, past an index.html plan
 
   expect(requests.map((request) => request.project)).toEqual([dir]);
 });
+
+// fails without the fix: run from no project, the current folder was handed over and the output project skipped.
+it("hands generate no project when run from outside one, so the output's own project is found", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-generate-cmd-")));
+  mkdirSync(join(dir, "my-film/assets"), { recursive: true });
+  writeFileSync(join(dir, "my-film/index.html"), "<html></html>");
+  vi.spyOn(process, "cwd").mockReturnValue(dir);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  requests.length = 0;
+  const args = {
+    type: "image",
+    prompt: "a cup",
+    out: "my-film/assets/cup.png",
+    "max-credits": "500",
+  };
+
+  await generate.run!({ args, rawArgs: [] } as never);
+
+  expect(requests.map((request) => request.project)).toEqual([undefined]);
+});

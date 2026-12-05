@@ -866,15 +866,17 @@ function knownLanguage(spelled: string): string | undefined {
   return coded ?? namesOfLanguages().get(text.toLowerCase());
 }
 
-export function checkOutInside(out: string, cwd = process.cwd()): string {
-  const root = projectOf(cwd) ?? resolve(cwd);
+/** The project --out was checked against; undefined outside any project, so generate finds one from the output. */
+export function checkOutInside(out: string, cwd = process.cwd()): string | undefined {
+  const project = projectOf(cwd) ?? undefined;
+  const root = project ?? resolve(cwd);
   const rel = relative(root, resolve(cwd, out));
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
     throw new Fix(
       `--out ${out} is outside the project (${root}); nothing was made`,
       `--out assets/<name>${extname(out) || ".<ext>"}, a path inside the project`,
     );
-  return root;
+  return project;
 }
 
 /** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
