@@ -63,7 +63,6 @@ export const GENERATE_TYPES: readonly GenerateType[] = [
 export interface GenerateRequest {
   type: GenerateType;
   out: string;
-  /** The project `--out` was checked against; its credit limit, ledger and kept voice picks are read there. */
   project?: string;
   prompt?: string;
   /** image: pictures the result is edited from or styled after. video: the person or things to keep in the shot. */
@@ -867,7 +866,6 @@ function knownLanguage(spelled: string): string | undefined {
   return coded ?? namesOfLanguages().get(text.toLowerCase());
 }
 
-/** Refuses an `--out` outside the project run from `cwd`, and returns that project. */
 export function checkOutInside(out: string, cwd = process.cwd()): string {
   const root = projectOf(cwd) ?? resolve(cwd);
   const rel = relative(root, resolve(cwd, out));
