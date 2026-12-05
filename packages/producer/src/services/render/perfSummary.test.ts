@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  ObservedCaptureModes,
   buildRenderPerfSummary,
   capturedBeyondViewport,
   roundDb,
-  withCapturedBeyondViewport,
+  observedCaptureMode,
+  withObservedCapture,
 } from "./perfSummary.js";
-import type { CapturePerfSummary } from "@hyperframes/engine";
+import { CaptureFailure, type CapturePerfSummary } from "@hyperframes/engine";
 import type { RenderJob } from "../renderOrchestrator.js";
 
 describe("roundDb", () => {
@@ -82,6 +84,35 @@ describe("buildRenderPerfSummary drawElement gate reason", () => {
   });
 });
 
+describe("observedCaptureMode with launch modes", () => {
+  it("labels drawElement frames with the mode their browser launched in", () => {
+    expect(observedCaptureMode([], "beginframe", ["drawelement"], ["screenshot"])).toBe(
+      "screenshot",
+    );
+  });
+});
+
+describe("buildRenderPerfSummary drawElement mode", () => {
+  it("labels the mode from the frames the output kept, not from the sessions that ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [{ captureMode: "beginframe" }],
+      capturedModes: new Set(["screenshot"]),
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement?.mode).toBe("screenshot");
+  });
+
+  it("reports the resumed segments' mode when every segment was resumed and no session ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [],
+      capturedModes: new Set(["drawelement"]),
+      drawElement: { selfVerifyFallback: false },
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement).toMatchObject({ mode: "drawelement", workerEncode: false });
+  });
+});
+
 describe("buildRenderPerfSummary capture phases", () => {
   it("weights each worker's phase averages by the frames it captured", () => {
     const summary = buildRenderPerfSummary({
@@ -141,7 +172,65 @@ describe("capturedBeyondViewport", () => {
   });
 });
 
-describe("withCapturedBeyondViewport", () => {
+describe("observedCaptureMode", () => {
+  const perf = (captureMode: string) => ({ captureMode }) as CapturePerfSummary;
+
+  it("reports screenshot when any worker fell back to it, even if the route chose BeginFrame", () => {
+    expect(observedCaptureMode([perf("beginframe"), perf("screenshot")], "beginframe")).toBe(
+      "screenshot",
+    );
+  });
+
+  it("reports BeginFrame only when the workers ran it", () => {
+    expect(observedCaptureMode([perf("beginframe")], "screenshot")).toBe("beginframe");
+  });
+
+  it("keeps the stage's mode when no worker reported a screenshot or BeginFrame one", () => {
+    expect(observedCaptureMode([perf("drawelement")], "beginframe")).toBe("beginframe");
+    expect(observedCaptureMode([], "screenshot")).toBe("screenshot");
+  });
+
+  // fails without the fix: an unused screenshot session's perf relabelled a BeginFrame render.
+  it("names the recorded modes over the sessions' perf", () => {
+    expect(observedCaptureMode([perf("screenshot")], "screenshot", ["beginframe"])).toBe(
+      "beginframe",
+    );
+  });
+});
+
+describe("ObservedCaptureModes", () => {
+  it("counts a frame's mode as a session's too, and a session's alone as no frame", () => {
+    const modes = new ObservedCaptureModes();
+    modes.session("screenshot");
+    modes.frame("beginframe");
+    expect([...modes.sessions].sort()).toEqual(["beginframe", "screenshot"]);
+    expect([...modes.frames]).toEqual(["beginframe"]);
+    modes.reset();
+    expect([...modes.sessions, ...modes.frames]).toEqual([]);
+  });
+
+  it("reads a pool's modes from its results and from the failure it threw", () => {
+    const modes = new ObservedCaptureModes();
+    modes.addPool([
+      { captureMode: "screenshot" },
+      { captureMode: "beginframe", frameCaptureMode: "beginframe" },
+    ]);
+    expect([...modes.frames]).toEqual(["beginframe"]);
+    const failed = new ObservedCaptureModes();
+    failed.addPool(
+      new CaptureFailure({
+        kind: "io",
+        message: "pool failed",
+        sessionModes: ["screenshot"],
+        frameModes: [],
+      }),
+    );
+    expect([...failed.sessions]).toEqual(["screenshot"]);
+    expect([...failed.frames]).toEqual([]);
+  });
+});
+
+describe("withObservedCapture", () => {
   const perf = (captureBeyondViewport?: boolean) =>
     ({ captureBeyondViewport }) as CapturePerfSummary;
 
@@ -151,7 +240,7 @@ describe("withCapturedBeyondViewport", () => {
       captureMode: "screenshot" as const,
       captureBeyondViewport: true,
     };
-    expect(withCapturedBeyondViewport(capture, [perf(false), perf(false)])).toEqual({
+    expect(withObservedCapture(capture, [perf(false), perf(false)])).toEqual({
       ...capture,
       captureBeyondViewport: false,
     });
@@ -159,6 +248,18 @@ describe("withCapturedBeyondViewport", () => {
 
   it("leaves the facts as they are when no session reported", () => {
     const capture = { forceScreenshot: true, captureMode: "screenshot" as const };
-    expect(withCapturedBeyondViewport(capture, [])).toBe(capture);
+    expect(withObservedCapture(capture, [])).toBe(capture);
+  });
+
+  // fails without the fix: the summary kept the routed label after the workers fell back to screenshots.
+  it("reports the mode the workers captured in, not the one the route asked for", () => {
+    const capture = { forceScreenshot: false, captureMode: "beginframe" as const };
+    const fellBack = { captureMode: "screenshot" } as CapturePerfSummary;
+    expect(withObservedCapture(capture, [fellBack]).captureMode).toBe("screenshot");
+  });
+
+  it("reports the mode a failed capture's sessions ran, though no session returned perf", () => {
+    const capture = { forceScreenshot: false, captureMode: "beginframe" as const };
+    expect(withObservedCapture(capture, [], ["screenshot"]).captureMode).toBe("screenshot");
   });
 });
