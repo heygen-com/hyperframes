@@ -22,6 +22,8 @@
   "src/services/distributed/chunkBoundary.test.ts",
   "src/services/distributed/crossWorkerIdempotency.test.ts",
   "src/services/distributed/plan.masterBus.test.ts",
+  "src/services/distributed/plan.output.test.ts",
+  "src/services/distributed/plan.stitched.test.ts",
   "src/services/distributed/plan.test.ts",
   "src/services/distributed/planSizeCap.test.ts",
   "src/services/distributed/planV2RemoteFiles.test.ts",
