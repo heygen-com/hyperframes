@@ -18,6 +18,7 @@ import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
   type CaptureOverrides,
+  type CapturePlan,
   type ReferenceBackgroundResult,
   type ProresProfile,
 } from "@hyperframes/engine";
@@ -76,6 +77,8 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    */
   vp9CpuUsed?: number;
   windowsBeginFrame?: true;
+  /** Every capture setting as the controller resolved it; workers take it whole. */
+  capturePlan?: CapturePlan;
   useDrawElement?: boolean;
   captureOverrides?: CaptureOverrides;
   /** Equal to chunkSize for closed-GOP concat-copy. */

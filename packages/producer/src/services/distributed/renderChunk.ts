@@ -62,6 +62,7 @@ import {
   probeBeginFrameLiveness,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
+  withCapturePlan,
   type ShownBox,
   cpuBudget,
 } from "@hyperframes/engine";
@@ -607,16 +608,18 @@ export function resolvePresetForLockedEncoder<
   return basePreset;
 }
 
-/** A chunk's engine config: the plan's locked capture decisions over this worker's own defaults and env. */
+/** A chunk's engine config: the plan's capture settings and locked decisions over this worker's own machine. */
 export function chunkEngineConfig(
   encoder: Pick<
     LockedRenderConfig,
-    "forceScreenshot" | "windowsBeginFrame" | "useDrawElement" | "captureOverrides"
+    "forceScreenshot" | "windowsBeginFrame" | "capturePlan" | "useDrawElement" | "captureOverrides"
   >,
   base: EngineConfig = resolveConfig(),
 ): EngineConfig {
   return {
-    ...base,
+    ...(encoder.capturePlan
+      ? withCapturePlan(base, encoder.capturePlan)
+      : legacyChunkConfig(encoder, base)),
     browserGpuMode: "software",
     forceScreenshot: encoder.forceScreenshot,
     // `encoder.forceScreenshot=false` is a locked distributed-render
@@ -624,7 +627,16 @@ export function chunkEngineConfig(
     // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
-    // A plan written before every plan carried its switches keeps this worker's own.
+  };
+}
+
+/** A plan from before `capturePlan` locked two settings; the rest stay this worker's own, as they always did. */
+function legacyChunkConfig(
+  encoder: Pick<LockedRenderConfig, "useDrawElement" | "captureOverrides">,
+  base: EngineConfig,
+): EngineConfig {
+  return {
+    ...base,
     ...(encoder.useDrawElement !== undefined && { useDrawElement: encoder.useDrawElement }),
     ...(encoder.captureOverrides && { captureOverrides: encoder.captureOverrides }),
   };

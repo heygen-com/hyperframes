@@ -13,9 +13,11 @@ import { join } from "node:path";
 import {
   DrawElementCaptureError,
   DrawElementVerificationError,
+  processOwnerRecord,
   resolveConfig,
   type CaptureOverrides,
 } from "@hyperframes/engine";
+import { spawnSync } from "node:child_process";
 import { CaptureStageError } from "./render/captureStageError.js";
 import { MixedCaptureModesError } from "./render/perfSummary.js";
 import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
@@ -200,6 +202,8 @@ vi.mock("./render/segmentManifest.js", async (importOriginal) => {
             ],
           }
         : actual.readSegmentManifest(dir),
+    isUsableManifest: (manifest: { planHash: string }, check: { expectedHash: string }) =>
+      state.resumable || manifest.planHash === check.expectedHash,
     validateCompletedSegments: async (
       manifest: { planHash: string; completed: Array<{ index: number; path: string }> },
       check: { expectedHash: string },
@@ -414,6 +418,32 @@ it("resumes an interrupted screenshot retry with the segments it finished", asyn
       completedSegments,
     })),
   ).toEqual([{ forceScreenshot: true, completedSegments: 1 }]);
+});
+
+/** Stamps every render's segment folder under the cache as owned by a process that has exited. */
+function markRunsEnded(cache: string): void {
+  const ended = { ...processOwnerRecord(), pid: spawnSync(process.execPath, ["-e", ""]).pid };
+  const runs = readdirSync(cache, { recursive: true, withFileTypes: true }).filter(
+    (entry) => entry.isDirectory() && entry.name.startsWith("run-"),
+  );
+  for (const run of runs) {
+    writeFileSync(join(run.parentPath, run.name, "owner.json"), JSON.stringify(ended));
+  }
+}
+
+it("keeps a resumed render's checkpoints published when it stops before its next segment", async () => {
+  const shared = freshDirs();
+  state.failures = [
+    new MixedCaptureModesError(["drawelement/screenshot", "screenshot/screenshot"]),
+    new Error("killed"),
+  ];
+  await expect(render(true, shared)).rejects.toThrow();
+  markRunsEnded(shared.cache);
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  markRunsEnded(shared.cache);
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([1]);
 });
 
 it("closes the drawElement probe when a resume continues the screenshot retry", async () => {

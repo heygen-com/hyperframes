@@ -9,6 +9,7 @@
   },
   "files": [
     "src",
+    "!src/**/*.test.*",
     "dist"
   ],
   "type": "module",

@@ -60,6 +60,7 @@ import {
   normalizeVp9CpuUsed,
   resolveConfig,
   resolveCaptureOverrides,
+  capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
   renameWithRetry,
@@ -963,10 +964,7 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<
-    EngineConfig,
-    "vp9CpuUsed" | "windowsBeginFrame" | "useDrawElement" | "captureOverrides"
-  >;
+  engineConfig: EngineConfig;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
@@ -981,8 +979,7 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
-    useDrawElement: input.engineConfig.useDrawElement,
-    captureOverrides: resolveCaptureOverrides(input.engineConfig.captureOverrides),
+    capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,

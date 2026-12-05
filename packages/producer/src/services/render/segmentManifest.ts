@@ -32,7 +32,7 @@ import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPla
 import { canonicalJsonStringify } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { createOwnedRenderDir, listAbandonedRenderDirs } from "./renderDirOwner.js";
-import type { CaptureMode, EngineConfig } from "@hyperframes/engine";
+import { isKeyedSetting, type CaptureMode, type EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
   index: number;
@@ -97,30 +97,6 @@ export interface SegmentPlanHashInput {
   forcedScreenshot: boolean;
 }
 
-/** Engine settings that can't change a segment's pixels or bytes; every other one is keyed, a new one included. */
-export const SEGMENT_ENGINE_UNKEYED = {
-  concurrency: "how many workers capture, not what they capture",
-  coresPerWorker: "worker sizing",
-  minParallelFrames: "when to go parallel",
-  largeRenderThreshold: "when to go parallel",
-  enableBrowserPool: "browser reuse",
-  browserTimeout: "a time limit",
-  protocolTimeout: "a time limit",
-  beginFrameFirstFrameDeadlineMs: "a time limit",
-  ffmpegEncodeTimeout: "a time limit",
-  ffmpegProcessTimeout: "a time limit",
-  ffmpegStreamingTimeout: "a time limit",
-  playerReadyTimeout: "a time limit",
-  renderReadyTimeout: "a time limit",
-  pageNavigationTimeout: "a time limit",
-  audioGain: "audio is mixed after the video segments",
-  frameDataUriCacheLimit: "a cache size",
-  frameDataUriCacheBytesLimitMb: "a cache size",
-  extractCacheDir: "where extracted frames are cached",
-  extractCacheMaxBytes: "a cache size",
-  debug: "logging",
-} as const satisfies Partial<Record<keyof EngineConfig, string>>;
-
 /** Render settings that can't change a segment's pixels or bytes; every other one is keyed, a new one included. */
 const SEGMENT_RENDER_UNKEYED = {
   resumeSegments: "turns this cache on",
@@ -142,7 +118,7 @@ export function segmentCaptureConfig(cfg: EngineConfig, render: object): string 
   const sent =
     variables === undefined ? render : { ...render, variables: JSON.stringify(variables) };
   const keyed = {
-    engine: keyedSettings(cfg, SEGMENT_ENGINE_UNKEYED),
+    engine: Object.fromEntries(Object.entries(cfg).filter(([key]) => isKeyedSetting(key))),
     render: keyedSettings(sent, SEGMENT_RENDER_UNKEYED),
   };
   return canonicalJsonStringify(JSON.parse(JSON.stringify(keyed)));
@@ -208,7 +184,6 @@ export function openSegmentRun(cacheDir: string): string {
   return createOwnedRenderDir(join(cacheDir, "run-"));
 }
 
-/** Removes the segment folders of renders that exited; a live render's folder stays. */
 export function reclaimEndedSegmentRuns(cacheDir: string): void {
   for (const dir of listAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN })) {
     try {
@@ -219,19 +194,23 @@ export function reclaimEndedSegmentRuns(cacheDir: string): void {
   }
 }
 
-/** Copies a cached checkpoint into this render's folder; a file another render already removed is not copied. */
-function copyIfPresent(from: string, to: string): void {
+function isAdoptable(entry: SegmentManifestEntry, cacheDir: string): boolean {
+  if (!Number.isInteger(entry.index) || !isSafePath(cacheDir, entry.path)) return false;
+  const stat = lstatSync(entry.path, { throwIfNoEntry: false });
+  return stat?.isFile() === true && stat.size === entry.bytes;
+}
+
+function copyIfAdoptable(entry: SegmentManifestEntry, cacheDir: string, to: string): void {
+  if (!isAdoptable(entry, cacheDir)) return;
   try {
-    copyFileSync(from, to);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    copyFileSync(entry.path, to);
+  } catch {
+    // Gone or changed since the check: validation finds no copy and the segment is captured again.
   }
 }
 
-/**
- * Points each entry at this render's own copy of its checkpoint, so validation hashes and the join reads that copy.
- * Every entry stays, since the manifest's signature covers the list; one outside the cache gets no copy and fails.
- */
+/** Points each entry at this render's own copy, which validation hashes and the join reads. Every entry stays,
+ * since the signature covers the list; one that can't be copied fails validation alone, as a cache miss. */
 export function adoptSegments(
   manifest: SegmentManifest,
   cacheDir: string,
@@ -240,7 +219,7 @@ export function adoptSegments(
   const completed = manifest.completed.map((entry) => {
     if (!Number.isInteger(entry.index)) return entry;
     const path = segmentOutputPath(runDir, entry.index);
-    if (isSafePath(cacheDir, entry.path)) copyIfPresent(entry.path, path);
+    copyIfAdoptable(entry, cacheDir, path);
     return { ...entry, path };
   });
   return { ...manifest, completed };
@@ -440,18 +419,25 @@ async function matchesSegmentFile(path: string, entry: SegmentManifestEntry): Pr
  * re-capturing a good segment costs minutes, reusing a bad one silently
  * produces a wrong video.
  */
+/** This render's plan, sizes and signature: checked before any checkpoint is copied. */
+export function isUsableManifest(
+  manifest: SegmentManifest,
+  check: Pick<SegmentResumeCheck, "expectedHash" | "totalFrames" | "segmentFrames" | "key">,
+): boolean {
+  return (
+    manifest.totalFrames === check.totalFrames &&
+    manifest.segmentFrames === check.segmentFrames &&
+    manifest.planHash === check.expectedHash &&
+    hasValidMac(manifest, check.key)
+  );
+}
+
 export async function validateCompletedSegments(
   manifest: SegmentManifest,
   check: SegmentResumeCheck,
 ): Promise<Set<number>> {
   const ok = new Set<number>();
-  if (
-    manifest.totalFrames !== check.totalFrames ||
-    manifest.segmentFrames !== check.segmentFrames ||
-    manifest.planHash !== check.expectedHash ||
-    !hasValidMac(manifest, check.key)
-  )
-    return ok;
+  if (!isUsableManifest(manifest, check)) return ok;
   const plan = planSegments(check.totalFrames, check.segmentFrames);
   for (const entry of manifest.completed) {
     const slice = plannedSlice(entry, plan);

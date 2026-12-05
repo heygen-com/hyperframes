@@ -12,12 +12,11 @@ import {
   readFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { previewToken } from "@hyperframes/core/preview-proof";
-import { resolveConfig } from "@hyperframes/engine";
+import { isKeyedSetting, resolveConfig } from "@hyperframes/engine";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  SEGMENT_ENGINE_UNKEYED,
   adoptSegments,
   computeSegmentPlanHash,
   hashSegmentFile,
@@ -110,7 +109,7 @@ describe("computeSegmentPlanHash", () => {
     expect(computeSegmentPlanHash({ ...hashInput, forceDrawElement: true })).not.toBe(a);
   });
 
-  it("keys every engine setting outside its exclude list", () => {
+  it("keys every capture and machine engine setting, and no host one", () => {
     const config = resolveConfig();
 
     const changed = (value: unknown) =>
@@ -126,7 +125,7 @@ describe("computeSegmentPlanHash", () => {
         keyed: segmentCaptureConfig(other, {}) !== segmentCaptureConfig(config, {}),
       }).toEqual({
         key,
-        keyed: !(key in SEGMENT_ENGINE_UNKEYED),
+        keyed: isKeyedSetting(key),
       });
     }
   });
@@ -230,8 +229,10 @@ describe("computeSegmentPlanHash", () => {
       HYPERFRAMES_MAX_DOWNLOAD_MS: "a download limit",
       HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES: "a download limit",
       name: "integerFromEnv's own read; its callers are read here by name",
-      "resolveCaptureOverrides()":
-        "a file server started outside a render; a render passes its own",
+      "resolveCaptureOverrides() in renderOrchestrator.ts":
+        "a render's one resolution of its caller's config",
+      "resolveCaptureOverrides() in plan.ts":
+        "a distributed plan's one resolution, which the lock then carries",
     };
     const packages = join(import.meta.dirname, "..", "..", "..", "..");
     const sources = ["engine/src", "producer/src/services"].flatMap((dir) =>
@@ -244,12 +245,19 @@ describe("computeSegmentPlanHash", () => {
         .filter((file) => file !== join("engine/src", "config.ts")),
     );
     const envRead =
-      /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b|(resolveCaptureOverrides)\(\s*\)|\benv\??\.([A-Z][A-Z0-9_]{2,})\b|\benv\[\s*["'`]([A-Z]\w+)["'`]\s*\]|\b\w*(?:env|Env)\w*\(\s*["'`]([A-Z][A-Z0-9_]+)["'`]/g;
+      /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b|\b(resolveCaptureOverrides)\(|\benv\??\.([A-Z][A-Z0-9_]{2,})\b|\benv\[\s*["'`]([A-Z]\w+)["'`]\s*\]|\b\w*(?:env|Env)\w*\(\s*["'`]([A-Z][A-Z0-9_]+)["'`]/g;
     const reads = sources.flatMap((file) =>
       [...readFileSync(join(packages, file), "utf8").matchAll(envRead)]
         .flatMap((match) =>
           match[3] === undefined
-            ? [match[1] ?? match[2] ?? match[5] ?? match[6] ?? match[7] ?? `${match[4]}()`]
+            ? [
+                match[1] ??
+                  match[2] ??
+                  match[5] ??
+                  match[6] ??
+                  match[7] ??
+                  `${match[4]}() in ${basename(file)}`,
+              ]
             : match[3].split(",").map((part) => part.split(/[:=]/)[0]!.trim()),
         )
         .filter((name) => name !== "" && !name.startsWith("...") && !name.startsWith("HF_TEST_"))
@@ -493,6 +501,22 @@ describe("validateCompletedSegments", () => {
       segmentDir: runDir,
     });
     expect([...reused]).toEqual([0]);
+  });
+
+  it("treats a checkpoint replaced by a directory as a cache miss, never an error", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    const earlier = join(dir, "run-earlier");
+    const runDir = join(dir, "run-mine");
+    mkdirSync(runDir);
+    const stale = { ...entry(0), path: segmentOutputPath(earlier, 0) };
+    mkdirSync(stale.path, { recursive: true });
+    const adopted = adoptSegments(manifestOf([stale]), dir, runDir);
+    expect(readdirSync(runDir)).toEqual([]);
+    const reused = await validateCompletedSegments(adopted, {
+      ...check(3, async () => 3),
+      segmentDir: runDir,
+    });
+    expect([...reused]).toEqual([]);
   });
 
   it("keeps only segments whose file exists and whose frame count matches", async () => {

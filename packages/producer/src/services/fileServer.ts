@@ -15,8 +15,8 @@ import {
   answerOwnLoopbackHostOnly,
   boundedPageText,
   CAPTURE_OVERRIDE_DEFAULTS,
-  resolveCaptureOverrides,
   settleOnBrowserSafePort,
+  withCaptureDefaults,
   type CaptureOverrides,
 } from "@hyperframes/engine";
 import type { IncomingMessage } from "node:http";
@@ -819,7 +819,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   // Default scripts: Hyperframe runtime in <head>, render mode in </body>
   const headScripts = options.headScripts ?? [getVerifiedHyperframeRuntimeSource()];
   const bodyScripts = options.bodyScripts ?? [
-    buildRenderModeScript(options.fps, options.captureOverrides ?? resolveCaptureOverrides()),
+    buildRenderModeScript(options.fps, withCaptureDefaults(options.captureOverrides)),
     HF_BRIDGE_SCRIPT,
   ];
 

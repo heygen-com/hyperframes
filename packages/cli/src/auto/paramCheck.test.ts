@@ -76,6 +76,7 @@ it("refuses a plan row whose slot is a list in its effect, so the plan is asked 
     effects: async () => new Map([[stack.id, stack]]),
     shots: async () => [],
     styles: async () => [],
+    has: () => false,
     preset: null,
     handsIn: async () => [],
   } as unknown as Work;

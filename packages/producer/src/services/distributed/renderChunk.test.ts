@@ -1488,7 +1488,7 @@ describe("extractDeferredVideoFramesForChunk", () => {
 });
 
 describe("chunkEngineConfig", () => {
-  it("captures with the capture switches the plan locked", () => {
+  it("keeps the two settings a plan from before the capture plan locked", () => {
     const encoder = { forceScreenshot: false, captureOverrides: { seekOffsetFraction: 0.2 } };
     expect(chunkEngineConfig(encoder, resolveConfig()).captureOverrides).toEqual({
       seekOffsetFraction: 0.2,
