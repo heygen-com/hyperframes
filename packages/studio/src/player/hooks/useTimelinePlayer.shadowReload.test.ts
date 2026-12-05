@@ -630,7 +630,8 @@ describe("shadow reload readiness and failure", () => {
     },
   );
 
-  it("names no step once a sealed shadow's player is up, as for a page Studio can read", () => {
+  // fails without the fix: a sealed shadow whose player was up but sent no timeline named a different wait.
+  it("names no step and the same timeline wait once a sealed shadow's player is up, as for a page Studio can read", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
     const onPreviewReloadFailed = vi.fn();
@@ -648,7 +649,7 @@ describe("shadow reload readiness and failure", () => {
 
     expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("Its page had got to");
     expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
-      "still waiting for its runtime to report a timeline",
+      "still waiting for its timeline to be ready",
     );
     unmount(root);
   });
