@@ -1780,6 +1780,11 @@ npx hyperframes keyframes [dir] --selector "#card" --shot card-motion.png
 Use `--ghost` for motion that happens *inside* a canvas, where the marker onion
 has nothing to draw.
 
+A file's GSAP timelines are read up to a limit: at most 64 per file, fewer when
+the script is very large, and loops and helpers are expanded only up to a fixed
+size per file. Each composition the limit cuts short gets a line such as
+`6 timelines not fully read`, and a `timelinesNotFullyRead` count in `--json`.
+
 With a single `.html` file, `--shot` serves only the files that file's markup,
 stylesheets and sub-compositions name in its own folder, and only the types a
 composition loads. A scene that its project's `index.html` mounts is served from

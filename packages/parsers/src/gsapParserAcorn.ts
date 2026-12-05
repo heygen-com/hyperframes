@@ -2269,6 +2269,7 @@ export const timelineReadInternals = {
   collectTargetBindings,
   assignStableIds,
   timelineRootSource,
+  staticMemberKey,
   extractTimelineDefaults,
   isGsapTimelineCall,
   isStaticMemberRef,
