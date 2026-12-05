@@ -63,7 +63,7 @@ export async function waitForServedProxy(
           onAsk,
         ),
       onAnswer: (answer) => reportProgress(answer, onProgress),
-      next: withoutRetryFlag,
+      addressAfterFirstAsk: withoutRetryFlag,
     });
   } catch {
     return false;

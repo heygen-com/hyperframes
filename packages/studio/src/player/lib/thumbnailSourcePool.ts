@@ -104,7 +104,6 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   return { mediabunny, track, info, etag: options.etagOf() };
 }
 
-/** A codec this browser refuses (ProRes): the server's preview copy of it, once made, as the stage plays it. */
 async function openCopy(source: string, pooled: () => PooledSource): Promise<OpenedSource> {
   pooled().input?.dispose();
   pooled().input = null;

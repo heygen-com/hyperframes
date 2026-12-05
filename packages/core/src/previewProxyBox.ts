@@ -117,10 +117,8 @@ export function wantsLighterCopy(
   return level < 1 ? isHeavyForPreview(facts, box) : isOversizedForPreview(facts, box);
 }
 
-/** Query parameter asking the server for a source's preview copy, by variant. */
 export const PREVIEW_PROXY_PARAM = "hf-proxy";
 
-/** A source's address asking for its preview copy, `variant` sized to `box` when given. */
 export function previewCopyAddress(
   src: string,
   base: string,
@@ -136,7 +134,6 @@ export function previewCopyAddress(
 
 type CopyAsk = { variant?: string; box?: PreviewProxyBox | null; light?: boolean; retry?: boolean };
 
-/** How a wait for a preview copy runs: while `live`, until `deadlineMs`, on the caller's clock. */
 export type CopyWait = {
   live: () => boolean;
   deadlineMs: number;
@@ -144,14 +141,12 @@ export type CopyWait = {
   now?: () => number;
   headers?: () => Record<string, string>;
   onAnswer?: (answer: Response | null) => void;
-  /** The address of every ask after the first. */
-  next?: (href: string) => string;
+  addressAfterFirstAsk?: (href: string) => string;
 };
 
 const MAX_FAILED_COPY_ASKS = 3;
 
-/** Asks for one byte of a preview copy until it is served, after each Retry-After: while the server answers 202 (copy
- * being made) or 503 (queue full), after up to 3 failed asks, and until the deadline; then it is not served. */
+/** Asks for one byte per Retry-After while the server answers 202 (copy being made) or 503 (queue full). */
 export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
   const now = wait.now ?? Date.now;
   const until = now() + wait.deadlineMs;
@@ -160,7 +155,7 @@ export async function waitForServedCopy(href: string, wait: CopyWait): Promise<b
   while (wait.live() && now() < until) {
     const headers = { Range: "bytes=0-0", ...wait.headers?.() };
     const answer = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
-    ask = wait.next?.(href) ?? href;
+    ask = wait.addressAfterFirstAsk?.(href) ?? href;
     void answer?.body?.cancel().catch(() => {});
     wait.onAnswer?.(answer);
     const pending = answer?.status === 202 || answer?.status === 503;
