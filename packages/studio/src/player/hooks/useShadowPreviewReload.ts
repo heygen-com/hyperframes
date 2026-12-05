@@ -88,8 +88,6 @@ function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
   return root instanceof ShadowRoot ? root.host : null;
 }
 
-// A reload's player is out of clicks and focus, and never raises its loading card: nobody sees it,
-// yet a card raised while hidden must fade out after the stage shows before the reload can swap in.
 function markShadowPlayer(iframe: HTMLIFrameElement, shadow: boolean) {
   const player = hyperframesPlayerOf(iframe);
   player?.toggleAttribute("inert", shadow);
