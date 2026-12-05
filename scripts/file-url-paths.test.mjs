@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -57,6 +58,11 @@ function checkout(t) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(ROOT, file), join(root, file));
   }
+  const allowlist = "packages/core/src/utils/svgAllowlist.ts";
+  if (existsSync(join(ROOT, allowlist))) {
+    mkdirSync(dirname(join(root, allowlist)), { recursive: true });
+    copyFileSync(join(ROOT, allowlist), join(root, allowlist));
+  }
   symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"), "junction");
   symlinkSync(
     join(ROOT, "packages/core/node_modules"),
@@ -88,6 +94,8 @@ it("runs release validation from a path needing URL encoding", (t) => {
   const { run } = checkout(t);
   const env = {
     EVENT_NAME: "pull_request",
+    SOURCE: "release-pr",
+    RELEASE_REF: "release/v0.4.24",
     VERSION: "0.4.24",
     DIST_TAG: "alpha",
     PR_HEAD_REF: "release/v0.4.24",
