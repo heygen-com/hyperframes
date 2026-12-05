@@ -817,7 +817,11 @@ describe("handler dispatch", () => {
           ChunkResults: (
             chunkResults ??
             chunkS3Uris?.map((ChunkS3Uri) => ({ ChunkS3Uri, CaptureMode: "beginframe" as const }))
-          )?.map((chunk) => ({ ChunkRecordVersion: CHUNK_RECORD_VERSION, ...chunk })),
+          )?.map((chunk, ChunkIndex) => ({
+            ChunkRecordVersion: CHUNK_RECORD_VERSION,
+            ChunkIndex,
+            ...chunk,
+          })),
           ChunkOutputS3Prefix: chunkOutputS3Prefix,
           PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
           PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
@@ -997,10 +1001,53 @@ describe("handler dispatch", () => {
     });
   });
 
+  it("refuses, without reading a chunk, reversed receipts that don't name their plan index", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    for (const chunk of namedChunks) s3.objects.set(chunk.ChunkS3Uri, Buffer.from("CHUNK"));
+    const opsBefore = s3.ops.length;
+    const reversed = [...namedChunks]
+      .reverse()
+      .map((chunk) => ({ ...chunk, ChunkIndex: undefined }));
+    await expect(assemble(undefined, null, reversed)).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses a receipt naming an object outside S3 as a mismatch, before reading anything", async () => {
+    const { s3, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const outside = namedChunks.map((chunk) => ({
+      ...chunk,
+      ChunkS3Uri: chunk.ChunkS3Uri.replace("s3://", "https://"),
+    }));
+    await expect(assemble(undefined, null, outside)).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
+    });
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it.each(["mp4", "webm"] as const)(
+    "refuses fewer receipts than the plan has chunks, as a mismatch, before reading a chunk (%s)",
+    async (format) => {
+      const { s3, assembleMock, assemble } = await planStitched(2, false, undefined, format);
+      for (const chunk of namedChunks) s3.objects.set(chunk.ChunkS3Uri, Buffer.from("CHUNK"));
+      const opsBefore = s3.ops.length;
+      await expect(assemble(undefined, null, [namedChunks[0]])).rejects.toMatchObject({
+        name: "CHUNK_RESULTS_MISMATCH",
+      });
+      expect(assembleMock).not.toHaveBeenCalled();
+      const chunkReads = s3.ops.slice(opsBefore).filter((op) => op.uri.includes("/chunks/"));
+      expect(chunkReads).toEqual([]);
+    },
+  );
+
   it.each([
     ["a chunk URI list that is a string as long as the list", { ChunkS3Uris: "ab" }],
     ["a numeric prefix", { ChunkOutputS3Prefix: 7 }],
     ["a numeric attempt", { attempt: 123 }],
+    ["an empty prefix", { ChunkOutputS3Prefix: "" }],
   ])("refuses %s as a mismatch, never a TypeError", async (_label, shape) => {
     const { planned, deps, assembleMock } = await planStitched(2);
     const { attempt = "AbCdEf", ...fields } = shape as { attempt?: unknown } & Record<
@@ -1491,8 +1538,9 @@ describe("handler — S3 URI allowlist (security: F-004)", () => {
       PlanV2ArtifactS3Prefix: "s3://good-bucket/plan/v2/artifacts/sha256",
       PlanHash: "a".repeat(64),
       ChunkResults: ["s3://good-bucket/chunks/0001.mp4", "s3://evil-bucket/chunks/0002.mp4"].map(
-        (ChunkS3Uri) => ({
+        (ChunkS3Uri, ChunkIndex) => ({
           ChunkS3Uri,
+          ChunkIndex,
           CaptureMode: "beginframe",
           ChunkRecordVersion: CHUNK_RECORD_VERSION,
         }),

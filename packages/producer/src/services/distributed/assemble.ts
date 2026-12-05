@@ -67,6 +67,7 @@ import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { assertChunkCount } from "./chunkObjectKeys.js";
 
 /**
  * Result of {@link assemble}. `fileSize` reflects the final file on disk
@@ -268,15 +269,7 @@ function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): Plan
     throw new Error(`[assemble] planDir missing meta/chunks.json: ${chunksJsonPath}`);
   }
   const chunks = JSON.parse(readFileSync(chunksJsonPath, "utf-8")) as ChunkSliceJson[];
-  if (chunkPaths.length !== chunks.length) {
-    const error = new Error(
-      `[assemble] chunkPaths length (${chunkPaths.length}) does not match ` +
-        `chunks.json length (${chunks.length}). Adapters must pass one path ` +
-        `per chunk, ordered by index.`,
-    );
-    error.name = "CHUNK_RESULTS_MISMATCH";
-    throw error;
-  }
+  assertChunkCount(chunkPaths.length, chunks.length);
   for (const [index, entry] of chunkPaths.entries()) {
     if (typeof entry !== "string" && entry.length === 0) {
       throw new Error(`[assemble] chunk ${index} has an empty list of parts`);

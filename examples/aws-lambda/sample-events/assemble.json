@@ -6,21 +6,25 @@
   "ChunkResults": [
     {
       "ChunkS3Uri": "s3://example-bucket/renders/sample/chunks/0000.mp4",
+      "ChunkIndex": 0,
       "CaptureMode": "beginframe",
       "ChunkRecordVersion": 2
     },
     {
       "ChunkS3Uri": "s3://example-bucket/renders/sample/chunks/0001.mp4",
+      "ChunkIndex": 1,
       "CaptureMode": "beginframe",
       "ChunkRecordVersion": 2
     },
     {
       "ChunkS3Uri": "s3://example-bucket/renders/sample/chunks/0002.mp4",
+      "ChunkIndex": 2,
       "CaptureMode": "beginframe",
       "ChunkRecordVersion": 2
     },
     {
       "ChunkS3Uri": "s3://example-bucket/renders/sample/chunks/0003.mp4",
+      "ChunkIndex": 3,
       "CaptureMode": "beginframe",
       "ChunkRecordVersion": 2
     }

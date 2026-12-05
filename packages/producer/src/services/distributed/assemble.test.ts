@@ -1411,7 +1411,7 @@ describe("assemble()", () => {
       caught = err;
     }
     expect(caught).toBeDefined();
-    expect((caught as Error).message).toContain("does not match");
+    expect((caught as Error).message).toBe("assemble got 1 chunks for a plan of 2");
     expect((caught as Error).name).toBe("CHUNK_RESULTS_MISMATCH");
   });
 

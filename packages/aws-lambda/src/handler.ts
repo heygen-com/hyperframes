@@ -18,6 +18,7 @@ import { GetAccountSettingsCommand, InvokeCommand, LambdaClient } from "@aws-sdk
 import { S3Client } from "@aws-sdk/client-s3";
 import {
   assemble,
+  assertChunkCount,
   assertChunksShareCaptureMode,
   assertPrefixFitsObjectKeys,
   audioObjectUri,
@@ -225,6 +226,7 @@ function withChunkUris(
   const ChunkS3Uris = chunkReceiptUris({
     receipts: event.ChunkResults,
     uriField: "ChunkS3Uri",
+    scheme: "s3",
     given: event.ChunkS3Uris,
     prefix: event.ChunkOutputS3Prefix,
     format: event.Format,
@@ -692,6 +694,7 @@ async function handleAssemble(
       { role: "assembler" },
       work,
     );
+    assertChunkCount(event.ChunkS3Uris.length, manifest.chunkCount);
     // Only a plan that left its audio to the audio task takes it by URI; any other v2 plan ships it.
     if (event.AudioS3Uri !== null && !stitchesSeparateAudio(planDir)) {
       const error = new Error("[handler] v2 assemble audio must be materialized from the manifest");
@@ -751,11 +754,6 @@ async function stitchChunksInS3(
   started: number,
   lambda?: LambdaClient,
 ): Promise<AssembleLambdaResult> {
-  if (event.ChunkS3Uris.length !== plan.chunkCount) {
-    throw new Error(
-      `[handler] ${event.ChunkS3Uris.length} chunk URIs for a plan of ${plan.chunkCount} chunks`,
-    );
-  }
   const stitchStarted = Date.now();
   const stitched = await stitchMp4InS3(s3, event.ChunkS3Uris, event.OutputS3Uri, {
     audioUri: event.AudioS3Uri ?? undefined,

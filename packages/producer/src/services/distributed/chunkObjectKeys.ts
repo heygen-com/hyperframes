@@ -58,7 +58,7 @@ export function assertPrefixFitsObjectKeys(
 
 /** The fields of a current chunk receipt every provider shares; each adds its own object-URI field. */
 export interface ChunkReceiptFields {
-  ChunkIndex?: number;
+  ChunkIndex: number;
   Attempt?: string;
   /** Effective engine mode after browser probing. */
   CaptureMode: CaptureMode;
@@ -71,19 +71,32 @@ export function isCaptureMode(value: unknown): value is CaptureMode {
 
 const isString = (value: unknown): value is string => typeof value === "string";
 
-/** A current receipt for chunk `index`: version, mode, index and attempt all typed and in place. */
+/** A current receipt for plan slot `index`: version, mode, its own index and attempt all typed and in place. */
 function isCurrentReceipt(r: Record<string, unknown>, index: number): boolean {
   const attemptOk = r.Attempt === undefined || (isString(r.Attempt) && /^[\w-]+$/.test(r.Attempt));
-  const indexOk = r.ChunkIndex === undefined || r.ChunkIndex === index;
   return (
     r.ChunkRecordVersion === CHUNK_RECORD_VERSION &&
     isCaptureMode(r.CaptureMode) &&
-    indexOk &&
+    r.ChunkIndex === index &&
     attemptOk
   );
 }
 
-type ReceiptLocator = { uriField: string; prefix?: string; format: DistributedFormat };
+/** The provider's object store: chunk objects and the chunk prefix must be in it. */
+type ObjectScheme = "s3" | "gs";
+
+const isObjectUri = (value: unknown, scheme: ObjectScheme): value is string =>
+  isString(value) && new RegExp(`^${scheme}://[^/]+/.+`).test(value);
+
+const isObjectPrefix = (value: unknown, scheme: ObjectScheme): value is string =>
+  isString(value) && new RegExp(`^${scheme}://[^/]+`).test(value);
+
+type ReceiptLocator = {
+  uriField: string;
+  scheme: ObjectScheme;
+  prefix?: string;
+  format: DistributedFormat;
+};
 
 const derivedUri = (r: Record<string, unknown>, index: number, locator: ReceiptLocator) =>
   locator.prefix !== undefined && isString(r.Attempt)
@@ -98,7 +111,7 @@ function receiptUri(receipt: unknown, index: number, locator: ReceiptLocator): s
   const derived = derivedUri(r, index, locator);
   const own = r[locator.uriField];
   if (own === undefined) return derived;
-  return isString(own) && own !== "" && (derived ?? own) === own ? own : undefined;
+  return isObjectUri(own, locator.scheme) && (derived ?? own) === own ? own : undefined;
 }
 
 /**
@@ -108,6 +121,7 @@ function receiptUri(receipt: unknown, index: number, locator: ReceiptLocator): s
 export function chunkReceiptUris(request: {
   receipts: unknown;
   uriField: string;
+  scheme: ObjectScheme;
   given: unknown;
   prefix: unknown;
   format: DistributedFormat;
@@ -121,10 +135,10 @@ export function chunkReceiptUris(request: {
   }
   const { receipts, given, prefix } = request;
   const typedGiven = given === undefined || (Array.isArray(given) && given.every(isString));
-  if (!Array.isArray(receipts) || !typedGiven || (prefix !== undefined && !isString(prefix))) {
-    throw chunkResultsMismatch();
-  }
-  const locator = { uriField: request.uriField, prefix, format: request.format };
+  const prefixOk = prefix === undefined || isObjectPrefix(prefix, request.scheme);
+  if (!Array.isArray(receipts) || !typedGiven || !prefixOk) throw chunkResultsMismatch();
+  const { uriField, scheme, format } = request;
+  const locator = { uriField, scheme, prefix, format };
   const named = receipts.map((receipt, index) => receiptUri(receipt, index, locator));
   const agrees =
     !given || (given.length === named.length && given.every((uri, i) => uri === named[i]));
@@ -142,8 +156,17 @@ export function receiptCaptureMode(mode: string | null | undefined): CaptureMode
   throw error;
 }
 
-export function chunkResultsMismatch(): Error {
-  const error = new Error("assemble chunk URIs differ from the chunk results they come from");
+export function chunkResultsMismatch(
+  message = "assemble chunk URIs differ from the chunk results they come from",
+): Error {
+  const error = new Error(message);
   error.name = "CHUNK_RESULTS_MISMATCH";
   return error;
+}
+
+/** Every assemble path checks this right after reading the plan, before it reads a chunk. */
+export function assertChunkCount(chunks: number, planned: number): void {
+  if (chunks !== planned) {
+    throw chunkResultsMismatch(`assemble got ${chunks} chunks for a plan of ${planned}`);
+  }
 }

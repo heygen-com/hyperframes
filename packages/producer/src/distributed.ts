@@ -183,6 +183,7 @@ export {
   resolvePlanAudioPath,
 } from "./services/distributed/shared.js";
 export {
+  assertChunkCount,
   assertPrefixFitsObjectKeys,
   audioObjectUri,
   CHUNK_RECORD_VERSION,

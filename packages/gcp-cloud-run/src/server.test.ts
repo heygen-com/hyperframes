@@ -650,6 +650,28 @@ describe("createApp HTTP mapping", () => {
     ["a numeric prefix", { ChunkOutputGcsPrefix: 7 }],
     ["a capture mode list that is a string as long as the list", { ChunkCaptureModes: "ab" }],
     ["a numeric attempt", { ChunkResults: [receipt(0, { Attempt: 123 }), receipt(1)] }],
+    [
+      "receipts in reverse that don't name their plan index",
+      {
+        ChunkOutputGcsPrefix: undefined,
+        ChunkResults: [1, 0].map((i) =>
+          receipt(i, {
+            ChunkIndex: undefined,
+            ChunkGcsUri: `gs://b/renders/r1/chunks/000${i}-AbCdEf.mp4`,
+          }),
+        ),
+      },
+    ],
+    [
+      "an object outside GCS",
+      {
+        ChunkOutputGcsPrefix: undefined,
+        ChunkResults: [0, 1].map((i) =>
+          receipt(i, { ChunkGcsUri: `https://b/renders/r1/chunks/000${i}-AbCdEf.mp4` }),
+        ),
+      },
+    ],
+    ["an empty prefix", { ChunkOutputGcsPrefix: "" }],
   ])("refuses %s with a typed 400, never a crash", async (_label, fields) => {
     const gcs = new FakeGcs();
     const res = await assembleRequest(gcs, {
@@ -660,6 +682,47 @@ describe("createApp HTTP mapping", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
     expect(gcs.ops).toEqual([]);
+  });
+
+  it("refuses more receipts than the plan has chunks, before reading a chunk", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, planBody.ProjectGcsUri);
+    const root = mkTmp("hf-receipt-count-");
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (_projectDir, _config, publisher) => {
+        makeMinimalV1PlanDir(join(root, "v1"), false);
+        return publishPlanV2FromExecutionPlan(join(root, "v1"), publisher);
+      },
+    });
+    const planned = await dispatch(planBody, deps);
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
+      throw new Error("expected v2 plan result");
+    }
+    const ChunkResults = [0, 1].map((i) =>
+      receipt(i, { ChunkGcsUri: `gs://b/renders/r1/chunks/000${i}-AbCdEf.mp4` }),
+    );
+    for (const { ChunkGcsUri } of ChunkResults) gcs.objects.set(ChunkGcsUri, Buffer.from("CHUNK"));
+    const opsBefore = gcs.ops.length;
+    const res = await createApp(deps).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
+        ChunkResults,
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+    const chunkReads = gcs.ops
+      .slice(opsBefore)
+      .filter((op) => JSON.stringify(op).includes("/chunks/"));
+    expect(chunkReads).toEqual([]);
   });
 
   it("refuses a malformed chunk record collection with a typed 400, never a crash", async () => {

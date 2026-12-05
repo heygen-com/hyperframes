@@ -25,6 +25,7 @@ import { Storage } from "@google-cloud/storage";
 import { Hono } from "hono";
 import {
   assemble,
+  assertChunkCount,
   assertChunksShareCaptureMode,
   assertPrefixFitsObjectKeys,
   CHUNK_RECORD_VERSION,
@@ -210,6 +211,7 @@ function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): Han
   const ChunkGcsUris = chunkReceiptUris({
     receipts: event.ChunkResults,
     uriField: "ChunkGcsUri",
+    scheme: "gs",
     given: event.ChunkGcsUris,
     prefix: event.ChunkOutputGcsPrefix,
     format: event.Format,
@@ -376,7 +378,7 @@ async function handleRenderChunk(
 
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-chunk-v2-"));
   try {
-    const planDir = await downloadAndMaterializePlanV2(
+    const { planDir } = await downloadAndMaterializePlanV2(
       storage,
       event,
       { role: "chunk", chunkIndex: event.ChunkIndex },
@@ -442,7 +444,13 @@ async function handleAssemble(
   const primitive = deps?.primitives?.assemble ?? assemble;
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-assemble-v2-"));
   try {
-    const planDir = await downloadAndMaterializePlanV2(storage, event, { role: "assembler" }, work);
+    const { planDir, manifest } = await downloadAndMaterializePlanV2(
+      storage,
+      event,
+      { role: "assembler" },
+      work,
+    );
+    assertChunkCount(event.ChunkGcsUris.length, manifest.chunkCount);
     const audioPath = resolvePlanAudioPath(planDir);
     const chunkPaths = await downloadChunkObjects(storage, event.ChunkGcsUris, work, event.Format);
     const finalOutput =
@@ -480,7 +488,7 @@ async function downloadAndMaterializePlanV2(
   },
   target: PlanV2MaterializationTarget,
   work: string,
-): Promise<string> {
+): Promise<{ planDir: string; manifest: PlanV2Manifest }> {
   const transportDir = join(work, "plan-v2");
   mkdirSync(transportDir, { recursive: true });
   await downloadGcsObjectToFile(
@@ -501,7 +509,7 @@ async function downloadAndMaterializePlanV2(
   });
   const planDir = join(work, "plan");
   materializePlanV2Target(transportDir, target, planDir);
-  return planDir;
+  return { planDir, manifest };
 }
 
 async function downloadPlanV2Artifact(
