@@ -349,13 +349,19 @@ const NUMERIC_CAPTURE_OVERRIDES = new Set<string>([
   "seekOffsetFraction",
 ]);
 
-function captureOverridesFromEnv(
-  env: (key: string) => string | undefined,
-): CaptureOverrides | undefined {
+/** Defaults later code would otherwise reach for; resolution writes them so nothing rereads the environment. */
+export const CAPTURE_OVERRIDE_DEFAULTS = {
+  verifyMinDb: 32,
+  strictBoundarySeek: false,
+  seekStep: 1 / 120,
+  seekOffsetFraction: 0.5,
+} as const satisfies CaptureOverrides;
+
+function captureOverridesFromEnv(env: (key: string) => string | undefined): CaptureOverrides {
   const entries = Object.entries(CAPTURE_OVERRIDE_ENV).flatMap(
     ([key, name]): [string, number | boolean][] => {
       const raw = env(name);
-      if (raw === undefined) return [];
+      if (raw === undefined || raw.trim() === "") return [];
       if (NUMERIC_CAPTURE_OVERRIDES.has(key)) {
         return Number.isFinite(Number(raw)) ? [[key, Number(raw)]] : [];
       }
@@ -364,12 +370,23 @@ function captureOverridesFromEnv(
       return raw === "false" ? [[key, false]] : [];
     },
   );
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+  return Object.fromEntries(entries);
 }
 
-/** A caller's capture switches, else the environment's, read the way resolveConfig reads them. */
-export function resolveCaptureOverrides(given?: CaptureOverrides): CaptureOverrides | undefined {
-  return given ?? captureOverridesFromEnv((key) => process.env[key]);
+/** A caller's capture switches, else the environment's, with every default the render depends on written in. */
+export function resolveCaptureOverrides(given?: CaptureOverrides): CaptureOverrides {
+  return captureOverridesFor({ captureOverrides: given }, (key) => process.env[key]);
+}
+
+function captureOverridesFor(
+  config: Pick<EngineConfig, "captureOverrides"> | undefined,
+  env: (key: string) => string | undefined,
+): CaptureOverrides {
+  const chosen = config?.captureOverrides ?? captureOverridesFromEnv(env);
+  const defaults = Object.entries(CAPTURE_OVERRIDE_DEFAULTS).filter(
+    ([key]) => chosen[key as keyof CaptureOverrides] === undefined,
+  );
+  return { ...chosen, ...Object.fromEntries(defaults) };
 }
 
 /** Default configuration — sensible for Hyperframes compositions. */
@@ -1115,7 +1132,6 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     extractCacheMaxBytes:
       envNum("HYPERFRAMES_EXTRACT_CACHE_MAX_MB", DEFAULT_CONFIG.extractCacheMaxBytes / 1024 ** 2) *
       1024 ** 2,
-    captureOverrides: captureOverridesFromEnv(env),
   };
 
   // Remove undefined values so they don't override defaults
@@ -1125,6 +1141,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ...DEFAULT_CONFIG,
     ...cleanEnv,
     ...overrides,
+    captureOverrides: captureOverridesFor(overrides, env),
   };
 
   // Default-on drawElement is clamped to hosts where it can actually engage

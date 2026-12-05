@@ -144,6 +144,13 @@ describe("computeSegmentPlanHash", () => {
     expect(key({ resumeSegments: true, workers: 8 })).toBe(key({}));
   });
 
+  it("keys variables in the order the page receives them", () => {
+    const key = (variables: object) => segmentCaptureConfig(resolveConfig(), { variables });
+    const palette = { red: "#f00", blue: "#00f" };
+    expect(key({ palette: { blue: "#00f", red: "#f00" } })).not.toBe(key({ palette }));
+    expect(key({ palette: { ...palette } })).toBe(key({ palette }));
+  });
+
   it("keys the drawElement root-props switch, which the config reads from the environment once", () => {
     vi.stubEnv("HF_FAST_CAPTURE_ROOT_PROPS", "false");
     const rootPropsOff = segmentCaptureConfig(resolveConfig(), {});
@@ -151,7 +158,7 @@ describe("computeSegmentPlanHash", () => {
     expect(rootPropsOff).not.toBe(segmentCaptureConfig(resolveConfig(), {}));
   });
 
-  it("reads no capture setting that can change pixels from the environment outside the config", () => {
+  it("reads no capture setting that can change pixels from the environment past the config's resolution", () => {
     // Each of these is read where it is used and never changes a captured pixel.
     const keepsPixels = new Set([
       ...["HF_DEBUG_RENDER", "HF_DE_PAR_DEBUG", "HYPERFRAMES_DEBUG_GPU_PROBE", "KEEP_TEMP"],
@@ -199,12 +206,12 @@ describe("computeSegmentPlanHash", () => {
     const read = sources.flatMap((file) =>
       [
         ...readFileSync(join(packages, file), "utf8").matchAll(
-          /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b/g,
+          /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b|(resolveCaptureOverrides)\(\s*\)/g,
         ),
       ]
         .flatMap((match) =>
           match[3] === undefined
-            ? [match[1] ?? match[2]!]
+            ? [match[1] ?? match[2] ?? `${match[4]}()`]
             : match[3].split(",").map((part) => part.split(/[:=]/)[0]!.trim()),
         )
         .filter((name) => name !== "" && !name.startsWith("..."))

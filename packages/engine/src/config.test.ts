@@ -16,6 +16,7 @@ import {
   validateEngineConfigSnapshot,
   parseEngineConfigSnapshot,
   resolveRestrictPageNetwork,
+  resolveCaptureOverrides,
 } from "./config.js";
 import type { EngineConfig } from "./config.js";
 import { isLowMemorySystem } from "./services/systemMemory.js";
@@ -1028,6 +1029,45 @@ describe("captureOverrides", () => {
       threeD: true,
       verifyMinDb: 40,
       strictBoundarySeek: true,
+      seekStep: 1 / 120,
+      seekOffsetFraction: 0.5,
+    });
+  });
+
+  it("writes the floor and seek policy into a partial caller's switches, never from the environment", () => {
+    vi.stubEnv("HF_DE_VERIFY_MIN_DB", "60");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_MODE", "strict-boundary");
+    vi.stubEnv("PRODUCER_RENDER_SEEK_STEP", "0.01");
+    const expected = {
+      cssEffects: true,
+      verifyMinDb: 32,
+      strictBoundarySeek: false,
+      seekStep: 1 / 120,
+      seekOffsetFraction: 0.5,
+    };
+    expect(resolveCaptureOverrides({ cssEffects: true })).toEqual(expected);
+    expect(resolveConfig({ captureOverrides: { cssEffects: true } }).captureOverrides).toEqual(
+      expected,
+    );
+  });
+
+  it("treats an empty switch as unset and keeps an explicit zero", () => {
+    vi.stubEnv("PRODUCER_RENDER_SEEK_STEP", "");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION", " ");
+    vi.stubEnv("HF_DE_VERIFY", "");
+    const defaults = {
+      verifyMinDb: 32,
+      strictBoundarySeek: false,
+      seekStep: 1 / 120,
+      seekOffsetFraction: 0.5,
+    };
+    expect(resolveCaptureOverrides()).toEqual(defaults);
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION", "0");
+    vi.stubEnv("HF_DE_VERIFY", "0");
+    expect(resolveCaptureOverrides()).toEqual({
+      ...defaults,
+      seekOffsetFraction: 0,
+      verifySamples: 0,
     });
   });
 

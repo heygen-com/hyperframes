@@ -30,6 +30,7 @@ it("reads the capture switches from the environment when a caller passes a parti
       ),
     }),
     evaluateOnNewDocument: vi.fn(async (script: unknown) => void injected.push(String(script))),
+    setViewport: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
   } as unknown as Page;
   const browser = {
@@ -49,11 +50,12 @@ it("reads the capture switches from the environment when a caller passes a parti
       null,
       {
         browserGpuMode: "software",
+        chromePath: "/fixture/chrome-headless-shell",
         enableBrowserPool: true,
         forceScreenshot: true,
         useDrawElement: true,
       },
-    ).catch(() => undefined);
+    );
     expect(injected.length).toBeGreaterThan(0);
     expect(injected.filter((script) => script.includes("__HF_ROOT_PROPS__"))).toEqual([]);
   } finally {

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { resolveCaptureOverrides } from "../config.js";
+import { CAPTURE_OVERRIDE_DEFAULTS } from "../config.js";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 
 /**
@@ -36,13 +36,12 @@ export async function psnrDb(a: Buffer, b: Buffer): Promise<number> {
 }
 
 /**
- * The drawElement self-verify PSNR floor (dB). A requested floor (HF_DE_VERIFY_MIN_DB, via the config) applies
- * within [10, 60]; out-of-range or unset falls back to 32, which separates real compositor damage from encoder
- * noise.
+ * The drawElement self-verify PSNR floor (dB) for a resolved config's floor. A floor within [10, 60] applies;
+ * out of range or unset is 32, which separates real compositor damage from encoder noise.
  */
-export function resolveDeVerifyMinDb(
-  requested: number | undefined = resolveCaptureOverrides()?.verifyMinDb,
-): number {
-  const raw = requested ?? 32;
-  return Number.isFinite(raw) && raw >= 10 && raw <= 60 ? raw : 32;
+export function resolveDeVerifyMinDb(requested?: number): number {
+  const raw = requested ?? CAPTURE_OVERRIDE_DEFAULTS.verifyMinDb;
+  return Number.isFinite(raw) && raw >= 10 && raw <= 60
+    ? raw
+    : CAPTURE_OVERRIDE_DEFAULTS.verifyMinDb;
 }
