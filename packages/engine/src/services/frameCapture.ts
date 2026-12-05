@@ -3351,6 +3351,20 @@ function isDataRequest(resourceType: string): boolean {
   return resourceType === "fetch" || resourceType === "xhr";
 }
 
+/**
+ * The `/favicon.ico` request a full Chrome makes by itself (the headless shell makes none): an icon cannot
+ * change a frame, so it is not counted. An icon declared at this exact path looks the same and is not counted either.
+ */
+export function isBrowsersOwnIconRequest(
+  request: Pick<HTTPRequest, "resourceType" | "url" | "initiator" | "isNavigationRequest">,
+  serverUrl: string,
+): boolean {
+  if (request.resourceType() !== "other" || request.isNavigationRequest()) return false;
+  if (request.initiator()?.type !== "other") return false;
+  const url = new URL(request.url());
+  return url.pathname === "/favicon.ico" && url.origin === new URL(serverUrl).origin;
+}
+
 export function recordFailedRequest(
   session: CaptureSession,
   request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure">,
@@ -3508,12 +3522,18 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
 
   const requestsInFlight = new Set<unknown>();
   session.requestsInFlight = requestsInFlight;
-  page.on("request", (request) => requestsInFlight.add(request));
+  const counted = (request: HTTPRequest) => !isBrowsersOwnIconRequest(request, serverUrl);
+  page.on("request", (request) => {
+    if (counted(request)) requestsInFlight.add(request);
+  });
   page.on("requestfinished", (request) => {
+    if (!counted(request)) return;
     requestsInFlight.delete(request);
     session.requestsSettled = (session.requestsSettled ?? 0) + 1;
   });
-  page.on("requestfailed", (request) => recordFailedRequest(session, request));
+  page.on("requestfailed", (request) => {
+    if (counted(request)) recordFailedRequest(session, request);
+  });
 
   const servedScriptUrlDigests = new Set<string>();
   const digest = (url: string) =>
@@ -3534,7 +3554,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
       return;
     }
 
-    session.requestFailed = true;
+    if (counted(request)) session.requestFailed = true;
     if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
