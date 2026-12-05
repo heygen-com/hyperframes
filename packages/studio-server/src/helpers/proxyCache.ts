@@ -1,8 +1,9 @@
-import { readdir, stat, unlink } from "node:fs/promises";
+import { lstat, readdir, stat, unlink } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
-import { holdsACopyLock, processIsAlive } from "./proxyLock.js";
-import { isLinkFreeWithinProject } from "./safePath.js";
+import { copyLockOwners, processIsAlive } from "./proxyLock.js";
+import { missingAsUndefined } from "./safePath.js";
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024 * 1024;
 const DEFAULT_STALE_TEMP_MS = 60 * 60 * 1000;
@@ -37,8 +38,10 @@ export interface ProxyCacheCleanupResult {
 
 interface CacheEntry {
   path: string;
+  name: string;
   size: number;
   modifiedAt: number;
+  ino: number;
 }
 
 type Protected = NonNullable<ProxyCacheCleanupOptions["protectedPaths"]>;
@@ -78,48 +81,56 @@ function isLeftoverName(name: string): boolean {
   );
 }
 
-function leftoverIsDead(
-  cacheDir: string,
-  name: string,
-  modifiedAt: number,
-  protectedPaths: Protected,
-  now: number,
-  staleTempMs: number,
+interface Ownership {
+  protectedPaths: Protected;
+  lockOwners: ReadonlySet<number>;
+  now: number;
+  staleTempMs: number;
+}
+
+/** Whether a leftover belongs to no live copy: the same test runs at inventory and just before removal. */
+function stagedIsDead(
+  owner: number,
+  entry: CacheEntry,
+  { protectedPaths, lockOwners }: Ownership,
 ): boolean {
-  const staged = STAGED_INPUT_NAME.exec(name);
-  if (staged && now - modifiedAt >= staleTempMs) {
-    const owner = Number(staged[1]);
-    if (owner === process.pid ? protectedPaths.has(join(cacheDir, name)) : processIsAlive(owner))
-      return false;
-    return !holdsACopyLock(cacheDir, owner);
-  }
-  const piece = TRANSCODER_PIECE_NAME.exec(name);
-  if (!piece) return now - modifiedAt >= staleTempMs;
-  const taggedForThisVersion = piece[2] !== undefined;
-  const copyIsRunning =
-    taggedForThisVersion && protectedPaths.has(join(cacheDir, `${piece[1]}${piece[3]}`));
-  const ageEvenIfFutureDated = Math.abs(now - modifiedAt);
-  return !copyIsRunning && ageEvenIfFutureDated >= STALE_PIECE_MS;
+  if (owner === process.pid ? protectedPaths.has(entry.path) : processIsAlive(owner)) return false;
+  return !(lockOwners.has(owner) && processIsAlive(owner));
+}
+
+function leftoverIsDead(entry: CacheEntry, ownership: Ownership): boolean {
+  const { protectedPaths, now, staleTempMs } = ownership;
+  if (protectedPaths.has(entry.path)) return false;
+  const staged = STAGED_INPUT_NAME.exec(entry.name);
+  if (staged && now - entry.modifiedAt >= staleTempMs)
+    return stagedIsDead(Number(staged[1]), entry, ownership);
+  const piece = TRANSCODER_PIECE_NAME.exec(entry.name);
+  if (!piece) return now - entry.modifiedAt >= staleTempMs;
+  const copy = join(dirname(entry.path), `${piece[1]}${piece[3]}`);
+  const copyIsRunning = piece[2] !== undefined && protectedPaths.has(copy);
+  return !copyIsRunning && Math.abs(now - entry.modifiedAt) >= STALE_PIECE_MS;
 }
 
 async function readCacheInventory(
   cacheDir: string,
-  protectedPaths: Protected,
-  now: number,
-  staleTempMs: number,
+  ownership: Ownership,
 ): Promise<{ entries: CacheEntry[]; staleTemps: CacheEntry[] }> {
   const entries: CacheEntry[] = [];
   const staleTemps: CacheEntry[] = [];
   for (const dirent of await readdir(cacheDir, { withFileTypes: true })) {
     if (!dirent.isFile()) continue;
     const path = join(cacheDir, dirent.name);
-    const found = await stat(path).catch(() => undefined);
+    const found = await stat(path).catch(missingAsUndefined);
     if (!found) continue;
-    const entry = { path, size: found.size, modifiedAt: found.mtimeMs };
+    const entry = {
+      path,
+      name: dirent.name,
+      size: found.size,
+      modifiedAt: found.mtimeMs,
+      ino: found.ino,
+    };
     if (isLeftoverName(dirent.name)) {
-      if (leftoverIsDead(cacheDir, dirent.name, found.mtimeMs, protectedPaths, now, staleTempMs)) {
-        staleTemps.push(entry);
-      }
+      if (leftoverIsDead(entry, ownership)) staleTemps.push(entry);
     } else if (
       TRANSCODER_PROXY_NAME.test(dirent.name) &&
       PROXY_EXTENSIONS.has(extname(dirent.name))
@@ -134,23 +145,39 @@ async function readCacheInventory(
   return { entries, staleTemps };
 }
 
-async function stillStale(entry: CacheEntry, protectedPaths: Protected): Promise<boolean> {
-  if (protectedPaths.has(entry.path)) return false;
-  const now = await stat(entry.path).catch(() => undefined);
-  return now?.mtimeMs === entry.modifiedAt;
+const vanished = (error: unknown): false => (missingAsUndefined(error), false);
+
+const sameFile = (now: Stats | undefined, entry: CacheEntry): boolean =>
+  now?.ino === entry.ino && now.size === entry.size && now.mtimeMs === entry.modifiedAt;
+
+const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
+  isLeftoverName(entry.name)
+    ? leftoverIsDead(entry, ownership)
+    : !ownership.protectedPaths.has(entry.path);
+
+async function removeIfStillFree(
+  entry: CacheEntry,
+  ownership: Ownership,
+  dryRun: boolean,
+): Promise<boolean> {
+  const lockOwners = STAGED_INPUT_NAME.test(entry.name)
+    ? await copyLockOwners(dirname(entry.path))
+    : ownership.lockOwners;
+  const now = await stat(entry.path).catch(missingAsUndefined);
+  if (!sameFile(now, entry) || !isFree(entry, { ...ownership, lockOwners })) return false;
+  return dryRun || unlink(entry.path).then(() => true, vanished);
 }
 
 async function evictCacheEntries(
   entries: CacheEntry[],
   staleTemps: CacheEntry[],
-  { now, maxIdleMs, maxBytes, dryRun, protectedPaths }: EvictOptions,
+  { maxIdleMs, maxBytes, dryRun, ownership }: EvictOptions,
 ): Promise<Omit<ProxyCacheCleanupResult, "skipped">> {
   const bytesBefore = entries.reduce((total, entry) => total + entry.size, 0);
   let bytesAfter = bytesBefore;
   const removed: string[] = [];
   const remove = async (entry: CacheEntry, countsTowardBudget: boolean): Promise<void> => {
-    if (!(await stillStale(entry, protectedPaths))) return;
-    if (!dryRun) await unlink(entry.path);
+    if (!(await removeIfStillFree(entry, ownership, dryRun))) return;
     removed.push(entry.path);
     if (countsTowardBudget) bytesAfter -= entry.size;
   };
@@ -158,7 +185,10 @@ async function evictCacheEntries(
   for (const entry of staleTemps) await remove(entry, false);
   const kept: CacheEntry[] = [];
   for (const entry of entries) {
-    if (!protectedPaths.has(entry.path) && now - entry.modifiedAt >= maxIdleMs) {
+    if (
+      !ownership.protectedPaths.has(entry.path) &&
+      ownership.now - entry.modifiedAt >= maxIdleMs
+    ) {
       await remove(entry, true);
     } else kept.push(entry);
   }
@@ -170,11 +200,10 @@ async function evictCacheEntries(
 }
 
 interface EvictOptions {
-  now: number;
   maxIdleMs: number;
   maxBytes: number;
   dryRun: boolean;
-  protectedPaths: Protected;
+  ownership: Ownership;
 }
 
 /**
@@ -195,19 +224,22 @@ export async function cleanupProxyCache(
   }
   sweeping = true;
   try {
-    const found = await stat(cacheDir).catch(() => undefined);
-    if (!found || !isLinkFreeWithinProject(dirname(cacheDir), cacheDir)) {
+    const found = await lstat(cacheDir).catch(missingAsUndefined);
+    if (!found?.isDirectory()) {
       return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     }
-    const protectedPaths = options.protectedPaths ?? new Set<string>();
-    const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
-    const inventory = await readCacheInventory(cacheDir, protectedPaths, now, staleTempMs);
-    const evicted = await evictCacheEntries(inventory.entries, inventory.staleTemps, {
+    const ownership: Ownership = {
+      protectedPaths: options.protectedPaths ?? new Set<string>(),
+      lockOwners: await copyLockOwners(cacheDir),
       now,
+      staleTempMs: options.staleTempMs ?? defaults.staleTempMs,
+    };
+    const inventory = await readCacheInventory(cacheDir, ownership);
+    const evicted = await evictCacheEntries(inventory.entries, inventory.staleTemps, {
       maxIdleMs: options.maxIdleMs ?? defaults.maxIdleMs,
       maxBytes: options.maxBytes ?? defaults.maxBytes,
       dryRun: options.dryRun ?? false,
-      protectedPaths,
+      ownership,
     });
     return { ...evicted, skipped: false };
   } finally {

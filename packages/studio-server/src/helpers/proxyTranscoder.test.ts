@@ -685,6 +685,40 @@ describe("resolveProxy on a source that changes", () => {
     expect(readFileSync(made, "utf8")).toBe("fresh-verified-proxy");
   });
 
+  // fails without the fix: the sweep a finished copy starts removed that copy once the job let go of it.
+  it("keeps a proxy it just made through the sweep that copy starts, even over the size budget", async () => {
+    const sweeps: Promise<unknown>[] = [];
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_MAX_BYTES", "1");
+    try {
+      vi.doMock("./proxyCache.js", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("./proxyCache.js")>();
+        const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
+          const sweep = actual.cleanupProxyCache(...args);
+          sweeps.push(sweep);
+          return sweep;
+        };
+        return { ...actual, cleanupProxyCache };
+      });
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const sourcePath = join(projectDir, "clip.mov");
+      writeFileSync(sourcePath, "source-bytes");
+
+      const pending = resolveProxy(projectDir, sourcePath, "h264");
+      await flush();
+      succeed(calls[0]!, "fresh-proxy-bytes");
+      const made = await pending;
+      await vi.waitFor(() => expect(sweeps).not.toHaveLength(0));
+      await Promise.all(sweeps);
+
+      expect(readFileSync(made, "utf8")).toBe("fresh-proxy-bytes");
+    } finally {
+      vi.doUnmock("./proxyCache.js");
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("the converter's input when the cache is swept", () => {
     const HOURS = 2 * 60 * 60 * 1000;
     afterEach(() => void vi.useRealTimers());

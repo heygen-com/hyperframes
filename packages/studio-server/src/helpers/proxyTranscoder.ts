@@ -34,6 +34,7 @@ import {
   probeMediaMetadata,
 } from "./mediaMetadata.js";
 import { cleanupProxyCache } from "./proxyCache.js";
+import { isServing } from "./servedFiles.js";
 import {
   type BoundInput,
   contentCopyKey,
@@ -468,11 +469,25 @@ function forget(job: ProxyJob): void {
 }
 
 const pathsInUse = new Set<string>();
+const HANDED_OUT_KEPT_UNTIL_OPENED_MS = 60_000;
+const handedOut = new Map<string, number>();
 
-function maintainProxyCache(cacheDir: string, staleTempMs?: number, justServed?: string): void {
+function handOut(path: string): string {
+  const now = Date.now();
+  for (const [old, at] of handedOut)
+    if (now - at >= HANDED_OUT_KEPT_UNTIL_OPENED_MS) handedOut.delete(old);
+  handedOut.set(path, now);
+  return path;
+}
+
+function maintainProxyCache(cacheDir: string, staleTempMs?: number): void {
   const protectedPaths = {
     has: (path: string) =>
-      path === justServed || inFlight.has(path) || stillsInFlight.has(path) || pathsInUse.has(path),
+      Date.now() - (handedOut.get(path) ?? -Infinity) < HANDED_OUT_KEPT_UNTIL_OPENED_MS ||
+      isServing(path) ||
+      inFlight.has(path) ||
+      stillsInFlight.has(path) ||
+      pathsInUse.has(path),
   };
   // Cache maintenance must never turn a playable preview into an error.
   void cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs }).catch((error: unknown) => {
@@ -486,7 +501,8 @@ function servedFromCache(cachePath: string): string {
   const now = new Date();
   // expected: a concurrent cleanup may have removed the entry; the next request's miss path recreates it
   void utimes(cachePath, now, now).catch(() => undefined);
-  maintainProxyCache(dirname(cachePath), undefined, cachePath);
+  handOut(cachePath);
+  maintainProxyCache(dirname(cachePath));
   return cachePath;
 }
 
@@ -1390,6 +1406,7 @@ async function transcodeToCache(
         );
         await renameWithRetryAsync(tempPath, target);
         await filed();
+        handOut(target);
         maintainProxyCache(cacheDir);
         return target;
       } finally {
@@ -1757,7 +1774,8 @@ async function makeStill(
   } finally {
     await rm(tempPath, { force: true });
   }
-  maintainProxyCache(dirname(cachePath), undefined, cachePath);
+  handOut(cachePath);
+  maintainProxyCache(dirname(cachePath));
   return cachePath;
 }
 
