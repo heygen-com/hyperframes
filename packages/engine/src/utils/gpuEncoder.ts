@@ -130,9 +130,9 @@ export function buildVideoToolboxRateControlArgs(input: {
   if (input.bitrate) return ["-b:v", input.bitrate, "-allow_sw", "1"];
 
   // VideoToolbox rejects FFmpeg's generic qscale path on supported macOS
-  // builds. Derive a bitrate from pixel rate instead: the three CRF-shaped
-  // quality tiers map to roughly 5M / 10M / 12M at 1080p24.
-  const bitsPerPixel = input.quality <= 15 ? 0.24 : input.quality <= 18 ? 0.16 : 0.08;
+  // builds. Derive a bitrate from pixel rate instead: each tier is the lowest rate that scored above
+  // libx264 at that CRF on VMAF for text-heavy motion graphics (~4M / 24M / 48M at 1080p24).
+  const bitsPerPixel = input.quality <= 15 ? 0.96 : input.quality <= 18 ? 0.48 : 0.08;
   const megabitsPerSecond = Math.max(
     1,
     Math.round((input.width * input.height * input.fps * bitsPerPixel) / 1_000_000),
