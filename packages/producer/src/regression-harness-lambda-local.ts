@@ -24,7 +24,6 @@
 
 import {
   type Dirent,
-  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -33,7 +32,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { downloadS3ObjectToFile, tarDirectory, untarDirectory } from "@hyperframes/aws-lambda";
 import { handler } from "@hyperframes/aws-lambda/handler";
@@ -279,55 +277,113 @@ class FilesystemBackedFakeS3 {
 
   async send(command: unknown): Promise<unknown> {
     const cmdName = (command as { constructor: { name: string } }).constructor.name;
-    const input = (command as { input: { Bucket: string; Key: string; Body?: unknown } }).input;
-    const fsPath = join(this.root, input.Key);
-
-    if (cmdName === "GetObjectCommand") {
-      if (!existsSync(fsPath)) {
-        const err = new Error(
-          `FakeS3: GetObject for missing key ${input.Bucket}/${input.Key}`,
-        ) as Error & {
-          $metadata: { httpStatusCode: number };
-        };
-        err.$metadata = { httpStatusCode: 404 };
-        throw err;
-      }
-      const bytes = readFileSync(fsPath);
-      this.downloadedBytes += bytes.length;
-      return { Body: Readable.from([bytes]) };
-    }
-    if (cmdName === "PutObjectCommand") {
-      mkdirSync(dirname(fsPath), { recursive: true });
-      const body = input.Body;
-      if (body instanceof Buffer || typeof body === "string") {
-        writeFileSync(fsPath, body);
-      } else if (body && typeof (body as NodeJS.ReadableStream).pipe === "function") {
-        await pipeline(body as NodeJS.ReadableStream, createWriteStream(fsPath));
-      } else {
-        throw new Error(`FakeS3: PutObject body shape not supported (${typeof body})`);
-      }
-      const size = statSync(fsPath).size;
-      this.uploadedBytes += size;
-      const metadata = (command as { input: { Metadata?: Record<string, string> } }).input.Metadata;
-      if (metadata) this.metadata.set(input.Key, metadata);
-      return { ETag: `"fake-${size}"` };
-    }
-    if (cmdName === "HeadObjectCommand") {
-      if (!existsSync(fsPath)) {
-        const err = new Error(
-          `FakeS3: HeadObject for missing key ${input.Bucket}/${input.Key}`,
-        ) as Error & {
-          $metadata: { httpStatusCode: number };
-        };
-        err.$metadata = { httpStatusCode: 404 };
-        throw err;
-      }
-      return {
-        ContentLength: statSync(fsPath).size,
-        LastModified: new Date(),
-        Metadata: this.metadata.get(input.Key),
-      };
-    }
-    throw new Error(`FakeS3: unexpected command ${cmdName}`);
+    const handle = this.handlers[cmdName];
+    if (!handle) throw new Error(`FakeS3: unexpected command ${cmdName}`);
+    const input = (command as { input: FakeS3Input }).input;
+    return handle(input, join(this.root, input.Key));
   }
+
+  private readonly uploads = new Map<string, Map<number, Buffer>>();
+
+  private readonly handlers: Record<
+    string,
+    (input: FakeS3Input, path: string) => Promise<unknown>
+  > = {
+    GetObjectCommand: async (input, path) => {
+      const bytes = sliceRange(readExisting(input, path), input.Range);
+      this.downloadedBytes += bytes.length;
+      const body = Object.assign(Readable.from([bytes]), {
+        transformToByteArray: async () => new Uint8Array(bytes),
+      });
+      return { Body: body, ContentLength: bytes.length };
+    },
+    HeadObjectCommand: async (input, path) => ({
+      ContentLength: readExisting(input, path).length,
+      LastModified: new Date(),
+      Metadata: this.metadata.get(input.Key),
+    }),
+    PutObjectCommand: async (input, path) => {
+      const bytes = await drain(input.Body);
+      this.store(path, bytes);
+      if (input.Metadata) this.metadata.set(input.Key, input.Metadata);
+      return { ETag: `"fake-${bytes.length}"` };
+    },
+    CopyObjectCommand: async (input, path) => {
+      this.store(path, readFileSync(this.copySourcePath(input.CopySource)));
+      return { CopyObjectResult: { ETag: `"fake-copy"` } };
+    },
+    CreateMultipartUploadCommand: async () => {
+      const uploadId = `upload-${this.uploads.size + 1}`;
+      this.uploads.set(uploadId, new Map());
+      return { UploadId: uploadId };
+    },
+    UploadPartCommand: async (input) => {
+      this.partsOf(input).set(input.PartNumber!, await drain(input.Body));
+      return { ETag: `"part-${input.PartNumber}"` };
+    },
+    UploadPartCopyCommand: async (input) => {
+      const source = readFileSync(this.copySourcePath(input.CopySource));
+      this.partsOf(input).set(input.PartNumber!, sliceRange(source, input.CopySourceRange));
+      return { CopyPartResult: { ETag: `"part-${input.PartNumber}"` } };
+    },
+    CompleteMultipartUploadCommand: async (input, path) => {
+      const parts = this.partsOf(input);
+      const order = input.MultipartUpload?.Parts ?? [];
+      this.store(path, Buffer.concat(order.map((part) => parts.get(part.PartNumber)!)));
+      this.uploads.delete(input.UploadId!);
+      return { ETag: `"fake-complete"` };
+    },
+    AbortMultipartUploadCommand: async (input) => {
+      this.uploads.delete(input.UploadId ?? "");
+      return {};
+    },
+  };
+
+  private store(path: string, bytes: Buffer): void {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes);
+    this.uploadedBytes += bytes.length;
+  }
+
+  private partsOf(input: FakeS3Input): Map<number, Buffer> {
+    const parts = this.uploads.get(input.UploadId ?? "");
+    if (!parts) throw new Error(`FakeS3: no multipart upload ${input.UploadId}`);
+    return parts;
+  }
+
+  /** `CopySource` is `<bucket>/<url-encoded key>`; this fake keys objects by key alone. */
+  private copySourcePath(copySource: string | undefined): string {
+    const [, ...key] = decodeURIComponent(copySource ?? "").split("/");
+    return join(this.root, key.join("/"));
+  }
+}
+
+interface FakeS3Input {
+  Bucket: string;
+  Key: string;
+  Body?: unknown;
+  Metadata?: Record<string, string>;
+  Range?: string;
+  UploadId?: string;
+  PartNumber?: number;
+  CopySource?: string;
+  CopySourceRange?: string;
+  MultipartUpload?: { Parts?: { PartNumber: number }[] };
+}
+
+function readExisting(input: FakeS3Input, path: string): Buffer {
+  if (existsSync(path)) return readFileSync(path);
+  const err = new Error(`FakeS3: no object ${input.Bucket}/${input.Key}`);
+  throw Object.assign(err, { $metadata: { httpStatusCode: 404 } });
+}
+
+function sliceRange(bytes: Buffer, range: string | undefined): Buffer {
+  const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
+  return match ? bytes.subarray(Number(match[1]), Number(match[2]) + 1) : bytes;
+}
+
+async function drain(body: unknown): Promise<Buffer> {
+  if (typeof body === "string" || body instanceof Uint8Array) return Buffer.from(body);
+  const chunks = await Array.fromAsync(body as AsyncIterable<Uint8Array>);
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
 }

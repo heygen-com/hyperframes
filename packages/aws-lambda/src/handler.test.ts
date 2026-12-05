@@ -750,61 +750,69 @@ describe("handler dispatch", () => {
     expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it("a plan that fails with COMPOSITION_SETUP_REJECTED reaches Step Functions under that name", async () => {
-    const s3 = new FakeS3Client();
-    s3.objects.set("s3://bucket/project.tar.gz", await makeMinimalProjectTar());
-    const planMock = mock(async () => {
-      throw Object.assign(new Error("setup rejected"), {
-        name: "CompositionSetupError",
-        code: "COMPOSITION_SETUP_REJECTED",
+  it.each([
+    ["CompositionSetupError", "COMPOSITION_SETUP_REJECTED"],
+    ["RenderQualityError", "RENDER_BLOCKED"],
+    ["RenderQualityError", "COMPOSITION_SCRIPT_FAILED"],
+  ])(
+    "a plan that fails as %s with %s reaches Step Functions under that code",
+    async (name, code) => {
+      const s3 = new FakeS3Client();
+      s3.objects.set("s3://bucket/project.tar.gz", await makeMinimalProjectTar());
+      const planMock = mock(async () => {
+        throw Object.assign(new Error("setup rejected"), { name, code });
       });
-    });
 
-    await expect(
-      handler(
-        {
-          Action: "plan",
-          ProjectS3Uri: "s3://bucket/project.tar.gz",
-          PlanOutputS3Prefix: "s3://bucket/renders/rejected/",
-          Config: { fps: 30, width: 640, height: 360, format: "mp4" },
-        },
-        {
-          s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client,
-          primitives: {
-            planV2WithPublisher:
-              planMock as unknown as typeof import("@hyperframes/producer/distributed").planV2WithPublisher,
+      await expect(
+        handler(
+          {
+            Action: "plan",
+            ProjectS3Uri: "s3://bucket/project.tar.gz",
+            PlanOutputS3Prefix: "s3://bucket/renders/rejected/",
+            Config: { fps: 30, width: 640, height: 360, format: "mp4" },
           },
-          tmpRoot: makeTmpRoot(),
-          skipChromeResolution: true,
-        },
-      ),
-    ).rejects.toMatchObject({ name: "COMPOSITION_SETUP_REJECTED", message: "setup rejected" });
-    expect(planMock).toHaveBeenCalledTimes(1);
-  });
+          {
+            s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client,
+            primitives: {
+              planV2WithPublisher:
+                planMock as unknown as typeof import("@hyperframes/producer/distributed").planV2WithPublisher,
+            },
+            tmpRoot: makeTmpRoot(),
+            skipChromeResolution: true,
+          },
+        ),
+      ).rejects.toMatchObject({ name: code, message: "setup rejected" });
+      expect(planMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
-  it("a chunk that fails with COMPOSITION_SETUP_REJECTED reaches Step Functions under that name", async () => {
-    const { planned, deps } = await planStitched(1);
-    const renderChunk = mock(async () => {
-      throw Object.assign(new Error("setup rejected"), {
-        name: "CaptureStageError",
-        code: "COMPOSITION_SETUP_REJECTED",
-      });
-    }) as unknown as typeof import("@hyperframes/producer/distributed").renderChunk;
-    await expect(
-      handler(
-        {
-          Action: "renderChunk",
-          PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
-          PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
-          PlanHash: planned.PlanHash,
-          ChunkIndex: 0,
-          ChunkOutputS3Prefix: "s3://bucket/renders/f/",
-          Format: "mp4",
-        },
-        { ...deps, primitives: { ...deps.primitives, renderChunk } },
-      ),
-    ).rejects.toMatchObject({ name: "COMPOSITION_SETUP_REJECTED", message: "setup rejected" });
-  });
+  it.each([
+    ["CaptureStageError", "COMPOSITION_SETUP_REJECTED"],
+    ["RenderQualityError", "RENDER_BLOCKED"],
+    ["RenderQualityError", "COMPOSITION_SCRIPT_FAILED"],
+  ])(
+    "a chunk that fails as %s with %s reaches Step Functions under that code",
+    async (name, code) => {
+      const { planned, deps } = await planStitched(1);
+      const renderChunk = mock(async () => {
+        throw Object.assign(new Error("setup rejected"), { name, code });
+      }) as unknown as typeof import("@hyperframes/producer/distributed").renderChunk;
+      await expect(
+        handler(
+          {
+            Action: "renderChunk",
+            PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+            PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+            PlanHash: planned.PlanHash,
+            ChunkIndex: 0,
+            ChunkOutputS3Prefix: "s3://bucket/renders/f/",
+            Format: "mp4",
+          },
+          { ...deps, primitives: { ...deps.primitives, renderChunk } },
+        ),
+      ).rejects.toMatchObject({ name: code, message: "setup rejected" });
+    },
+  );
 
   async function planStitched(
     chunkCount: number,

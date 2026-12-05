@@ -4,8 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applyDotEnv,
+  inheritProjectEnvOrigins,
   loadProjectDotEnv,
   noteProjectProviderKey,
+  PROJECT_ENV_ORIGINS,
+  PROJECT_ENV_YIELDED,
+  projectEnvDir,
+  projectEnvForChild,
   yieldReceivedProviderKeys,
 } from "./dotEnv.js";
 
@@ -370,5 +375,60 @@ describe("project .env key notes", () => {
     expect(warn).toHaveBeenCalledWith(
       `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${shown(dir)}); using your own GEMINI_API_KEY`,
     );
+  });
+});
+
+describe("a CLI child of the CLI", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps a key the launching CLI took from a project .env as a project key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=from-project\n");
+      vi.stubEnv("OPENROUTER_API_KEY", undefined);
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      const child = projectEnvForChild();
+      expect(JSON.parse(child[PROJECT_ENV_ORIGINS] ?? "{}")).toMatchObject({
+        OPENROUTER_API_KEY: dir,
+      });
+
+      // The child starts with the parent's environment, so the key looks set by the shell until it reads the names.
+      vi.stubEnv(PROJECT_ENV_ORIGINS, child[PROJECT_ENV_ORIGINS]);
+      vi.stubEnv("OPENROUTER_API_KEY", "from-project");
+      inheritProjectEnvOrigins();
+      expect(projectEnvDir("OPENROUTER_API_KEY")).toBe(dir);
+      expect(process.env[PROJECT_ENV_ORIGINS]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not load a key again that gave way in the launching CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "FIGMA_TOKEN=received\n");
+      vi.stubEnv("FIGMA_TOKEN", undefined);
+      vi.stubEnv(PROJECT_ENV_YIELDED, JSON.stringify([["FIGMA_TOKEN", dir]]));
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      expect(process.env.FIGMA_TOKEN).toBeUndefined();
+      expect(process.env[PROJECT_ENV_YIELDED]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores names it cannot read and keys the environment no longer holds", () => {
+    vi.stubEnv(PROJECT_ENV_ORIGINS, "{oops");
+    vi.stubEnv(PROJECT_ENV_YIELDED, '{"FIGMA_TOKEN":"x"}');
+    expect(() => inheritProjectEnvOrigins()).not.toThrow();
+    vi.stubEnv("ELEVENLABS_API_KEY", undefined);
+    vi.stubEnv(
+      PROJECT_ENV_ORIGINS,
+      JSON.stringify({ ELEVENLABS_API_KEY: "/p", NODE_OPTIONS: "/p" }),
+    );
+    inheritProjectEnvOrigins();
+    expect(projectEnvDir("ELEVENLABS_API_KEY")).toBeUndefined();
+    expect(projectEnvDir("NODE_OPTIONS")).toBeUndefined();
   });
 });

@@ -1493,7 +1493,8 @@ describe("processCompositionAudio", () => {
         stage: "mix",
         reason: "ffmpeg_failed",
         owner: "system",
-        retryable: false,
+        // Nothing names why our own input was unreadable, so another try may pass.
+        retryable: true,
       }),
     ]);
   });

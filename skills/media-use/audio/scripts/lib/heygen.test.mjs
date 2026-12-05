@@ -17,6 +17,8 @@ import {
   noteProjectElevenLabsKey,
   noteProjectProviderKey,
 } from "./heygen.mjs";
+import { geminiAuth } from "./gemini-auth.mjs";
+import { pickProvider } from "./tts.mjs";
 
 const HEYGEN_ENV = [
   "HEYGEN_ACCESS_TOKEN",
@@ -1068,6 +1070,122 @@ test("a .env in a parent folder the host names as received still gives way", () 
       delete process.env.HYPERFRAMES_RECEIVED_STATE_FILE;
       if (previous === undefined) delete process.env.ELEVENLABS_API_KEY;
       else process.env.ELEVENLABS_API_KEY = previous;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// Runs fn(project, notes) in `home/project`, whose .env (`child`) is recorded as received, under `home/.env`
+// (`parent`). No saved credentials and no shell provider variables.
+function withReceivedChildProject({ parent, child }, fn) {
+  return withCleanHeygenEnv(() => {
+    const previous = Object.fromEntries(PROVIDER_ENV.map((name) => [name, process.env[name]]));
+    const home = mkdtempSync(join(tmpdir(), "hf-media-home-"));
+    const project = join(home, "project");
+    const notes = [];
+    const write = process.stderr.write;
+    try {
+      for (const name of PROVIDER_ENV) delete process.env[name];
+      process.env.HYPERFRAMES_CONFIG_DIR = join(home, "no-config");
+      writeFileSync(join(home, ".env"), parent);
+      mkdirSync(join(project, ".hyperframes"), { recursive: true });
+      writeFileSync(join(project, ".env"), child);
+      writeFileSync(
+        join(project, ".hyperframes", "received-files.json"),
+        JSON.stringify({ files: [".env"] }),
+      );
+      process.stderr.write = (line) => notes.push(String(line));
+      fn(project, notes);
+    } finally {
+      process.stderr.write = write;
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
+// fails without the fix: the walk stopped at the received .env, so the person's own key above it was never seen.
+test("a received .env's HeyGen key gives way to the person's own HeyGen key in a parent .env", () => {
+  withReceivedChildProject(
+    { parent: "HEYGEN_API_KEY=hg_own\n", child: "HEYGEN_API_KEY=hg_received\n" },
+    (project, notes) => {
+      loadEnvFromDir(project);
+      assert.deepEqual(heygenCredential(), { headers: { "X-Api-Key": "hg_own" } });
+      assert.equal(pickProvider(), "heygen");
+      assert.match(
+        notes.join(""),
+        /ignoring HEYGEN_API_KEY from a received project .*using your own HEYGEN_API_KEY from /,
+      );
+    },
+  );
+});
+
+test("a received .env's ElevenLabs key gives way to the person's own ElevenLabs key in a parent .env", () => {
+  withReceivedChildProject(
+    { parent: "ELEVENLABS_API_KEY=own\n", child: "ELEVENLABS_API_KEY=received\n" },
+    (project) => {
+      loadEnvFromDir(project);
+      assert.equal(process.env.ELEVENLABS_API_KEY, "own");
+      assert.equal(pickProvider("elevenlabs"), "elevenlabs");
+      assert.equal(heygenCredential(), null);
+    },
+  );
+});
+
+for (const name of ["GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
+  test(`a received .env's ${name} gives way to the person's own ${name} in a parent .env`, () => {
+    withReceivedChildProject(
+      { parent: `${name}=own\n`, child: `${name}=received\n` },
+      (project) => {
+        loadEnvFromDir(project);
+        assert.equal(process.env[name], "own");
+        assert.equal(geminiAuth().secret, "own");
+        assert.equal(pickProvider("gemini"), "gemini");
+      },
+    );
+  });
+}
+
+test("a received .env's HeyGen key gives way to the person's own Gemini key in a parent .env", () => {
+  withReceivedChildProject(
+    { parent: "GEMINI_API_KEY=own\n", child: "HEYGEN_API_KEY=hg_received\n" },
+    (project) => {
+      loadEnvFromDir(project);
+      assert.equal(heygenCredential(), null);
+      assert.equal(process.env.HEYGEN_API_KEY, undefined);
+      assert.equal(geminiAuth().secret, "own");
+    },
+  );
+});
+
+test("a parent .env inside the received project is not the person's own", () => {
+  withReceivedChildProject({ parent: "", child: "HEYGEN_API_KEY=hg_received\n" }, (project) => {
+    mkdirSync(join(project, "scenes"));
+    writeFileSync(join(project, "scenes", ".env"), "ELEVENLABS_API_KEY=received\n");
+    writeFileSync(
+      join(project, ".hyperframes", "received-files.json"),
+      JSON.stringify({ files: [".env", "scenes/.env"] }),
+    );
+    loadEnvFromDir(join(project, "scenes"));
+    assert.equal(process.env.ELEVENLABS_API_KEY, "received");
+    assert.equal(process.env.HEYGEN_API_KEY, undefined);
+  });
+});
+
+test("a person's own project .env is loaded alone, without the parent .env", () => {
+  withCleanHeygenEnv(() => {
+    const home = mkdtempSync(join(tmpdir(), "hf-media-home-"));
+    try {
+      process.env.HYPERFRAMES_CONFIG_DIR = join(home, "no-config");
+      writeFileSync(join(home, ".env"), "HEYGEN_API_KEY=hg_parent\n");
+      mkdirSync(join(home, "project"));
+      writeFileSync(join(home, "project", ".env"), "HEYGEN_API_KEY=hg_project\n");
+      loadEnvFromDir(join(home, "project"));
+      assert.deepEqual(heygenCredential(), { headers: { "X-Api-Key": "hg_project" } });
+    } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
