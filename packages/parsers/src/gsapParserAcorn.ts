@@ -697,7 +697,6 @@ function propKeyName(prop: any): string | undefined {
 function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   const properties = varsArgNode.properties ?? [];
-  // Match JavaScript's object literal precedence for repeated keys.
   for (let index = properties.length - 1; index >= 0; index--) {
     const prop = properties[index];
     if (!isObjectProperty(prop)) continue;

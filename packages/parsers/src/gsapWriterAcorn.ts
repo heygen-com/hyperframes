@@ -117,7 +117,6 @@ function propKeyName(prop: Node): string | undefined {
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   const properties = varsArgNode.properties ?? [];
-  // An edit to an earlier definition would leave the value that GSAP receives unchanged.
   for (let index = properties.length - 1; index >= 0; index--) {
     const prop = properties[index];
     if (!isObjectProperty(prop)) continue;

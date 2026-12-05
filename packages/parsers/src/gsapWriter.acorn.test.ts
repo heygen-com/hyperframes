@@ -94,9 +94,10 @@ describe("T6c — updateAnimationInScript", () => {
 const tl = gsap.timeline({ paused: true });
 tl.to("#hero", { duration: 1, opacity: 1, "duration": 3 }, 0);`;
     const [animation] = parseGsapScriptAcorn(script).animations;
-    expect(animation?.duration).toBe(3);
+    if (!animation) throw new Error("Expected the fixture to parse as an animation");
+    expect(animation.duration).toBe(3);
 
-    const edited = updateAnimationInScript(script, animation!.id, { duration: 2 });
+    const edited = updateAnimationInScript(script, animation.id, { duration: 2 });
     const durations: number[] = [];
     new Function("gsap", edited)({
       timeline: () => ({
