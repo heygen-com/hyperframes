@@ -75,6 +75,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    */
   vp9CpuUsed?: number;
   windowsBeginFrame?: true;
+  allowSoftwareWebGpu?: true;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
   closedGop: true;

@@ -962,7 +962,7 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
+  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame" | "allowSoftwareWebGpu">;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
@@ -977,6 +977,7 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.engineConfig.allowSoftwareWebGpu && { allowSoftwareWebGpu: true }),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,

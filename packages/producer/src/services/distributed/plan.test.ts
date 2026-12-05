@@ -1717,6 +1717,31 @@ describe("plan() — webm format (distributed VP9)", () => {
     TIMEOUT_MS,
   );
 
+  it(
+    "locks allowSoftwareWebGpu into the plan, so every worker renders WebGPU the controller's way",
+    async () => {
+      const planDir = join(runRoot, "plan-software-webgpu");
+      mkdirSync(planDir, { recursive: true });
+      await plan(
+        projectDir,
+        {
+          fps: 30,
+          width: 320,
+          height: 240,
+          format: "mp4",
+          producerConfig: { allowSoftwareWebGpu: true },
+        },
+        planDir,
+      );
+
+      const encoder = JSON.parse(
+        readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
+      ) as Record<string, unknown>;
+      expect(encoder.allowSoftwareWebGpu).toBe(true);
+    },
+    TIMEOUT_MS,
+  );
+
   it("rejects `codec` with format=webm", async () => {
     // webm is always libvpx-vp9 — same shape as mov (always ProRes 4444).
     // A JS caller building config from JSON who passes `codec: "vp8"` or

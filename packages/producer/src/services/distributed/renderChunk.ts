@@ -619,7 +619,10 @@ export function resolvePresetForLockedEncoder<
 
 /** A chunk's engine config: the plan's locked capture decisions over this worker's own defaults and env. */
 export function chunkEngineConfig(
-  encoder: Pick<LockedRenderConfig, "forceScreenshot" | "windowsBeginFrame">,
+  encoder: Pick<
+    LockedRenderConfig,
+    "forceScreenshot" | "windowsBeginFrame" | "allowSoftwareWebGpu"
+  >,
   base: EngineConfig = resolveConfig(),
 ): EngineConfig {
   return {
@@ -631,6 +634,7 @@ export function chunkEngineConfig(
     // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
+    allowSoftwareWebGpu: encoder.allowSoftwareWebGpu === true,
   };
 }
 
