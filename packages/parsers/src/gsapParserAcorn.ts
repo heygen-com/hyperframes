@@ -1955,11 +1955,7 @@ export interface ParsedGsapAcornForWrite {
  */
 export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornForWrite | null {
   try {
-    const ast = acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
