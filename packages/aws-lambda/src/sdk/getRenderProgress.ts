@@ -122,12 +122,17 @@ export async function getRenderProgress(opts: GetRenderProgressOptions): Promise
   if (mapRun?.exited) addChunkResults(summary, mapRun.output, memoryMb, opts.videoArchitecture);
   else if (mapRun) {
     const checkStates = choiceAndPassPerChunk(warmCheckRecordVersion(history));
-    await addRunningMapRun(sfn, mapRun.arn, summary, memoryMb, checkStates).catch(
-      (err: unknown) => {
-        if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
-        warnings.push(MAP_RUN_ACCESS_DENIED);
-      },
-    );
+    await addRunningMapRun(
+      sfn,
+      mapRun.arn,
+      summary,
+      memoryMb,
+      checkStates,
+      opts.videoArchitecture,
+    ).catch((err: unknown) => {
+      if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
+      warnings.push(MAP_RUN_ACCESS_DENIED);
+    });
   }
 
   const costs = computeRenderCost(summary.lambdaInvocations, summary.stateTransitions);
@@ -233,13 +238,14 @@ function addChunkResults(
   }
 }
 
-// Open Map Run: frames estimated from the succeeded share; chunk Lambda cost waits for the Map's exit.
+// Open Map Run: frames estimated from the succeeded share; only failed chunks add cost before the Map exits.
 async function addRunningMapRun(
   sfn: SFNClient,
   mapRunArn: string,
   summary: HistorySummary,
   memoryMb: number,
   checkStatesPerChunk: number,
+  videoArchitecture: LambdaArchitecture | undefined,
 ): Promise<void> {
   const res = await sfn.send(new DescribeMapRunCommand({ mapRunArn }));
   const { total = 0, pending = 0, succeeded = 0, failed = 0 } = res.itemCounts ?? {};
@@ -248,14 +254,16 @@ async function addRunningMapRun(
   if (summary.totalFrames !== null && total > 0) {
     summary.framesRendered += Math.floor((summary.totalFrames * succeeded) / total);
   }
-  if (failed > 0) summary.errors.push(...(await failedChunkErrors(sfn, mapRunArn, memoryMb)));
+  if (failed > 0) await addFailedChunks(sfn, mapRunArn, summary, memoryMb, videoArchitecture);
 }
 
-async function failedChunkErrors(
+async function addFailedChunks(
   sfn: SFNClient,
   mapRunArn: string,
+  summary: HistorySummary,
   memoryMb: number,
-): Promise<RenderError[]> {
+  videoArchitecture: LambdaArchitecture | undefined,
+): Promise<void> {
   const failed = await sfn.send(
     new ListExecutionsCommand({
       mapRunArn,
@@ -263,13 +271,14 @@ async function failedChunkErrors(
       maxResults: FAILED_CHUNK_HISTORIES_READ,
     }),
   );
-  const errors: RenderError[] = [];
   for (const child of failed.executions ?? []) {
     if (!child.executionArn) continue;
     const childHistory = await loadFullHistory(sfn, child.executionArn);
-    errors.push(...summarizeHistory(childHistory, memoryMb).errors);
+    const childSummary = summarizeHistory(childHistory, memoryMb, videoArchitecture);
+    summary.errors.push(...childSummary.errors);
+    summary.lambdaInvocations.push(...childSummary.lambdaInvocations);
+    summary.stateTransitions += Math.max(0, childSummary.stateTransitions - 1);
   }
-  return errors;
 }
 
 interface HistorySummary {
