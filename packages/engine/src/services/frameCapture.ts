@@ -126,7 +126,7 @@ import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
 import {
   DEFAULT_CONFIG,
   applyConcreteGpuScreenshotClamp,
-  resolveCaptureOverrides,
+  withCaptureDefaults,
   type EngineConfig,
 } from "../config.js";
 import type {
@@ -1576,7 +1576,7 @@ export async function createCaptureSession(
   config?: Partial<EngineConfig> & { signal?: AbortSignal },
 ): Promise<CaptureSession> {
   throwIfCaptureAborted(config?.signal);
-  config = { ...config, captureOverrides: resolveCaptureOverrides(config?.captureOverrides) };
+  config = { ...config, captureOverrides: withCaptureDefaults(config?.captureOverrides) };
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
   // Determine capture mode before building args — BeginFrame flags only apply on Linux.

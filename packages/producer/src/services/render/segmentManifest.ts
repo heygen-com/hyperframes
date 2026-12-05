@@ -184,7 +184,6 @@ export function openSegmentRun(cacheDir: string): string {
   return createOwnedRenderDir(join(cacheDir, "run-"));
 }
 
-/** Removes the segment folders of renders that exited; a live render's folder stays. */
 export function reclaimEndedSegmentRuns(cacheDir: string): void {
   for (const dir of listAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN })) {
     try {
@@ -195,19 +194,23 @@ export function reclaimEndedSegmentRuns(cacheDir: string): void {
   }
 }
 
-/** Copies a cached checkpoint into this render's folder; a file another render already removed is not copied. */
-function copyIfPresent(from: string, to: string): void {
+function isAdoptable(entry: SegmentManifestEntry, cacheDir: string): boolean {
+  if (!Number.isInteger(entry.index) || !isSafePath(cacheDir, entry.path)) return false;
+  const stat = lstatSync(entry.path, { throwIfNoEntry: false });
+  return stat?.isFile() === true && stat.size === entry.bytes;
+}
+
+function copyIfAdoptable(entry: SegmentManifestEntry, cacheDir: string, to: string): void {
+  if (!isAdoptable(entry, cacheDir)) return;
   try {
-    copyFileSync(from, to);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    copyFileSync(entry.path, to);
+  } catch {
+    // Gone or changed since the check: validation finds no copy and the segment is captured again.
   }
 }
 
-/**
- * Points each entry at this render's own copy of its checkpoint, so validation hashes and the join reads that copy.
- * Every entry stays, since the manifest's signature covers the list; one outside the cache gets no copy and fails.
- */
+/** Points each entry at this render's own copy, which validation hashes and the join reads. Every entry stays,
+ * since the signature covers the list; one that can't be copied fails validation alone, as a cache miss. */
 export function adoptSegments(
   manifest: SegmentManifest,
   cacheDir: string,
@@ -216,7 +219,7 @@ export function adoptSegments(
   const completed = manifest.completed.map((entry) => {
     if (!Number.isInteger(entry.index)) return entry;
     const path = segmentOutputPath(runDir, entry.index);
-    if (isSafePath(cacheDir, entry.path)) copyIfPresent(entry.path, path);
+    copyIfAdoptable(entry, cacheDir, path);
     return { ...entry, path };
   });
   return { ...manifest, completed };
@@ -416,18 +419,25 @@ async function matchesSegmentFile(path: string, entry: SegmentManifestEntry): Pr
  * re-capturing a good segment costs minutes, reusing a bad one silently
  * produces a wrong video.
  */
+/** This render's plan, sizes and signature: checked before any checkpoint is copied. */
+export function isUsableManifest(
+  manifest: SegmentManifest,
+  check: Pick<SegmentResumeCheck, "expectedHash" | "totalFrames" | "segmentFrames" | "key">,
+): boolean {
+  return (
+    manifest.totalFrames === check.totalFrames &&
+    manifest.segmentFrames === check.segmentFrames &&
+    manifest.planHash === check.expectedHash &&
+    hasValidMac(manifest, check.key)
+  );
+}
+
 export async function validateCompletedSegments(
   manifest: SegmentManifest,
   check: SegmentResumeCheck,
 ): Promise<Set<number>> {
   const ok = new Set<number>();
-  if (
-    manifest.totalFrames !== check.totalFrames ||
-    manifest.segmentFrames !== check.segmentFrames ||
-    manifest.planHash !== check.expectedHash ||
-    !hasValidMac(manifest, check.key)
-  )
-    return ok;
+  if (!isUsableManifest(manifest, check)) return ok;
   const plan = planSegments(check.totalFrames, check.segmentFrames);
   for (const entry of manifest.completed) {
     const slice = plannedSlice(entry, plan);

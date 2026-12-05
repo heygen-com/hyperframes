@@ -220,6 +220,7 @@ import { resolveSegmentBrowserRecycle } from "./render/segmentRecycle.js";
 import {
   adoptSegments,
   computeSegmentPlanHash,
+  isUsableManifest,
   openSegmentRun,
   segmentCaptureConfig,
   probeSegmentFrameCount,
@@ -5461,15 +5462,21 @@ async function executeRenderPipeline(input: {
           segmentDir = openSegmentRun(segmentCacheDir);
           segmentManifest = emptySegmentManifest();
           completedSegments = new Set<number>();
+          const check = {
+            expectedHash: segmentPlanHash,
+            totalFrames,
+            segmentFrames,
+            key: manifestKey,
+          };
           const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
-          const existing = stored && adoptSegments(stored, segmentCacheDir, segmentDir);
+          const existing =
+            stored && isUsableManifest(stored, check)
+              ? adoptSegments(stored, segmentCacheDir, segmentDir)
+              : null;
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
-              expectedHash: segmentPlanHash,
+              ...check,
               segmentDir,
-              totalFrames,
-              segmentFrames,
-              key: manifestKey,
               probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
             });
             const toRun = modesToRun(forcedScreenshot);
@@ -5488,6 +5495,10 @@ async function executeRenderPipeline(input: {
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
               segmentDir,
             });
+            // Published before any ended run's folder is reclaimed, so the cache always names files that exist.
+            if (completedSegments.size > 0) {
+              writeSegmentManifest(segmentCacheDir, segmentManifest, manifestKey);
+            }
           }
           reclaimEndedSegmentRuns(segmentCacheDir);
         };

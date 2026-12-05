@@ -68,6 +68,7 @@ export {
 export {
   resolveConfig,
   resolveCaptureOverrides,
+  withCaptureDefaults,
   readCaptureOverrides,
   CAPTURE_OVERRIDE_DEFAULTS,
   resolvePageNavigationTimeout,

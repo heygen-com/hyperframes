@@ -421,6 +421,11 @@ export function resolveCaptureOverrides(given?: CaptureOverrides): CaptureOverri
   return captureOverridesFor({ captureOverrides: given }, (key) => process.env[key]);
 }
 
+/** Resolved or locked switches with the defaults written in; capture code uses this and never reads the environment. */
+export function withCaptureDefaults(given?: CaptureOverrides): CaptureOverrides {
+  return captureOverridesFor({ captureOverrides: given }, () => undefined);
+}
+
 function captureOverridesFor(
   config: Pick<EngineConfig, "captureOverrides"> | undefined,
   env: (key: string) => string | undefined,

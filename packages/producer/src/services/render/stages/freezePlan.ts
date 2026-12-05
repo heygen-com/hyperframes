@@ -79,7 +79,6 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   windowsBeginFrame?: true;
   /** Every capture setting as the controller resolved it; workers take it whole. */
   capturePlan?: CapturePlan;
-  /** Written by plans from before `capturePlan`, which locked only these two. */
   useDrawElement?: boolean;
   captureOverrides?: CaptureOverrides;
   /** Equal to chunkSize for closed-GOP concat-copy. */
