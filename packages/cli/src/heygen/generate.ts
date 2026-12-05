@@ -866,7 +866,6 @@ function knownLanguage(spelled: string): string | undefined {
   return coded ?? namesOfLanguages().get(text.toLowerCase());
 }
 
-/** The project --out was checked against; undefined outside any project, so generate finds one from the output. */
 export function checkOutInside(out: string, cwd = process.cwd()): string | undefined {
   const project = projectOf(cwd) ?? undefined;
   const root = project ?? resolve(cwd);
