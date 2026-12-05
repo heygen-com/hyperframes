@@ -220,6 +220,7 @@ import { resolveSegmentBrowserRecycle } from "./render/segmentRecycle.js";
 import {
   adoptSegments,
   computeSegmentPlanHash,
+  hashReferencedAssets,
   isUsableManifest,
   openSegmentRun,
   segmentCaptureConfig,
@@ -5403,6 +5404,12 @@ async function executeRenderPipeline(input: {
         const segmentCacheHash = (forcedScreenshot: boolean) =>
           computeSegmentPlanHash({
             compositionHash: compositionHash ?? "",
+            referencedAssetHash: hashReferencedAssets({
+              htmlDocuments: [compiled.html, ...(compiled.subCompositions?.values() ?? [])],
+              projectDir,
+              externalAssets: compiled.externalAssets,
+              subCompositions: compiled.subCompositions,
+            }),
             cliVersion: process.env.npm_package_version ?? "dev",
             totalFrames,
             segmentFrames,
