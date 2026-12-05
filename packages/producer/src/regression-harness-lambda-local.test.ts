@@ -36,5 +36,7 @@ describe("lambda-local fake S3", () => {
     const ranged = await fetch(url, { headers: { Range: "bytes=4-9" } });
     expect(ranged.status).toBe(206);
     expect(await ranged.text()).toBe("456789");
+    const pastEnd = await fetch(url, { headers: { Range: "bytes=99-" } });
+    expect(pastEnd.status).toBe(416);
   });
 });

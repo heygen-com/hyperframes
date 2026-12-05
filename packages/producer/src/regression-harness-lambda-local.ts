@@ -75,15 +75,13 @@ export async function runLambdaLocalRender(
 ): Promise<LambdaLocalRenderResult> {
   const s3Root = join(input.tempRoot, "s3");
   mkdirSync(s3Root, { recursive: true });
-  const fakeS3 = await startFakeS3(s3Root);
   // The fake presigns to loopback, which the public-only proxy refuses; production reads public S3.
-  const restrict = process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+  // Never restored: suites run in parallel, and one finishing must not restrict another mid-render.
   process.env.PRODUCER_RESTRICT_PAGE_NETWORK = "false";
+  const fakeS3 = await startFakeS3(s3Root);
   try {
     return await renderThroughHandler(input, s3Root, fakeS3);
   } finally {
-    if (restrict === undefined) delete process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
-    else process.env.PRODUCER_RESTRICT_PAGE_NETWORK = restrict;
     await fakeS3.close();
   }
 }
@@ -315,7 +313,6 @@ export class FilesystemBackedFakeS3 {
   }
 
   /** Answers a presigned path-style GET (`/<bucket>/<key>`), honouring `Range` as S3 does. */
-  // fallow-ignore-next-line complexity
   serveHttp(req: IncomingMessage, res: ServerResponse): void {
     const key = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname).slice(
       `/${FAKE_BUCKET}/`.length,
@@ -326,16 +323,21 @@ export class FilesystemBackedFakeS3 {
       return;
     }
     const size = statSync(path).size;
-    const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
-    const start = match ? Number(match[1]) : 0;
-    const end = match?.[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
-    res.writeHead(match ? 206 : 200, {
+    const range = byteRange(req.headers.range, size);
+    if (!range) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+      return;
+    }
+    const { start, end } = range;
+    res.writeHead(range.partial ? 206 : 200, {
       "Accept-Ranges": "bytes",
       "Content-Length": end - start + 1,
-      ...(match ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+      ...(range.partial ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
     });
     this.downloadedBytes += end - start + 1;
-    createReadStream(path, { start, end }).pipe(res);
+    const body = createReadStream(path, { start, end });
+    res.on("close", () => body.destroy());
+    body.pipe(res);
   }
 
   get transferBytes(): { downloaded: number; uploaded: number } {
@@ -452,6 +454,17 @@ function readExisting(input: FakeS3Input, path: string): Buffer {
   if (existsSync(path)) return readFileSync(path);
   const err = new Error(`FakeS3: no object ${input.Bucket}/${input.Key}`);
   throw Object.assign(err, { $metadata: { httpStatusCode: 404 } });
+}
+
+/** The inclusive span a `Range` header asks of `size` bytes, or null when S3 would answer 416. */
+function byteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number; partial: boolean } | null {
+  const match = /^bytes=(\d+)-(\d*)$/.exec(header ?? "");
+  const start = match ? Number(match[1]) : 0;
+  const end = Math.min(match?.[2] ? Number(match[2]) : size - 1, size - 1);
+  return start <= end ? { start, end, partial: match !== null } : null;
 }
 
 function sliceRange(bytes: Buffer, range: string | undefined): Buffer {
