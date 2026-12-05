@@ -548,6 +548,7 @@ export const NLEPreview = memo(function NLEPreview({
                   onPreviewError={(message) => onShadowError(slot.gen, message)}
                   portrait={portrait}
                   suppressLoadingOverlay
+                  shadow
                   noLoadTimeout
                   sandboxOrigin={sandboxOrigin}
                   style={shadowIframeStyle(sandboxOrigin)}

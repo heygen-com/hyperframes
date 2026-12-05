@@ -240,35 +240,18 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
-  // The player turns pointer events back on for its frame, so a reload's frame would take the live one's clicks.
-  it("keeps a reload's player out of clicks and focus until it is promoted, then gives them back", () => {
+  // Player marks a reload's player at creation (inert, no loading card); promotion alone gives both back.
+  it("gives a reload's player clicks, focus and its loading card back once it is promoted", () => {
     const { getApi, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     const player = document.createElement("hyperframes-player");
+    player.toggleAttribute("inert", true);
+    player.setAttribute("assets-loading-ui", "none");
     player.attachShadow({ mode: "open" }).append(shadow.iframe);
     document.body.append(player);
 
     act(() => getApi().setShadowIframeNode(shadow.iframe));
     expect(player.hasAttribute("inert")).toBe(true);
-
-    act(() => {
-      getApi().onShadowIframeLoad(gen);
-      getApi().onShadowReadyChange(gen, true);
-    });
-    expect(getApi().iframeRef.current).toBe(shadow.iframe);
-    expect(player.hasAttribute("inert")).toBe(false);
-    unmount(root);
-  });
-
-  // A hidden reload's loading card would still have to fade out once shown, delaying the swap.
-  it("keeps a reload's player from raising its loading card until it is promoted, then gives it back", () => {
-    const { getApi, gen, root } = beginReload();
-    const shadow = makeShadowWithSpies();
-    const player = document.createElement("hyperframes-player");
-    player.attachShadow({ mode: "open" }).append(shadow.iframe);
-    document.body.append(player);
-
-    act(() => getApi().setShadowIframeNode(shadow.iframe));
     expect(player.getAttribute("assets-loading-ui")).toBe("none");
 
     act(() => {
@@ -276,6 +259,7 @@ describe("shadow reload readiness and failure", () => {
       getApi().onShadowReadyChange(gen, true);
     });
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(player.hasAttribute("inert")).toBe(false);
     expect(player.hasAttribute("assets-loading-ui")).toBe(false);
     unmount(root);
   });

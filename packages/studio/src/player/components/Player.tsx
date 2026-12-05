@@ -14,6 +14,8 @@ import {
   staleTokenSwap,
 } from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
+import { markShadowPlayer } from "../lib/shadowPlayer";
+import { loaderCovers } from "./loaderCovers";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import {
   type DocumentTicket,
@@ -60,6 +62,7 @@ interface PlayerProps {
   portrait?: boolean;
   style?: React.CSSProperties;
   suppressLoadingOverlay?: boolean;
+  shadow?: boolean;
   loadingUi?: "studio" | "host";
   noLoadTimeout?: boolean;
   sandboxOrigin?: "opaque";
@@ -88,19 +91,12 @@ const COMPOSITION_LOADING_OVERLAY_DELAY_MS = 400;
 const PREVIEW_BOOT_DEADLINE_MS = 5000;
 const DEFAULT_PREVIEW_ERROR = "The composition preview did not become ready.";
 
-export function shouldShowCompositionLoadingOverlay(compositionLoading: boolean): boolean {
-  return compositionLoading;
-}
-
 export function readPreviewErrorMessage(event: Event): string {
   if (!(event instanceof CustomEvent) || !isRecord(event.detail)) return DEFAULT_PREVIEW_ERROR;
   return typeof event.detail.message === "string" && event.detail.message.trim()
     ? event.detail.message
     : DEFAULT_PREVIEW_ERROR;
 }
-
-const studioDraws = (wait: boolean, loadingUi: PlayerProps["loadingUi"]) =>
-  wait && loadingUi !== "host";
 
 async function playerSrc(
   previewSource: string,
@@ -145,6 +141,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       portrait,
       style,
       suppressLoadingOverlay,
+      shadow,
       noLoadTimeout,
       ...host
     },
@@ -166,6 +163,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     onReadyToShowChangeRef.current = onReadyToShowChange;
     const onPreviewErrorRef = useRef(onPreviewError);
     onPreviewErrorRef.current = onPreviewError;
+    const shadowRef = useRef(shadow);
+    shadowRef.current = shadow;
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
     const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
@@ -242,6 +241,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         ): (() => void) => {
           // Create the web component imperatively to avoid JSX custom-element typing.
           const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
+          markShadowPlayer(player, shadowRef.current === true);
           const retryPreview = () => {
             retryCountRef.current += 1;
             const attempt = retryCountRef.current;
@@ -502,14 +502,17 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       return () => clearTimeout(timer);
     }, [projectId]);
 
-    const compositionWaitShown =
-      !suppressLoadingOverlay &&
-      !compositionOverlayDeferred &&
-      shouldShowCompositionLoadingOverlay(compositionLoading);
-    const assetWaitShown =
-      assetOverlayVisible && !shaderTransitionLoading && !compositionWaitShown && !previewError;
-    const showCompositionOverlay = studioDraws(compositionWaitShown, host.loadingUi);
-    const showAssetOverlay = studioDraws(assetWaitShown, host.loadingUi);
+    const { compositionWaitShown, assetWaitShown, showCompositionOverlay, showAssetOverlay } =
+      loaderCovers({
+        suppressLoadingOverlay,
+        compositionOverlayDeferred,
+        compositionLoading,
+        assetOverlayVisible,
+        shaderTransitionLoading,
+        previewError,
+        loadingUi: host.loadingUi,
+        shadow,
+      });
 
     useEffect(() => {
       onCompositionLoadingChange?.(compositionWaitShown || assetWaitShown);

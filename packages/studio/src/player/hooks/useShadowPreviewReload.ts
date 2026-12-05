@@ -35,6 +35,7 @@ import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioP
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { markShadowPlayer } from "../lib/shadowPlayer";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
@@ -86,13 +87,6 @@ function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
 function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
   const root = iframe.getRootNode();
   return root instanceof ShadowRoot ? root.host : null;
-}
-
-function markShadowPlayer(iframe: HTMLIFrameElement, shadow: boolean) {
-  const player = hyperframesPlayerOf(iframe);
-  player?.toggleAttribute("inert", shadow);
-  if (shadow) player?.setAttribute("assets-loading-ui", "none");
-  else player?.removeAttribute("assets-loading-ui");
 }
 
 function isDocumentHidden(): boolean {
@@ -334,7 +328,7 @@ export function useShadowPreviewReload({
       // The store takes the new document's timeline only now that it is the one on screen, and reads it there.
       const retired = iframeRef.current;
       iframeRef.current = shadow;
-      markShadowPlayer(shadow, false);
+      markShadowPlayer(hyperframesPlayerOf(shadow), false);
       pending.commit();
       shadowIframeRef.current = null;
       attachIframeShortcutListeners();
@@ -463,7 +457,6 @@ export function useShadowPreviewReload({
   const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null) => {
     shadowIframeRef.current = node;
     if (node) noteFrameAdded(node);
-    if (node) markShadowPlayer(node, true);
     const gen = budgetGenRef.current;
     if (!node || !shadowFrameLeftPageRef.current || gen == null || gen !== shadowGenRef.current)
       return;

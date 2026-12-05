@@ -429,6 +429,10 @@ class HyperframesPlayer extends HTMLElement {
         break;
       case ASSETS_LOADING_UI_ATTR:
         if (val === "none") this.shaderLoader.hideAssetsLoading();
+        else if (oldVal === "none" && this.hasAttribute(BUFFERING_ATTR))
+          this.shaderLoader.showAssetsLoading("Buffering", "");
+        else if (oldVal === "none" && this.hasAttribute(ASSETS_LOADING_ATTR))
+          this.shaderLoader.showAssetsLoading();
         break;
       case LOW_POWER_IDLE_ATTR:
         this._sendControl("set-idle-heartbeat", { slow: val !== null });

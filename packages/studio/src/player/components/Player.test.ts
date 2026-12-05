@@ -3,7 +3,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Player, readPreviewErrorMessage, shouldShowCompositionLoadingOverlay } from "./Player";
+import { Player, readPreviewErrorMessage } from "./Player";
+import { shouldShowCompositionLoadingOverlay } from "./loaderCovers";
 import { hasUnloadedAssets } from "./previewAssetWait";
 import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
 import { FRAME_TOKEN_DEADLINE_MS, primeFrameToken } from "../lib/frameToken";
@@ -422,6 +423,42 @@ describe("a host's sandbox origin", () => {
     act(() => void shown().iframeElement.dispatchEvent(new Event("load")));
     expect(player.isConnected).toBe(false);
     expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}`);
+  });
+
+  // fails without the fix: a reload's replacement player was marked only at its frame's load, after a card could rise.
+  it("marks a reload's player, and the one replacing its stale token, as a reload's from creation", async () => {
+    const marks: [boolean, string | null][] = [];
+    onPlayerConnect = (p) =>
+      marks.push([p.hasAttribute("inert"), p.getAttribute("assets-loading-ui")]);
+    let answer!: (response: Response) => void;
+    stubLookups(() => new Promise<Response>((resolve) => (answer = resolve)));
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    const { player } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+      shadow: true,
+    });
+    await settle();
+    answer({ ok: true, json: async () => ({ token }) } as Response);
+    await settle();
+    expect(shown()).not.toBe(player);
+    expect(marks).toEqual([
+      [true, "none"],
+      [true, "none"],
+    ]);
+  });
+
+  it("marks a shown preview's player as nothing of the kind", async () => {
+    stubFrameToken({ token });
+    const { player } = await mountPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(player.hasAttribute("inert")).toBe(false);
+    expect(player.hasAttribute("assets-loading-ui")).toBe(false);
   });
 
   // fails without the fix: when the background check failed, Retry preview kept loading the unconfirmed primed token.
@@ -887,6 +924,15 @@ describe("ready to show", () => {
   it("keeps its asset wait on a later load that only skips the composition cover", async () => {
     const host = await loadWithUnloadedMedia({ suppressLoadingOverlay: true });
     expect(host.textContent).toContain("Preparing preview assets");
+  });
+
+  // fails without the fix: a reload's player drew "Preparing preview assets", still fading when promoted in place.
+  it("draws no loader of its own for a reload's player, and still waits for its assets", async () => {
+    const onReadyToShowChange = vi.fn();
+    const host = await loadWithUnloadedMedia({ shadow: true, onReadyToShowChange });
+    await twoFrames();
+    expect(host.textContent).not.toContain("Preparing preview assets");
+    expect(onReadyToShowChange).not.toHaveBeenCalledWith(true);
   });
 
   it("draws no loader of its own when the host draws one, and still says the preview is loading", async () => {

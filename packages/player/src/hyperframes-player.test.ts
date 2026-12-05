@@ -3075,6 +3075,7 @@ describe("HyperframesPlayer audio lock — Claude desktop UA fallback", () => {
   });
 
   afterEach(() => {
+    Reflect.deleteProperty(navigator, "userAgent");
     if (originalUserAgent) {
       Object.defineProperty(Object.getPrototypeOf(navigator), "userAgent", originalUserAgent);
     }
@@ -4982,6 +4983,40 @@ describe("HyperframesPlayer asset-ready gate", () => {
 
     post(false);
     expect(player.hasAttribute("buffering")).toBe(false);
+
+    player.remove();
+  });
+
+  // fails without the fix: the card stayed down until a new buffering report, which a buffering player never resends.
+  it("raises Buffering when assets-loading-ui switches back while playback is already held", async () => {
+    const player = (await createConnectedPlayer()) as PlayerInternal & {
+      _onMessage: (event: MessageEvent) => void;
+    };
+    player.setAttribute("assets-loading-ui", "none");
+    const showSpy = vi.spyOn(player.shaderLoader, "showAssetsLoading");
+    const post = () =>
+      player._onMessage(
+        new MessageEvent("message", {
+          source: player.iframe.contentWindow,
+          data: {
+            source: "hf-preview",
+            type: "state",
+            frame: 30,
+            isPlaying: true,
+            buffering: true,
+          },
+        }),
+      );
+
+    post();
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(player.hasAttribute("buffering")).toBe(true);
+    expect(showSpy).not.toHaveBeenCalled();
+
+    player.removeAttribute("assets-loading-ui");
+    post();
+    expect(showSpy).toHaveBeenCalledTimes(1);
+    expect(showSpy).toHaveBeenCalledWith("Buffering", "");
 
     player.remove();
   });
