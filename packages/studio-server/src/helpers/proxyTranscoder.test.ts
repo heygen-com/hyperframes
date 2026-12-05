@@ -863,7 +863,7 @@ describe("resolveProxy on a source that changes", () => {
     }
   });
 
-  // fails without the fix: the lock saw the copy as made, then it was removed, and the request failed.
+  // fails without the fix: the lock sees the copy as made, a sweep removes it, and the request fails.
   it("a copy removed while the lock reported it made is made again", async () => {
     const gate = { path: "", reached: false, waited: false, release: () => {} };
     const held = new Promise<void>((resolve) => (gate.release = resolve));
