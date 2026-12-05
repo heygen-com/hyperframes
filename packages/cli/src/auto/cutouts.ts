@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
 
 export const CUTOUT_WAIT_MS = 60_000;
 
@@ -58,7 +59,8 @@ export const useCli = (command: string, args: string[] = []): void => {
   cli = [command, args];
 };
 
-/** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. */
+/** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. Start it with
+ * `projectEnvForChild()`, so it knows which keys came from a project `.env`. */
 export const selfCommand = (args: string[]): [string, string[]] =>
   cli
     ? [cli[0], [...cli[1], ...args]]
@@ -166,7 +168,7 @@ export class Cutouts {
         const child = execFile(
           command,
           args,
-          { cwd: at, maxBuffer: 16 * 1024 * 1024 },
+          { cwd: at, env: projectEnvForChild(), maxBuffer: 16 * 1024 * 1024 },
           (err, stdout, errText) => {
             this.children.delete(child);
             clearTimeout(late);

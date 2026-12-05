@@ -250,6 +250,49 @@ export function projectEnvOrigins(): Record<string, string> {
   );
 }
 
+/** This environment for a CLI child: it names the folder of each key a project `.env` set and each key that gave way, so
+ * the child weighs those keys as this process does instead of as the shell's own. */
+export function projectEnvForChild(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child = { ...env };
+  delete child[PROJECT_ENV_ORIGINS];
+  delete child[PROJECT_ENV_YIELDED];
+  const origins = projectEnvOrigins();
+  const yielded = projectEnvYielded();
+  if (Object.keys(origins).length > 0) child[PROJECT_ENV_ORIGINS] = JSON.stringify(origins);
+  if (yielded.length > 0) child[PROJECT_ENV_YIELDED] = JSON.stringify(yielded);
+  return child;
+}
+
+function parsedEnv(name: string): unknown {
+  try {
+    return JSON.parse(process.env[name] || "null");
+  } catch {
+    return null;
+  }
+}
+
+/** Takes on what the launching CLI said about its project `.env` keys: each key it names stays a project key here, and
+ * each key that gave way is not loaded again. Run before this process loads its own `.env`. */
+export function inheritProjectEnvOrigins(): void {
+  const origins = parsedEnv(PROJECT_ENV_ORIGINS);
+  const yielded = parsedEnv(PROJECT_ENV_YIELDED);
+  delete process.env[PROJECT_ENV_ORIGINS];
+  delete process.env[PROJECT_ENV_YIELDED];
+  if (origins && typeof origins === "object" && !Array.isArray(origins)) {
+    for (const name of PROJECT_ENV_KEYS) {
+      const sourceDir: unknown = (origins as Record<string, unknown>)[name];
+      const value = process.env[name];
+      if (typeof sourceDir === "string" && value !== undefined)
+        projectEnvValues.set(name, { value, sourceDir });
+    }
+  }
+  if (!Array.isArray(yielded)) return;
+  for (const entry of yielded) {
+    if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string")
+      yieldedKeys.add(keyId(entry[1], entry[0]));
+  }
+}
+
 export function loadProjectDotEnv(
   dir: string,
   env: NodeJS.ProcessEnv,
