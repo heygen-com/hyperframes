@@ -56,7 +56,7 @@ export const SCENE_CALLBACK_ERROR_PREFIX = "[hyperframes] scene timeline callbac
  * readiness waits (render, snapshot, check) fail with the key and reason instead of capturing an
  * unbuilt scene. Returns the recorded message so a teardown can clear exactly this error.
  */
-export function recordBuildReadyRejection(key: string, error: unknown): string {
+export function recordBuildReadyRejection(key: string, error: unknown, pending: string[]): string {
   let detail = "unknown error";
   try {
     detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -69,10 +69,10 @@ export function recordBuildReadyRejection(key: string, error: unknown): string {
     `setup, or resolve the promise only once the scene is drawable.`;
   const w = window as Window & {
     __hfStartupError?: string;
-    __hfBuildReadyRejection?: { key: string; message: string };
+    __hfBuildReadyRejection?: { key: string; message: string; pending: string[] };
   };
   w.__hfStartupError = message;
-  w.__hfBuildReadyRejection = { key, message };
+  w.__hfBuildReadyRejection = { key, message, pending };
   return message;
 }
 

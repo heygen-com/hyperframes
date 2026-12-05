@@ -120,6 +120,29 @@ describe("distributed session isolation", () => {
     expect(calls).toEqual(["close"]);
   });
 
+  it("gives no code to a setup rejected in a chunk, since the plan step passed the same setup", async () => {
+    const rejected = Object.assign(new Error("setup rejected"), {
+      code: "COMPOSITION_SETUP_REJECTED",
+    });
+    const error: unknown = await createVerifiedDistributedCaptureSession(
+      "http://127.0.0.1:1234",
+      "/tmp/frames",
+      captureOptions,
+      resolveConfig(),
+      {
+        createCaptureSession: async () => fakeSession(),
+        assertSwiftShader: async () => {},
+        initializeSession: async () => {
+          throw rejected;
+        },
+        closeCaptureSession: async () => {},
+        readWebGlVendorInfo: readWebGlVendorInfoFromCanvas,
+      },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBe(rejected);
+    expect(rejected.code).toBeUndefined();
+  });
+
   it("creates fresh stateful video injectors for separate workers and retries", () => {
     const factory = createChunkVideoFrameInjectorFactory(createFrameLookupTable([], []));
     const firstAttempt = factory();

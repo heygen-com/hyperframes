@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 import {
@@ -22,18 +23,32 @@ function makeSession(overrides: Partial<CaptureSession> = {}): CaptureSession {
 function startupErrorPage(
   input: {
     rejection?: boolean;
+    /** What the runtime's marker holds; the default is a rejection that recorded `REJECTION` with no other key pending. */
+    marker?: Record<string, unknown>;
     pendingKeys?: string[];
     gpuRefused?: unknown;
+    /** One entry per poll that sees no start-up error yet; each runs while the page answers that poll. */
+    cleanPolls?: Array<() => void>;
   } = {},
 ): PollPage {
   const { rejection = true, pendingKeys = [], gpuRefused = false } = input;
+  const marker = input.marker ?? { key: "scene", message: REJECTION, pending: [] };
+  const cleanPolls = [...(input.cleanPolls ?? [])];
   return {
     evaluate: async (expr: unknown) => {
       if (expr === HF_READY_DIAGNOSTIC_EXPR) {
         return { pendingBuildReadyKeys: pendingKeys, rejectedBuildReadyKeys: ["scene"] };
       }
-      if (String(expr).includes("__hfBuildReadyRejection")) return rejection;
-      return REJECTION;
+      if (String(expr).includes("__hfBuildReadyRejection")) {
+        const window = rejection
+          ? { __hfBuildReadyRejection: marker, __hfStartupError: marker.message }
+          : {};
+        return runInNewContext(String(expr), { window });
+      }
+      const duringCleanPoll = cleanPolls.shift();
+      if (!duringCleanPoll) return REJECTION;
+      duringCleanPoll();
+      return false;
     },
     frames: () => [
       {
@@ -47,7 +62,7 @@ function startupErrorPage(
 }
 
 async function failure(session: CaptureSession, page: PollPage): Promise<{ code?: string }> {
-  return pollHfReadyForSession(session, page, 60_000).then(
+  return pollHfReadyForSession(session, page, 60_000, 0).then(
     () => {
       throw new Error("expected the readiness wait to fail");
     },
@@ -79,6 +94,40 @@ describe("pollHfReadyForSession", () => {
   it("gives no code while another setup promise is still pending: the cause is not known yet", async () => {
     const error = await failure(makeSession(), startupErrorPage({ pendingKeys: ["fonts"] }));
     expect(error.code).toBeUndefined();
+  });
+
+  it.each([
+    ["another key was pending at the moment of rejection", { pending: ["fonts"] }],
+    ["the runtime did not say which keys were pending then", {}],
+    ["a later start-up error replaced the one read", { message: "later error" }],
+  ])("gives no code when %s", async (_name, change) => {
+    const marker = { key: "scene", message: REJECTION, ...change };
+    const error = await failure(makeSession(), startupErrorPage({ marker }));
+    expect(error).toMatchObject({ message: REJECTION });
+    expect(error.code).toBeUndefined();
+  });
+
+  it("gives no code when a request finished between the last clean poll and the rejection", async () => {
+    const session = makeSession();
+    const slowAnswerArrives = () => {
+      session.requestsSettled = 1;
+    };
+    const error = await failure(session, startupErrorPage({ cleanPolls: [slowAnswerArrives] }));
+    expect(error).toBeInstanceOf(CompositionSetupError);
+    expect(error.code).toBeUndefined();
+  });
+
+  it("still gives the code when the last request finished before the last clean poll began", async () => {
+    const session = makeSession();
+    const page = startupErrorPage({
+      cleanPolls: [
+        () => {
+          session.requestsSettled = 1;
+        },
+        () => {},
+      ],
+    });
+    expect((await failure(session, page)).code).toBe("COMPOSITION_SETUP_REJECTED");
   });
 
   it.each(["font", "stylesheet", "image", "fetch", "script"])(
@@ -212,7 +261,12 @@ describe("recordRefusedGpuContexts", () => {
       const context = FakeCanvas.answer(type);
       return context === null ? null : { context, receiver: this, type, attrs };
     }
-    addEventListener(name: string, listener: Listener): void {
+    // A page's own replacement, which drops the listener.
+    addEventListener(): void {}
+  }
+
+  class BrowsersOwnEventTarget {
+    addEventListener(this: FakeCanvas, name: string, listener: Listener): void {
       this.listeners.set(name, listener);
     }
   }
@@ -225,6 +279,7 @@ describe("recordRefusedGpuContexts", () => {
     vi.stubGlobal("window", page);
     vi.stubGlobal("navigator", { gpu });
     vi.stubGlobal("HTMLCanvasElement", FakeCanvas);
+    vi.stubGlobal("EventTarget", BrowsersOwnEventTarget);
     recordRefusedGpuContexts();
   }
 
@@ -279,7 +334,7 @@ describe("recordRefusedGpuContexts", () => {
     expect(page.__hfGpuContextRefused).toBe(true);
   });
 
-  it("records a context that the browser took away after handing it out", () => {
+  it("records a context that the browser took away, even on a canvas whose addEventListener the page replaced", () => {
     FakeCanvas.answer = () => "gl";
     install();
     const canvas = new FakeCanvas();

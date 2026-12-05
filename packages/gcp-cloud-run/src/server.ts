@@ -181,7 +181,8 @@ function normalizeTerminalErrorName(error: unknown): void {
     candidate.code === "VIDEO_SOURCE_UNRENDERABLE" ||
     candidate.code === "VIDEO_EXTRACTION_FAILED" ||
     candidate.code === "INVALID_VIDEO_METADATA" ||
-    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT"
+    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
+    candidate.code === "COMPOSITION_SETUP_REJECTED"
   ) {
     candidate.name = candidate.code;
   }
@@ -668,6 +669,7 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "VIDEO_SOURCE_UNRENDERABLE",
   "INVALID_VIDEO_METADATA",
   "CHUNK_EXCEEDS_WORKER_TIMEOUT",
+  "COMPOSITION_SETUP_REJECTED",
   "NOT_MEDIA_PAYLOAD",
   // Producer error class names (`.name`) + their string code aliases — the
   // class sets `.name` to the class name but wraps a `code`; cover both so a

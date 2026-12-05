@@ -472,6 +472,7 @@ describe("createApp HTTP mapping", () => {
     ["FONT_FETCH_FAILED", 400],
     ["FONT_FETCH_UNAVAILABLE", 500],
     ["CHUNK_EXCEEDS_WORKER_TIMEOUT", 400],
+    ["COMPOSITION_SETUP_REJECTED", 400],
     ["UNKNOWN_RETRYABLE", 500],
   ] as const)("routes producer code %s with HTTP %s", async (code, expectedStatus) => {
     const gcs = new FakeGcs();

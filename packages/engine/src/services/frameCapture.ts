@@ -259,6 +259,8 @@ export interface CaptureSession {
   requestFailed?: boolean;
   /** Requests the page sent that have neither finished nor failed. */
   requestsInFlight?: Set<unknown>;
+  /** How many of the page's requests have finished or failed so far. */
+  requestsSettled?: number;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
@@ -2103,15 +2105,28 @@ export class CompositionSetupError extends Error {
   }
 }
 
-const BUILD_READY_REJECTION_IS_THE_STARTUP_ERROR_EXPR = `!!(window.__hfBuildReadyRejection && window.__hfBuildReadyRejection.message === window.__hfStartupError)`;
+/**
+ * Null unless the rejection marker recorded exactly `message`, the start-up error
+ * this wait read; otherwise how many other setup promises were pending when it
+ * rejected, or -1 when the runtime did not say.
+ */
+function buildReadyRejectionExpr(message: string): string {
+  return `(() => {
+    const r = window.__hfBuildReadyRejection;
+    if (!r || r.message !== ${JSON.stringify(message)}) return null;
+    return Array.isArray(r.pending) ? r.pending.length : -1;
+  })()`;
+}
 
 async function startupError(page: Page, message: string): Promise<Error> {
   try {
-    if ((await page.evaluate(BUILD_READY_REJECTION_IS_THE_STARTUP_ERROR_EXPR)) !== true) {
-      return new Error(message);
-    }
+    const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
+    if (typeof pendingAtRejection !== "number") return new Error(message);
     const diag = await evaluateHfDiagnostic(page);
-    return new CompositionSetupError(message, diag.pendingBuildReadyKeys.length === 0);
+    return new CompositionSetupError(
+      message,
+      pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
+    );
   } catch {
     return new Error(message);
   }
@@ -2128,6 +2143,8 @@ export function recordRefusedGpuContexts(): void {
   const refused = (): void => {
     w.__hfGpuContextRefused = true;
   };
+  // The page can replace addEventListener on a canvas or its prototype; keep the browser's own.
+  const listen = EventTarget.prototype.addEventListener;
   const isGpu = (type: unknown): boolean =>
     type === "webgl" || type === "webgl2" || type === "experimental-webgl" || type === "webgpu";
   for (const canvas of [
@@ -2151,7 +2168,7 @@ export function recordRefusedGpuContexts(): void {
         throw error;
       }
       if (context === null) refused();
-      else this.addEventListener("webglcontextlost", refused);
+      else listen.call(this, "webglcontextlost", refused);
       return context;
     };
   }
@@ -2185,19 +2202,31 @@ async function gpuContextRefused(page: Page): Promise<boolean> {
  * context, lost one, or asked for a WebGPU adapter.
  */
 export async function pollHfReadyForSession(
-  session: Pick<CaptureSession, "requestFailed" | "requestsInFlight" | "scriptLoadFailures">,
+  session: Pick<
+    CaptureSession,
+    "requestFailed" | "requestsInFlight" | "requestsSettled" | "scriptLoadFailures"
+  >,
   page: Page,
   timeoutMs: number,
   intervalMs?: number,
 ): Promise<void> {
+  // A request still unanswered when the setup rejected can be answered before the next poll sees
+  // the rejection, so the code needs no request to have ended since before the last poll that saw
+  // none. A rejection and such a request that both end before the first poll are not told apart.
+  let settledBeforeLastPoll = session.requestsSettled ?? 0;
+  let settledBeforeThisPoll = settledBeforeLastPoll;
   try {
-    await pollHfReady(page, timeoutMs, intervalMs);
+    await pollHfReady(page, timeoutMs, intervalMs, () => {
+      settledBeforeLastPoll = settledBeforeThisPoll;
+      settledBeforeThisPoll = session.requestsSettled ?? 0;
+    });
   } catch (error) {
     if (
       error instanceof CompositionSetupError &&
       error.rejectedOnly &&
       !session.requestFailed &&
       !session.requestsInFlight?.size &&
+      (session.requestsSettled ?? 0) === settledBeforeLastPoll &&
       session.scriptLoadFailures.length === 0 &&
       !(await gpuContextRefused(page))
     ) {
@@ -2211,6 +2240,7 @@ export async function pollHfReady(
   page: Page,
   timeoutMs: number,
   intervalMs: number = 100,
+  beforeEachPoll?: () => void,
 ): Promise<void> {
   const readyExpr = `!!(window.__hf && typeof window.__hf.seek === "function" && window.__hf.duration > 0)`;
   const FAST_FAIL_AFTER_MS = 10_000;
@@ -2224,6 +2254,7 @@ export async function pollHfReady(
   const stateExpr = `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`;
 
   while (Date.now() < deadline) {
+    beforeEachPoll?.();
     const state = await page.evaluate(stateExpr);
     if (typeof state === "string") throw await startupError(page, state);
     if (state) return;
@@ -2263,6 +2294,7 @@ export async function pollHfReady(
   }
 
   const diag = await evaluateHfDiagnostic(page);
+  beforeEachPoll?.();
   const stateAfterSlowLastAnswer = await page.evaluate(stateExpr);
   if (typeof stateAfterSlowLastAnswer === "string") {
     throw await startupError(page, stateAfterSlowLastAnswer);
@@ -3321,6 +3353,7 @@ export function recordFailedRequest(
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
   session.requestsInFlight?.delete(request);
+  session.requestsSettled = (session.requestsSettled ?? 0) + 1;
   if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED || isDataRequest(resourceType)) {
     session.requestFailed = true;
   }
@@ -3470,7 +3503,10 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
   const requestsInFlight = new Set<unknown>();
   session.requestsInFlight = requestsInFlight;
   page.on("request", (request) => requestsInFlight.add(request));
-  page.on("requestfinished", (request) => requestsInFlight.delete(request));
+  page.on("requestfinished", (request) => {
+    requestsInFlight.delete(request);
+    session.requestsSettled = (session.requestsSettled ?? 0) + 1;
+  });
   page.on("requestfailed", (request) => recordFailedRequest(session, request));
 
   const servedScriptUrlDigests = new Set<string>();

@@ -343,6 +343,13 @@ export type ChunkRenderer = (
   options?: RenderChunkOptions,
 ) => Promise<ChunkResult>;
 
+function notFinalAfterThePlanStepPassedSetup(error: unknown): unknown {
+  if (error instanceof Error && "code" in error && error.code === "COMPOSITION_SETUP_REJECTED") {
+    error.code = undefined;
+  }
+  return error;
+}
+
 interface DistributedCaptureSessionDependencies {
   createCaptureSession: typeof createCaptureSession;
   assertSwiftShader: typeof assertSwiftShader;
@@ -384,7 +391,7 @@ export async function createVerifiedDistributedCaptureSession(
     return session;
   } catch (error) {
     await dependencies.closeCaptureSession(session).catch(() => {});
-    throw error;
+    throw notFinalAfterThePlanStepPassedSetup(error);
   }
 }
 
