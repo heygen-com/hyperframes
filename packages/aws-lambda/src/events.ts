@@ -120,10 +120,7 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
-  ChunkResults: (Required<Pick<RenderChunkLambdaResult, "CaptureMode">> &
-    Partial<
-      Pick<RenderChunkLambdaResult, "ChunkS3Uri" | "ChunkIndex" | "Attempt" | "ChunkRecordVersion">
-    >)[];
+  ChunkResults: ChunkReceipt[];
   ChunkOutputS3Prefix?: string;
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
@@ -170,18 +167,25 @@ export interface AudioLambdaResult {
   DurationMs: number;
 }
 
+/** A current chunk's receipt: `renderChunk` returns one and assemble takes them back in `ChunkResults`. */
+export interface ChunkReceipt {
+  ChunkS3Uri?: string;
+  ChunkIndex?: number;
+  Attempt?: string;
+  /** Effective engine mode after browser probing. */
+  CaptureMode: "beginframe" | "screenshot" | "drawelement";
+  ChunkRecordVersion: number;
+}
+
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes per §2.4. */
-export interface RenderChunkLambdaResult {
+export interface RenderChunkLambdaResult extends ChunkReceipt {
   Action: "renderChunk";
   ChunkS3Uri: string;
   ChunkIndex: number;
   Sha256: string;
   FramesEncoded: number;
-  /** Effective engine mode after browser probing. Emitted by current handlers. */
-  CaptureMode?: "beginframe" | "screenshot" | "drawelement";
   Attempt: string;
   DurationMs: number;
-  ChunkRecordVersion: number;
 }
 
 /** Result of an `assemble` invocation. */

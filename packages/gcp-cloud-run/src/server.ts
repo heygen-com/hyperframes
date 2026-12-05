@@ -32,6 +32,7 @@ import {
   chunkRecordUris,
   chunkResultsMismatch,
   newChunkAttempt,
+  receiptCaptureMode,
   requireChunkRecords,
   type ChunkRenderer,
   type ChunkResult,
@@ -106,8 +107,9 @@ export interface HandlerDeps {
  */
 // fallow-ignore-next-line complexity
 export async function dispatch(event: CloudRunEvent, deps?: HandlerDeps): Promise<CloudRunResult> {
-  const unwrapped = withChunkUris(unwrapEvent(event));
-  validatePlanProtocolShape(unwrapped);
+  const request = unwrapEvent(event);
+  validatePlanProtocolShape(request);
+  const unwrapped = withChunkUris(request);
   validateEventGcsUris(unwrapped);
   logEvent({ event: "handler_start", action: unwrapped.Action, input: summarizeEvent(unwrapped) });
   try {
@@ -388,6 +390,7 @@ async function handleRenderChunk(
         : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
+    const captureMode = receiptCaptureMode(result.captureMode);
     const attempt = newChunkAttempt();
     const chunkUri = chunkObjectUri(
       event.ChunkOutputGcsPrefix,
@@ -403,7 +406,7 @@ async function handleRenderChunk(
       Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
+      CaptureMode: captureMode,
       DurationMs: Date.now() - started,
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };

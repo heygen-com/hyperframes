@@ -191,6 +191,7 @@ export {
   chunkResultsMismatch,
   type ChunkRecord,
   newChunkAttempt,
+  receiptCaptureMode,
   requireChunkRecords,
 } from "./services/distributed/chunkObjectKeys.js";
 

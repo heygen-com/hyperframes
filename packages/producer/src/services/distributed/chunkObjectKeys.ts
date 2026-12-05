@@ -94,12 +94,28 @@ export function chunkRecordUris(
 }
 
 /** An assemble request's chunk records; a request without them comes from a workflow older than its workers. */
-export function requireChunkRecords<T>(records: readonly T[] | undefined): readonly T[] {
-  if (records) return records;
+export function requireChunkRecords<T extends object>(
+  records: readonly T[] | undefined,
+): readonly T[] {
+  if (Array.isArray(records)) {
+    if (records.every((record) => typeof record === "object" && record !== null)) return records;
+    throw chunkResultsMismatch();
+  }
+  if (records !== undefined) throw chunkResultsMismatch();
   const error = new Error(
     "assemble got chunk URIs without chunk records: redeploy the workflow with the workers",
   );
   error.name = "WORKFLOW_OUTDATED";
+  throw error;
+}
+
+/** A receipt's capture mode; a chunk whose renderer observed none can't be joined, so it is refused here. */
+export function receiptCaptureMode(mode: string | null | undefined): CaptureMode {
+  if (isCaptureMode(mode)) return mode;
+  const error = new Error(
+    "the chunk renderer reported no capture mode, so its chunk can't be joined",
+  );
+  error.name = "CHUNK_RESULTS_MISMATCH";
   throw error;
 }
 

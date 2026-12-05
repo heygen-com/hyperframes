@@ -676,7 +676,12 @@ describe("HyperframesRenderStack — snapshot", () => {
         undefined,
       ]);
       const next = (reply: unknown) => choiceNext(states.ChunkRecordCurrent, { Payload: reply });
-      const replied = { Action: "renderChunk", ChunkIndex: 0, Attempt: "AbCdEf" };
+      const replied = {
+        Action: "renderChunk",
+        ChunkIndex: 0,
+        Attempt: "AbCdEf",
+        CaptureMode: "beginframe",
+      };
       expect([
         next(replied),
         next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION }),
@@ -690,6 +695,20 @@ describe("HyperframesRenderStack — snapshot", () => {
       expect(
         Object.keys(requireRecord(states.ChunkRecord, "ChunkRecord").Parameters ?? {}),
       ).toContain("ChunkRecordVersion.$");
+    }
+  });
+
+  it("refuses a current chunk record with no capture mode before projecting it, in CDK and SAM", () => {
+    for (const definition of [SYNTHED.definition, readSamDefinition()]) {
+      const states = chunkProcessorStates(definition);
+      const reply = { ChunkIndex: 0, Attempt: "AbCdEf", ChunkRecordVersion: CHUNK_RECORD_VERSION };
+      expect(choiceNext(states.ChunkRecordCurrent, { Payload: reply })).toBe(
+        "ChunkRecordWithoutMode",
+      );
+      expect(states.ChunkRecordWithoutMode).toMatchObject({
+        Type: "Fail",
+        Error: "CHUNK_RESULTS_MISMATCH",
+      });
     }
   });
 

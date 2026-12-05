@@ -604,6 +604,48 @@ describe("createApp HTTP mapping", () => {
     expect(gcs.ops).toEqual([]);
   });
 
+  it("refuses a malformed chunk record collection with a typed 400, never a crash", async () => {
+    for (const ChunkResults of [[null], "chunks", {}]) {
+      const gcs = new FakeGcs();
+      const res = await createApp(depsWith(gcs)).request("/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          Action: "assemble",
+          PlanProtocol: "v2",
+          PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+          PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+          PlanHash: PLAN_HASH,
+          ChunkResults,
+          ChunkOutputGcsPrefix: "gs://b/renders/r1",
+          AudioGcsUri: null,
+          OutputGcsUri: "gs://b/renders/r1/out.mp4",
+          Format: "mp4",
+        }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+      expect(gcs.ops).toEqual([]);
+    }
+  });
+
+  it("answers a Plan v1 assemble request with the protocol error before reading its chunk records", async () => {
+    const res = await createApp(depsWith(new FakeGcs())).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
+        ChunkGcsUris: ["gs://b/renders/r1/chunk-0.mp4"],
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
+  });
+
   it("refuses, without retry, to assemble chunks captured in different modes", async () => {
     const gcs = new FakeGcs();
     const res = await createApp(depsWith(gcs)).request("/", {

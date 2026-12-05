@@ -94,8 +94,7 @@ export interface AssembleEvent {
   ChunkGcsUris?: string[];
   ChunkCaptureModes?: (string | null)[];
   /** Each chunk's result in chunk order; assemble names its object from the attempt under `ChunkOutputGcsPrefix`. */
-  ChunkResults: (Required<Pick<RenderChunkResultBody, "CaptureMode">> &
-    Partial<Pick<RenderChunkResultBody, "ChunkIndex" | "Attempt" | "ChunkRecordVersion">>)[];
+  ChunkResults: ChunkReceipt[];
   ChunkOutputGcsPrefix?: string;
   /** Final output GCS URI (`gs://bucket/key.mp4`). */
   OutputGcsUri: string;
@@ -150,17 +149,23 @@ export interface PlanResultBody {
 export type PlanV2ResultBody = PlanResultBody;
 
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes. */
-export interface RenderChunkResultBody {
+/** A current chunk's receipt: `renderChunk` returns one and assemble takes them back in `ChunkResults`. */
+export interface ChunkReceipt {
+  ChunkIndex?: number;
+  Attempt?: string;
+  /** Effective engine mode after browser probing. */
+  CaptureMode: "beginframe" | "screenshot" | "drawelement";
+  ChunkRecordVersion: number;
+}
+
+export interface RenderChunkResultBody extends ChunkReceipt {
   Action: "renderChunk";
   ChunkGcsUri: string;
   ChunkIndex: number;
   Attempt: string;
   Sha256: string;
   FramesEncoded: number;
-  /** Effective engine mode after browser probing. Emitted by current handlers. */
-  CaptureMode?: "beginframe" | "screenshot" | "drawelement";
   DurationMs: number;
-  ChunkRecordVersion: number;
 }
 
 /** Result of an `assemble` invocation. */

@@ -543,7 +543,15 @@ Resources:
                                   IsPresent: true
                                 - Variable: $.Payload.ChunkRecordVersion
                                   NumericEquals: 2
+                                - Variable: $.Payload.CaptureMode
+                                  IsPresent: true
                               Next: ChunkRecord
+                            - And:
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  IsPresent: true
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  NumericEquals: 2
+                              Next: ChunkRecordWithoutMode
                           Default: ChunkWorkerOutdated
                         ChunkRecord:
                           Type: Pass
@@ -555,6 +563,10 @@ Resources:
                             DurationMs.$: "$.Payload.DurationMs"
                             ChunkRecordVersion.$: "$.Payload.ChunkRecordVersion"
                           End: true
+                        ChunkRecordWithoutMode:
+                          Type: Fail
+                          Error: CHUNK_RESULTS_MISMATCH
+                          Cause: "A current chunk record names no capture mode, so its chunk can't be joined."
                         ChunkWorkerOutdated:
                           Type: Fail
                           Error: VIDEO_WORKER_OUTDATED

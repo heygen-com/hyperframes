@@ -376,12 +376,13 @@ export class HyperframesRenderStack extends Construct {
       resultPath: "$.Chunks",
     });
     // A rollback or a mid-run deploy can serve a chunk from another build than the one checked before the plan.
+    const recordIsCurrent = sfn.Condition.and(
+      sfn.Condition.isPresent("$.Payload.ChunkRecordVersion"),
+      sfn.Condition.numberEquals("$.Payload.ChunkRecordVersion", CHUNK_RECORD_VERSION_READ),
+    );
     const chunkRecordCurrent = new sfn.Choice(this, "ChunkRecordCurrent")
       .when(
-        sfn.Condition.and(
-          sfn.Condition.isPresent("$.Payload.ChunkRecordVersion"),
-          sfn.Condition.numberEquals("$.Payload.ChunkRecordVersion", CHUNK_RECORD_VERSION_READ),
-        ),
+        sfn.Condition.and(recordIsCurrent, sfn.Condition.isPresent("$.Payload.CaptureMode")),
         new sfn.Pass(this, "ChunkRecord", {
           parameters: {
             "ChunkIndex.$": "$.Payload.ChunkIndex",
@@ -391,6 +392,13 @@ export class HyperframesRenderStack extends Construct {
             "DurationMs.$": "$.Payload.DurationMs",
             "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
           },
+        }),
+      )
+      .when(
+        recordIsCurrent,
+        new sfn.Fail(this, "ChunkRecordWithoutMode", {
+          error: "CHUNK_RESULTS_MISMATCH",
+          cause: "A current chunk record names no capture mode, so its chunk can't be joined.",
         }),
       )
       .otherwise(

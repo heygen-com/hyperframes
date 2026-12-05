@@ -25,6 +25,7 @@ import {
   chunkObjectUri,
   chunkRecordUris,
   newChunkAttempt,
+  receiptCaptureMode,
   requireChunkRecords,
   buildPlanAudio,
   chunksAreStitchedMp4,
@@ -132,8 +133,9 @@ export async function handler(event: LambdaEvent, deps?: HandlerDeps): Promise<L
   if ((event as { Action?: unknown }).Action === "stitchParts") {
     return await handleStitchParts(event as StitchPartsEvent, deps);
   }
-  const unwrapped = withChunkUris(unwrapEvent(event));
-  validatePlanProtocolShape(unwrapped);
+  const request = unwrapEvent(event);
+  validatePlanProtocolShape(request);
+  const unwrapped = withChunkUris(request);
   validateEventS3Uris(unwrapped);
   primeRuntimeEnv();
   // Single structured boot log line — CloudWatch Logs Insights queries
@@ -269,7 +271,9 @@ function isLambdaAction(value: string): value is LambdaAction {
 // This is the single fail-closed boundary for the wire union. Keeping all
 // forbidden locator combinations together makes mixed-protocol input auditable.
 // fallow-ignore-next-line complexity
-function validatePlanProtocolShape(event: HandlerEvent): void {
+function validatePlanProtocolShape(
+  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
+): void {
   const raw = event as unknown as Record<string, unknown>;
   const protocol = raw.PlanProtocol;
   if (protocol !== undefined && protocol !== "v2") {
@@ -621,6 +625,7 @@ async function handleRenderChunk(
       captureMode: result.captureMode,
       ...chunkStageTimings(result, primitiveStarted - started, chromeMs),
     });
+    const captureMode = receiptCaptureMode(result.captureMode);
     const attempt = newChunkAttempt();
     const chunkUri = chunkObjectUri(
       event.ChunkOutputS3Prefix,
@@ -636,7 +641,7 @@ async function handleRenderChunk(
       Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
+      CaptureMode: captureMode,
       DurationMs: Date.now() - started,
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };

@@ -466,6 +466,68 @@ describe("handler dispatch", () => {
     expect(s3.objects.get(retry.ChunkS3Uri)?.toString()).toBe("beginframe bytes");
   });
 
+  it("refuses, before uploading it, a chunk whose renderer reports no capture mode", async () => {
+    const tmpRoot = makeTmpRoot();
+    const s3 = new FakeS3Client();
+    s3.objects.set("s3://bucket/project.tar.gz", await makeMinimalProjectTar());
+    const deps = {
+      s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client,
+      primitives: {
+        planV2WithPublisher: (async (
+          _dir: string,
+          _config: unknown,
+          publisher: PlanV2ArtifactPublisher,
+        ) => {
+          const v1Dir = join(tmpRoot, "v1");
+          makeMinimalV1PlanDir(v1Dir, false);
+          return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+        }) as unknown as typeof import("@hyperframes/producer/distributed").planV2WithPublisher,
+        renderChunk: (async (_planDir: string, _index: number, outputPath: string) => {
+          writeFileSync(outputPath, "bytes");
+          return {
+            outputPath,
+            outputKind: "file",
+            framesEncoded: 30,
+            sha256: "b".repeat(64),
+            durationMs: 1,
+            planHashMs: 0,
+            sessionBootMs: 0,
+            captureStageMs: 1,
+            encodeStageMs: 0,
+            workers: 1,
+            perfPath: `${outputPath}.perf.json`,
+          };
+        }) as unknown as typeof import("@hyperframes/producer/distributed").renderChunk,
+      },
+      tmpRoot,
+      skipChromeResolution: true,
+    };
+    const planned = await handler(
+      {
+        Action: "plan",
+        ProjectS3Uri: "s3://bucket/project.tar.gz",
+        PlanOutputS3Prefix: "s3://bucket/renders/nomode/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned)) throw new Error("expected a plan");
+    const chunk = handler(
+      {
+        Action: "renderChunk",
+        PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+        PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+        PlanHash: planned.PlanHash,
+        ChunkIndex: 0,
+        ChunkOutputS3Prefix: "s3://bucket/renders/nomode/",
+        Format: "mp4",
+      },
+      deps,
+    );
+    await expect(chunk).rejects.toMatchObject({ name: "CHUNK_RESULTS_MISMATCH" });
+    expect([...s3.objects.keys()].filter((uri) => uri.includes("/chunks/"))).toEqual([]);
+  });
+
   it("defaults omitted plan protocol to v2 across plan → chunk → assemble", async () => {
     const tmpRoot = makeTmpRoot();
     const s3 = new FakeS3Client();
@@ -902,6 +964,42 @@ describe("handler dispatch", () => {
     await expect(handler(legacy, deps)).rejects.toMatchObject({ name: "WORKFLOW_OUTDATED" });
     expect(assembleMock).not.toHaveBeenCalled();
     expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses a malformed chunk record collection as a mismatch, never a TypeError", async () => {
+    const { s3, assembleMock, planned, deps } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    for (const ChunkResults of [[null], "chunks", {}]) {
+      const malformed = {
+        Action: "assemble",
+        PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+        PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+        PlanHash: planned.PlanHash,
+        ChunkResults,
+        ChunkOutputS3Prefix: "s3://bucket/renders/f/",
+        AudioS3Uri: null,
+        OutputS3Uri: "s3://bucket/renders/f/output.mp4",
+        Format: "mp4",
+      } as unknown as AssembleEvent;
+      await expect(handler(malformed, deps)).rejects.toMatchObject({
+        name: "CHUNK_RESULTS_MISMATCH",
+      });
+    }
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("answers a Plan v1 assemble request with the protocol error before reading its chunk records", async () => {
+    const { deps } = await planStitched(2);
+    const v1 = {
+      Action: "assemble",
+      PlanS3Uri: "s3://bucket/renders/f/plan.tar.gz",
+      ChunkS3Uris: ["s3://bucket/renders/f/chunks/0000.mp4"],
+      AudioS3Uri: null,
+      OutputS3Uri: "s3://bucket/renders/f/output.mp4",
+      Format: "mp4",
+    } as unknown as AssembleEvent;
+    await expect(handler(v1, deps)).rejects.toMatchObject({ name: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
   it("refuses, without reading a chunk, records out of chunk order", async () => {
