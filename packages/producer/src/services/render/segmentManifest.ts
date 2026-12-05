@@ -10,12 +10,14 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   closeSync,
   constants,
+  copyFileSync,
   createReadStream,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -27,7 +29,10 @@ import { isSafePath, realpath } from "@hyperframes/core/safe-path";
 import { isPathInside } from "@hyperframes/parsers/asset-paths";
 import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
+import { canonicalJsonStringify } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { createOwnedRenderDir, listAbandonedRenderDirs } from "./renderDirOwner.js";
+import { isKeyedSetting, type CaptureMode, type EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
   index: number;
@@ -37,7 +42,17 @@ export interface SegmentManifestEntry {
   bytes: number;
   /** Hex SHA-256 of the segment file, taken when it finished. */
   sha256: string;
+  /** The mode that produced its frames; one output never mixes modes. */
+  captureMode: CaptureMode;
+  /** The mode its browser launched in, which decides how drawElement drives the compositor. */
+  launchCaptureMode: CaptureMode;
   completedAt: string;
+}
+
+export type SegmentModes = Pick<SegmentManifestEntry, "captureMode" | "launchCaptureMode">;
+
+export function segmentModeKey(modes: SegmentModes): string {
+  return `${modes.captureMode}/${modes.launchCaptureMode}`;
 }
 
 export interface SegmentManifest {
@@ -76,7 +91,37 @@ export interface SegmentPlanHashInput {
   motionBlur: string;
   pageMotionBlur: "off" | undefined;
   captureQuality: number | undefined;
-  captureMode: "screenshot" | "beginframe";
+  /** The render's requested settings that can change its pixels, from `segmentCaptureConfig`. */
+  captureConfig: string;
+  forceDrawElement: boolean;
+  forcedScreenshot: boolean;
+}
+
+/** Render settings that can't change a segment's pixels or bytes; every other one is keyed, a new one included. */
+const SEGMENT_RENDER_UNKEYED = {
+  resumeSegments: "turns this cache on",
+  keepSegments: "keeps this cache after the render",
+  workers: "how many workers capture, not what they capture",
+  maxRenderMs: "a time limit",
+  debug: "logging",
+  logger: "logging",
+  producerConfig: "keyed resolved, as the engine settings",
+} as const;
+
+const keyedSettings = (settings: object, unkeyed: object) =>
+  Object.fromEntries(Object.entries(settings).filter(([key]) => !(key in unkeyed)));
+
+/** The keyed settings of a render as it was requested, before any gate or fallback changes them. */
+export function segmentCaptureConfig(cfg: EngineConfig, render: object): string {
+  // The page reads variables in the order it receives them, so key the exact string it is sent.
+  const variables: unknown = Reflect.get(render, "variables");
+  const sent =
+    variables === undefined ? render : { ...render, variables: JSON.stringify(variables) };
+  const keyed = {
+    engine: Object.fromEntries(Object.entries(cfg).filter(([key]) => isKeyedSetting(key))),
+    render: keyedSettings(sent, SEGMENT_RENDER_UNKEYED),
+  };
+  return canonicalJsonStringify(JSON.parse(JSON.stringify(keyed)));
 }
 
 const MANIFEST_FILENAME = "segments.json";
@@ -101,7 +146,9 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
     input.motionBlur,
     input.pageMotionBlur ?? "",
     input.captureQuality === undefined ? "" : String(input.captureQuality),
-    input.captureMode,
+    input.captureConfig,
+    input.forceDrawElement ? "force-drawelement" : "",
+    input.forcedScreenshot ? "forced-screenshot" : "",
   ];
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");
   if (delivery.some((v) => v !== "")) ordered.push(...delivery.map(String));
@@ -129,6 +176,55 @@ export function segmentDirFor(projectDir: string, planHash: string): string {
   return dir;
 }
 
+const SEGMENT_RUN = /^run-/;
+
+/** This render's own segment folder in the cache: only it writes there, so its join reads only its own files. */
+export function openSegmentRun(cacheDir: string): string {
+  ensurePrivateCacheDir(cacheDir, hyperframesCacheDir());
+  return createOwnedRenderDir(join(cacheDir, "run-"));
+}
+
+export function reclaimEndedSegmentRuns(cacheDir: string): void {
+  for (const dir of listAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN })) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      // Reclaiming an ended render's folder is best-effort; it must never fail the render that found it.
+    }
+  }
+}
+
+function isAdoptable(entry: SegmentManifestEntry, cacheDir: string): boolean {
+  if (!Number.isInteger(entry.index) || !isSafePath(cacheDir, entry.path)) return false;
+  const stat = lstatSync(entry.path, { throwIfNoEntry: false });
+  return stat?.isFile() === true && stat.size === entry.bytes;
+}
+
+function copyIfAdoptable(entry: SegmentManifestEntry, cacheDir: string, to: string): void {
+  if (!isAdoptable(entry, cacheDir)) return;
+  try {
+    copyFileSync(entry.path, to);
+  } catch {
+    // Gone or changed since the check: validation finds no copy and the segment is captured again.
+  }
+}
+
+/** Points each entry at this render's own copy, which validation hashes and the join reads. Every entry stays,
+ * since the signature covers the list; one that can't be copied fails validation alone, as a cache miss. */
+export function adoptSegments(
+  manifest: SegmentManifest,
+  cacheDir: string,
+  runDir: string,
+): SegmentManifest {
+  const completed = manifest.completed.map((entry) => {
+    if (!Number.isInteger(entry.index)) return entry;
+    const path = segmentOutputPath(runDir, entry.index);
+    copyIfAdoptable(entry, cacheDir, path);
+    return { ...entry, path };
+  });
+  return { ...manifest, completed };
+}
+
 function hasNumber(value: object, key: string): boolean {
   return key in value && typeof Reflect.get(value, key) === "number";
 }
@@ -137,16 +233,26 @@ function hasString(value: object, key: string): boolean {
   return key in value && typeof Reflect.get(value, key) === "string";
 }
 
+const ENTRY_NUMBERS = ["index", "startFrame", "endFrame", "bytes"] as const;
+const ENTRY_STRINGS = ["path", "sha256", "completedAt"] as const;
+const CAPTURE_MODES: Record<CaptureMode, true> = {
+  beginframe: true,
+  screenshot: true,
+  drawelement: true,
+};
+
+function hasCaptureMode(value: object, key: string): boolean {
+  const mode: unknown = Reflect.get(value, key);
+  return typeof mode === "string" && Object.hasOwn(CAPTURE_MODES, mode);
+}
+
 function isEntry(value: unknown): value is SegmentManifestEntry {
   if (typeof value !== "object" || value === null) return false;
   return (
-    hasNumber(value, "index") &&
-    hasNumber(value, "startFrame") &&
-    hasNumber(value, "endFrame") &&
-    hasString(value, "path") &&
-    hasNumber(value, "bytes") &&
-    hasString(value, "sha256") &&
-    hasString(value, "completedAt")
+    ENTRY_NUMBERS.every((key) => hasNumber(value, key)) &&
+    ENTRY_STRINGS.every((key) => hasString(value, key)) &&
+    hasCaptureMode(value, "captureMode") &&
+    hasCaptureMode(value, "launchCaptureMode")
   );
 }
 
@@ -200,7 +306,15 @@ function manifestMac(manifest: SegmentManifest, key: Buffer): string {
     manifest.planHash,
     manifest.totalFrames,
     manifest.segmentFrames,
-    manifest.completed.map((e) => [e.index, e.startFrame, e.endFrame, e.bytes, e.sha256]),
+    manifest.completed.map((e) => [
+      e.index,
+      e.startFrame,
+      e.endFrame,
+      e.bytes,
+      e.sha256,
+      e.captureMode,
+      e.launchCaptureMode,
+    ]),
   ];
   return createHmac("sha256", key).update(JSON.stringify(signed)).digest("hex");
 }
@@ -305,18 +419,25 @@ async function matchesSegmentFile(path: string, entry: SegmentManifestEntry): Pr
  * re-capturing a good segment costs minutes, reusing a bad one silently
  * produces a wrong video.
  */
+/** This render's plan, sizes and signature: checked before any checkpoint is copied. */
+export function isUsableManifest(
+  manifest: SegmentManifest,
+  check: Pick<SegmentResumeCheck, "expectedHash" | "totalFrames" | "segmentFrames" | "key">,
+): boolean {
+  return (
+    manifest.totalFrames === check.totalFrames &&
+    manifest.segmentFrames === check.segmentFrames &&
+    manifest.planHash === check.expectedHash &&
+    hasValidMac(manifest, check.key)
+  );
+}
+
 export async function validateCompletedSegments(
   manifest: SegmentManifest,
   check: SegmentResumeCheck,
 ): Promise<Set<number>> {
   const ok = new Set<number>();
-  if (
-    manifest.totalFrames !== check.totalFrames ||
-    manifest.segmentFrames !== check.segmentFrames ||
-    manifest.planHash !== check.expectedHash ||
-    !hasValidMac(manifest, check.key)
-  )
-    return ok;
+  if (!isUsableManifest(manifest, check)) return ok;
   const plan = planSegments(check.totalFrames, check.segmentFrames);
   for (const entry of manifest.completed) {
     const slice = plannedSlice(entry, plan);
@@ -327,5 +448,6 @@ export async function validateCompletedSegments(
     if (frames !== slice.endFrame - slice.startFrame) continue;
     ok.add(slice.index);
   }
-  return ok;
+  const modes = new Set(manifest.completed.filter((e) => ok.has(e.index)).map(segmentModeKey));
+  return modes.size > 1 ? new Set() : ok;
 }

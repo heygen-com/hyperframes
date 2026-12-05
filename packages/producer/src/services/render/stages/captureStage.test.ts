@@ -283,9 +283,8 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
       options: { captureBeyondViewport: false, format: "jpeg" },
       workerEncodeEnabled: false,
       outputDir: framesDir,
+      config: { captureOverrides: { drawElementOptIn: true } },
     };
-    const prevOptIn = process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
-    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = "true";
     vi.useFakeTimers();
     try {
       const state = { done: false, error: undefined as unknown, elapsedMs: 0 };
@@ -314,8 +313,6 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     } finally {
       vi.useRealTimers();
       completeDeferredDrawElementInit.mockReset().mockResolvedValue(undefined);
-      if (prevOptIn === undefined) delete process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
-      else process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = prevOptIn;
     }
   });
 
