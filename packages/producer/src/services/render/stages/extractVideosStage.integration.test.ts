@@ -72,7 +72,7 @@ describe("deferring range extraction beside a variable-frame-rate source", () =>
     });
   };
 
-  it("a VFR source beside a CFR one: both defer, the VFR one from a constant-rate copy", async () => {
+  it("a VFR source beside a CFR one: both defer", async () => {
     const { extractionResult } = await extract(true);
     const byId = new Map(extractionResult!.extracted.map((video) => [video.videoId, video]));
 
@@ -84,7 +84,6 @@ describe("deferring range extraction beside a variable-frame-rate source", () =>
     const vfr = byId.get("vfr")!;
     expect(vfr.metadata.isVFR).toBe(true);
     expect(vfr.deferredRange).toMatchObject({ startTime: 0 });
-    expect(vfr.srcPath).toMatch(/\.cfr\.mp4$/);
     expect(vfr.framePaths.size).toBe(0);
     expect(vfr.totalFrames).toBe(90);
   }, 60_000);

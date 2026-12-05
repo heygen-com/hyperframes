@@ -580,7 +580,7 @@ function expectWindowing(testCase: Case, windowed: Run, full: Run): void {
     expect(windowed.peakBytes ?? 0).toBeGreaterThan(0);
     // Deferred videos are left out of the count, so a window that deferred nothing would tie.
     expect(windowed.extractedFrames ?? 0).toBeLessThan(full.extractedFrames ?? 0);
-    // Every case's videos defer, a VFR one through its constant-rate copy: nothing is extracted up front.
+    // Every case's videos defer, a VFR one too: nothing is extracted up front.
     expect(windowed.extractedFrames).toBe(0);
   }
   if (testCase.calibrates) {

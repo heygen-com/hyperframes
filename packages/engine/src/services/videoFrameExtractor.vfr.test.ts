@@ -44,24 +44,6 @@ vi.mock("../utils/runFfmpeg.js", async (importOriginal) => {
 
 const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
 
-function psnr(a: string, b: string): number {
-  const { stderr } = spawnSync("ffmpeg", [
-    "-hide_banner",
-    "-i",
-    a,
-    "-i",
-    b,
-    "-lavfi",
-    "psnr",
-    "-f",
-    "null",
-    "-",
-  ]);
-  const average = /average:(inf|[\d.]+)/.exec(stderr.toString())?.[1];
-  if (average === undefined) throw new Error(`no PSNR for ${a} and ${b}`);
-  return average === "inf" ? Number.POSITIVE_INFINITY : Number(average);
-}
-
 // Irregular timestamps once made the fps filter emit too few frames, so the video froze;
 // VFR sources now extract through one `-fps_mode cfr -r` pass.
 describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
@@ -318,51 +300,69 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     expect(result.phaseBreakdown.vfrPreflightMs).toBeGreaterThanOrEqual(0);
   }, 60_000);
 
-  it("defers a VFR window through one constant-rate copy whose frames match a full extraction", async () => {
-    const video = (): VideoElement => ({
-      id: "vfr-defer",
-      src: VFR_FIXTURE,
-      start: 0,
-      end: 5,
-      mediaStart: 3,
-      loop: false,
-      hasAudio: false,
-    });
-    const full = (
-      await extractAllVideoFrames([video()], FIXTURE_DIR, {
-        fps: 30,
-        outputDir: join(FIXTURE_DIR, "vfr-defer-full"),
-      })
-    ).extracted[0]!;
-    const deferred = await extractAllVideoFrames([video()], FIXTURE_DIR, {
-      fps: 30,
-      outputDir: join(FIXTURE_DIR, "vfr-defer"),
-      deferRangeExtraction: true,
-    });
+  it.each([
+    { fps: 30, mediaStart: 3, duration: 5 },
+    { fps: 60, mediaStart: 1.3, duration: 4 },
+    { fps: 30, mediaStart: 3, duration: 2.01 },
+    // Past a slot edge by less than the constant-rate snap: a VFR window still counts that slot.
+    { fps: 30, mediaStart: 3, duration: 2.000002 },
+  ])(
+    "a chunk's window of a VFR source at $fps fps from $mediaStart s for $duration s is the full extraction's frames, byte for byte",
+    async (c) => {
+      const tag = `${c.fps}-${c.mediaStart}-${c.duration}`;
+      const video = (): VideoElement => ({
+        id: "vfr-window",
+        src: VFR_FIXTURE,
+        start: 0,
+        end: c.duration,
+        mediaStart: c.mediaStart,
+        loop: false,
+        hasAudio: false,
+      });
+      const full = (
+        await extractAllVideoFrames([video()], FIXTURE_DIR, {
+          fps: c.fps,
+          outputDir: join(FIXTURE_DIR, `window-full-${tag}`),
+        })
+      ).extracted[0]!;
+      const deferred = await extractAllVideoFrames([video()], FIXTURE_DIR, {
+        fps: c.fps,
+        outputDir: join(FIXTURE_DIR, `window-defer-${tag}`),
+        deferRangeExtraction: true,
+      });
 
-    expect(deferred.errors).toEqual([]);
-    const result = deferred.extracted[0]!;
-    expect(result.deferredRange).toMatchObject({ startTime: 0, format: "jpg" });
-    expect(result.totalFrames).toBe(full.totalFrames);
-    expect(readdirSync(result.outputDir)).toEqual([]);
-    const range = result.deferredRange!;
-    const chunk = await extractVideoFramesRange(
-      result.srcPath,
-      "vfr-chunk",
-      range.startTime,
-      range.durationSeconds,
-      {
-        fps: 30,
-        outputDir: join(FIXTURE_DIR, "vfr-chunk"),
-        format: range.format,
-        frameRanges: [{ firstFrame: 50, frames: 30 }],
-      },
-    );
-    expect(chunk.framePaths.size).toBe(30);
-    for (const [index, path] of chunk.framePaths) {
-      expect(psnr(path, full.framePaths.get(index)!), `frame ${index}`).toBeGreaterThan(40);
-    }
-  }, 60_000);
+      expect(deferred.errors).toEqual([]);
+      const result = deferred.extracted[0]!;
+      expect(result.srcPath).toBe(VFR_FIXTURE);
+      expect(result.totalFrames).toBe(full.totalFrames);
+      expect(readdirSync(result.outputDir)).toEqual([]);
+      const range = result.deferredRange!;
+      const total = result.totalFrames;
+      // Windows starting between, on and just past the source's own frames, and the last slot.
+      for (const firstFrame of [0, 1, 7, Math.floor(total / 2) + 1, total - 3]) {
+        const chunk = await extractVideoFramesRange(
+          result.srcPath,
+          "vfr-window",
+          range.startTime,
+          range.durationSeconds,
+          {
+            fps: c.fps,
+            outputDir: join(FIXTURE_DIR, `window-chunk-${tag}-${firstFrame}`),
+            format: range.format,
+            frameRanges: [{ firstFrame, frames: Math.min(9, total - firstFrame) }],
+          },
+        );
+        expect(chunk.framePaths.size).toBe(Math.min(9, total - firstFrame));
+        for (const [index, path] of chunk.framePaths) {
+          expect(
+            readFileSync(path).equals(readFileSync(full.framePaths.get(index)!)),
+            `frame ${index}`,
+          ).toBe(true);
+        }
+      }
+    },
+    60_000,
+  );
 
   // Shared fixture helpers for the cache tests below. All synthesize clean
   // CFR SDR clips — keeps VFR preflight count at zero so cache keys are

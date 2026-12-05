@@ -1264,8 +1264,6 @@ interface VideoFilterChainInput {
   isHdr: boolean;
   sdrToHdrTransfer?: ExtractionOptions["sdrToHdrTransfer"];
   shownBox?: ExtractionOptions["shownBox"];
-  /** Pick each slot's frame and leave its colour alone, for a copy that is extracted again later. */
-  samplingOnly?: boolean;
 }
 
 /** The one place that decides which source frame a slot shows and how its colour is converted. */
@@ -1311,63 +1309,7 @@ function videoFilterChain(input: VideoFilterChainInput): (seek: number) => strin
       tail.push(SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
     }
   }
-  return (seek) => (input.samplingOnly ? sampling(seek) : [...head, ...sampling(seek), ...tail]);
-}
-
-/**
- * Writes `duration` seconds of a VFR source from `startTime` as a video with one frame per output
- * slot, the frames a full extraction would pick, so its frames can be extracted later by range.
- */
-async function writeConstantRateCopy(
-  videoPath: string,
-  copyPath: string,
-  window: { startTime: number; duration: number; fps: Fps },
-  metadata: VideoMetadata,
-  signal: AbortSignal | undefined,
-  ffmpegProcessTimeout: number,
-): Promise<boolean> {
-  const sampling = videoFilterChain({
-    metadata,
-    format: "png",
-    ffmpegFps: fpsToFfmpegArg(window.fps),
-    sampleAtOutputFps: true,
-    keepsHdrForChrome: false,
-    isHdr: false,
-    samplingOnly: true,
-  })(window.startTime);
-  const result = await inExtractionSlot(
-    () =>
-      runFfmpeg(
-        withThreadShareOfPlannedRuns([
-          ...urlInputArgs(videoPath),
-          "-noaccurate_seek",
-          "-ss",
-          formatFfmpegSeconds(ffmpegSeekSeconds(metadata, window.startTime)),
-          "-i",
-          videoPath,
-          "-t",
-          formatFfmpegSeconds(window.duration),
-          "-vf",
-          sampling.join(","),
-          "-an",
-          "-sn",
-          "-dn",
-          "-c:v",
-          "libx264",
-          "-preset",
-          "veryfast",
-          "-qp",
-          "0",
-          "-g",
-          String(Math.max(1, Math.round(2 * fpsToNumber(window.fps)))),
-          "-y",
-          copyPath,
-        ]),
-        { signal, timeout: ffmpegProcessTimeout },
-      ),
-    signal,
-  );
-  return result.success;
+  return (seek) => [...head, ...sampling(seek), ...tail];
 }
 
 export interface VideoLayerInput {
@@ -1545,8 +1487,8 @@ async function extractVideoFramesRangeUnredacted(
   const optionalHwaccel = decodeWithVideoToolbox ? "videotoolbox" : decodeWithCuda ? "cuda" : null;
 
   const sampleAtOutputFps = !options.finalFrameOnly;
-  if (options.frameRanges && (!sampleAtOutputFps || metadata.isVFR)) {
-    throw new Error("frameRanges extraction needs a constant-frame-rate source");
+  if (options.frameRanges && !sampleAtOutputFps) {
+    throw new Error("frameRanges extraction needs output-rate sampling");
   }
 
   const args: string[] = urlInputArgs(videoPath);
@@ -2871,63 +2813,6 @@ export async function extractAllVideoFrames(
   }
 
   /**
-   * A VFR window extracted whole puts every frame on the plan's disk; a constant-rate copy of it
-   * is one video, and a chunk extracts its frames from it as from any constant-rate source.
-   */
-  async function deferThroughConstantRateCopy(
-    work: PreparedExtraction,
-  ): Promise<ExtractedFrames | null> {
-    const { metadata } = work;
-    if (
-      metadata.hasAlpha ||
-      codecMayHaveAlpha(metadata.videoCodec) ||
-      isHdrColorSpaceUtil(metadata.colorSpace) ||
-      work.extractionMediaStart + work.videoDuration + 1 > resolvePlayableVideoDuration(metadata)
-    ) {
-      return null;
-    }
-    mkdirSync(options.outputDir, { recursive: true });
-    const copyPath = join(options.outputDir, `${mediaIdPathSegment(work.video.id)}.cfr.mp4`);
-    const window = {
-      startTime: work.extractionMediaStart,
-      duration: work.videoDuration,
-      fps: configuredFps,
-    };
-    const timeout = config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
-    const written = await writeConstantRateCopy(
-      work.videoPath,
-      copyPath,
-      window,
-      metadata,
-      signal,
-      timeout,
-    );
-    const copy = written
-      ? await extractMediaMetadata(copyPath, { signal }).catch(() => undefined)
-      : undefined;
-    if (copy?.frames === undefined || copy.isVFR) {
-      rmSync(copyPath, { force: true });
-      process.stderr.write(
-        `[hyperframes:render] WARNING: no constant-rate copy of video ${terminalText(work.video.id)}; extracting all its frames now\n`,
-      );
-      return null;
-    }
-    const outputDir = join(options.outputDir, mediaIdPathSegment(work.video.id));
-    mkdirSync(outputDir, { recursive: true });
-    return {
-      videoId: work.video.id,
-      srcPath: copyPath,
-      outputDir,
-      framePattern: `${FRAME_FILENAME_PREFIX}%05d.${work.format}`,
-      fps,
-      totalFrames: copy.frames,
-      metadata,
-      framePaths: new Map(),
-      deferredRange: { startTime: 0, durationSeconds: work.videoDuration, format: work.format },
-    };
-  }
-
-  /**
    * Every output slot before the source's end holds a frame, so decoding the last second gives
    * the exact count. Anything unusual returns null and takes the normal path.
    */
@@ -2939,11 +2824,10 @@ export async function extractAllVideoFrames(
     ) {
       return null;
     }
-    if (work.metadata.isVFR) return deferThroughConstantRateCopy(work);
     const expectedFrames = extractionFrameCountForDuration(
       work.videoDuration,
       configuredFps,
-      false,
+      work.metadata.isVFR,
     );
     const tailFrames = Math.min(expectedFrames, Math.ceil(fps));
     if (expectedFrames <= tailFrames) return null;

@@ -158,31 +158,26 @@ describe.skipIf(!HAS_FFMPEG)(
       },
     );
 
-    it("defers a variable-frame-rate window inside the source through a copy, counting as a full extraction does", async () => {
-      const options = { fps: 30, outputDir: join(dir, "full-vfr") };
-      const full = await extractAllVideoFrames([window("vfr.mp4", 1)], dir, options);
-      const deferred = await extractAllVideoFrames([window("vfr.mp4", 1)], dir, {
-        ...options,
-        outputDir: join(dir, "defer-vfr"),
-        deferRangeExtraction: true,
-      });
+    it.each([
+      { fps: 30, mediaStart: 1 },
+      { fps: 24, mediaStart: 9.3 },
+      { fps: 30, mediaStart: 9.5 },
+    ])(
+      "defers a variable-frame-rate window from $mediaStart s at $fps fps, counting as extracting it does",
+      async (c) => {
+        const options = { fps: c.fps, outputDir: join(dir, `full-vfr-${c.fps}-${c.mediaStart}`) };
+        const full = await extractAllVideoFrames([window("vfr.mp4", c.mediaStart)], dir, options);
+        const deferred = await extractAllVideoFrames([window("vfr.mp4", c.mediaStart)], dir, {
+          ...options,
+          outputDir: join(dir, `defer-vfr-${c.fps}-${c.mediaStart}`),
+          deferRangeExtraction: true,
+        });
 
-      expect(deferred.errors).toEqual([]);
-      expect(deferred.extracted[0]?.deferredRange).toBeDefined();
-      expect(deferred.extracted[0]?.srcPath).toMatch(/\.cfr\.mp4$/);
-      expect(deferred.extracted[0]?.totalFrames).toBe(full.extracted[0]?.totalFrames);
-    });
-
-    it("leaves a variable-frame-rate window that reaches the source end to a full extraction", async () => {
-      const deferred = await extractAllVideoFrames([window("vfr.mp4", 9.5)], dir, {
-        fps: 30,
-        outputDir: join(dir, "defer-vfr-tail"),
-        deferRangeExtraction: true,
-      });
-
-      expect(deferred.errors).toEqual([]);
-      expect(deferred.extracted[0]?.deferredRange).toBeUndefined();
-      expect(deferred.extracted[0]?.framePaths.size).toBeGreaterThan(0);
-    });
+        expect(deferred.errors).toEqual([]);
+        expect(deferred.extracted[0]?.deferredRange).toMatchObject({ startTime: c.mediaStart });
+        expect(deferred.extracted[0]?.srcPath).toBe(join(dir, "vfr.mp4"));
+        expect(deferred.extracted[0]?.totalFrames).toBe(full.extracted[0]?.totalFrames);
+      },
+    );
   },
 );
