@@ -346,6 +346,22 @@ describe("preview errors", () => {
     expect(host.querySelectorAll("hyperframes-player")).toHaveLength(0);
   });
 
+  it("runs a Retry's load once, when its runtime comes ready before its frame loads", async () => {
+    const onLoad = vi.fn();
+    const { host, player } = await mountPlayer({ onLoad });
+    act(() => void player.iframeElement.dispatchEvent(new Event("load")));
+    act(() => void player.dispatchEvent(new CustomEvent("error", { detail: { message: "x" } })));
+    act(() =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Retry preview")!.click(),
+    );
+    const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    act(() => void retried.dispatchEvent(new Event("ready")));
+    expect(player.isConnected).toBe(false);
+    expect(onLoad).toHaveBeenCalledTimes(1);
+    act(() => void retried.iframeElement.dispatchEvent(new Event("load")));
+    expect(onLoad).toHaveBeenCalledTimes(2);
+  });
+
   it("ignores the pre-navigation blank-document load on initial mount", async () => {
     const onLoad = vi.fn();
     onPlayerConnect = (next) => {

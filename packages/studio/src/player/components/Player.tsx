@@ -66,7 +66,7 @@ interface PlayerProps {
   sandboxOrigin?: "opaque";
 }
 
-type AttemptRole = "first" | "retry" | "background";
+type Attempt = { role: "first" | "retry" | "background" };
 
 interface HyperframesPlayerElement extends HTMLElement {
   iframeElement: HTMLIFrameElement;
@@ -192,45 +192,46 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       const reads = new AbortController();
       const plainSrc = previewPath(previewSource);
       // The attempt whose callbacks count, the player showing, and the one loading to take its place.
-      let current = 0;
+      let current: Attempt = { role: "first" };
       let shown: { iframe: HTMLIFrameElement; unmount: () => void } | null = null;
       let candidate: (() => void) | null = null;
       let knownSrc: string | null = null;
-      const isCurrent = (id: number) => id === current && !reads.signal.aborted;
+      const isCurrent = (attempt: Attempt) => attempt === current && !reads.signal.aborted;
       const retireCandidate = () => {
         candidate?.();
         candidate = null;
       };
 
-      const fail = (id: number, role: AttemptRole, failure: PreviewFailure) => {
-        if (isCurrent(id) && role !== "background") failPreview(failure.message, failure.cause);
+      const fail = (attempt: Attempt, failure: PreviewFailure) => {
+        if (isCurrent(attempt) && attempt.role !== "background")
+          failPreview(failure.message, failure.cause);
       };
       const settle = (
-        id: number,
-        role: AttemptRole,
+        attempt: Attempt,
         read: string | null,
         ticket: DocumentTicket | null,
         decorate: (src: string) => string,
       ) => {
-        if (!isCurrent(id)) return;
+        if (!isCurrent(attempt)) return;
         if (read === null || (opaque && documentTicketMissing(read, ticket)))
-          return fail(id, role, TOKEN_OR_TICKET_TIMED_OUT);
+          return fail(attempt, TOKEN_OR_TICKET_TIMED_OUT);
         knownSrc = read;
-        mount(id, role, decorate(read), ticket);
+        mount(attempt, decorate(read), ticket);
       };
       const begin = (
-        role: AttemptRole,
+        role: Attempt["role"],
         read: string | Promise<string | null>,
         decorate = (src: string) => src,
-      ): number => {
-        const id = ++current;
+      ): Attempt => {
+        const attempt: Attempt = { role };
+        current = attempt;
         retireCandidate();
-        if (typeof read === "string" && !opaque) settle(id, role, read, null, decorate);
+        if (typeof read === "string" && !opaque) settle(attempt, read, null, decorate);
         else {
           const ticket = opaque ? fetchDocumentTicket(plainSrc, reads.signal) : null;
-          void Promise.all([read, ticket]).then(([src, t]) => settle(id, role, src, t, decorate));
+          void Promise.all([read, ticket]).then(([src, t]) => settle(attempt, src, t, decorate));
         }
-        return id;
+        return attempt;
       };
 
       const retryPreview = () => {
@@ -247,7 +248,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       };
       retryPreviewRef.current = retryPreview;
 
-      const mount = (id: number, role: AttemptRole, src: string, ticket: DocumentTicket | null) => {
+      const mount = (attempt: Attempt, src: string, ticket: DocumentTicket | null) => {
         const asCandidate = shown !== null;
         // Create the web component imperatively to avoid JSX custom-element typing.
         const player = document.createElement("hyperframes-player") as HyperframesPlayerElement;
@@ -261,6 +262,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           if (loading !== null && isShown()) setShaderTransitionLoading(loading);
         };
         let loadedDocument: Document | null = null;
+        let frameLoaded = false;
         let assetPoll: ReturnType<typeof setInterval> | null = null;
         const promote = () => {
           const retired = shown;
@@ -270,11 +272,11 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           handFrameToRef(ref, iframe);
           retired?.unmount();
           if (retired) announcePreviewPromoted({ retired: retired.iframe, live: iframe });
-          handleLoad();
+          if (frameLoaded) handleLoad();
           if (player.painted) handlePainted();
         };
         const handleReady = () => {
-          if (!isCurrent(id) && !isShown()) return;
+          if (!isCurrent(attempt) && !isShown()) return;
           if (!isShown()) promote();
           setPreviewError(null);
           setCompositionLoading(false);
@@ -290,13 +292,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           if (isShown()) return failPreview(failure.message);
           if (candidate === unmount) candidate = null;
           unmount();
-          fail(id, role, failure);
+          fail(attempt, failure);
         };
         let connecting = false;
         const isPreNavigationBlankLoad = () =>
           connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
         const handleLoad = () => {
-          if (isPreNavigationBlankLoad() || !isShown()) return;
+          if (isPreNavigationBlankLoad()) return;
+          frameLoaded = true;
+          if (!isShown()) return;
           const doc = iframe.contentDocument;
           if (doc && doc === loadedDocument) return;
           loadedDocument = doc;
@@ -373,7 +377,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         player.setAttribute("low-power-idle", "");
         player.toggleAttribute(
           "no-load-timeout",
-          noLoadTimeout === true && !asCandidate && role !== "retry",
+          noLoadTimeout === true && !asCandidate && attempt.role !== "retry",
         );
         player.setAttribute("width", String(portrait ? 1080 : 1920));
         player.setAttribute("height", String(portrait ? 1920 : 1080));
@@ -396,12 +400,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         enableInteractiveIframe(player);
       };
 
-      let firstId = 0;
+      let firstAttempt: Attempt | null = null;
       const onStale = (fresh: string) => {
-        if (isCurrent(firstId)) begin("background", Promise.resolve(fresh));
+        if (firstAttempt === null || isCurrent(firstAttempt))
+          begin("background", Promise.resolve(fresh));
       };
       const first = opaque ? previewUnderFrameToken(plainSrc, onStale, reads.signal) : plainSrc;
-      firstId = begin(
+      firstAttempt = begin(
         "first",
         loadPlayerModule().then(() => first),
       );
