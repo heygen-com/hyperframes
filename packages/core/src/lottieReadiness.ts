@@ -17,6 +17,11 @@ export function isLottieAnimationLoaded(anim: unknown): boolean {
 const MEDIA_HAVE_FUTURE_DATA = 3;
 const MEDIA_NETWORK_NO_SOURCE = 3;
 
+function isDeferredPreload(media: HTMLMediaElement): boolean {
+  const preload = media.getAttribute("preload")?.toLowerCase();
+  return preload === "none" || preload === "metadata";
+}
+
 /** Whether a preview still waits on a `<video>`/`<audio>` that cannot play through, or a Lottie still loading. */
 export function previewAssetsUnloaded(
   doc: Document,
@@ -26,6 +31,7 @@ export function previewAssetsUnloaded(
     const media = el as HTMLMediaElement;
     if (
       !media.error &&
+      !isDeferredPreload(media) &&
       media.networkState !== MEDIA_NETWORK_NO_SOURCE &&
       media.readyState < MEDIA_HAVE_FUTURE_DATA
     )

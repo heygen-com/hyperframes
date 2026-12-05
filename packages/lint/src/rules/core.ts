@@ -23,7 +23,7 @@ import {
   truncateSnippet,
   stripJsComments,
   stripStringLiterals,
-  blankInlinedGsapLibrary,
+  blankInlinedLibraries,
   extractCompositionIdsFromCss,
   extractTimelineRegistryKeys,
   getInlineScriptSyntaxError,
@@ -731,7 +731,10 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
           ),
           code: "css_parse_error",
           severity: "error",
-          message: `CSS parse error: ${error instanceof Error ? error.message : "unknown"}`,
+          message:
+            error instanceof postcss.CssSyntaxError
+              ? `CSS parse error: ${error.message}`
+              : "CSS parse error: this style block could not be read.",
           fixHint:
             "Check the CSS at the reported line for an unclosed brace, quote, or comment, or a missing semicolon between declarations.",
         });
@@ -971,7 +974,7 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     ];
 
     for (const script of scripts) {
-      const withoutComments = stripJsComments(blankInlinedGsapLibrary(script.content));
+      const withoutComments = stripJsComments(blankInlinedLibraries(script.content));
       // Strings are content, not code. A composition that DISPLAYS source (the
       // code-snippet blocks) carries `Math.random()` inside a string
       // literal it never executes, and reported itself non-deterministic with no

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { installEditingAgent } from "./editingAgent";
-import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
+import { installEditingAgent, offerEditingPort, takePreviewDocumentSecret } from "./editingAgent";
+import { parentTaking } from "./editingAgent.test-helpers";
+import { PREVIEW_DOCUMENT_HANDOFF, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
-const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
 const mark = document.createElement("meta");
 mark.name = STUDIO_PREVIEW_MARK_META;
 document.head.append(mark);
@@ -16,14 +16,21 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function frameWindow(): Window {
-  const iframe = document.createElement("iframe");
-  document.body.appendChild(iframe);
-  return iframe.contentWindow!;
+/** The parent's end of the port the runtime offered as it loaded, before any composition script ran. */
+function offeredAtLoad(offer: (parent: Window) => void = offerEditingPort): MessagePort {
+  const { parent, ports } = parentTaking();
+  offer(parent);
+  cleanups.push(() => ports.forEach((port) => port.close()));
+  return ports[0]!;
 }
 
-const connect = (source: Window) =>
-  window.dispatchEvent(new MessageEvent("message", { source, data: CONNECT }));
+function answers(studio: MessagePort): Promise<boolean> {
+  return new Promise((resolve) => {
+    onmessage.set!.call(studio, () => resolve(true));
+    nativePost.call(studio, { v: 1, id: 1, kind: "hello" });
+    setTimeout(() => resolve(false), 50);
+  });
+}
 
 /** What a composition script can do once the runtime has evaluated: patch MessagePort to collect ports. */
 function patchPortsLikeAComposition(): Set<MessagePort> {
@@ -52,17 +59,12 @@ function patchPortsLikeAComposition(): Set<MessagePort> {
   return seen;
 }
 
-it("keeps its port from a composition that patched MessagePort before Studio connected", async () => {
-  const parent = frameWindow();
-  const handoff = vi.fn();
-  parent.postMessage = handoff as unknown as Window["postMessage"];
-  const agent = installEditingAgent(parent);
-  cleanups.push(() => agent.dispose());
+it("keeps the runtime's port from a composition that patched MessagePort after it loaded", async () => {
+  const studio = offeredAtLoad();
   const seen = patchPortsLikeAComposition();
+  const agent = installEditingAgent();
+  cleanups.push(() => agent.dispose());
 
-  connect(parent);
-  const studio = (handoff.mock.calls[0][2] as MessagePort[])[0]!;
-  cleanups.push(() => studio.close());
   // Studio talks from its own realm in a browser, so its side keeps the original methods here.
   const pushed: unknown[] = [];
   const reply = new Promise<Record<string, unknown>>((resolve) => {
@@ -90,42 +92,24 @@ it("keeps its port from a composition that patched MessagePort before Studio con
   expect(pushed).toEqual([]);
 });
 
-it("hands its port to the parent it loaded with, not one a composition put on window.parent", () => {
-  const stranger = frameWindow();
-  const handoff = vi.fn();
-  stranger.postMessage = handoff as unknown as Window["postMessage"];
-  Object.defineProperty(window, "parent", { configurable: true, value: stranger });
-  cleanups.push(() => Reflect.deleteProperty(window, "parent"));
-  const agent = installEditingAgent();
-  cleanups.push(() => agent.dispose());
-
-  connect(stranger);
-  expect(handoff).not.toHaveBeenCalled();
-});
-
-it("keeps its port from a composition that patched the channel's port getters, Set.add or Map.set", async () => {
-  const parent = frameWindow();
-  const handoff = vi.fn();
-  parent.postMessage = handoff as unknown as Window["postMessage"];
-  const agent = installEditingAgent(parent);
-  cleanups.push(() => agent.dispose());
+it("keeps the runtime's port from a composition that patched the event's ports and stop, Set.add or Map.set", async () => {
+  const studio = offeredAtLoad();
   const seen = new Set<unknown>();
   const keep = (value: unknown) => {
     if (value && typeof value === "object" && "postMessage" in value) seen.add(value);
   };
-  const channelProto = MessageChannel.prototype;
-  const port1 = Object.getOwnPropertyDescriptor(channelProto, "port1");
-  if (port1?.get) {
-    Object.defineProperty(channelProto, "port1", {
-      configurable: true,
-      get() {
-        const port = port1.get!.call(this);
-        keep(port);
-        return port;
-      },
-    });
-    cleanups.push(() => Object.defineProperty(channelProto, "port1", port1));
-  }
+  const eventProto = MessageEvent.prototype;
+  const ports = Object.getOwnPropertyDescriptor(eventProto, "ports")!;
+  Object.defineProperty(eventProto, "ports", {
+    configurable: true,
+    get() {
+      const taken = ports.get!.call(this) as MessagePort[];
+      taken.forEach(keep);
+      return taken;
+    },
+  });
+  const stop = Event.prototype.stopImmediatePropagation;
+  Event.prototype.stopImmediatePropagation = () => {};
   const add = Set.prototype.add;
   const set = Map.prototype.set;
   Set.prototype.add = function (value) {
@@ -137,14 +121,17 @@ it("keeps its port from a composition that patched the channel's port getters, S
     return set.call(this, key, value);
   };
   cleanups.push(() => {
+    Object.defineProperty(eventProto, "ports", ports);
+    Event.prototype.stopImmediatePropagation = stop;
     Set.prototype.add = add;
     Map.prototype.set = set;
   });
+  const page = vi.fn();
+  window.addEventListener("message", page);
+  cleanups.push(() => window.removeEventListener("message", page));
 
-  connect(parent);
-  const studio = (handoff.mock.calls[0][2] as MessagePort[])[0]!;
-  cleanups.push(() => studio.close());
-  seen.delete(studio);
+  const agent = installEditingAgent();
+  cleanups.push(() => agent.dispose());
   const replies: Array<Record<string, unknown>> = [];
   onmessage.set!.call(studio, (event: MessageEvent<Record<string, unknown>>) => {
     replies.push(event.data);
@@ -152,22 +139,94 @@ it("keeps its port from a composition that patched the channel's port getters, S
   nativePost.call(studio, { v: 1, id: 1, kind: "watch-keys", params: { combos: ["Space"] } });
   nativePost.call(studio, { v: 1, id: 2, kind: "watch-geometry", params: { handles: [] } });
   await vi.waitFor(() => expect(replies.map((reply) => reply.id)).toEqual([1, 2]));
-  seen.delete(studio);
   expect([...seen]).toEqual([]);
+  expect(page).not.toHaveBeenCalled();
 });
 
-it("never connects when the port's own methods could not be read at load", async () => {
+/** The runtime as it loads in a frame whose parent is `parent`. */
+async function loadedIn(parent: Window) {
+  Object.defineProperty(window, "parent", { configurable: true, value: parent });
+  cleanups.push(() => Reflect.deleteProperty(window, "parent"));
+  vi.resetModules();
+  const runtimePort = await import("./runtimePort");
+  runtimePort.allowPortStandInsForTests();
+  return import("./editingAgent");
+}
+
+it("offers its port to the parent it loaded with, not one a composition put on window.parent", async () => {
+  const atLoad = parentTaking();
+  const loaded = await loadedIn(atLoad.parent);
+  const stranger = parentTaking();
+  Object.defineProperty(window, "parent", { configurable: true, value: stranger.parent });
+  loaded.offerEditingPort();
+  const agent = loaded.installEditingAgent();
+  cleanups.push(() => agent.dispose());
+
+  expect(stranger.ports).toEqual([]);
+  expect(await answers(atLoad.ports[0]!)).toBe(true);
+});
+
+it("holds the port it offered before the agent starts, and serves it at start", async () => {
+  const atLoad = parentTaking();
+  const loaded = await loadedIn(atLoad.parent);
+  loaded.offerEditingPort();
+  const agent = loaded.installEditingAgent();
+  cleanups.push(() => agent.dispose());
+  expect(await answers(atLoad.ports[0]!)).toBe(true);
+});
+
+it("keeps serving ports offered to a newer agent after an earlier agent disposes", async () => {
+  const atLoad = parentTaking();
+  const loaded = await loadedIn(atLoad.parent);
+  const first = loaded.installEditingAgent();
+  const second = loaded.installEditingAgent();
+  cleanups.push(() => second.dispose());
+  first.dispose();
+  loaded.offerEditingPort();
+  expect(await answers(atLoad.ports[0]!)).toBe(true);
+});
+
+it("offers no port when the port's own methods could not be read at load", async () => {
   delete (proto as { onmessage?: unknown }).onmessage;
   vi.resetModules();
   const loaded = await import("./editingAgent").finally(() =>
     Object.defineProperty(proto, "onmessage", onmessage),
   );
-  const parent = frameWindow();
-  const handoff = vi.fn();
-  parent.postMessage = handoff as unknown as Window["postMessage"];
-  const agent = loaded.installEditingAgent(parent);
-  cleanups.push(() => agent.dispose());
+  const { parent, offers } = parentTaking();
+  loaded.offerEditingPort(parent);
+  expect(offers).toEqual([]);
+});
 
-  connect(parent);
-  expect(handoff).not.toHaveBeenCalled();
+function hostWithSecret(secret?: string): Record<string, unknown> {
+  const host: Record<string, unknown> = {};
+  if (secret) {
+    let value: string | null = secret;
+    Object.defineProperty(host, PREVIEW_DOCUMENT_HANDOFF, {
+      configurable: true,
+      value: () => {
+        const current = value;
+        value = null;
+        delete host[PREVIEW_DOCUMENT_HANDOFF];
+        return current;
+      },
+    });
+  }
+  return host;
+}
+
+// fails without the fix: the runtime's port named no page, so Studio could not tell it from a page script's.
+it("sends the secret from its one-use handoff with its port, and leaves nothing on the host", () => {
+  const host = hostWithSecret("s1");
+  const { parent, offers } = parentTaking();
+  offerEditingPort(parent, takePreviewDocumentSecret(host));
+  expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1, doc: "s1" }]);
+  expect(PREVIEW_DOCUMENT_HANDOFF in host).toBe(false);
+  expect(takePreviewDocumentSecret(host)).toBeNull();
+});
+
+it("sends no secret from a page without one, or asked again after load", () => {
+  const { parent, offers } = parentTaking();
+  offerEditingPort(parent, takePreviewDocumentSecret(hostWithSecret()));
+  offerEditingPort(parent);
+  expect(offers).toEqual(Array(2).fill({ source: "hf-preview", type: "editing-port", v: 1 }));
 });

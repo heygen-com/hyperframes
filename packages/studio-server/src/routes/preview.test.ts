@@ -1787,6 +1787,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       absoluteSourcePath: string,
       variant?: "h264" | "vp8",
       box?: { width: number; height: number },
+      options?: { priority?: boolean; background?: boolean; waitMs?: number },
     ) => Promise<string>;
     resolveStillImpl?: (
       projectDir: string,
@@ -1805,7 +1806,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     } | null>;
   }): Promise<typeof import("./preview.js")> {
     vi.resetModules();
-    const resolveProxy =
+    const impl =
       opts.resolveProxyImpl ??
       (async () => {
         throw new FakeProxyTranscodeError(
@@ -1822,6 +1823,11 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     } = await vi.importActual<typeof import("../helpers/proxyTranscoder.js")>(
       "../helpers/proxyTranscoder.js",
     );
+    const resolveProxy = (...args: Parameters<typeof impl>) => {
+      const waitMs = args[4]?.waitMs;
+      const copy = impl(...args);
+      return waitMs === undefined ? copy : waitForProxy(copy, waitMs);
+    };
     vi.doMock("../helpers/proxyTranscoder.js", () => ({
       resolveProxy,
       resolveStill:
@@ -1974,7 +1980,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
 
       const ranged = await app.request(
@@ -2010,7 +2016,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { background: true },
+        { background: true, waitMs: 0 },
       );
     });
 
@@ -2036,7 +2042,45 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: true },
+        { priority: true, waitMs: 0 },
+      );
+    });
+
+    // fails without the fix: X-HF-Proxy-Priority only recognized bare "0"/"1" and dropped the playing signal.
+    it("forwards the playing flag from X-HF-Proxy-Priority to resolveProxy", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "1;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { priority: true, playing: true, waitMs: 0 },
+      );
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, playing: true, waitMs: 0 },
       );
     });
 
@@ -2295,7 +2339,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         { width: 1448, height: 2048 },
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       const full = await app.request(
         "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
@@ -2305,7 +2349,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       expect(sized.headers.get("ETag")).toBeTruthy();
       expect(sized.headers.get("ETag")).not.toBe(full.headers.get("ETag"));
@@ -2346,7 +2390,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           join(projectDir, "clip.mp4"),
           "h264",
           { width: 724, height: 362 },
-          { priority: false },
+          { priority: false, waitMs: 0 },
         );
       });
 
@@ -2501,7 +2545,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mov"),
         "vp8",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -2785,7 +2829,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "assets", "shared", "clip.mov"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 

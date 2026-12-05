@@ -51,6 +51,8 @@ const PICKER_SELECTION: HyperframePickerElementInfo = {
   textContent: "Hello world",
   src: null,
   dataAttributes: {},
+  sourceFile: null,
+  animatedByGsap: false,
 };
 
 describe("buildElementAgentPrompt", () => {

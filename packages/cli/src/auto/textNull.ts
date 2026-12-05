@@ -1,0 +1,68 @@
+// Words a model left out (null, or "null" printed) show as nothing, never the template's own; no main words, no effect.
+import { type Json, type JsonObject, isObject, listOf, objectOf } from "./json.js";
+import { defaultsOf } from "./defaults.js";
+import type { Effect } from "./library.js";
+
+const NOTHING = /^(null|undefined)?$/i;
+
+/** Whether a value shows no words: null, empty, or the words a script prints for nothing. */
+export const isNothing = (value: Json | undefined): boolean =>
+  value === null || (typeof value === "string" && NOTHING.test(value.trim()));
+
+const leftOut = (value: Json | undefined): boolean =>
+  value === null || (typeof value === "string" && /^(null|undefined)$/i.test(value.trim()));
+
+export const textNames = (effect: Effect): string[] =>
+  listOf(effect.meta.text_slots)
+    .map(String)
+    .filter((slot) => !/[[.]/.test(slot))
+    .map((slot) => slot.split(/[ (]/)[0] ?? "")
+    .filter(Boolean);
+
+/** The slot that says what the effect is for: the one effect.json names as main_text, or its first text slot. */
+export const mainOf = (effect: Effect): string | null =>
+  typeof effect.meta.main_text === "string"
+    ? effect.meta.main_text
+    : (textNames(effect)[0] ?? null);
+
+/** Words printed for nothing inside a value, emptied: a list of words keeps its shape. */
+function scrubbed(value: Json): Json {
+  if (typeof value === "string") return leftOut(value) ? "" : value;
+  if (Array.isArray(value)) return value.map(scrubbed);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, inner]) => [
+      key,
+      key === "text" && inner === null ? "" : scrubbed(inner),
+    ]),
+  );
+}
+
+export function textNulled(
+  effect: Effect,
+  given: { params: JsonObject; slots: JsonObject },
+): { params: JsonObject; slots: JsonObject } {
+  const params = objectOf(scrubbed(given.params));
+  const slots = { ...given.slots };
+  const inPage = (name: string) => effect.template.includes(`data-slot="${name}"`);
+  const walked = defaultsOf(effect.template) ?? {};
+  for (const name of new Set([...textNames(effect), ...Object.keys(given.slots)])) {
+    if (!leftOut(params[name]) && !leftOut(slots[name])) continue;
+    params[name] = Array.isArray(walked[name]) ? [] : "";
+    delete slots[name];
+    if (inPage(name)) slots[name] = "";
+  }
+  return { params, slots };
+}
+
+/** Whether the fit left the effect's main words out, as it answered or as they were written. */
+export function mainMissing(effect: Effect, answer: Json, filled: Json): boolean {
+  const main = mainOf(effect);
+  if (!main) return false;
+  const words = (row: Json): JsonObject => ({
+    ...objectOf(objectOf(row).params),
+    ...objectOf(objectOf(row).slots),
+  });
+  const [said, written] = [words(answer), words(filled)];
+  return (main in said && isNothing(said[main])) || (main in written && isNothing(written[main]));
+}

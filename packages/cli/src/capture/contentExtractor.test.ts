@@ -456,6 +456,38 @@ describe("captionImagesWithGemini — Gemini provider", () => {
     return { dir, captions: await captionImagesWithGemini(dir, () => {}, []) };
   }
 
+  /** Captions a project with only a Gemini API key set, and returns the model it asked for. */
+  async function geminiCaptionModel(modelOverride: string | undefined): Promise<unknown> {
+    const dir = makeProjectWithImages();
+    dirs.push(dir);
+    for (const key of [
+      "OPENROUTER_API_KEY",
+      "GOOGLE_API_KEY",
+      "HYPERFRAMES_VERTEX_PROJECT_ID",
+      "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+    ])
+      vi.stubEnv(key, undefined);
+    vi.stubEnv("GEMINI_API_KEY", "own-gemini-key");
+    vi.stubEnv("HYPERFRAMES_GEMINI_MODEL", modelOverride);
+    let model: unknown;
+    generateContentMock.mockImplementation(async (request: { model: string }) => {
+      model = request.model;
+      return { text: "A caption." };
+    });
+
+    expect(await captionImagesWithGemini(dir, () => {}, [])).toEqual({ "hero.png": "A caption." });
+    return model;
+  }
+
+  it("defaults to the stable flash-lite model, not the retired preview id", async () => {
+    // gemini-3.1-flash-lite-preview is past its listed shutdown date (#9162).
+    expect(await geminiCaptionModel(undefined)).toBe("gemini-3.1-flash-lite");
+  });
+
+  it("uses HYPERFRAMES_GEMINI_MODEL when it is set", async () => {
+    expect(await geminiCaptionModel("gemini-3.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+  });
+
   it("captions with the shell's Gemini key, never a received project's OpenRouter key", async () => {
     const fetchMock = vi.fn();
     const { captions } = await captionNextToShellGemini(true, fetchMock);
@@ -798,7 +830,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
 
     expect(generateContentMock).toHaveBeenCalledTimes(1);
     expect(thinkingConfig).toEqual({ thinkingBudget: 0 });
-    // The API's flash-lite preview id is not resolvable on Vertex, so the default differs.
+    // Vertex publishes a different model set than the Gemini API, so the default differs.
     expect(model).toBe("gemini-2.5-flash");
   });
 

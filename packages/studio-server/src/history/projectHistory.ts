@@ -1596,12 +1596,18 @@ class Engine {
     return entry;
   }
 
+  keptReplacedHashes(): string[] {
+    return [
+      ...[...this.overwritten.values()].flatMap((byAfter) => [...byAfter.values()]),
+      ...[...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]),
+    ];
+  }
+
   /** Stored bytes beyond what the current files need: a project larger than the budget still keeps its history. */
   historyBytes(): number {
     let current = 0;
     const baseline = [...this.tracked.values()].map((file) => file.hash);
-    const owedStarts = [...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]);
-    for (const hash of new Set([...baseline, ...this.blobs.pinned(), ...owedStarts]))
+    for (const hash of new Set([...baseline, ...this.blobs.pinned(), ...this.keptReplacedHashes()]))
       current += this.blobs.size(hash);
     return this.blobs.bytes() - current;
   }
@@ -1614,11 +1620,11 @@ class Engine {
         new Set([
           ...referencedHashes(this.log, this.manifest()),
           ...this.pendingHashes(),
-          ...[...this.overwritten.values()].flatMap((byAfter) => [...byAfter.values()]),
-          ...[...this.heardBeforeCopy.values()].flatMap((replaced) => [...replaced]),
+          ...this.keptReplacedHashes(),
         ]),
       );
-      if (this.historyBytes() <= budget || !foldOldest(this.log)) break;
+      if (this.historyBytes() <= budget || this.log.entries.length <= 1 || !foldOldest(this.log))
+        break;
       folded = true;
     }
     if (folded) this.persistLog();
@@ -2229,14 +2235,14 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       await engine.start();
       engine.hearWrites();
     });
-    pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
+    const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
       onError: options.onError,
       budgetMs: options.pruneGoneProjectsBudgetMs,
     });
     const api = engine.api();
     return {
       ...api,
-      close: () => api.close().finally(release),
+      close: () => api.close().finally(endPrune).finally(release),
     };
   } catch (error) {
     await release();

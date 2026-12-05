@@ -1105,6 +1105,10 @@
   "navbar": {
     "links": [
       {
+        "label": "Desktop app",
+        "href": "https://hyperframes.studio/studio"
+      },
+      {
         "type": "github",
         "href": "https://github.com/heygen-com/hyperframes"
       },
