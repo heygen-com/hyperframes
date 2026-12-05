@@ -15,7 +15,10 @@ const stage = vi.hoisted(() => ({
   }[],
   run: undefined as
     | undefined
-    | ((call: number, input: { dedupPerfs: { captureMode: string }[] }) => Promise<never>),
+    | ((
+        call: number,
+        input: { observedModes?: { frame: (mode: string) => void } },
+      ) => Promise<never>),
 }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -26,7 +29,7 @@ vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../render/stages/captureStage.js")>()),
   runCaptureStage: (input: {
     plan: { forceScreenshot: boolean };
-    dedupPerfs: { captureMode: string }[];
+    observedModes?: { frame: (mode: string) => void };
     verifyFirstSession?: (session: unknown) => Promise<void>;
     prepareSession?: unknown;
   }) => {
@@ -152,13 +155,14 @@ it("a BeginFrame failure before the check retries the chunk in screenshot mode a
     if (call === 1) {
       throw new Error("[Parallel] Capture failed: worker 0: HeadlessExperimental.beginFrame boom");
     }
-    input.dedupPerfs.push({ captureMode: "screenshot" });
+    input.observedModes?.frame("screenshot");
     return undefined as never;
   };
   const outcome = await render().catch((error: unknown) => error);
   expect(stage.calls.map((call) => call.screenshot)).toEqual([false, true]);
+  // The screenshot attempt's capture passed, so the chunk went on to encode its (absent) frames.
   expect(outcome).toBeInstanceOf(Error);
-  expect(outcome).not.toBe(STOP);
+  expect((outcome as Error).message).toContain("No frame files found");
 });
 
 const share = (width: number, fullSize: string[] = []) => ({

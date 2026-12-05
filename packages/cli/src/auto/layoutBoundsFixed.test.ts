@@ -74,3 +74,20 @@ it("takes back a move into the frame that puts words over other words", async ()
   expect(view.css.get(rootOf("p3"))).toEqual([]);
   expect(bounded.out.get("p3")).toEqual({ text: "A", px: 300 });
 });
+
+it("leaves a label whose wide box runs past the frame where its words are inside", async () => {
+  const words = { left: 20, top: 100, right: 220, bottom: 170 };
+  const label: Bound = {
+    selector: "#lab",
+    text: "Picture",
+    font: 40,
+    words,
+    box: null,
+    block: "#lab",
+    blockRect: { left: -250, top: 100, right: 470, bottom: 170 },
+  };
+  view.scene = () => [label];
+  const bounded = await fixedBounds("/project", [{ id: "p4", start: 0, end: 2 }]);
+  expect(bounded.rules.has("p4")).toBe(false);
+  expect(bounded.out.has("p4")).toBe(false);
+});

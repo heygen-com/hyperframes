@@ -59,6 +59,8 @@ import {
   keyframeIntervalToGopSize,
   normalizeVp9CpuUsed,
   resolveConfig,
+  resolveCaptureOverrides,
+  capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
   renameWithRetry,
@@ -127,6 +129,7 @@ import {
   type PlanSizeBreakdown,
   type PlanSizeRootKind,
 } from "./planSize.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 /**
  * Caller-supplied configuration for a distributed render. `fps`, `width`,
@@ -961,7 +964,7 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
+  engineConfig: EngineConfig;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
@@ -976,6 +979,7 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
@@ -1107,8 +1111,10 @@ function resolveNonMp4EncoderTriple(
 
 /** Test-visible construction of the engine config used by distributed planning. */
 export function resolveDistributedEngineConfig(config: DistributedRenderConfig): EngineConfig {
+  const given = config.producerConfig ?? config.engineConfig ?? resolveConfig();
   return {
-    ...(config.producerConfig ?? config.engineConfig ?? resolveConfig()),
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
     browserGpuMode: "software",
     forceScreenshot: false,
     // Distributed rendering deliberately opts into deterministic BeginFrame
@@ -1807,14 +1813,7 @@ export async function buildLocalExecutionPlan(
   //       with `.plan-work/` already gone (the controller can also
   //       prune before transit), so their recomputed hash would not
   //       match if .plan-work/* were included on the controller side.
-  try {
-    rmSync(workDir, { recursive: true, force: true });
-  } catch (err) {
-    log.warn("[plan] failed to remove temp work dir", {
-      workDir,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  rmSync(workDir, { recursive: true, force: true });
 
   // A caller may reuse an existing planDir. freezePlan overwrites these four
   // files, so remove stale versions before the preliminary measurement; the
@@ -1915,7 +1914,7 @@ export async function buildPlanAudio(
     renameWithRetry(mixed.audioOutputPath, outputPath);
     return { hasAudio: true };
   } finally {
-    rmSync(c.workDir, { recursive: true, force: true });
+    removeWorkDir(c.workDir, c.log);
   }
 }
 

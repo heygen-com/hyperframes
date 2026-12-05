@@ -17,6 +17,7 @@ import {
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
   listPackedRemoteCssUrls,
+  listPackedTestFiles,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
@@ -266,6 +267,23 @@ describe("packed manifest verifier", () => {
     );
   });
   // fails without the fix: a packed stylesheet could load fonts from a CDN that strict hosts refuse.
+  it("names every test file a tarball would ship", () => {
+    const files = new Set([
+      "dist/index.js",
+      "terraform/workflow.test.ts",
+      "src/a/Dock.test.tsx",
+      "src/__tests__/fixture.json",
+      "src/testing.ts",
+      "src/contest.ts",
+      "dist/latest.js",
+    ]);
+    assert.deepEqual(listPackedTestFiles(files), [
+      "src/__tests__/fixture.json",
+      "src/a/Dock.test.tsx",
+      "terraform/workflow.test.ts",
+    ]);
+  });
+
   it("reports packed CSS that loads a file from another server", () => {
     withPackedFiles(
       {

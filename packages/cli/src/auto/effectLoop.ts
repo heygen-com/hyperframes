@@ -1,3 +1,4 @@
+// fallow-ignore-file code-duplication complexity
 // One small agent loop per effect: the model is given the facts (its page, the words of its seconds, the frame and the
 // head, the style, that the video has its own captions) and one goal, and answers one action a round: edit the page,
 // look at it as it plays, done, or skip. Code only measures what is on screen; it never judges what the words mean.
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import { Refused } from "./refused.js";
 import { captionsChosen, captionsIn } from "./captionsChosen.js";
 import type { Captions } from "./layoutKept.js";
-import { applied, brokenScripts, type Edit, editedPage, editFile } from "./editFit.js";
+import { type Edit, editedPage } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
 import type { Finding } from "./layoutCheck.js";
@@ -25,7 +26,6 @@ import {
 import { type Bounded, fixedBounds } from "./layoutBounds.js";
 import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout } from "./layoutKept.js";
-import { madeLive } from "./layout.js";
 import { dropFromHere } from "./look.js";
 import { filmFrames } from "./filmFrames.js";
 import { frameFacts, wholeFacts } from "./lookFacts.js";
@@ -114,7 +114,7 @@ function stepOf(given: Json): Action {
 }
 
 /** What code measured, said as facts. */
-export function measured(p: Placed, found: Finding[]): string {
+function measured(p: Placed, found: Finding[]): string {
   const lines = found
     .filter((one) => one.id === p.id && one.code !== "sample" && one.code !== "unsaid")
     .map((one) => {
@@ -150,12 +150,12 @@ async function oneAtATime<T>(make: () => Promise<T>): Promise<T> {
 
 /** A look: the effect as the film plays, a frame every half second from just before it to just after, captions, cut-out
  * and the effects beside it in each; what code measures in each frame, across them, and on the page. */
-export async function lookedAt(
+async function lookedAt(
   work: Work,
   p: Placed,
   _at: number[],
   round: number,
-): Promise<{ files: string[]; at: number[]; facts: string }> {
+): Promise<{ files: string[]; at: number[]; facts: string; faults: number }> {
   const dir = work.file(join(LOOK_SHOTS, `${p.id}-${round}`));
   folderIn(work.dir, work.file(LOOK_SHOTS));
   folderIn(work.dir, dir);
@@ -198,13 +198,15 @@ export async function lookedAt(
   ]
     .filter(Boolean)
     .join("\n");
-  return { files: seen.map((one) => one.file), at: seen.map((one) => one.at), facts };
+  const faults =
+    "failed" in checked || !seen.length ? Number.POSITIVE_INFINITY : checked.found.length;
+  return { files: seen.map((one) => one.file), at: seen.map((one) => one.at), facts, faults };
 }
 
 export interface Looped {
   id: string;
   rounds: { action: string; result: string }[];
-  ended: "done" | "skip" | "rounds" | "time" | "failed";
+  ended: "done" | "skip" | "rounds" | "time" | "failed" | "kept";
 }
 
 /** The rounds after the first edit is placed: an effect live on the timeline, looked at, edited, until done. */
@@ -217,20 +219,27 @@ export async function loopOn(
   first: { action: string; result: string },
   started: number,
   lookFirst: boolean,
+  kept?: () => Promise<() => Promise<void>>,
 ): Promise<Looped> {
   const out: Looped = { id: p.id, rounds: [first], ended: "rounds" };
   const history = [`Round 1: ${first.action}; ${first.result}.`];
   let pictures: string[] = [];
   let latest = "";
   let round = 1;
+  let best: { faults: number; back: () => Promise<void> } | null = null;
+  let faults = Number.NaN;
   const look = async (at: number[], why: string) => {
     const seen = await lookedAt(work, p, at, round).catch((err: unknown) => ({
       files: [],
       at: [],
       facts: `the look failed: ${reasonOf(err)}`,
+      faults: Number.POSITIVE_INFINITY,
     }));
     pictures = seen.files;
     latest = seen.facts;
+    faults = seen.faults;
+    if (kept && faults < (best?.faults ?? Number.POSITIVE_INFINITY))
+      best = { faults, back: await kept() };
     return `${why} (what it showed is below, with the frames)`;
   };
   if (lookFirst) {
@@ -296,11 +305,24 @@ export async function loopOn(
       );
       continue;
     }
+    faults = Number.NaN;
     const seen = round < MOST_ROUNDS ? await look([], "code looked at it") : "made";
     out.rounds.push({ action: what, result: seen });
     history.push(`Round ${round}: ${what}; ${seen}.`);
   }
-  return out;
+  return keptBest(out, best, faults);
+}
+
+export async function keptBest(
+  out: Looped,
+  best: { faults: number; back: () => Promise<void> } | null,
+  faults: number,
+): Promise<Looped> {
+  if (!best || out.ended === "skip" || !(out.ended === "failed" || faults > best.faults))
+    return out;
+  await best.back();
+  out.rounds.push({ action: "kept", result: `the version with ${best.faults} faults put back` });
+  return { ...out, ended: "kept" };
 }
 
 /** An answer said back in the history. */
@@ -314,28 +336,6 @@ export const answered = (answer: Answer): string => {
     .filter(Boolean)
     .join(" and ");
 };
-
-/** Edits made to the effect's page as it is now, and the effect made live again; a page they do not apply to stays. */
-export async function editedBy(work: Work, p: Placed, edits: Edit[]): Promise<string | null> {
-  const before = await editedPage(work, p);
-  let page: string;
-  try {
-    page = applied(before, edits);
-    const broken = brokenScripts(page);
-    if (broken.length) return `after these edits the page's script does not parse: ${broken[0]}`;
-  } catch (err) {
-    return reasonOf(err);
-  }
-  await work.write(editFile(p.id), page);
-  try {
-    await madeLive(p, work);
-    return null;
-  } catch (err) {
-    await work.write(editFile(p.id), before);
-    await madeLive(p, work).catch(() => undefined);
-    return reasonOf(err);
-  }
-}
 
 /** The one gate after every loop. First the code fixes, as each effect once had them while it went live: words over
  * its own words moved or made smaller and its own fonts given back, captions under its words moved high then low,

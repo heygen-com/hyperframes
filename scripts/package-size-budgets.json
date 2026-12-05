@@ -36,8 +36,8 @@
     "unpacked": 1712377
   },
   "@hyperframes/producer": {
-    "packed": 1065767,
-    "unpacked": 3900000
+    "packed": 766651,
+    "unpacked": 2629863
   },
   "@hyperframes/sdk": {
     "packed": 92000,
@@ -52,8 +52,8 @@
     "unpacked": 642146
   },
   "@hyperframes/studio": {
-    "packed": 6700000,
-    "unpacked": 26703858
+    "packed": 5292945,
+    "unpacked": 20051300
   },
   "@hyperframes/studio-server": {
     "packed": 221697,

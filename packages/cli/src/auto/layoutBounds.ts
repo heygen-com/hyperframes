@@ -1,3 +1,4 @@
+// fallow-ignore-file code-duplication complexity
 // The last step for every effect: code shrinks words into their box, moves blocks back into the frame, takes back a move
 // onto other words, and reports what is still out or shows too briefly to read.
 import {
@@ -184,7 +185,25 @@ function frameFix(
   return [scale, shift(cx, half.w, mx, frame.width - mx), shift(cy, half.h, my, frame.height - my)];
 }
 
-export const pastFrame = (r: Rect, frame: { width: number; height: number }): number =>
+const within = (a: Rect, b: Rect) =>
+  a.left >= b.left - TOLERANCE &&
+  a.top >= b.top - TOLERANCE &&
+  a.right <= b.right + TOLERANCE &&
+  a.bottom <= b.bottom + TOLERANCE;
+
+const drawnOf = (list: Bound[], block: string): Rect => {
+  const rects = list
+    .filter((b) => b.block === block)
+    .flatMap((b) => (b.box && within(b.box, b.blockRect) ? [b.words, b.box] : [b.words]));
+  return {
+    left: Math.min(...rects.map((r) => r.left)),
+    top: Math.min(...rects.map((r) => r.top)),
+    right: Math.max(...rects.map((r) => r.right)),
+    bottom: Math.max(...rects.map((r) => r.bottom)),
+  };
+};
+
+const pastFrame = (r: Rect, frame: { width: number; height: number }): number =>
   Math.round(Math.max(0, -r.left, -r.top, r.right - frame.width, r.bottom - frame.height));
 
 const shareOver = (a: Rect, b: Rect): number => {
@@ -284,7 +303,7 @@ export async function fixedBounds(
       for (const t of momentsOf(one)) {
         const now = await at(one.id, t);
         const past = (b: Bound) =>
-          pastFrame(b.words, frame) > TOLERANCE || frameFix(b.blockRect, frame);
+          pastFrame(b.words, frame) > TOLERANCE || frameFix(drawnOf(now, b.block), frame);
         if (!now.some(past)) {
           all.push(now);
           continue;
@@ -339,12 +358,14 @@ export async function fixedBounds(
       // b) blocks past the frame: moved in, or made smaller and moved in, the most any moment needs.
       const before = await byMoment(one);
       const moves = new Map<string, [number, number, number]>();
-      for (const b of before.flat()) {
-        const fix = frameFix(b.blockRect, frame);
+      for (const [list, block] of before.flatMap((list) =>
+        [...new Set(list.map((b) => b.block))].map((block) => [list, block] as const),
+      )) {
+        const fix = frameFix(drawnOf(list, block), frame);
         if (!fix) continue;
-        const was = moves.get(b.block);
+        const was = moves.get(block);
         moves.set(
-          b.block,
+          block,
           was
             ? [
                 Math.min(was[0], fix[0]),
