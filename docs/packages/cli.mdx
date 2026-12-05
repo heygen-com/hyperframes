@@ -2591,6 +2591,8 @@ By default it looks only in the current project (the one holding the current fol
 
 `--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
+When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
+
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.
 
