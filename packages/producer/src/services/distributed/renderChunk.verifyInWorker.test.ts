@@ -126,7 +126,7 @@ it("a probe that finds BeginFrame stalled sends the whole chunk to screenshot ca
   expect(stage.calls.map((call) => call.screenshot)).toEqual([false, true]);
   expect(stage.calls[1]?.verify).toBeUndefined();
   // only the BeginFrame attempt has its workers measure
-  expect(stage.calls.map((call) => typeof call.prepare)).toEqual(["function", "undefined"]);
+  expect(stage.calls.map((call) => call.prepare?.name)).toEqual(["measureShare", "rememberSetup"]);
 });
 
 it("a check that itself fails surfaces its own error, even one that looks like a BeginFrame failure, and is not retried", async () => {
@@ -192,6 +192,32 @@ it("a rejected setup is final for a multi-worker chunk only while none of its se
     return rejected();
   };
   expect(await outcome()).toMatchObject({ message: "setup rejected", code: undefined });
+});
+
+it("a screenshot chunk with several workers remembers a session that passed setup before any frame landed", async () => {
+  const locked = {
+    browserGpuMode: "software",
+    forceScreenshot: true,
+    deviceScaleFactor: 1,
+    encoder: "libx264-software",
+    quality: "standard",
+    runtimeEnv: {},
+  };
+  writeFileSync(join(planDir, "meta/encoder.json"), JSON.stringify(locked));
+  const rejected = async (): Promise<never> => {
+    throw Object.assign(new Error("setup rejected"), { code: "COMPOSITION_SETUP_REJECTED" });
+  };
+  const outcome = () => render().catch((thrown: unknown) => thrown);
+  stage.run = rejected;
+  expect(await outcome()).toMatchObject({ code: "COMPOSITION_SETUP_REJECTED" });
+
+  // A worker passed setup, the pool died before its first frame, and the pool started after it rejects setup.
+  stage.run = async () => {
+    await stage.calls.at(-1)?.prepare?.(firstWorkerSession, { workerId: 0, workerCount: 4 });
+    return rejected();
+  };
+  expect(await outcome()).toMatchObject({ message: "setup rejected", code: undefined });
+  expect(stage.calls.map((call) => call.screenshot)).toEqual([true, true]);
 });
 
 const share = (width: number, fullSize: string[] = []) => ({
