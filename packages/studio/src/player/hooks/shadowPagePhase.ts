@@ -4,6 +4,7 @@ import { previewPageStep } from "../lib/bridgePlayback";
 import { previewFrameOpaque } from "../lib/previewChannel";
 
 export function shadowPlayerReachable(iframe: HTMLIFrameElement | null): boolean {
+  if (iframe && previewFrameOpaque(iframe)) return previewPageStep(iframe) === null;
   try {
     return Boolean((iframe?.contentWindow as IframeWindow | null | undefined)?.__player);
   } catch {

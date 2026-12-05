@@ -213,16 +213,15 @@ export function useShadowPreviewReload({
       if (gen !== shadowGenRef.current) return;
       const shadow = shadowIframeRef.current;
       const sealed = shadow !== null && previewFrameOpaque(shadow);
-      const waitingFor =
-        !sealed && !shadowPlayerReachable(shadow)
-          ? "the page and its runtime to load"
-          : pendingCommitRef.current?.gen === gen
-            ? "its loaders to clear"
-            : acceptedTimelineGenRef.current === gen
-              ? "its restore seek to paint"
-              : sealed
-                ? "its runtime to report a timeline"
-                : "its timeline to be ready";
+      const waitingFor = !shadowPlayerReachable(shadow)
+        ? "the page and its runtime to load"
+        : pendingCommitRef.current?.gen === gen
+          ? "its loaders to clear"
+          : acceptedTimelineGenRef.current === gen
+            ? "its restore seek to paint"
+            : sealed
+              ? "its runtime to report a timeline"
+              : "its timeline to be ready";
       const got = pageGotTo(shadow);
       const errorFrom = firstErrorFrom(shadow);
       const retryAfterMs = sealed ? undefined : pageRetryAfterMs(shadow);

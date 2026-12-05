@@ -621,7 +621,8 @@ describe("shadow reload readiness and failure", () => {
       act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
 
       const [message] = onPreviewReloadFailed.mock.calls[0]!;
-      expect(message).toContain("still waiting for its runtime to report a timeline");
+      // fails without the fix: a sealed page whose player never came up read as one waiting on its timeline.
+      expect(message).toContain("still waiting for the page and its runtime to load");
       expect(message).toContain(`Its page had got to: ${step}.`);
       expect(message).not.toContain("came from");
       expect(consoleError.mock.calls[0]![0]).toMatch(/ Its first page error came from: project\.$/);
@@ -646,6 +647,9 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
 
     expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("Its page had got to");
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
+      "still waiting for its runtime to report a timeline",
+    );
     unmount(root);
   });
 
