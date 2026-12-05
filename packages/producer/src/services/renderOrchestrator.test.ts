@@ -76,6 +76,7 @@ import {
   shouldStreamParallelCapture,
   isAppleGpuDiskCapture,
   shouldUseStreamingEncode,
+  shouldDegradeDiskCaptureToStreaming,
   resolveObservedCaptureMode,
   createCaptureObservabilityUpdater,
   applyRenderWarningPolicy,
@@ -84,6 +85,10 @@ import {
 } from "./renderOrchestrator.js";
 import { shouldWindowVideoFrames } from "./render/videoFrameWindow.js";
 import { probeRequiresBrowser } from "./render/stages/probeStage.js";
+import {
+  diskCaptureShortfallError,
+  isMeasuredDiskShortfallError,
+} from "./render/stages/captureStage.js";
 import { EncoderInterruptedError } from "./render/encoderInterruption.js";
 import { ensureFrameWritten } from "./render/stages/captureHdrFrameShared.js";
 import { resolveCompositeTransfer, shouldUseLayeredComposite } from "./hdrCompositor.js";
@@ -492,6 +497,65 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         expect.stringContaining("no forward progress"),
         expect.objectContaining({ attempt: 0, frameCount: 4, remainingCount: 4 }),
       );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("lets a measured disk shortfall through to the caller instead of halving workers", async () => {
+    // The projection throws inside onProgress (the runCaptureStage seam):
+    // the retry loop must not swallow it into a worker-halving retry —
+    // the orchestrator's disk catch is what degrades it to streaming.
+    const shortfall = diskCaptureShortfallError(10e9, 1e9, "/frames", "measured", "");
+    vi.mocked(executeParallelCapture).mockImplementationOnce(
+      async (
+        _url: string,
+        _workDir: string,
+        _tasks: unknown,
+        _opts: unknown,
+        _hook: unknown,
+        _signal: unknown,
+        onProgress?: (progress: {
+          totalFrames: number;
+          capturedFrames: number;
+          activeWorkers: number;
+          workerProgress: Map<number, number>;
+        }) => void,
+      ) => {
+        onProgress?.({
+          totalFrames: 20,
+          capturedFrames: 10,
+          activeWorkers: 4,
+          workerProgress: new Map(),
+        });
+        return [];
+      },
+    );
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    const workDir = mkdtempSync(join(tmpdir(), "hf-shortfall-pass-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-shortfall-frames-"));
+    try {
+      const error = await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 20,
+        initialWorkerCount: 4,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        onProgress: () => {
+          throw shortfall;
+        },
+      }).catch((e: unknown) => e);
+      expect(error).toBe(shortfall);
+      expect(isMeasuredDiskShortfallError(error)).toBe(true);
+      expect(vi.mocked(executeParallelCapture)).toHaveBeenCalledTimes(1);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });
@@ -1018,6 +1082,74 @@ describe("shouldUseStreamingEncode", () => {
     expect(
       shouldUseStreamingEncode({ ...streamingEnabledConfig, lowMemoryMode: true }, "mp4", 1, 411),
     ).toBe(true);
+  });
+});
+
+describe("shouldDegradeDiskCaptureToStreaming", () => {
+  it("degrades a multi-worker disk plan when disk lacks headroom and streaming is eligible", () => {
+    expect(
+      shouldDegradeDiskCaptureToStreaming({
+        planKind: "sdr_disk",
+        workerCount: 4,
+        diskHeadroomAvailable: false,
+        streamingEligible: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the disk plan when headroom is sufficient", () => {
+    expect(
+      shouldDegradeDiskCaptureToStreaming({
+        planKind: "sdr_disk",
+        workerCount: 4,
+        diskHeadroomAvailable: true,
+        streamingEligible: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("never degrades streaming or layered plans", () => {
+    expect(
+      shouldDegradeDiskCaptureToStreaming({
+        planKind: "sdr_streaming",
+        workerCount: 4,
+        diskHeadroomAvailable: false,
+        streamingEligible: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldDegradeDiskCaptureToStreaming({
+        planKind: "hdr_layered",
+        workerCount: 4,
+        diskHeadroomAvailable: false,
+        streamingEligible: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps the disk plan when streaming is ineligible for a single worker", () => {
+    // Covers png-sequence/gif outputs, renders past the operator duration
+    // cap, and enableStreamingEncode=false — all surfaced via the eligibility
+    // flag computed by shouldUseStreamingEncode(cfg, format, 1, duration).
+    expect(
+      shouldDegradeDiskCaptureToStreaming({
+        planKind: "sdr_disk",
+        workerCount: 4,
+        diskHeadroomAvailable: false,
+        streamingEligible: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("ignores single-worker disk plans", () => {
+    expect(
+      shouldDegradeDiskCaptureToStreaming({
+        planKind: "sdr_disk",
+        workerCount: 1,
+        diskHeadroomAvailable: false,
+        streamingEligible: true,
+      }),
+    ).toBe(false);
   });
 });
 
