@@ -123,7 +123,12 @@ import {
 } from "./riskFrames.js";
 import { getAvailableMemoryMb } from "./systemMemory.js";
 import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
-import { DEFAULT_CONFIG, applyConcreteGpuScreenshotClamp, type EngineConfig } from "../config.js";
+import {
+  DEFAULT_CONFIG,
+  applyConcreteGpuScreenshotClamp,
+  withCaptureDefaults,
+  type EngineConfig,
+} from "../config.js";
 import type {
   CaptureOptions,
   CaptureVideoMetadataHint,
@@ -1095,7 +1100,7 @@ async function initDrawElementOrTransparentBackground(
   // Never set it in production; it is intentionally not documented in user-facing
   // help, and the safety-net blank guard also stands down under it so diagnostic
   // frames arrive unmodified.
-  const forceDE = process.env.HF_FORCE_DRAWELEMENT === "1";
+  const forceDE = session.config?.captureOverrides?.forceDrawElement === true;
   // drawElement verification and worker-encode are JPEG-only; its PNG path is for alpha.
   const opaquePng = session.options.format === "png" && !capturesAlpha(session.options);
   const useDrawElement =
@@ -1260,7 +1265,7 @@ async function initDrawElementOrTransparentBackground(
         );
         await routeToFallback();
       };
-      if (!forceDE && process.env.HF_FAST_CAPTURE_CSSFX !== "true") {
+      if (!forceDE && session.config?.captureOverrides?.cssEffects !== true) {
         const cssFx = (await scanCssEffects(page, false)).reason;
         if (cssFx) {
           // Full specific effect from `scanCssEffects` (e.g. "filter:blur",
@@ -1294,7 +1299,7 @@ async function initDrawElementOrTransparentBackground(
       // Must run BEFORE canvas injection so a whole-comp fallback doesn't leave the
       // drawElement canvas wrapping the composition root. Disable with
       // HF_FAST_CAPTURE_INTERVAL_SS=false.
-      if (!forceDE && process.env.HF_FAST_CAPTURE_INTERVAL_SS !== "false") {
+      if (!forceDE && session.config?.captureOverrides?.intervalScreenshots !== false) {
         const fps = fpsToNumber(session.options.fps);
         const { frames: atRisk, totalFrames } = await computeTimelineAtRiskFrames(
           page,
@@ -1302,7 +1307,7 @@ async function initDrawElementOrTransparentBackground(
           session.options.compositionDurationSeconds,
         );
         const atRiskFraction = atRisk.size / totalFrames;
-        const fractionFloor = Number(process.env.HF_FAST_CAPTURE_INTERVAL_FRACTION ?? "0");
+        const fractionFloor = session.config?.captureOverrides?.intervalFraction ?? 0;
         logInitPhase(
           `timeline at-risk predictor: ${atRisk.size}/${totalFrames} frames (${Math.round(atRiskFraction * 100)}%)`,
         );
@@ -1503,7 +1508,7 @@ async function finalizeDrawElementInit(
   session.drawElementReady = true;
   logInitPhase("drawElement canvas injected");
   // Lim 6: clip-cut boundary frames — screenshot these instead of drawElement.
-  if (process.env.HF_FAST_CAPTURE_BOUNDARY_SS !== "false" && !forceDE) {
+  if (session.config?.captureOverrides?.boundaryScreenshots !== false && !forceDE) {
     const fps = fpsToNumber(session.options.fps);
     const boundaryFrames = await computeClipBoundaryFrames(page, fps);
     if (boundaryFrames.size > 0) {
@@ -1536,7 +1541,7 @@ export async function completeDeferredDrawElementInit(session: CaptureSession): 
   };
   await finalizeDrawElementInit(session, page, logInitPhase, {
     transparent: capturesAlpha(session.options),
-    forceDE: process.env.HF_FORCE_DRAWELEMENT === "1",
+    forceDE: session.config?.captureOverrides?.forceDrawElement === true,
   });
   session.deInitDeferred = false;
 }
@@ -1571,6 +1576,7 @@ export async function createCaptureSession(
   config?: Partial<EngineConfig> & { signal?: AbortSignal },
 ): Promise<CaptureSession> {
   throwIfCaptureAborted(config?.signal);
+  config = { ...config, captureOverrides: withCaptureDefaults(config?.captureOverrides) };
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
   // Determine capture mode before building args — BeginFrame flags only apply on Linux.
@@ -1829,7 +1835,7 @@ async function constructCaptureSession(
   // opacity ratio only on non-requestPaint paints, where the snapshot holds
   // the load-time value). On by default; disable with
   // HF_FAST_CAPTURE_ROOT_PROPS=false.
-  if (useDrawElement && process.env.HF_FAST_CAPTURE_ROOT_PROPS !== "false") {
+  if (useDrawElement && config?.captureOverrides?.rootProps !== false) {
     await page.evaluateOnNewDocument(() => {
       (window as unknown as { __HF_ROOT_PROPS__?: boolean }).__HF_ROOT_PROPS__ = true;
     });
@@ -4944,10 +4950,10 @@ async function verifyOrShareStaticFrames(
   logInitPhase: (phase: string) => void,
 ): Promise<void> {
   const fps = fpsToNumber(session.options.fps);
-  const rawSamples = Number(process.env.HF_STATIC_DEDUP_SAMPLES ?? "24");
+  const rawSamples = session.config?.captureOverrides?.staticDedupSamples ?? 24;
   const samples = Number.isFinite(rawSamples) && rawSamples >= 1 ? rawSamples : 24;
   session.staticDedupPredictedCount = stats.staticFrameSet.size;
-  if (process.env.HF_STATIC_DEDUP_VERIFY === "false") {
+  if (session.config?.captureOverrides?.staticDedupVerify === false) {
     session.staticFrames = stats.staticFrameSet;
     logInitPhase(
       `static-frame dedup: ${stats.staticFrameSet.size}/${stats.totalFrames} frame(s) reusable ` +
@@ -5424,7 +5430,7 @@ async function captureFrameSurface(
   } else if (
     session.captureMode === "drawelement" &&
     session.clipBoundaryFrames?.has(frameIndex) &&
-    process.env.HF_FAST_CAPTURE_BOUNDARY_SS === "true"
+    session.config?.captureOverrides?.boundaryScreenshots === true
   ) {
     throw new DrawElementCaptureError(
       frameIndex,
@@ -5457,7 +5463,10 @@ async function captureFrameSurface(
       );
       // A tiny JPEG may be a dropped paint record. Never screenshot this page:
       // its injected canvas can still hold the preceding frame's bitmap.
-      if ((options.format ?? "jpeg") !== "png" && process.env.HF_FORCE_DRAWELEMENT !== "1") {
+      if (
+        (options.format ?? "jpeg") !== "png" &&
+        session.config?.captureOverrides?.forceDrawElement !== true
+      ) {
         screenshotBuffer = await judgeSmallDrawElementFrame(
           session,
           frameIndex,
@@ -5956,7 +5965,7 @@ export async function captureFrameToBufferPipelined(
 
     if (
       session.clipBoundaryFrames?.has(frameIndex) &&
-      process.env.HF_FAST_CAPTURE_BOUNDARY_SS === "true"
+      session.config?.captureOverrides?.boundaryScreenshots === true
     ) {
       throw new DrawElementCaptureError(
         frameIndex,
@@ -6436,9 +6445,11 @@ export async function captureDeVerificationFrames(
 ): Promise<void> {
   // Explicit HF_DE_VERIFY wins; otherwise the session's own sample count
   // (raised by the parallel coordinator for multi-worker DE), then default 4.
-  const kRaw = Number(process.env.HF_DE_VERIFY ?? session.options.deVerifySamples ?? "4");
+  const kRaw = Number(
+    session.config?.captureOverrides?.verifySamples ?? session.options.deVerifySamples ?? "4",
+  );
   const k = Number.isFinite(kRaw) ? Math.max(0, Math.min(8, Math.floor(kRaw))) : 4;
-  if (k === 0 || process.env.HF_FORCE_DRAWELEMENT === "1") return;
+  if (k === 0 || session.config?.captureOverrides?.forceDrawElement === true) return;
   if (session.options.format === "png") return; // worker-encode drain (the consumer) is jpeg-only
   const fps = fpsToNumber(session.options.fps);
   // Prefer the producer-resolved duration (the range that will actually be

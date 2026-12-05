@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
 import { get as httpGet } from "node:http";
+import { resolveCaptureOverrides } from "@hyperframes/engine";
 import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server/media-range";
 import {
   closeFileServerSafely,
@@ -405,6 +406,53 @@ describe("createFileServer", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    ["the defaults, for a server given none", () => undefined, ["preview-phase", 1 / 120, 0.5]],
+    [
+      "a locked snapshot exactly as given",
+      () => ({ seekOffsetFraction: 0.2 }),
+      ["preview-phase", 1 / 120, 0.2],
+    ],
+    [
+      "a partial input the caller resolved first",
+      () => resolveCaptureOverrides({ seekOffsetFraction: 0.2 }),
+      ["strict-boundary", 1 / 120, 0.2],
+    ],
+    [
+      "explicit zero step and offset",
+      () => ({ strictBoundarySeek: true, seekStep: 0, seekOffsetFraction: 0 }),
+      ["strict-boundary", 1 / 600, 0],
+    ],
+  ] as const)(
+    "serves the seek settings from %s, never reading the environment itself",
+    async (_label, overrides, [mode, step, offset]) => {
+      const before = process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+      process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = "strict-boundary";
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+      try {
+        writeEmptyIndex(projectDir);
+        const server = await createFileServer({
+          projectDir,
+          preHeadScripts: [],
+          headScripts: [],
+          captureOverrides: overrides(),
+        });
+        try {
+          const html = await (await fetch(`${server.url}/index.html`)).text();
+          expect(html).toContain(`var __seekMode = ${JSON.stringify(mode)};`);
+          expect(html).toContain(`var __seekStep = ${step};`);
+          expect(html).toContain(`var __seekOffsetFraction = ${offset};`);
+        } finally {
+          server.close();
+        }
+      } finally {
+        if (before === undefined) delete process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+        else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("tells the browser not to sniff a type, so an image cannot load as a script or stylesheet", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-nosniff-"));

@@ -5,7 +5,9 @@ import { isObject, type Json, type JsonObject, listOf, numberText } from "./json
 import { type Effect, holds, reads } from "./library.js";
 import { valuesWrong } from "./paramCheck.js";
 import { lastsWithin, onGrid } from "./grid.js";
-import { mixed, type Placed, planWrong } from "./plan.js";
+import { holesIn, mixed, type Placed, planWrong } from "./plan.js";
+import { fillableIn, fillOf } from "./planRepair.js";
+import { cutInside, inOneShot } from "./shots.js";
 import { noFingers } from "./said.js";
 import { captionPicks, styleWrong, wordsIn } from "./preset.js";
 import type { Work } from "./work.js";
@@ -87,10 +89,11 @@ export async function placements(given: Json, work: Work, whole = false): Promis
       wrong.push(
         `${effect.id} runs on ${effect.min} to ${effect.max} s; ${from} to ${to} s is ${numberText(to - from)} s`,
       );
-    const cut = shots.find((t) => t > from + 0.1 && t < to - 0.1);
-    if (cut !== undefined)
+    const shot = inOneShot(from, to, effect, shots, clip.seconds);
+    if (shot) [from, to] = shot;
+    else
       wrong.push(
-        `${effect.id}: the clip cuts to another shot at ${cut} s, inside ${from} to ${to} s`,
+        `${effect.id}: the clip cuts to another shot at ${cutInside(shots, from, to)} s, inside ${from} to ${to} s, and no shot there is ${effect.min} s long`,
       );
     if (whole && fingers(effect, from, to))
       wrong.push(`${effect.id}: no finger is held up in ${from} to ${to} s`);
@@ -133,12 +136,23 @@ export async function placements(given: Json, work: Work, whole = false): Promis
       ...(preset
         ? styleWrong(preset, made, captionPicks(plan), words, clip.seconds)
         : [
-            ...mixed(made, clip.seconds),
+            ...mixed(made, clip.seconds, await fillableOf(plan, made, clip.seconds, work)),
             ...planWrong(plan, await work.styles(), made, words, work.brand !== null),
           ]),
     );
   if (wrong.length) throw new Refused(`Nothing was written: ${wrong.join("; ")}.`);
   return { given: plan, made: made.map((each) => ({ ...each, id: idOf(each.start) })) };
+}
+
+async function fillableOf(
+  plan: JsonObject,
+  made: Placed[],
+  seconds: number,
+  work: Work,
+): Promise<(hole: [number, number]) => boolean> {
+  if (!holesIn(made, seconds).length) return () => true;
+  const rows = made.map((p) => ({ effect: p.effect.id, start: p.start, end: p.end }));
+  return fillableIn(plan, rows, await fillOf(work));
 }
 
 /** compose's notes without what would mislead: a text slot the template never reads, an object that holds several texts. */

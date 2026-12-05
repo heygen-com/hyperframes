@@ -1,7 +1,7 @@
 {
   "@hyperframes/aws-lambda": {
     "packed": 85447,
-    "unpacked": 298000
+    "unpacked": 320236
   },
   "@hyperframes/cli": {
     "packed": 9132424,
@@ -52,8 +52,8 @@
     "unpacked": 642146
   },
   "@hyperframes/studio": {
-    "packed": 6700000,
-    "unpacked": 26703858
+    "packed": 5292945,
+    "unpacked": 20051300
   },
   "@hyperframes/studio-server": {
     "packed": 221697,

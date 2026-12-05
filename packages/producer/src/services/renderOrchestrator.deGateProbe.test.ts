@@ -14,6 +14,7 @@ const { RESOLVER_WORKERS, state, captureReached } = vi.hoisted(() => {
     sessions: [] as object[],
     calibrations: 0,
     firstCapture: undefined as { workerCount: number; probeSession: unknown } | undefined,
+    fileServerOptions: undefined as { captureOverrides?: object } | undefined,
   };
   const captureReached = async (input: {
     plan: { workerCount: number };
@@ -47,12 +48,15 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
 }));
 vi.mock("./fileServer.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./fileServer.js")>()),
-  createFileServer: async () => ({
-    url: "http://127.0.0.1:1",
-    port: 1,
-    close: () => {},
-    addPreHeadScript: () => {},
-  }),
+  createFileServer: async (options: { captureOverrides?: object }) => (
+    (state.fileServerOptions = options),
+    {
+      url: "http://127.0.0.1:1",
+      port: 1,
+      close: () => {},
+      addPreHeadScript: () => {},
+    }
+  ),
 }));
 vi.mock("./render/stages/compileStage.js", () => ({
   runCompileStage: async () => ({
@@ -139,7 +143,9 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function renderUntilCapture(): Promise<void> {
+async function renderUntilCapture(
+  producerConfig = resolveConfig({ useDrawElement: true, browserGpuMode: "hardware" }),
+): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "hf-de-gate-probe-"));
   dirs.push(root);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -147,7 +153,7 @@ async function renderUntilCapture(): Promise<void> {
     fps: 30,
     quality: "standard",
     hdrMode: "force-sdr",
-    producerConfig: resolveConfig({ useDrawElement: true, browserGpuMode: "hardware" }),
+    producerConfig,
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
   await expect(executeRenderJob(job, root, join(root, "output.mp4"))).rejects.toThrow();
@@ -177,4 +183,14 @@ it("a comp drawElement accepts still inverts, and capture reuses the gate-check 
   expect(state.firstCapture?.workerCount).toBe(1);
   expect(state.calibrations).toBe(0);
   expect(state.firstCapture?.probeSession).toBe(state.sessions[0]);
+});
+
+it("reads the capture switches from the environment when the caller's config has none", async () => {
+  vi.stubEnv("HF_DE_PARALLEL_ROUTER", "false");
+  vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_MODE", "strict-boundary");
+  state.probeCaptureMode = "screenshot";
+  const saved = { ...resolveConfig({ useDrawElement: true, browserGpuMode: "hardware" }) };
+  delete saved.captureOverrides;
+  await renderUntilCapture(saved);
+  expect(state.fileServerOptions?.captureOverrides).toMatchObject({ strictBoundarySeek: true });
 });

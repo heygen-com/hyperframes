@@ -57,6 +57,18 @@ main:
           - planResult: ${planResp.body}
           - chunkCount: ${planResp.body.ChunkCount}
 
+    # An older service returns chunk records this workflow can't assemble, so it is refused before any chunk renders.
+    - checkVideoWorker:
+        switch:
+          - condition: ${map.get(planResult, "ChunkRecordVersion") == 2}
+            next: validatePlanResult
+        next: videoWorkerOutdated
+
+    - videoWorkerOutdated:
+        raise:
+          code: VIDEO_WORKER_OUTDATED
+          message: "The render service runs an older build than this workflow: redeploy its image from this release."
+
     - validatePlanResult:
         switch:
           - condition: ${planResult.PlanProtocol == "v2" and ("PlanV2ManifestGcsUri" in planResult) and ("PlanV2ArtifactGcsPrefix" in planResult) and not("PlanGcsUri" in planResult) and chunkCount > 0}
@@ -71,7 +83,6 @@ main:
     - buildChunkList:
         assign:
           - chunkIndexes: []
-          - chunkUris: []
           - chunkResults: []
 
     - fillLists:
@@ -82,12 +93,11 @@ main:
             - appendSlots:
                 assign:
                   - chunkIndexes: ${list.concat(chunkIndexes, i)}
-                  - chunkUris: ${list.concat(chunkUris, "")}
-                  - chunkResults: ${list.concat(chunkResults, "")}
+                  - chunkResults: ${list.concat(chunkResults, null)}
 
     - renderChunks:
         parallel:
-          shared: [chunkUris, chunkResults]
+          shared: [chunkResults]
           concurrency_limit: ${math.min(chunkCount, 20)}
           for:
             value: idx
@@ -119,10 +129,26 @@ main:
                       initial_delay: 2
                       max_delay: 60
                       multiplier: 2
+              # A traffic split or rollback can serve a chunk from another build than the plan.
+              - checkChunkWorker:
+                  switch:
+                    - condition: ${map.get(chunkResp.body, "ChunkRecordVersion") == 2}
+                      next: storeChunk
+                  next: chunkWorkerOutdated
+              - chunkWorkerOutdated:
+                  raise:
+                    code: VIDEO_WORKER_OUTDATED
+                    message: "A chunk ran on an older build of the render service than this workflow: redeploy its image from this release."
+              # One small record per chunk: assemble derives each object from the prefix, index and attempt.
               - storeChunk:
                   assign:
-                    - chunkUris[idx]: ${chunkResp.body.ChunkGcsUri}
-                    - chunkResults[idx]: ${chunkResp.body}
+                    - chunkResults[idx]:
+                        ChunkIndex: ${chunkResp.body.ChunkIndex}
+                        Attempt: ${chunkResp.body.Attempt}
+                        CaptureMode: ${map.get(chunkResp.body, "CaptureMode")}
+                        FramesEncoded: ${chunkResp.body.FramesEncoded}
+                        DurationMs: ${chunkResp.body.DurationMs}
+                        ChunkRecordVersion: ${chunkResp.body.ChunkRecordVersion}
 
     - assemble:
         try:
@@ -139,7 +165,8 @@ main:
               PlanV2ManifestGcsUri: ${planResult.PlanV2ManifestGcsUri}
               PlanV2ArtifactGcsPrefix: ${planResult.PlanV2ArtifactGcsPrefix}
               PlanHash: ${planResult.PlanHash}
-              ChunkGcsUris: ${chunkUris}
+              ChunkResults: ${chunkResults}
+              ChunkOutputGcsPrefix: ${planOutputGcsPrefix}
               AudioGcsUri: null
               OutputGcsUri: ${outputGcsUri}
               Format: ${planResult.Format}
