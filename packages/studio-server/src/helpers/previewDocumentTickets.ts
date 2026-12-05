@@ -21,7 +21,6 @@ interface TicketEntry {
 /** One ticket per sealed preview write; the first page asked for with it, and no other, carries its secret. */
 export function createPreviewDocumentTickets(now = () => Date.now()) {
   const open = new Map<string, TicketEntry>();
-  /** A ticket minted with no `path` goes to any page of its project. */
   const mint = (project: string, path?: string) => {
     for (const [ticket, entry] of open) if (entry.until < now()) open.delete(ticket);
     const ticket = token();
@@ -89,8 +88,8 @@ function hasCspMeta(html: string): boolean {
 
 function findRuntimeSpan(html: string, head: number, runtimeTag: string) {
   const start = html.indexOf(runtimeTag);
-  // A second copy anywhere, in a comment or an attribute too, leaves no telling which one a browser runs.
-  if (start < head || start !== html.lastIndexOf(runtimeTag)) return null;
+  const onlyCopyAnywhere = start === html.lastIndexOf(runtimeTag);
+  if (start < head || !onlyCopyAnywhere) return null;
   for (const tag of tagsOutsideCommentsAndRawText(html)) {
     if (tag.closing) continue;
     if (tag.start === start) return { start, end: start + runtimeTag.length };
@@ -99,7 +98,6 @@ function findRuntimeSpan(html: string, head: number, runtimeTag: string) {
   return null;
 }
 
-/** The secret goes only around the one runtime tag the server wrote for `runtimeUrl`. */
 export function withDocumentSecret(html: string, secret: string, runtimeUrl: string): string {
   const head = headContentStart(html);
   if (HANDLER_ATTR.test(html.slice(0, head)) || hasCspMeta(html)) return html;

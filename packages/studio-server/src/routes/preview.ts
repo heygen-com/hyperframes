@@ -697,15 +697,14 @@ export function registerPreviewRoutes(
       "Cache-Control": "no-store",
     }),
   );
-  /** Spends the ticket a frame's page load presents; undefined when none does, the secret only to Studio's own load. */
-  const redeem = (c: Context, path: string): string | null | undefined => {
+  const spendFrameTicket = (c: Context, path: string): string | null | undefined => {
     const ticket = c.req.query(PREVIEW_DOCUMENT_PARAM);
     if (ticket === undefined || !frameDocumentLoad(c.req.raw.headers)) return undefined;
     const secret = tickets.spend(ticket, c.req.param("id") ?? "", path);
     return loadAskedByStudio(c.req.raw.headers) ? secret : null;
   };
   const ticketed = (c: Context, path: string) => {
-    const secret = redeem(c, path);
+    const secret = spendFrameTicket(c, path);
     if (secret === undefined) return null;
     return (html: string) =>
       c.html(secret ? withDocumentSecret(html, secret, adapter.runtimeUrl) : html, 200, {
@@ -1005,8 +1004,7 @@ export function registerPreviewRoutes(
     if (!project) return c.json({ error: "not found" }, 404);
     const subPath = requestSubPath(c.req.url, "projects/:id/preview");
     if (subPath === null) return c.text("not found", 404);
-    // A project file served as itself never carries the secret; the ticket in its address is spent all the same.
-    redeem(c, subPath);
+    spendFrameTicket(c, subPath);
     // A link out of the project serves what a render of it brings in. Composition source files still
     // use resolveWithinProject because saves write their data-hf-id values.
     const candidate = resolve(project.dir, subPath);
