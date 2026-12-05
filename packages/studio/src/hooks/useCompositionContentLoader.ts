@@ -22,19 +22,23 @@ export function useCompositionContentLoader({
   showToast: (message: string, tone?: "error" | "info") => void;
 }) {
   const latestRequestRef = useRef(0);
+  // The project this hook is mounted for, or undefined while unmounted. StrictMode's
+  // unmount and remount restores it, so a load started while mounting stays current.
+  const mountedProjectRef = useRef<string | null | undefined>(undefined);
 
-  useEffect(
-    () => () => {
-      latestRequestRef.current += 1;
-    },
-    [projectId],
-  );
+  useEffect(() => {
+    mountedProjectRef.current = projectId;
+    return () => {
+      mountedProjectRef.current = undefined;
+    };
+  }, [projectId]);
 
   return useCallback(
     (comp: string) => {
       if (!projectId) return;
       const requestId = ++latestRequestRef.current;
-      const isCurrent = () => latestRequestRef.current === requestId;
+      const isCurrent = () =>
+        latestRequestRef.current === requestId && mountedProjectRef.current === projectId;
       setActiveCompPath(comp.endsWith(".html") ? comp : null);
       setEditingFile({ path: comp, content: null });
       studioApiFetch(buildProjectApiPath(projectId, `/files/${encodeURIComponent(comp)}`))
