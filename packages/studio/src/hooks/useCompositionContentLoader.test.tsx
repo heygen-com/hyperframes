@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { StrictMode, act, useEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useCompositionContentLoader } from "./useCompositionContentLoader";
@@ -27,7 +27,7 @@ afterEach(() => {
   requests.pending.length = 0;
 });
 
-function mountLoader(projectId: string) {
+function mountLoader(projectId: string, selectOnMount?: string) {
   const setEditingFile = vi.fn();
   const setActiveCompPath = vi.fn();
   const showToast = vi.fn();
@@ -39,10 +39,18 @@ function mountLoader(projectId: string) {
       setActiveCompPath,
       showToast,
     });
+    // As useAutoOpenRootComposition does, open once: StrictMode's second effect run must not retry.
+    const opened = useRef(false);
+    useEffect(() => {
+      if (!selectOnMount || opened.current) return;
+      opened.current = true;
+      select(selectOnMount);
+    }, []);
     return null;
   }
   root = createRoot(document.createElement("div"));
-  act(() => root?.render(<Probe id={projectId} />));
+  const tree = <Probe id={projectId} />;
+  act(() => root?.render(selectOnMount ? <StrictMode>{tree}</StrictMode> : tree));
   return {
     setEditingFile,
     showToast,
@@ -111,6 +119,15 @@ describe("useCompositionContentLoader", () => {
     loader.switchProject("q");
     await respond("index.html", ok("<main>old project</main>"));
     expect(loader.setEditingFile).toHaveBeenLastCalledWith({ path: "index.html", content: null });
+  });
+
+  it("keeps a load started while mounting under StrictMode", async () => {
+    const loader = mountLoader("p", "index.html");
+    await respond("index.html", ok("<main>index</main>"));
+    expect(loader.setEditingFile).toHaveBeenLastCalledWith({
+      path: "index.html",
+      content: "<main>index</main>",
+    });
   });
 
   it("ignores a load that resolves after unmount", async () => {
