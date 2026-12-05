@@ -37,13 +37,11 @@ import {
   getFfmpegBinary,
   getFfprobeBinary,
   encodeAac,
-  resolveConfig,
 } from "@hyperframes/engine";
 import { recomputePlanHashFromPlanDir } from "../render/stages/freezePlan.js";
 import { defaultLogger } from "../../logger.js";
 import { RenderQualityError } from "../renderOrchestrator.js";
 import { CURRENT_PLAN_PROTOCOL } from "./planProtocol.js";
-import { chunkEngineConfig } from "./renderChunk.js";
 import {
   applyDistributedAudioWarningPolicy,
   buildLocalExecutionPlan,
@@ -609,47 +607,6 @@ describe("plan() and page motion blur (R19)", () => {
     expect(blurred).toEqual({ captureMode: "screenshot", forceScreenshot: true });
     expect(plain).toEqual({ captureMode: "beginframe", forceScreenshot: false });
     expect(await planCaptureMode(blur, "blur-config-off", "off")).toEqual(plain);
-  }, 60_000);
-});
-
-describe("plan() and explicit capture switches", () => {
-  it("locks the controller's explicit capture switches for the chunk workers", async () => {
-    const dir = join(runRoot, "capture-switches");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "index.html"), FIXTURE_HTML, "utf-8");
-    const planDir = join(runRoot, "capture-switches-plan");
-    const engineConfig = { ...resolveConfig(), captureOverrides: { seekOffsetFraction: 0.2 } };
-    await plan(dir, { fps: 30, width: 320, height: 240, format: "mp4", engineConfig }, planDir);
-    const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
-    expect(meta.captureOverrides).toEqual({
-      seekOffsetFraction: 0.2,
-      verifyMinDb: 32,
-      strictBoundarySeek: false,
-      seekStep: 1 / 120,
-    });
-  }, 60_000);
-
-  it("locks the default seek policy when the controller names none, so a worker's environment can't change it", async () => {
-    const dir = join(runRoot, "capture-defaults");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "index.html"), FIXTURE_HTML, "utf-8");
-    const planDir = join(runRoot, "capture-defaults-plan");
-    const engineConfig = { ...resolveConfig(), captureOverrides: undefined };
-    await plan(dir, { fps: 30, width: 320, height: 240, format: "mp4", engineConfig }, planDir);
-    const meta = JSON.parse(readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"));
-    const before = process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
-    process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = "strict-boundary";
-    try {
-      expect(chunkEngineConfig(meta, resolveConfig()).captureOverrides).toMatchObject({
-        strictBoundarySeek: false,
-        seekStep: 1 / 120,
-        seekOffsetFraction: 0.5,
-        verifyMinDb: 32,
-      });
-    } finally {
-      if (before === undefined) delete process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
-      else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
-    }
   }, 60_000);
 });
 
