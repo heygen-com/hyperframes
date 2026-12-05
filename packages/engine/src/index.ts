@@ -187,6 +187,7 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
