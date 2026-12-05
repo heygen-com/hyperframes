@@ -23,10 +23,13 @@ import {
   HistoryBusyError,
   HistoryClosedError,
 } from "@hyperframes/studio-server";
+import { thumbnailSeekReadyInBrowser } from "@hyperframes/studio-server/screenshot-clip";
 import { loadHyperframeRuntimeSource } from "@hyperframes/core";
 import { loadRuntimeSource } from "./runtimeSource.js";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
+import { historyWritesSettled } from "./studioServerTestFixture.js";
+import { recordReceivedFiles } from "../utils/privateProjectFile.js";
 
 // Forces loadStudioProducer() down its production import branch (real
 // isDevMode() is true for a .ts test file, which instead throws a
@@ -65,11 +68,33 @@ vi.mock("../../../producer/src/services/heifImagePrep.js", () => ({
     preparedImages: [],
   }),
 }));
+// Remote GIF sources: the stand-in download writes `body` and the GIF step records what it was handed.
+const remoteGif = vi.hoisted(() => ({
+  body: "GIF89a",
+  requested: [] as string[],
+  sourceAssets: undefined as Map<string, string> | undefined,
+  allowOutsideFiles: undefined as boolean | undefined,
+}));
+vi.mock("../../../producer/src/utils/urlDownloader.js", () => ({
+  downloadToTemp: async (url: string, destDir: string) => {
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    remoteGif.requested.push(url);
+    mkdirSync(destDir, { recursive: true });
+    const path = `${destDir}/download_${remoteGif.requested.length}.gif`;
+    writeFileSync(path, remoteGif.body);
+    return path;
+  },
+  writeUrlDownloadTelemetry: () => {},
+}));
 vi.mock("../../../producer/src/services/animatedGifPrep.js", () => ({
-  prepareAnimatedGifInputs: async (html: string, options: { outputDir: string }) => ({
-    ...(await imagePrep.convert(html, options)),
-    preparedGifs: [],
-  }),
+  prepareAnimatedGifInputs: async (
+    html: string,
+    options: { outputDir: string; sourceAssets?: Map<string, string>; allowOutsideFiles?: boolean },
+  ) => {
+    remoteGif.sourceAssets = options.sourceAssets;
+    remoteGif.allowOutsideFiles = options.allowOutsideFiles;
+    return { ...(await imagePrep.convert(html, options)), preparedGifs: [] };
+  },
 }));
 const engineState = vi.hoisted(() => ({
   acquireBrowser: async (..._args: unknown[]): Promise<unknown> => {
@@ -271,7 +296,11 @@ describe("createStudioServer project history (D-491)", () => {
 
   it("waits for the history lock again once a history opened after a busy one", async () => {
     const waits: unknown[] = [];
-    const reopenable = { replacedAtPath: () => true, close: async () => {} };
+    const reopenable = {
+      replacedAtPath: () => true,
+      replacedNow: async () => true,
+      close: async () => {},
+    };
     let opens = 0;
     historyState.open = async (options) => {
       waits.push((options as { ownerWaitMs?: number }).ownerWaitMs);
@@ -297,6 +326,7 @@ describe("createStudioServer project history (D-491)", () => {
     server = createStudioServer({ projectDir, historyRoot: tmpProject() });
     const historyUrl = `/api/projects/${encodeURIComponent(basename(projectDir))}/history`;
     expect((await server.app.request(historyUrl)).status).toBe(200);
+    await historyWritesSettled(server, projectDir);
     renameSync(projectDir, `${projectDir}-moved`);
     dirs.push(`${projectDir}-moved`);
     mkdirSync(projectDir);
@@ -565,6 +595,21 @@ describe("createStudioServer shutdown", () => {
     await shutdownPromise;
   });
 
+  it("renders the part of the film a job asks for", async () => {
+    let rendered: unknown;
+    producerState.executeRenderJob = async (job) => {
+      rendered = job;
+    };
+    server = createStudioServer({ projectDir: tmpProject() });
+    const job = server.adapter.startRender({
+      ...startRenderOpts("job-range", join(tmpdir(), "part.mp4")),
+      range: { startSeconds: 2, endSeconds: 4 },
+    });
+
+    await vi.waitFor(() => expect(job.status, job.error).toBe("complete"));
+    expect(rendered).toMatchObject({ range: { startSeconds: 2, endSeconds: 4 } });
+  });
+
   const thumbnailOpts = () => ({
     project: { id: "demo", dir: tmpProject(), title: "demo" },
     compPath: "index.html",
@@ -699,11 +744,14 @@ describe("Studio thumbnail capture", () => {
   afterEach(async () => {
     await server?.shutdown();
   });
-  function fakePageBrowser(onEvaluate = () => {}) {
+  function fakePageBrowser(
+    onEvaluate = () => {},
+    waitForFunction = async (_ready: () => boolean) => {},
+  ) {
     const screenshot = vi.fn(async () => Buffer.from("jpeg"));
     const evaluate = vi.fn(async () => onEvaluate());
     const page = new Proxy(
-      { screenshot, evaluate },
+      { screenshot, evaluate, waitForFunction },
       {
         get: (target, key) =>
           key === "then"
@@ -731,6 +779,18 @@ describe("Studio thumbnail capture", () => {
     signal,
   });
 
+  it("holds a thumbnail's shot on the thumbnail readiness rule", async () => {
+    const waits: unknown[] = [];
+    const { screenshot } = fakePageBrowser(undefined, async (ready) => {
+      expect(screenshot).not.toHaveBeenCalled();
+      waits.push(ready);
+    });
+    const dir = tmpProject();
+    server = createStudioServer({ projectDir: dir });
+    await expect(server.adapter.generateThumbnail?.(opts(dir))).resolves.toBeInstanceOf(Buffer);
+    expect(waits[0]).toBe(thumbnailSeekReadyInBrowser);
+  });
+
   it("stops a thumbnail whose request is aborted before its screenshot", async () => {
     let abortOnEvaluate: AbortController | undefined;
     const { screenshot } = fakePageBrowser(() => abortOnEvaluate?.abort());
@@ -745,6 +805,42 @@ describe("Studio thumbnail capture", () => {
       server.adapter.generateThumbnail?.(opts(dir, aborting.signal)),
     ).resolves.toBeNull();
     expect(screenshot).toHaveBeenCalledTimes(1);
+  });
+
+  // fails without the fix: the thumbnail browser launched with no page server, so with
+  // PRODUCER_RESTRICT_PAGE_NETWORK on its proxy refused the Studio's own preview and every thumbnail failed.
+  it("gives the thumbnail browser the preview's server, and a new browser for a preview on another host", async () => {
+    fakePageBrowser();
+    const launch = vi.spyOn(engineState, "acquireBrowser");
+    const dir = tmpProject();
+    server = createStudioServer({ projectDir: dir });
+    const at = (previewUrl: string) => ({ ...opts(dir), previewUrl });
+    await server.adapter.generateThumbnail?.(at("http://127.0.0.1:4100/api/projects/demo/preview"));
+    await server.adapter.generateThumbnail?.(at("http://127.0.0.1:4100/api/projects/demo/preview"));
+    await server.adapter.generateThumbnail?.(at("http://localhost:4200/api/projects/demo/preview"));
+    expect(
+      launch.mock.calls.map((call) => (call[1] as { pageServerUrl?: string }).pageServerUrl),
+    ).toEqual([
+      "http://127.0.0.1:4100/api/projects/demo/preview",
+      "http://localhost:4200/api/projects/demo/preview",
+    ]);
+  });
+
+  // fails without the fix: the direct host came from each preview URL, which a request's loopback Host header
+  // can name, so a request could open another local port to the thumbnail page and two spellings of one server
+  // closed each other's browser.
+  it("gives the thumbnail browser the server's own origin, whatever host a request named", async () => {
+    fakePageBrowser();
+    const launch = vi.spyOn(engineState, "acquireBrowser");
+    const dir = tmpProject();
+    server = createStudioServer({ projectDir: dir, origin: () => "http://127.0.0.1:4100" });
+    const at = (previewUrl: string) => ({ ...opts(dir), previewUrl });
+    await server.adapter.generateThumbnail?.(at("http://127.0.0.1:4100/api/projects/demo/preview"));
+    await server.adapter.generateThumbnail?.(at("http://localhost:4100/api/projects/demo/preview"));
+    await server.adapter.generateThumbnail?.(at("http://localhost:9999/api/projects/demo/preview"));
+    expect(
+      launch.mock.calls.map((call) => (call[1] as { pageServerUrl?: string }).pageServerUrl),
+    ).toEqual(["http://127.0.0.1:4100"]);
   });
 
   it("undoes a row's isolation after its screenshot, since the page is reused", async () => {
@@ -769,7 +865,9 @@ describe("Studio thumbnail capture", () => {
       "http://localhost/api/projects/demo/preview?hf-capture=1",
     );
     expect(capture.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
-    const preview = await server.app.request("http://localhost/api/projects/demo/preview");
+    const preview = await server.app.request("http://localhost/api/projects/demo/preview", {
+      headers: { "Sec-Fetch-Site": "same-origin" },
+    });
     expect(preview.headers.get("content-security-policy")).toBeNull();
   });
 
@@ -1291,6 +1389,64 @@ describe("createStudioServer preview image preparation", () => {
 
     expect(prepared(projectDir)).toEqual(["heif", "gif"]);
   });
+
+  async function prepareRemoteGif(body: string, src: string) {
+    remoteGif.body = body;
+    remoteGif.requested = [];
+    remoteGif.sourceAssets = undefined;
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+    await server.adapter.transformPreviewHtml?.({
+      html: `<div data-composition-id="main"><img src="${src}"></div>`,
+      project: { id: "p", dir: projectDir },
+      activeCompositionPath: "index.html",
+    });
+    return projectDir;
+  }
+
+  it("hands a downloaded GIF to the GIF step", async () => {
+    await prepareRemoteGif("GIF89a-frames", "https://cdn.example.test/loop.gif?v=2");
+    expect(remoteGif.requested).toEqual(["https://cdn.example.test/loop.gif?v=2"]);
+    expect([...(remoteGif.sourceAssets?.keys() ?? [])]).toEqual([
+      "https://cdn.example.test/loop.gif?v=2",
+    ]);
+  });
+
+  it("discards a downloaded body that is not a GIF", async () => {
+    const projectDir = await prepareRemoteGif('{"secret":1}', "https://cdn.example.test/a.gif");
+    expect(remoteGif.sourceAssets?.size).toBe(0);
+    const downloads = join(projectDir, ".hyperframes", "prepared-assets", "downloads");
+    expect(readdirSync(downloads)).toEqual([]);
+  });
+
+  it.each([["dist/received"], ["scenes/received"]])(
+    "stops preparing images outside the project once a received folder with its own record lands in %s",
+    async (folder) => {
+      const projectDir = tmpProject();
+      server = createStudioServer({ projectDir });
+      const prepare = () =>
+        server?.adapter.transformPreviewHtml?.({
+          html,
+          project: { id: "p", dir: projectDir },
+          activeCompositionPath: "index.html",
+        });
+      await prepare();
+      expect(remoteGif.allowOutsideFiles).toBe(true);
+      mkdirSync(join(projectDir, folder), { recursive: true });
+      writeFileSync(join(projectDir, folder, "scene.html"), "<p></p>");
+      recordReceivedFiles(join(projectDir, folder), ["scene.html"]);
+      await prepare();
+      expect(remoteGif.allowOutsideFiles).toBe(false);
+    },
+  );
+
+  it.each(["https://intranet.example.test/api?.gif", "https://intranet.example.test/api#.gif"])(
+    "does not download %s, whose path does not end in .gif",
+    async (src) => {
+      await prepareRemoteGif("GIF89a", src);
+      expect(remoteGif.requested).toEqual([]);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "serves images unprepared when .hyperframes is a link, and writes nothing where it points",

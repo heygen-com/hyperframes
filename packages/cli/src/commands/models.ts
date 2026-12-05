@@ -1,6 +1,9 @@
+import { statSync } from "node:fs";
+import { dirname } from "node:path";
 import { defineCommand } from "../utils/defineCommand.js";
 import * as clack from "../ui/prompts.js";
 import type { Example } from "./_examples.js";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { c } from "../ui/colors.js";
 import { formatBytes } from "../ui/format.js";
 import { failCommand, failUsage, setCommandExitCode } from "../utils/commandResult.js";
@@ -10,14 +13,18 @@ import type { ParakeetRunner } from "../whisper/parakeetRunner.js";
 import { jsonFailure } from "../utils/jsonError.js";
 
 export const examples: Example[] = [
-  ["List the speech models transcribe can use", "hyperframes models list --json"],
+  [
+    "List every on-device model, the command that uses it, and whether it is downloaded",
+    "hyperframes models list",
+  ],
+  ["The same list as JSON", "hyperframes models list --json"],
   ["Download the Parakeet speech model that transcribe uses", PARAKEET_INSTALL_COMMAND],
 ];
 
 function fail(message: string, json: boolean, usage = false): never {
   if (json)
     console.log(JSON.stringify(jsonFailure(usage ? "usage_error" : "runtime_error", message)));
-  else console.error(c.error(message));
+  else console.error(c.error(terminalLines(message)));
   if (usage) failUsage();
   failCommand();
 }
@@ -98,20 +105,34 @@ async function installParakeet(json: boolean): Promise<void> {
 }
 
 type ModelRow = {
-  engine: "parakeet" | "whisper";
+  engine: "parakeet" | "whisper" | "kokoro" | "u2net" | "bge" | "mediapipe" | "opencv";
   model: string;
+  usedBy: string;
   installed: boolean;
   runner?: ParakeetRunner;
   path?: string;
   unsupported?: string;
 };
 
+interface CachedFile {
+  path: string;
+  bytes: number;
+}
+
+const allCached = (files: readonly CachedFile[]): boolean =>
+  files.every(({ path, bytes }) => statSync(path, { throwIfNoEntry: false })?.size === bytes);
+
 function parakeetRow(
   runner: ParakeetRunner | null,
   unsupported: string | null,
   modelDir: string,
 ): ModelRow {
-  const row: ModelRow = { engine: "parakeet", model: PARAKEET_MODEL_LABEL, installed: !!runner };
+  const row: ModelRow = {
+    engine: "parakeet",
+    model: PARAKEET_MODEL_LABEL,
+    usedBy: "transcribe",
+    installed: !!runner,
+  };
   if (runner) row.runner = runner;
   // parakeet-mlx keeps its model in its own cache; this is where models install puts ours.
   if (runner !== "parakeet-mlx") row.path = modelDir;
@@ -119,40 +140,78 @@ function parakeetRow(
   return row;
 }
 
+function downloadedRow(
+  engine: ModelRow["engine"],
+  model: string,
+  usedBy: string,
+  files: readonly CachedFile[],
+): ModelRow {
+  const [first] = files;
+  return {
+    engine,
+    model,
+    usedBy,
+    installed: allCached(files),
+    ...(first && { path: dirname(first.path) }),
+  };
+}
+
 function describeState(m: ModelRow): string {
-  if (!m.installed) return c.dim(m.unsupported ?? `not installed: ${PARAKEET_INSTALL_COMMAND}`);
-  return c.success(m.runner === "parakeet-mlx" ? "installed (parakeet-mlx)" : "installed");
+  if (m.installed)
+    return c.success(m.runner === "parakeet-mlx" ? "installed (parakeet-mlx)" : "installed");
+  if (m.engine === "parakeet")
+    return c.dim(m.unsupported ?? `not installed: ${PARAKEET_INSTALL_COMMAND}`);
+  return c.dim(`not installed: downloads on the first ${m.usedBy}`);
 }
 
 async function listModels(json: boolean): Promise<void> {
-  const [sherpa, { parakeetRunner }, { listWhisperModels }] = await Promise.all([
-    import("../whisper/sherpa.js"),
-    import("../whisper/parakeetRunner.js"),
-    import("../whisper/manager.js"),
-  ]);
+  const [sherpa, { parakeetRunner }, { listWhisperModels }, tts, cutout, local, hands, opencv] =
+    await Promise.all([
+      import("../whisper/sherpa.js"),
+      import("../whisper/parakeetRunner.js"),
+      import("../whisper/manager.js"),
+      import("../tts/manager.js"),
+      import("../background-removal/manager.js"),
+      import("../registry/localModel.js"),
+      import("../measure/hands.js"),
+      import("../measure/opencv.js"),
+    ]);
   const unsupported = sherpa.sherpaUnsupportedReason();
   const models: ModelRow[] = [
     parakeetRow(parakeetRunner({ unsupported }), unsupported, sherpa.PARAKEET_MODEL_DIR),
     ...listWhisperModels().map(({ model, path }) => ({
       engine: "whisper" as const,
       model,
+      usedBy: "transcribe",
       installed: true,
       path,
     })),
+    downloadedRow("kokoro", tts.DEFAULT_MODEL, "tts", tts.ttsModelFiles()),
+    downloadedRow("u2net", cutout.DEFAULT_MODEL, "remove-background", cutout.modelFiles()),
+    downloadedRow(
+      "bge",
+      local.LOCAL_MODEL_ID,
+      "catalog search",
+      local.LOCAL_MODEL_ARTIFACTS.map((file) => ({ path: file.dest(), bytes: file.bytes })),
+    ),
+    downloadedRow("mediapipe", "hand-landmarker", "measure hands", hands.handModelFiles()),
+    downloadedRow("opencv", "haar-face-cascades", "measure face", opencv.openCvFiles()),
   ];
   if (json) {
     console.log(JSON.stringify({ ok: true, models }));
     return;
   }
   for (const m of models) {
-    console.log(`${m.engine.padEnd(9)}${m.model.padEnd(22)}${describeState(m)}`);
+    const name = terminalText(m.model).padEnd(22);
+    console.log(`${m.engine.padEnd(11)}${name}${m.usedBy.padEnd(19)}${describeState(m)}`);
   }
 }
 
 export default defineCommand({
   meta: {
     name: "models",
-    description: "List or download on-device models (models list, models install parakeet)",
+    description:
+      "List on-device models and whether each is downloaded (models list, models install parakeet)",
   },
   args: {
     action: { type: "positional", description: "list or install", required: true },

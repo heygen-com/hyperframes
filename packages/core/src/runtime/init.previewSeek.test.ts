@@ -994,6 +994,27 @@ it("keeps pending-seek Play synchronous in an unmarked Safari player frame", () 
   expect(next.some(({ video }) => vi.mocked(video.play).mock.calls.length > 0)).toBe(true);
 });
 
+it.each([
+  [
+    "Chrome",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+  ],
+  ["Firefox", "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"],
+])(
+  "moves the playhead at once on a paused seek in a %s player frame, with no picture held",
+  (_, userAgent) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    const frame = document.createElement("iframe");
+    frame.setAttribute(PLAYER_FRAME_ATTR, "");
+    vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
+    const { main } = film(false, false);
+    void window.__player!.seek(6);
+    expect(main.time?.()).toBe(6);
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+    expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  },
+);
+
 it("retains an explicit unmarked provider handoff before its first picture", async () => {
   const { main, old, next } = safariPlayerFilm();
   for (const video of old) video.metadataAt(0);
@@ -1008,4 +1029,79 @@ it("retains an explicit unmarked provider handoff before its first picture", asy
   pending.shift()!();
   await seeking;
   expect(main.time?.()).toBe(6);
+});
+
+it("forwards drag vs commit seekMode and quantized display maxWidth through paused frame asks", async () => {
+  const { old, next } = film();
+  const { provider, pending } = frameProvider([...old, ...next]);
+  const decodeSpy = vi.spyOn(provider, "decode");
+
+  // Bridge set-display-scale sets the runtime's display scale for maxWidth quantization.
+  Object.defineProperty(document.documentElement, "clientWidth", {
+    value: 1920,
+    configurable: true,
+  });
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    value: 1080,
+    configurable: true,
+  });
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data: { source: "hf-parent", type: "control", action: "set-display-scale", scale: 0.5 },
+      source: window.parent,
+    }),
+  );
+
+  // Unsealed drag seek ({ settled: false }) forwards seekMode: "drag" and quantized maxWidth.
+  const dragSeek = window.__player!.seek(1, { settled: false });
+  expect(decodeSpy).toHaveBeenCalledTimes(1);
+  expect(decodeSpy.mock.calls[0]![0][0]).toMatchObject({
+    seekMode: "drag",
+    maxWidth: 1024,
+  });
+  pending.shift()!();
+  await dragSeek;
+
+  // Unsealed settled release ({ settled: true }) forwards seekMode: "commit".
+  const commitSeek = window.__player!.seek(1.5, { settled: true });
+  expect(decodeSpy).toHaveBeenCalledTimes(2);
+  expect(decodeSpy.mock.calls[1]![0][0]).toMatchObject({
+    seekMode: "commit",
+    maxWidth: 1024,
+  });
+  pending.shift()!();
+  await commitSeek;
+
+  // Sealed bridge postMessage seek with seekMode: "drag" forwards seekMode: "drag",
+  // and a commit seek supersedes an in-flight drag instead of coalescing into drag.
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        source: "hf-parent",
+        type: "control",
+        action: "seek",
+        timeSeconds: 2,
+        seekMode: "drag",
+      },
+      source: window.parent,
+    }),
+  );
+  expect(decodeSpy).toHaveBeenCalledTimes(3);
+  expect(decodeSpy.mock.calls[2]![0][0]).toMatchObject({ seekMode: "drag" });
+
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        source: "hf-parent",
+        type: "control",
+        action: "seek",
+        timeSeconds: 2.2,
+        seekMode: "commit",
+      },
+      source: window.parent,
+    }),
+  );
+  expect(decodeSpy).toHaveBeenCalledTimes(4);
+  expect(decodeSpy.mock.calls[3]![0][0]).toMatchObject({ seekMode: "commit" });
+  pending.pop()!();
 });

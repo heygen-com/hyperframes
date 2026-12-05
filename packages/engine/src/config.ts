@@ -41,6 +41,10 @@ export interface EngineConfig {
 
   // ── Browser ──────────────────────────────────────────────────────────
   chromePath?: string;
+  /** Where auto GPU mode keeps the GPU-or-software choice it measured on this machine; unset measures per render. */
+  gpuChoiceFile?: string;
+  /** The HyperFrames version; a stored GPU choice is reused only by the version that measured it. */
+  hyperframesVersion?: string;
   disableGpu: boolean;
   /**
    * Chrome/WebGL rendering backend.
@@ -64,6 +68,8 @@ export interface EngineConfig {
   expectedChromiumMajor?: number;
   /** Force screenshot capture mode (skip BeginFrame even on Linux). */
   forceScreenshot: boolean;
+  /** Windows may request BeginFrame too (`PRODUCER_WINDOWS_BEGINFRAME=true`), behind the startup probe. */
+  windowsBeginFrame: boolean;
   /**
    * Static-frame dedup: reuse byte-identical frames instead of re-seeking +
    * re-screenshotting (anchor-verified at init). Default ON; disable via
@@ -303,6 +309,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   browserTimeout: 120_000,
   protocolTimeout: 300_000,
   forceScreenshot: false,
+  windowsBeginFrame: false,
   staticFrameDedup: true,
   videoLayerPassthrough: false,
   useDrawElement: true,
@@ -351,13 +358,19 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "streamingEncodeAutoDisabledOnWin32Compound",
   "runtimeManifestPath",
   "extractCacheDir",
+  "gpuChoiceFile",
+  "hyperframesVersion",
 ] as const;
+
+// Added after the snapshot format shipped: a snapshot written before one gets its default.
+const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
   "allowSoftwareWebGpu",
   "enableBrowserPool",
   "forceScreenshot",
+  "windowsBeginFrame",
   "staticFrameDedup",
   "videoLayerPassthrough",
   "useDrawElement",
@@ -516,7 +529,13 @@ function validateEngineConfigHdr(config: Record<string, unknown>): void {
 }
 
 function validateOptionalEngineConfigFields(config: Record<string, unknown>): void {
-  for (const field of ["chromePath", "runtimeManifestPath", "extractCacheDir"] as const) {
+  for (const field of [
+    "chromePath",
+    "runtimeManifestPath",
+    "extractCacheDir",
+    "gpuChoiceFile",
+    "hyperframesVersion",
+  ] as const) {
     if (
       config[field] !== undefined &&
       (typeof config[field] !== "string" || config[field].length === 0)
@@ -546,14 +565,21 @@ function validateOptionalEngineConfigFields(config: Record<string, unknown>): vo
  * snapshot would skip the orchestrator's `resolveConfig()` fallback entirely.
  */
 export function validateEngineConfigSnapshot(value: unknown): asserts value is EngineConfig {
+  parseEngineConfigSnapshot(value);
+}
+
+/** The snapshot, validated, with any field added after it was written set to its default. */
+export function parseEngineConfigSnapshot(value: unknown): EngineConfig {
   if (!isPlainObject(value)) throw new Error("Engine config snapshot must be a plain object");
-  validateRequiredEngineConfigFields(value);
-  validateEngineConfigScalars(value);
-  validateEngineConfigParallelism(value);
-  validateEngineConfigVp9(value);
-  validateEngineConfigRuntime(value);
-  validateEngineConfigHdr(value);
-  validateOptionalEngineConfigFields(value);
+  const config: Record<string, unknown> = { ...LATER_ENGINE_CONFIG_DEFAULTS, ...value };
+  validateRequiredEngineConfigFields(config);
+  validateEngineConfigScalars(config);
+  validateEngineConfigParallelism(config);
+  validateEngineConfigVp9(config);
+  validateEngineConfigRuntime(config);
+  validateEngineConfigHdr(config);
+  validateOptionalEngineConfigFields(config);
+  return config as unknown as EngineConfig;
 }
 
 /**
@@ -819,6 +845,30 @@ export function resolvePageNavigationTimeout(): number {
   return Number.isFinite(parsed) ? parsed : DEFAULT_CONFIG.pageNavigationTimeout;
 }
 
+const RESTRICT_PAGE_NETWORK_ON = new Set(["true", "1", "yes", "on"]);
+const RESTRICT_PAGE_NETWORK_OFF = new Set(["false", "0", "no", "off"]);
+let warnedRestrictPageNetworkValue: string | undefined;
+
+/**
+ * `PRODUCER_RESTRICT_PAGE_NETWORK=true`: the render page may reach only its own server and public addresses.
+ * Unset or blank is off. `true`, `1`, `yes` and `on` turn it on and `false`, `0`, `no` and `off` turn it off,
+ * in any letter case and with surrounding whitespace. Any other value restricts and logs a warning once.
+ * A property of the host (a shared render service), not of one render, so it stays out of EngineConfig snapshots.
+ */
+export function resolveRestrictPageNetwork(): boolean {
+  const raw = process.env.PRODUCER_RESTRICT_PAGE_NETWORK ?? "";
+  const value = raw.trim().toLowerCase();
+  if (value === "" || RESTRICT_PAGE_NETWORK_OFF.has(value)) return false;
+  if (RESTRICT_PAGE_NETWORK_ON.has(value)) return true;
+  if (warnedRestrictPageNetworkValue !== raw) {
+    warnedRestrictPageNetworkValue = raw;
+    console.warn(
+      `[hyperframes] PRODUCER_RESTRICT_PAGE_NETWORK=${JSON.stringify(raw)} is neither true nor false; the render network stays restricted.`,
+    );
+  }
+  return true;
+}
+
 export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
   const env = (key: string): string | undefined => process.env[key];
   const envNum = (key: string, fallback: number): number => {
@@ -882,6 +932,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
       : undefined,
 
     forceScreenshot: envBool("PRODUCER_FORCE_SCREENSHOT", DEFAULT_CONFIG.forceScreenshot),
+    windowsBeginFrame: envBool("PRODUCER_WINDOWS_BEGINFRAME", DEFAULT_CONFIG.windowsBeginFrame),
     staticFrameDedup: resolveStaticFrameDedup(),
     videoLayerPassthrough: envBool(
       "HF_VIDEO_LAYER_PASSTHROUGH",

@@ -3,19 +3,23 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import type { ExecFileSyncOptions } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from "vitest";
 import { optionalPackageDir } from "../utils/optionalPackages.js";
 import {
   TESTED_FFMPEG_VERSION,
   buildDoctorReport,
   ffmpegDoctorDetail,
+  checkDocker,
+  checkDockerRunning,
   checkFramesCache,
   checkOptionalPackage,
   redactHome,
@@ -81,6 +85,79 @@ describe("redactHome", () => {
   it("leaves strings without HOME unchanged", () => {
     process.env["HOME"] = "/Users/alice";
     expect(redactHome("brew install ffmpeg")).toBe("brew install ffmpeg");
+  });
+});
+
+describe("Docker checks", () => {
+  const dockerName = process.platform === "win32" ? "docker.exe" : "docker";
+
+  type RunFile = (file: string, args: string[], options: ExecFileSyncOptions) => string;
+
+  function dir(prefix: string): string {
+    const path = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+    onTestFinished(() => rmSync(path, { recursive: true, force: true }));
+    return path;
+  }
+
+  function projectWithDocker(): { projectBin: string; projectDocker: string } {
+    const project = dir("hf-doctor-project-");
+    const projectBin = join(project, "node_modules", ".bin");
+    mkdirSync(projectBin, { recursive: true });
+    const projectDocker = join(projectBin, dockerName);
+    writeFileSync(projectDocker, "#!/bin/sh\n", { mode: 0o755 });
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    return { projectBin, projectDocker };
+  }
+
+  it("runs docker by its absolute path from a folder outside the project, with no shell", () => {
+    const { projectBin } = projectWithDocker();
+    const outside = dir("hf-doctor-bin-");
+    const docker = join(outside, dockerName);
+    writeFileSync(docker, "#!/bin/sh\n", { mode: 0o755 });
+    vi.stubEnv("PATH", [projectBin, outside].join(delimiter));
+    const run = vi.fn<RunFile>(() => "Docker version 27.0.0\n");
+
+    expect(checkDocker(undefined, run)).toEqual({ ok: true, detail: "Docker version 27.0.0" });
+    expect(checkDockerRunning(undefined, run)).toEqual({ ok: true, detail: "Running" });
+
+    expect(run.mock.calls.map(([file, args]) => [file, args])).toEqual([
+      [docker, ["--version"]],
+      [docker, ["info"]],
+    ]);
+    for (const [, , options] of run.mock.calls) expect(options).not.toHaveProperty("shell");
+  });
+
+  it("reports a docker found only inside the project as missing and says it was skipped", () => {
+    const { projectBin, projectDocker } = projectWithDocker();
+    vi.stubEnv("PATH", [projectBin, "."].join(delimiter));
+    const run = vi.fn<RunFile>(() => "");
+
+    const result = checkDocker(undefined, run);
+
+    expect(result.ok).toBe(false);
+    expect(result.detail).toBe("Not found");
+    expect(result.hint).toContain(projectDocker);
+    expect(result.hint).toContain("outside the project");
+    expect(result.hint).toContain("https://docs.docker.com/get-docker/");
+    expect(checkDockerRunning(undefined, run)).toMatchObject({ ok: false, detail: "Not running" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("keeps the plain install hint when there is no docker anywhere", () => {
+    vi.spyOn(process, "cwd").mockReturnValue(dir("hf-doctor-empty-"));
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+
+    expect(checkDocker(() => undefined)).toEqual({
+      ok: false,
+      detail: "Not found",
+      hint: "https://docs.docker.com/get-docker/",
+    });
   });
 });
 
@@ -157,15 +234,45 @@ describe("buildDoctorReport", () => {
 
     // Top-level keys are exactly these — any accidental addition or rename
     // should force an explicit update to this test + PR review.
-    expect(Object.keys(report).sort()).toEqual(["_meta", "arch", "checks", "ok", "platform"]);
+    expect(Object.keys(report).sort()).toEqual([
+      "_meta",
+      "arch",
+      "checks",
+      "ok",
+      "platform",
+      "warnings",
+    ]);
   });
 
   it("reports ok=true when all checks pass", () => {
     expect(buildDoctorReport(OUTCOMES_ALL_OK).ok).toBe(true);
   });
 
-  it("reports ok=false when any check fails", () => {
+  it("reports ok=false when any required check fails", () => {
     expect(buildDoctorReport(OUTCOMES_WITH_FAILURE).ok).toBe(false);
+    expect(buildDoctorReport(OUTCOMES_WITH_FAILURE).warnings).toEqual([]);
+  });
+
+  // fails without the fix: an update available or Docker missing turned the whole report ok:false.
+  it("keeps ok=true when only optional checks fail, and names them in warnings", () => {
+    const report = buildDoctorReport([
+      { name: "Version", ok: false, detail: "0.4.4 → 0.4.5 available", optional: true },
+      { name: "Node.js", ok: true, detail: "v22.0.0 (darwin arm64)" },
+      { name: "Docker", ok: false, detail: "Not found", optional: true },
+      { name: "TTS (Kokoro)", ok: true, detail: "Kokoro deps installed", optional: true },
+    ]);
+    expect(report.ok).toBe(true);
+    expect(report.warnings).toEqual(["Version", "Docker"]);
+    expect(report.checks[2]).toMatchObject({ name: "Docker", optional: true });
+    expect("optional" in report.checks[1]!).toBe(false);
+  });
+
+  it("keeps optional on a check through redaction", () => {
+    const report = buildDoctorReport(
+      [{ name: "Docker", ok: false, detail: "Not found", optional: true }],
+      { redact: true },
+    );
+    expect(report.checks[0]?.optional).toBe(true);
   });
 
   it("preserves check order exactly as provided", () => {

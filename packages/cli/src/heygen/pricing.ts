@@ -1,7 +1,14 @@
 // Prices before a paid call, from the HyperFrames app's creation pricing. HeyGen charges in units of $1/60, rounded
 // up; the label rounds up to the cent. Routes HeyGen does not price ahead say so instead of guessing.
 import { Fix, probeSeconds, probeVideo, round } from "../measure/media.js";
-import { GUIDE_MAX_S, VENDOR_PRICED_IMAGES, type GenerateRequest } from "./generate.js";
+import {
+  avatarModel,
+  GUIDE_MAX_S,
+  VENDOR_PRICED_IMAGES,
+  videoSeconds,
+  type AvatarModel,
+  type GenerateRequest,
+} from "./generate.js";
 import { limitCheck } from "./v3.js";
 
 export interface Price {
@@ -32,7 +39,6 @@ const GPT_IMAGE: Record<string, number> = {
   "3:4": 0.03612,
 };
 const GPT_REFERENCE = 0.0125;
-const NANO_IMAGE = 0.067;
 const NANO_2_1_IMAGE = 0.0336;
 const NANO_2_1_REFERENCE = 0.00168;
 const MINIMAX_IMAGE: Record<string, number> = {
@@ -61,12 +67,30 @@ const VIDEO_EXTRA_IMAGE = 0.02;
 const HF_VIDEO_768P_PER_S = 18;
 const HF_VIDEO_REF_768P_PER_S = 50;
 const HF_VIDEO_EXTRA_IMAGE = 20;
-const HF_AVATAR_IV_PHOTO_PER_S = 1155 / 60;
-const HF_AVATAR_IV_TWIN_PER_S = 2415 / 60;
+type AvatarRate = { photo: number; look: number };
+const AVATAR_1080P_PER_MIN: Record<
+  AvatarModel,
+  { label: string; usd: AvatarRate; credits: AvatarRate }
+> = {
+  avatar_iv: {
+    label: "Avatar IV",
+    usd: { photo: 2.31, look: 4.83 },
+    credits: { photo: 1155, look: 2415 },
+  },
+  "heygen-avatar-6": {
+    label: "Avatar 6",
+    usd: { photo: 6, look: 6 },
+    credits: { photo: 3000, look: 3000 },
+  },
+  "heygen-avatar-6-turbo": {
+    label: "Avatar 6 Turbo",
+    usd: { photo: 3, look: 3 },
+    credits: { photo: 1500, look: 1500 },
+  },
+};
 // Billed on the whole video, not the voice: measured 2026-11-01, a 13.75 s shot took 97 credits.
 const HF_LIPSYNC_SPEED_PER_S = 7;
 const MUSIC_PER_TRACK = 0.08;
-const AVATAR_IV_PER_MIN = 4.83;
 const SCRIPT_WORDS_PER_S = 2;
 const HF_TTS_PER_S = 1;
 const SPEECH_CHARS_PER_S = { zh: 5, en: 15 };
@@ -77,7 +101,6 @@ export function priceOf(r: GenerateRequest): Price {
     case "image": {
       const refs = r.references?.length ?? 0;
       const model = r.model ?? "nano-banana-2.1";
-      if (model === "nano-banana-2") return image(NANO_IMAGE, "nano-banana-2, $0.067 an image");
       if (model === "nano-banana-2.1")
         return image(
           NANO_2_1_IMAGE + refs * NANO_2_1_REFERENCE,
@@ -97,7 +120,7 @@ export function priceOf(r: GenerateRequest): Price {
       );
     }
     case "video": {
-      const seconds = Math.min(15, Math.max(5, Math.round(r.seconds ?? 5)));
+      const seconds = videoSeconds(r);
       if (r.audio || r.references?.length || r.motion) {
         const guide = r.motion ? Math.min(GUIDE_MAX_S, probeVideo(r.motion).pictureDuration) : 0;
         const extra = Math.max(0, (r.references?.length ?? 0) - VIDEO_INCLUDED_IMAGES);
@@ -128,10 +151,12 @@ export function priceOf(r: GenerateRequest): Price {
       const seconds = r.audio
         ? probeSeconds(r.audio)
         : Math.max(1, Math.floor(words / SCRIPT_WORDS_PER_S));
+      const rate = AVATAR_1080P_PER_MIN[avatarModel(r)];
+      const source = r.avatar ? "look" : "photo";
       return at(
-        Math.ceil(seconds * AVATAR_IV_PER_MIN) / 60,
-        `avatar video, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $4.83 a minute`,
-        seconds * (r.avatar ? HF_AVATAR_IV_TWIN_PER_S : HF_AVATAR_IV_PHOTO_PER_S),
+        (seconds * rate.usd[source]) / 60,
+        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${rate.usd[source].toFixed(2)} a minute`,
+        (seconds * rate.credits[source]) / 60,
       );
     }
     case "cutout":
@@ -139,7 +164,8 @@ export function priceOf(r: GenerateRequest): Price {
         usd: null,
         list: null,
         credits: null,
-        basis: "background removal, not priced ahead",
+        basis:
+          "background removal is not priced ahead: HeyGen says what it charged only after the job, as charged_credits in the result",
       };
     case "music":
       return at(MUSIC_PER_TRACK, "lyria-3-pro, $0.08 a track");
