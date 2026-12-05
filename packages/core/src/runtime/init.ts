@@ -371,6 +371,8 @@ class BuildReadyRejection extends Error {
   constructor(
     readonly key: string,
     readonly reason: unknown,
+    /** The other keys that had not settled when this one rejected. */
+    readonly pending: string[],
   ) {
     super(`window.__hf.buildReady[${JSON.stringify(key)}] rejected`);
   }
@@ -4345,6 +4347,7 @@ export function initSandboxRuntimeModular(): void {
   // Each entry is wrapped once and cached so the tracker sees the same promise set on every poll.
   const keyedBuildReadyPromises = new WeakMap<object, PromiseLike<unknown>>();
   let buildReadyRejectionMessage: string | null = null;
+  const unsettledBuildReadyKeys = new Set<string>();
   const isBuildReadinessSettled = createSettledTracker(
     () => {
       const registry = window.__hf?.buildReady;
@@ -4354,9 +4357,20 @@ export function initSandboxRuntimeModular(): void {
         if (p == null || typeof (p as PromiseLike<unknown>).then !== "function") continue;
         let keyed = keyedBuildReadyPromises.get(p);
         if (!keyed) {
-          keyed = Promise.resolve(p).then(undefined, (reason: unknown) => {
-            throw new BuildReadyRejection(key, reason);
-          });
+          unsettledBuildReadyKeys.add(key);
+          keyed = Promise.resolve(p).then(
+            (value) => {
+              unsettledBuildReadyKeys.delete(key);
+              return value;
+            },
+            (reason: unknown) => {
+              unsettledBuildReadyKeys.delete(key);
+              const rejection = new BuildReadyRejection(key, reason, []);
+              // Read after the handlers already queued, so a key that had settled by now is not counted.
+              queueMicrotask(() => rejection.pending.push(...unsettledBuildReadyKeys));
+              throw rejection;
+            },
+          );
           keyedBuildReadyPromises.set(p, keyed);
         }
         promises.push(keyed);
@@ -4366,7 +4380,7 @@ export function initSandboxRuntimeModular(): void {
     () => maybePublishRenderReady(),
     (err) => {
       if (err instanceof BuildReadyRejection) {
-        buildReadyRejectionMessage = recordBuildReadyRejection(err.key, err.reason);
+        buildReadyRejectionMessage = recordBuildReadyRejection(err.key, err.reason, err.pending);
         postPageStep("startup-error");
         return;
       }
@@ -7141,7 +7155,9 @@ export function initSandboxRuntimeModular(): void {
     ) {
       delete window.__hfStartupError;
     }
+    delete window.__hfBuildReadyRejection;
     buildReadyRejectionMessage = null;
+    unsettledBuildReadyKeys.clear();
     for (const cleanup of runtimeCleanupCallbacks.splice(0)) {
       try {
         cleanup();

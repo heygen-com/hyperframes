@@ -11,7 +11,8 @@ const stage = vi.hoisted(() => ({
   calls: [] as {
     screenshot: boolean;
     verify: ((session: unknown) => Promise<void>) | undefined;
-    prepare: unknown;
+    prepare: ((session: unknown, worker: unknown) => Promise<void>) | undefined;
+    landed?: (frame: { index: number; path: string }) => void;
   }[],
   run: undefined as
     | undefined
@@ -31,12 +32,14 @@ vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
     plan: { forceScreenshot: boolean };
     observedModes?: { frame: (mode: string) => void };
     verifyFirstSession?: (session: unknown) => Promise<void>;
-    prepareSession?: unknown;
+    prepareSession?: (session: unknown, worker: unknown) => Promise<void>;
+    onFrameLanded?: (frame: { index: number; path: string }) => void;
   }) => {
     stage.calls.push({
       screenshot: input.plan.forceScreenshot,
       verify: input.verifyFirstSession,
       prepare: input.prepareSession,
+      landed: input.onFrameLanded,
     });
     return stage.run?.(stage.calls.length, input) ?? Promise.reject(new Error("no stage"));
   },
@@ -163,6 +166,32 @@ it("a BeginFrame failure before the check retries the chunk in screenshot mode a
   // The screenshot attempt's capture passed, so the chunk went on to encode its (absent) frames.
   expect(outcome).toBeInstanceOf(Error);
   expect((outcome as Error).message).toContain("No frame files found");
+});
+
+it("a rejected setup is final for a multi-worker chunk only while none of its sessions has passed setup", async () => {
+  const rejected = async (): Promise<never> => {
+    throw Object.assign(new Error("setup rejected"), { code: "COMPOSITION_SETUP_REJECTED" });
+  };
+  const outcome = () => render().catch((thrown: unknown) => thrown);
+  stage.run = rejected;
+  expect(await outcome()).toMatchObject({ code: "COMPOSITION_SETUP_REJECTED" });
+
+  // Worker 0's session passed setup and found BeginFrame stalled; the screenshot pool then rejects setup.
+  probe.liveness = async () => false;
+  stage.calls = [];
+  stage.run = async (call) => {
+    if (call === 2) return rejected();
+    await stage.calls[0]?.prepare?.(firstWorkerSession, { workerId: 0, workerCount: 4 });
+    await stage.calls[0]?.verify?.(firstWorkerSession);
+    throw STOP;
+  };
+  expect(await outcome()).toMatchObject({ message: "setup rejected", code: undefined });
+  // A pool that landed a frame passed setup, so the pool the same capture stage starts after it is not the first.
+  stage.run = async () => {
+    stage.calls.at(-1)?.landed?.({ index: 0, path: "frame_000000.jpg" });
+    return rejected();
+  };
+  expect(await outcome()).toMatchObject({ message: "setup rejected", code: undefined });
 });
 
 const share = (width: number, fullSize: string[] = []) => ({
