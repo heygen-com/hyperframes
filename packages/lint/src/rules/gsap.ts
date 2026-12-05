@@ -17,10 +17,24 @@ interface LintParsedGsap {
     extras?: Record<string, unknown>;
     hasUnresolvedVars?: boolean;
     resolvedStart?: number;
+    unclampedStart?: number;
     /** True for an off-timeline `gsap.set(...)` (applied once at load). */
     global?: boolean;
   }>;
+  childrenBeforeZero?: Array<{
+    method: string;
+    child: string;
+    position: number | string;
+    start: number;
+  }>;
   timelineVar: string;
+}
+
+const BEFORE_ZERO_FIX =
+  'Start it at 0 or later: raise its position, or shorten a relative offset such as "-=0.5".';
+
+function beforeZeroShift(start: number): string {
+  return `GSAP then moves every other child of this timeline ${-start}s later so nothing starts before 0, so every authored time in the composition shifts.`;
 }
 
 // Use the acorn read parser: it resolves computed timelines (helpers, bounded
@@ -1745,6 +1759,49 @@ export const gsapRules: LintRule<LintContext>[] = [
             "`repeat: Math.max(0, Math.floor(totalDuration / singleCycleDuration) - 1)`.",
         snippet: truncateSnippet(snippet),
       });
+    }
+    return findings;
+  },
+
+  // gsap_negative_position
+  // GSAP delays every other child when one starts before 0, which resolvedStart clamps to 0.
+  async ({ scripts }) => {
+    const findings: HyperframeLintFinding[] = [];
+    const parseGsapScript = await loadParseGsapScript();
+    for (const script of scripts) {
+      if (!/gsap\.timeline/.test(script.content)) continue;
+      const parsed = parseGsapScript(script.content);
+      for (const anim of parsed.animations) {
+        const start = Number((anim.unclampedStart ?? 0).toFixed(3));
+        if (start >= 0) continue;
+        const relative = typeof anim.position === "string" ? ` (position "${anim.position}")` : "";
+        findings.push({
+          code: "gsap_negative_position",
+          severity: "error",
+          message: `A GSAP ${anim.method} on "${anim.targetSelector}" starts at ${start}s${relative}. ${beforeZeroShift(start)}`,
+          selector: anim.targetSelector,
+          fixHint: `${BEFORE_ZERO_FIX} To offset a looping tween's phase, change its from-value or duration, or call .progress() on the tween, instead of starting it before 0.`,
+          snippet: truncateSnippet(synthesizeWindowRaw(parsed.timelineVar, anim)),
+        });
+      }
+      for (const child of parsed.childrenBeforeZero ?? []) {
+        const start = Number(child.start.toFixed(3));
+        if (start >= 0) continue;
+        const name = child.child.length > 40 ? `${child.child.slice(0, 39)}…` : child.child;
+        const relative =
+          typeof child.position === "string" ? ` (position "${child.position}")` : "";
+        const position =
+          typeof child.position === "string" ? JSON.stringify(child.position) : child.position;
+        findings.push({
+          code: "gsap_negative_position",
+          severity: "error",
+          message: `A GSAP ${child.method}() of ${name} starts at ${start}s${relative}. ${beforeZeroShift(start)}`,
+          fixHint: BEFORE_ZERO_FIX,
+          snippet: truncateSnippet(
+            `${parsed.timelineVar}.${child.method}(${name}, ${child.method === "call" ? "…, " : ""}${position})`,
+          ),
+        });
+      }
     }
     return findings;
   },
