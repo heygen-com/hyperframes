@@ -17,6 +17,7 @@ import {
   parseEngineConfigSnapshot,
   resolveRestrictPageNetwork,
   resolveCaptureOverrides,
+  readCaptureOverrides,
 } from "./config.js";
 import type { EngineConfig } from "./config.js";
 import { isLowMemorySystem } from "./services/systemMemory.js";
@@ -1049,6 +1050,34 @@ describe("captureOverrides", () => {
     expect(resolveConfig({ captureOverrides: { cssEffects: true } }).captureOverrides).toEqual(
       expected,
     );
+  });
+
+  it("reads the capture-routing switches with the spellings their resolvers always took", () => {
+    const routing = (env: Record<string, string>) => {
+      const { deParallelRouter, captureParallelStream, segmentedCapture } =
+        readCaptureOverrides(env);
+      return [deParallelRouter, captureParallelStream, segmentedCapture];
+    };
+    for (const off of ["false", "FALSE", " 0 ", "off", "no"]) {
+      const env = {
+        HF_DE_PARALLEL_ROUTER: off,
+        HF_CAPTURE_PARALLEL_STREAM: off,
+        HF_SEGMENTED_CAPTURE: off,
+      };
+      expect(routing(env)).toEqual([false, false, false]);
+    }
+    const on = {
+      HF_DE_PARALLEL_ROUTER: "1",
+      HF_CAPTURE_PARALLEL_STREAM: "yes",
+      HF_SEGMENTED_CAPTURE: " TRUE ",
+    };
+    expect(routing(on)).toEqual([true, true, true]);
+    const other = {
+      HF_DE_PARALLEL_ROUTER: "",
+      HF_CAPTURE_PARALLEL_STREAM: "  ",
+      HF_SEGMENTED_CAPTURE: "1",
+    };
+    expect(routing(other)).toEqual([undefined, undefined, undefined]);
   });
 
   it("treats an empty switch as unset and keeps an explicit zero", () => {

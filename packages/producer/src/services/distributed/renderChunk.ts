@@ -612,7 +612,10 @@ export function resolvePresetForLockedEncoder<
 
 /** A chunk's engine config: the plan's locked capture decisions over this worker's own defaults and env. */
 export function chunkEngineConfig(
-  encoder: Pick<LockedRenderConfig, "forceScreenshot" | "windowsBeginFrame" | "captureOverrides">,
+  encoder: Pick<
+    LockedRenderConfig,
+    "forceScreenshot" | "windowsBeginFrame" | "useDrawElement" | "captureOverrides"
+  >,
   base: EngineConfig = resolveConfig(),
 ): EngineConfig {
   return {
@@ -625,6 +628,7 @@ export function chunkEngineConfig(
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
     // A plan written before every plan carried its switches keeps this worker's own.
+    ...(encoder.useDrawElement !== undefined && { useDrawElement: encoder.useDrawElement }),
     ...(encoder.captureOverrides && { captureOverrides: encoder.captureOverrides }),
   };
 }

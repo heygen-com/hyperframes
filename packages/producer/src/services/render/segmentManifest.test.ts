@@ -151,6 +151,19 @@ describe("computeSegmentPlanHash", () => {
     expect(key({ palette: { ...palette } })).toBe(key({ palette }));
   });
 
+  it("keys the capture-routing switches, which the config reads from the environment once", () => {
+    const plain = segmentCaptureConfig(resolveConfig(), {});
+    for (const [name, value] of [
+      ["HF_CAPTURE_PARALLEL_STREAM", "false"],
+      ["HF_DE_PARALLEL_ROUTER", "off"],
+      ["HF_DE_SHORT_MIN_FRAMES", "900"],
+    ]) {
+      vi.stubEnv(name!, value!);
+      expect(segmentCaptureConfig(resolveConfig(), {})).not.toBe(plain);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keys the drawElement root-props switch, which the config reads from the environment once", () => {
     vi.stubEnv("HF_FAST_CAPTURE_ROOT_PROPS", "false");
     const rootPropsOff = segmentCaptureConfig(resolveConfig(), {});
@@ -159,40 +172,64 @@ describe("computeSegmentPlanHash", () => {
   });
 
   it("reads no capture setting that can change pixels from the environment past the config's resolution", () => {
-    // Each of these is read where it is used and never changes a captured pixel.
-    const keepsPixels = new Set([
-      ...["HF_DEBUG_RENDER", "HF_DE_PAR_DEBUG", "HYPERFRAMES_DEBUG_GPU_PROBE", "KEEP_TEMP"],
-      ...["HF_CHROME_MEMORY_SAMPLE_MS", "HF_CHROME_MEMORY_SAMPLER", "HF_FAST_CAPTURE_AUTOALPHA"],
-      ...["HF_DE_FRAME_TIMEOUT_MS", "HF_DE_PARALLEL_PHASE_TIMEOUT_MS", "HF_DE_STALL_MS"],
-      ...["HF_DE_PARALLEL_STALL_MS", "PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS", "HF_DE_BATCH"],
-      ...["HF_DE_PARALLEL_STREAM", "HF_STATIC_DEDUP_VERIFY_PAGES", "HF_TAIL_PROBE_SLOTS"],
-      ...[
-        "HF_TRANSITION_RING_DEPTH",
-        "HDR_TRANSFER_CACHE_MAX_BYTES",
-        "HF_VIDEO_COVERAGE_THRESHOLD",
-      ],
-      ...[
-        "HDR_EXTRACTION_MAX_BYTES_ENV",
-        "FFMPEG_PATH_ENV",
-        "FFPROBE_PATH_ENV",
-        "OPERATOR_RANGES_ENV",
-      ],
-      ...[
-        "HF_DE_PARALLEL_MIN_FRAMES",
-        "HF_DE_PARALLEL_MIN_MEM_MB",
-        "HYPERFRAMES_COMPILE_TIMEOUT_MS",
-      ],
-      ...["HF_SHADER_POOL_TRACE", "PRODUCER_DEBUG_SEEK_DIAGNOSTICS", "HF_COMPILE_WORKER_ENTRY"],
-      ...[
-        "HF_SHADER_WORKER_ENTRY",
-        "PRODUCER_HEALTH_PORT",
-        "PRODUCER_RENDERS_DIR",
-        "npm_package_version",
-      ],
-      // A copy of the GSAP version the page names, and the runtime path the keyed config also holds.
-      ...["GSAP_VENDOR_DIR_ENV", "HYPERFRAMES_GSAP_BASE_URL", "PRODUCER_HYPERFRAME_MANIFEST_PATH"],
-      ...["WAYLAND_DISPLAY", "SystemRoot", "HYPERFRAMES_CLIENT", "name", "NO_PROXY", "no_proxy"],
-    ]);
+    // Every environment read past resolveConfig, with why it can't change a captured pixel. A new one fails here.
+    const readsPastResolution: Record<string, string> = {
+      HF_DEBUG_RENDER: "logging",
+      HF_DE_PAR_DEBUG: "logging",
+      HF_SHADER_POOL_TRACE: "logging",
+      PRODUCER_DEBUG_SEEK_DIAGNOSTICS: "logging",
+      HYPERFRAMES_DEBUG_GPU_PROBE: "logging",
+      npm_package_version: "logging",
+      HF_CHROME_MEMORY_SAMPLE_MS: "memory telemetry",
+      HF_CHROME_MEMORY_SAMPLER: "memory telemetry",
+      HF_FAST_CAPTURE_AUTOALPHA: "retired; only warns that it is ignored",
+      KEEP_TEMP: "keeps work files after the render",
+      HF_DE_FRAME_TIMEOUT_MS: "a time limit",
+      HF_DE_PARALLEL_PHASE_TIMEOUT_MS: "a time limit",
+      HF_DE_STALL_MS: "a time limit",
+      HF_DE_PARALLEL_STALL_MS: "a time limit",
+      PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS: "a time limit",
+      HYPERFRAMES_COMPILE_TIMEOUT_MS: "a time limit",
+      HF_DE_BATCH: "how many drawElement frames go in one batch",
+      HF_DE_PARALLEL_STREAM:
+        "how drawElement frames spread across workers; segments and chunks record their mode",
+      HF_DE_PARALLEL_MIN_FRAMES: "when to go parallel",
+      HF_DE_PARALLEL_MIN_MEM_MB: "when to go parallel",
+      HF_STATIC_DEDUP_VERIFY_PAGES: "how many pages check a static frame",
+      HF_TAIL_PROBE_SLOTS: "probe concurrency",
+      HF_TRANSITION_RING_DEPTH: "a buffer depth",
+      HDR_TRANSFER_CACHE_MAX_BYTES: "a cache size",
+      HDR_EXTRACTION_MAX_BYTES_ENV: "a cache size",
+      HF_VIDEO_COVERAGE_THRESHOLD: "when missing video frames are reported",
+      HF_VIDEO_EXTRACTION_FAILURE_MODE:
+        "whether a failed source fails the render; an extracted one is the same",
+      HF_VIDEO_EXTRACTION_MAX_RETRIES: "retries of a failed source",
+      HF_VIDEO_FRAME_WINDOW: "how many extracted frames stay in memory",
+      HF_SEGMENT_FRAMES: "keyed as segmentFrames in the plan hash",
+      HF_SEGMENT_BROWSER_RECYCLE: "when a segment gets a fresh browser",
+      PRODUCER_LINUX_NVDEC: "a hardware decoder, as VideoToolbox is on macOS",
+      CODEX_SANDBOX: "the host's sandbox, like the platform",
+      FFMPEG_PATH_ENV: "which binary runs",
+      FFPROBE_PATH_ENV: "which binary runs",
+      HF_COMPILE_WORKER_ENTRY: "where a worker's code loads from",
+      HF_SHADER_WORKER_ENTRY: "where a worker's code loads from",
+      GSAP_VENDOR_DIR_ENV: "a copy of the GSAP version the page names",
+      HYPERFRAMES_GSAP_BASE_URL: "a copy of the GSAP version the page names",
+      PRODUCER_HYPERFRAME_MANIFEST_PATH: "the runtime path the keyed config also holds",
+      HYPERFRAMES_CLIENT: "worker sizing in the desktop app",
+      PRODUCER_HEALTH_PORT: "a server port",
+      PRODUCER_RENDERS_DIR: "where outputs go",
+      OPERATOR_RANGES_ENV: "network policy",
+      NO_PROXY: "network proxy",
+      no_proxy: "network proxy",
+      WAYLAND_DISPLAY: "removed from Chrome's environment",
+      SystemRoot: "the Windows system folder child processes need",
+      HYPERFRAMES_MAX_DOWNLOAD_BYTES: "a download limit",
+      HYPERFRAMES_MIN_DOWNLOAD_BYTES_PER_SEC: "a download limit",
+      HYPERFRAMES_MAX_DOWNLOAD_MS: "a download limit",
+      HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES: "a download limit",
+      name: "integerFromEnv's own read; its callers are read here by name",
+    };
     const packages = join(import.meta.dirname, "..", "..", "..", "..");
     const sources = ["engine/src", "producer/src/services"].flatMap((dir) =>
       readdirSync(join(packages, dir), { recursive: true, encoding: "utf8" })
@@ -203,22 +240,23 @@ describe("computeSegmentPlanHash", () => {
         .map((file) => join(dir, file))
         .filter((file) => file !== join("engine/src", "config.ts")),
     );
-    const read = sources.flatMap((file) =>
-      [
-        ...readFileSync(join(packages, file), "utf8").matchAll(
-          /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b|(resolveCaptureOverrides)\(\s*\)/g,
-        ),
-      ]
+    const envRead =
+      /process\.env(?:\.(\w+)|\[\s*["'`]?(\w+)["'`]?\s*\])|\{([^{}]*)\}\s*=\s*process\.env\b|(resolveCaptureOverrides)\(\s*\)|\benv\??\.([A-Z][A-Z0-9_]{2,})\b|\benv\[\s*["'`]([A-Z]\w+)["'`]\s*\]|\b\w*(?:env|Env)\w*\(\s*["'`]([A-Z][A-Z0-9_]+)["'`]/g;
+    const reads = sources.flatMap((file) =>
+      [...readFileSync(join(packages, file), "utf8").matchAll(envRead)]
         .flatMap((match) =>
           match[3] === undefined
-            ? [match[1] ?? match[2] ?? `${match[4]}()`]
+            ? [match[1] ?? match[2] ?? match[5] ?? match[6] ?? match[7] ?? `${match[4]}()`]
             : match[3].split(",").map((part) => part.split(/[:=]/)[0]!.trim()),
         )
-        .filter((name) => name !== "" && !name.startsWith("..."))
-        .filter((name) => !name.startsWith("HF_TEST_") && !keepsPixels.has(name))
-        .map((name) => `${file}: ${name}`),
+        .filter((name) => name !== "" && !name.startsWith("...") && !name.startsWith("HF_TEST_"))
+        .map((name) => ({ file, name })),
     );
-    expect(read).toEqual([]);
+    expect(
+      reads.filter(({ name }) => !(name in readsPastResolution)).map((r) => `${r.file}: ${r.name}`),
+    ).toEqual([]);
+    const readNames = new Set(reads.map(({ name }) => name));
+    expect(Object.keys(readsPastResolution).filter((name) => !readNames.has(name))).toEqual([]);
   });
 
   it("does not collide across adjacent field boundaries", () => {

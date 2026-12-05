@@ -14,6 +14,7 @@ import {
   DrawElementCaptureError,
   executeParallelCapture,
   mergeWorkerFrames,
+  readCaptureOverrides,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "./htmlCompiler.js";
 
@@ -54,7 +55,7 @@ import {
   fallbackCaptureModeLabel,
   isRetryableEncoderDeath,
   scanElementTags,
-  envInt,
+  integerSwitch,
   isDeParallelRouterEnabled,
   mergeWorkerInitObservability,
   PROBE_READ_TIMEOUT_MS,
@@ -3457,24 +3458,17 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
     });
   });
 
-  describe("envInt", () => {
-    afterEach(() => {
-      delete process.env.HF_TEST_ENV_INT;
+  describe("the short-band thresholds", () => {
+    const minFrames = (raw: string | undefined) =>
+      integerSwitch(readCaptureOverrides({ HF_DE_SHORT_MIN_FRAMES: raw }).shortBandMinFrames, 250);
+
+    it("fall back when unset, empty, non-numeric or fractional: a typo must not disable a guard", () => {
+      for (const raw of [undefined, "", "lots", "1.5"]) expect(minFrames(raw)).toBe(250);
     });
 
-    it("falls back when unset, empty, or non-numeric — a typo must not disable a guard", () => {
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(2500);
-      process.env.HF_TEST_ENV_INT = "";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(2500);
-      process.env.HF_TEST_ENV_INT = "lots";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(2500);
-    });
-
-    it("reads an explicit value, including 0 as a real disable", () => {
-      process.env.HF_TEST_ENV_INT = "700";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(700);
-      process.env.HF_TEST_ENV_INT = "0";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(0);
+    it("read an explicit value, including 0 as a real disable", () => {
+      expect(minFrames("700")).toBe(700);
+      expect(minFrames("0")).toBe(0);
     });
   });
 
@@ -3514,11 +3508,16 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
   });
 
   it("is off unless HF_DE_SINGLE_MIN_FRAMES sets a floor", () => {
-    expect(resolveDeSingleMinFrames({})).toBe(0);
-    expect(resolveDeSingleMinFrames({ HF_DE_SINGLE_MIN_FRAMES: "" })).toBe(0);
-    expect(resolveDeSingleMinFrames({ HF_DE_SINGLE_MIN_FRAMES: "900" })).toBe(900);
+    expect(resolveDeSingleMinFrames(readCaptureOverrides({}))).toBe(0);
+    expect(resolveDeSingleMinFrames(readCaptureOverrides({ HF_DE_SINGLE_MIN_FRAMES: "" }))).toBe(0);
+    expect(resolveDeSingleMinFrames(readCaptureOverrides({ HF_DE_SINGLE_MIN_FRAMES: "900" }))).toBe(
+      900,
+    );
     expect(
-      shouldPreferSingleWorkerDrawElement({ ...eligible, minFrames: resolveDeSingleMinFrames({}) }),
+      shouldPreferSingleWorkerDrawElement({
+        ...eligible,
+        minFrames: resolveDeSingleMinFrames(readCaptureOverrides({})),
+      }),
     ).toBe(false);
   });
 
@@ -3624,22 +3623,32 @@ describe("resolveInversionRetryPlan (self-verify retry rollback)", () => {
 
 describe("isDeParallelRouterEnabled (kill switch parsing)", () => {
   it("defaults ON when unset or set-but-empty", () => {
-    expect(isDeParallelRouterEnabled({})).toBe(true);
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "" })).toBe(true);
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "   " })).toBe(true);
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({}))).toBe(true);
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "" }))).toBe(
+      true,
+    );
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "   " }))).toBe(
+      true,
+    );
   });
 
   it("honours every conventional spelling of off — an opt-out must never fail OPEN", () => {
     // A naive `!== "false"` would enable the router for all of these, handing
     // 3-worker parallel DE to a user who explicitly asked for none.
     for (const v of ["false", "FALSE", "False", "0", "off", "OFF", "no", "No", " false "]) {
-      expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: v })).toBe(false);
+      expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: v }))).toBe(
+        false,
+      );
     }
   });
 
   it("treats any other value as enabled", () => {
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "true" })).toBe(true);
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "1" })).toBe(true);
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "true" }))).toBe(
+      true,
+    );
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "1" }))).toBe(
+      true,
+    );
   });
 });
 
@@ -4138,9 +4147,17 @@ describe("resolveParallelCaptureMode", () => {
   });
 });
 
+/** shouldSegmentCapture with switches read from `env` the way resolution reads them. */
+const segment = ({
+  env,
+  ...rest
+}: Omit<Parameters<typeof shouldSegmentCapture>[0], "overrides"> & {
+  env: Record<string, string | undefined>;
+}) => shouldSegmentCapture({ ...rest, overrides: readCaptureOverrides(env) });
+
 describe("shouldWindowVideoFrames", () => {
   const segmentsAt = (env: Record<string, string | undefined>, outputFormat: string) =>
-    shouldSegmentCapture({
+    segment({
       env: { HF_SEGMENTED_CAPTURE: "true", ...env },
       durationSeconds: 900,
       outputFormat,
@@ -4177,21 +4194,21 @@ describe("shouldSegmentCapture", () => {
   it("does not route on duration until the soak flip", () => {
     // The threshold ships disabled: the release that introduces the route
     // must not also change which route every long render takes.
-    expect(shouldSegmentCapture(base)).toBe(false);
-    expect(shouldSegmentCapture({ ...base, durationSeconds: 36_000 })).toBe(false);
+    expect(segment(base)).toBe(false);
+    expect(segment({ ...base, durationSeconds: 36_000 })).toBe(false);
   });
 
   it("routes long mp4/mov renders once a threshold is set", () => {
     const env = { HF_SEGMENTED_MIN_SECONDS: String(SEGMENTED_MIN_SECONDS_AFTER_SOAK) };
-    expect(shouldSegmentCapture({ ...base, env })).toBe(true);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "mov" })).toBe(true);
-    expect(shouldSegmentCapture({ ...base, env, durationSeconds: 599 })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, durationSeconds: 600 })).toBe(true);
+    expect(segment({ ...base, env })).toBe(true);
+    expect(segment({ ...base, env, outputFormat: "mov" })).toBe(true);
+    expect(segment({ ...base, env, durationSeconds: 599 })).toBe(false);
+    expect(segment({ ...base, env, durationSeconds: 600 })).toBe(true);
   });
 
   it("is forced at any duration by the explicit opt-in", () => {
     expect(
-      shouldSegmentCapture({
+      segment({
         ...base,
         durationSeconds: 5,
         env: { HF_SEGMENTED_CAPTURE: "true" },
@@ -4201,19 +4218,17 @@ describe("shouldSegmentCapture", () => {
 
   it("honours the kill switch and the exclusions", () => {
     const env = { HF_SEGMENTED_MIN_SECONDS: "60" };
-    expect(shouldSegmentCapture({ ...base, env: { ...env, HF_SEGMENTED_CAPTURE: "false" } })).toBe(
-      false,
-    );
+    expect(segment({ ...base, env: { ...env, HF_SEGMENTED_CAPTURE: "false" } })).toBe(false);
     // The kill switch beats the force flag's other spellings too.
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_CAPTURE: "off" } })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "webm" })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "png-sequence" })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "hls" })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, layeredOrEffectRoute: true })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, streamingOk: false })).toBe(false);
+    expect(segment({ ...base, env: { HF_SEGMENTED_CAPTURE: "off" } })).toBe(false);
+    expect(segment({ ...base, env, outputFormat: "webm" })).toBe(false);
+    expect(segment({ ...base, env, outputFormat: "png-sequence" })).toBe(false);
+    expect(segment({ ...base, env, outputFormat: "hls" })).toBe(false);
+    expect(segment({ ...base, env, layeredOrEffectRoute: true })).toBe(false);
+    expect(segment({ ...base, env, streamingOk: false })).toBe(false);
     // Even the explicit force cannot route an excluded output.
     expect(
-      shouldSegmentCapture({
+      segment({
         ...base,
         env: { HF_SEGMENTED_CAPTURE: "true" },
         outputFormat: "webm",
@@ -4222,47 +4237,63 @@ describe("shouldSegmentCapture", () => {
   });
 
   it("ignores an unparseable threshold rather than routing on it", () => {
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "soon" } })).toBe(
-      false,
-    );
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "-5" } })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "0" } })).toBe(true);
+    expect(segment({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "soon" } })).toBe(false);
+    expect(segment({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "-5" } })).toBe(false);
+    expect(segment({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "0" } })).toBe(true);
   });
 });
 
 describe("isCaptureParallelStreamRouterEnabled", () => {
   it("is on by default only where capture will run BeginFrame", () => {
-    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe", "linux")).toBe(true);
+    expect(
+      isCaptureParallelStreamRouterEnabled(readCaptureOverrides({}), "beginframe", "linux"),
+    ).toBe(true);
     // The default was measured on Linux; a Windows BeginFrame launch can still fall back after routing.
-    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe", "win32")).toBe(false);
+    expect(
+      isCaptureParallelStreamRouterEnabled(readCaptureOverrides({}), "beginframe", "win32"),
+    ).toBe(false);
     expect(
       isCaptureParallelStreamRouterEnabled(
-        { HF_CAPTURE_PARALLEL_STREAM: "true" },
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" }),
         "beginframe",
         "win32",
       ),
     ).toBe(true);
     // macOS/Windows screenshot capture stays opt-in: its opt-in cohort runs a
     // 5.5% error rate against a ~1.1% baseline (stall watchdog / EPIPE class).
-    expect(isCaptureParallelStreamRouterEnabled({}, "screenshot")).toBe(false);
+    expect(isCaptureParallelStreamRouterEnabled(readCaptureOverrides({}), "screenshot")).toBe(
+      false,
+    );
     expect(
-      isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: "" }, "screenshot"),
+      isCaptureParallelStreamRouterEnabled(
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "" }),
+        "screenshot",
+      ),
     ).toBe(false);
   });
 
   it("honours the explicit opt-in for either mode", () => {
     expect(
-      isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: "true" }, "screenshot"),
+      isCaptureParallelStreamRouterEnabled(
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" }),
+        "screenshot",
+      ),
     ).toBe(true);
     expect(
-      isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: " TRUE " }, "screenshot"),
+      isCaptureParallelStreamRouterEnabled(
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: " TRUE " }),
+        "screenshot",
+      ),
     ).toBe(true);
   });
 
   it("honours the kill switch, using the same off-spellings as the DE router", () => {
     for (const off of ["false", "FALSE", "0", "off", "no"]) {
       expect(
-        isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: off }, "beginframe"),
+        isCaptureParallelStreamRouterEnabled(
+          readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: off }),
+          "beginframe",
+        ),
       ).toBe(false);
     }
   });
@@ -4319,7 +4350,8 @@ describe("calibrationCaptureConfig", () => {
 
   it("keeps drawElement when parallel drawElement was opted into", () => {
     const cfg = drawElementCfg();
-    expect(calibrationCaptureConfig(cfg, { PRODUCER_EXPERIMENTAL_FAST_CAPTURE: "true" })).toBe(cfg);
+    const optedIn = { ...cfg, captureOverrides: { drawElementOptIn: true } };
+    expect(calibrationCaptureConfig(optedIn, {})).toBe(optedIn);
     expect(calibrationCaptureConfig(cfg, { HF_DE_PARALLEL_STREAM: "true" })).toBe(cfg);
   });
 });
