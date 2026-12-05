@@ -88,6 +88,15 @@ function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
   return root instanceof ShadowRoot ? root.host : null;
 }
 
+// A reload's player is out of clicks and focus, and never raises its loading card: nobody sees it,
+// yet a card raised while hidden must fade out after the stage shows before the reload can swap in.
+function markShadowPlayer(iframe: HTMLIFrameElement, shadow: boolean) {
+  const player = hyperframesPlayerOf(iframe);
+  player?.toggleAttribute("inert", shadow);
+  if (shadow) player?.setAttribute("assets-loading-ui", "none");
+  else player?.removeAttribute("assets-loading-ui");
+}
+
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
@@ -327,7 +336,7 @@ export function useShadowPreviewReload({
       // The store takes the new document's timeline only now that it is the one on screen, and reads it there.
       const retired = iframeRef.current;
       iframeRef.current = shadow;
-      hyperframesPlayerOf(shadow)?.toggleAttribute("inert", false);
+      markShadowPlayer(shadow, false);
       pending.commit();
       shadowIframeRef.current = null;
       attachIframeShortcutListeners();
@@ -456,7 +465,7 @@ export function useShadowPreviewReload({
   const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null) => {
     shadowIframeRef.current = node;
     if (node) noteFrameAdded(node);
-    if (node) hyperframesPlayerOf(node)?.toggleAttribute("inert", true);
+    if (node) markShadowPlayer(node, true);
     const gen = budgetGenRef.current;
     if (!node || !shadowFrameLeftPageRef.current || gen == null || gen !== shadowGenRef.current)
       return;
