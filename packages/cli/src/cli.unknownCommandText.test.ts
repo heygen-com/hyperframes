@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, expect, it } from "vitest";
+import { format } from "node:util";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { mockTelemetry } from "./cliDispatchTestUtils.js";
 
 const cliEntry = join(dirname(fileURLToPath(import.meta.url)), "cli.ts");
 const home = mkdtempSync(join(tmpdir(), "hf-unknown-command-"));
@@ -15,12 +17,63 @@ interface Run {
   stderr: string;
 }
 
-function runCli(args: string[], cwd = home): Promise<Run> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("bun", ["run", cliEntry, ...args], {
-      cwd,
+const originalArgv = [...process.argv];
+const originalExitCode = process.exitCode;
+const eventNames = ["exit", "uncaughtException", "unhandledRejection"] as const;
+const listeners = eventNames.map((event) => [event, process.listeners(event)] as const);
+async function resetCli() {
+  await vi.dynamicImportSettled();
+  process.argv = [...originalArgv];
+  process.exitCode = originalExitCode;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.resetModules();
+  for (const [event, original] of listeners) {
+    for (const listener of process.listeners(event)) {
+      if (!original.includes(listener)) process.removeListener(event, listener);
+    }
+  }
+}
+afterEach(resetCli);
+
+/** Runs the CLI's real dispatch in this process: a new CLI start per case timed out on Windows runners. */
+async function runCli(args: string[], cwd = home): Promise<Run> {
+  await resetCli();
+  const out = { stdout: "", stderr: "" };
+  const into = (key: keyof typeof out) => (chunk: unknown) => ((out[key] += String(chunk)), true);
+  const line =
+    (key: keyof typeof out) =>
+    (...parts: unknown[]) =>
+      void (out[key] += `${format(...parts)}\n`);
+  let code: number | undefined;
+  vi.spyOn(process, "exit").mockImplementation(((exit?: number) => {
+    code ??= exit ?? 0;
+  }) as never);
+  vi.spyOn(process.stdout, "write").mockImplementation(into("stdout") as never);
+  vi.spyOn(process.stderr, "write").mockImplementation(into("stderr") as never);
+  vi.spyOn(console, "log").mockImplementation(line("stdout"));
+  vi.spyOn(console, "error").mockImplementation(line("stderr"));
+  vi.spyOn(console, "warn").mockImplementation(line("stderr"));
+  vi.spyOn(process, "cwd").mockReturnValue(cwd);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  vi.stubEnv("CI", "1");
+  mockTelemetry();
+  process.argv = ["node", "cli.ts", ...args];
+  await import("./cli.js");
+  await vi.dynamicImportSettled();
+  return { code: code ?? Number(process.exitCode ?? 0), ...out };
+}
+
+// The first load of the CLI's module graph is slow on a cold Windows runner; pay it here, not in a test.
+beforeAll(() => runCli(["ren"]), 120_000);
+
+it("shows control characters in an unknown command word as visible text from a real CLI start", async () => {
+  const run = await new Promise<Run>((resolve, reject) => {
+    const child = spawn("bun", ["run", cliEntry, "ren\u001b[2Jdr\u202e"], {
+      cwd: home,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
+      timeout: 120_000,
       env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CI: "1" },
     });
     let stdout = "";
@@ -30,15 +83,17 @@ function runCli(args: string[], cwd = home): Promise<Run> {
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
-}
+  expect(run.stderr).toContain("Unknown command: ren\\x1b[2Jdr\\u202e\n");
+  expect(run.code).toBe(2);
+  expect(run.stderr).not.toContain("\u001b");
+  expect(run.stderr).not.toContain("\u202e");
+}, 180_000);
 
 it("shows control characters in an unknown command word as visible text", async () => {
-  const [word, file, json, lines] = await Promise.all([
-    runCli(["ren\u001b[2Jdr\u202e"]),
-    runCli(["cloud", "a\u001b[2Jb.html"]),
-    runCli(["cloud", "a\u001b[2Jb.html", "--json"]),
-    runCli(["cloud", "a\nError: b.html"]),
-  ]);
+  const word = await runCli(["ren\u001b[2Jdr\u202e"]);
+  const file = await runCli(["cloud", "a\u001b[2Jb.html"]);
+  const json = await runCli(["cloud", "a\u001b[2Jb.html", "--json"]);
+  const lines = await runCli(["cloud", "a\nError: b.html"]);
   expect(word.stderr).toContain("Unknown command: ren\\x1b[2Jdr\\u202e\n");
   expect(file.stderr).toContain("'a\\x1b[2Jb.html' ");
   for (const run of [word, file]) {
@@ -86,10 +141,8 @@ it("keeps a flag value that looks like the next option on one line", async () =>
 }, 60_000);
 
 it("shows control characters in an extra argument as visible text", async () => {
-  const [text, json] = await Promise.all([
-    runCli(["info", ".", "x\u001b[2Jy\nError: z"]),
-    runCli(["info", ".", "x\u001b[2Jy", "--json"]),
-  ]);
+  const text = await runCli(["info", ".", "x\u001b[2Jy\nError: z"]);
+  const json = await runCli(["info", ".", "x\u001b[2Jy", "--json"]);
   expect(text.stderr).toContain("hyperframes info: x\\x1b[2Jy\\x0aError: z\nUsage: ");
   expect(text.stderr).not.toContain("\u001b");
   expect(startsALine(text, "Error:")).toEqual([]);

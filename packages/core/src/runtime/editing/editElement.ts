@@ -3,7 +3,7 @@
 import { EDITING_ELEMENT_HANDLE, type EditingElementHandle } from "../editingElement";
 import { elementForHandle } from "../editingHandles";
 import { isStylableElement, type StylableElement } from "../domRealm";
-import { DATA_ATTRIBUTE, holdsOnlyTextMarkup, MAX_EDIT_VALUE } from "./textMarkup";
+import { DATA_ATTRIBUTE, holdsOnlyTextMarkup, MAX_EDIT_VALUE, MAX_TEXT_MARKUP } from "./textMarkup";
 
 export type ElementEditEntry = [name: string, value: string | null];
 export type StyleEditEntry = [name: string, value: string | null, priority?: "important"];
@@ -29,7 +29,7 @@ const MEDIA_TAGS = new Set(["img", "video", "audio"]);
 
 const isAttributeName = (name: string) => DATA_ATTRIBUTE.test(name) || PANEL_ATTRIBUTES.has(name);
 export function isTextMarkup(html: string): boolean {
-  if (html.length > MAX_EDIT_VALUE) return false;
+  if (html.length > MAX_TEXT_MARKUP) return false;
   const holder = document.createElement("template");
   holder.innerHTML = html;
   return holdsOnlyTextMarkup(holder.content);
@@ -61,7 +61,7 @@ const EDIT_KEYS = new Set([
 ]);
 
 const isOptionalMarkup = (value: unknown): value is string | undefined =>
-  value === undefined || (typeof value === "string" && value.length <= MAX_EDIT_VALUE);
+  value === undefined || (typeof value === "string" && value.length <= MAX_TEXT_MARKUP);
 const markupFieldsOk = (html: unknown, expect: unknown) =>
   isOptionalMarkup(html) &&
   isOptionalMarkup(expect) &&

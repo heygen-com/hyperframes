@@ -115,6 +115,7 @@ import {
 } from "../telemetry/renderCpu.js";
 import { bytesToMb } from "../telemetry/system.js";
 import { VERSION } from "../version.js";
+import { hyperframesConfigDir } from "../utils/configDir.js";
 import {
   afterCleanRender,
   afterRevert,
@@ -154,6 +155,7 @@ import {
   runPostRenderStepAsync,
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
+import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
 import { recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
@@ -286,12 +288,11 @@ export default defineCommand({
     start: {
       type: "string",
       description:
-        "Render from this second of the film (MP4). The clip starts at 0 and carries the audio of the span.",
+        "Render from this second of the film. The clip starts at 0 and carries the audio of that part.",
     },
     end: {
       type: "string",
-      description:
-        "Render up to this second of the film (default: the end). Needs MP4, a whole frame rate of 24, 25, 30 or 60, and SDR.",
+      description: "Render up to this second of the film (default: the end).",
     },
     "video-bitrate": {
       type: "string",
@@ -418,7 +419,7 @@ export default defineCommand({
     resolution: {
       type: "string",
       description:
-        "Output resolution preset: landscape (1920x1080), portrait (1080x1920), landscape-4k (3840x2160), portrait-4k (2160x3840), square (1080x1080), square-4k (2160x2160), landscape-1440p (2560x1440), portrait-1440p (1440x2560), square-1440p (1440x1440). Aliases: 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square. The composition is unchanged — Chrome renders at higher DPR (deviceScaleFactor) so the captured screenshot lands at the requested dimensions. Aspect ratio must match the composition; upscaling requires an integer multiple. Not yet supported with --hdr.",
+        "Output resolution preset: landscape (1920x1080), portrait (1080x1920), landscape-4k (3840x2160), portrait-4k (2160x3840), square (1080x1080), square-4k (2160x2160), landscape-1440p (2560x1440), portrait-1440p (1440x2560), square-1440p (1440x1440). Aliases: 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square. The composition is unchanged — Chrome renders at higher DPR (deviceScaleFactor) so the captured screenshot lands at the requested dimensions. Aspect ratio must match the composition; any scale works (1080p to 1440p is 4/3). Not yet supported with --hdr.",
     },
     "page-side-compositing": {
       type: "boolean",
@@ -1215,13 +1216,17 @@ async function executeLocalRender(
 
   const startTime = Date.now();
   const cpu = startRenderCpuSampler();
+  requestTraceLogs({ debug: options.debug });
   const logger = createRenderTelemetryLogger(
-    producer.createConsoleLogger?.(options.debug ? "debug" : options.quiet ? "warn" : "info") ??
-      createNoopProducerLogger(),
+    producer.createConsoleLogger?.(renderLogLevel(options)) ?? createNoopProducerLogger(),
   );
 
   const engineConfig = producer.resolveConfig({
     browserGpuMode: options.browserGpuMode ?? "software",
+    ...(options.browserGpuMode === "auto" && {
+      gpuChoiceFile: hyperframesConfigDir("gpu-choice.json"),
+      hyperframesVersion: VERSION,
+    }),
     // Local auto opts out of the software-GPU screenshot clamp, and a BeginFrame that draws no first frame
     // retries by screenshot. Docker and --no-browser-gpu request software; --resolution supersamples via screenshot.
     ...(options.browserGpuMode === "auto" &&
@@ -1269,26 +1274,9 @@ async function executeLocalRender(
       resumeSegments: options.resumeSegments,
       keepSegments: options.keepSegments,
       strictness: options.bestEffort === false ? "strict" : "best-effort",
-      // plan() takes the film's own size; these only satisfy the request shape.
-      distributed: options.range ? { width: 1920, height: 1080 } : undefined,
+      range: options.range,
     },
   });
-  if (options.range) {
-    return renderRange({
-      producer,
-      request,
-      range: options.range,
-      projectDir,
-      outputPath,
-      options,
-      logger,
-      startTime,
-      cpu,
-      signal: cancellation.signal,
-      allowOutsideProjectAssets,
-      includeOutsideScripts,
-    });
-  }
   const job = producer.createRenderJob(
     producer.renderConfigFromRequest(request, {
       logger,
@@ -1401,64 +1389,6 @@ async function executeLocalRender(
   };
 }
 
-async function renderRange(input: {
-  producer: Awaited<ReturnType<typeof loadProducer>>;
-  request: ReturnType<Awaited<ReturnType<typeof loadProducer>>["createRenderRequest"]>;
-  range: RenderRange;
-  projectDir: string;
-  outputPath: string;
-  options: RenderOptions;
-  logger: ProducerLogger;
-  startTime: number;
-  cpu: RenderCpuSampler;
-  signal: AbortSignal;
-  allowOutsideProjectAssets: boolean;
-  includeOutsideScripts: boolean;
-}): Promise<SingleRenderResult> {
-  const { producer, options } = input;
-  let framesEncoded = 0;
-  let reference = producer.referenceBackgroundResult(undefined);
-  try {
-    const config = producer.distributedConfigFromRequest(input.request, {
-      logger: input.logger,
-      abortSignal: input.signal,
-    });
-    const spanResult = await producer.renderSpan(
-      input.projectDir,
-      config,
-      input.range,
-      input.outputPath,
-      {
-        allowOutsideProjectAssets: input.allowOutsideProjectAssets,
-        includeOutsideScripts: input.includeOutsideScripts,
-      },
-    );
-    framesEncoded = spanResult.framesEncoded;
-    reference = producer.referenceBackgroundResult(spanResult[producer.REFERENCE_BACKGROUND_FIELD]);
-  } catch (error: unknown) {
-    handleRenderError(error, options, input.startTime, input.cpu, false, "");
-  }
-  if (!options.embedded) markRenderSucceeded();
-  const elapsed = Date.now() - input.startTime;
-  input.cpu.stop();
-  printRenderComplete({
-    outputPath: input.outputPath,
-    projectDir: input.projectDir,
-    desktopHint: wantsDesktopHint(options),
-    elapsedMs: elapsed,
-    quiet: options.quiet,
-    format: options.format,
-  });
-  if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
-  return {
-    renderTimeMs: elapsed,
-    ...reference,
-    durationMs: Math.round((framesEncoded / fpsToNumber(options.fps)) * 1000),
-    outcome: "completed",
-    warnings: [],
-  };
-}
-
 function getMemorySnapshot() {
   return {
     peakMemoryMb: bytesToMb(process.memoryUsage.rss()),
@@ -1555,7 +1485,7 @@ function createRenderTelemetryLogger(base: ProducerLogger): ProducerLogger {
       trackRenderTraceFromLog(message, meta);
     },
     info(message, meta) {
-      base.info(message, meta);
+      if (renderInfoLineShown(message)) base.info(message, meta);
       trackRenderTraceFromLog(message, meta);
     },
     debug(message, meta) {
@@ -2211,6 +2141,15 @@ export function wantsDesktopHint(options: Pick<RenderOptions, "desktopHint">): b
   return options.desktopHint !== false;
 }
 
+/** Length of what was rendered: the --start/--end range when one was given, not the whole film. */
+export function renderedDurationSeconds(
+  perf: Pick<RenderPerfSummary, "totalFrames" | "fps" | "compositionDurationSeconds">,
+): number {
+  return perf.fps > 0 && perf.totalFrames > 0
+    ? perf.totalFrames / perf.fps
+    : perf.compositionDurationSeconds;
+}
+
 function printRenderComplete(input: {
   outputPath: string;
   projectDir: string;
@@ -2227,7 +2166,7 @@ function printRenderComplete(input: {
   const { fileSize, isDirectory } = readOutputFootprint(outputPath);
   const detail = formatRenderSummaryDetail({
     elapsedMs,
-    outputDurationSeconds: perf?.compositionDurationSeconds,
+    outputDurationSeconds: perf ? renderedDurationSeconds(perf) : undefined,
     isDirectory,
     frameCount: perf?.totalFrames,
     playlistDirectory: input.format === "hls",

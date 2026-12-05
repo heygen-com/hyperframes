@@ -6,7 +6,7 @@ import {
   saveServerRewriteWithHistory,
   type DomEditCommitBaseParams,
 } from "../utils/studioFileHistory";
-import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import { createStudioSaveHttpError, toastFailure } from "../utils/studioSaveDiagnostics";
 import {
   buildDomEditPatchTarget,
   readHfId,
@@ -211,7 +211,7 @@ export function useElementLifecycleOps({
         return { ok: true } as const;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to delete element";
-        showToast(message);
+        showToast(message, undefined, toastFailure("delete", error));
         // The toast is what tells the human. The returned outcome is what tells
         // a caller that has no screen to read.
         return domEditCommitDeclined("persist-failed");
@@ -372,7 +372,7 @@ export function useElementLifecycleOps({
             usePlayerStore.getState().bumpZEditVersion();
           };
           // Resolves once every source-file batch is persisted so a same-file timing write
-          // can be ordered after it (see applyTimelineStackingReorder callers).
+          // can be ordered after it.
           //
           // skipReload: the live iframe DOM and the player store already hold the
           // final z state (applied synchronously above), and the persisted patch is

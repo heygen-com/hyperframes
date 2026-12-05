@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from "no
 import { basename, dirname, join, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
-import { mediaInputFormatArgs } from "@hyperframes/parsers/ff-binaries";
+import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { recordFolder } from "../utils/projectRecords.js";
@@ -56,19 +56,25 @@ export function sumOf(terms: string[]): string {
   return `(${sumOf(terms.slice(0, half))})+(${sumOf(terms.slice(half))})`;
 }
 
+const STDERR_KEPT_OFF_THE_JSON_OUTPUT: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
+
 /** Runs ffmpeg and returns its stdout; `input` is piped to stdin. */
 export function runFfmpeg(args: string[], input?: Buffer, cwd?: string, timeout?: number): Buffer {
   return execFileSync(ffmpegBin(), [...FFMPEG_QUIET, ...args], {
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
+    stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT,
     ...(input ? { input } : {}),
     ...(cwd ? { cwd } : {}),
     ...(timeout ? { timeout } : {}),
   });
 }
 
-export function ffmpegInput(path: string): string[] {
-  return [...mediaInputFormatArgs(ffmpegBin(), path), "-i", path];
+export const guardedCwd = (info: VideoInfo): string | undefined =>
+  info.guarded ? ffmpegWorkingDir() : undefined;
+
+export function ffmpegInput(path: string, { playlists = false } = {}): string[] {
+  return [...mediaInputArgs(ffmpegBin(), path, { playlists }), "-i", path];
 }
 
 export function ffmpegToFile(args: string[], out: string, input?: Buffer): string {
@@ -140,7 +146,7 @@ export function probeSeconds(path: string): number {
     [
       "-v",
       "error",
-      ...mediaInputFormatArgs(bin, path),
+      ...mediaInputArgs(bin, path),
       "-show_entries",
       "format=duration",
       "-of",
@@ -148,9 +154,33 @@ export function probeSeconds(path: string): number {
       "--",
       path,
     ],
-    { maxBuffer: MAX_BUFFER, windowsHide: true },
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT },
   ).toString();
   return Number(text) || 0;
+}
+
+/** The kind of each stream in a file, in order: video, audio, subtitle, data, attachment. */
+export function streamTypes(path: string): string[] {
+  const bin = ffprobeBin();
+  return execFileSync(
+    bin,
+    [
+      "-v",
+      "error",
+      ...mediaInputArgs(bin, path),
+      "-show_entries",
+      "stream=codec_type",
+      "-of",
+      "csv=p=0",
+      "--",
+      path,
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  )
+    .toString()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 /**
@@ -217,9 +247,10 @@ function startsWithMp4Header(path: string): boolean {
 /** Size (as displayed, rotation applied), clock and sound of a video; `guarded` for a file a composition names. */
 // fallow-ignore-next-line complexity
 export function probeVideo(path: string, { guarded = false } = {}): VideoInfo {
+  if (guarded) path = resolve(path);
   if (!existsSync(path)) throw new Fix(`no file at ${path}`, missingFileFix(path));
   const bin = ffprobeBin();
-  const formats = mediaInputFormatArgs(bin, path);
+  const formats = mediaInputArgs(bin, path, { playlists: guarded });
   let json: { streams?: ProbeStream[]; format?: { duration?: string } };
   try {
     json = JSON.parse(
@@ -230,7 +261,7 @@ export function probeVideo(path: string, { guarded = false } = {}): VideoInfo {
           maxBuffer: MAX_BUFFER,
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
-          ...(guarded ? { timeout: GUARDED_RUN_MS } : {}),
+          ...(guarded ? { timeout: GUARDED_RUN_MS, cwd: ffmpegWorkingDir() } : {}),
         },
       ).toString(),
     );

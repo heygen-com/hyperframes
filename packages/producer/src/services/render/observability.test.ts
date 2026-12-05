@@ -287,6 +287,94 @@ describe("RenderObservabilityRecorder", () => {
     });
   });
 
+  // fails without the fix: once a stall had been forgiven by progress, a later error was reported as that stall.
+  it("reports a stage's own error as itself once frames landed again after a stall", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-stall-forgiven",
+    });
+    let frames = 0;
+    let fail: (error: Error) => void = () => {};
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        openAttempt();
+        return new Promise<void>((_, reject) => (fail = reject));
+      },
+      { stall: { progress: () => frames, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(12_000);
+    frames = 1;
+    await vi.advanceTimersByTimeAsync(5_000);
+    fail(new Error("frame 13 is blank"));
+    expect(((await caught) as Error).message).toBe("frame 13 is blank");
+    vi.useRealTimers();
+  });
+
+  // fails without the fix: after one stall and fresh progress, the next quiet window failed the stage outright.
+  it("gives a stage whose frames landed again after a stall its full two windows once more", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-stall-second-chance",
+    });
+    let frames = 0;
+    let outcome: unknown = "pending";
+    observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        openAttempt();
+        return new Promise<void>(() => {});
+      },
+      { stall: { progress: () => frames, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    ).catch((error: unknown) => (outcome = error));
+    await vi.advanceTimersByTimeAsync(12_000);
+    frames = 1;
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(outcome).toBe("pending");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(outcome).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+    vi.useRealTimers();
+  });
+
+  // fails without the fix: a capture that answered after its stage had failed opened a fresh attempt.
+  it("gives an attempt opened after the stage stalled out an already aborted signal", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-late-attempt",
+    });
+    let open: ((parent?: AbortSignal) => AbortSignal) | undefined;
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        open = openAttempt;
+        openAttempt();
+        return new Promise<void>(() => {});
+      },
+      { stall: { progress: () => 0, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(25_000);
+    const error = await caught;
+    expect(error).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+    const late = open?.();
+    expect(late?.aborted).toBe(true);
+    expect(late?.reason).toBe(error);
+    vi.useRealTimers();
+  });
+
   it("tells the stall rule each time a capture attempt opens", async () => {
     const recorder = new RenderObservabilityRecorder({
       pipelineStartMs: Date.now(),

@@ -26,7 +26,8 @@ import { relative, resolve } from "node:path";
 import { CliUsageError, finishCommand } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { isUnattended } from "../utils/attendedTerminal.js";
-import { runAdd } from "./add.js";
+import { privateCacheProblem } from "../utils/privateCacheFolder.js";
+import { fromReceivedRegistry, printInstalledHeader, printSnippet, runAdd } from "./add.js";
 import { hasNoSearchableTokens, searchByWords } from "../registry/localSearch.js";
 import {
   assumeLocalModelConsent,
@@ -58,6 +59,9 @@ const ON_DEVICE_SETUP_COMMAND = "hyperframes catalog --on-device";
  * Warnings are returned as well as printed so `--json` can carry the same
  * reasons the terminal shows.
  */
+const fetchRegistryVectors = (registry: string, publicOnly: boolean, expectedRevision?: string) =>
+  publicOnly ? Promise.resolve(false) : fetchLocalVectors(registry, { expectedRevision });
+
 // a consent gate: each branch is a distinct reason the tier cannot run, and each has to be reported separately
 // fallow-ignore-next-line complexity
 async function prepareOnDeviceTier(opts: {
@@ -67,6 +71,7 @@ async function prepareOnDeviceTier(opts: {
   /** Only an explicit --on-device installs the runtime; a plain search never waits on it. */
   installRuntime: boolean;
   registry: string;
+  publicOnly: boolean;
   registryNames: ReadonlySet<string>;
   status: LocalModelStatus;
 }): Promise<string[]> {
@@ -134,6 +139,11 @@ async function prepareOnDeviceTier(opts: {
     );
     return warnings;
   }
+  const folderProblem = privateCacheProblem("models") ?? privateCacheProblem("catalog");
+  if (folderProblem) {
+    warn(`on-device search is off: ${folderProblem}`);
+    return warnings;
+  }
   // Before the model download: fetching 32 MB and then finding the runtime missing wastes it.
   const runtime = await ensureLocalRuntime();
   if (!runtime.ok) {
@@ -154,7 +164,7 @@ async function prepareOnDeviceTier(opts: {
     revisionStale ||
     countUnindexed(opts.registryNames, localVectorNames()) > 0
   ) {
-    await fetchLocalVectors(opts.registry, { expectedRevision: opts.artifactRevision });
+    await fetchRegistryVectors(opts.registry, opts.publicOnly, opts.artifactRevision);
   }
   // Deliberately not the fetch's own answer. A refresh that fails still leaves
   // the previous vectors on disk, and those still rank: reporting the tier
@@ -228,6 +238,7 @@ export default defineCommand({
     const interactive = args["human-friendly"] === true;
     const dir = resolve(process.cwd());
     const config = loadProjectConfig(dir) ?? DEFAULT_PROJECT_CONFIG;
+    const publicOnly = fromReceivedRegistry(dir, config.registry);
 
     let typeFilter: ItemType | undefined;
     if (args.type === "block") typeFilter = "hyperframes:block";
@@ -239,10 +250,12 @@ export default defineCommand({
 
     // Asked for the whole manifest on purpose: its item list defines coverage,
     // and its artifact revision is the one owner of vector freshness.
-    const manifest = await readRegistryManifest(config.registry).catch((error: unknown) => {
-      printFailureLine((show) => show(error instanceof Error ? error.message : String(error)));
-      return finishCommand(1);
-    });
+    const manifest = await readRegistryManifest(config.registry, { publicOnly }).catch(
+      (error: unknown) => {
+        printFailureLine((show) => show(error instanceof Error ? error.message : String(error)));
+        return finishCommand(1);
+      },
+    );
     const entries = manifest.items;
     const artifactRevision = manifest.catalogArtifact?.revision;
     const catalog = entries.filter((e) => e.type !== "hyperframes:example");
@@ -255,7 +268,7 @@ export default defineCommand({
       return;
     }
 
-    const items = await loadAllItems(filtered, { baseUrl: config.registry });
+    const items = await loadAllItems(filtered, { baseUrl: config.registry, publicOnly });
 
     const tagFilter = args.tag?.toLowerCase();
     const tagged = tagFilter
@@ -284,6 +297,7 @@ export default defineCommand({
         canPrompt: !isUnattended() && !json,
         installRuntime: args["on-device"] === true,
         registry: config.registry,
+        publicOnly,
         registryNames,
         status: searchContext.status,
       });
@@ -381,7 +395,7 @@ export default defineCommand({
           }
         }
       }
-      if (query) await offerLocalModel(0, json, config.registry, artifactRevision);
+      if (query) await offerLocalModel(0, json, config.registry, publicOnly, artifactRevision);
       // A query with no searchable words is bad input, not an empty shelf, so it
       // exits non-zero like an invalid --type does. An agent that only checks the
       // exit code would otherwise read "searched successfully, catalog has
@@ -433,7 +447,11 @@ export default defineCommand({
         searched.missing > 0
           ? ` · ${searched.missing} ranked ${searched.missing === 1 ? "move" : "moves"} not in this registry`
           : "";
-      console.log(c.dim(`  ${matching.length} of ${tagged.length} moves · ${how}${unshowable}`));
+      const shown =
+        searched.localMode === "local-model"
+          ? `top ${matching.length} of ${tagged.length} moves`
+          : `${matching.length} of ${tagged.length} moves match`;
+      console.log(c.dim(`  ${shown} · ${how}${unshowable}`));
       if (searched.unindexed > 0) {
         // The costly direction, so it gets a line of its own rather than a
         // suffix: these moves cannot come back from meaning search at any rank,
@@ -443,9 +461,13 @@ export default defineCommand({
           args["on-device"] === true
             ? "The published index is behind this registry."
             : "Re-run with --on-device to refresh it.";
+        const of =
+          tagged.length === registryNames.size
+            ? `${registryNames.size} moves`
+            : `all ${registryNames.size} moves in the registry`;
         console.log(
           c.warn(
-            `  ${searched.unindexed} of ${registryNames.size} moves are missing from the ` +
+            `  ${searched.unindexed} of ${of} are missing from the ` +
               `on-device index, so meaning search cannot return them. ${remedy}`,
           ),
         );
@@ -457,7 +479,13 @@ export default defineCommand({
         if (warnings.length === 0) {
           const hint = localModelHint(json, effectiveStatus);
           if (hint) console.error(terminalLines(hint));
-          await offerLocalModel(matching.length, json, config.registry, artifactRevision);
+          await offerLocalModel(
+            matching.length,
+            json,
+            config.registry,
+            publicOnly,
+            artifactRevision,
+          );
         }
       }
       if (query) {
@@ -496,22 +524,12 @@ export default defineCommand({
         skipClipboard: false,
       });
 
-      for (const warning of result.warnings) {
-        console.warn(c.warn(`Warning: ${terminalText(warning)}`));
-      }
-      console.log("");
-      console.log(
-        `${c.success("✓")} Installed ${c.accent(terminalText(result.name))} (${terminalText(result.type)})`,
-      );
+      printInstalledHeader(result, "Installed");
       const root = realpath(dir);
       for (const file of result.written) {
         console.log(`  ${c.dim(terminalText(relative(root, file)))}`);
       }
-      if (result.snippet) {
-        console.log("");
-        console.log(c.dim("Include snippet:"));
-        console.log(`  ${terminalText(result.snippet)}`);
-      }
+      if (result.snippet) printSnippet(result.snippet);
       return;
     }
 
@@ -531,7 +549,8 @@ export default defineCommand({
     }
 
     console.log("");
-    console.log(c.dim(`${matching.length} items. Run "hyperframes add <name>" to install.`));
+    const listed = `${matching.length} ${matching.length === 1 ? "move" : "moves"}`;
+    console.log(c.dim(`${listed}. Run "hyperframes add <name>" to install.`));
   },
 });
 
@@ -649,7 +668,7 @@ async function applySearch<
         if (best) {
           const scoreByName = new Map(ranking.map((entry) => [entry.name, entry.score]));
           return {
-            items: ranked.slice(0, 25),
+            items: promoteNameMatches(query, ranked, items).slice(0, ON_DEVICE_SHOWN),
             localMode: "local-model",
             warnings,
             missing,
@@ -677,7 +696,41 @@ async function applySearch<
     weak: `${item.description} ${(item.tags ?? []).join(" ")}`,
   }));
   // Word matching ranks the items in hand, so nothing can go missing.
-  return { items: words, localMode: "words", warnings, missing: 0, unindexed: 0, topScore: null };
+  return {
+    items: promoteNameMatches(query, words, items),
+    localMode: "words",
+    warnings,
+    missing: 0,
+    unindexed: 0,
+    topScore: null,
+  };
+}
+
+const ON_DEVICE_SHOWN = 25;
+
+/** Exact name first, then `name-` prefixes, then the ranker's order; name matches the ranker cut come back from `pool`. */
+export function promoteNameMatches<T extends { name: string }>(
+  query: string,
+  ranked: readonly T[],
+  pool: readonly T[],
+): T[] {
+  const spelled = query
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-");
+  if (spelled.length < 3) return [...ranked];
+  const exact = pool.filter((item) => item.name.toLowerCase() === spelled);
+  const prefix = pool
+    .filter((item) => item.name.toLowerCase().startsWith(`${spelled}-`))
+    .sort((a, b) => {
+      const ia = ranked.findIndex((item) => item.name === a.name);
+      const ib = ranked.findIndex((item) => item.name === b.name);
+      return (ia < 0 ? Infinity : ia) - (ib < 0 ? Infinity : ib) || a.name.localeCompare(b.name);
+    });
+  const first = [...exact, ...prefix];
+  if (first.length === 0) return [...ranked];
+  const promoted = new Set(first.map((item) => item.name));
+  return [...first, ...ranked.filter((item) => !promoted.has(item.name))];
 }
 
 /**
@@ -734,6 +787,7 @@ async function offerLocalModel(
   matchCount: number,
   json: boolean,
   registryBaseUrl: string,
+  publicOnly: boolean,
   artifactRevision?: string,
 ): Promise<void> {
   if (json || isUnattended()) return;
@@ -759,7 +813,7 @@ async function offerLocalModel(
   // is an offline tier the user turned on that silently never ranks anything.
   const vectors =
     hasLocalVectors() ||
-    (await fetchLocalVectors(registryBaseUrl, { expectedRevision: artifactRevision }));
+    (await fetchRegistryVectors(registryBaseUrl, publicOnly, artifactRevision));
   console.log(
     c.dim(
       vectors

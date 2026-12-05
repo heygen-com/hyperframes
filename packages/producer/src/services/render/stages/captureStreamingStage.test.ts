@@ -1,5 +1,5 @@
 // fallow-ignore-file code-duplication
-import { afterAll, describe, expect, it, mock, setSystemTime, vi } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, mock, setSystemTime, vi } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +7,10 @@ import { join } from "node:path";
 const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-stage-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+import { CaptureFailure } from "@hyperframes/engine";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { createCapturePlan } from "../capturePlan.js";
+import { ObservedCaptureModes } from "../perfSummary.js";
 import type { CaptureHdrStageInput } from "./captureHdrStage.js";
 
 type MinimalEngineConfig = {
@@ -40,6 +42,13 @@ let stallParallelAfterFrames: number | number[] | null = null;
 let parallelAttempts = 0;
 const distributeCalls: Array<{ frames: number; rangeStart: number }> = [];
 const reorderStarts: number[] = [];
+const distributeWorkers: number[] = [];
+// Parallel capture that writes `after` frames of the range it was given, then fails the pool with
+// `failure`, or wedges when the entry has none: one entry per attempt, an attempt past the list completes.
+let parallelStops: Array<{ after: number; failure?: Error; pool?: Error }> | null = null;
+/** What a scripted pool that finishes returns. */
+let parallelResults: unknown[] = [];
+const parallelIsScripted = () => stallParallelAfterFrames !== null || parallelStops !== null;
 // Which phase the wedged worker reports. frame_capture = past init, wedged in
 // a capture call (the watchdog's job); session_init = still booting (not).
 let hangParallelPhase: "session_init" | "frame_capture" = "frame_capture";
@@ -81,11 +90,16 @@ const deFrame = (index: number) =>
 let hangRiskSessionOpen = false;
 // The capture session's own open answers only when the test settles it.
 let primaryOpen: Promise<unknown> | null = null;
+let lastCreateSessionSignal: AbortSignal | undefined;
 let hangInitializeSession = false;
 let failPrepareCaptureSessionForReuse = false;
 let initializeSessionErrorMessage = "initialize failed";
 const browserConsoleBuffer = ["[FrameCapture:ERROR] page.goto failed"];
 const closeCaptureSession = mock(async () => {});
+beforeEach(() => {
+  for (const spy of [writeFrame, closeEncoder, spawnStreamingEncoder, closeCaptureSession])
+    spy.mockClear();
+});
 class DrawElementVerificationError extends Error {}
 // Ground truth the drawElement session arms, and the PSNR the fake comparison reports per frame.
 let sessionVerifyFrames: Map<number, Buffer> | undefined;
@@ -149,6 +163,34 @@ async function replayStalledCapture(
   return [];
 }
 
+// Replays parallelStops: the failure reaches the worker-failure hook, then the pool rejects.
+async function replayStoppedCapture(
+  signal: AbortSignal | undefined,
+  onProgress: ((progress: unknown) => void) | undefined,
+  onFrameBuffer: ((frame: number, buffer: Buffer, session: unknown) => Promise<void>) | undefined,
+  hooks: { onWorkerFailure?: (failure: Error) => void } | undefined,
+): Promise<unknown[]> {
+  if (!parallelStops) return replayStalledCapture(signal, onProgress, onFrameBuffer);
+  const { frames, rangeStart } = distributeCalls[distributeCalls.length - 1]!;
+  const stop = parallelStops[parallelAttempts++];
+  if (stop && !stop.failure) {
+    stallParallelAfterFrames = stop.after;
+    parallelAttempts = 0;
+    return replayStalledCapture(signal, onProgress, onFrameBuffer);
+  }
+  const end = rangeStart + (stop ? Math.min(stop.after, frames) : frames);
+  for (let frame = rangeStart; frame < end; frame++) {
+    await onFrameBuffer?.(frame, Buffer.from(`f${frame}`), { captureMode: "screenshot" });
+  }
+  if (!stop) return parallelResults;
+  hooks?.onWorkerFailure?.(stop.failure!);
+  throw poolError(stop);
+}
+
+/** The pool's own rejection: a scripted one, or its generic flattened summary. */
+const poolError = (stop: { pool?: Error }) =>
+  stop.pool ?? new Error("[Parallel] Capture failed: aborted");
+
 // Simulates a wedged worker: no further progress, then the pool's generic rejection once aborted.
 function rejectWhenAborted(signal: AbortSignal | undefined): Promise<void> {
   return new Promise<void>((_resolve, reject) => {
@@ -174,7 +216,7 @@ function fakeSession(screenshot: boolean) {
     browserConsoleBuffer,
     options: { captureBeyondViewport: false },
     workerEncodeEnabled: sessionWorkerEncodeEnabled,
-    captureMode: captureSessionMode,
+    captureMode: screenshot ? "screenshot" : captureSessionMode,
     page: {
       evaluate: mock(async (): Promise<unknown> => [])
         .mockResolvedValueOnce([])
@@ -242,8 +284,9 @@ mock.module("@hyperframes/engine", () => ({
     _dir: string,
     _options: unknown,
     _injector: unknown,
-    config?: { useDrawElement?: boolean },
+    config?: { useDrawElement?: boolean; signal?: AbortSignal },
   ) => {
+    lastCreateSessionSignal = config?.signal;
     const screenshot = config?.useDrawElement === false;
     return heldOpen(screenshot) ?? fakeSession(screenshot);
   },
@@ -256,8 +299,9 @@ mock.module("@hyperframes/engine", () => ({
     },
   }),
   distributeFrames: () => [],
-  distributeFramesInterleaved: (frames: number, _workers: number, _dir: string, rangeStart = 0) => {
+  distributeFramesInterleaved: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
     distributeCalls.push({ frames, rangeStart });
+    distributeWorkers.push(workers);
     return [{ workerId: 0, startFrame: rangeStart, endFrame: rangeStart + frames }];
   },
   DrawElementVerificationError,
@@ -273,8 +317,8 @@ mock.module("@hyperframes/engine", () => ({
     _config?: unknown,
     hooks?: { onWorkerFailure?: (failure: Error) => void },
   ) => {
-    if (stallParallelAfterFrames !== null) {
-      return replayStalledCapture(signal, onProgress, onFrameBuffer);
+    if (parallelIsScripted()) {
+      return replayStoppedCapture(signal, onProgress, onFrameBuffer, hooks);
     }
     if (failWorkerTransient) {
       // One worker's Chrome died. The engine reports the ORIGINAL failure
@@ -389,6 +433,7 @@ mock.module("../../renderOrchestrator.js", () => ({
 mock.module("../../hdrCompositor.js", () => ({
   closeHdrVideoFrameSource: () => {},
   resolveCompositeTransfer: () => "srgb",
+  sanitizeTransitionMeta: (raw: unknown) => (Array.isArray(raw) ? raw : []),
 }));
 
 mock.module("./captureHdrResources.js", () => ({
@@ -483,6 +528,18 @@ describe("runCaptureStreamingStage", () => {
     expect(spawnStreamingEncoder.mock.calls[0]?.[3]).toBe(cfg);
   });
 
+  // fails without the fix: the encoder fed during capture ran at the capture's own priority.
+  it("starts its encoder below the capture's priority", async () => {
+    failCaptureFrameToBuffer = false;
+    failInitializeSession = false;
+    spawnStreamingEncoder.mockClear();
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+
+    await runCaptureStreamingStage(createInput({ forceScreenshot: false }));
+
+    expect(spawnStreamingEncoder.mock.calls[0]?.[1]).toMatchObject({ belowNormalPriority: true });
+  });
+
   describe("drawElement self-verify on the sequential loop", () => {
     const run = async (psnr: (frame: Buffer) => number) => {
       const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
@@ -534,6 +591,25 @@ describe("runCaptureStreamingStage", () => {
     expect((caught as Error).message).toBe("captureFrameToBuffer failed");
     expect(getCaptureStageBrowserConsole(caught)).toEqual(browserConsoleBuffer);
     expect(closeCaptureSession).toHaveBeenCalled();
+  });
+
+  it("names the mode of a session that failed before its first frame, as a session's, not a frame's", async () => {
+    failCaptureFrameToBuffer = true;
+    failInitializeSession = false;
+    captureSessionMode = "beginframe";
+    const observedModes = new ObservedCaptureModes();
+    try {
+      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+      const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+      await expect(
+        runCaptureStreamingStage({ ...createInput(cfg), totalFrames: 1, observedModes }),
+      ).rejects.toThrow("captureFrameToBuffer failed");
+      expect([...observedModes.sessions]).toEqual(["beginframe"]);
+      expect([...observedModes.frames]).toEqual([]);
+    } finally {
+      failCaptureFrameToBuffer = false;
+      captureSessionMode = "drawelement";
+    }
   });
 
   it("trips the stall watchdog and rethrows a non-cancellation error when the parallel path makes no frame progress", async () => {
@@ -737,6 +813,189 @@ describe("runCaptureStreamingStage", () => {
       const { caught } = await run(0);
       expect((caught as Error).name).toBe("ParallelCaptureStallError");
       expect(distributeCalls).toHaveLength(1);
+    });
+  });
+
+  // fails without the fix with no kept frames: a pool stopped before its first frame named a frame mode.
+  it.each([
+    { stoppedKept: [], frames: ["beginframe"] },
+    { stoppedKept: ["screenshot"], frames: ["beginframe", "screenshot"] },
+  ])(
+    "names the frames a stopped pool kept ($stoppedKept) beside the resumed pool's",
+    async ({ stoppedKept, frames }) => {
+      const twoFit = new CaptureFailure({
+        kind: "memory_exhaustion",
+        message:
+          "[Parallel] capture memory limit reached: 4 browsers at 19000 MB of 24576 MB, largest 5000 MB",
+      });
+      // The first pool's workers fell back to screenshot alone; the resumed pool ran BeginFrame.
+      parallelStops = [
+        {
+          after: 4,
+          failure: twoFit,
+          pool: new CaptureFailure({
+            kind: "memory_exhaustion",
+            message: "[Parallel] Capture failed: aborted",
+            sessionModes: ["screenshot"],
+            frameModes: stoppedKept,
+          }),
+        },
+      ];
+      parallelResults = [
+        { workerId: 0, captureMode: "beginframe", frameCaptureMode: "beginframe" },
+      ];
+      parallelAttempts = 0;
+      distributeCalls.length = 0;
+      distributeWorkers.length = 0;
+      const observedModes = new ObservedCaptureModes();
+      try {
+        const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+        const baseInput = createInput({
+          forceScreenshot: false,
+          ffmpegStreamingTimeout: 3_600_000,
+        });
+        await runCaptureStreamingStage({
+          ...baseInput,
+          totalFrames: 10,
+          plan: { ...baseInput.plan, workerCount: 4, forceParallelStream: true },
+          parallelCaptureLabel: "screenshot",
+          observedModes,
+        });
+        expect([...observedModes.frames].sort()).toEqual(frames);
+        expect([...observedModes.sessions].sort()).toEqual(["beginframe", "screenshot"]);
+      } finally {
+        parallelStops = null;
+        parallelResults = [];
+      }
+    },
+  );
+
+  describe("a parallel capture stopped for memory", () => {
+    const stopped = (sizes: string) =>
+      new CaptureFailure({
+        kind: "memory_exhaustion",
+        message: `[Parallel] capture memory limit reached: ${sizes}`,
+      });
+    // Half of 24 GiB holds two browsers of 5 GB.
+    const twoFit = () => stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
+    const run = async (
+      stops: Array<Error | "stall">,
+      pool: { workers?: number; label?: string; abortSignal?: AbortSignal } = {},
+    ) => {
+      parallelStops = stops.map((failure) =>
+        failure === "stall" ? { after: 0 } : { after: 4, failure },
+      );
+      parallelAttempts = 0;
+      distributeCalls.length = 0;
+      distributeWorkers.length = 0;
+      writeFrame.mockClear();
+      spawnStreamingEncoder.mockClear();
+      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+      const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      const warn = mock((_message: string, _data?: object) => {});
+      const input = {
+        ...baseInput,
+        log: { ...baseInput.log, warn },
+        totalFrames: 10,
+        plan: { ...baseInput.plan, workerCount: pool.workers ?? 4, forceParallelStream: true },
+        parallelCaptureLabel: pool.label ?? "screenshot",
+        abortSignal: pool.abortSignal,
+      };
+      try {
+        const caught = await runCaptureStreamingStage(input).then(
+          () => undefined,
+          (error: unknown) => error as CaptureStageError,
+        );
+        return { caught, warn };
+      } finally {
+        parallelStops = null;
+        stallParallelAfterFrames = null;
+      }
+    };
+    const written = () => writeFrame.mock.calls.map(([buffer]) => buffer.toString());
+
+    // Guards: a memory stop failed the whole streamed render instead of finishing with fewer workers.
+    it("captures the unwritten frames with the workers that fit, on the same encoder", async () => {
+      const { caught, warn } = await run([twoFit()]);
+      expect(caught).toBeUndefined();
+      expect(distributeWorkers).toEqual([4, 2]);
+      expect(distributeCalls).toEqual([
+        { frames: 10, rangeStart: 0 },
+        { frames: 6, rangeStart: 4 },
+      ]);
+      // Guards: a resume that redoes or reorders frames already sent to the encoder.
+      expect(written()).toEqual(Array.from({ length: 10 }, (_, i) => `f${i}`));
+      expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("stopped before memory ran out"),
+        expect.objectContaining({ fromWorkers: 4, toWorkers: 2, resumeFrom: 4 }),
+      );
+    });
+
+    // Guards: a retry at the same count when as many browsers would fit as the stage was running.
+    it("resumes with one worker fewer when the fit is not below the running count", async () => {
+      const { caught } = await run([twoFit()], { workers: 2 });
+      expect(caught).toBeUndefined();
+      expect(distributeWorkers).toEqual([2, 1]);
+    });
+
+    // Guards: a stop whose sizes cannot be read resuming with more than the one worker known to fit.
+    it("resumes with one worker when the stop carries no sizes", async () => {
+      const { caught } = await run([stopped("browsers over the mark")]);
+      expect(caught).toBeUndefined();
+      expect(distributeWorkers).toEqual([4, 1]);
+    });
+
+    // Guards: retrying a failure the pool did not raise as its own memory stop, or a caller's cancel.
+    it.each([
+      [
+        "memory exhaustion that is not the pool's stop",
+        () => new CaptureFailure({ kind: "memory_exhaustion", message: "Out of memory" }),
+        {},
+      ],
+      [
+        "another kind whose text quotes the stop",
+        () =>
+          new CaptureFailure({
+            kind: "authoring",
+            message: `Worker 0: page said "capture memory limit reached"`,
+          }),
+        {},
+      ],
+      ["a stop after the caller cancelled", twoFit, { abortSignal: AbortSignal.abort() }],
+      // Guards: BeginFrame leaving its whole-render screenshot fallback for a resume in place.
+      ["a stop in BeginFrame mode", twoFit, { label: "BeginFrame" }],
+      ["a stop in drawElement mode", twoFit, { label: "drawElement" }],
+    ])("does not resume after %s", async (_name, failure, pool) => {
+      const stop = failure();
+      const { caught } = await run([stop], pool);
+      expect(caught?.cause).toBe(stop);
+      expect(caught?.memoryRetryUsed).toBe(false);
+      expect(distributeWorkers).toEqual([4]);
+    });
+
+    // Guards: a second stop starting another retry here or a whole re-render in the orchestrator.
+    it("fails on a second stop and marks it as already retried", async () => {
+      const second = stopped("2 browsers at 19000 MB of 24576 MB, largest 9500 MB");
+      const { caught } = await run([twoFit(), second]);
+      expect(caught?.cause).toBe(second);
+      expect(caught?.memoryRetryUsed).toBe(true);
+      expect(distributeWorkers).toEqual([4, 2]);
+    });
+
+    // Guards: a stall after the resume marked as a spent memory retry, which would skip the caller's stall retry.
+    it("leaves a stall after the resume to the stall handling, unmarked", async () => {
+      const prev = process.env.HF_DE_STALL_MS;
+      process.env.HF_DE_STALL_MS = "50";
+      try {
+        const { caught } = await run([twoFit(), "stall"]);
+        expect((caught as Error).name).toBe("ParallelCaptureStallError");
+        expect((caught as { memoryRetryUsed?: boolean }).memoryRetryUsed).not.toBe(true);
+        expect(distributeWorkers).toEqual([4, 2]);
+      } finally {
+        if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+        else process.env.HF_DE_STALL_MS = prev;
+      }
     });
   });
 
@@ -1062,8 +1321,14 @@ describe("runCaptureStreamingStage", () => {
       closeCaptureSession.mockClear();
       const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
       const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+      const observedModes = new ObservedCaptureModes();
       try {
-        await runCaptureStreamingStage({ ...createInput(cfg), totalFrames: 30, workerCount: 1 });
+        await runCaptureStreamingStage({
+          ...createInput(cfg),
+          totalFrames: 30,
+          workerCount: 1,
+          observedModes,
+        });
       } finally {
         sessionWorkerEncodeEnabled = false;
         sessionHasBeforeCapture = false;
@@ -1075,6 +1340,8 @@ describe("runCaptureStreamingStage", () => {
           [2, 3, 25].includes(i) ? `screenshot${i}` : `de${i}`,
         ),
       );
+      // fails without the fix: the risk frames' screenshot mode went unrecorded
+      expect([...observedModes.frames].sort()).toEqual(["drawelement", "screenshot"]);
       // drawElement was never asked for a risk frame
       expect(batchesRequested?.flat().filter((f) => [2, 3, 25].includes(f))).toEqual([]);
       // the drawElement session and the screenshot session both closed
@@ -1399,6 +1666,71 @@ describe("runCaptureStreamingStage", () => {
     expect((caught as Error).message).not.toContain("stalled");
     expect((caught as Error).message).toContain("aborted");
   });
+
+  it("aborts opening a sequential capture session immediately without waiting out the stall budget", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    let openLate: (session: unknown) => void = () => {};
+    primaryOpen = new Promise((resolve) => (openLate = resolve));
+    lastCreateSessionSignal = undefined;
+    closeCaptureSession.mockClear();
+    const controller = new AbortController();
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const run = runCaptureStreamingStage({
+      ...createInput(cfg),
+      totalFrames: 10,
+      abortSignal: controller.signal,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await Promise.resolve();
+      controller.abort(new Error("audio failed"));
+      const caught = await Promise.race([
+        run,
+        new Promise((resolve) => setTimeout(() => resolve("timed_out"), 1_000)),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("aborted");
+      expect(lastCreateSessionSignal?.aborted).toBe(true);
+
+      const late = { browserConsoleBuffer: [] };
+      openLate(late);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(closeCaptureSession).toHaveBeenCalledWith(late);
+    } finally {
+      primaryOpen = null;
+    }
+  });
+
+  it("aborts initializing a sequential capture session immediately and closes it", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    hangInitializeSession = true;
+    closeCaptureSession.mockClear();
+    const controller = new AbortController();
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const run = runCaptureStreamingStage({
+      ...createInput(cfg),
+      totalFrames: 10,
+      abortSignal: controller.signal,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      controller.abort(new Error("audio failed"));
+      const caught = await Promise.race([
+        run,
+        new Promise((resolve) => setTimeout(() => resolve("timed_out"), 1_000)),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("aborted");
+      expect(closeCaptureSession).toHaveBeenCalled();
+    } finally {
+      hangInitializeSession = false;
+    }
+  });
 });
 
 describe("runCaptureStage", () => {
@@ -1447,6 +1779,52 @@ describe("runCaptureStage", () => {
     expect((caught as Error).message).toContain("prepare reuse failed: ENOSPC");
     expect(closeCaptureSession).toHaveBeenCalledTimes(1);
     expect(closeCaptureSession).toHaveBeenCalledWith(probeSession);
+  });
+
+  it("aborts opening a sequential disk capture session immediately when abortSignal fires", async () => {
+    const { runCaptureStage } = await import("./captureStage.js");
+    let openLate: (session: unknown) => void = () => {};
+    primaryOpen = new Promise((resolve) => (openLate = resolve));
+    lastCreateSessionSignal = undefined;
+    closeCaptureSession.mockClear();
+    const controller = new AbortController();
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const run = runCaptureStage({
+      ...createInput(cfg),
+      plan: createCapturePlan({
+        workerCount: 1,
+        forceScreenshot: false,
+        useStreamingEncode: false,
+        useLayeredComposite: false,
+        usePageSideCompositing: false,
+        hasHdrContent: false,
+        needsAlpha: false,
+      }),
+      probeSession: null,
+      captureAttempts: [],
+      abortSignal: controller.signal,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await Promise.resolve();
+      controller.abort(new Error("audio failed"));
+      const caught = await Promise.race([
+        run,
+        new Promise((resolve) => setTimeout(() => resolve("timed_out"), 1_000)),
+      ]);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("aborted");
+      expect(lastCreateSessionSignal?.aborted).toBe(true);
+
+      const late = { browserConsoleBuffer: [] };
+      openLate(late);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(closeCaptureSession).toHaveBeenCalledWith(late);
+    } finally {
+      primaryOpen = null;
+    }
   });
 
   it("wraps sequential capture failures with the browser console buffer", async () => {
@@ -1568,6 +1946,7 @@ describe("runCaptureHdrStage", () => {
         codec: "h265",
         hdr: { transfer: "pq" },
         rawInputFormat: "rgb48le",
+        belowNormalPriority: true,
       }),
       undefined,
       { ffmpegStreamingTimeout: 3_600_000 },

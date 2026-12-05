@@ -1,8 +1,16 @@
 // fallow-ignore-file complexity
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAnimatedGifMetadata, type AnimatedGifMetadata } from "@hyperframes/core";
 import {
   DEFAULT_VP9_CPU_USED,
@@ -115,7 +123,11 @@ export function resolveLocalImageSourcePath(
   const assetRoot = options.allowOutsideFiles ? undefined : options.projectDir;
   const allowed = (candidate: string) =>
     !namesAnotherNetworkRoot(options.projectDir, candidate) &&
-    !isPrivateUnderAssetRoots(candidate, [options.projectDir, options.downloadDir]) &&
+    !isPrivateUnderAssetRoots(
+      candidate,
+      [options.projectDir, options.downloadDir],
+      options.allowOutsideFiles,
+    ) &&
     ((!escapesAssetRoot(candidate, assetRoot) &&
       outsideAssetRefusal(options.projectDir, candidate) !== "blocklisted") ||
       !escapesAssetRoot(candidate, options.downloadDir));
@@ -124,7 +136,7 @@ export function resolveLocalImageSourcePath(
 
 function isUsableFile(path: string): boolean {
   try {
-    const stat = statSync(path);
+    const stat = lstatSync(path);
     return stat.isFile() && stat.size > 0;
   } catch {
     return false;
@@ -348,6 +360,8 @@ async function ensurePreparedWebm(input: {
   }
 
   if (resolve(input.outputPath) !== resolve(input.cachePath) && !isUsableFile(input.outputPath)) {
+    if (!isUsableFile(input.cachePath))
+      throw new Error("Prepared animated GIF is not a plain file");
     copyFileSync(input.cachePath, input.outputPath);
   }
 }

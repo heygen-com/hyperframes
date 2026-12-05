@@ -921,6 +921,18 @@ describe("native GSAP keyframes parsing", () => {
     }
   });
 
+  it("flags vars it cannot read whole: a spread, or not an object literal", () => {
+    const read = (vars: string) =>
+      parseSingleAnimation(`
+        const later = { immediateRender: false };
+        const tl = gsap.timeline({ paused: true });
+        tl.to("#hero", ${vars}, 0);
+      `).hasUnresolvedVars;
+    expect(read("{ x: 10, duration: 1, ...later }")).toBe(true);
+    expect(read("later")).toBe(true);
+    expect(read("{ x: 10, duration: 1, immediateRender: false }")).toBeUndefined();
+  });
+
   it("parses simple array keyframes format", () => {
     const script = `
       const tl = gsap.timeline({ paused: true });

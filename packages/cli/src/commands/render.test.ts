@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
+import { hyperframesConfigDir } from "../utils/configDir.js";
 
 const producerState = vi.hoisted(() => ({
   createdJobs: [] as Array<Record<string, unknown>>,
@@ -956,7 +957,8 @@ describe("renderLocal browser GPU config", () => {
     }
   });
 
-  it("logs only warnings and errors from the producer under --quiet", async () => {
+  it("logs info lines from the producer unless --quiet, and everything under --debug", async () => {
+    vi.stubEnv("HF_DEBUG_RENDER", "");
     const options = {
       fps: { num: 30, den: 1 },
       quality: "standard",
@@ -968,6 +970,7 @@ describe("renderLocal browser GPU config", () => {
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: false });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true, debug: true });
+    vi.unstubAllEnvs();
 
     expect(producerState.loggerLevels).toEqual(["warn", "info", "debug"]);
   });
@@ -1068,6 +1071,12 @@ describe("renderLocal browser GPU config", () => {
     ]);
   });
 
+  // Auto mode reuses the GPU choice measured on this machine, kept with the CLI's other state.
+  const AUTO_GPU_CHOICE = {
+    gpuChoiceFile: hyperframesConfigDir("gpu-choice.json"),
+    hyperframesVersion: VERSION,
+  };
+
   it("forwards browserGpuMode='auto' into producer config (probe-then-choose)", async () => {
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
       fps: { num: 30, den: 1 },
@@ -1081,6 +1090,7 @@ describe("renderLocal browser GPU config", () => {
 
     expect(producerState.resolveConfigCalls).toContainEqual({
       browserGpuMode: "auto",
+      ...AUTO_GPU_CHOICE,
       forceScreenshot: false,
       beginFrameFirstFrameDeadlineMs: 20_000,
     });
@@ -1103,7 +1113,10 @@ describe("renderLocal browser GPU config", () => {
         hdrMode: "auto",
         quiet: true,
       });
-      expect(producerState.resolveConfigCalls).toContainEqual({ browserGpuMode: "auto" });
+      expect(producerState.resolveConfigCalls).toContainEqual({
+        browserGpuMode: "auto",
+        ...AUTO_GPU_CHOICE,
+      });
       expect(producerState.resolveConfigCalls[0]).not.toHaveProperty("forceScreenshot");
     } finally {
       if (prev === undefined) delete process.env.PRODUCER_FORCE_SCREENSHOT;
@@ -1123,7 +1136,10 @@ describe("renderLocal browser GPU config", () => {
       outputResolution: "landscape",
     });
 
-    expect(producerState.resolveConfigCalls).toContainEqual({ browserGpuMode: "auto" });
+    expect(producerState.resolveConfigCalls).toContainEqual({
+      browserGpuMode: "auto",
+      ...AUTO_GPU_CHOICE,
+    });
     expect(producerState.resolveConfigCalls[0]).not.toHaveProperty("forceScreenshot");
     expect(producerState.resolveConfigCalls[0]).not.toHaveProperty(
       "beginFrameFirstFrameDeadlineMs",
@@ -1335,6 +1351,24 @@ describe("renderLocal browser GPU config", () => {
     });
 
     expect(producerState.createdJobs[0]?.format).toBe("png-sequence");
+  });
+
+  it("renders --start/--end as a normal render job, at any format and frame rate", async () => {
+    await renderLocal(PROJECT_DIR, "/tmp/part.webm", {
+      fps: { num: 30000, den: 1001 },
+      quality: "standard",
+      format: "webm",
+      gpu: false,
+      browserGpuMode: "software",
+      hdrMode: "auto",
+      quiet: true,
+      range: { startSeconds: 2.5, endSeconds: 4 },
+    });
+
+    expect(producerState.createdJobs[0]).toMatchObject({
+      format: "webm",
+      range: { startSeconds: 2.5, endSeconds: 4 },
+    });
   });
 
   it("forwards format: hls and hlsSegmentSeconds through to createRenderJob", async () => {
@@ -2281,10 +2315,10 @@ describe("checkRenderResolutionPreflight", () => {
     expect(result).toBeUndefined();
   });
 
-  it("classifies a non-integer upscale as non-integer-scale", async () => {
+  it("passes an upscale that is not a whole number", async () => {
     // 1280×720 comp + landscape (1920×1080): same 16:9 aspect, 1.5× scale.
     const result = await checkRenderResolutionPreflight(comp(1280, 720), "landscape", noModes);
-    expect(result?.kind).toBe("non-integer-scale");
+    expect(result).toBeUndefined();
   });
 
   it("returns undefined when composition dimensions can't be determined (defers to the pipeline)", async () => {
@@ -2329,13 +2363,13 @@ describe("checkRenderResolutionPreflight", () => {
       ).toBeUndefined();
     });
 
-    it("refuses `--resolution 1440p` on a 1920×1080 composition: 4/3 is not an integer scale", async () => {
+    it("clears `--resolution 1440p` on a 1920×1080 composition at 4/3", async () => {
       const result = await checkRenderResolutionPreflight(
         landscapeHtml,
         "landscape-1440p",
         agnostic,
       );
-      expect(result?.kind).toBe("non-integer-scale");
+      expect(result).toBeUndefined();
     });
 
     it("clears a landscape preset on a square composition", async () => {
@@ -2414,14 +2448,9 @@ describe("checkRenderResolutionPreflight", () => {
       expect(result).toBeUndefined();
     });
 
-    it("blocks a portrait 720p comp + `1080p` non-integer upscale early (orientation-flip masks the fractional DPR)", async () => {
-      // 720×1280 (portrait 720p) + `--resolution 1080p` — remap `landscape`
-      // → `portrait` (1080×1920). widthRatio = 1080 / 720 = 1.5, which
-      // `resolveDeviceScaleFactor` rejects. Surfacing it in preflight beats
-      // failing after Chrome + ffmpeg spin up. Same class as Miga's
-      // important note on PR #2529.
+    it("clears a portrait 720p comp + `1080p` once remapped to portrait, at 1.5×", async () => {
       const result = await checkRenderResolutionPreflight(comp(720, 1280), "landscape", agnostic);
-      expect(result?.kind).toBe("non-integer-scale");
+      expect(result).toBeUndefined();
     });
   });
 });
@@ -2554,6 +2583,7 @@ describe("render command explicit composition", () => {
       });
     } finally {
       vi.clearAllTimers();
+      vi.useRealTimers();
       rmSync(projectDir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -2695,3 +2725,16 @@ describe("normalizeStageCode", () => {
 });
 
 // Variables-helper tests live in `../utils/variables.test.ts`.
+
+describe("renderedDurationSeconds", () => {
+  // fails without the fix: `render --end 1` on a 4 s film printed "4.0s video".
+  it("reports the rendered range, not the whole film", () => {
+    const { renderedDurationSeconds } = renderModule;
+    expect(
+      renderedDurationSeconds({ totalFrames: 30, fps: 30, compositionDurationSeconds: 4 }),
+    ).toBe(1);
+    expect(
+      renderedDurationSeconds({ totalFrames: 0, fps: 30, compositionDurationSeconds: 4 }),
+    ).toBe(4);
+  });
+});

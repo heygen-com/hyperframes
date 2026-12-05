@@ -2322,6 +2322,13 @@
     return false;
   }
 
+  // A shadow layer draws the glyph shapes in its own colour, so a visible one
+  // keeps transparent-fill text legible.
+  function textShadowPaints(textShadow) {
+    if (!textShadow || textShadow === "none") return false;
+    return splitTopLevelCommas(textShadow).some((layer) => colorAlpha(layer) > 0.05);
+  }
+
   // Text whose glyphs paint with an effectively transparent fill renders
   // invisibly even though the element, its box, opacity and color all read as
   // present — so geometry/occlusion/contrast audits miss it (contrast reads
@@ -2349,6 +2356,7 @@
       colorAlpha(cs.webkitTextStrokeColor) > 0.05
     )
       return null;
+    if (textShadowPaints(cs.textShadow)) return null;
     const clip = cs.webkitBackgroundClip || cs.backgroundClip || "";
     if (/text/i.test(clip)) {
       const bgImage = cs.backgroundImage || "none";
@@ -3239,24 +3247,29 @@
       });
   }
 
-  function isPaintedBox(element, rootRect) {
+  function boxOpacity(element, rootRect) {
     if (typeof element.checkVisibility === "function" && !element.checkVisibility(PAINT_OPTIONS)) {
-      return false;
+      return 0;
     }
     const style = getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    if (opacityChain(element) < CRAFT_PAINTED_OPACITY) return false;
+    if (style.display === "none" || style.visibility === "hidden") return 0;
     const rect = element.getBoundingClientRect();
-    return rect.width >= 4 && rect.height >= 4 && intersectsRect(rect, rootRect);
+    if (rect.width < 4 || rect.height < 4 || !intersectsRect(rect, rootRect)) return 0;
+    return opacityChain(element);
   }
 
-  function paintsContent(root, rootRect, parts) {
-    if (parts.some((part) => part.opacity >= CRAFT_PAINTED_OPACITY)) return true;
+  function isPaintedBox(element, rootRect) {
+    return boxOpacity(element, rootRect) >= CRAFT_PAINTED_OPACITY;
+  }
+
+  // Opacity of the most opaque text or media on screen; content paints from CRAFT_PAINTED_OPACITY up.
+  function contentPresence(root, rootRect, parts) {
+    let presence = Math.max(0, ...parts.map((part) => part.opacity));
     for (const element of Array.from(root.querySelectorAll("img, video, canvas, svg"))) {
       if (element.parentElement?.closest("svg")) continue;
-      if (isPaintedBox(element, rootRect)) return true;
+      presence = Math.max(presence, boxOpacity(element, rootRect));
     }
-    return false;
+    return presence;
   }
 
   window.__hyperframesCraftSample = function collectCraftSample(options) {
@@ -3271,10 +3284,12 @@
       element.hasAttribute("data-hold"),
     );
     const shared = window.__hyperframesMotionSignature;
+    const presence = contentPresence(root, rootRect, parts);
     return {
       parts,
       held: holds.some((element) => isPaintedBox(element, rootRect)),
-      painted: paintsContent(root, rootRect, parts),
+      painted: presence >= CRAFT_PAINTED_OPACITY,
+      presence,
       coveredBy: cover ? cover.selector : null,
       signature: shared
         ? shared.compositionSignature(shared.compositionRoot(), { quantize: true })
@@ -3293,7 +3308,7 @@
         media.tagName.toUpperCase() === "AUDIO" || declared === null || declared === "true";
       if (audible) soundSources += 1;
     }
-    return { soundSources };
+    return { soundSources, blankAllowed: !!document.querySelector("[data-layout-allow-blank]") };
   };
 
   // The frozen-sweep fingerprint (window.__hyperframesLayoutGeometry, #U10 in

@@ -4,8 +4,11 @@ export {
   TRANSITION_LABEL_PREFIX,
   transitionLabelsForDocument,
 } from "./runtime/transitionLabels.js";
+export { findPageCompositionRoot, isMountedCompositionRoot } from "./runtime/flattenedRoot.js";
+export { isRemovableNode } from "./runtime/editing/removeElements.js";
 
 export const STUDIO_PREVIEW_MARK_META = "hyperframes-studio-preview";
+export const PREVIEW_DOCUMENT_HANDOFF = "__hfPreviewDocumentSecret";
 export const PREVIEW_SEEK_HOLD_ATTR = "data-hf-preview-seek-hold";
 export const PREVIEW_VIDEO_FRAME_ATTR = "data-hf-preview-video-frame";
 export const PREVIEW_VIDEO_SOURCE_ATTR = "data-hf-preview-video-source";
@@ -65,7 +68,10 @@ export function captureStillsIn(doc: Document): boolean {
 export const STUDIO_PREVIEW_UPCOMING_ATTR = "data-hf-upcoming";
 export const STUDIO_PREVIEW_LAZY_ATTR = "data-hf-preview-lazy";
 export const STUDIO_PREVIEW_ERRORS = "__hfPreviewErrors";
+export const STUDIO_PREVIEW_ERROR_MESSAGE = "preview-error";
 export const STUDIO_PREVIEW_ERROR_KINDS = "__hfPreviewErrorKinds";
+export const STUDIO_PREVIEW_RETRY_AFTER = "__hfPreviewRetryAfter";
+export const STUDIO_PREVIEW_PAGE_DEADLINE_MS = 120_000;
 export function previewConsoleErrorText(args: readonly unknown[]): string | null {
   const text = args.map((a) => (a instanceof Error ? a.message : String(a))).join(" ");
   return text.includes("favicon") ? null : text;
@@ -134,12 +140,8 @@ export interface PreviewTarget {
 }
 
 export function previewElementSourceFile(el: Element): string | undefined {
-  const ownerRoot = el.parentElement?.closest("[data-composition-id]");
-  return (
-    ownerRoot?.getAttribute("data-composition-file") ??
-    ownerRoot?.getAttribute("data-composition-src") ??
-    undefined
-  );
+  const host = el.parentElement?.closest("[data-composition-file]");
+  return host?.getAttribute("data-composition-file") || undefined;
 }
 
 export function previewElementFinder(

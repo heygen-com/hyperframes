@@ -3,7 +3,7 @@
 // release in its manifest; a standalone skill install takes the newest release from npm.
 import "./lib/windows-exe-search.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,12 +101,25 @@ export function pluginVersion(pluginRoot = root, workDir = process.cwd()) {
   return undefined;
 }
 
+const statIfPresent = (path) => statSync(path, { throwIfNoEntry: false });
+
 // npm takes the package, bin links and .npmrc from the folder it starts in, so npx starts
 // in the home folder and the CLI moves into the project before it runs a command. A shared
-// folder such as the temp folder is no substitute, so there is no fallback.
-export function npmFolder(home = homedir(), pathExists = existsSync) {
-  if (home && pathExists(home)) return home;
-  throw new Error("Cannot find your home folder. Set HOME (USERPROFILE on Windows) and retry.");
+// folder such as the temp folder is no substitute, so there is no fallback, and a home
+// folder that another account owns or can write is refused.
+export function npmFolder(
+  home = homedir(),
+  statFolder = statIfPresent,
+  euid = process.geteuid?.(),
+) {
+  const stat = home && isAbsolute(home) ? statFolder(home) : undefined;
+  if (!stat?.isDirectory())
+    throw new Error("Cannot find your home folder. Set HOME (USERPROFILE on Windows) and retry.");
+  if (euid != null && (stat.uid !== euid || (stat.mode & 0o022) !== 0))
+    throw new Error(
+      `${home} belongs to another account or other accounts can write it, so npm will not start there. Run as the owner of a private home folder.`,
+    );
+  return home;
 }
 
 export function invocation(
