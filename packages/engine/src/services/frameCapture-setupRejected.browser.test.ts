@@ -15,6 +15,8 @@ import {
 // Entry: initializeSession on a real page that loads the built runtime. The page's own setup
 // promise rejects as soon as its script runs; nothing here stands in for the page or the session.
 const ROOT = `<div data-composition-id="root" data-width="320" data-height="180" data-duration="1">`;
+// A full Chrome asks for /favicon.ico by itself, unlike the headless shell; the 404 would count as a failed request.
+const NO_ICON = `<link rel="icon" href="data:,">`;
 const REJECTS =
   `<script src="/runtime.js"></script>` +
   `<script>window.__hf = window.__hf || {}; ` +
@@ -53,7 +55,7 @@ describe.skipIf(!hasBrowser)("a real page whose setup always rejects", () => {
       }
       if (!req.url?.startsWith("/index.html")) return void res.writeHead(404).end();
       res.writeHead(200, { "content-type": "text/html" });
-      const head = `<!doctype html><html><head></head><body>${ROOT}${media}`;
+      const head = `<!doctype html><html><head>${NO_ICON}</head><body>${ROOT}${media}`;
       if (!media) return void res.end(head + REJECTS);
       // The script that rejects is sent only once the server has the media request in hand.
       mediaAsked = () => res.end(REJECTS);
