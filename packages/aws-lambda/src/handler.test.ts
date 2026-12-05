@@ -753,6 +753,7 @@ describe("handler dispatch", () => {
   it.each([
     ["CompositionSetupError", "COMPOSITION_SETUP_REJECTED"],
     ["RenderQualityError", "RENDER_BLOCKED"],
+    ["RenderQualityError", "COMPOSITION_SCRIPT_FAILED"],
   ])(
     "a plan that fails as %s with %s reaches Step Functions under that code",
     async (name, code) => {
@@ -788,6 +789,7 @@ describe("handler dispatch", () => {
   it.each([
     ["CaptureStageError", "COMPOSITION_SETUP_REJECTED"],
     ["RenderQualityError", "RENDER_BLOCKED"],
+    ["RenderQualityError", "COMPOSITION_SCRIPT_FAILED"],
   ])(
     "a chunk that fails as %s with %s reaches Step Functions under that code",
     async (name, code) => {

@@ -822,7 +822,7 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
-  it.each(["COMPOSITION_SETUP_REJECTED", "RENDER_BLOCKED"])(
+  it.each(["COMPOSITION_SETUP_REJECTED", "RENDER_BLOCKED", "COMPOSITION_SCRIPT_FAILED"])(
     "runs neither the plan nor a chunk again after %s, in CDK and SAM",
     (code) => {
       for (const definition of [SYNTHED.definition, readSamDefinition()]) {

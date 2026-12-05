@@ -211,6 +211,10 @@ describe("RenderQualityError", () => {
     details: retryable === undefined ? {} : { retryable },
   });
 
+  it("carries no code without a warning", () => {
+    expect(new RenderQualityError([]).code).toBeUndefined();
+  });
+
   it("carries a fixed code when every warning says another try fails the same way", () => {
     const error = new RenderQualityError([audioFailure(false), audioFailure(false)]);
 

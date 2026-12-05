@@ -158,6 +158,34 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
     expect(result.failures?.[0]?.detail).toContain(`Stream ends prematurely at ${cut.at}`);
   });
 
+  it.each([
+    { answer: "503", lengthKnown: true },
+    { answer: "503", lengthKnown: false },
+    { answer: "a dropped connection", lengthKnown: true },
+    { answer: "a dropped connection", lengthKnown: false },
+  ])(
+    "keeps a track retryable when its URL answers $answer (length known: $lengthKnown)",
+    async ({ answer, lengthKnown }) => {
+      server = createServer((_req, res) => {
+        if (answer === "503") res.writeHead(503).end();
+        else res.destroy();
+      });
+      await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+
+      const result = await mixFromUrl({
+        name: "voice.wav",
+        type: "audio",
+        mediaStart: 2,
+        end: lengthKnown ? 10 : 0,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.failures?.length).toBeGreaterThan(0);
+      for (const failure of result.failures ?? [])
+        expect(failure.retryable, failure.reason).toBe(true);
+    },
+  );
+
   it("mixes a video whose audio track ends before its picture", async () => {
     const video = makeMedia("take.mp4", [
       ...["-f", "lavfi", "-i", "testsrc2=size=64x64:rate=25:duration=6"],

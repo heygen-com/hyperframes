@@ -202,7 +202,8 @@ function normalizeTerminalErrorName(error: unknown): void {
     candidate.code === "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED" ||
     candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
     candidate.code === "COMPOSITION_SETUP_REJECTED" ||
-    candidate.code === "RENDER_BLOCKED"
+    candidate.code === "RENDER_BLOCKED" ||
+    candidate.code === "COMPOSITION_SCRIPT_FAILED"
   ) {
     candidate.name = candidate.code;
   }

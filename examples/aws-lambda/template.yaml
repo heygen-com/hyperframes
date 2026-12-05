@@ -404,6 +404,7 @@ Resources:
                   - BROWSER_GPU_NOT_SOFTWARE
                   - COMPOSITION_SETUP_REJECTED
                   - RENDER_BLOCKED
+                  - COMPOSITION_SCRIPT_FAILED
                   - FONT_FETCH_FAILED
                   - PLAN_PROTOCOL_UNSUPPORTED
                   - PlanProtocolUnsupportedError
@@ -517,6 +518,7 @@ Resources:
                                 - BROWSER_GPU_NOT_SOFTWARE
                                 - COMPOSITION_SETUP_REJECTED
                                 - RENDER_BLOCKED
+                                - COMPOSITION_SCRIPT_FAILED
                                 - PLAN_PROTOCOL_UNSUPPORTED
                                 - PlanProtocolUnsupportedError
                                 - PLAN_V2_INTEGRITY_UNRECOVERABLE
@@ -616,6 +618,7 @@ Resources:
                           - BROWSER_GPU_NOT_SOFTWARE
                           - COMPOSITION_SETUP_REJECTED
                           - RENDER_BLOCKED
+                          - COMPOSITION_SCRIPT_FAILED
                           - FONT_FETCH_FAILED
                           - PLAN_PROTOCOL_UNSUPPORTED
                           - PlanProtocolUnsupportedError
