@@ -66,7 +66,7 @@ it("hands the live preview's load deadline to a host that owns it, so a sealed f
   await import("@hyperframes/player");
   const frameToken = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const body = String(input).endsWith("/preview-ticket")
-      ? { ticket: "t", secret: "s" }
+      ? { ticket: "t".repeat(43), secret: "s".repeat(43) }
       : { token: "T".repeat(43) };
     return { ok: true, json: async () => body } as Response;
   });

@@ -2,17 +2,22 @@ import { buildProjectApiPath } from "../../utils/projectRouting";
 import { forwardRef, useEffect, useRef, useState } from "react";
 import { installAcceleratedCanvasTracker } from "@hyperframes/core/page-motion-blur";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { HyperframesLoader } from "../../components/ui";
 import { PreviewFailed } from "./PreviewFailed";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
 import {
   clearFrameRef,
+  DEFAULT_PREVIEW_ERROR,
   enableInteractiveIframe,
+  expectTicketedPage,
   handFrameToRef,
   hideWhileLoading,
+  type PreviewFailure,
+  previewPath,
+  type RemountAttempt,
   staleTokenSwap,
+  TOKEN_OR_TICKET_TIMED_OUT,
 } from "./playerSwap";
 import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
@@ -24,11 +29,7 @@ import {
   underCurrentFrameToken,
   underDocumentTicket,
 } from "../lib/frameToken";
-import {
-  expectPreviewDocument,
-  retirePreviewEditingClient,
-  watchStudioNavigations,
-} from "../lib/previewChannel";
+import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 // Importing "@hyperframes/player" registers a class extending HTMLElement at
 // module load, which throws under SSR, hence the dynamic import behind a
@@ -88,7 +89,6 @@ function getShaderTransitionLoading(event: Event): boolean | null {
 
 const COMPOSITION_LOADING_OVERLAY_DELAY_MS = 400;
 const PREVIEW_BOOT_DEADLINE_MS = 5000;
-const DEFAULT_PREVIEW_ERROR = "The composition preview did not become ready.";
 
 export function shouldShowCompositionLoadingOverlay(compositionLoading: boolean): boolean {
   return compositionLoading;
@@ -103,20 +103,6 @@ export function readPreviewErrorMessage(event: Event): string {
 
 const studioDraws = (wait: boolean, loadingUi: PlayerProps["loadingUi"]) =>
   wait && loadingUi !== "host";
-
-function previewPath(previewSource: string): string {
-  const url = new URL(previewSource, window.location.origin);
-  applyPreviewVariablesToUrl(url);
-  return url.pathname + url.search;
-}
-
-function expectTicketedPage(
-  iframe: HTMLIFrameElement,
-  sealed: boolean,
-  ticket: DocumentTicket | null,
-): void {
-  if (sealed) expectPreviewDocument(iframe, ticket?.secret ?? null);
-}
 
 const runtimeBootedIn = (iframe: HTMLIFrameElement) =>
   (iframe.contentWindow as IframeWindow | null)?.__playerReady === true;
@@ -173,8 +159,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const [painted, setPainted] = useState(false);
     const [compositionOverlayDeferred, setCompositionOverlayDeferred] = useState(true);
     const [previewError, setPreviewError] = useState<string | null>(null);
-    const failPreview = (message: string) => {
-      onPreviewErrorRef.current?.(message);
+    const failPreview = (message: string, cause = message) => {
+      onPreviewErrorRef.current?.(cause);
       setPreviewError(message);
       setCompositionLoading(false);
     };
@@ -224,11 +210,19 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         let shownIframe: HTMLIFrameElement | null = null;
         // A new player loads beside the shown one and takes its place once loaded, as a shadow reload does.
         let remounts = 0;
-        const remount = async (src: string, retrying = false) => {
-          const asked = ++remounts;
-          const ticket = opaque ? await fetchDocumentTicket(src, reads.signal) : null;
+        const failLoad = (background: boolean, failure: PreviewFailure, drop?: () => void) => {
+          if (background) return drop?.();
+          failPreview(failure.message, failure.cause);
+        };
+        const ticketFor = (src: string) => (opaque ? fetchDocumentTicket(src, reads.signal) : null);
+        const remount = async (src: string, retrying = false, attempt?: RemountAttempt) => {
+          const { ticketed: pending, asked } = attempt ?? {
+            ticketed: ticketFor(src),
+            asked: ++remounts,
+          };
+          const ticket = opaque ? await pending : null;
           if (canceled || asked !== remounts) return;
-          if (ticketMissing(src, ticket)) return failPreview(DEFAULT_PREVIEW_ERROR);
+          if (ticketMissing(src, ticket)) return failLoad(!retrying, TOKEN_OR_TICKET_TIMED_OUT);
           replacement?.();
           replacement = null;
           const retired = { iframe: shownIframe, unmount: cleanup };
@@ -248,11 +242,12 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           const attempt = retryCountRef.current;
           setPreviewError(null);
           setCompositionLoading(true);
+          const started: RemountAttempt = { ticketed: ticketFor(plainSrc), asked: ++remounts };
           const load = (current: string | null) => {
-            if (current === null) return failPreview(DEFAULT_PREVIEW_ERROR);
+            if (current === null) return failLoad(false, TOKEN_OR_TICKET_TIMED_OUT);
             const retryUrl = new URL(current, window.location.origin);
             retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
-            void remount(retryUrl.pathname + retryUrl.search, true);
+            void remount(retryUrl.pathname + retryUrl.search, true, started);
           };
           const askAgain = () => underCurrentFrameToken(swap.src(primed) ?? plainSrc, reads.signal);
           swap.retry(primed, load, opaque ? askAgain : undefined);
@@ -284,7 +279,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
             setPainted(true);
             onPainted?.({ iframe, startedAt: loadStartedAtRef.current, loadId: loadIdRef.current });
           };
-          const handleError = (event: Event) => failPreview(readPreviewErrorMessage(event));
+          const handleError = (event: Event) =>
+            failLoad(
+              !!takeOverOnLoad && !retrying,
+              { message: readPreviewErrorMessage(event) },
+              () => {
+                if (replacement === unmount) replacement = null;
+                unmount();
+              },
+            );
           let connecting = false;
           const isPreNavigationBlankLoad = () =>
             connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
@@ -413,7 +416,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           return unmount;
         };
         const shown = swap.src(primed);
-        if (shown === null || ticketMissing(shown, firstTicket)) failPreview(DEFAULT_PREVIEW_ERROR);
+        if (shown === null || ticketMissing(shown, firstTicket))
+          failLoad(false, TOKEN_OR_TICKET_TIMED_OUT);
         else cleanup = mount(shown, firstTicket, false);
         swap.show((fresh) => void remount(fresh));
       });

@@ -8,6 +8,7 @@ import { hasUnloadedAssets } from "./previewAssetWait";
 import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
 import { FRAME_TOKEN_DEADLINE_MS, primeFrameToken } from "../lib/frameToken";
 import { usePlayerStore } from "../store/playerStore";
+import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
 import { onPreviewDocumentLoaded } from "../sceneSwap";
 
 vi.mock("@hyperframes/player", () => ({}));
@@ -357,7 +358,9 @@ describe("preview errors", () => {
 
 describe("a host's sandbox origin", () => {
   const token = "T".repeat(43);
-  const TICKET = { ticket: "t", secret: "s" };
+  /** Tickets in the form the server mints them: 43 base64url characters. */
+  const minted = (start: string) => start.padEnd(43, "_");
+  const TICKET = { ticket: minted("t"), secret: minted("s") };
   const answered = (body: unknown) => ({ ok: body !== null, json: async () => body }) as Response;
   /** Token lookups answered by `lookup`; a ticket lookup gets none, unless the test gives one. */
   const stubLookups = (lookup: () => Promise<Response>, ticket: () => unknown = () => TICKET) => {
@@ -392,11 +395,13 @@ describe("a host's sandbox origin", () => {
       sandboxOrigin: "opaque",
     });
     await settle();
-    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t`);
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+    );
 
-    // A later retry keeps the current token, never the stale one.
+    // The shown frame, under the stale token, is refused; its Retry keeps the current token, never the stale one.
     act(() => {
-      shown().dispatchEvent(new CustomEvent("error", { detail: { message: "refused" } }));
+      player.dispatchEvent(new CustomEvent("error", { detail: { message: "refused" } }));
     });
     const retry = Array.from(document.querySelectorAll("button")).find(
       (button) => button.textContent === "Retry preview",
@@ -406,7 +411,7 @@ describe("a host's sandbox origin", () => {
     await settle();
     expect(shown()).not.toBe(player);
     expect(shown().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
     );
   });
 
@@ -421,14 +426,16 @@ describe("a host's sandbox origin", () => {
     });
     await settle();
     expect(player.getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${"S".repeat(43)}?hf-doc=t`,
+      `/api/projects/demo/preview/~${"S".repeat(43)}?hf-doc=${TICKET.ticket}`,
     );
     answer({ ok: true, json: async () => ({ token }) } as Response);
     await settle();
     expect(shown()).not.toBe(player);
     act(() => void shown().iframeElement.dispatchEvent(new Event("load")));
     expect(player.isConnected).toBe(false);
-    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t`);
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+    );
   });
 
   // fails without the fix: when the background check failed, Retry preview kept loading the unconfirmed primed token.
@@ -443,7 +450,7 @@ describe("a host's sandbox origin", () => {
     });
     await settle();
     expect(player.getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${"S".repeat(43)}?hf-doc=t`,
+      `/api/projects/demo/preview/~${"S".repeat(43)}?hf-doc=${TICKET.ticket}`,
     );
 
     act(() => {
@@ -458,7 +465,7 @@ describe("a host's sandbox origin", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(shown()).not.toBe(player);
     expect(shown().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
     );
   });
 
@@ -497,7 +504,7 @@ describe("a host's sandbox origin", () => {
     held[0]?.("O".repeat(43));
     await settle();
     expect(player().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
     );
   });
 
@@ -515,7 +522,7 @@ describe("a host's sandbox origin", () => {
       retryAfterError();
       await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
       expect(player().getAttribute("src")).toBe(
-        `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`,
+        `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
       );
     } finally {
       vi.useRealTimers();
@@ -532,7 +539,7 @@ describe("a host's sandbox origin", () => {
     retryAfterError();
     await settle();
     expect(player().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
     );
   });
 
@@ -550,7 +557,7 @@ describe("a host's sandbox origin", () => {
       retryAfterError();
       await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
       expect(player().getAttribute("src")).toBe(
-        `/api/projects/demo/preview/~${"N".repeat(43)}?_hfStudioRetry=2&hf-doc=t`,
+        `/api/projects/demo/preview/~${"N".repeat(43)}?_hfStudioRetry=2&hf-doc=${TICKET.ticket}`,
       );
     } finally {
       vi.useRealTimers();
@@ -571,25 +578,28 @@ describe("a host's sandbox origin", () => {
     held[0]?.(token);
     await settle();
     expect(player().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_hfStudioRetry=2&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=2&hf-doc=${TICKET.ticket}`,
     );
   });
 
   it.each([
-    ["/api/projects/demo/preview", `/api/projects/demo/preview/~${token}?hf-doc=t`],
+    ["/api/projects/demo/preview", `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`],
     [
       "/api/projects/demo/preview/comp/scene.html",
-      `/api/projects/demo/preview/~${token}/comp/scene.html?hf-doc=t`,
+      `/api/projects/demo/preview/~${token}/comp/scene.html?hf-doc=${TICKET.ticket}`,
     ],
-    ["/api/projects/demo/preview?_t=1", `/api/projects/demo/preview/~${token}?_t=1&hf-doc=t`],
+    [
+      "/api/projects/demo/preview?_t=1",
+      `/api/projects/demo/preview/~${token}?_t=1&hf-doc=${TICKET.ticket}`,
+    ],
     // A reload starts from the frame's own src, which already carries a token, maybe a stale one.
     [
       `/api/projects/demo/preview/~${token}?_t=2`,
-      `/api/projects/demo/preview/~${token}?_t=2&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_t=2&hf-doc=${TICKET.ticket}`,
     ],
     [
       `/api/projects/demo/preview/~${"S".repeat(43)}/comp/scene.html`,
-      `/api/projects/demo/preview/~${token}/comp/scene.html?hf-doc=t`,
+      `/api/projects/demo/preview/~${token}/comp/scene.html?hf-doc=${TICKET.ticket}`,
     ],
   ])(
     "seals an opaque preview of %s and loads it under its project's frame token",
@@ -604,35 +614,43 @@ describe("a host's sandbox origin", () => {
 
   // fails without the fix: no write named its page, so any page in the frame could answer for it.
   it("loads each sealed write under a ticket of its own, and takes only that page's port", async () => {
-    let minted = 0;
-    stubFrameToken({ token }, () => ({ ticket: `t${++minted}`, secret: `s${minted}` }));
+    let mints = 0;
+    stubFrameToken({ token }, () => ({
+      ticket: minted(`t${++mints}`),
+      secret: minted(`s${mints}`),
+    }));
     await mountPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
     await settle();
-    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t1`);
-    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s1");
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${minted("t1")}`,
+    );
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, minted("s1"));
     retryAfterError();
     await settle();
     expect(shown().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t2`,
+      `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${minted("t2")}`,
     );
-    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s2");
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, minted("s2"));
   });
 
   // fails without the fix: a reload starts from the frame's own absolute src, which got no ticket, so nothing edited.
   it("loads a reload of the frame's own URL under a new ticket, in place of the spent one", async () => {
-    stubFrameToken({ token }, () => ({ ticket: "t2", secret: "s2" }));
-    const own = `/api/projects/demo/preview/~${token}?hf-doc=t1&_t=5`;
+    stubFrameToken({ token }, () => ({ ticket: minted("t2"), secret: minted("s2") }));
+    const own = `/api/projects/demo/preview/~${token}?hf-doc=${minted("t1")}&_t=5`;
     const directUrl = new URL(own, window.location.origin).href;
     await mountPlayer({ directUrl, sandboxOrigin: "opaque" });
     await settle();
-    expect(shown().getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t2&_t=5`);
-    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s2");
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${minted("t2")}&_t=5`,
+    );
+    expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, minted("s2"));
   });
 
   /** A sealed film whose token lookups the test answers; past the deadline unless the test answers in time. */
   const sealedFilm = async (
     answers: () => { token: string } | null,
     tickets: () => unknown = () => TICKET,
+    props: Partial<PlayerProps> = {},
   ) => {
     vi.useFakeTimers();
     const lookups = stubLookups(async () => answered(answers()), tickets);
@@ -640,6 +658,7 @@ describe("a host's sandbox origin", () => {
       directUrl: undefined,
       projectId: "demo",
       sandboxOrigin: "opaque",
+      ...props,
     });
     await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
     return {
@@ -657,7 +676,7 @@ describe("a host's sandbox origin", () => {
     try {
       const { lookups, sources } = await sealedFilm(() => answers.shift() ?? null);
       expect(lookups).toHaveBeenCalledTimes(2);
-      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?hf-doc=t`]);
+      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`]);
       expect(failedLoadShown()).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -679,7 +698,9 @@ describe("a host's sandbox origin", () => {
       if (!retry) throw new Error("retry action did not render");
       act(() => retry.click());
       await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`]);
+      expect(sources()).toEqual([
+        `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
+      ]);
       expect(failedLoadShown()).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -698,7 +719,7 @@ describe("a host's sandbox origin", () => {
     });
     await settle();
     expect(host.querySelector("hyperframes-player")?.getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${token}?_t=2&hf-doc=t`,
+      `/api/projects/demo/preview/~${token}?_t=2&hf-doc=${TICKET.ticket}`,
     );
   });
 
@@ -710,8 +731,8 @@ describe("a host's sandbox origin", () => {
         () => ({ token }),
         () => tickets.shift() ?? null,
       );
-      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?hf-doc=t`]);
-      expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, "s");
+      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`]);
+      expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, TICKET.secret);
     } finally {
       vi.useRealTimers();
     }
@@ -734,7 +755,90 @@ describe("a host's sandbox origin", () => {
       if (!retry) throw new Error("retry action did not render");
       act(() => retry.click());
       await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=t`]);
+      expect(sources()).toEqual([
+        `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A sealed film primed with a stale token, so it shows at once and loads again in the background. */
+  const staleFilm = async (tickets: () => unknown) => {
+    vi.useFakeTimers();
+    stubLookups(async () => answered({ token }), tickets);
+    primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+    const { host } = await renderPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const players = () => [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")];
+    return { players, original: players()[0]! };
+  };
+
+  // fails without the fix: a background reload whose ticket never came covered the working preview with the failure.
+  it("keeps the shown preview up when a background reload gets no document ticket", async () => {
+    const tickets: unknown[] = [TICKET];
+    try {
+      const { players, original } = await staleFilm(() => tickets.shift() ?? null);
+      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      expect(players()).toEqual([original]);
+      expect(failedLoadShown()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a background reload's player that errored before it loaded covered the working preview.
+  it("drops a background reload's player that fails before it loads, and keeps the shown preview", async () => {
+    try {
+      const { players, original } = await staleFilm(() => TICKET);
+      const replacement = players().at(-1)!;
+      expect(replacement).not.toBe(original);
+      act(() => {
+        replacement.dispatchEvent(new CustomEvent("error", { detail: { message: "refused" } }));
+      });
+      expect(players()).toEqual([original]);
+      expect(failedLoadShown()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: the owner heard a generic failure, so a shadow reload was dropped instead of asked again.
+  it("tells its owner a token or ticket that never came took too long to load", async () => {
+    const onPreviewError = vi.fn();
+    try {
+      await sealedFilm(
+        () => ({ token }),
+        () => null,
+        { onPreviewError },
+      );
+      expect(onPreviewError).toHaveBeenCalledWith(READY_TIMEOUT_CAUSE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: Retry's ticket lookup began only once its token came, so a late token doubled the wait.
+  it("gives Retry preview's token and ticket one shared deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const tickets: unknown[] = [TICKET];
+      stubLookups(
+        () =>
+          new Promise<Response>((done) =>
+            setTimeout(() => done(answered({ token })), FRAME_TOKEN_DEADLINE_MS - 100),
+          ),
+        () => tickets.shift() ?? null,
+      );
+      await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS - 100));
+      retryAfterError();
+      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS + 100));
+      expect(failedLoadShown()).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -784,7 +888,9 @@ describe("a host's sandbox origin", () => {
       sandboxOrigin: "opaque",
     });
     await settle();
-    expect(player.getAttribute("src")).toBe(`/api/projects/demo/preview/~${token}?hf-doc=t`);
+    expect(player.getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+    );
     expect(player.hasAttribute("src-carries-runtime")).toBe(true);
   });
 

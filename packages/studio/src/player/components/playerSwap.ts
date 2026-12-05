@@ -1,4 +1,30 @@
 import type { ForwardedRef } from "react";
+import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
+import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
+import type { DocumentTicket } from "../lib/frameToken";
+import { expectPreviewDocument } from "../lib/previewChannel";
+
+export const DEFAULT_PREVIEW_ERROR = "The composition preview did not become ready.";
+export type PreviewFailure = { message: string; cause?: string };
+export const TOKEN_OR_TICKET_TIMED_OUT: PreviewFailure = {
+  message: DEFAULT_PREVIEW_ERROR,
+  cause: READY_TIMEOUT_CAUSE,
+};
+export type RemountAttempt = { ticketed: Promise<DocumentTicket | null> | null; asked: number };
+
+export function previewPath(previewSource: string): string {
+  const url = new URL(previewSource, window.location.origin);
+  applyPreviewVariablesToUrl(url);
+  return url.pathname + url.search;
+}
+
+export function expectTicketedPage(
+  iframe: HTMLIFrameElement,
+  sealed: boolean,
+  ticket: DocumentTicket | null,
+): void {
+  if (sealed) expectPreviewDocument(iframe, ticket?.secret ?? null);
+}
 
 export function handFrameToRef(ref: ForwardedRef<HTMLIFrameElement>, iframe: HTMLIFrameElement) {
   if (typeof ref === "function") ref(iframe);

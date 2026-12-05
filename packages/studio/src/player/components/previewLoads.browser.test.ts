@@ -75,7 +75,7 @@ async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
     },
     "/api/projects/p/preview-ticket": {
       type: "application/json",
-      body: JSON.stringify({ ticket: "t", secret: "s" }),
+      body: JSON.stringify({ ticket: "t".repeat(43), secret: "s".repeat(43) }),
     },
     "/api/projects/p/preview": { type: "text/html", body: html },
     [`/api/projects/p/preview/~${TOKEN}`]: { type: "text/html", body: html },

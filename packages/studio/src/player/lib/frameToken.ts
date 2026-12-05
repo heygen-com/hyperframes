@@ -6,7 +6,8 @@ export const PREVIEW_PATH = /^(\/api\/projects\/[^/?#]+)\/preview(?:\/~[\w-]{43}
 
 export const FRAME_TOKEN_DEADLINE_MS = 5_000;
 
-const FRAME_TOKEN = /^[\w-]{43}$/;
+const minted = (value: unknown): value is string =>
+  typeof value === "string" && /^[\w-]{43}$/.test(value);
 
 function readUntilDeadline<T>(
   path: string,
@@ -41,7 +42,7 @@ function readUntilDeadline<T>(
 
 const pickFrameToken = (body: unknown): string | null => {
   const token = (body as { token?: unknown } | null)?.token;
-  return typeof token === "string" && FRAME_TOKEN.test(token) ? token : null;
+  return minted(token) ? token : null;
 };
 
 export interface DocumentTicket {
@@ -51,9 +52,7 @@ export interface DocumentTicket {
 
 const pickDocumentTicket = (body: unknown): DocumentTicket | null => {
   const { ticket, secret } = (body ?? {}) as Partial<Record<keyof DocumentTicket, unknown>>;
-  return typeof ticket === "string" && ticket && typeof secret === "string" && secret
-    ? { ticket, secret }
-    : null;
+  return minted(ticket) && minted(secret) ? { ticket, secret } : null;
 };
 
 function projectOfPreview(src: string): string | undefined {
@@ -120,7 +119,10 @@ export async function previewUnderFrameToken(
 ): Promise<string | null> {
   const [path, project] = PREVIEW_PATH.exec(src) ?? [];
   if (!path || !project) return src;
-  const given = primed && buildProjectApiPath(primed.projectId) === project ? primed.token : null;
+  const given =
+    primed && buildProjectApiPath(primed.projectId) === project && minted(primed.token)
+      ? primed.token
+      : null;
   primed = null;
   const under = underToken(src, path, given);
   if (under === null) return underCurrentFrameToken(src, signal);

@@ -1,5 +1,11 @@
+// @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { FRAME_TOKEN_DEADLINE_MS, previewUnderFrameToken, primeFrameToken } from "./frameToken";
+import {
+  FRAME_TOKEN_DEADLINE_MS,
+  fetchDocumentTicket,
+  previewUnderFrameToken,
+  primeFrameToken,
+} from "./frameToken";
 
 const PRIMED = "P".repeat(43);
 const CURRENT = "C".repeat(43);
@@ -123,4 +129,32 @@ it("never puts a token outside the server's form into the address", async () => 
   } finally {
     vi.useRealTimers();
   }
+});
+
+// fails without the fix: any non-empty ticket ended the lookup, so a page loaded on a ticket the server never minted.
+it("asks again past a ticket outside the server's form, and takes the next one that is", async () => {
+  vi.useFakeTimers();
+  try {
+    const answers = [
+      { ticket: "t", secret: "s" },
+      { ticket: PRIMED, secret: CURRENT },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => ({ ok: true, json: async () => answers.shift() ?? null }) as Response,
+    );
+    const ticket = fetchDocumentTicket("/api/projects/demo/preview");
+    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await expect(ticket).resolves.toEqual({ ticket: PRIMED, secret: CURRENT });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a host-primed token outside the server's form went into the preview address.
+it("never loads under a primed token outside the server's form", async () => {
+  answer(CURRENT);
+  primeFrameToken({ projectId: "demo", token: "short" });
+  await expect(previewUnderFrameToken("/api/projects/demo/preview")).resolves.toBe(
+    `/api/projects/demo/preview/~${CURRENT}`,
+  );
 });
