@@ -67,6 +67,7 @@ import {
   cpuBudget,
 } from "@hyperframes/engine";
 import { defaultLogger } from "../../logger.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   applyRenderWarningPolicy,
   collectVideoMetadataHints,
@@ -146,6 +147,7 @@ export {
 } from "./chunkFrames.js";
 import { noteCaptureActivity } from "../render/shared.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { isCaptureMode } from "./chunkObjectKeys.js";
 
 const LEGACY_DISTRIBUTED_VP9_CPU_USED = 2;
 
@@ -388,10 +390,6 @@ export async function createVerifiedDistributedCaptureSession(
     await dependencies.closeCaptureSession(session).catch(() => {});
     throw error;
   }
-}
-
-function isCaptureMode(value: string): value is CaptureMode {
-  return value === "beginframe" || value === "screenshot" || value === "drawelement";
 }
 
 export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
@@ -803,6 +801,12 @@ export async function renderChunk(
   // `finally` so multi-chunk workers (Cloud Run Jobs, Temporal activity
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
+  let setupPassedEarlier = encoder.setupChecked === true;
+  const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
+    const opened = await createVerifiedDistributedCaptureSession(...args);
+    setupPassedEarlier = true;
+    return opened;
+  };
 
   try {
     // Synthesize a RenderJob the existing stages can consume. The chunk's
@@ -949,6 +953,7 @@ export async function renderChunk(
         if (pass) log.info("[renderChunk] video boxes measured", { chunkIndex, ...pass });
       });
       const measureShare: ParallelCaptureHooks["prepareSession"] = async (session, worker) => {
+        setupPassedEarlier = true;
         if (sharedBoxes.settled()) return;
         const started = Date.now();
         const times = chunkFrameTimes.filter((_, i) => i % worker.workerCount === worker.workerId);
@@ -958,12 +963,7 @@ export async function renderChunk(
       if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
         const bootStarted = Date.now();
-        session = await createVerifiedDistributedCaptureSession(
-          fileServer.url,
-          framesDir,
-          captureOptions,
-          cfg,
-        );
+        session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
         sessionBootMs = Date.now() - bootStarted;
         await measureBoxes(session.page);
         // `discardWarmupCapture` is intentionally NOT called: every frame
@@ -993,7 +993,7 @@ export async function renderChunk(
             forceScreenshot: true,
             forceScreenshotExplicitlyOptedOut: false,
           };
-          session = await createVerifiedDistributedCaptureSession(
+          session = await openVerifiedSession(
             fileServer.url,
             framesDir,
             captureOptions,
@@ -1165,7 +1165,7 @@ export async function renderChunk(
                   forceScreenshotExplicitlyOptedOut: !forceScreenshot,
                 };
           if (chunkWorkerCount === 1 && session === null) {
-            session = await createVerifiedDistributedCaptureSession(
+            session = await openVerifiedSession(
               fileServer.url,
               framesDir,
               captureOptions,
@@ -1218,7 +1218,10 @@ export async function renderChunk(
                 abortSignal: undefined,
                 assertNotAborted: () => {},
                 frameRange: range,
-                onFrameLanded: (frame) => overlap.current?.onFrameLanded(frame),
+                onFrameLanded: (frame) => {
+                  setupPassedEarlier = true;
+                  overlap.current?.onFrameLanded(frame);
+                },
                 interleaveFrames: interleavesCapture(overlap.current !== null, options),
                 openAttempt,
                 verifyFirstSession:
@@ -1382,6 +1385,8 @@ export async function renderChunk(
       captureMode,
       perfPath,
     };
+  } catch (error) {
+    throw settleSetupRejectedCode(error, setupPassedEarlier);
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.
