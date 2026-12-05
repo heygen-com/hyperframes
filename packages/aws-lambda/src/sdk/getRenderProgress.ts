@@ -121,10 +121,13 @@ export async function getRenderProgress(opts: GetRenderProgressOptions): Promise
   const warnings: string[] = [];
   if (mapRun?.exited) addChunkResults(summary, mapRun.output, memoryMb, opts.videoArchitecture);
   else if (mapRun) {
-    await addRunningMapRun(sfn, mapRun.arn, summary, memoryMb).catch((err: unknown) => {
-      if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
-      warnings.push(MAP_RUN_ACCESS_DENIED);
-    });
+    const checkStates = choiceAndPassPerChunk(warmCheckRecordVersion(history));
+    await addRunningMapRun(sfn, mapRun.arn, summary, memoryMb, checkStates).catch(
+      (err: unknown) => {
+        if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
+        warnings.push(MAP_RUN_ACCESS_DENIED);
+      },
+    );
   }
 
   const costs = computeRenderCost(summary.lambdaInvocations, summary.stateTransitions);
@@ -196,6 +199,20 @@ function findChunkMapRun(events: HistoryEvent[]): ChunkMapRun | null {
   return run;
 }
 
+const FIRST_CHECKED_RECORD_VERSION = 2;
+const choiceAndPassPerChunk = (version: unknown) =>
+  typeof version === "number" && version >= FIRST_CHECKED_RECORD_VERSION ? 2 : 0;
+
+function warmCheckRecordVersion(events: HistoryEvent[]): unknown {
+  for (const ev of events) {
+    const payload = unwrapLambdaPayload(parseJson(ev.taskSucceededEventDetails?.output));
+    if ((payload as { Action?: unknown } | null)?.Action === "warm") {
+      return (payload as { ChunkRecordVersion?: unknown }).ChunkRecordVersion;
+    }
+  }
+  return undefined;
+}
+
 /** Exact chunk frames and cost from the chunk results the Map's output carries. */
 function addChunkResults(
   summary: HistorySummary,
@@ -206,7 +223,9 @@ function addChunkResults(
   const chunks = (parseJson(mapOutput) as { Chunks?: unknown } | null)?.Chunks;
   for (const chunk of Array.isArray(chunks) ? chunks : []) {
     summary.lambdasInvoked++;
-    summary.stateTransitions++;
+    summary.stateTransitions +=
+      1 +
+      choiceAndPassPerChunk((chunk as { ChunkRecordVersion?: unknown } | null)?.ChunkRecordVersion);
     summary.lambdaInvocations.push(billedInvocation(chunk, memoryMb, architecture));
     applyPayloadFrameCounts(chunk, "RenderChunk", (delta) => {
       summary.framesRendered += delta;
@@ -220,11 +239,12 @@ async function addRunningMapRun(
   mapRunArn: string,
   summary: HistorySummary,
   memoryMb: number,
+  checkStatesPerChunk: number,
 ): Promise<void> {
   const res = await sfn.send(new DescribeMapRunCommand({ mapRunArn }));
   const { total = 0, pending = 0, succeeded = 0, failed = 0 } = res.itemCounts ?? {};
   summary.lambdasInvoked += total - pending;
-  summary.stateTransitions += total - pending;
+  summary.stateTransitions += total - pending + succeeded * checkStatesPerChunk;
   if (summary.totalFrames !== null && total > 0) {
     summary.framesRendered += Math.floor((summary.totalFrames * succeeded) / total);
   }

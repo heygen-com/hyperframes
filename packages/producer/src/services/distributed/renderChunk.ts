@@ -146,6 +146,7 @@ export {
 } from "./chunkFrames.js";
 import { noteCaptureActivity } from "../render/shared.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { isCaptureMode } from "./chunkObjectKeys.js";
 
 const LEGACY_DISTRIBUTED_VP9_CPU_USED = 2;
 
@@ -388,10 +389,6 @@ export async function createVerifiedDistributedCaptureSession(
     await dependencies.closeCaptureSession(session).catch(() => {});
     throw error;
   }
-}
-
-function isCaptureMode(value: string): value is CaptureMode {
-  return value === "beginframe" || value === "screenshot" || value === "drawelement";
 }
 
 export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
