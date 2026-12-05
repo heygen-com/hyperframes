@@ -135,6 +135,7 @@ import { previewRefusalPage, previewRuntimeTag } from "../helpers/previewErrorPa
 import {
   createPreviewDocumentTickets,
   frameDocumentLoad,
+  loadAskedByStudio,
   PREVIEW_DOCUMENT_PARAM,
   withDocumentSecret,
 } from "../helpers/previewDocumentTickets.js";
@@ -692,14 +693,22 @@ export function registerPreviewRoutes(
   });
   const tickets = createPreviewDocumentTickets();
   api.get("/projects/:id/preview-ticket", (c) =>
-    c.json(tickets.mint(), 200, { "Cache-Control": "no-store" }),
+    c.json(tickets.mint(c.req.param("id"), c.req.query("path")), 200, {
+      "Cache-Control": "no-store",
+    }),
   );
-  const ticketed = (c: Context) => {
+  /** Spends the ticket a frame's page load presents; undefined when none does, the secret only to Studio's own load. */
+  const redeem = (c: Context, path: string): string | null | undefined => {
     const ticket = c.req.query(PREVIEW_DOCUMENT_PARAM);
-    if (ticket === undefined || !frameDocumentLoad(c.req.raw.headers)) return null;
-    const secret = tickets.spend(ticket);
+    if (ticket === undefined || !frameDocumentLoad(c.req.raw.headers)) return undefined;
+    const secret = tickets.spend(ticket, c.req.param("id") ?? "", path);
+    return loadAskedByStudio(c.req.raw.headers) ? secret : null;
+  };
+  const ticketed = (c: Context, path: string) => {
+    const secret = redeem(c, path);
+    if (secret === undefined) return null;
     return (html: string) =>
-      c.html(secret ? withDocumentSecret(html, secret) : html, 200, {
+      c.html(secret ? withDocumentSecret(html, secret, adapter.runtimeUrl) : html, 200, {
         "Cache-Control": "no-store",
       });
   };
@@ -876,7 +885,7 @@ export function registerPreviewRoutes(
       stills ? injectTagsAtHeadStart(html, `<meta name="${CAPTURE_STILLS}">`) : html;
 
     const etag = `"preview:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}${stills ? ":stills" : ""}"`;
-    const once = ticketed(c);
+    const once = ticketed(c, "");
     const answer = (html: string) =>
       once ? once(marked(html)) : c.html(marked(html), 200, previewCacheHeaders(etag));
     const ifNoneMatch = c.req.header("If-None-Match");
@@ -931,7 +940,7 @@ export function registerPreviewRoutes(
     const compPathHash = createHash("sha1").update(compPath).digest("hex");
     const capture = c.req.query(PREVIEW_CAPTURE_PARAM) !== undefined;
     const etag = `"comp:v2:${compPathHash}:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}"`;
-    const once = ticketed(c);
+    const once = ticketed(c, `comp/${compPath}`);
     const ifNoneMatch = c.req.header("If-None-Match");
     if (!once && ifNoneMatch === etag) {
       return new Response(null, {
@@ -996,6 +1005,8 @@ export function registerPreviewRoutes(
     if (!project) return c.json({ error: "not found" }, 404);
     const subPath = requestSubPath(c.req.url, "projects/:id/preview");
     if (subPath === null) return c.text("not found", 404);
+    // A project file served as itself never carries the secret; the ticket in its address is spent all the same.
+    redeem(c, subPath);
     // A link out of the project serves what a render of it brings in. Composition source files still
     // use resolveWithinProject because saves write their data-hf-id values.
     const candidate = resolve(project.dir, subPath);
