@@ -158,10 +158,25 @@ describe.skipIf(!HAS_FFMPEG)(
       },
     );
 
-    it("leaves a variable-frame-rate source to a full extraction", async () => {
+    it("defers a variable-frame-rate window inside the source through a copy, counting as a full extraction does", async () => {
+      const options = { fps: 30, outputDir: join(dir, "full-vfr") };
+      const full = await extractAllVideoFrames([window("vfr.mp4", 1)], dir, options);
       const deferred = await extractAllVideoFrames([window("vfr.mp4", 1)], dir, {
-        fps: 30,
+        ...options,
         outputDir: join(dir, "defer-vfr"),
+        deferRangeExtraction: true,
+      });
+
+      expect(deferred.errors).toEqual([]);
+      expect(deferred.extracted[0]?.deferredRange).toBeDefined();
+      expect(deferred.extracted[0]?.srcPath).toMatch(/\.cfr\.mp4$/);
+      expect(deferred.extracted[0]?.totalFrames).toBe(full.extracted[0]?.totalFrames);
+    });
+
+    it("leaves a variable-frame-rate window that reaches the source end to a full extraction", async () => {
+      const deferred = await extractAllVideoFrames([window("vfr.mp4", 9.5)], dir, {
+        fps: 30,
+        outputDir: join(dir, "defer-vfr-tail"),
         deferRangeExtraction: true,
       });
 
