@@ -63,6 +63,8 @@ export const GENERATE_TYPES: readonly GenerateType[] = [
 export interface GenerateRequest {
   type: GenerateType;
   out: string;
+  /** The project `--out` was checked against; its credit limit, ledger and kept voice picks are read there. */
+  project?: string;
   prompt?: string;
   /** image: pictures the result is edited from or styled after. video: the person or things to keep in the shot. */
   references?: string[];
@@ -818,7 +820,7 @@ export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Pro
       "HeyGen did not say which account this sign-in is, so a voice picked now could differ on a re-run",
       "run the same command again in a minute; pass --voice <voice id> to skip the pick",
     );
-  const project = projectOf(dirname(resolve(r.out)));
+  const project = r.project ?? projectOf(dirname(resolve(r.out)));
   const request = idempotencyKey("voice-pick", [r.type, language.toLowerCase(), scope]);
   const another = "pass --voice <voice id> to choose another";
   const kept = keptVoice(project, request);
@@ -865,7 +867,8 @@ function knownLanguage(spelled: string): string | undefined {
   return coded ?? namesOfLanguages().get(text.toLowerCase());
 }
 
-export function checkOutInside(out: string, cwd = process.cwd()): void {
+/** Refuses an `--out` outside the project run from `cwd`, and returns that project. */
+export function checkOutInside(out: string, cwd = process.cwd()): string {
   const root = projectOf(cwd) ?? resolve(cwd);
   const rel = relative(root, resolve(cwd, out));
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
@@ -873,6 +876,7 @@ export function checkOutInside(out: string, cwd = process.cwd()): void {
       `--out ${out} is outside the project (${root}); nothing was made`,
       `--out assets/<name>${extname(out) || ".<ext>"}, a path inside the project`,
     );
+  return root;
 }
 
 /** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
@@ -920,7 +924,7 @@ export async function generate(
   ]);
   const out = resolve(r.out);
   makeOutputFolder(dirname(out));
-  const project = projectOf(dirname(out));
+  const project = r.project ?? projectOf(dirname(out));
   const work = mkdtempSync(join(tmpdir(), "hf-generate-"));
   try {
     const sources = assetsOf(r);
