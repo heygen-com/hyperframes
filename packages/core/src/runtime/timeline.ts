@@ -555,6 +555,8 @@ export function collectRuntimeTimelinePayload(params: {
   const masterTimeline = rootCompositionIdForGsap
     ? (timelineRegistry[rootCompositionIdForGsap] ?? null)
     : null;
+  const realMasterTimeline =
+    (masterTimeline as { __hfReal?: object } | null)?.__hfReal ?? masterTimeline;
   if (masterTimeline && root) {
     type GsapTween = {
       targets?: () => Element[];
@@ -596,7 +598,12 @@ export function collectRuntimeTimelinePayload(params: {
             continue;
           let tweenStart = tween.startTime();
           let parent = tween.parent;
-          while (parent && parent !== masterTimeline && typeof parent.startTime === "function") {
+          while (
+            parent &&
+            parent !== masterTimeline &&
+            parent !== realMasterTimeline &&
+            typeof parent.startTime === "function"
+          ) {
             tweenStart += parent.startTime();
             parent = parent.parent;
           }
