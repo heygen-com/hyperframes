@@ -146,6 +146,7 @@ export class CompositionProbe {
 
   showBeforeRuntimeUnlessBroken(): boolean {
     if (this._frameError !== null) return false;
+    this.stop();
     this._awaitingRuntime = true;
     return true;
   }

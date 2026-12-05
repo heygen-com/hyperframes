@@ -81,6 +81,18 @@ describe("a sealed film whose runtime boots late", () => {
     expect(player.ready).toBe(false);
   });
 
+  // fails without the fix: the static read stopped the poll the frame's load had just started, and nothing restarted
+  // it, so the player raised nothing and a host waited out its whole deadline.
+  it("fails with the frame's error when its static read arrives after its load, before the first poll", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postError(THROWN);
+    player._onIframeLoad();
+    postStatic();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual([`error ${THROWN}`]); // received []
+  });
+
   it("fails with the frame's error when the page breaks after its static read, before its runtime reports", () => {
     const { events, postStatic, postError, postTimeline } = framedPlayer();
     postStatic();
