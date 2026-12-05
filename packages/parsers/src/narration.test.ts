@@ -44,13 +44,20 @@ describe("parseNarrationManifest", () => {
         { id: "l 1", text: 3, audio: "" },
         { id: "l2", text: "x", audio: "a.wav", voiced: { textHash: 1 } },
         { id: "l2", text: "y", audio: "b.wav", speed: "fast" },
+        { id: "l3", text: "z", audio: "c.wav", provider: {}, voice: 5, lang: 1, speed: 0 },
       ],
+      defaults: { speed: "fast", voice: 2 },
+      captions: { file: 3, array: [] },
     };
     const parsed = parseNarrationManifest(JSON.stringify(broken));
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
     expect(parsed.problems).toEqual([
       "version must be 1",
+      "defaults.voice must be a string",
+      "defaults.speed must be a positive number",
+      "captions.file must be a string",
+      "captions.array must be a string",
       'lines[0].id must be a plain name such as "l2"',
       "lines[0].text must be a string",
       "lines[0].audio must name the line's audio file",
@@ -58,13 +65,22 @@ describe("parseNarrationManifest", () => {
       "lines[1].voiced.voiceKey must be a string",
       "lines[1].voiced.audioHash must be a string",
       'lines[2].id "l2" is used twice',
-      "lines[2].speed must be a number",
+      "lines[2].speed must be a positive number",
+      "lines[3].provider must be a string",
+      "lines[3].voice must be a string",
+      "lines[3].speed must be a positive number",
+      "lines[3].lang must be a string",
     ]);
   });
 
   it("reports invalid JSON", () => {
     const parsed = parseNarrationManifest("{");
     expect(parsed.ok).toBe(false);
+  });
+
+  it("accepts a file saved with a byte-order mark", () => {
+    expect(parseNarrationManifest(`\uFEFF${JSON.stringify(manifest)}`).ok).toBe(true);
+    expect(narrationTimingsOf('\uFEFF{"voices": []}')!.size).toBe(0);
   });
 });
 
@@ -124,6 +140,22 @@ describe("voice and text helpers", () => {
       "there",
       "it's",
       "47",
+    ]);
+  });
+
+  it("compares words the same however apostrophes, accents and marks are written", () => {
+    expect(narrationComparableWords("It\u2019s")).toEqual(narrationComparableWords("It's"));
+    expect(narrationComparableWords("cafe\u0301")).toEqual(narrationComparableWords("caf\u00e9"));
+    expect(narrationComparableWords("नमस्ते दुनिया")).toEqual(["नमस्ते", "दुनिया"]);
+    expect(narrationComparableWords("สวัสดี")).toEqual(["สวัสดี"]);
+  });
+
+  it("trims quotes and dashes around a word but keeps them inside", () => {
+    expect(narrationComparableWords(`'quoted' -dash- well-known don't`)).toEqual([
+      "quoted",
+      "dash",
+      "well-known",
+      "don't",
     ]);
   });
 });

@@ -47,22 +47,43 @@ export interface CaptionWordInput {
 
 const DECLARATION = /\b(const|let|var)\s+(script|TRANSCRIPT)\s*=\s*\[/g;
 
-type Literal = { value: string | number; span: [number, number] };
+type Literal = { value: string | number | boolean | null; span: [number, number] };
+
+type LiteralValue = Literal["value"];
+
+const isPlainValue = (value: unknown): value is LiteralValue =>
+  ["string", "number", "boolean"].includes(typeof value) || value === null;
+
+/** A template string without `${...}` is plain text. */
+function templateText(node: Node): string | null {
+  const template = node as Node & {
+    expressions: Node[];
+    quasis: Array<{ value: { cooked: string | null } }>;
+  };
+  const cooked = template.quasis[0]?.value.cooked;
+  return template.expressions.length === 0 && typeof cooked === "string" ? cooked : null;
+}
+
+function negativeNumber(node: Node): number | null {
+  const unary = node as Node & { operator: string; argument: Node };
+  if (unary.operator !== "-") return null;
+  const inner = literalOf(unary.argument);
+  return inner && typeof inner.value === "number" ? -inner.value : null;
+}
 
 function literalOf(node: Node): Literal | null {
+  const span: [number, number] = [node.start, node.end];
   if (node.type === "Literal") {
     const { value } = node as Node & { value: unknown };
-    if (typeof value === "string" || typeof value === "number") {
-      return { value, span: [node.start, node.end] };
-    }
-    return null;
+    return isPlainValue(value) ? { value, span } : null;
+  }
+  if (node.type === "TemplateLiteral") {
+    const text = templateText(node);
+    return text === null ? null : { value: text, span };
   }
   if (node.type === "UnaryExpression") {
-    const unary = node as Node & { operator: string; argument: Node };
-    const inner = unary.operator === "-" ? literalOf(unary.argument) : null;
-    if (inner && typeof inner.value === "number") {
-      return { value: -inner.value, span: [node.start, node.end] };
-    }
+    const value = negativeNumber(node);
+    return value === null ? null : { value, span };
   }
   return null;
 }
@@ -74,16 +95,20 @@ function keyOf(property: Node & { key: Node; computed: boolean }): string | null
   return literal && typeof literal.value === "string" ? literal.value : null;
 }
 
-/** The object's keys and literal values, or null when any property is not a plain literal. */
-function literalFields(node: ObjectExpression): Map<string, Literal> | null {
+/**
+ * The object's keys with literal values, and whether every property was one. A word with another
+ * property (a call, a variable, a spread) is still read, but its array becomes read-only.
+ */
+function literalFields(node: ObjectExpression): { fields: Map<string, Literal>; plain: boolean } {
   const fields = new Map<string, Literal>();
+  let plain = true;
   for (const property of node.properties) {
     const key = property.type === "Property" ? keyOf(property) : null;
     const value = key === null ? null : literalOf((property as { value: Node }).value);
-    if (key === null || value === null) return null;
-    fields.set(key, value);
+    if (key === null || value === null) plain = false;
+    else fields.set(key, value);
   }
-  return fields;
+  return { fields, plain };
 }
 
 const stringField = (fields: Map<string, Literal>, key: string) => {
@@ -122,9 +147,9 @@ function wordFrom(node: ObjectExpression, fields: Map<string, Literal>): Caption
   };
 }
 
-function readWord(node: ObjectExpression): CaptionArrayWord | null {
-  const fields = literalFields(node);
-  return fields ? wordFrom(node, fields) : null;
+function readWord(node: ObjectExpression): { word: CaptionArrayWord | null; plain: boolean } {
+  const { fields, plain } = literalFields(node);
+  return { word: wordFrom(node, fields), plain };
 }
 
 function readArray(source: string, at: number): Omit<CaptionArrayLocation, "name" | "keyword"> {
@@ -133,9 +158,10 @@ function readArray(source: string, at: number): Omit<CaptionArrayLocation, "name
   const words: CaptionArrayWord[] = [];
   let editable = true;
   for (const element of array.elements) {
-    const word = element?.type === "ObjectExpression" ? readWord(element) : null;
+    const { word, plain } =
+      element?.type === "ObjectExpression" ? readWord(element) : { word: null, plain: false };
     if (word) words.push(word);
-    else editable = false;
+    if (!word || !plain) editable = false;
   }
   return { arrayStart: array.start, arrayEnd: array.end, words, editable };
 }
@@ -167,8 +193,9 @@ export function pickCaptionArray(
   return arrays.find((array) => array.name === "script") ?? arrays[0];
 }
 
+/** A time as written: rounded to the microsecond, which drops float noise such as 1.2000000000000002. */
 function formatNumber(value: number): string {
-  return String(Math.round(value * 1000) / 1000);
+  return String(Math.round(value * 1e6) / 1e6);
 }
 
 /** The text between two neighbouring elements, and the indent of the first one, as the array writes them. */
@@ -247,7 +274,14 @@ export function shiftCaptionWords(
 ): string {
   if (delta === 0) return source;
   if (!location.editable) throw new Error(`The ${location.name} array is not plain data`);
-  const edits = location.words.slice(fromIndex).flatMap((word) => [
+  const moved = location.words.slice(fromIndex);
+  const early = moved.find((word) => word.startTime + delta < 0);
+  if (early) {
+    throw new RangeError(
+      `Moving "${early.text}" by ${delta}s would start it before 0 (at ${formatNumber(early.startTime + delta)}s)`,
+    );
+  }
+  const edits = moved.flatMap((word) => [
     { span: word.startTimeSpan, value: word.startTime + delta },
     { span: word.endTimeSpan, value: word.endTime + delta },
   ]);

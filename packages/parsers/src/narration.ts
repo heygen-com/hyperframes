@@ -99,27 +99,59 @@ function idProblems(id: unknown, where: string, seen: Set<string>): string[] {
   return [];
 }
 
-/** Each field check: the problem when the line's value fails it. */
-const LINE_FIELDS: Array<[string, (value: unknown) => boolean, string]> = [
+const optionalString = (value: unknown) => value === undefined || typeof value === "string";
+
+/** Each field check: the field, whether a value passes it, and the problem when it doesn't. */
+type FieldCheck = [string, (value: unknown) => boolean, string];
+
+/** The voice settings a line or `defaults` may set. */
+const VOICE_FIELDS: FieldCheck[] = [
+  ["provider", optionalString, "must be a string"],
+  ["voice", optionalString, "must be a string"],
+  [
+    "speed",
+    (value) => value === undefined || (isFiniteNumber(value) && value > 0),
+    "must be a positive number",
+  ],
+  ["lang", optionalString, "must be a string"],
+];
+
+const LINE_FIELDS: FieldCheck[] = [
   ["text", (value) => typeof value === "string", "must be a string"],
   [
     "audio",
     (value) => typeof value === "string" && value !== "",
     "must name the line's audio file",
   ],
-  ["speed", (value) => value === undefined || isFiniteNumber(value), "must be a number"],
+  ...VOICE_FIELDS,
 ];
+
+const CAPTION_FIELDS: FieldCheck[] = [
+  ["file", optionalString, "must be a string"],
+  ["array", optionalString, "must be a string"],
+];
+
+function fieldProblems(value: Record<string, unknown>, fields: FieldCheck[], where: string) {
+  return fields
+    .filter(([key, ok]) => !ok(value[key]))
+    .map(([key, , problem]) => `${where}.${key} ${problem}`);
+}
 
 function lineProblems(line: unknown, index: number, seen: Set<string>): string[] {
   const where = `lines[${index}]`;
   if (!isRecord(line)) return [`${where} must be an object`];
   return [
     ...idProblems(line.id, where, seen),
-    ...LINE_FIELDS.filter(([key, ok]) => !ok(line[key])).map(
-      ([key, , problem]) => `${where}.${key} ${problem}`,
-    ),
+    ...fieldProblems(line, LINE_FIELDS, where),
     ...voicedProblems(line.voiced, where),
   ];
+}
+
+/** Problems with an optional object section (`defaults`, `captions`) and its known fields. */
+function sectionProblems(value: unknown, name: string, fields: FieldCheck[]): string[] {
+  if (value === undefined) return [];
+  if (!isRecord(value)) return [`${name} must be an object`];
+  return fieldProblems(value, fields, name);
 }
 
 /** Every problem that keeps `value` from being a narration manifest; empty when it is one. */
@@ -129,21 +161,20 @@ export function narrationManifestProblems(value: unknown): string[] {
   if (value.version !== NARRATION_VERSION) {
     problems.push(`version must be ${NARRATION_VERSION}`);
   }
-  if (value.defaults !== undefined && !isRecord(value.defaults)) {
-    problems.push("defaults must be an object");
-  }
-  if (value.captions !== undefined && !isRecord(value.captions)) {
-    problems.push("captions must be an object");
-  }
+  problems.push(...sectionProblems(value.defaults, "defaults", VOICE_FIELDS));
+  problems.push(...sectionProblems(value.captions, "captions", CAPTION_FIELDS));
   if (!Array.isArray(value.lines)) return [...problems, "lines must be an array"];
   const seen = new Set<string>();
   return [...problems, ...value.lines.flatMap((line, index) => lineProblems(line, index, seen))];
 }
 
+/** JSON.parse that accepts a leading byte-order mark, as some editors save one. */
+const parseJson = (text: string): unknown => JSON.parse(text.replace(/^\uFEFF/, ""));
+
 export function parseNarrationManifest(text: string): NarrationParseResult {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = parseJson(text);
   } catch (error) {
     return { ok: false, problems: [`not valid JSON: ${(error as Error).message}`] };
   }
@@ -168,7 +199,7 @@ const isWord = (value: unknown): value is NarrationWord =>
 export function narrationTimingsOf(text: string): Map<string, NarrationTiming> | null {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = parseJson(text);
   } catch {
     return null;
   }
@@ -226,11 +257,18 @@ export function normalizeNarrationText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** Words for comparing what a caption shows with what a line says: lower case, no punctuation. */
+/**
+ * Words for comparing what a caption shows with what a line says: lower case, no punctuation.
+ * Text is NFC-normalised and curly apostrophes become straight ones, so `It’s` matches `It's` and a
+ * decomposed `café` matches a composed one; combining marks are kept, so Devanagari and Thai words
+ * stay whole.
+ */
 export function narrationComparableWords(text: string): string[] {
   return text
+    .normalize("NFC")
+    .replace(/[\u2018\u2019]/g, "'")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\s'-]/gu, " ")
     .split(/\s+/)
     .map((word) => word.replace(/^['-]+|['-]+$/g, ""))
     .filter(Boolean);

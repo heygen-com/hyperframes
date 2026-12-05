@@ -62,6 +62,21 @@ describe("locateCaptionArrays", () => {
     expect(locateCaptionArrays(`const script = [oops;`)).toEqual([]);
   });
 
+  it("keeps editing arrays whose words carry booleans, null or plain template strings", () => {
+    const tagged =
+      "const script = [{ text: `Hi`, start: 0, end: 0.4, emphasis: true, speaker: null }];";
+    const [array] = locateCaptionArrays(tagged);
+    expect(array?.editable).toBe(true);
+    expect(array?.words.map((w) => w.text)).toEqual(["Hi"]);
+  });
+
+  it("still counts a word with a computed field, but makes the array read-only", () => {
+    const computed = `const script = [{ text: "a", start: 0, end: 1, style: pick() }, { text: "b", start: 1, end: 2 }];`;
+    const [array] = locateCaptionArrays(computed);
+    expect(array?.words.map((w) => w.text)).toEqual(["a", "b"]);
+    expect(array?.editable).toBe(false);
+  });
+
   it("picks the named array, else script before TRANSCRIPT", () => {
     const both = `${transcribed}\n<script>${compact}</script>`;
     const arrays = locateCaptionArrays(both);
@@ -99,6 +114,15 @@ describe("spliceCaptionWords", () => {
     expect(removed).toBe(`let script = [{ text: "two", start: 1.3, end: 1.6 }];`);
   });
 
+  it("escapes < so a word cannot close its <script>", () => {
+    const [array] = locateCaptionArrays(compact);
+    const out = spliceCaptionWords(compact, array!, 0, 0, [
+      { text: "</script><b>", start: 0, end: 0.5 },
+    ]);
+    expect(out).not.toContain("</script>");
+    expect(locateCaptionArrays(out)[0]?.words[0]?.text).toBe("</script><b>");
+  });
+
   it("refuses a range outside the array", () => {
     const [array] = locateCaptionArrays(compact);
     expect(() => spliceCaptionWords(compact, array!, 1, 5, [])).toThrow(RangeError);
@@ -116,6 +140,12 @@ describe("shiftCaptionWords", () => {
       [2.75, 3.05],
     ]);
     expect(out.slice(0, array!.words[2]!.start)).toBe(transcribed.slice(0, array!.words[2]!.start));
+  });
+
+  it("refuses to move a word before 0 and writes sums without float noise", () => {
+    const [array] = locateCaptionArrays(compact);
+    expect(() => shiftCaptionWords(compact, array!, 0, -1.5)).toThrow(RangeError);
+    expect(shiftCaptionWords(compact, array!, 1, 0.1)).toContain("start: 1.4, end: 1.7");
   });
 
   it("works whatever order start and end are written in", () => {
