@@ -116,3 +116,58 @@ export function wantsLighterCopy(
 ): boolean {
   return level < 1 ? isHeavyForPreview(facts, box) : isOversizedForPreview(facts, box);
 }
+
+/** Query parameter asking the server for a source's preview copy, by variant. */
+export const PREVIEW_PROXY_PARAM = "hf-proxy";
+
+/** A source's address asking for its preview copy, `variant` sized to `box` when given. */
+export function previewCopyAddress(
+  src: string,
+  base: string,
+  { variant = "auto", box = null, light = false, retry = false }: CopyAsk = {},
+): string {
+  const url = new URL(src, base);
+  url.searchParams.set(PREVIEW_PROXY_PARAM, variant);
+  if (box) url.searchParams.set(PREVIEW_PROXY_BOX_PARAM, formatPreviewProxyBox(box));
+  if (light && box) url.searchParams.set(PREVIEW_PROXY_LIGHT_PARAM, "1");
+  if (retry) url.searchParams.set(PREVIEW_PROXY_RETRY_PARAM, "1");
+  return url.href;
+}
+
+type CopyAsk = { variant?: string; box?: PreviewProxyBox | null; light?: boolean; retry?: boolean };
+
+/** How a wait for a preview copy runs: while `live`, until `deadlineMs`, on the caller's clock. */
+export type CopyWait = {
+  live: () => boolean;
+  deadlineMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now?: () => number;
+  headers?: () => Record<string, string>;
+  onAnswer?: (answer: Response | null) => void;
+  /** The address of every ask after the first. */
+  next?: (href: string) => string;
+};
+
+const MAX_FAILED_COPY_ASKS = 3;
+
+/** Asks for one byte of a preview copy until it is served, after each Retry-After: while the server answers 202 (copy
+ * being made) or 503 (queue full), after up to 3 failed asks, and until the deadline; then it is not served. */
+export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
+  const now = wait.now ?? Date.now;
+  const until = now() + wait.deadlineMs;
+  let failed = 0;
+  let ask = href;
+  while (wait.live() && now() < until) {
+    const headers = { Range: "bytes=0-0", ...wait.headers?.() };
+    const answer = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
+    ask = wait.next?.(href) ?? href;
+    void answer?.body?.cancel().catch(() => {});
+    wait.onAnswer?.(answer);
+    const pending = answer?.status === 202 || answer?.status === 503;
+    if (!pending && answer?.ok) return true;
+    if (!pending && ++failed > MAX_FAILED_COPY_ASKS) return false;
+    const seconds = Math.min(Number(answer?.headers.get("Retry-After")) || 2, 30);
+    await wait.sleep(Math.min(seconds * 1000, Math.max(0, until - now())));
+  }
+  return false;
+}
