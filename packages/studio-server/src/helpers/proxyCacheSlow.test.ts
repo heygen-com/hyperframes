@@ -175,7 +175,7 @@ describe("cleanupProxyCache on a slow disk", () => {
     expect((await sweep).removed).not.toContain(piece);
   });
 
-  // fails without the fix: the last check compared only the time, so a new file with the old time was removed.
+  // fails without the fix: a last check of the time alone removes a new file that carries the old time.
   it("keeps a file replaced after the folder was read, even with the old time and size", async () => {
     const now = 1_800_000_000_000;
     const { cache, old } = cacheWithOldProxy(now);
