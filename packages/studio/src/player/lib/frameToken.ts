@@ -27,7 +27,6 @@ function fetchStudioJson(
   return Promise.race([lookup, expired]).finally(() => clearTimeout(deadline));
 }
 
-/** Asked again until it answers or the deadline passes. */
 async function fetchFrameToken(frameTokenPath: string): Promise<string | null> {
   const body = await fetchStudioJson(frameTokenPath, { untilDeadline: true });
   return typeof body?.token === "string" ? body.token : null;
@@ -67,7 +66,6 @@ export function primeFrameToken(next: { projectId: string; token: string } | nul
   primed = next;
 }
 
-/** Null when no token came: a sealed frame never loads token-less. A path already under a token keeps it. */
 export async function underCurrentFrameToken(src: string): Promise<string | null> {
   const [path, project] = PREVIEW_PATH.exec(src) ?? [];
   if (!path || !project) return src;
