@@ -2355,6 +2355,7 @@ const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "motion_appears_late",
   "motion_out_of_order",
   "motion_off_frame",
+  "motion_hidden_in_window",
   "motion_frozen",
   "motion_selector_missing",
   "motion_selector_ambiguous",
