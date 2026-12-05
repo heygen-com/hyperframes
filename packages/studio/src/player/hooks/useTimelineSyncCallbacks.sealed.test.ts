@@ -630,3 +630,23 @@ it("reads a sealed frame only after the timing writes queued before the read", a
   await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.start).toBe(2));
   expect(sync.mock.calls.map(([rows]) => rows[0]?.start)).not.toContain(0);
 });
+
+// fails without the fix: a read the frame sent just before a move was queued landed after it and put the clip back.
+it("drops a sealed read started before a timing write was queued", async () => {
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="2" data-duration="2"></div>
+  </div>`;
+  const win = window as unknown as { __clipManifest?: unknown };
+  win.__clipManifest = { clips: [{ ...boxClip, start: 2 }], durationInFrames: 120 };
+  onTestFinished(() => delete win.__clipManifest);
+  const iframe = sealedPreviewFrame().iframe;
+  const { sync, process } = processWith(iframe);
+
+  process({ clips: [{ ...boxClip, start: 0 }], durationInFrames: 120 });
+  inOrder(iframe, async () => {});
+  process({ clips: [{ ...boxClip, start: 2 }], durationInFrames: 120 });
+
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.start).toBe(2));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(sync.mock.calls.map(([rows]) => rows[0]?.start)).not.toContain(0);
+});
