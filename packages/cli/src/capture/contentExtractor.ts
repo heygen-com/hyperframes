@@ -384,9 +384,9 @@ export async function captionImagesWithGemini(
   // HYPERFRAMES_GEMINI_MODEL. Vertex publishes a different model set than the Gemini API,
   // so it carries its own default.
   const model = {
-    openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || "google/gemini-3.1-flash-lite",
-    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-2.5-flash",
-    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite",
+    openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || "google/gemini-3.5-flash-lite",
+    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-3.5-flash-lite",
+    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.5-flash-lite",
   }[provider];
   const requestTimeoutMs = resolveVisionRequestTimeoutMs();
   for (const name of visionCredential() ?? []) {
