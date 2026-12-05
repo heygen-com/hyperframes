@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountReactHarness } from "../hooks/domSelectionTestHarness";
 import { writeStudioUiPreferences } from "../utils/studioUiPreferences";
 import { mintElementHandle } from "./handles";
+import { loadModelContextPolyfill } from "./polyfill";
 import { useStudioAgentTools, type StudioAgentToolsDeps } from "./useStudioAgentTools";
 import type { ModelContext, ModelContextRegisterToolOptions, ModelContextTool } from "./types";
 import {
@@ -217,6 +218,7 @@ describe("useStudioAgentTools", () => {
 
     await act(async () => {
       mountTools(studioAgentToolsDeps({ getSnapshot: () => lookSnapshot() }));
+      await loadModelContextPolyfill();
     });
 
     // The assertion is that mounting did not throw; a browser without the
