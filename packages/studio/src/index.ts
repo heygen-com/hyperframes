@@ -1,5 +1,9 @@
 // UI primitives
 export * from "./ui";
+export { StudioI18nProvider, useStudioI18n } from "./i18n/StudioI18n";
+export type { StudioI18nProviderProps } from "./i18n/StudioI18n";
+export { STUDIO_LOCALES } from "./i18n/locale";
+export type { StudioLocale } from "./i18n/locale";
 
 // NLE Layout
 export { EditorShell } from "./components/EditorShell";

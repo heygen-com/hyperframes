@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { useRef, useEffect, memo } from "react";
 import gsap from "gsap";
 import { MorphSVGPlugin } from "gsap/MorphSVGPlugin";
@@ -68,8 +69,9 @@ const LoopButton = memo(function LoopButton({
   disabled: boolean;
   setLoopEnabled: (v: boolean) => void;
 }) {
+  const { t } = useStudioI18n();
   return (
-    <Tooltip label="Loop playback">
+    <Tooltip label={t("player.loop")}>
       <button
         type="button"
         onClick={() => {
@@ -80,7 +82,7 @@ const LoopButton = memo(function LoopButton({
         className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-30 ${
           loopEnabled ? "text-accent-ink" : "text-neutral-500 hover:text-neutral-200"
         }`}
-        aria-label={loopEnabled ? "Disable loop playback" : "Enable loop playback"}
+        aria-label={loopEnabled ? t("player.disableLoop") : t("player.enableLoop")}
         aria-pressed={loopEnabled}
       >
         <svg
@@ -111,9 +113,13 @@ const FullscreenButton = memo(function FullscreenButton({
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
 }) {
+  const { t } = useStudioI18n();
   const fsKey = keyHint("fullscreen", useStudioKeys());
   return (
-    <Tooltip label={isFullscreen ? `Exit fullscreen (${fsKey})` : `Enter fullscreen (${fsKey})`}>
+    <Tooltip
+      label={t(isFullscreen ? "player.exitFullscreen" : "player.enterFullscreen")}
+      shortcut={fsKey}
+    >
       <button
         type="button"
         onClick={() => {
@@ -123,7 +129,7 @@ const FullscreenButton = memo(function FullscreenButton({
         className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors ${
           isFullscreen ? "text-accent-ink" : "text-neutral-500 hover:text-neutral-200"
         }`}
-        aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+        aria-label={isFullscreen ? t("player.exitFullscreen") : t("player.enterFullscreen")}
       >
         <svg
           width="13"
@@ -179,6 +185,7 @@ export const PlayerControls = memo(function PlayerControls({
   onToggleFullscreen,
   shortcutSections,
 }: PlayerControlsProps) {
+  const { t } = useStudioI18n();
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const duration = usePlayerStore((s) => s.duration);
   const timelineReady = usePlayerStore((s) => s.timelineReady);
@@ -190,40 +197,7 @@ export const PlayerControls = memo(function PlayerControls({
   const setAudioMuted = usePlayerStore.getState().setAudioMuted;
   const setAudioVolume = usePlayerStore.getState().setAudioVolume;
   const setLoopEnabled = usePlayerStore.getState().setLoopEnabled;
-  const timeDisplayMode = usePlayerStore((s) => s.timeDisplayMode);
-  const setTimeDisplayMode = usePlayerStore.getState().setTimeDisplayMode;
-
-  const timeDisplayRef = useRef<HTMLSpanElement>(null);
-  const currentTimeRef = useRef(0);
-  const timeDisplayModeRef = useRef(timeDisplayMode);
-  timeDisplayModeRef.current = timeDisplayMode;
-
-  const durationRef = useRef(duration);
-  durationRef.current = duration;
   const controlsDisabled = disabled || !timelineReady;
-
-  useEffect(() => {
-    if (!timeDisplayRef.current) return;
-    const t = currentTimeRef.current;
-    timeDisplayRef.current.textContent =
-      timeDisplayMode === "frame" ? formatFrameTime(t, duration, compositionFps()) : formatTime(t);
-  }, [duration, timeDisplayMode]);
-
-  useMountEffect(() => {
-    const updateTime = (time: number) => {
-      currentTimeRef.current = time;
-      if (!timeDisplayRef.current) return;
-      const currentDuration = durationRef.current;
-      const text =
-        timeDisplayModeRef.current === "frame"
-          ? formatFrameTime(time, currentDuration, compositionFps())
-          : formatTime(time);
-      if (timeDisplayRef.current.textContent !== text) timeDisplayRef.current.textContent = text;
-    };
-    const unsubscribe = liveTime.subscribe(updateTime);
-    updateTime(usePlayerStore.getState().currentTime);
-    return unsubscribe;
-  });
 
   return (
     <div className="relative z-20">
@@ -235,29 +209,12 @@ export const PlayerControls = memo(function PlayerControls({
           paddingBottom: "env(safe-area-inset-bottom)",
         }}
       >
-        <Tooltip
-          label={timeDisplayMode === "time" ? "Switch to frame display" : "Switch to time display"}
-        >
-          <button
-            type="button"
-            onClick={() => setTimeDisplayMode(timeDisplayMode === "time" ? "frame" : "time")}
-            disabled={disabled}
-            className="min-w-0 justify-self-start whitespace-nowrap font-mono text-[11px] tabular-nums text-neutral-400 transition-colors hover:text-neutral-200 disabled:pointer-events-none"
-          >
-            <span ref={timeDisplayRef}>{formatTime(0)}</span>
-            {timeDisplayMode === "time" ? (
-              <>
-                <span className="mx-0.5 text-text-off">/</span>
-                <span className="text-neutral-600">{formatTime(duration)}</span>
-              </>
-            ) : null}
-          </button>
-        </Tooltip>
+        <TimeDisplay duration={duration} disabled={disabled} />
 
-        <Tooltip label={isPlaying ? "Pause" : "Play"}>
+        <Tooltip label={isPlaying ? t("player.pause") : t("player.play")}>
           <button
             type="button"
-            aria-label={isPlaying ? "Pause" : "Play"}
+            aria-label={isPlaying ? t("player.pause") : t("player.play")}
             onClick={() => {
               trackStudioEvent("playback", { action: isPlaying ? "pause" : "play" });
               onTogglePlay();
@@ -296,3 +253,60 @@ export const PlayerControls = memo(function PlayerControls({
     </div>
   );
 });
+
+function TimeDisplay({ duration, disabled }: { duration: number; disabled: boolean }) {
+  const { t } = useStudioI18n();
+  const timeDisplayMode = usePlayerStore((s) => s.timeDisplayMode);
+  const setTimeDisplayMode = usePlayerStore.getState().setTimeDisplayMode;
+
+  const timeDisplayRef = useRef<HTMLSpanElement>(null);
+  const currentTimeRef = useRef(0);
+  const timeDisplayModeRef = useRef(timeDisplayMode);
+  timeDisplayModeRef.current = timeDisplayMode;
+
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+
+  useEffect(() => {
+    if (!timeDisplayRef.current) return;
+    const t = currentTimeRef.current;
+    timeDisplayRef.current.textContent =
+      timeDisplayMode === "frame" ? formatFrameTime(t, duration, compositionFps()) : formatTime(t);
+  }, [duration, timeDisplayMode]);
+
+  useMountEffect(() => {
+    const updateTime = (time: number) => {
+      currentTimeRef.current = time;
+      if (!timeDisplayRef.current) return;
+      const currentDuration = durationRef.current;
+      const text =
+        timeDisplayModeRef.current === "frame"
+          ? formatFrameTime(time, currentDuration, compositionFps())
+          : formatTime(time);
+      if (timeDisplayRef.current.textContent !== text) timeDisplayRef.current.textContent = text;
+    };
+    const unsubscribe = liveTime.subscribe(updateTime);
+    updateTime(usePlayerStore.getState().currentTime);
+    return unsubscribe;
+  });
+  return (
+    <Tooltip
+      label={timeDisplayMode === "time" ? t("player.frameDisplay") : t("player.timeDisplay")}
+    >
+      <button
+        type="button"
+        onClick={() => setTimeDisplayMode(timeDisplayMode === "time" ? "frame" : "time")}
+        disabled={disabled}
+        className="min-w-0 justify-self-start whitespace-nowrap font-mono text-[11px] tabular-nums text-neutral-400 transition-colors hover:text-neutral-200 disabled:pointer-events-none"
+      >
+        <span ref={timeDisplayRef}>{formatTime(0)}</span>
+        {timeDisplayMode === "time" ? (
+          <>
+            <span className="mx-0.5 text-text-off">/</span>
+            <span className="text-neutral-600">{formatTime(duration)}</span>
+          </>
+        ) : null}
+      </button>
+    </Tooltip>
+  );
+}

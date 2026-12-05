@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { memo, useCallback, useState } from "react";
 import { RenderQueueInfo } from "./RenderQueueInfo";
@@ -22,16 +23,13 @@ export const RenderQueueItem = memo(function RenderQueueItem({
   onDelete,
   onCancel,
 }: RenderQueueItemProps) {
+  const { t } = useStudioI18n();
   const [hovered, setHovered] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // Direct file URL — serves from disk, survives server restarts
   const fileSrc = buildProjectApiPath(projectId, `/renders/file/${job.filename}`);
-
-  const handleOpen = useCallback(() => {
-    window.open(fileSrc, "_blank");
-  }, [fileSrc]);
 
   const handleDownload = useCallback(
     (e: React.MouseEvent) => {
@@ -44,7 +42,6 @@ export const RenderQueueItem = memo(function RenderQueueItem({
     [fileSrc, job.filename],
   );
 
-  const viewSrc = fileSrc;
   const isComplete = job.status === "complete";
   const isRendering = job.status === "rendering";
 
@@ -61,42 +58,13 @@ export const RenderQueueItem = memo(function RenderQueueItem({
       <div className="flex items-center gap-2.5">
         {/* Thumbnail — static frame; swaps to live video on hover.
             A real button so keyboard users can open the render too. */}
-        <button
-          type="button"
-          onClick={isComplete ? handleOpen : undefined}
-          disabled={!isComplete}
-          aria-label={isComplete ? `Open ${job.filename} in a new tab` : undefined}
-          className={[
-            "w-20 h-[45px] rounded-md overflow-hidden bg-input shrink-0 relative",
-            "outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent",
-            isComplete ? "cursor-pointer" : "cursor-default",
-          ].join(" ")}
-        >
-          {isComplete && (
-            <RenderPreview
-              filename={job.filename}
-              src={viewSrc}
-              hovered={hovered}
-              ready={videoReady}
-              onReady={() => setVideoReady(true)}
-            />
-          )}
-          {isRendering && (
-            <div className="w-full h-full flex items-center justify-center">
-              <div className="w-2 h-2 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
-            </div>
-          )}
-          {job.status === "failed" && (
-            <div className="w-full h-full flex items-center justify-center">
-              <div className="w-2 h-2 rounded-full bg-danger-ink" />
-            </div>
-          )}
-          {job.status === "cancelled" && (
-            <div className="w-full h-full flex items-center justify-center">
-              <div className="w-2 h-2 rounded-full bg-text-5" />
-            </div>
-          )}
-        </button>
+        <RenderThumbnail
+          job={job}
+          fileSrc={fileSrc}
+          hovered={hovered}
+          videoReady={videoReady}
+          onReady={() => setVideoReady(true)}
+        />
 
         <RenderQueueInfo job={job} />
 
@@ -111,7 +79,7 @@ export const RenderQueueItem = memo(function RenderQueueItem({
                 onCancel();
               }}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
           ) : confirmingDelete ? (
             <>
@@ -124,7 +92,7 @@ export const RenderQueueItem = memo(function RenderQueueItem({
                   onDelete();
                 }}
               >
-                Delete?
+                {t("common.deleteConfirm")}
               </Button>
               <Button
                 size="sm"
@@ -134,7 +102,7 @@ export const RenderQueueItem = memo(function RenderQueueItem({
                   setConfirmingDelete(false);
                 }}
               >
-                Keep
+                {t("common.keep")}
               </Button>
             </>
           ) : (
@@ -142,12 +110,12 @@ export const RenderQueueItem = memo(function RenderQueueItem({
               {/* The tooltip explains the control whether or not it is
                   reachable; `disabled:` on the shared Button keeps pointer
                   events alive precisely so a disabled one can still say why. */}
-              <Tooltip label={isComplete ? "Download" : "Available when the render finishes"}>
+              <Tooltip label={isComplete ? t("common.download") : t("render.availableWhenDone")}>
                 <IconButton
                   size="sm"
                   onClick={handleDownload}
                   disabled={!isComplete}
-                  aria-label={`Download ${job.filename}`}
+                  aria-label={t("render.downloadFile", { name: job.filename })}
                   icon={
                     <svg
                       width="12"
@@ -167,14 +135,14 @@ export const RenderQueueItem = memo(function RenderQueueItem({
                   }
                 />
               </Tooltip>
-              <Tooltip label="Delete render file">
+              <Tooltip label={t("render.deleteRender")}>
                 <IconButton
                   size="sm"
                   onClick={(e) => {
                     e.stopPropagation();
                     setConfirmingDelete(true);
                   }}
-                  aria-label={`Delete ${job.filename}`}
+                  aria-label={t("render.deleteFile", { name: job.filename })}
                   icon={
                     <svg
                       width="12"
@@ -198,3 +166,63 @@ export const RenderQueueItem = memo(function RenderQueueItem({
     </div>
   );
 });
+
+function RenderThumbnail({
+  job,
+  fileSrc,
+  hovered,
+  videoReady,
+  onReady,
+}: {
+  job: RenderJob;
+  fileSrc: string;
+  hovered: boolean;
+  videoReady: boolean;
+  onReady: () => void;
+}) {
+  const { t } = useStudioI18n();
+  const isComplete = job.status === "complete";
+  const isRendering = job.status === "rendering";
+  const handleOpen = useCallback(() => {
+    window.open(fileSrc, "_blank");
+  }, [fileSrc]);
+
+  return (
+    <button
+      type="button"
+      onClick={isComplete ? handleOpen : undefined}
+      disabled={!isComplete}
+      aria-label={isComplete ? t("render.openFile", { name: job.filename }) : undefined}
+      className={[
+        "w-20 h-[45px] rounded-md overflow-hidden bg-input shrink-0 relative",
+        "outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent",
+        isComplete ? "cursor-pointer" : "cursor-default",
+      ].join(" ")}
+    >
+      {isComplete && (
+        <RenderPreview
+          filename={job.filename}
+          src={fileSrc}
+          hovered={hovered}
+          ready={videoReady}
+          onReady={onReady}
+        />
+      )}
+      {isRendering && (
+        <div className="w-full h-full flex items-center justify-center">
+          <div className="w-2 h-2 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
+        </div>
+      )}
+      {job.status === "failed" && (
+        <div className="w-full h-full flex items-center justify-center">
+          <div className="w-2 h-2 rounded-full bg-danger-ink" />
+        </div>
+      )}
+      {job.status === "cancelled" && (
+        <div className="w-full h-full flex items-center justify-center">
+          <div className="w-2 h-2 rounded-full bg-text-5" />
+        </div>
+      )}
+    </button>
+  );
+}

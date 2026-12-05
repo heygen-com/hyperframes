@@ -8,6 +8,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Dock } from "./Dock";
 import { useDockLayoutStore } from "./dockLayoutStore";
 import { PANEL_IDS, type PanelId } from "./panelRegistry";
+import { StudioI18nProvider } from "../../i18n/StudioI18n";
+import type { StudioLocale } from "../../i18n/locale";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -115,6 +117,41 @@ async function activate(id: PanelId) {
 }
 
 describe("dock tabs", () => {
+  it("updates translated titles without replacing panel contents or the preview iframe", async () => {
+    const render = (locale: StudioLocale) =>
+      act(() => {
+        root?.render(
+          <StudioI18nProvider locale={locale}>
+            <Dock.Root projectId="p1">
+              {PANEL_IDS.map((id) => (
+                <Dock.Panel key={id} id={id} title={id === "layers" ? "My layers" : undefined}>
+                  {id === "preview" ? <iframe title="Composition" /> : <input defaultValue={id} />}
+                </Dock.Panel>
+              ))}
+            </Dock.Root>
+          </StudioI18nProvider>,
+        );
+      });
+    render("en");
+    const iframe = host.querySelector("iframe");
+    const input = host.querySelector<HTMLInputElement>('[value="design"]');
+    if (!input || !iframe) throw new Error("Missing panel contents");
+    input.value = "unsaved editor state";
+    const controller = useDockLayoutStore.getState().controller;
+    render("ja");
+    expect(tab("design")?.textContent).toContain("デザイン");
+    expect(tab("design")?.querySelector('[role="button"]')?.getAttribute("aria-label")).toBe(
+      "デザインを閉じる",
+    );
+    expect(tab("layers")?.textContent).toContain("My layers");
+    expect(host.querySelector("iframe")).toBe(iframe);
+    expect(host.contains(input)).toBe(true);
+    expect(input.value).toBe("unsaved editor state");
+    expect(useDockLayoutStore.getState().controller).toBe(controller);
+    await act(async () => useDockLayoutStore.getState().resetLayout());
+    expect(tab("design")?.textContent).toContain("デザイン");
+  });
+
   it("draw the type icon and close glyph on the shown tab only", () => {
     for (const id of ["design", "compositions"] as const) {
       expect(shows(id, "icon")).toBe(true);

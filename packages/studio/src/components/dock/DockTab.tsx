@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { useCallback, useSyncExternalStore } from "react";
 import {
   Aperture,
@@ -38,6 +39,7 @@ const TAB_ICONS: Record<PanelId, Icon> = {
  * dockview's own tab class, so they swap in the frame the tab changes rather than a render later.
  */
 export function DockTab({ api }: IDockviewPanelHeaderProps) {
+  const { t } = useStudioI18n();
   const subscribe = useCallback(
     (onChange: () => void) => {
       const subscription = api.onDidTitleChange(onChange);
@@ -55,7 +57,7 @@ export function DockTab({ api }: IDockviewPanelHeaderProps) {
       <div
         role="button"
         tabIndex={-1}
-        aria-label={`Close ${title}`}
+        aria-label={t("common.closeNamed", { name: title })}
         className="hf-dock-tab-close"
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {

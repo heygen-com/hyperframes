@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../i18n/StudioI18n";
 import { createContext } from "react";
 import { setStudioTheme, useShownStudioTheme } from "../utils/studioTheme";
 import { IconButton, Tooltip } from "./ui";
@@ -52,8 +53,9 @@ const iconProps = {
 } as const;
 
 export function ThemeToggle() {
+  const { t } = useStudioI18n();
   const isDark = useShownStudioTheme() === "dark";
-  const label = `Switch to ${isDark ? "light" : "dark"} theme`;
+  const label = t(isDark ? "theme.light" : "theme.dark");
 
   function toggle(e: React.MouseEvent<HTMLButtonElement>) {
     const apply = () => setStudioTheme(isDark ? "light" : "dark");

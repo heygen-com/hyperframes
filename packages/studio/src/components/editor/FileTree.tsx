@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { memo, useState, useCallback, useMemo, useRef } from "react";
 import { Plus, FolderSimplePlus } from "@phosphor-icons/react";
 import {
@@ -44,6 +45,7 @@ export const FileTree = memo(function FileTree({
   onImportFiles,
   lintFindingsByFile,
 }: FileTreeProps) {
+  const { t } = useStudioI18n();
   const tree = useMemo(() => buildTree(files), [files]);
   const children = useMemo(() => sortChildren(tree.children), [tree]);
 
@@ -237,22 +239,22 @@ export const FileTree = memo(function FileTree({
       {hasFileOps && (
         <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-neutral-800/50 shrink-0">
           <span className="text-[10px] font-semibold tracking-wider text-neutral-600 uppercase">
-            Files
+            {t("files.title")}
           </span>
           <div className="flex items-center gap-0.5">
             <button
               onClick={() => handleNewFile("")}
               className="p-1.5 rounded-sm hover:bg-neutral-800 text-neutral-600 hover:text-neutral-400 active:scale-[0.97] transition-colors"
-              title="New File"
-              aria-label="New File"
+              title={t("files.newFile")}
+              aria-label={t("files.newFile")}
             >
               <Plus size={12} weight="bold" />
             </button>
             <button
               onClick={() => handleNewFolder("")}
               className="p-1.5 rounded-sm hover:bg-neutral-800 text-neutral-600 hover:text-neutral-400 active:scale-[0.97] transition-colors"
-              title="New Folder"
-              aria-label="New Folder"
+              title={t("files.newFolder")}
+              aria-label={t("files.newFolder")}
             >
               <FolderSimplePlus size={12} weight="duotone" />
             </button>
@@ -293,7 +295,7 @@ export const FileTree = memo(function FileTree({
           )}
         {children.length === 0 && !inlineInput && (
           <div className="px-3 py-4 text-center text-[11px] text-neutral-600">
-            No files yet{hasFileOps ? ". Use + above to create one" : ""}.
+            {hasFileOps ? t("files.createHint") : t("files.empty")}
           </div>
         )}
         {children.map((child) =>

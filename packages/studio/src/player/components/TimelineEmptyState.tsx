@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import type { DragEventHandler } from "react";
 import { GUTTER, RULER_H } from "./timelineLayout";
 
@@ -16,6 +17,7 @@ export function TimelineEmptyState({
   onDragLeave,
   onDrop,
 }: TimelineEmptyStateProps) {
+  const { t } = useStudioI18n();
   return (
     <div
       className={`h-full border-t bg-[var(--timeline-shell-bg)] flex flex-col select-none transition-colors duration-150 ${
@@ -69,7 +71,7 @@ export function TimelineEmptyState({
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              <span className="text-[13px] text-accent-ink">Drop media files to import</span>
+              <span className="text-[13px] text-accent-ink">{t("timeline.dropImport")}</span>
             </>
           ) : (
             <>
@@ -91,9 +93,7 @@ export function TimelineEmptyState({
                 <path d="M2 17h20" />
               </svg>
               <span className="text-[13px] text-neutral-500">
-                {onFileDrop
-                  ? "Drop media here or describe your video to start"
-                  : "Describe your video to start creating"}
+                {onFileDrop ? t("timeline.dropOrDescribe") : t("timeline.describe")}
               </span>
             </>
           )}
