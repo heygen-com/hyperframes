@@ -49,8 +49,8 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -281,7 +281,7 @@ export async function runCaptureHdrStage(
       });
     }
 
-    hdrEncoder = await spawnStreamingEncoder(
+    hdrEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       {
         fps: job.config.fps,

@@ -4,19 +4,32 @@
 // so winning rule, to a "planted" one.
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkSkills, MANIFEST_FILE } from "./skillsManifest.js";
 
 // A process start can take seconds on a busy Windows runner, so the fixture counts its git starts.
 const fixtureGit = vi.hoisted(() => ({ starts: 0 }));
+// The lookup's 4 s cut-off is for a person's network; on a busy Windows runner just starting git took longer,
+// so the check fell back to main and this test read the wrong URL. Here git runs without that cut-off.
 vi.mock("node:child_process", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  const execFile = Object.assign(
+    (...args: Parameters<typeof real.execFile>) => real.execFile(...args),
+    {
+      [promisify.custom]: (file: string, args: string[], options: object) =>
+        promisify(real.execFile)(file, args, { ...options, timeout: 0 }),
+    },
+  );
   return {
     ...real,
+    execFile: execFile as unknown as typeof real.execFile,
     execFileSync: ((...args: Parameters<typeof real.execFileSync>) => {
       fixtureGit.starts++;
       return real.execFileSync(...args);
@@ -56,12 +69,26 @@ const git = (cwd: string, ...args: string[]) => {
   return execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
 };
 
-/** A repo whose main has one commit named for it; returns that commit. */
+/** A repo whose main has one commit named for it, written as files with no git start; returns that commit. */
 function repoWithMain(dir: string): string {
-  mkdirSync(dir, { recursive: true });
-  git(dir, "init", "-q", "-b", "main");
-  git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", dir);
-  return readFileSync(join(dir, ".git", "refs", "heads", "main"), "utf8").trim();
+  const gitDir = join(dir, ".git");
+  const object = (type: string, body: string) => {
+    const data = Buffer.from(`${type} ${Buffer.byteLength(body)}\0${body}`);
+    const id = createHash("sha1").update(data).digest("hex");
+    mkdirSync(join(gitDir, "objects", id.slice(0, 2)), { recursive: true });
+    writeFileSync(join(gitDir, "objects", id.slice(0, 2), id.slice(2)), deflateSync(data));
+    return id;
+  };
+  const who = "t <t@t> 0 +0000";
+  const commit = object(
+    "commit",
+    `tree ${object("tree", "")}\nauthor ${who}\ncommitter ${who}\n\n${dir}\n`,
+  );
+  mkdirSync(join(gitDir, "refs", "heads"), { recursive: true });
+  writeFileSync(join(gitDir, "refs", "heads", "main"), `${commit}\n`);
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
+  return commit;
 }
 
 const rewrite = (configFile: string, to: string, from: string) =>
@@ -101,11 +128,8 @@ const layouts: Record<string, (planted: string) => string> = {
 
 beforeAll(() => {
   repos = mkdtempSync(join(tmpdir(), "skills-git-repos-"));
-  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-  vi.stubEnv("GIT_CONFIG_GLOBAL", join(repos, "none.gitconfig"));
   honest = repoWithMain(join(repos, "github", "heygen-com", "hyperframes.git"));
   planted = repoWithMain(join(repos, "planted"));
-  vi.unstubAllEnvs();
 });
 afterAll(() => rmSync(repos, { recursive: true, force: true }));
 

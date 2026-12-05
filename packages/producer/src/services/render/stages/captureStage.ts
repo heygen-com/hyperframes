@@ -53,6 +53,7 @@ import {
   retainCapturePerf,
   initializeSession,
   prepareCaptureSessionForReuse,
+  type ParallelCaptureHooks,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -69,7 +70,7 @@ import {
 } from "../../renderOrchestrator.js";
 import { wrapCaptureStageError } from "../captureStageError.js";
 import { reportFrameProgress, reportWorkerStartup } from "../shared.js";
-import { withWorkerPageErrors } from "../perfSummary.js";
+import { type ObservedCaptureModes, withWorkerPageErrors } from "../perfSummary.js";
 import type { SdrDiskCapturePlan } from "../capturePlan.js";
 import type { OpenStallAttempt } from "../observability.js";
 import {
@@ -104,6 +105,7 @@ export interface CaptureStageInput {
    * append-in-place contract as `captureAttempts`.
    */
   dedupPerfs: CapturePerfSummary[];
+  observedModes?: ObservedCaptureModes;
   buildCaptureOptions: () => CaptureOptions;
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   abortSignal: AbortSignal | undefined;
@@ -127,6 +129,8 @@ export interface CaptureStageInput {
   /** Each capture attempt opens one, so a stalled attempt is retried by the ladders below. */
   openAttempt?: OpenStallAttempt;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  prepareSession?: ParallelCaptureHooks["prepareSession"];
+  onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
 }
 
 export interface CaptureStageResult {
@@ -177,7 +181,17 @@ export function estimateDiskCaptureBytes(
     : rawBytes;
 }
 
-function freeDiskBytesAt(path: string): number | null {
+export function calibratedDiskCaptureFits(
+  samples: readonly { bytes?: number }[],
+  totalFrames: number,
+  freeBytes: number | null,
+): boolean {
+  const sizes = samples.flatMap((sample) => (sample.bytes ? [sample.bytes] : []));
+  if (freeBytes === null || sizes.length === 0) return true;
+  return Math.max(...sizes) * totalFrames <= freeBytes * 0.9;
+}
+
+export function freeDiskBytesAt(path: string): number | null {
   try {
     const stat = statfsSync(path);
     return stat.bavail * stat.bsize;
@@ -210,7 +224,7 @@ export function inspectDiskCaptureHeadroom(
 }
 
 /**
- * Why this render stores frames and what would take it off disk. `--workers 1`
+ * Why this render stores frames and what would take it off disk. One worker
  * is offered only when a one-worker run of the same render would stream.
  */
 export function diskCaptureRemedy(
@@ -223,7 +237,7 @@ export function diskCaptureRemedy(
   if (workerCount > 1 && oneWorker.enabled) {
     return (
       `This render stores frames because it captures with ${workerCount} workers. ` +
-      "Free up disk space, or re-run this render with --workers 1 to stream frames into the encoder instead. " +
+      "Free up disk space, or render it on one worker, which streams frames into the encoder instead of storing them. " +
       "One worker is slower, so keep the default worker count for renders that fit on disk."
     );
   }
@@ -390,8 +404,11 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       interleaveFrames: input.interleaveFrames,
       dedupPerfs,
       pageErrorLines: workerPageErrors,
+      observedModes: input.observedModes,
       openAttempt: input.openAttempt,
       verifyFirstSession: input.verifyFirstSession,
+      prepareSession: input.prepareSession,
+      onSessionUnprepared: input.onSessionUnprepared,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
@@ -512,6 +529,7 @@ async function runSequentialDiskCapture(
         probeSession = null;
       }
       await ensureSessionReady(session, initBudget);
+      input.observedModes?.session(session.captureMode);
       assertAttemptActive();
       lastBrowserConsole = session.browserConsoleBuffer;
 
@@ -644,6 +662,7 @@ async function captureSessionFrames(
   const { job, framesDir, dedupPerfs, assertNotAborted, onProgress } = input;
   const rangeFrames = rangeEnd - rangeStart;
   const reportFrame = (fileIndex: number): void => {
+    input.observedModes?.frame(session.captureMode);
     job.framesRendered = fileIndex + 1;
     checkDiskProjection(fileIndex + 1);
     // Keep status cadence identical to the streaming sequential path; the

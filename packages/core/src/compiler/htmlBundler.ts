@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -93,7 +93,12 @@ import {
 } from "../safePath.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
-import { isHtmlTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
+  templateContent,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
 import { terminalText } from "../terminalText.js";
@@ -781,10 +786,10 @@ function pushRun<T>(runs: PartRun<T>[], scene: string | undefined, chunk: T): vo
   else runs.push({ scene, chunks: [chunk] });
 }
 
-async function coalesceHeadStylesAndBodyScripts(
+function coalesceHeadStylesAndBodyScripts(
   document: Document,
   provenance?: BundleOptions["scriptProvenance"],
-): Promise<void> {
+): void {
   const allHeadStyles = [...document.querySelectorAll("head style")];
   const isScenePart = (el: Element) => el.hasAttribute(SCENE_PART_ATTR);
   for (const run of allHeadStyles.length > 1 ? headStyleRuns(allHeadStyles, isScenePart) : []) {
@@ -804,13 +809,13 @@ async function coalesceHeadStylesAndBodyScripts(
     const mergedJs = joinJsChunks(members.map((el) => el.textContent || ""));
     if (mergedJs && !parsesAsScript(mergedJs)) {
       for (const el of members)
-        el.textContent = await inlineScriptSource(el.textContent || "", provenance);
+        el.textContent = inlineScriptSource(el.textContent || "", provenance);
       continue;
     }
     for (const el of members) el.remove();
     if (!mergedJs) continue;
     const inlineScript = document.createElement("script");
-    inlineScript.textContent = await inlineScriptSource(mergedJs, provenance);
+    inlineScript.textContent = inlineScriptSource(mergedJs, provenance);
     if (anchor) anchor.before(inlineScript);
     else document.body.appendChild(inlineScript);
   }
@@ -858,7 +863,9 @@ function joinJsChunks(chunks: string[]): string {
   return chunks
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.length > 0)
-    .map((chunk) => (chunk.endsWith(";") ? chunk : chunk + "\n;"))
+    .map((chunk) =>
+      chunk.endsWith(";") ? chunk : chunk + (endsWithLineComment(chunk) ? "\n;" : ";"),
+    )
     .join("\n");
 }
 
@@ -873,37 +880,8 @@ export function parsesAsScript(source: string): boolean {
   }
 }
 
-async function stripJsCommentsParserSafe(
-  source: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  if (!source) return source;
-  const { transform } = await import("esbuild");
-  try {
-    const result = await transform(source, {
-      loader: "js",
-      minify: false,
-      legalComments: "none",
-      ...(provenance
-        ? { sourcemap: "external" as const, sourcefile: "hf-authored-bundle.js" }
-        : {}),
-    });
-    if (provenance) {
-      const sourceURL = `hf-inspect-${createHash("sha256").update(source).digest("hex")}.js`;
-      provenance({ input: source, output: result.code.trim(), sourceMap: result.map, sourceURL });
-      return `${result.code.trim()}\n//# sourceURL=${sourceURL}`;
-    }
-    return result.code.trim();
-  } catch {
-    return source;
-  }
-}
-
-async function inlineScriptSource(
-  js: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  return escapeInlineScriptSource(await stripJsCommentsParserSafe(js, provenance));
+function inlineScriptSource(js: string, provenance?: BundleOptions["scriptProvenance"]): string {
+  return escapeInlineScriptSource(stripJsCommentsInProcess(js, provenance));
 }
 
 export interface BundleScriptProvenance {
@@ -1185,7 +1163,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   assertCompositionFileSize(indexPath, entryFile);
   const entryHtml = readTextFile(indexPath);
   const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
-  const sourceDir = mountedShell ? projectDir : dirname(indexPath);
+  const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
+  const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.
   const safePaths = new Map<string, boolean>();
   const isSafeProjectPath = (resolved: string): boolean => {
@@ -1291,8 +1270,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const sceneSources = new Map<string, string | null>();
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
     resolveHtml: (srcPath: string) => {
-      if (!isRelativeUrl(srcPath)) return null;
-      const compPath = resolveEntryPath(srcPath);
+      const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
+      const compPath = rel ? resolveProjectPath(rel) : null;
       if (!compPath) return null;
       let source = sceneSources.get(compPath);
       if (source === undefined) {
@@ -1578,7 +1557,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const script = document.createElement("script");
       if (scene) script.setAttribute(SCENE_PART_ATTR, scene);
       script.textContent = skipsRunMerge
-        ? await inlineScriptSource(text, options?.scriptProvenance)
+        ? inlineScriptSource(text, options?.scriptProvenance)
         : text;
       document.body.appendChild(script);
     }
@@ -1589,11 +1568,11 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
-  await coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
+  coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
   for (const el of document.querySelectorAll(`script[${INLINED_FILE_ATTR}]`)) {
     const js = el.textContent ?? "";
     el.textContent = escapeInlineScriptSource(
-      isJavaScriptType(el) ? await stripJsCommentsParserSafe(js, options?.scriptProvenance) : js,
+      isJavaScriptType(el) ? stripJsCommentsInProcess(js, options?.scriptProvenance) : js,
     );
   }
   deferScriptsUntilFonts(document, (el) => el.hasAttribute(RUNTIME_BOOTSTRAP_ATTR));

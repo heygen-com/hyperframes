@@ -47,6 +47,7 @@ function buildMockIframe(overrides: Record<string, unknown> = {}) {
     __player: { getTime: () => 2.0, seek: vi.fn() },
     __hfStudioManualEditsApply: vi.fn(),
     __hfSuppressSceneMutations: undefined as undefined | (<T>(fn: () => T) => T),
+    __hfMotionPathWaiters: undefined as unknown[] | undefined,
     ...overrides,
   };
 

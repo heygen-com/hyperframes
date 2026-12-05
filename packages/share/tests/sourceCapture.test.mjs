@@ -485,6 +485,94 @@ test("hosts can reuse gitignore rules for inventory and referenced assets", asyn
   assert.ok(observed.has("index.html"));
 });
 
+test("gitignore capture refuses unsupported rules before walking files", async (t) => {
+  const { readSourceIgnore, SourceIgnoreError } = await import("../src/sourceIgnore.mjs");
+  const root = await project({});
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, ".hyperframesignore");
+  for (const text of [
+    "exports/*/*/*/*/*/draft",
+    "**/images/**/draft",
+    "x".repeat(257),
+    "draft\n".repeat(257),
+  ]) {
+    await writeFile(file, text);
+    await assert.rejects(readSourceIgnore(root, { syntax: "gitignore" }), (error) => {
+      assert.ok(error instanceof SourceIgnoreError);
+      assert.equal(error.code, "invalid_source_ignore");
+      assert.equal(error.reason, "rule");
+      return true;
+    });
+  }
+  await writeFile(
+    file,
+    "# notes\n".repeat(300) + "assets/**/draft-*.png\n!assets/**/draft-final.png",
+  );
+  const ignored = await readSourceIgnore(root, { syntax: "gitignore" });
+  assert.equal(ignored("assets/2025/draft-old.png"), true);
+  assert.equal(ignored("assets/2025/draft-final.png"), false);
+  await writeFile(file, "**/\n");
+  const folders = await readSourceIgnore(root, { syntax: "gitignore" });
+  assert.equal(folders("assets", true), true);
+  assert.equal(folders("index.html"), false);
+});
+
+test("gitignore capture preserves common filename and directory globs", async (t) => {
+  const { readSourceIgnore } = await import("../src/sourceIgnore.mjs");
+  const { default: ignore } = await import("ignore");
+  const root = await project({});
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rules = ["**/*draft*", "*.min.*", "**/cache/**", "!**/cache/keep.txt", "report-*-*.pdf"];
+  await writeFile(join(root, ".hyperframesignore"), rules.join("\n"));
+  const ignored = await readSourceIgnore(root, { syntax: "gitignore" });
+  const reference = ignore().add(rules);
+  for (const path of [
+    "index.html",
+    "art/draft.png",
+    "redraft",
+    "app.min.js",
+    "APP.MIN.CSS",
+    "report-q3-v2.pdf",
+    "cache",
+    "cache/output",
+    "assets/cache/keep.txt",
+    "assets/cache/folder/preview",
+  ]) {
+    for (const directory of [true, false]) {
+      assert.equal(
+        ignored(path, directory),
+        reference.ignores(directory ? path + "/" : path),
+        path,
+      );
+    }
+  }
+});
+
+test("gitignore bounds ancestor checks and aborts a capture that exceeds them", async (t) => {
+  const { readSourceIgnore, SourceIgnoreError } = await import("../src/sourceIgnore.mjs");
+  const directory = Array(64).fill("set").join("/");
+  const root = await project({ "index.html": "project", [directory + "/note.txt"]: "notes" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, ".hyperframesignore");
+  await writeFile(file, "only-this-name");
+  const ignored = await readSourceIgnore(root, { syntax: "gitignore" });
+  assert.equal(ignored(directory, true), false);
+  assert.throws(
+    () => ignored(directory + "/note.txt"),
+    (error) => {
+      assert.ok(error instanceof SourceIgnoreError);
+      assert.ok(error.relativePath?.endsWith("/note.txt"));
+      assert.doesNotMatch(error.message + JSON.stringify(error), /note[.]txt/);
+      return true;
+    },
+  );
+  assert.throws(() => ignored("a".repeat(1025)), SourceIgnoreError);
+  await assert.rejects(captureProject(root, { ignoreSyntax: "gitignore" }), SourceIgnoreError);
+  await writeFile(file, "# notes only");
+  const withoutRules = await readSourceIgnore(root, { syntax: "gitignore" });
+  assert.equal(withoutRules(directory + "/note.txt"), false);
+});
+
 test("gitignore rules use the verified ignore file and must leave the root entrypoint included", async (t) => {
   const { readSourceIgnore } = await import("@hyperframes/share/projectSnapshot.mjs");
   const root = await project({ ".hyperframesignore": "*.html\n!/index.html\n" });
@@ -535,4 +623,39 @@ test("aliases of portable hidden metadata stay local without refusing the projec
     captured(await captureProject(root)).manifest.document.files.map((file) => file.path),
     ["index.html"],
   );
+});
+
+test("font reads follow current Sync references, exclusions and file identities", async (t) => {
+  const { referencedFontResponse } = await import("@hyperframes/share/referencedFont.mjs");
+  const css = '@font-face{font-family:Face;src:url("../.brand/.Face.woff2")}';
+  const root = await project({
+    "index.html": '<link rel="stylesheet" href="styles/a.css">',
+    "styles/a.css": css,
+    ".brand/.Face.woff2": "selected font",
+    ".brand/.Unused.woff2": "unused",
+    ".env.woff2": "private fixture",
+    ".brand/.Other.js": "script fixture",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const read = (path) => referencedFontResponse(root, path, "GET");
+  const font = await read(".brand/.Face.woff2");
+  assert.equal(font.headers.has("content-length"), false);
+  assert.equal(await font.text(), "selected font");
+  const head = await referencedFontResponse(root, ".brand/.Face.woff2", "HEAD");
+  assert.equal(head?.headers.get("content-length"), String("selected font".length));
+  assert.equal(head?.body, null);
+  await writeFile(join(root, "styles/a.css"), "");
+  assert.equal(await read(".brand/.Face.woff2"), null);
+  await writeFile(
+    join(root, "styles/a.css"),
+    css + 'a{src:url("../.env.woff2"),url("../.brand/.Other.js")}',
+  );
+  for (const path of [".brand/.Unused.woff2", ".env.woff2", ".brand/.Other.js"])
+    assert.equal(await read(path), null);
+  await writeFile(join(root, ".hyperframesignore"), "/.brand/");
+  assert.equal(await read(".brand/.Face.woff2"), null);
+  await rm(join(root, ".hyperframesignore"));
+  await rm(join(root, ".brand/.Face.woff2"));
+  await symlink(join(root, ".brand/.Unused.woff2"), join(root, ".brand/.Face.woff2"));
+  assert.equal(await read(".brand/.Face.woff2"), null);
 });
