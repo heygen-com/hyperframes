@@ -11,6 +11,8 @@
  * Keys this module does not know are kept: parse, edit the returned object, serialize.
  */
 
+import { createHash } from "node:crypto";
+
 export const NARRATION_FILE = "narration.json";
 /** media-use's record of generated voices: `voices[].{id, path, duration_s, words}`. */
 export const AUDIO_META_FILE = "audio_meta.json";
@@ -256,6 +258,14 @@ export function narrationVoiceKey(
 export function normalizeNarrationText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
+
+/** `voiced.textHash`: sha256 of the line's text, whitespace collapsed. */
+export const narrationTextHash = (text: string): string =>
+  createHash("sha256").update(normalizeNarrationText(text)).digest("hex");
+
+/** `voiced.audioHash`: sha256 of the line's audio file. */
+export const narrationAudioHash = (bytes: Uint8Array): string =>
+  createHash("sha256").update(bytes).digest("hex");
 
 /**
  * Words for comparing what a caption shows with what a line says: lower case, no punctuation.

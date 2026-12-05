@@ -933,7 +933,7 @@ Source: `packages/lint/src/projectNarration.ts`. These run only when the project
 
 ### `narration_manifest_invalid`
 
-**Warning.** `narration.json` is not valid JSON, or a field has the wrong shape (a line without a plain id, text or audio file, or a `voiced` record without its hashes).
+**Warning.** `narration.json` is not valid JSON, or a field has the wrong shape (a line without a plain id, text or audio file, a voice setting that isn't a string, a speed that isn't a positive number, or a `voiced` record without its hashes).
 
 **Fix:** Fix the listed fields.
 
@@ -957,7 +957,7 @@ Source: `packages/lint/src/projectNarration.ts`. These run only when the project
 
 ### `narration_captions_out_of_sync`
 
-**Warning.** The caption words that show a line (tagged with `"line": "<id>"`, or untagged words inside its clip) differ in number from the voice's words in `audio_meta.json`, or one starts more than 0.1 s from where the voice says it. Without `audio_meta.json`: a tagged word starts outside the line's clip.
+**Warning.** The caption words that show a line (tagged with `"line": "<id>"`, or untagged words inside its clip; where back-to-back clips overlap by the 0.1 s tolerance, an untagged word counts for the clip whose voice says a word nearest to it) differ in number from the voice's words in `audio_meta.json`, or one starts more than 0.1 s from where the voice says it. Without `audio_meta.json`: a tagged word starts outside the line's clip.
 
 **Fix:** Re-time the line's caption words from its voice.
 
@@ -966,6 +966,12 @@ Source: `packages/lint/src/projectNarration.ts`. These run only when the project
 **Info.** A line's captions are in sync with its voice but read differently from its text, often because a transcriber wrote a number as digits (47 for forty-seven).
 
 **Fix:** Usually none. Edit the caption words if they should match the script.
+
+### `narration_captions_not_found`
+
+**Info.** `narration.json`'s `captions` names a file or array that holds no caption array, so the caption checks above are skipped.
+
+**Fix:** Point `captions.file` at the HTML file that holds the caption array and `captions.array` at its name (`script` or `TRANSCRIPT`), or remove `captions`.
 
 ## Project-level checks
 

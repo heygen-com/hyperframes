@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -10,9 +9,10 @@ import {
   AUDIO_META_FILE,
   NARRATION_FILE,
   NARRATION_LINE_ATTR,
+  narrationAudioHash,
   narrationComparableWords,
+  narrationTextHash,
   narrationVoiceKey,
-  normalizeNarrationText,
   narrationTimingsOf,
   parseNarrationManifest,
   type NarrationLine,
@@ -44,11 +44,6 @@ interface CaptionWord extends CaptionArrayWord {
   at: number;
 }
 
-export const narrationTextHash = (text: string) =>
-  createHash("sha256").update(normalizeNarrationText(text)).digest("hex");
-
-const fileHash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-
 const seconds = (t: number) => (Number.isFinite(t) ? `${Number(t.toFixed(2))}s` : "no end");
 
 const finding = (
@@ -72,8 +67,20 @@ function staleReasons(projectDir: string, manifest: NarrationManifest, line: Nar
   if (voiced.voiceKey !== narrationVoiceKey(line, manifest.defaults)) {
     reasons.push("its voice settings changed");
   }
-  if (exists && voiced.audioHash !== fileHash(audio)) reasons.push("its WAV was replaced");
+  if (exists && voiced.audioHash !== narrationAudioHash(readFileSync(audio)))
+    reasons.push("its WAV was replaced");
   return reasons;
+}
+
+const projectPath = (path: string) => path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+const samePath = (a: string, b: string) => projectPath(a) === projectPath(b);
+
+/** The sources the manifest's `captions.file` points at; every source when it names none. */
+function captionSources(sources: ReadonlyArray<HtmlSource>, manifest: NarrationManifest) {
+  const wanted = manifest.captions?.file;
+  return wanted
+    ? sources.filter((source) => samePath(source.compSrcPath ?? "index.html", wanted))
+    : sources;
 }
 
 function captionWordsOf(
@@ -81,10 +88,7 @@ function captionWordsOf(
   manifest: NarrationManifest,
   originOf: (compSrcPath: string | undefined) => number | null,
 ): CaptionWord[] | null {
-  const wanted = manifest.captions?.file?.replace(/\\/g, "/");
-  for (const source of sources) {
-    const file = source.compSrcPath ?? "index.html";
-    if (wanted && file !== wanted) continue;
+  for (const source of captionSources(sources, manifest)) {
     const array = pickCaptionArray(locateCaptionArrays(source.html), manifest.captions?.array);
     const origin = array ? originOf(source.compSrcPath) : null;
     if (!array || origin === null) continue;
@@ -93,14 +97,40 @@ function captionWordsOf(
   return null;
 }
 
-/** The caption words that show a line: those tagged with it, else untagged words inside its clip. */
-function wordsShowing(words: CaptionWord[], line: NarrationLine, clip: NarrationClip) {
-  const tagged = words.filter((word) => word.line === line.id);
-  if (tagged.length > 0) return tagged;
-  return words.filter(
-    (word) => !word.line && word.at >= clip.start - CAPTION_EPS && word.at < clip.end,
-  );
+interface CaptionContext {
+  words: CaptionWord[];
+  /** Every clip linked to a narration line, for placing untagged words. */
+  clips: ReadonlyArray<NarrationClip>;
+  /** When each clip's voice says its words (global seconds), from audio_meta.json. */
+  expected: ReadonlyMap<NarrationClip, number[]>;
 }
+
+/**
+ * The one clip an untagged caption word belongs to. Its window opens CAPTION_EPS before each clip,
+ * so on back-to-back clips a word can fall in two; it then goes to the clip whose voice says a word
+ * nearest to it, else the clip it starts in. So no word counts for two lines.
+ */
+function clipOf(word: CaptionWord, captions: CaptionContext) {
+  const near = captions.clips.filter(
+    (clip) => word.at >= clip.start - CAPTION_EPS && word.at < clip.end,
+  );
+  if (near.length < 2) return near[0];
+  const distance = (clip: NarrationClip) =>
+    Math.min(...(captions.expected.get(clip) ?? []).map((at) => Math.abs(at - word.at)));
+  const nearest = [...near].sort((a, b) => distance(a) - distance(b))[0]!;
+  if (Number.isFinite(distance(nearest))) return nearest;
+  return near.find((clip) => word.at >= clip.start) ?? near[0];
+}
+
+/** The caption words that show a line: those tagged with it, else untagged words in its clip. */
+function wordsShowing(captions: CaptionContext, line: NarrationLine, clip: NarrationClip) {
+  const tagged = captions.words.filter((word) => word.line === line.id);
+  if (tagged.length > 0) return tagged;
+  return captions.words.filter((word) => !word.line && clipOf(word, captions) === clip);
+}
+
+const wordCount = (count: number) =>
+  count === 1 ? "1 caption word shows" : `${count} caption words show`;
 
 /**
  * Why a line's captions are out of sync, or null. With the voice's words (from audio_meta.json),
@@ -117,7 +147,7 @@ function syncProblem(shown: CaptionWord[], clip: NarrationClip, timing?: Narrati
   }
   const expected = timing.words.map((word) => clip.start + word.start);
   if (shown.length !== expected.length) {
-    return `${shown.length} caption words show it, but its voice has ${expected.length}`;
+    return `${wordCount(shown.length)} it, but its voice has ${expected.length}`;
   }
   const drift = shown.findIndex(
     (word, index) => Math.abs(word.at - expected[index]!) > CAPTION_EPS,
@@ -130,10 +160,10 @@ function syncProblem(shown: CaptionWord[], clip: NarrationClip, timing?: Narrati
 function captionFindings(
   line: NarrationLine,
   clip: NarrationClip,
-  words: CaptionWord[],
+  captions: CaptionContext,
   timing?: NarrationTiming,
 ) {
-  const shown = wordsShowing(words, line, clip);
+  const shown = wordsShowing(captions, line, clip);
   const detail = syncProblem(shown, clip, timing);
   if (detail) {
     return [
@@ -158,9 +188,6 @@ function captionFindings(
   ];
 }
 
-const samePath = (a: string, b: string) =>
-  a.replace(/\\/g, "/").replace(/^\.\//, "") === b.replace(/\\/g, "/").replace(/^\.\//, "");
-
 /** The line's generated voice from audio_meta.json, if it describes the line's own audio file. */
 function timingOf(line: NarrationLine, timings: Map<string, NarrationTiming> | null) {
   const timing = timings?.get(line.id);
@@ -174,7 +201,7 @@ function lineFindings(
   manifest: NarrationManifest,
   line: NarrationLine,
   clips: NarrationClip[],
-  captions: CaptionWord[] | null,
+  captions: CaptionContext | null,
   timings: Map<string, NarrationTiming> | null,
 ): HyperframeLintFinding[] {
   const findings: HyperframeLintFinding[] = [];
@@ -221,6 +248,44 @@ function lineFindings(
   return findings;
 }
 
+function captionContext(
+  manifest: NarrationManifest,
+  clips: ReadonlyArray<NarrationClip>,
+  words: CaptionWord[],
+  timings: Map<string, NarrationTiming> | null,
+): CaptionContext {
+  const expected = new Map<NarrationClip, number[]>();
+  const linked: NarrationClip[] = [];
+  for (const line of manifest.lines) {
+    const mine = clips.filter((clip) => clip.narrationLine === line.id);
+    linked.push(...mine);
+    const timing = timingOf(line, timings);
+    for (const clip of mine) {
+      if (timing)
+        expected.set(
+          clip,
+          timing.words.map((word) => clip.start + word.start),
+        );
+    }
+  }
+  return { words, clips: linked, expected };
+}
+
+/** An info when narration.json names a caption file or array that isn't there, so checks don't stop unseen. */
+function captionsMissing(manifest: NarrationManifest, words: CaptionWord[] | null) {
+  const { file, array } = manifest.captions ?? {};
+  if (words || (!file && !array)) return [];
+  const named = [array && `array \`${array}\``, file && `in ${file}`].filter(Boolean).join(" ");
+  return [
+    finding(
+      "narration_captions_not_found",
+      "info",
+      `${NARRATION_FILE} names the caption ${named}, but no such caption array was found, so captions are not checked.`,
+      "Point `captions.file` at the HTML file that holds the caption array and `captions.array` at its name (`script` or `TRANSCRIPT`), or remove `captions`.",
+    ),
+  ];
+}
+
 /** Each line's generated voice from audio_meta.json, or null when the project has none. */
 function readTimings(projectDir: string) {
   const path = join(projectDir, AUDIO_META_FILE);
@@ -256,9 +321,11 @@ export function lintProjectNarration(
   const { manifest } = parsed;
   const known = new Set(manifest.lines.map((line) => line.id));
   const orphans = clips.filter((clip) => clip.narrationLine && !known.has(clip.narrationLine));
-  const captions = captionWordsOf(sources, manifest, originOf);
+  const words = captionWordsOf(sources, manifest, originOf);
   const timings = readTimings(projectDir);
+  const captions = words ? captionContext(manifest, clips, words, timings) : null;
   return [
+    ...captionsMissing(manifest, words),
     ...orphans.map((clip) =>
       finding(
         "narration_line_unlinked",

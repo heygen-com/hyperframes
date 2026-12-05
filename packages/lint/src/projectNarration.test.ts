@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { lintProject } from "./project.js";
-import { narrationTextHash } from "./projectNarration.js";
+import { narrationTextHash } from "@hyperframes/parsers/narration";
 
 // Keep project lint tests independent of the host's ffprobe installation.
 vi.mock("node:child_process", () => {
@@ -262,7 +262,7 @@ describe("narration lint", () => {
       ],
     });
     expect(await narrationFindings(missing)).toEqual([
-      "warning narration_captions_out_of_sync: Narration line l1: 1 caption words show it, but its voice has 2.",
+      "warning narration_captions_out_of_sync: Narration line l1: 1 caption word shows it, but its voice has 2.",
     ]);
   });
 
@@ -305,8 +305,62 @@ describe("narration lint", () => {
     expect(await narrationFindings(narratedProject({ captions: untagged }))).toEqual([]);
   });
 
+  it("gives an untagged word on back-to-back clips to one line only", async () => {
+    // l2 starts as l1 ends; its first word is shown 0.05 s early, inside l1's clip.
+    const backToBack: Line[] = [
+      LINES[0]!,
+      {
+        id: "l2",
+        text: "Next up.",
+        start: 1.2,
+        duration: 1,
+        words: [
+          { text: "Next", start: 0.02, end: 0.3 },
+          { text: "up.", start: 0.4, end: 0.8 },
+        ],
+      },
+    ];
+    const untagged = [
+      { text: "Hello", start: 0.1, end: 0.4 },
+      { text: "there.", start: 0.5, end: 0.9 },
+      { text: "Next", start: 1.17, end: 1.5 },
+      { text: "up.", start: 1.6, end: 2 },
+    ];
+    const dir = narratedProject({ lines: backToBack, captions: untagged });
+    expect(await narrationFindings(dir)).toEqual([]);
+  });
+
   it("places captions in a mounted scene at the scene's start", async () => {
     expect(await narrationFindings(narratedProject({ captionsInScene: true }))).toEqual([]);
+    // Scene words are relative to the scene's start (2 s); move one and the offset must show.
+    const words = captionWords(LINES, 2);
+    words[3] = { ...words[3]!, start: words[3]!.start + 0.4, end: words[3]!.end + 0.4 };
+    expect(
+      await narrationFindings(narratedProject({ captionsInScene: true, captions: words })),
+    ).toEqual([
+      'warning narration_captions_out_of_sync: Narration line l2: caption word "renewals." starts at 3.2s, but the voice says it at 2.8s.',
+    ]);
+  });
+
+  it("finds the caption file however its path is written, and says when it isn't there", async () => {
+    const dotted = narratedProject({
+      manifest: (manifest) => ({ ...manifest, captions: { file: "./index.html" } }),
+      captions: captionWords(LINES, 0).map((word, index) =>
+        index === 1 ? { ...word, start: 0.8, end: 1.1 } : word,
+      ),
+    });
+    expect(await narrationFindings(dotted)).toEqual([
+      'warning narration_captions_out_of_sync: Narration line l1: caption word "there." starts at 0.8s, but the voice says it at 0.5s.',
+    ]);
+    const missing = narratedProject({
+      manifest: (manifest) => ({
+        ...manifest,
+        captions: { file: "captions.html", array: "script" },
+      }),
+    });
+    expect(await narrationFindings(missing)).toEqual([
+      "info narration_captions_not_found: narration.json names the caption array `script` in captions.html, but no such caption array was found, so captions are not checked.",
+    ]);
   });
 
   it("notes captions that read differently from the script, as info only", async () => {
