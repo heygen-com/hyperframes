@@ -953,6 +953,7 @@ export async function renderChunk(
         if (pass) log.info("[renderChunk] video boxes measured", { chunkIndex, ...pass });
       });
       const measureShare: ParallelCaptureHooks["prepareSession"] = async (session, worker) => {
+        setupPassedEarlier = true;
         if (sharedBoxes.settled()) return;
         const started = Date.now();
         const times = chunkFrameTimes.filter((_, i) => i % worker.workerCount === worker.workerId);
@@ -1217,7 +1218,10 @@ export async function renderChunk(
                 abortSignal: undefined,
                 assertNotAborted: () => {},
                 frameRange: range,
-                onFrameLanded: (frame) => overlap.current?.onFrameLanded(frame),
+                onFrameLanded: (frame) => {
+                  setupPassedEarlier = true;
+                  overlap.current?.onFrameLanded(frame);
+                },
                 interleaveFrames: interleavesCapture(overlap.current !== null, options),
                 openAttempt,
                 verifyFirstSession:
