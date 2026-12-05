@@ -17,6 +17,7 @@ interface LintParsedGsap {
     extras?: Record<string, unknown>;
     hasUnresolvedVars?: boolean;
     resolvedStart?: number;
+    unclampedStart?: number;
     /** True for an off-timeline `gsap.set(...)` (applied once at load). */
     global?: boolean;
   }>;
@@ -1745,6 +1746,32 @@ export const gsapRules: LintRule<LintContext>[] = [
             "`repeat: Math.max(0, Math.floor(totalDuration / singleCycleDuration) - 1)`.",
         snippet: truncateSnippet(snippet),
       });
+    }
+    return findings;
+  },
+
+  // gsap_negative_position
+  // GSAP delays every other child when one starts before 0, which resolvedStart clamps to 0.
+  async ({ scripts }) => {
+    const findings: HyperframeLintFinding[] = [];
+    const parseGsapScript = await loadParseGsapScript();
+    for (const script of scripts) {
+      if (!/gsap\.timeline/.test(script.content)) continue;
+      const parsed = parseGsapScript(script.content);
+      for (const anim of parsed.animations) {
+        const start = Number((anim.unclampedStart ?? 0).toFixed(3));
+        if (start >= 0) continue;
+        const relative = typeof anim.position === "string" ? ` (position "${anim.position}")` : "";
+        findings.push({
+          code: "gsap_negative_position",
+          severity: "error",
+          message: `A GSAP ${anim.method} on "${anim.targetSelector}" starts at ${start}s${relative}. GSAP then moves every other tween on this timeline ${-start}s later so nothing starts before 0, so every authored time in the composition shifts.`,
+          selector: anim.targetSelector,
+          fixHint:
+            'Start it at 0 or later: raise its position, or shorten a relative offset such as "-=0.5". To offset a looping tween\'s phase, change its from-value or duration, or call .progress() on the tween, instead of starting it before 0.',
+          snippet: truncateSnippet(synthesizeWindowRaw(parsed.timelineVar, anim)),
+        });
+      }
     }
     return findings;
   },
