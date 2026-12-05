@@ -254,7 +254,6 @@ async function addFailedChunks(
     const childSummary = summarizeHistory(childHistory, memoryMb, videoArchitecture);
     summary.errors.push(...childSummary.errors);
     summary.lambdaInvocations.push(...childSummary.lambdaInvocations);
-    // The estimate above counts one entry per started child; add only the rest.
     summary.stateTransitions += Math.max(0, childSummary.stateTransitions - 1);
   }
 }
