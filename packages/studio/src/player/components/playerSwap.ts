@@ -33,11 +33,15 @@ export function staleTokenSwap(canceled: () => boolean) {
       fresher = fresh;
       loadInFreshPlayer?.(fresh);
     },
-    src: (primed: string) => fresher ?? primed,
+    src: (primed: string | null) => fresher ?? primed,
     show(load: (src: string) => void) {
       loadInFreshPlayer = load;
     },
-    retry(primed: string, load: (src: string) => void, askAgain?: () => Promise<string>) {
+    retry(
+      primed: string | null,
+      load: (src: string | null) => void,
+      askAgain?: () => Promise<string | null>,
+    ) {
       const attempt = ++retries;
       if (!askAgain) return load(fresher ?? primed);
       void askAgain().then((current) => {

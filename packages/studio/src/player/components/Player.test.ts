@@ -69,7 +69,7 @@ afterEach(() => {
 
 type PlayerProps = Parameters<typeof Player>[0];
 
-async function mountPlayer(props: Partial<PlayerProps> = {}) {
+async function renderPlayer(props: Partial<PlayerProps> = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -86,13 +86,17 @@ async function mountPlayer(props: Partial<PlayerProps> = {}) {
       await Promise.resolve();
     });
   await render();
-
-  const player = host.querySelector<TestHyperframesPlayer>("hyperframes-player");
-  if (!player) throw new Error("player did not mount");
   const rerender = (next: Partial<PlayerProps>) => {
     Object.assign(props, next);
     return render();
   };
+  return { host, rerender };
+}
+
+async function mountPlayer(props: Partial<PlayerProps> = {}) {
+  const { host, rerender } = await renderPlayer(props);
+  const player = host.querySelector<TestHyperframesPlayer>("hyperframes-player");
+  if (!player) throw new Error("player did not mount");
   return { host, player, rerender };
 }
 
@@ -536,11 +540,16 @@ describe("a host's sandbox origin", () => {
     await settle();
     retryAfterError();
     await settle();
-    retryAfterError();
-    await settle();
-    expect(player().getAttribute("src")).toBe(
-      `/api/projects/demo/preview/~${"N".repeat(43)}?_hfStudioRetry=2`,
-    );
+    vi.useFakeTimers();
+    try {
+      retryAfterError();
+      await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+      expect(player().getAttribute("src")).toBe(
+        `/api/projects/demo/preview/~${"N".repeat(43)}?_hfStudioRetry=2`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // fails without the fix: an earlier retry answering last loaded over the later one.
@@ -620,12 +629,58 @@ describe("a host's sandbox origin", () => {
     expect(expectPreviewDocument).toHaveBeenLastCalledWith(shown().iframeElement, null);
   });
 
-  it("still seals the preview when the project has no frame token to give", async () => {
-    stubFrameToken(null);
-    const { player } = await mountPlayer({ sandboxOrigin: "opaque" });
-    await settle();
-    expect(player.hasAttribute("sandbox-origin")).toBe(true);
-    expect(player.getAttribute("src")).toBe("/api/projects/demo/preview");
+  /** A sealed film whose token lookups the test answers; past the deadline unless the test answers in time. */
+  const sealedFilm = async (answers: () => { token: string } | null) => {
+    vi.useFakeTimers();
+    const lookups = stubLookups(async () => answered(answers()));
+    const { host } = await renderPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+    return {
+      lookups,
+      sources: () =>
+        [...host.querySelectorAll("hyperframes-player")].map((p) => p.getAttribute("src")),
+    };
+  };
+  const failedLoadShown = () =>
+    document.querySelector('[data-testid="composition-preview-error"]') !== null;
+
+  // fails without the fix: one failed token lookup loaded the sealed film without a token, where its files are refused.
+  it("asks for the frame token again within its deadline and loads the sealed film under the one that comes", async () => {
+    const answers: ({ token: string } | null)[] = [null, { token }];
+    try {
+      const { lookups, sources } = await sealedFilm(() => answers.shift() ?? null);
+      expect(lookups).toHaveBeenCalledTimes(2);
+      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}`]);
+      expect(failedLoadShown()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a token lookup that kept failing loaded the sealed film without a token.
+  it("never loads a sealed film without its token: past the deadline it fails to load, and Retry preview asks again", async () => {
+    let answer: { token: string } | null = null;
+    try {
+      const { sources } = await sealedFilm(() => answer);
+      expect(sources()).toEqual([]);
+      expect(failedLoadShown()).toBe(true);
+
+      answer = { token };
+      const retry = [...document.querySelectorAll("button")].find(
+        (button) => button.textContent === "Retry preview",
+      );
+      if (!retry) throw new Error("retry action did not render");
+      act(() => retry.click());
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?_hfStudioRetry=1`]);
+      expect(failedLoadShown()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the seal a host puts on the player from its ref", async () => {

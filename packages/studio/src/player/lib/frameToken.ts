@@ -1,24 +1,35 @@
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { studioApiFetch } from "../../utils/studioApiFetch";
+import { retryStudioSave } from "../../utils/studioSaveDiagnostics";
 
 export const PREVIEW_PATH = /^(\/api\/projects\/[^/?#]+)\/preview(?:\/~[\w-]{43})?(?=[/?#]|$)/;
 
 export const FRAME_TOKEN_DEADLINE_MS = 5_000;
 
-function fetchStudioJson(path: string): Promise<Record<string, unknown> | null> {
+function fetchStudioJson(
+  path: string,
+  { untilDeadline = false } = {},
+): Promise<Record<string, unknown> | null> {
   const abort = new AbortController();
+  const { signal } = abort;
   const deadline = setTimeout(() => abort.abort(), FRAME_TOKEN_DEADLINE_MS);
-  const expired = new Promise<null>((done) =>
-    abort.signal.addEventListener("abort", () => done(null)),
-  );
-  const lookup = studioApiFetch(path, { signal: abort.signal })
-    .then((res) => (res.ok ? res.json() : null))
-    .catch(() => null);
+  const expired = new Promise<null>((done) => signal.addEventListener("abort", () => done(null)));
+  const read = async () => {
+    const res = await studioApiFetch(path, { signal });
+    if (!res.ok) throw new Error(`${path} answered ${res.status}`);
+    return res.json();
+  };
+  const lookup = (
+    untilDeadline
+      ? retryStudioSave(read, { retries: Infinity, signal, shouldRetry: () => true })
+      : read()
+  ).catch(() => null);
   return Promise.race([lookup, expired]).finally(() => clearTimeout(deadline));
 }
 
-export async function fetchFrameToken(frameTokenPath: string): Promise<string | null> {
-  const body = await fetchStudioJson(frameTokenPath);
+/** Asked again until it answers or the deadline passes. */
+async function fetchFrameToken(frameTokenPath: string): Promise<string | null> {
+  const body = await fetchStudioJson(frameTokenPath, { untilDeadline: true });
   return typeof body?.token === "string" ? body.token : null;
 }
 
@@ -56,18 +67,20 @@ export function primeFrameToken(next: { projectId: string; token: string } | nul
   primed = next;
 }
 
-export async function underCurrentFrameToken(src: string): Promise<string> {
-  const project = PREVIEW_PATH.exec(src)?.[1];
-  if (!project) return src;
+/** Null when no token came: a sealed frame never loads token-less. A path already under a token keeps it. */
+export async function underCurrentFrameToken(src: string): Promise<string | null> {
+  const [path, project] = PREVIEW_PATH.exec(src) ?? [];
+  if (!path || !project) return src;
   const token = await fetchFrameToken(`${project}/frame-token`);
-  return token ? src.replace(PREVIEW_PATH, `$1/preview/~${token}`) : src;
+  if (token) return src.replace(PREVIEW_PATH, `$1/preview/~${token}`);
+  return path.includes("/~") ? src : null;
 }
 
 /** The preview path under its project's frame token, where an opaque frame's own loads are let through. */
 export async function previewUnderFrameToken(
   src: string,
   onStale?: (fresh: string) => void,
-): Promise<string> {
+): Promise<string | null> {
   const project = PREVIEW_PATH.exec(src)?.[1];
   if (!project) return src;
   const given = primed && buildProjectApiPath(primed.projectId) === project ? primed.token : null;
@@ -75,7 +88,7 @@ export async function previewUnderFrameToken(
   if (given === null) return underCurrentFrameToken(src);
   const under = src.replace(PREVIEW_PATH, `$1/preview/~${given}`);
   void underCurrentFrameToken(under).then((current) => {
-    if (current !== under) onStale?.(current);
+    if (current && current !== under) onStale?.(current);
   });
   return under;
 }

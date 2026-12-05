@@ -19,10 +19,12 @@ vi.mock("../../utils/studioApiFetch", () => ({
 vi.mock("../../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
 const { PageAsWritten } = await import("./StoryboardBoardView");
+const { FRAME_TOKEN_DEADLINE_MS } = await import("../../player/lib/frameToken");
 
 afterEach(() => {
   document.body.innerHTML = "";
   vi.clearAllMocks();
+  fetchFrameToken.mockImplementation(async () => TOKEN);
 });
 
 async function shown(url: string) {
@@ -39,9 +41,15 @@ it("loads the page under the project's frame token, where the files it names loa
   expect(fetchFrameToken).toHaveBeenCalledWith("/api/projects/demo/frame-token");
 });
 
-it("falls back to the plain address when the server gives no token", async () => {
-  fetchFrameToken.mockResolvedValueOnce(null);
-  expect(await shown("/api/projects/demo/preview/storyboard.html")).toBe(
-    "/api/projects/demo/preview/storyboard.html",
-  );
+it("shows no page when the server gives no token by the deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    fetchFrameToken.mockResolvedValue(null);
+    await shown("/api/projects/demo/preview/storyboard.html");
+    await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+    expect(fetchFrameToken.mock.calls.length).toBeGreaterThan(1);
+    expect(document.querySelector("iframe")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

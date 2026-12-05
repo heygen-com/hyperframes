@@ -80,13 +80,13 @@ it("hands back the path under the current token when a primed one is stale, and 
 });
 
 // fails without the fix: a token lookup that never answered left the preview waiting forever.
-it("gives up on a token lookup that never answers at the deadline, and loads the preview without one", async () => {
+it("gives up on a token lookup that never answers at the deadline, and hands back no path without a token", async () => {
   vi.useFakeTimers();
   try {
     answer("pending");
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
     await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
-    await expect(loaded).resolves.toBe("/api/projects/demo/preview");
+    await expect(loaded).resolves.toBeNull();
   } finally {
     vi.useRealTimers();
   }
