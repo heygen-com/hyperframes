@@ -40,6 +40,7 @@ export interface HfProtocol {
   animationEnd?: () => number | null;
   /** A clip's span on the composition clock, as the renderer resolves it; end is Infinity for the root. */
   clipWindow?: (el: Element) => { start: number; end: number } | null;
+  sourceTimeAt?: (el: Element, time: number) => number;
   /** Lets media play while the transport is paused, out of the runtime's reach; always release. */
   leasePausedMedia?: (el: HTMLMediaElement) => void;
   releasePausedMedia?: (el: HTMLMediaElement) => void;
