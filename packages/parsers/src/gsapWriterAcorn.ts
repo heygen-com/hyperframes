@@ -117,7 +117,7 @@ function isObjectProperty(prop: Node): boolean {
   return prop?.type === "ObjectProperty" || prop?.type === "Property";
 }
 
-/** A member a rebuild could lose or misread: a computed key, a method, a spread in an array, or one in a spread literal. */
+/** A member a rebuild could lose: a computed key, a method, a spread in an array, or one in a spread literal. */
 export function hasOpaqueMember(node: Node): boolean {
   if (node?.type === "ArrayExpression") {
     return (node.elements ?? []).some(
