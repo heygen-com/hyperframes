@@ -7,7 +7,6 @@ const missedPatches = new WeakSet<HTMLIFrameElement>();
 
 /** A sealed frame's timing writes and reads run one after another, in the order the edit made them. */
 export function inOrder(iframe: HTMLIFrameElement, step: () => Promise<unknown>): void {
-  // A read the frame answered before this step would land on the timeline after it.
   supersedeTimelineReads();
   const writes = sealedWrites.get(iframe) ?? { last: Promise.resolve(), waiting: 0 };
   writes.waiting++;

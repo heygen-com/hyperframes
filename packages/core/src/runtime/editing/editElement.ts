@@ -127,9 +127,7 @@ const COMPOSITION = "[data-composition-id]";
 const timing = (element: Element, name: string) =>
   parseStrictFiniteTimingNumber(element.getAttribute(name));
 
-// Studio sends a clip's new timing and the root's new length as two requests; the timeline the
-// frame posts between them clamped a clip moved past the old end out of the root and dropped it.
-function widenRootToCover(element: Element, attributes: ElementEditEntry[]) {
+function widenRootSoNoPostDropsTheClip(element: Element, attributes: ElementEditEntry[]) {
   if (!attributes.some(([name]) => name === "data-start" || name === "data-duration")) return;
   const root = element.parentElement?.closest(COMPOSITION);
   if (!root || root.parentElement?.closest(COMPOSITION)) return;
@@ -149,6 +147,6 @@ export function editElement(params: EditElementParams): EditElementResult {
   if (![...before.styles, ...before.attributes].every(([, value]) => isValue(value)))
     return NOT_APPLIED;
   draw(element, params);
-  widenRootToCover(element, params.attributes);
+  widenRootSoNoPostDropsTheClip(element, params.attributes);
   return before;
 }
