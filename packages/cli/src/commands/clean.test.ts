@@ -20,14 +20,23 @@ import { createOwnedRenderDir } from "@hyperframes/producer";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import cleanCommand, { cleanLeftovers } from "./clean.js";
 
-const history = vi.hoisted(() => ({ unreadable: false }));
+const history = vi.hoisted(() => ({
+  unreadable: false,
+  message: "history unreadable",
+  projectDirs: [] as string[],
+}));
 vi.mock("@hyperframes/studio-server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hyperframes/studio-server")>();
   return {
     ...actual,
     listProjectHistories: (root: string) => {
-      if (history.unreadable) throw new Error("history unreadable");
-      return actual.listProjectHistories(root);
+      if (history.unreadable) throw new Error(history.message);
+      const planted = history.projectDirs.map((projectDir, i) => ({
+        id: `planted-${i}`,
+        projectDir,
+        lastUsedMs: 0,
+      }));
+      return [...actual.listProjectHistories(root), ...planted];
     },
   };
 });
@@ -55,11 +64,12 @@ describe("cleanLeftovers", () => {
     return dir;
   }
 
-  const run = (overrides: { dryRun?: boolean; snapshots?: boolean } = {}) =>
+  const run = (overrides: { dryRun?: boolean; snapshots?: boolean; global?: boolean } = {}) =>
     cleanLeftovers({
       projectDir: project,
       dryRun: overrides.dryRun ?? false,
       snapshots: overrides.snapshots ?? false,
+      global: overrides.global ?? false,
       historyRoot: join(scratch, "history"),
       tempDir: join(scratch, "tmp"),
       debugDir: join(scratch, "debug"),
@@ -84,6 +94,7 @@ describe("cleanLeftovers", () => {
   afterEach(() => {
     liveRender.kill("SIGKILL");
     vi.unstubAllEnvs();
+    history.projectDirs = [];
     rmSync(scratch, { recursive: true, force: true });
   });
 
@@ -101,19 +112,44 @@ describe("cleanLeftovers", () => {
     writeFileSync(join(renders, "final.mp4"), "the render");
     plant(project, "snapshots");
 
-    const listed = await run({ dryRun: true });
+    const listed = await run({ dryRun: true, global: true });
     expect(listed.removed.map((item) => item.path).sort()).toEqual(
       [abandoned, staging, beforeOwners, oldDebug, windowsLeftover].sort(),
     );
     expect(listed.removed.every((item) => item.bytes >= 1000)).toBe(true);
     expect(existsSync(abandoned)).toBe(true);
 
-    await run();
+    await run({ global: true });
     expect(readdirSync(renders).sort()).toEqual(
       ["final.mp4", live, freshOwnerless, userFolder].map((path) => basename(path)).sort(),
     );
     expect(existsSync(oldDebug) || existsSync(windowsLeftover)).toBe(false);
     expect(existsSync(debugNotes)).toBe(true);
+  });
+
+  // fails without the fix: a plain clean swept temp, debug renders and every known project.
+  it("touches only the project by default, and labels what --global adds", async () => {
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const own = plant(renders, `work-${JOB}-Pr0000`, dead);
+    const tempLeftover = plant(join(scratch, "tmp"), "hf-render-Gl0000", dead);
+    const oldDebug = plant(join(scratch, "debug"), JOB, undefined, true);
+    const other = join(scratch, "other");
+    mkdirSync(other);
+    writeFileSync(join(other, "index.html"), '<div data-composition-id="main"></div>');
+    const otherSnapshots = plant(other, "snapshots");
+    history.projectDirs = [other];
+    const otherLeftover = plant(join(other, "renders"), `work-${JOB}-Ot0000`, dead);
+
+    const plain = await run({ snapshots: true });
+    expect(plain.removed.map((item) => [item.scope, item.path])).toEqual([["project", own]]);
+    expect([tempLeftover, oldDebug, otherLeftover, otherSnapshots].every(existsSync)).toBe(true);
+
+    const wide = await run({ dryRun: true, global: true, snapshots: true });
+    const scopes = new Map(wide.removed.map((item) => [item.path, item.scope]));
+    expect(scopes.get(tempLeftover)).toBe("global");
+    expect(scopes.get(oldDebug)).toBe("global");
+    expect(scopes.get(otherLeftover)).toBe("global");
+    expect(scopes.has(otherSnapshots)).toBe(false);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -127,7 +163,7 @@ describe("cleanLeftovers", () => {
       chmodSync(locked, 0o555);
       const other = plant(join(scratch, "tmp"), "hf-render-Ot0000", dead);
       try {
-        const result = await run();
+        const result = await run({ global: true });
         expect(result.errors).toHaveLength(1);
         expect(result.removed.map((item) => item.path)).toEqual([other]);
         expect(existsSync(other)).toBe(false);
@@ -155,7 +191,7 @@ describe("cleanLeftovers", () => {
       const dead = spawnSync(process.execPath, ["-e", ""]).pid;
       const leftover = plant(join(scratch, "tmp"), "hf-render-Hi0000", dead);
       try {
-        const result = await run();
+        const result = await run({ global: true });
         expect(result.errors.length).toBeGreaterThan(0);
         expect(existsSync(leftover)).toBe(false);
       } finally {
@@ -193,11 +229,56 @@ describe("cleanLeftovers", () => {
     }
   });
 
+  // fails without the fix: the reason is printed as it arrived.
+  it("shows control characters in a failure line as text", async () => {
+    const esc = String.fromCharCode(27);
+    history.unreadable = true;
+    history.message = `history od${esc}[2Jd\x07`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runCommand(cleanCommand, { rawArgs: [project, "--dry-run"] });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("history od\\x1b[2Jd\\x07");
+      expect(printed.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+      expect(printed).not.toContain("\x07");
+      expect(consumeCommandResult().exitCode).toBe(1);
+    } finally {
+      history.unreadable = false;
+      history.message = "history unreadable";
+      log.mockRestore();
+    }
+  });
+
+  // fails without the fix: a leftover's path is printed as it is on disk.
+  it.skipIf(process.platform === "win32")(
+    "shows control characters in a listed path as text",
+    async () => {
+      const esc = String.fromCharCode(27);
+      const odd = join(scratch, `pr-${esc}[2Jd\x07`);
+      mkdirSync(odd);
+      writeFileSync(join(odd, "index.html"), '<div data-composition-id="main"></div>');
+      plant(odd, "snapshots");
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await runCommand(cleanCommand, { rawArgs: [odd, "--dry-run"] });
+        const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+        expect(printed).toContain("pr-\\x1b[2Jd\\x07");
+        expect(printed.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+        expect(printed).not.toContain("\x07");
+      } finally {
+        consumeCommandResult();
+        log.mockRestore();
+      }
+    },
+  );
+
   it("lists snapshots as reclaimable and removes them only when asked", async () => {
     const snapshots = plant(project, "snapshots");
 
     const plain = await run();
-    expect(plain.alsoReclaimable).toEqual([{ what: "Snapshots", path: snapshots, bytes: 1000 }]);
+    expect(plain.alsoReclaimable).toEqual([
+      { what: "Snapshots", path: snapshots, bytes: 1000, scope: "project" },
+    ]);
     expect(existsSync(snapshots)).toBe(true);
 
     await run({ snapshots: true });
@@ -213,8 +294,8 @@ describe("cleanLeftovers", () => {
 
     const plain = await run();
     expect(plain.alsoReclaimable).toEqual([
-      { what: "Snapshots", path: snapshots, bytes: 1000 },
-      { what: "Check reports", path: checks, bytes: 1000 },
+      { what: "Snapshots", path: snapshots, bytes: 1000, scope: "project" },
+      { what: "Check reports", path: checks, bytes: 1000, scope: "project" },
     ]);
     expect(existsSync(snapshots) && existsSync(checks)).toBe(true);
 

@@ -173,7 +173,25 @@ function rmsFrames(
   return frames;
 }
 
-const fftSizeFor = (sampleRate: number) => 2 ** Math.round(Math.log2(sampleRate * 0.023));
+export const windowSizeFor = (sampleRate: number, seconds: number): number =>
+  2 ** Math.round(Math.log2(sampleRate * seconds));
+
+/** Level in dB of one window, or -Infinity for silence. */
+export function windowDb(samples: Float32Array, from: number, count: number): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = from; i < from + count; i++) {
+    const s = samples[i];
+    if (s === undefined) break;
+    sum += s * s;
+    n += 1;
+  }
+  if (n === 0) return Number.NEGATIVE_INFINITY;
+  const rms = Math.sqrt(sum / n);
+  return rms > 0 ? 20 * Math.log10(rms) : Number.NEGATIVE_INFINITY;
+}
+
+const fftSizeFor = (sampleRate: number) => windowSizeFor(sampleRate, 0.023);
 
 /** Magnitude spectra of Hann-windowed frames centred on each hop, limited to `band`. */
 /** The FFT bins inside `band`, as [first, end). */
@@ -471,9 +489,12 @@ function truePeak(channel: Float32Array): number {
   return peak;
 }
 
+const playedChannels = ({ channels }: AudioSignal): Float32Array[] =>
+  channels.length === 1 ? [channels[0]!, channels[0]!] : channels;
+
 export function loudness(signal: AudioSignal): Loudness {
   const [shelf, highPass] = kWeighting(signal.sampleRate);
-  const sums = signal.channels.map((channel) =>
+  const sums = playedChannels(signal).map((channel) =>
     squareSums(filtered(filtered(channel, shelf), highPass)),
   );
   const momentary = blockPowers(sums, signal.sampleRate, 0.4, 0.1);
@@ -551,7 +572,9 @@ function periodicity(curve: number[], hopMs: number): number {
   return best;
 }
 
-/** How much of the envelope's modulation sits at syllable rate (3–8 Hz). */
+const HELD_ENVELOPE_MAX_SPREAD_TO_MEAN = 0.1;
+
+/** How much of the envelope's modulation sits at syllable rate (3–8 Hz); 0 for an envelope that barely moves, like a held tone. */
 function syllableModulation(signal: AudioSignal): number {
   const hopMs = 10;
   const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, 25);
@@ -560,6 +583,8 @@ function syllableModulation(signal: AudioSignal): number {
   const re = Float64Array.from(rms.slice(0, size));
   const mean = re.reduce((a, b) => a + b, 0) / size;
   for (let i = 0; i < size; i++) re[i] = re[i]! - mean;
+  const spread = Math.sqrt(re.reduce((a, v) => a + v * v, 0) / size);
+  if (!(mean > 0) || spread / mean < HELD_ENVELOPE_MAX_SPREAD_TO_MEAN) return 0;
   const im = new Float64Array(size);
   fft(re, im);
   const rate = 1000 / hopMs;

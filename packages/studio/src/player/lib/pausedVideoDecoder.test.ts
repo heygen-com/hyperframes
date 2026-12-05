@@ -1,8 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createPausedVideoDecoder } from "./pausedVideoDecoder";
+import { MediaFetchError } from "./mediaFetch";
+import { createPausedVideoDecoder, type PausedVideoDecodeAsk } from "./pausedVideoDecoder";
 
 const inputs: { source: string; dispose: ReturnType<typeof vi.fn> }[] = [];
+const sourceRetries = new Map<
+  string,
+  (previousAttempts: number, error: unknown) => number | null
+>();
+const rebuilt: {
+  init: { colorSpace?: { matrix?: string } };
+  drawWithFit: ReturnType<typeof vi.fn>;
+}[] = [];
 const getTrack = vi.fn();
 const getSample = vi.fn();
 const cancelReads = vi.fn();
@@ -16,8 +25,18 @@ let displayScale = 1;
 
 vi.mock("mediabunny", () => ({
   ALL_FORMATS: [],
+  HLS: {},
+  Logging: undefined,
+  LogLevel: undefined,
   UrlSource: class {
-    constructor(readonly url: string) {}
+    constructor(
+      readonly url: string,
+      readonly options?: {
+        getRetryDelay?: (previousAttempts: number, error: unknown) => number | null;
+      },
+    ) {
+      if (options?.getRetryDelay) sourceRetries.set(url, options.getRetryDelay);
+    }
   },
   Input: class {
     dispose = vi.fn();
@@ -26,6 +45,16 @@ vi.mock("mediabunny", () => ({
     }
     getPrimaryVideoTrack() {
       return getTrack(this.options.source.url);
+    }
+  },
+  VideoSample: class {
+    close = vi.fn();
+    drawWithFit = vi.fn();
+    constructor(
+      readonly data: ArrayBuffer,
+      readonly init: { colorSpace?: { matrix?: string } },
+    ) {
+      rebuilt.push(this);
     }
   },
   VideoSampleSink: class {
@@ -41,7 +70,17 @@ vi.mock("mediabunny", () => ({
     }
   },
 }));
-vi.mock("./mediaFetch", () => ({ mediaUrlSourceOptions: () => ({ cancelReads }) }));
+vi.mock("./mediaFetch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./mediaFetch")>();
+  return {
+    ...actual,
+    mediaUrlSourceOptions: (reader: "probe" | "thumbnail") => ({
+      ...actual.mediaUrlSourceOptions(reader),
+      cancelReads,
+    }),
+    selfContainedFormats: () => [],
+  };
+});
 vi.mock("../store/playerStore", () => ({
   usePlayerStore: {
     getState: () => ({ previewQuality, previewQualityChosenBy: qualityChosenBy }),
@@ -50,24 +89,26 @@ vi.mock("../store/playerStore", () => ({
 vi.mock("@hyperframes/core/runtime/protocol", () => ({ frameDisplayScale: () => displayScale }));
 
 const providers: ReturnType<typeof createPausedVideoDecoder>[] = [];
+/** A decoder whose asks carry `facts`' timing hints, as the frame's runtime sends them. */
 function provider(
   facts?: Record<
     string,
     { width: number; height: number; frameRate?: number; variableFrameRate?: boolean }
   >,
-  rootSize?: { width: number; height: number },
 ) {
-  const iframe = document.createElement("iframe");
-  document.body.append(iframe);
-  if (facts) Object.assign(iframe.contentWindow, { __HF_MEDIA_SOURCE_FACTS__: facts });
-  if (rootSize)
-    Object.defineProperties(iframe.contentDocument!.documentElement, {
-      clientWidth: { value: rootSize.width, configurable: true },
-      clientHeight: { value: rootSize.height, configurable: true },
-    });
-  const result = createPausedVideoDecoder(iframe);
-  providers.push(result);
-  return result;
+  const decoder = createPausedVideoDecoder();
+  providers.push(decoder);
+  const hinted = (ask: PausedVideoDecodeAsk): PausedVideoDecodeAsk => {
+    const fact = Object.entries(facts ?? {}).find(([suffix]) => ask.source.endsWith(suffix))?.[1];
+    return fact
+      ? { ...ask, frameRate: fact.frameRate, variableFrameRate: fact.variableFrameRate }
+      : ask;
+  };
+  return {
+    ...decoder,
+    decode: (asks: PausedVideoDecodeAsk[], signal: AbortSignal) =>
+      decoder.decode(asks.map(hinted), signal),
+  };
 }
 const request = (source: string) => ({
   source: `http://localhost/${source}.webm`,
@@ -78,6 +119,15 @@ const signal = () => new AbortController().signal;
 const sample = (timestamp = 0) => ({
   timestamp,
   duration: 1 / 30,
+  format: "I420",
+  codedWidth: 100,
+  codedHeight: 100,
+  visibleRect: { left: 0, top: 0, width: 100, height: 100 },
+  rotation: 0,
+  flip: false,
+  colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
+  allocationSize: () => 8,
+  copyTo: vi.fn(async () => []),
   close: vi.fn(),
   drawWithFit: vi.fn(),
 });
@@ -97,10 +147,14 @@ const track = (source: string) => ({
   getRotation: async () => 0,
   getFlip: async () => false,
   canBeTransparent: async () => false,
+  getCodec: async () => "avc",
+  getCodedHeight: async () => 100,
+  getColorSpace: async (): Promise<{ matrix?: string }> => ({ matrix: "bt709" }),
 });
 
 beforeEach(() => {
   inputs.length = 0;
+  rebuilt.length = 0;
   getTrack.mockReset().mockImplementation(async (source: string) => track(source));
   getSample.mockReset().mockImplementation(async () => sample());
   iterateSamples.mockReset();
@@ -714,4 +768,65 @@ it("closes the selected alpha sample when suspension cancels an in-flight read",
   expect(await decoding).toMatchObject({ name: "AbortError" });
   expect(selected.close).toHaveBeenCalledOnce();
   expect(inputs[0]!.dispose).toHaveBeenCalledOnce();
+});
+
+it("draws an untagged video the way the export reads it, not as the BT.709 mediabunny assumes", async () => {
+  const frames = async (height: number, matrix?: string) => {
+    getTrack.mockImplementationOnce(async (source: string) => ({
+      ...track(source),
+      getCodedHeight: async () => height,
+      getColorSpace: async () => (matrix ? { matrix } : {}),
+    }));
+    const decoded = sample();
+    getSample.mockImplementationOnce(async () => decoded);
+    const owner = provider();
+    (await owner.decode([request(`clip-${height}-${matrix ?? "none"}`)], signal()))[0]?.release();
+    return decoded;
+  };
+  const small = await frames(360);
+  expect(rebuilt.map((made) => made.init.colorSpace?.matrix)).toEqual(["smpte170m"]);
+  expect(rebuilt[0]!.drawWithFit).toHaveBeenCalledOnce();
+  expect(small.drawWithFit).not.toHaveBeenCalled();
+  expect(small.close).toHaveBeenCalled();
+  rebuilt.length = 0;
+  const hd = await frames(720);
+  const tagged = await frames(360, "bt709");
+  expect(rebuilt).toEqual([]);
+  expect(hd.drawWithFit).toHaveBeenCalledOnce();
+  expect(tagged.drawWithFit).toHaveBeenCalledOnce();
+});
+
+it("reports a later exhausted fetch failure in a batch while preserving the first rejection", async () => {
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  sourceRetries.clear();
+  const unsupported = new Error("Unsupported codec");
+  const failure = new MediaFetchError("thumbnail", null, "TypeError");
+  getTrack.mockImplementation(async (url: string) => {
+    if (url.includes("unsupported.mp4")) throw unsupported;
+    const retry = sourceRetries.get(url)!;
+    expect([1, 2, 3].map((attempt) => retry(attempt, failure))).toEqual([0.5, 1, null]);
+    throw failure;
+  });
+  const owner = createPausedVideoDecoder();
+  await expect(
+    owner.decode([request("unsupported.mp4"), request("broken.mp4")], signal()),
+  ).rejects.toBe(unsupported);
+  expect(errorLog.mock.calls).toEqual([[failure]]);
+  errorLog.mockRestore();
+});
+
+it("logs no terminal error when a paused preview batch cancels or disposes before failure delivery", async () => {
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failure = new MediaFetchError("thumbnail", null, "TypeError");
+  const controller = new AbortController();
+  let rejectTrack!: (error: unknown) => void;
+  getTrack.mockImplementationOnce(() => new Promise((_, reject) => (rejectTrack = reject)));
+  const owner = createPausedVideoDecoder();
+  const pending = owner.decode([request("cancelled.mp4")], controller.signal);
+  await vi.waitFor(() => expect(rejectTrack).toBeTypeOf("function"));
+  controller.abort(new DOMException("Cancelled", "AbortError"));
+  rejectTrack(failure);
+  await expect(pending).rejects.toBe(failure);
+  expect(errorLog).not.toHaveBeenCalled();
+  errorLog.mockRestore();
 });

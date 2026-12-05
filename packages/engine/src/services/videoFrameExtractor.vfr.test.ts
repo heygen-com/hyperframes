@@ -7,6 +7,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -18,13 +19,22 @@ import {
   extractAllVideoFrames,
   extractVideoFramesRange,
   createFrameLookupTable,
+  EXTRACT_CACHE_MIN_AGE_MS,
   type VideoElement,
   type ExtractedFrames,
   type ExtractionResult,
 } from "./videoFrameExtractor.js";
 import { extractVideoMetadata } from "../utils/ffprobe.js";
 import { runFfmpeg } from "../utils/runFfmpeg.js";
-import { COMPLETE_SENTINEL, GC_MARKER, SCHEMA_PREFIX } from "./extractionCache.js";
+import {
+  COMPLETE_SENTINEL,
+  GC_MARKER,
+  SCHEMA_PREFIX,
+  createCacheLease,
+  gcExtractionCache,
+  type CacheLease,
+} from "./extractionCache.js";
+import { defaultExtractCacheDir } from "../config.js";
 
 // Pass-through, so a test can tell whether extraction ran ffmpeg.
 vi.mock("../utils/runFfmpeg.js", async (importOriginal) => {
@@ -416,10 +426,11 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     outName: string,
     cacheDir: string,
     fps = 30,
+    cacheLease?: CacheLease,
   ): Promise<ExtractionResult> {
     const outputDir = join(FIXTURE_DIR, outName);
     mkdirSync(outputDir, { recursive: true });
-    return extractAllVideoFrames([video], FIXTURE_DIR, { fps, outputDir }, undefined, {
+    return extractAllVideoFrames([video], FIXTURE_DIR, { fps, outputDir, cacheLease }, undefined, {
       extractCacheDir: cacheDir,
     });
   }
@@ -445,6 +456,34 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     if (!frame) throw new Error(`missing frame ${frameIndex} for ${videoId}`);
     return frame;
   }
+
+  it("another render's sweep leaves the frames a running render found, on a miss and on a hit", async () => {
+    const CACHE_DIR = mkdtempSync(join(tmpdir(), "hf-extract-cache-lease-"));
+    const SRC = await synthCfrClip("cache-lease-src.mp4", 1);
+    const video = cfrClipElement("lease1", SRC, 1);
+    const writer = createCacheLease();
+    const reader = createCacheLease();
+    const miss = await extractWithCache(video, "out-lease-miss", CACHE_DIR, 30, writer);
+    const hit = await extractWithCache(video, "out-lease-hit", CACHE_DIR, 30, reader);
+    expect(hit.phaseBreakdown.cacheHits).toBe(1);
+    const [entry] = cacheEntryNames(CACHE_DIR).filter((name) => !name.includes(".hold-"));
+    const old = new Date(Date.now() - 2 * EXTRACT_CACHE_MIN_AGE_MS);
+    utimesSync(join(CACHE_DIR, entry!, COMPLETE_SENTINEL), old, old);
+    utimesSync(join(CACHE_DIR, entry!), old, old);
+    const sweep = () =>
+      gcExtractionCache(CACHE_DIR, { maxBytes: 0, minAgeMs: EXTRACT_CACHE_MIN_AGE_MS });
+
+    sweep();
+    expect(existsSync(framePath(miss, "lease1", 0))).toBe(true);
+    writer.release();
+    sweep();
+    expect(existsSync(framePath(hit, "lease1", 0))).toBe(true);
+    reader.release();
+    sweep();
+    expect(existsSync(framePath(hit, "lease1", 0))).toBe(false);
+
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
 
   it("reuses extracted frames on a warm cache hit", async () => {
     const CACHE_DIR = mkdtempSync(join(tmpdir(), "hf-extract-cache-test-"));
@@ -630,6 +669,37 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
       stderr.mockRestore();
     }
   }, 60_000);
+
+  it.skipIf(process.getuid === undefined)(
+    "disables caching for this render when the default cache dir is a link",
+    async () => {
+      const savedTmpdir = process.env.TMPDIR;
+      const sharedTmp = mkdtempSync(join(tmpdir(), "hf-shared-tmp-"));
+      process.env.TMPDIR = sharedTmp;
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const elsewhere = mkdtempSync(join(sharedTmp, "elsewhere-"));
+        symlinkSync(elsewhere, defaultExtractCacheDir());
+        const SRC = await synthCfrClip("cache-linked-src.mp4", 1);
+        const result = await extractWithCache(
+          cfrClipElement("linked", SRC, 1),
+          "out-cache-linked",
+          defaultExtractCacheDir(),
+        );
+
+        expect(result.errors).toEqual([]);
+        expect(result.phaseBreakdown.cacheMisses).toBe(0);
+        expect(readdirSync(elsewhere)).toEqual([]);
+        expect(String(stderr.mock.calls[0]?.[0])).toContain("caching disabled for this render");
+      } finally {
+        stderr.mockRestore();
+        if (savedTmpdir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = savedTmpdir;
+        rmSync(sharedTmp, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 
   it("invalidates the cache when fps changes", async () => {
     const CACHE_DIR = mkdtempSync(join(tmpdir(), "hf-extract-cache-test-"));
