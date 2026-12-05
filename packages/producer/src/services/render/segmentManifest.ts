@@ -65,7 +65,6 @@ export interface SegmentManifest {
 
 export interface SegmentPlanHashInput {
   compositionHash: string;
-  /** Content hash of every local file the compiled composition references. */
   referencedAssetHash: string;
   cliVersion: string;
   totalFrames: number;
@@ -124,7 +123,7 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
   return createHash("sha256").update(ordered.join(" ")).digest("hex").slice(0, 16);
 }
 
-export interface ReferencedAssetHashInput {
+interface ReferencedAssetHashInput {
   htmlDocuments: readonly string[];
   projectDir: string;
   externalAssets?: ReadonlyMap<string, string>;
@@ -133,23 +132,29 @@ export interface ReferencedAssetHashInput {
 
 const ASSET_URL_ATTRS = new Set(["src", "href", "poster"]);
 
-function collectAssetUrls(html: string, urls: Set<string>): void {
+function addAttrAssetUrls(name: string, value: string, urls: Set<string>): void {
+  if (name === "srcset") {
+    rewriteSrcsetUrls(value, (url) => {
+      urls.add(url);
+      return url;
+    });
+  } else if (ASSET_URL_ATTRS.has(name)) {
+    urls.add(value);
+  }
+}
+
+function collectTagAssetUrls(html: string, urls: Set<string>): void {
   for (const tag of scanHtmlOpeningTags(html)) {
     if (!tag.closed) continue;
     for (const attr of tag.attributes) {
       if (attr.kind !== "value") continue;
       const value = decodeAuthoredAttribute(attr.value).trim();
-      if (!value) continue;
-      if (attr.name === "srcset") {
-        rewriteSrcsetUrls(value, (url) => {
-          urls.add(url);
-          return url;
-        });
-      } else if (ASSET_URL_ATTRS.has(attr.name)) {
-        urls.add(value);
-      }
+      if (value) addAttrAssetUrls(attr.name, value, urls);
     }
   }
+}
+
+function collectCssAssetUrls(html: string, urls: Set<string>): void {
   for (const match of cssUrlMatches(html)) {
     const url = match.parts[2];
     if (url) urls.add(url);
@@ -160,12 +165,41 @@ function collectAssetUrls(html: string, urls: Set<string>): void {
   }
 }
 
+function collectAssetUrls(html: string, urls: Set<string>): void {
+  collectTagAssetUrls(html, urls);
+  collectCssAssetUrls(html, urls);
+}
+
 function assetKey(path: string): string {
   return path.split(/[\\/]+/).join("/");
 }
 
 function missingAssetKey(url: string): string {
   return assetKey(cleanAssetUrl(url)).replace(/^\.\//, "").replace(/^\//, "");
+}
+
+function externalAssetEntry(
+  input: ReferencedAssetHashInput,
+  trimmed: string,
+): { key: string; sha256: string } | null {
+  const externalAssets = input.externalAssets;
+  if (!externalAssets || typeof externalAssets.get !== "function") return null;
+  const external = externalAssets.get(trimmed) ?? externalAssets.get(cleanAssetUrl(trimmed));
+  if (!external) return null;
+  return {
+    key: assetKey(cleanAssetUrl(trimmed)),
+    sha256: existsSync(external) ? sha256File(external) : "missing",
+  };
+}
+
+function localAssetEntry(
+  input: ReferencedAssetHashInput,
+  trimmed: string,
+): { key: string; sha256: string } | null {
+  if (!input.projectDir) return null;
+  const local = resolveExistingLocalAsset(input.projectDir, trimmed);
+  if (!local) return null;
+  return { key: assetKey(local.rootRelativePath), sha256: sha256File(local.resolved) };
 }
 
 function referencedAssetEntry(
@@ -176,27 +210,25 @@ function referencedAssetEntry(
   if (!trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed)) {
     return null;
   }
-  const external =
-    input.externalAssets?.get(trimmed) ?? input.externalAssets?.get(cleanAssetUrl(trimmed));
-  if (external) {
-    return {
-      key: assetKey(cleanAssetUrl(trimmed)),
-      sha256: existsSync(external) ? sha256File(external) : "missing",
-    };
-  }
-  const local = resolveExistingLocalAsset(input.projectDir, trimmed);
-  if (local) return { key: assetKey(local.rootRelativePath), sha256: sha256File(local.resolved) };
+  const found = externalAssetEntry(input, trimmed) ?? localAssetEntry(input, trimmed);
+  if (found) return found;
   const key = missingAssetKey(trimmed);
   return key ? { key, sha256: "missing" } : null;
 }
 
 export function hashReferencedAssets(input: ReferencedAssetHashInput): string {
   const entries = new Map<string, string>();
-  for (const [srcPath, html] of input.subCompositions ?? []) {
-    entries.set(assetKey(srcPath), sha256Hex(html));
+  const subCompositions =
+    input.subCompositions && typeof input.subCompositions.entries === "function"
+      ? input.subCompositions
+      : [];
+  for (const [srcPath, html] of subCompositions) {
+    if (typeof html === "string") entries.set(assetKey(srcPath), sha256Hex(html));
   }
   const urls = new Set<string>();
-  for (const html of input.htmlDocuments) collectAssetUrls(html, urls);
+  for (const html of input.htmlDocuments ?? []) {
+    if (typeof html === "string") collectAssetUrls(html, urls);
+  }
   for (const url of urls) {
     const entry = referencedAssetEntry(input, url);
     if (entry && !entries.has(entry.key)) entries.set(entry.key, entry.sha256);

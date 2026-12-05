@@ -5403,7 +5403,7 @@ async function executeRenderPipeline(input: {
         const segmentPlanHash = computeSegmentPlanHash({
           compositionHash: compositionHash ?? "",
           referencedAssetHash: hashReferencedAssets({
-            htmlDocuments: [compiled.html, ...compiled.subCompositions.values()],
+            htmlDocuments: [compiled.html, ...(compiled.subCompositions?.values() ?? [])],
             projectDir,
             externalAssets: compiled.externalAssets,
             subCompositions: compiled.subCompositions,
