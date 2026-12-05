@@ -19,6 +19,8 @@ const slow = vi.hoisted(() => ({
   holdLocks: null as { until: Promise<void>; reached: boolean } | null,
   /** Holds an asynchronous removal of this path, as a slow disk does. */
   holdUnlink: null as { path: string; until: Promise<void>; reached: boolean } | null,
+  /** The removal of this path fails as a locked file's does. */
+  unremovable: null as string | null,
   /** Another process removes this path just as the sweep unlinks it. */
   goneAtUnlink: null as string | null,
   /** Each removal takes this long; `firedAt`: removals done when a timer queued at the first one ran. */
@@ -85,6 +87,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       slow.holdUnlink.reached = true;
       await slow.holdUnlink.until;
     }
+    if (String(args[0]) === slow.unremovable)
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
     return actual.unlink(...args);
   }) as typeof actual.unlink;
   const fake = { readdir, stat, unlink };
@@ -133,6 +137,7 @@ afterEach(() => {
   slow.holdLocks = null;
   slow.holdUnlink = null;
   slow.goneAtUnlink = null;
+  slow.unremovable = null;
   slow.unlinkMs = 0;
   slow.unlinks = 0;
   slow.firedAt = -1;
@@ -323,5 +328,37 @@ describe("cleanupProxyCache on a slow disk", () => {
     expect(swept.removed).not.toContain(fresh);
     expect(existsSync(fresh)).toBe(true);
     expect(swept.bytesAfter).toBe(2);
+  });
+
+  // fails without the fix: a failed removal rejected the note waiters read, unhandled when none waited.
+  it("a removal that fails leaves no unhandled rejection, and a waiting claim still finds the file", async () => {
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      for (const waiting of [false, true]) {
+        const { cache, old } = cacheWithOldProxy();
+        let release = () => {};
+        slow.unremovable = old;
+        slow.holdUnlink = {
+          path: old,
+          until: new Promise((resolve) => (release = resolve)),
+          reached: false,
+        };
+
+        const sweep = cleanupProxyCache(cache, idleSweep);
+        await vi.waitFor(() => expect(slow.holdUnlink?.reached).toBe(true));
+        const waited = waiting ? removalOf(old) : undefined;
+        release();
+
+        await expect(sweep).rejects.toThrow(/EPERM/);
+        if (waited) await expect(waited).resolves.toBeUndefined();
+        expect(existsSync(old)).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", note);
+    }
   });
 });

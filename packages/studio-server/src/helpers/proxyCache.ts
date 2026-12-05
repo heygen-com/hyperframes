@@ -165,7 +165,7 @@ const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
 
 const removals = new Map<string, Promise<void>>();
 
-/** The removal of `path` this process has under way, if any; a claim waits for it before looking at the file. */
+/** Settles once this process's removal of `path` under way, if any, is over; it never rejects. */
 export const removalOf = (path: string): Promise<void> | undefined => removals.get(path);
 
 type Outcome = "removed" | "kept" | "gone";
@@ -184,10 +184,8 @@ async function removeIfStillFree(
     (): Outcome => "removed",
     (error: unknown): Outcome => (missingAsUndefined(error), "gone"),
   );
-  removals.set(
-    entry.path,
-    removal.then(() => undefined),
-  );
+  const settled = () => undefined;
+  removals.set(entry.path, removal.then(settled, settled));
   try {
     return await removal;
   } finally {

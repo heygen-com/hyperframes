@@ -474,22 +474,48 @@ const handedOut = new Map<string, number>();
 
 const claimed = new Map<string, number>();
 
-function unclaim(path: string): void {
-  const left = (claimed.get(path) ?? 1) - 1;
-  if (left > 0) claimed.set(path, left);
-  else claimed.delete(path);
+type Release = () => void;
+
+/** One holder's claim on `path`: its release gives back that claim alone, once. */
+function claim(path: string): Release {
+  claimed.set(path, (claimed.get(path) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const left = (claimed.get(path) ?? 1) - 1;
+    if (left > 0) claimed.set(path, left);
+    else claimed.delete(path);
+  };
 }
 
-async function claimIfMade(projectDir: string, path: string): Promise<boolean> {
-  claimed.set(path, (claimed.get(path) ?? 0) + 1);
-  await removalOf(path);
-  if (await isProjectCacheFileAsync(projectDir, path)) return true;
-  unclaim(path);
-  return false;
+/** A claim on `path` if it is in the cache once any removal of it under way has settled; null if not. */
+async function claimIfMade(projectDir: string, path: string): Promise<Release | null> {
+  const release = claim(path);
+  let made = false;
+  try {
+    await removalOf(path);
+    made = await isProjectCacheFileAsync(projectDir, path);
+  } finally {
+    if (!made) release();
+  }
+  return made ? release : null;
+}
+
+/** Holds each claim it takes until the holder settles, then gives them all back. */
+function claimsHeld(projectDir: string) {
+  const held: Release[] = [];
+  return {
+    keep: async (path: string) => {
+      const release = await claimIfMade(projectDir, path);
+      if (release) held.push(release);
+      return release !== null;
+    },
+    releaseAll: () => held.splice(0).forEach((release) => release()),
+  };
 }
 
 function handOut(path: string): string {
-  claimed.delete(path);
   const now = Date.now();
   for (const [old, at] of handedOut)
     if (now - at >= HANDED_OUT_KEPT_UNTIL_OPENED_MS) handedOut.delete(old);
@@ -1328,9 +1354,24 @@ function spawnFfmpeg(
   });
 }
 
+/** A job's claims last until it settles; its result stays held for a hand-out window whether or not a caller waits. */
 async function transcodeToCache(
   job: ProxyJob,
   projectDir: string,
+  ...rest: [string, string, ProxyVariant, PreviewProxyBox | undefined, number | undefined]
+): Promise<string> {
+  const claims = claimsHeld(projectDir);
+  try {
+    return handOut(await makeCopy(job, projectDir, claims.keep, ...rest));
+  } finally {
+    claims.releaseAll();
+  }
+}
+
+async function makeCopy(
+  job: ProxyJob,
+  projectDir: string,
+  keep: (path: string) => Promise<boolean>,
   absoluteSourcePath: string,
   cachePath: string,
   variant: ProxyVariant,
@@ -1340,7 +1381,7 @@ async function transcodeToCache(
   await acquireSlot(job);
   try {
     // Another caller may have finished (or a pre-warm beat us) while queued.
-    if (await claimIfMade(projectDir, cachePath)) return cachePath;
+    if (await keep(cachePath)) return cachePath;
 
     const cacheDir = dirname(cachePath);
     mkdirWithinProject(projectDir, cacheDir);
@@ -1371,6 +1412,7 @@ async function transcodeToCache(
         cachePath,
         copied,
         contentKey,
+        keep,
       );
       if (made) return made;
       const filed = async () => {
@@ -1384,21 +1426,21 @@ async function transcodeToCache(
         projectDir,
         prefix: unguessablePiecePrefix(cacheDir, parse(target).name),
       };
-      const release = await acquireCopyLock(
-        target,
-        copyMade,
-        job.abandoned.signal,
-        TRANSCODE_STALL_MS,
-        basename(chunks.prefix),
-      ).catch((error: unknown) => {
-        throw error instanceof CopyLockStalledError
-          ? new ProxyTranscodeError(error.message, null, "")
-          : error;
-      });
-      if (!release) {
-        if (await claimIfMade(projectDir, target)) return await filed();
-        throw new ProxyTranscodeError("the copy is not a plain file in the cache", null, "");
-      }
+      let release: (() => Promise<void>) | null;
+      do {
+        release = await acquireCopyLock(
+          target,
+          copyMade,
+          job.abandoned.signal,
+          TRANSCODE_STALL_MS,
+          basename(chunks.prefix),
+        ).catch((error: unknown) => {
+          throw error instanceof CopyLockStalledError
+            ? new ProxyTranscodeError(error.message, null, "")
+            : error;
+        });
+      } while (!release && !(await keep(target)));
+      if (!release) return await filed();
       const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(target)}`);
       pathsInUse.add(target);
       try {
@@ -1454,6 +1496,7 @@ async function copyTarget(
   cachePath: string,
   staged: StagedCopy,
   contentKey: string,
+  keep: (path: string) => Promise<boolean>,
 ): Promise<{ target: string; contentIndex: string | null; made: string | null }> {
   const contentPath = join(dirname(cachePath), `${contentKey}${extname(cachePath)}`);
   if (staged.unlocked) {
@@ -1461,12 +1504,12 @@ async function copyTarget(
     return {
       target,
       contentIndex: null,
-      made: (await claimIfMade(projectDir, target)) ? target : null,
+      made: (await keep(target)) ? target : null,
     };
   }
   const contentIndex = contentIndexPath(dirname(cachePath), contentKey);
   const indexed = await readCopyIndex(projectDir, contentIndex);
-  const made = indexed && (await claimIfMade(projectDir, indexed)) ? indexed : null;
+  const made = indexed && (await keep(indexed)) ? indexed : null;
   if (made) await writeCopyIndex(fastIndexPath(cachePath), made);
   return { target: contentPath, contentIndex, made };
 }
@@ -1537,7 +1580,7 @@ async function lookUpCopy(
   try {
     await sameVersion(source.sourcePath, version);
   } catch (error) {
-    if (cached) unclaim(cachePath);
+    cached?.();
     throw error;
   }
   return { source, version, cachePath, cached };
@@ -1630,10 +1673,18 @@ function followProgress(
   joined.then(stop, stop);
 }
 
-function servedIfCached(cached: boolean, cachePath: string, signal?: AbortSignal): string | null {
-  if (cached && signal?.aborted) unclaim(cachePath);
-  signal?.throwIfAborted();
-  return cached ? servedFromCache(cachePath) : null;
+/** A claimed hit goes out under a hand-out hold, which takes over from the claim. */
+function servedIfCached(
+  cached: Release | null,
+  cachePath: string,
+  signal?: AbortSignal,
+): string | null {
+  try {
+    signal?.throwIfAborted();
+    return cached ? handOut(servedFromCache(cachePath)) : null;
+  } finally {
+    cached?.();
+  }
 }
 
 function throwIfFailedRecently(cachePath: string): void {
@@ -1748,10 +1799,8 @@ async function findStill(
     box,
   );
   const cachePath = join(source.projectDir, CACHE_DIR_NAME, `${key}${PROXY_STILL_EXTENSION}`);
-  if (await claimIfMade(source.projectDir, cachePath)) {
-    return servedFromCache(cachePath);
-  }
-  signal?.throwIfAborted();
+  const served = servedIfCached(await claimIfMade(source.projectDir, cachePath), cachePath, signal);
+  if (served) return served;
   let job = stillsInFlight.get(cachePath);
   if (!job) {
     const abandoned = new AbortController();
