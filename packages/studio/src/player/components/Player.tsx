@@ -66,7 +66,7 @@ interface PlayerProps {
   sandboxOrigin?: "opaque";
 }
 
-type Attempt = { role: "first" | "retry" | "background" };
+type Attempt = { role: "first" | "retry" | "background"; reads: AbortController };
 
 interface HyperframesPlayerElement extends HTMLElement {
   iframeElement: HTMLIFrameElement;
@@ -138,7 +138,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const assetPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const assetFadeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const retryPreviewRef = useRef<(() => void) | null>(null);
-    const loadStartedAtRef = useRef(0);
     const loadIdRef = useRef(0);
     const retryCountRef = useRef(0);
     // Read at call time: this element outlives its first props (a shadow preview is
@@ -189,14 +188,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       const carriesRuntime = !directUrl;
 
       const opaque = host.sandboxOrigin === "opaque";
-      const reads = new AbortController();
       const plainSrc = previewPath(previewSource);
       // The attempt whose callbacks count, the player showing, and the one loading to take its place.
-      let current: Attempt = { role: "first" };
+      let current: Attempt = { role: "first", reads: new AbortController() };
       let shown: { iframe: HTMLIFrameElement; unmount: () => void } | null = null;
       let candidate: (() => void) | null = null;
       let knownSrc: string | null = null;
-      const isCurrent = (attempt: Attempt) => attempt === current && !reads.signal.aborted;
+      const isCurrent = (attempt: Attempt) => attempt === current && !attempt.reads.signal.aborted;
       const retireCandidate = () => {
         candidate?.();
         candidate = null;
@@ -220,15 +218,17 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       };
       const begin = (
         role: Attempt["role"],
-        read: string | Promise<string | null>,
+        readFor: (signal: AbortSignal) => string | Promise<string | null>,
         decorate = (src: string) => src,
       ): Attempt => {
-        const attempt: Attempt = { role };
+        const attempt: Attempt = { role, reads: new AbortController() };
+        current.reads.abort();
         current = attempt;
         retireCandidate();
+        const read = readFor(attempt.reads.signal);
         if (typeof read === "string" && !opaque) settle(attempt, read, null, decorate);
         else {
-          const ticket = opaque ? fetchDocumentTicket(plainSrc, reads.signal) : null;
+          const ticket = opaque ? fetchDocumentTicket(plainSrc, attempt.reads.signal) : null;
           void Promise.all([read, ticket]).then(([src, t]) => settle(attempt, src, t, decorate));
         }
         return attempt;
@@ -240,11 +240,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         setPreviewError(null);
         setCompositionLoading(true);
         const from = knownSrc ?? plainSrc;
-        begin("retry", opaque ? underCurrentFrameToken(from, reads.signal) : from, (src) => {
-          const retryUrl = new URL(src, window.location.origin);
-          retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
-          return retryUrl.pathname + retryUrl.search;
-        });
+        begin(
+          "retry",
+          (signal) => (opaque ? underCurrentFrameToken(from, signal) : from),
+          (src) => {
+            const retryUrl = new URL(src, window.location.origin);
+            retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
+            return retryUrl.pathname + retryUrl.search;
+          },
+        );
       };
       retryPreviewRef.current = retryPreview;
 
@@ -264,6 +268,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         let loadedDocument: Document | null = null;
         let frameLoaded = false;
         let assetPoll: ReturnType<typeof setInterval> | null = null;
+        const startedAt = performance.now();
+        const loadId = ++loadIdRef.current;
         const promote = () => {
           const retired = shown;
           shown = { iframe, unmount };
@@ -272,20 +278,20 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           handFrameToRef(ref, iframe);
           retired?.unmount();
           if (retired) announcePreviewPromoted({ retired: retired.iframe, live: iframe });
+          handleReady();
           if (frameLoaded) handleLoad();
-          if (player.painted) handlePainted();
         };
         const handleReady = () => {
-          if (!isCurrent(attempt) && !isShown()) return;
-          if (!isShown()) promote();
+          if (!isShown()) return;
           setPreviewError(null);
           setCompositionLoading(false);
           if (iframe.contentDocument && runtimeBootedIn(iframe)) handleLoad();
         };
         const handlePainted = () => {
+          if (!isShown() && isCurrent(attempt)) promote();
           if (!isShown()) return;
           setPainted(true);
-          onPainted?.({ iframe, startedAt: loadStartedAtRef.current, loadId: loadIdRef.current });
+          onPainted?.({ iframe, startedAt, loadId });
         };
         const handleError = (event: Event) => {
           const failure = { message: readPreviewErrorMessage(event) };
@@ -385,8 +391,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         player.style.height = "100%";
         player.style.display = "block";
         player.style.background = "transparent";
-        loadStartedAtRef.current = performance.now();
-        loadIdRef.current += 1;
         player.setAttribute("src", underDocumentTicket(src, ticket));
         hideWhileLoading(player, asCandidate);
         connecting = true;
@@ -400,19 +404,23 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         enableInteractiveIframe(player);
       };
 
-      let firstAttempt: Attempt | null = null;
+      let fresher: string | null = null;
       const onStale = (fresh: string) => {
-        if (firstAttempt === null || isCurrent(firstAttempt))
-          begin("background", Promise.resolve(fresh));
+        if (!isCurrent(firstAttempt)) return;
+        if (shown) begin("background", () => fresh);
+        else fresher = fresh;
       };
-      const first = opaque ? previewUnderFrameToken(plainSrc, onStale, reads.signal) : plainSrc;
-      firstAttempt = begin(
+      const firstAttempt = begin(
         "first",
-        loadPlayerModule().then(() => first),
+        (signal) => {
+          const first = opaque ? previewUnderFrameToken(plainSrc, onStale, signal) : plainSrc;
+          return loadPlayerModule().then(() => first);
+        },
+        (src) => fresher ?? src,
       );
 
       return () => {
-        reads.abort();
+        current.reads.abort();
         retryPreviewRef.current = null;
         retireCandidate();
         shown?.unmount();

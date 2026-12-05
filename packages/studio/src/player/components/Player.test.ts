@@ -228,12 +228,12 @@ describe("preview errors", () => {
     expect(retried).not.toBe(player);
     expect(player.isConnected).toBe(true);
     act(() => void retried.dispatchEvent(new Event("ready")));
+    expect(player.isConnected).toBe(true);
+    act(() => void retried.dispatchEvent(new Event("painted")));
     expect(player.isConnected).toBe(false);
     const retryUrl = new URL(retried.getAttribute("src") ?? "", window.location.origin);
     expect(retryUrl.searchParams.get("_hfStudioRetry")).toBe("1");
     expect(host.querySelector('[data-testid="composition-preview-error"]')).toBeNull();
-
-    act(() => void retried.dispatchEvent(new Event("painted")));
     expect(onPainted.mock.calls.map(([details]) => details.loadId)).toEqual([1, 2]);
   });
 
@@ -282,7 +282,7 @@ describe("preview errors", () => {
     act(() => void retried.iframeElement.dispatchEvent(new Event("load")));
     expect(player.isConnected).toBe(true);
     expect(retried.style.visibility).toBe("hidden");
-    act(() => void retried.dispatchEvent(new Event("ready")));
+    act(() => void retried.dispatchEvent(new Event("painted")));
     expect(player.isConnected).toBe(false);
     expect(retried.style.visibility).toBe("");
     expect(onLoad).toHaveBeenCalledTimes(1);
@@ -309,6 +309,7 @@ describe("preview errors", () => {
       next.iframeElement.setAttribute("src", next.getAttribute("src") ?? "");
       next.iframeElement.dispatchEvent(new Event("load"));
       next.dispatchEvent(new Event("ready"));
+      next.dispatchEvent(new Event("painted"));
     };
 
     const errors: unknown[] = [];
@@ -337,7 +338,7 @@ describe("preview errors", () => {
     expect(third).not.toBe(retried);
     expect(retried.isConnected).toBe(true);
 
-    act(() => void third.dispatchEvent(new Event("ready")));
+    act(() => void third.dispatchEvent(new Event("painted")));
     expect(retried.isConnected).toBe(false);
     expect(third.isConnected).toBe(true);
 
@@ -355,7 +356,7 @@ describe("preview errors", () => {
       [...host.querySelectorAll("button")].find((b) => b.textContent === "Retry preview")!.click(),
     );
     const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
-    act(() => void retried.dispatchEvent(new Event("ready")));
+    act(() => void retried.dispatchEvent(new Event("painted")));
     expect(player.isConnected).toBe(false);
     expect(onLoad).toHaveBeenCalledTimes(1);
     act(() => void retried.iframeElement.dispatchEvent(new Event("load")));
@@ -452,7 +453,7 @@ describe("a host's sandbox origin", () => {
     answer({ ok: true, json: async () => ({ token }) } as Response);
     await settle();
     expect(shown()).not.toBe(player);
-    act(() => void shown().dispatchEvent(new Event("ready")));
+    act(() => void shown().dispatchEvent(new Event("painted")));
     expect(player.isConnected).toBe(false);
     expect(shown().getAttribute("src")).toBe(
       `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
@@ -920,7 +921,7 @@ describe("a host's sandbox origin", () => {
           .click(),
       );
       expect(first.isConnected).toBe(false);
-      act(() => void first.dispatchEvent(new Event("ready")));
+      act(() => void first.dispatchEvent(new Event("painted")));
       expect(original.isConnected).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -953,6 +954,122 @@ describe("a host's sandbox origin", () => {
       expect(shown()).toBe(original);
       await act(async () => held[2]?.(TICKET));
       expect(shown().getAttribute("src")).toContain("_hfStudioRetry=2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a candidate took over at a sealed page's static `ready`, so its start-up error that followed
+  // left no working preview.
+  it("keeps the shown preview when a background candidate is ready from its static read and then fails", async () => {
+    try {
+      const { players, original } = await staleFilm(() => TICKET);
+      const candidate = players().at(-1)!;
+      act(() => void candidate.dispatchEvent(new Event("ready")));
+      expect(original.isConnected).toBe(true);
+      act(() => {
+        candidate.dispatchEvent(new CustomEvent("error", { detail: { message: "startup" } }));
+      });
+      expect(players()).toEqual([original]);
+      expect(failedLoadShown()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: the still-shown first load reported its paint as the hidden candidate's load.
+  it("reports the shown frame's paint as its own load while a candidate loads", async () => {
+    const onPainted = vi.fn();
+    try {
+      const { players, original } = await staleFilm(() => TICKET, { onPainted });
+      expect(players()).toHaveLength(2);
+      act(() => void original.dispatchEvent(new Event("painted")));
+      expect(onPainted).toHaveBeenLastCalledWith(
+        expect.objectContaining({ iframe: original.iframeElement, loadId: 1 }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a stale primed token found before the first frame showed started a background load, so the
+  // first load's ticket was dropped and a background failure left no preview and no Retry.
+  it("keeps a token refreshed before anything shows on the first load, under the fresh token", async () => {
+    vi.useFakeTimers();
+    try {
+      const held = heldTickets();
+      primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+      await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => held[0]?.(TICKET));
+      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      expect(document.querySelector("hyperframes-player")?.getAttribute("src")).toBe(
+        `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: the same refresh moved the failure to a background load, which never shows one.
+  it("fails to load with Retry when the first load's ticket never comes after a token refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      heldTickets();
+      primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+      await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      expect(failedLoadShown()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a Retry candidate took over at its static `ready` and its start-up error left no preview.
+  it("keeps the shown frame when a Retry's candidate is ready from its static read and then fails", async () => {
+    const { host, player } = await mountPlayer();
+    act(() => void player.dispatchEvent(new CustomEvent("error", { detail: { message: "x" } })));
+    act(() =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Retry preview")!.click(),
+    );
+    const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    act(() => void retried.dispatchEvent(new Event("ready")));
+    expect(player.isConnected).toBe(true);
+    act(() => void retried.dispatchEvent(new CustomEvent("error", { detail: { message: "y" } })));
+    expect(player.isConnected).toBe(true);
+    expect(retried.isConnected).toBe(false);
+    expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+  });
+
+  // fails without the fix: a Retry's ticket lookup kept retrying after the next Retry replaced it.
+  it("stops a Retry's pending ticket lookup when the next Retry begins", async () => {
+    vi.useFakeTimers();
+    try {
+      const held = heldTickets();
+      const signals: AbortSignal[] = [];
+      const fetch = vi.mocked(globalThis.fetch);
+      const answer = fetch.getMockImplementation()!;
+      fetch.mockImplementation((input, init) => {
+        if (String(input).endsWith("/preview-ticket") && init?.signal) signals.push(init.signal);
+        return answer(input, init);
+      });
+      await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+      await act(async () => held[0]?.(TICKET));
+      const retry = () =>
+        act(() =>
+          [...document.querySelectorAll("button")]
+            .find((b) => b.textContent === "Retry preview")!
+            .click(),
+        );
+      act(() => void shown().dispatchEvent(new CustomEvent("error", { detail: { message: "x" } })));
+      const before = signals.length;
+      retry();
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const firstRetry = signals.slice(before);
+      expect(firstRetry.length).toBeGreaterThan(0);
+      act(() => void shown().dispatchEvent(new CustomEvent("error", { detail: { message: "y" } })));
+      retry();
+      expect(firstRetry.every((signal) => signal.aborted)).toBe(true);
     } finally {
       vi.useRealTimers();
     }
