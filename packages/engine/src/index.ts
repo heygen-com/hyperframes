@@ -60,6 +60,7 @@ export type {
 export {
   resolveConfig,
   resolveCaptureOverrides,
+  CAPTURE_OVERRIDE_DEFAULTS,
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,

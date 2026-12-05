@@ -15,6 +15,7 @@ import {
   answerOwnLoopbackHostOnly,
   boundedPageText,
   resolveCaptureOverrides,
+  CAPTURE_OVERRIDE_DEFAULTS,
   settleOnBrowserSafePort,
   type CaptureOverrides,
 } from "@hyperframes/engine";
@@ -454,14 +455,14 @@ export function resolveRenderFpsConfig(fps: Fps | undefined): {
   return { value, source: "render-options" };
 }
 
-function buildRenderModeScript(
-  fps: Fps | undefined,
-  overrides: CaptureOverrides | undefined,
-): string {
+function buildRenderModeScript(fps: Fps | undefined, overrides: CaptureOverrides): string {
   const renderFps = resolveRenderFpsConfig(fps);
-  const seekMode = overrides?.strictBoundarySeek === true ? "strict-boundary" : "preview-phase";
-  const seekStep = Math.max(1 / 600, overrides?.seekStep ?? 1 / 120);
-  const seekOffsetFraction = Math.max(0, Math.min(0.95, overrides?.seekOffsetFraction ?? 0.5));
+  const seekMode = overrides.strictBoundarySeek === true ? "strict-boundary" : "preview-phase";
+  const seekStep = Math.max(1 / 600, overrides.seekStep ?? CAPTURE_OVERRIDE_DEFAULTS.seekStep);
+  const seekOffsetFraction = Math.max(
+    0,
+    Math.min(0.95, overrides.seekOffsetFraction ?? CAPTURE_OVERRIDE_DEFAULTS.seekOffsetFraction),
+  );
   return `(function() {
   var __realSetTimeout =
     window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalSetTimeout === "function"

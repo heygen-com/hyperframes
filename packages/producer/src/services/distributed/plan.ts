@@ -978,9 +978,7 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
-    ...(input.engineConfig.captureOverrides && {
-      captureOverrides: input.engineConfig.captureOverrides,
-    }),
+    captureOverrides: resolveCaptureOverrides(input.engineConfig.captureOverrides),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,

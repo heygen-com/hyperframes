@@ -621,6 +621,7 @@ export function chunkEngineConfig(
     // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
+    // A plan written before every plan carried its switches keeps this worker's own.
     ...(encoder.captureOverrides && { captureOverrides: encoder.captureOverrides }),
   };
 }

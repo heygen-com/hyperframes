@@ -134,9 +134,13 @@ const keyedSettings = (settings: object, unkeyed: object) =>
 
 /** The keyed settings of a render as it was requested, before any gate or fallback changes them. */
 export function segmentCaptureConfig(cfg: EngineConfig, render: object): string {
+  // The page reads variables in the order it receives them, so key the exact string it is sent.
+  const variables: unknown = Reflect.get(render, "variables");
+  const sent =
+    variables === undefined ? render : { ...render, variables: JSON.stringify(variables) };
   const keyed = {
     engine: keyedSettings(cfg, SEGMENT_ENGINE_UNKEYED),
-    render: keyedSettings(render, SEGMENT_RENDER_UNKEYED),
+    render: keyedSettings(sent, SEGMENT_RENDER_UNKEYED),
   };
   return canonicalJsonStringify(JSON.parse(JSON.stringify(keyed)));
 }
