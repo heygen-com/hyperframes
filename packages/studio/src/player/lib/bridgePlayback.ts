@@ -79,7 +79,9 @@ export function previewStageSize(
 }
 
 /** Null once its player is up. */
-export function previewPageStep(iframe: HTMLIFrameElement): string | null {
+export function previewPageStep(
+  iframe: HTMLIFrameElement,
+): Exclude<(typeof PAGE_STEPS)[number], "player"> | "runtime-not-run" | "page-loading" | null {
   const frame = iframe.contentWindow;
   const mirror = frame ? mirrors.get(frame) : undefined;
   if (!mirror || mirror.furthestStep < 0)
