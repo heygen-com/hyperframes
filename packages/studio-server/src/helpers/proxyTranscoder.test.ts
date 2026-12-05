@@ -708,7 +708,7 @@ describe("resolveProxy on a source that changes", () => {
     const sweptElsewhere = async (cacheDir: string) => {
       vi.resetModules();
       const { cleanupProxyCache } = await import("./proxyCache.js");
-      return cleanupProxyCache(cacheDir, { minSweepIntervalMs: 0 }).removed;
+      return (await cleanupProxyCache(cacheDir, { minSweepIntervalMs: 0 })).removed;
     };
 
     it.each([
@@ -759,7 +759,7 @@ describe("resolveProxy on a source that changes", () => {
       const module = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "proxyCache.ts"));
       const sweep = `const { cleanupProxyCache } = await import(${JSON.stringify(module.href)});
         const options = { minSweepIntervalMs: 0, now: Date.now() + 2 * 60 * 60 * 1000 };
-        console.log(JSON.stringify(cleanupProxyCache(${JSON.stringify(cacheDir)}, options).removed));`;
+        console.log(JSON.stringify((await cleanupProxyCache(${JSON.stringify(cacheDir)}, options)).removed));`;
       const ran = spawnSync("bun", ["-e", sweep], { encoding: "utf8" });
       expect(ran.stderr).toBe("");
       return JSON.parse(ran.stdout);
@@ -3704,7 +3704,7 @@ describe("resolveStill", () => {
       const made = await resolveStill(projectDir, clip, 1);
 
       expect(existsSync(made)).toBe(true);
-      expect(existsSync(idle)).toBe(false);
+      await vi.waitFor(() => expect(existsSync(idle)).toBe(false));
     },
     60_000,
   );

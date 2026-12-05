@@ -470,16 +470,16 @@ function forget(job: ProxyJob): void {
 const pathsInUse = new Set<string>();
 
 function maintainProxyCache(cacheDir: string, staleTempMs?: number, justServed?: string): void {
-  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys(), ...pathsInUse]);
-  if (justServed) protectedPaths.add(justServed);
-  try {
-    cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs });
-  } catch (error) {
-    // Cache maintenance must never turn a playable preview into an error.
+  const protectedPaths = {
+    has: (path: string) =>
+      path === justServed || inFlight.has(path) || stillsInFlight.has(path) || pathsInUse.has(path),
+  };
+  // Cache maintenance must never turn a playable preview into an error.
+  void cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs }).catch((error: unknown) => {
     console.warn(
       `[media-proxy] cache cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
     );
-  }
+  });
 }
 
 function servedFromCache(cachePath: string): string {
