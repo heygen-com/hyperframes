@@ -215,7 +215,6 @@ function firstDifference(left: string[], right: string[]): number {
 }
 
 const ENV_KEYS = [
-  "HF_SEGMENTED_CAPTURE",
   "HF_SEGMENT_FRAMES",
   "HF_SEGMENT_BROWSER_RECYCLE",
   "HF_VIDEO_FRAME_WINDOW",
@@ -229,7 +228,6 @@ function setRenderEnv(
   recycleEverySegments: number | undefined,
 ): () => void {
   const saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
-  process.env.HF_SEGMENTED_CAPTURE = "true";
   process.env.HF_SEGMENT_FRAMES = String(SEGMENT_FRAMES);
   if (recycleEverySegments !== undefined) {
     process.env.HF_SEGMENT_BROWSER_RECYCLE = String(recycleEverySegments);
@@ -401,6 +399,7 @@ function createJob(
       browserGpuMode: testCase.drawElement ? "hardware" : "software",
       useDrawElement: testCase.drawElement ? true : undefined,
       concurrency: testCase.maxWorkers ?? "auto",
+      captureOverrides: { segmentedCapture: true },
     }),
   });
 }
