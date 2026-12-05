@@ -1372,7 +1372,7 @@ async function executeLocalRender(
   }
   if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
   const durationMs = job.perfSummary
-    ? Math.round(job.perfSummary.compositionDurationSeconds * 1000)
+    ? Math.round(renderedDurationSeconds(job.perfSummary) * 1000)
     : undefined;
   const outcome =
     job.outcome === "completed_with_warnings" ? "completed_with_warnings" : "completed";
