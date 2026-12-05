@@ -230,6 +230,7 @@ const VOLUME_SIMPLIFY_EPSILON = 0.005;
 // `-ac 2` uses FFmpeg's default mono-to-stereo rematrix, which attenuates a
 // mono source by 3 dB. Explicitly map front-center into both stereo channels;
 // native stereo sources have FL/FR and pass through unchanged.
+const FFMPEG_EXIT_ENOSPC = 228;
 const STEREO_CHANNEL_FILTER = "pan=stereo|FL=FL+FC|FR=FR+FC";
 
 /**
@@ -436,7 +437,6 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
             ? "ffmpeg_timeout"
             : "probe_failed",
     owner: cancelled || invalidMedia ? "user" : "system",
-    // Only bad media fails the same way every time; a source that could not be reached may answer next time.
     retryable: !cancelled && !invalidMedia,
     elementId,
     detail: boundedDetail(`Audio probe failed for element ${elementId}: ${message}`),
@@ -474,8 +474,9 @@ function ffmpegFailure(
   const stderr = result.stderr ?? "";
   let reason: AudioProcessingFailure["reason"] = "ffmpeg_failed";
   let owner: AudioProcessingFailure["owner"] = "system";
-  // A failure no branch below names may pass on another try; a full disk (ENOSPC, exit 228) fails the same way.
-  let retryable = result.exitCode !== 228 && !/No space left on device/i.test(stderr);
+  const diskFull =
+    result.exitCode === FFMPEG_EXIT_ENOSPC || /No space left on device/i.test(stderr);
+  let retryable = !diskFull;
 
   if (result.failureReason === "external_interruption") {
     reason = "external_interruption";
