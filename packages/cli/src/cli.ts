@@ -74,7 +74,6 @@ if (rootVersionRequested) {
 // before browser selection can observe the environment.
 const { inheritProjectEnvOrigins, loadProjectDotEnv, yieldReceivedProviderKeys } =
   await import("./utils/dotEnv.js");
-// A CLI that started this one names the keys it took from a project `.env`: they stay project keys here.
 inheritProjectEnvOrigins();
 const captureEnv = argv[commandWordIndex(argv)] === "capture";
 if (!captureEnv || process.env.HYPERFRAMES_NO_CAPTURE_DOTENV !== "1") {

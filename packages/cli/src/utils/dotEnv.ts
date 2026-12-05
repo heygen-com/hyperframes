@@ -250,8 +250,6 @@ export function projectEnvOrigins(): Record<string, string> {
   );
 }
 
-/** This environment for a CLI child: it names the folder of each key a project `.env` set and each key that gave way, so
- * the child weighs those keys as this process does instead of as the shell's own. */
 export function projectEnvForChild(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const child = { ...env };
   delete child[PROJECT_ENV_ORIGINS];
@@ -271,8 +269,7 @@ function parsedEnv(name: string): unknown {
   }
 }
 
-/** Takes on what the launching CLI said about its project `.env` keys: each key it names stays a project key here, and
- * each key that gave way is not loaded again. Run before this process loads its own `.env`. */
+/** Keeps a launching CLI's project `.env` keys as project keys and its given-way keys unloaded; run before loading `.env`. */
 export function inheritProjectEnvOrigins(): void {
   const origins = parsedEnv(PROJECT_ENV_ORIGINS);
   const yielded = parsedEnv(PROJECT_ENV_YIELDED);

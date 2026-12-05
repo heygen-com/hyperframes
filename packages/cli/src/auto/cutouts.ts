@@ -59,8 +59,7 @@ export const useCli = (command: string, args: string[] = []): void => {
   cli = [command, args];
 };
 
-/** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. Start it with
- * `projectEnvForChild()`, so it knows which keys came from a project `.env`. */
+/** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. */
 export const selfCommand = (args: string[]): [string, string[]] =>
   cli
     ? [cli[0], [...cli[1], ...args]]
