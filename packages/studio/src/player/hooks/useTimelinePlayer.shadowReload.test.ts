@@ -21,6 +21,7 @@ import {
   resetPlayerStore,
 } from "./timelinePlayerTestHarness";
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
+import { watchPreviewFrame } from "../lib/bridgePlayback";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,6 +46,17 @@ afterEach(() => {
   document.body.innerHTML = "";
   resetPlayerStore();
 });
+
+/** A post from a sealed page, which arrives from an opaque origin. */
+function postFromSealed(frame: object, data: Record<string, unknown>) {
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      source: frame as Window,
+      origin: "null",
+      data: { source: "hf-preview", ...data },
+    }),
+  );
+}
 
 function makeLiveIframe(): HTMLIFrameElement {
   const iframe = makeFakeIframe(makeAdapterWindow().win);
@@ -565,25 +577,80 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
-  // fails without the fix: a sealed shadow refuses every read, so it was always reported as a page that never loaded.
-  it("names a sealed shadow's step as sealed, without reading its page, when it fails to reload", () => {
+  // fails without the fix: a sealed shadow's give-up named its step "sealed" and left out its first error.
+  it.each([
+    ["page-loading", false, []],
+    ["runtime-not-run", true, []],
+    ["scripts-waiting", false, [{ type: "page-step", step: "scripts-waiting" }]],
+    [
+      "no-player",
+      true,
+      [
+        { type: "page-step", step: "scripts-waiting" },
+        { type: "page-step", step: "no-player" },
+      ],
+    ],
+    [
+      "startup-error",
+      true,
+      [
+        { type: "page-step", step: "startup-error" },
+        { type: "page-step", step: "no-player" },
+        { type: "page-step", step: "<b>made up</b>" },
+      ],
+    ],
+  ])(
+    "names the step a sealed shadow's page posted, %s, when it fails to reload",
+    (step, loaded, posts) => {
+      vi.useFakeTimers();
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const onPreviewReloadFailed = vi.fn();
+      const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+      const { iframe: sealed, frame } = sealedPreviewFrame();
+      watchPreviewFrame(sealed);
+      act(() => {
+        getApi().setShadowIframeNode(sealed);
+        getApi().onShadowIframeLoad(gen);
+      });
+      for (const post of posts) postFromSealed(frame, post);
+      postFromSealed(frame, { type: "preview-error", message: "x", origin: "made up" });
+      postFromSealed(frame, { type: "preview-error", message: "x", origin: "project" });
+      postFromSealed(frame, { type: "preview-error", message: "y", origin: "runtime" });
+      if (loaded) sealed.dispatchEvent(new Event("load"));
+
+      act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+
+      const [message] = onPreviewReloadFailed.mock.calls[0]!;
+      // fails without the fix: a sealed page whose player never came up read as one waiting on its timeline.
+      expect(message).toContain("still waiting for the page and its runtime to load");
+      expect(message).toContain(`Its page had got to: ${step}.`);
+      expect(message).not.toContain("came from");
+      expect(consoleError.mock.calls[0]![0]).toMatch(/ Its first page error came from: project\.$/);
+      unmount(root);
+    },
+  );
+
+  // fails without the fix: a sealed shadow whose player was up but sent no timeline named a different wait.
+  it("names no step and the same timeline wait once a sealed shadow's player is up, as for a page Studio can read", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
     const onPreviewReloadFailed = vi.fn();
     const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
-    const sealed = sealedPreviewFrame().iframe;
-    Object.defineProperty(sealed, "isConnected", { value: true });
+    const { iframe: sealed, frame } = sealedPreviewFrame();
+    watchPreviewFrame(sealed);
     act(() => {
       getApi().setShadowIframeNode(sealed);
       getApi().onShadowIframeLoad(gen);
     });
+    postFromSealed(frame, { type: "page-step", step: "startup-error" });
+    postFromSealed(frame, { type: "ready" });
 
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
 
-    const [message] = onPreviewReloadFailed.mock.calls[0]!;
-    expect(message).toContain("still waiting for its runtime to report a timeline");
-    expect(message).toContain("Its page had got to: sealed.");
-    expect(message).not.toContain("Its frame");
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("Its page had got to");
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
+      "still waiting for its timeline to be ready",
+    );
     unmount(root);
   });
 

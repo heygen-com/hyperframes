@@ -78,6 +78,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   vp9CpuUsed?: number;
   windowsBeginFrame?: true;
   allowSoftwareWebGpu?: true;
+  setupChecked?: true;
   /** Every capture setting as the controller resolved it; workers take it whole. */
   capturePlan?: CapturePlan;
   useDrawElement?: boolean;
