@@ -71,6 +71,12 @@ describe("Studio runtime smoke fixtures", () => {
     assert.equal(preview?.body, SMOKE_COMPOSITION_HTML);
   });
 
+  it("serves the document ticket a sealed preview write asks for first", () => {
+    const { ticket, secret } = bodyOf("GET", "/api/projects/smoke-test/preview-ticket");
+    assert.match(ticket, /^[\w-]{43}$/);
+    assert.match(secret, /^[\w-]{43}$/);
+  });
+
   it("marks unknown API requests as fixture failures", () => {
     assert.equal(studioSmokeApiResponse("GET", "http://localhost:5199/api/new-endpoint"), null);
     assert.equal(studioSmokeApiResponse("GET", "http://localhost:5199/src/main.tsx"), undefined);

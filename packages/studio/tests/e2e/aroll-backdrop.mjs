@@ -80,7 +80,7 @@ try {
         });
       },
       { timeout: 30_000, polling: "raf" },
-      iframe,
+      await previewIframe(),
     );
     let before;
     let png;
