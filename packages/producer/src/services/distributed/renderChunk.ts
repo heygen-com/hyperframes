@@ -613,7 +613,12 @@ export function resolvePresetForLockedEncoder<
 export function chunkEngineConfig(
   encoder: Pick<
     LockedRenderConfig,
-    "forceScreenshot" | "windowsBeginFrame" | "capturePlan" | "useDrawElement" | "captureOverrides"
+    | "forceScreenshot"
+    | "windowsBeginFrame"
+    | "capturePlan"
+    | "useDrawElement"
+    | "captureOverrides"
+    | "allowSoftwareWebGpu"
   >,
   base: EngineConfig = resolveConfig(),
 ): EngineConfig {
@@ -628,6 +633,8 @@ export function chunkEngineConfig(
     // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
+    allowSoftwareWebGpu:
+      (encoder.capturePlan?.allowSoftwareWebGpu ?? encoder.allowSoftwareWebGpu) === true,
   };
 }
 
