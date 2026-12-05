@@ -28,6 +28,7 @@
   "src/services/distributed/plan.test.ts",
   "src/services/distributed/planSizeCap.test.ts",
   "src/services/distributed/planV2RemoteFiles.test.ts",
+  "src/services/distributed/planV2.vfrVideo.test.ts",
   "src/services/distributed/plan.audioRetry.test.ts",
   "src/services/distributed/renderChunk.test.ts",
   "src/services/distributed/renderSpan.integration.test.ts",
