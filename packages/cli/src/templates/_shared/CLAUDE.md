@@ -43,16 +43,18 @@ npm run dev          # human-operated foreground preview (blocks until stopped)
 npx hyperframes preview --background  # agent-safe persistent Studio preview
 npx hyperframes preview --status      # verify the persistent preview is listening
 npx hyperframes preview --stop        # stop it when review is finished
+npx hyperframes memory --json         # what the person asked agents to remember, on every project
 npm run check        # lint + runtime + layout + motion + contrast (one command)
 npx hyperframes snapshot --at 1,3,5  # PNG frames at those seconds, to look at before rendering
 npm run render       # render to MP4
-npm run publish      # publish and get a shareable link
+npm run share        # share a rendered video for review and get a link
 npx hyperframes lint --verbose  # include info-level findings
 npx hyperframes lint --json     # machine-readable output for CI
 npx hyperframes docs <topic> # reference docs in terminal
 ```
 
-> **Agents must use `npx hyperframes preview --background` for Studio handoff.** Do not rely
+> **Agents must use `npx hyperframes preview --background` for Studio handoff.** It opens
+> Studio the first time for this folder; after that, give the person the link. Do not rely
 > on a shell/tool `run_in_background` wrapper around `npm run dev`: that foreground process
 > remains owned by the invoking session and can disappear while the browser stays open,
 > leaving refreshes at `ERR_CONNECTION_TIMED_OUT`. Verify with `preview --status`. The desktop

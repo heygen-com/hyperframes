@@ -1314,6 +1314,10 @@ export const ALLOWED_DELETIONS = new Map([
     "computed fixed left/right panel widths for the old EditorShell layout; the dock sizes its own panels",
   ],
   ["packages/studio/src/utils/fitPanels.test.ts", "tests for fitPanels.ts, removed with it"],
+  [
+    "packages/core/src/runtime/editingAgent.pageLife.test.ts",
+    "tests for the runtime's page-shown and page-left notes, removed with them",
+  ],
   ...[
     "docs/studio/storyboard.mdx",
     "packages/studio-server/src/routes/storyboard.test.ts",
@@ -2167,17 +2171,29 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/studio/src/utils/htmlAttrSafety.ts",
     "Studio's hand-synced copy of core's html-attr-safety rules; Studio imports core's now, one source",
   ],
-  ...[
-    "packages/cli/src/registry/envProxy.fixture.ts",
-    "packages/cli/src/registry/envProxy.process.test.ts",
-    "packages/cli/src/utils/envProxyFetch.ts",
-  ].map((path) => [
-    path,
-    "held for v0.10.0 with #8311, the change that added it; drop this entry when it re-lands",
-  ]),
   [
     "packages/studio/src/components/editor/anchoredResizeReleaseShift.test.ts",
     "tested computeNextResizeAnchor, deleted with the per-frame convergence; the pin is now one measured formula",
+  ],
+  [
+    "packages/studio/src/components/editor/gestureStartLayouts.ts",
+    "the stored press layouts' last reader, the sealed crop handles, now reads the layout the selection carries",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
   ],
 ]);
 

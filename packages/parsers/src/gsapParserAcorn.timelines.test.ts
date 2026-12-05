@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
+import { parseGsapTimelinesAcorn } from "./gsapTimelinesAcorn.js";
+
+const starts = (script: string) =>
+  parseGsapTimelinesAcorn(script).map((group) => ({
+    name: group.name,
+    offset: group.offset,
+    parent: group.parent,
+    tweens: group.animations.map((anim) => [anim.targetSelector, anim.resolvedStart]),
+  }));
+
+describe("parseGsapTimelinesAcorn", () => {
+  // fails without the fix: only the first timeline (the empty overlay) was read.
+  it("reads the tweens of a timeline declared after an empty one", () => {
+    const script = `
+      const grainTl = gsap.timeline({ paused: true });
+      window.__timelines["grain"] = grainTl;
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a-roll", { x: 1200, duration: 1.8 }, 0);
+      tl.to("#a-roll", { x: 600, duration: 0.5 }, 1.8);
+      window.__timelines["main"] = tl;`;
+    expect(parseGsapScriptAcorn(script).animations).toEqual([]);
+    expect(starts(script)).toEqual([
+      { name: "grainTl", offset: 0, parent: undefined, tweens: [] },
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a-roll", 0],
+          ["#a-roll", 1.8],
+        ],
+      },
+    ]);
+  });
+
+  it("keeps each timeline's cursor and defaults separate", () => {
+    const script = `
+      const a = gsap.timeline({ defaults: { duration: 2 } });
+      const b = gsap.timeline();
+      a.to("#one", { x: 1 }).to("#one", { x: 2 });
+      b.to("#two", { y: 1, duration: 0.5 }).to("#two", { y: 2, duration: 0.5 });`;
+    const groups = parseGsapTimelinesAcorn(script);
+    expect(groups.map((g) => g.animations.map((anim) => anim.resolvedStart))).toEqual([
+      [0, 2],
+      [0, 0.5],
+    ]);
+    expect(groups[0]!.animations[0]!.duration).toBe(2);
+    expect(groups[1]!.animations[0]!.duration).toBe(0.5);
+  });
+
+  it("shifts a nested timeline to where it is added, and reports an unknown position", () => {
+    const script = `
+      const master = gsap.timeline({ paused: true });
+      const intro = gsap.timeline();
+      intro.to("#title", { opacity: 1, duration: 1 }).to("#title", { y: 10, duration: 1 });
+      const outro = gsap.timeline();
+      outro.to("#end", { opacity: 1, duration: 1 });
+      master.to("#bg", { opacity: 1, duration: 1 }, 0);
+      master.add(intro, 3);
+      master.add(outro, "someLabel");
+      window.__timelines["main"] = master;`;
+    expect(starts(script)).toEqual([
+      { name: "master", offset: 0, parent: undefined, tweens: [["#bg", 0]] },
+      {
+        name: "intro",
+        offset: 3,
+        parent: "master",
+        tweens: [
+          ["#title", 3],
+          ["#title", 4],
+        ],
+      },
+      { name: "outro", offset: null, parent: "master", tweens: [["#end", 0]] },
+    ]);
+  });
+
+  it("reads a timeline assigned straight onto window.__timelines", () => {
+    const script = `
+      const tl = gsap.timeline();
+      tl.to("#a", { x: 1 }, 0);
+      window.__timelines["overlay"] = gsap.timeline();
+      window.__timelines["overlay"].to("#b", { opacity: 0, duration: 1 }, 2);`;
+    expect(starts(script).map((g) => [g.name, g.tweens])).toEqual([
+      ["tl", [["#a", 0]]],
+      ['window.__timelines["overlay"]', [["#b", 2]]],
+    ]);
+  });
+
+  it("lists a base gsap.set once and gives tweens unique ids across timelines", () => {
+    const script = `
+      const a = gsap.timeline();
+      const b = gsap.timeline();
+      gsap.set("#x", { opacity: 0 });
+      a.to("#x", { opacity: 1 }, 0);
+      b.to("#x", { opacity: 1 }, 0);`;
+    const groups = parseGsapTimelinesAcorn(script);
+    const all = groups.flatMap((group) => group.animations);
+    expect(all.filter((anim) => anim.global)).toHaveLength(1);
+    expect(new Set(all.map((anim) => anim.id)).size).toBe(all.length);
+  });
+
+  it("matches parseGsapScriptAcorn for a single timeline", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.from(".card", { y: 40, opacity: 0, duration: 0.6 }, 0.2)
+        .to(".card", { scale: 1.1, duration: 0.4 }, "+=0.3");`;
+    const [only] = parseGsapTimelinesAcorn(script);
+    expect(only!.animations).toEqual(parseGsapScriptAcorn(script).animations);
+  });
+
+  it("returns nothing for a script that does not parse", () => {
+    expect(parseGsapTimelinesAcorn("const = ;")).toEqual([]);
+  });
+});

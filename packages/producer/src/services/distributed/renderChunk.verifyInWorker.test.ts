@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderChunk } from "./renderChunk.js";
+import { createSharedBoxMeasure, renderChunk } from "./renderChunk.js";
 
 // Entry: renderChunk on a BeginFrame chunk with 4 workers. The capture stage is a stand-in that calls the
 // check worker 0 would run on its own session; the BeginFrame liveness verdict is a fake the test sets.
@@ -11,10 +11,14 @@ const stage = vi.hoisted(() => ({
   calls: [] as {
     screenshot: boolean;
     verify: ((session: unknown) => Promise<void>) | undefined;
+    prepare: unknown;
   }[],
   run: undefined as
     | undefined
-    | ((call: number, input: { dedupPerfs: { captureMode: string }[] }) => Promise<never>),
+    | ((
+        call: number,
+        input: { observedModes?: { frame: (mode: string) => void } },
+      ) => Promise<never>),
 }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -25,10 +29,15 @@ vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../render/stages/captureStage.js")>()),
   runCaptureStage: (input: {
     plan: { forceScreenshot: boolean };
-    dedupPerfs: { captureMode: string }[];
+    observedModes?: { frame: (mode: string) => void };
     verifyFirstSession?: (session: unknown) => Promise<void>;
+    prepareSession?: unknown;
   }) => {
-    stage.calls.push({ screenshot: input.plan.forceScreenshot, verify: input.verifyFirstSession });
+    stage.calls.push({
+      screenshot: input.plan.forceScreenshot,
+      verify: input.verifyFirstSession,
+      prepare: input.prepareSession,
+    });
     return stage.run?.(stage.calls.length, input) ?? Promise.reject(new Error("no stage"));
   },
 }));
@@ -113,6 +122,8 @@ it("a probe that finds BeginFrame stalled sends the whole chunk to screenshot ca
   expect(await render().catch((error: unknown) => error)).toBe(STOP);
   expect(stage.calls.map((call) => call.screenshot)).toEqual([false, true]);
   expect(stage.calls[1]?.verify).toBeUndefined();
+  // only the BeginFrame attempt has its workers measure
+  expect(stage.calls.map((call) => typeof call.prepare)).toEqual(["function", "undefined"]);
 });
 
 it("a check that itself fails surfaces its own error, even one that looks like a BeginFrame failure, and is not retried", async () => {
@@ -144,11 +155,58 @@ it("a BeginFrame failure before the check retries the chunk in screenshot mode a
     if (call === 1) {
       throw new Error("[Parallel] Capture failed: worker 0: HeadlessExperimental.beginFrame boom");
     }
-    input.dedupPerfs.push({ captureMode: "screenshot" });
+    input.observedModes?.frame("screenshot");
     return undefined as never;
   };
   const outcome = await render().catch((error: unknown) => error);
   expect(stage.calls.map((call) => call.screenshot)).toEqual([false, true]);
+  // The screenshot attempt's capture passed, so the chunk went on to encode its (absent) frames.
   expect(outcome).toBeInstanceOf(Error);
-  expect(outcome).not.toBe(STOP);
+  expect((outcome as Error).message).toContain("No frame files found");
+});
+
+const share = (width: number, fullSize: string[] = []) => ({
+  largest: [["clip", { width, height: width / 2 }]] as [
+    string,
+    { width: number; height: number },
+  ][],
+  fullSize,
+  everyFullSize: false,
+});
+const cost = { frames: 10, durationMs: 5 };
+
+it("the workers' shares of the box measuring merge once every worker of the pool has reported", () => {
+  const done = vi.fn();
+  const boxes = createSharedBoxMeasure(done);
+  boxes.add({ workerId: 0, workerCount: 2 }, share(400), cost);
+  expect(done).not.toHaveBeenCalled();
+  boxes.add({ workerId: 1, workerCount: 2 }, share(800), cost);
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(Object.fromEntries(done.mock.calls[0]?.[0])).toEqual({
+    clip: { width: 800, height: 400 },
+  });
+  expect(done.mock.calls[0]?.[1]).toMatchObject({ workers: 2, frames: 20, slowestShareMs: 5 });
+});
+
+it("a retried pool with fewer workers does not merge the shares of the pool before it", () => {
+  const done = vi.fn();
+  const boxes = createSharedBoxMeasure(done);
+  boxes.add({ workerId: 1, workerCount: 4 }, share(800), cost);
+  boxes.add({ workerId: 0, workerCount: 2 }, share(400), cost);
+  expect(done).not.toHaveBeenCalled();
+  boxes.add({ workerId: 1, workerCount: 2 }, share(300), cost);
+  expect(Object.fromEntries(done.mock.calls[0]?.[0])).toEqual({
+    clip: { width: 400, height: 200 },
+  });
+});
+
+it("a worker lost before its share settles the chunk at full size, once, and later shares are dropped", () => {
+  const done = vi.fn();
+  const boxes = createSharedBoxMeasure(done);
+  boxes.add({ workerId: 0, workerCount: 2 }, share(400), cost);
+  boxes.fullSize();
+  boxes.fullSize();
+  boxes.add({ workerId: 1, workerCount: 2 }, share(800), cost);
+  expect(done.mock.calls).toEqual([[undefined]]);
+  expect(boxes.settled()).toBe(true);
 });

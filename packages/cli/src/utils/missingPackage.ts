@@ -12,9 +12,35 @@ export function isMissingPackageError(error: unknown, pkg: string): boolean {
   );
 }
 
-export function missingPackageMessage(pkg: string, command: string): string {
+/** Under `npx`/`npm exec` the CLI runs from npm's `_npx` cache, which a global install never reaches. */
+export function isNpxRun(
+  env: NodeJS.ProcessEnv = process.env,
+  entry: string | undefined = process.argv[1],
+): boolean {
+  if (env["npm_command"] === "exec") return true;
+  const execPath = env["npm_execpath"]?.replaceAll("\\", "/");
+  if (execPath && /(^|\/)npx(-cli\.js|\.cmd|\.js)?$/.test(execPath)) return true;
+  return entry !== undefined && entry.replaceAll("\\", "/").includes("/_npx/");
+}
+
+export function missingPackageMessage(
+  pkg: string,
+  command: string,
+  npx: boolean = isNpxRun(),
+): string {
+  const head = `${c.error(`${pkg} is not installed.`)} The ${c.accent(command)} command needs it at runtime.\n`;
+  if (npx) {
+    return (
+      head +
+      `npx runs the CLI from a temporary cache, which a global install does not reach. Run it with both packages:\n` +
+      `  ${c.accent(`npx -p ${pkg} -p hyperframes ${command}`)}\n` +
+      `Or install both into this project, then run it from there:\n` +
+      `  ${c.accent(`npm install hyperframes ${pkg}`)}\n` +
+      `  ${c.accent(`npx ${command}`)}`
+    );
+  }
   return (
-    `${c.error(`${pkg} is not installed.`)} The ${c.accent(command)} command needs it at runtime.\n` +
+    head +
     `Install it alongside the CLI:\n` +
     `  ${c.accent(`npm install -g ${pkg}`)}\n` +
     `Or, for an opt-in project setup:\n` +

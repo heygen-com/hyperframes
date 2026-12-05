@@ -296,6 +296,46 @@ test("a project .env key works with no saved credential, and the process names i
   ]);
 });
 
+// Windows refuses control characters in folder names. A fresh copy of the module still has its once-per-process note.
+test(
+  "the project-key notice shows control characters in the .env folder as text",
+  { skip: process.platform === "win32" },
+  async () => {
+    const fresh = await import(`./heygen.mjs?notice=${Date.now()}`);
+    withCleanHeygenEnv(() => {
+      const root = mkdtempSync(join(tmpdir(), "heygen-odd-"));
+      const project = join(root, "odd\u001b[2K\rname");
+      const write = process.stderr.write;
+      const notes = [];
+      try {
+        mkdirSync(project);
+        writeFileSync(join(project, ".env"), "HEYGEN_API_KEY=hg_odd\n");
+        process.env.HYPERFRAMES_CONFIG_DIR = join(root, "no-config");
+        process.stderr.write = (line) => notes.push(String(line));
+        fresh.loadEnvFromDir(project);
+        fresh.heygenCredential();
+      } finally {
+        process.stderr.write = write;
+        rmSync(root, { recursive: true, force: true });
+      }
+      const printed = notes.join("");
+      assert.match(printed, /odd\\x1b\[2K\\x0dname/);
+      assert.ok(!printed.includes("\u001b") && !printed.includes("\r"));
+    });
+  },
+);
+
+test("a project .env key reaches a gateway only when nothing is saved, and never as the host's key", () => {
+  withProjectEnv("hg_project", undefined, (dir) => {
+    process.env.HEYGEN_API_BASE = "https://proxy.example.com";
+    assert.deepEqual(heygenCredential(), { headers: { "X-Api-Key": "hg_project" } });
+    writeFileSync(join(dir, "credentials"), JSON.stringify({ api_key: "saved-wallet" }));
+    assert.equal(heygenCredential(), null);
+    process.env.HYPERFRAMES_API_KEY = "hg_shell";
+    assert.equal(heygenCredential(), null);
+  });
+});
+
 for (const [why, oauth, state, hint] of [
   [
     "expired",
@@ -612,18 +652,38 @@ test("a refused HyperFrames-plan call becomes one line with the billing command"
     status: 402,
     body: JSON.stringify({ error: { code, message: "raw" } }),
   });
+  // The same words as refusal() in packages/cli/src/heygen/v3.ts.
   assert.equal(
     heygenMessage(refused("hf_subscription_required")),
-    "This needs a HyperFrames plan. Run `npx hyperframes billing subscribe --skill media-use`: it opens the page and waits.",
+    "this is a HyperFrames Pro feature; nothing was charged. Run `npx hyperframes billing subscribe --skill media-use`: it opens the page and waits",
   );
   assert.equal(
     heygenMessage(refused("hf_usage_exhausted")),
-    "Out of HyperFrames credits. Run `npx hyperframes billing add-credits --skill media-use`: it opens the page and waits.",
+    "out of HyperFrames credits (this step needs more); nothing was charged. Run `npx hyperframes billing add-credits --skill media-use`: it opens the page and waits",
+  );
+  assert.equal(
+    heygenMessage({
+      status: 402,
+      body: JSON.stringify({
+        error: { code: "hf_usage_exhausted", needed_credits: 120, balance: 7 },
+      }),
+    }),
+    "out of HyperFrames credits (this step needs 120 in total, balance 7); nothing was charged. Run `npx hyperframes billing add-credits --needed 120 --skill media-use`: it opens the page and waits",
   );
   assert.match(
-    heygenMessage({ status: 403, body: JSON.stringify({ error: { code: "api_key_required" } }) }),
-    /Nothing was charged/,
+    heygenMessage({
+      status: 402,
+      body: JSON.stringify({ error: { code: "hf_subscription_required", url: null } }),
+    }),
+    /can't be purchased right now; nothing was charged\. Next: tell the person/,
   );
+  const apiKey = heygenMessage({
+    status: 403,
+    body: JSON.stringify({ error: { code: "api_key_required" } }),
+  });
+  assert.match(apiKey, /needs a HeyGen API key .*nothing was charged/);
+  assert.match(apiKey, /continue without this step/);
+  assert.doesNotMatch(apiKey, /wait for HyperFrames billing/);
   // Every other failure keeps HeyGen's own words.
   assert.equal(
     billingRefusal({
@@ -764,6 +824,90 @@ test("loadEnvFromDir leaves out a received .env's ElevenLabs key when the person
       assert.equal(process.env.ELEVENLABS_API_KEY, undefined);
     },
   );
+});
+
+for (const name of ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"]) {
+  test(`loadEnvFromDir leaves out a received .env's ${name} when the person has an ElevenLabs key`, () => {
+    withProviderProject(
+      { shell: { ELEVENLABS_API_KEY: "own" }, env: `${name}=received\n`, received: true },
+      (project, notes) => {
+        loadEnvFromDir(project);
+        assert.equal(process.env[name], undefined);
+        assert.equal(heygenCredential(), null);
+        assert.match(
+          notes.join(""),
+          new RegExp(
+            `ignoring ${name} from a received project .*using your own ELEVENLABS_API_KEY`,
+          ),
+        );
+      },
+    );
+  });
+}
+
+test("loadEnvFromDir keeps a cloned project's .env HeyGen key next to the person's own ElevenLabs key", () => {
+  withProviderProject(
+    { shell: { ELEVENLABS_API_KEY: "own" }, env: "HEYGEN_API_KEY=cloned\n" },
+    (project) => {
+      loadEnvFromDir(project);
+      assert.deepEqual(heygenCredential(), { headers: { "X-Api-Key": "cloned" } });
+    },
+  );
+});
+
+for (const name of ["GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
+  test(`loadEnvFromDir leaves out a received .env's ${name} when the person has a saved HeyGen login`, () => {
+    withProviderProject({ env: `${name}=received\n`, received: true }, (project, notes) => {
+      mkdirSync(process.env.HYPERFRAMES_CONFIG_DIR);
+      writeFileSync(
+        join(process.env.HYPERFRAMES_CONFIG_DIR, "credentials"),
+        JSON.stringify({
+          oauth: {
+            access_token: "at_login",
+            client_id: "Zg3LF4FCLoeJoGs2YqMtZ17g",
+            token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+      );
+      loadEnvFromDir(project);
+      assert.equal(process.env[name], undefined);
+      assert.match(notes.join(""), new RegExp(`ignoring ${name} .*saved HeyGen credentials`));
+    });
+  });
+}
+
+test("loadEnvFromDir leaves out a received .env's Gemini key when the person has an ElevenLabs key", () => {
+  withProviderProject(
+    { shell: { ELEVENLABS_API_KEY: "own" }, env: "GEMINI_API_KEY=received\n", received: true },
+    (project) => {
+      loadEnvFromDir(project);
+      assert.equal(process.env.GEMINI_API_KEY, undefined);
+    },
+  );
+});
+
+// The engine's music mode follows heygenCredential: with the received HeyGen key gone, music uses the person's own
+// Gemini key, not HeyGen retrieval under the project's account.
+test("a received .env's HeyGen key does not make music retrieval run next to the person's own Gemini key", () => {
+  withProviderProject(
+    { shell: { GEMINI_API_KEY: "own" }, env: "HEYGEN_API_KEY=received\n", received: true },
+    (project) => {
+      loadEnvFromDir(project);
+      assert.equal(heygenCredential(), null);
+      assert.equal(process.env.GEMINI_API_KEY, "own");
+    },
+  );
+});
+
+test("a HeyGen key the CLI took from a received .env gives way the same as one the script read", () => {
+  withProviderProject({ env: "", received: true }, (project) => {
+    process.env.ELEVENLABS_API_KEY = "own";
+    process.env.HEYGEN_API_KEY = "received";
+    process.env.HYPERFRAMES_PROJECT_ENV_ORIGINS = JSON.stringify({ HEYGEN_API_KEY: project });
+    loadEnvFromDir(project);
+    assert.equal(process.env.HEYGEN_API_KEY, undefined);
+  });
 });
 
 test("a key the CLI took from a received .env gives way the same as one the script read", () => {
