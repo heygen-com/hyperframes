@@ -218,10 +218,13 @@ import { createSegmentVideoFrames } from "./render/segmentVideoFrames.js";
 import { shouldWindowVideoFrames, trackSegmentFramePeak } from "./render/videoFrameWindow.js";
 import { resolveSegmentBrowserRecycle } from "./render/segmentRecycle.js";
 import {
+  adoptSegments,
   computeSegmentPlanHash,
+  openSegmentRun,
   segmentCaptureConfig,
   probeSegmentFrameCount,
   readSegmentManifest,
+  reclaimEndedSegmentRuns,
   segmentDirFor,
   segmentManifestKey,
   segmentModeKey,
@@ -5424,6 +5427,7 @@ async function executeRenderPipeline(input: {
             forcedScreenshot,
           });
         let segmentPlanHash = "";
+        let segmentCacheDir = "";
         let segmentDir = "";
         const manifestKey = loadResumeKeyOrWarn(job.config.resumeSegments === true, log);
         const emptySegmentManifest = (): SegmentManifest => ({
@@ -5452,10 +5456,13 @@ async function executeRenderPipeline(input: {
         /** Points the render at the checkpoints of one capture policy and reuses the valid ones it will match. */
         const openSegmentCache = async (forcedScreenshot: boolean): Promise<void> => {
           segmentPlanHash = segmentCacheHash(forcedScreenshot);
-          segmentDir = segmentDirFor(projectDir, segmentPlanHash);
+          if (segmentDir) rmSync(segmentDir, { recursive: true, force: true });
+          segmentCacheDir = segmentDirFor(projectDir, segmentPlanHash);
+          segmentDir = openSegmentRun(segmentCacheDir);
           segmentManifest = emptySegmentManifest();
           completedSegments = new Set<number>();
-          const existing = job.config.resumeSegments ? readSegmentManifest(segmentDir) : null;
+          const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
+          const existing = stored && adoptSegments(stored, segmentCacheDir, segmentDir);
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
               expectedHash: segmentPlanHash,
@@ -5473,11 +5480,16 @@ async function executeRenderPipeline(input: {
                 segmentModeKey(entry) === segmentModeKey(toRun),
             );
             completedSegments = new Set(segmentManifest.completed.map((entry) => entry.index));
+            for (const { index, path } of existing.completed) {
+              if (!completedSegments.has(index) && dirname(path) === segmentDir) {
+                rmSync(path, { force: true });
+              }
+            }
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
               segmentDir,
             });
           }
-          if (completedSegments.size === 0) rmSync(segmentDir, { recursive: true, force: true });
+          reclaimEndedSegmentRuns(segmentCacheDir);
         };
         /** The retry captures on fresh screenshot sessions, so the drawElement probe never captures for it. */
         const switchToScreenshotRetry = async (plan: CapturePlan): Promise<void> => {
@@ -5557,7 +5569,7 @@ async function executeRenderPipeline(input: {
                     ...segmentManifest.completed.filter((e) => e.index !== entry.index),
                     { ...entry, completedAt: new Date().toISOString() },
                   ];
-                  writeSegmentManifest(segmentDir, segmentManifest, manifestKey);
+                  writeSegmentManifest(segmentCacheDir, segmentManifest, manifestKey);
                 },
                 updateCaptureObservability,
               }),

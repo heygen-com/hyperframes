@@ -18,6 +18,7 @@ import { resolveConfig } from "@hyperframes/engine";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   SEGMENT_ENGINE_UNKEYED,
+  adoptSegments,
   computeSegmentPlanHash,
   hashSegmentFile,
   probeSegmentFrameCount,
@@ -229,6 +230,8 @@ describe("computeSegmentPlanHash", () => {
       HYPERFRAMES_MAX_DOWNLOAD_MS: "a download limit",
       HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES: "a download limit",
       name: "integerFromEnv's own read; its callers are read here by name",
+      "resolveCaptureOverrides()":
+        "a file server started outside a render; a render passes its own",
     };
     const packages = join(import.meta.dirname, "..", "..", "..", "..");
     const sources = ["engine/src", "producer/src/services"].flatMap((dir) =>
@@ -472,6 +475,25 @@ describe("validateCompletedSegments", () => {
         check(totalFrames, async () => 3),
       )
     ).size;
+
+  it("checks its own copy of an adopted segment, so a later write to the cached file can't reach it", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    const earlier = join(dir, "run-earlier");
+    const runDir = join(dir, "run-mine");
+    mkdirSync(earlier);
+    mkdirSync(runDir);
+    const cached = { ...entry(0), path: segmentOutputPath(earlier, 0) };
+    const outside = { ...entry(1), path: join(tmpdir(), "outside-the-cache.mp4") };
+    writeFileSync(cached.path, "xx");
+    const adopted = adoptSegments(manifestOf([cached, outside]), dir, runDir);
+    writeFileSync(cached.path, "yy");
+    expect(readdirSync(runDir)).toEqual(["segment_00000.mp4"]);
+    const reused = await validateCompletedSegments(adopted, {
+      ...check(6, async () => 3),
+      segmentDir: runDir,
+    });
+    expect([...reused]).toEqual([0]);
+  });
 
   it("keeps only segments whose file exists and whose frame count matches", async () => {
     dir = mkdtempSync(join(tmpdir(), "hf-seg-"));

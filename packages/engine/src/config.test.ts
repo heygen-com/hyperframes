@@ -1035,21 +1035,20 @@ describe("captureOverrides", () => {
     });
   });
 
-  it("writes the floor and seek policy into a partial caller's switches, never from the environment", () => {
+  it("fills a partial caller's unset floor and seek policy from the environment; its own values win", () => {
     vi.stubEnv("HF_DE_VERIFY_MIN_DB", "60");
     vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_MODE", "strict-boundary");
     vi.stubEnv("PRODUCER_RENDER_SEEK_STEP", "0.01");
     const expected = {
       cssEffects: true,
-      verifyMinDb: 32,
-      strictBoundarySeek: false,
-      seekStep: 1 / 120,
+      verifyMinDb: 60,
+      strictBoundarySeek: true,
+      seekStep: 0.02,
       seekOffsetFraction: 0.5,
     };
-    expect(resolveCaptureOverrides({ cssEffects: true })).toEqual(expected);
-    expect(resolveConfig({ captureOverrides: { cssEffects: true } }).captureOverrides).toEqual(
-      expected,
-    );
+    const given = { cssEffects: true, seekStep: 0.02 };
+    expect(resolveCaptureOverrides(given)).toEqual(expected);
+    expect(resolveConfig({ captureOverrides: given }).captureOverrides).toEqual(expected);
   });
 
   it("reads the capture-routing switches with the spellings their resolvers always took", () => {
@@ -1078,6 +1077,18 @@ describe("captureOverrides", () => {
       HF_SEGMENTED_CAPTURE: "1",
     };
     expect(routing(other)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("lays a caller's partial capture switches over the environment's, never in place of them", () => {
+    vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
+    vi.stubEnv("HF_CAPTURE_PARALLEL_STREAM", "false");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION", "0.7");
+    const cfg = resolveConfig({ captureOverrides: { seekOffsetFraction: 0.2 } });
+    expect(cfg.captureOverrides).toMatchObject({
+      segmentedCapture: true,
+      captureParallelStream: false,
+      seekOffsetFraction: 0.2,
+    });
   });
 
   it("treats an empty switch as unset and keeps an explicit zero", () => {

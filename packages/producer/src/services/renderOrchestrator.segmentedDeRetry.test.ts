@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DrawElementCaptureError,
   DrawElementVerificationError,
   resolveConfig,
+  type CaptureOverrides,
 } from "@hyperframes/engine";
 import { CaptureStageError } from "./render/captureStageError.js";
 import { MixedCaptureModesError } from "./render/perfSummary.js";
@@ -13,6 +22,32 @@ import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 
 // Entry: executeRenderJob on the segmented route, with the segmented stage scripted per attempt.
 // The second attempt always throws RETRY_REACHED, so a test ends there without running assembly.
+function segmentFiles(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith("segment_")) : [];
+}
+
+/** Writes this render's first segment, waits until every render has written, then joins what its path holds. */
+async function joinWhileAnotherRenderWrites(
+  segmentDir: string,
+  overlap: { arrive: () => Promise<void> },
+): Promise<never> {
+  const mine = `render ${state.attempts.length}`;
+  mkdirSync(segmentDir, { recursive: true });
+  const path = join(segmentDir, "segment_00000.mp4");
+  writeFileSync(path, mine);
+  await overlap.arrive();
+  state.joins.push({ mine, read: readFileSync(path, "utf8") });
+  throw new Error(RETRY_REACHED);
+}
+
+/** A segment file an earlier run left in its own folder under the cache dir. */
+function previousRunSegment(cacheDir: string): string {
+  const dir = join(cacheDir, "run-earlier");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "segment_00000.mp4"), "x");
+  return join(dir, "segment_00000.mp4");
+}
+
 const { state, RETRY_REACHED } = vi.hoisted(() => ({
   state: {
     attempts: [] as Array<{
@@ -37,6 +72,9 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     warnings: [] as string[],
     sessions: [] as object[],
     closed: [] as object[],
+    /** Holds every render in the stage once it has written its first segment, until all have. */
+    overlap: undefined as { arrive: () => Promise<void> } | undefined,
+    joins: [] as Array<{ mine: string; read: string }>,
   },
   RETRY_REACHED: "segmented retry reached",
 }));
@@ -152,7 +190,7 @@ vi.mock("./render/segmentManifest.js", async (importOriginal) => {
                 index: 0,
                 startFrame: 0,
                 endFrame: 600,
-                path: "",
+                path: previousRunSegment(dir),
                 bytes: 1,
                 sha256: "",
                 captureMode: "beginframe",
@@ -200,8 +238,9 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
       probeSession: input.probeSession,
       completedSegments: input.completedSegments?.size ?? 0,
       resumedModes: input.resumedModes,
-      segmentDirEntries: existsSync(input.segmentDir) ? readdirSync(input.segmentDir) : [],
+      segmentDirEntries: segmentFiles(input.segmentDir),
     });
+    if (state.overlap) await joinWhileAnotherRenderWrites(input.segmentDir, state.overlap);
     const failure = state.failures.shift();
     if (failure === undefined) throw new Error(RETRY_REACHED);
     // A segment finished before the failing frame, as it would mid-render.
@@ -242,6 +281,8 @@ beforeEach(() => {
   state.probeStalled = false;
   state.probeDeRiskFrames = undefined;
   state.warnings = [];
+  state.overlap = undefined;
+  state.joins = [];
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
   vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "");
   vi.stubEnv("HF_DE_PARALLEL_STREAM", "");
@@ -265,7 +306,12 @@ function freshDirs(): { root: string; cache: string } {
 function render(
   resumeSegments = false,
   { root, cache } = freshDirs(),
-  config: { forceScreenshot?: boolean; useDrawElement?: boolean; lowMemoryMode?: boolean } = {},
+  config: {
+    forceScreenshot?: boolean;
+    useDrawElement?: boolean;
+    lowMemoryMode?: boolean;
+    captureOverrides?: CaptureOverrides;
+  } = {},
 ): Promise<void> {
   vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -286,6 +332,35 @@ function render(
   });
   return executeRenderJob(job, root, join(root, "output.mp4"));
 }
+
+function barrier(parties: number): { arrive: () => Promise<void> } {
+  let release = () => {};
+  const all = new Promise<void>((resolve) => (release = resolve));
+  let arrived = 0;
+  return {
+    arrive: () => {
+      arrived += 1;
+      if (arrived === parties) release();
+      return all;
+    },
+  };
+}
+
+it("two renders of one project in flight at once each join only the segment they wrote", async () => {
+  const shared = freshDirs();
+  state.overlap = barrier(2);
+  const runs = [render(false, shared), render(false, shared)];
+  await Promise.all(runs.map((run) => expect(run).rejects.toThrow(RETRY_REACHED)));
+  expect(state.joins).toHaveLength(2);
+  for (const { mine, read } of state.joins) expect(read).toBe(mine);
+});
+
+it("keeps the environment's segmented routing when the caller sets only a seek offset", async () => {
+  await expect(
+    render(false, freshDirs(), { captureOverrides: { seekOffsetFraction: 0.2 } }),
+  ).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ kind }) => kind)).toEqual(["sdr_segmented"]);
+});
 
 function stalledRenderer(): Error {
   const err = new Error("drawElement frame exceeded 5000ms (renderer stopped scheduling)");
