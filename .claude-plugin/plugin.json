@@ -9,5 +9,14 @@
   },
   "homepage": "https://hyperframes.heygen.com",
   "repository": "https://github.com/heygen-com/hyperframes",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "keywords": [
+    "hyperframes",
+    "video",
+    "html",
+    "animation",
+    "composition",
+    "captions",
+    "agent-skills"
+  ]
 }
