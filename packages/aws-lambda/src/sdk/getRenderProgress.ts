@@ -122,12 +122,17 @@ export async function getRenderProgress(opts: GetRenderProgressOptions): Promise
   if (mapRun?.exited) addChunkResults(summary, mapRun.output, memoryMb, opts.videoArchitecture);
   else if (mapRun) {
     const checkStates = choiceAndPassPerChunk(warmCheckRecordVersion(history));
-    await addRunningMapRun(sfn, mapRun.arn, summary, memoryMb, checkStates, opts.videoArchitecture).catch(
-      (err: unknown) => {
-        if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
-        warnings.push(MAP_RUN_ACCESS_DENIED);
-      },
-    );
+    await addRunningMapRun(
+      sfn,
+      mapRun.arn,
+      summary,
+      memoryMb,
+      checkStates,
+      opts.videoArchitecture,
+    ).catch((err: unknown) => {
+      if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
+      warnings.push(MAP_RUN_ACCESS_DENIED);
+    });
   }
 
   const costs = computeRenderCost(summary.lambdaInvocations, summary.stateTransitions);
