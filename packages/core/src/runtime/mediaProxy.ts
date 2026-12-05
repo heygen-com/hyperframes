@@ -41,15 +41,12 @@ import {
 import { waitForServedProxy } from "./proxyWait";
 import { registerSeekCompletion } from "./adapters/seek-dispatch";
 import {
-  formatPreviewProxyBox,
   isHeavyForPreview,
   isOversizedForPreview,
   isPreviewQuality,
   PREVIEW_QUALITY_LEVELS,
-  PREVIEW_PROXY_BOX_PARAM,
-  PREVIEW_PROXY_LIGHT_PARAM,
-  PREVIEW_PROXY_RETRY_PARAM,
   PREVIEW_PROXY_STILL_PARAM,
+  previewCopyAddress,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
   type PreviewProxyBox,
@@ -86,8 +83,6 @@ declare global {
     __HF_MEDIA_CODEC_MAP__?: Record<string, MediaCodecMapEntry>;
   }
 }
-
-const PROXY_QUERY_PARAM = "hf-proxy";
 
 /** Fired whenever an element is swapped to its authoring proxy (any trigger). */
 const DIAGNOSTIC_FALLBACK_CODE = "runtime_media_proxy_fallback";
@@ -552,12 +547,7 @@ function appendProxyParam(
   light = false,
   retry = false,
 ): string {
-  const url = new URL(src, document.baseURI);
-  url.searchParams.set(PROXY_QUERY_PARAM, variant);
-  if (box) url.searchParams.set(PREVIEW_PROXY_BOX_PARAM, formatPreviewProxyBox(box));
-  if (light && box) url.searchParams.set(PREVIEW_PROXY_LIGHT_PARAM, "1");
-  if (retry) url.searchParams.set(PREVIEW_PROXY_RETRY_PARAM, "1");
-  return url.href;
+  return previewCopyAddress(src, document.baseURI, { variant, box, light, retry });
 }
 
 type UnavailableReason =
