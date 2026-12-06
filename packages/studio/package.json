@@ -34,6 +34,12 @@
       "import": "./src/playerEntry.ts",
       "types": "./src/playerEntry.ts"
     },
+    "./timeline-model": {
+      "browser": "./src/timelineModel.ts",
+      "bun": "./src/timelineModel.ts",
+      "import": "./src/timelineModel.ts",
+      "types": "./src/timelineModel.ts"
+    },
     "./keys": {
       "bun": "./src/keys.ts",
       "import": "./src/keys.ts",
@@ -63,6 +69,10 @@
       "./player": {
         "import": "./dist/player.js",
         "types": "./dist/player.d.ts"
+      },
+      "./timeline-model": {
+        "import": "./dist/timeline-model.js",
+        "types": "./dist/timeline-model.d.ts"
       },
       "./keys": {
         "import": "./dist/keys.js",
