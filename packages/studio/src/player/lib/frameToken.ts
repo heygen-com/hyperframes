@@ -15,7 +15,6 @@ function readUntilDeadline<T>(
 ): Promise<T | null> {
   const abort = new AbortController();
   const stop = () => abort.abort();
-  // As long as the player gives the page itself: a slow server still answers in time.
   const deadline = setTimeout(stop, loadLimitMs());
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
