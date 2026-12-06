@@ -7,6 +7,8 @@ import { describe, it } from "node:test";
 import {
   descriptorFromManifest,
   exportsFromDescriptor,
+  listPublicWorkspacePackageDirs,
+  readPackageSubpaths,
   sourceAliasEntries,
 } from "./package-subpaths.mjs";
 
@@ -124,6 +126,17 @@ describe("package subpath contracts", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("gives every published ESM-only entry of every package a default condition", () => {
+    const missing = listPublicWorkspacePackageDirs().flatMap((dir) => {
+      const descriptor = readPackageSubpaths(dir);
+      return Object.entries(exportsFromDescriptor(descriptor).published)
+        .filter(([, target]) => typeof target === "object" && target.import && !target.require)
+        .filter(([, target]) => target.default !== target.import)
+        .map(([key]) => `${descriptor.package}${key.slice(1)}`);
+    });
+    assert.deepEqual(missing, []);
   });
 
   it("round-trips an existing dual manifest into a descriptor", () => {

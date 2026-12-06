@@ -118,9 +118,12 @@ function publishedExport(contract) {
     // `default` lets require-condition resolvers (Jest, require.resolve) find the ESM entry.
     return { import: contract.runtime, types: contract.types, default: contract.runtime };
   }
+  const conditions = runtimeConditions(contract.runtime);
+  const importOnly = Object.keys(conditions).length === 1 && conditions.import;
   return {
     ...(contract.types ? { types: contract.types } : {}),
-    ...runtimeConditions(contract.runtime),
+    ...conditions,
+    ...(importOnly ? { default: conditions.import } : {}),
   };
 }
 
