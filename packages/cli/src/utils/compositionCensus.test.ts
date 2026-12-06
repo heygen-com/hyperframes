@@ -166,6 +166,14 @@ describe("buildCompositionCensus", () => {
     expect(c.timelineShape.subCompositionCount).toBe(0);
     expect(c.structuralAttributes.positionFixed).toBe(false);
   });
+
+  it("measures the size cap in UTF-8 bytes, not string length", () => {
+    const html = `<html><body><div data-start="0"></div>${"界".repeat(7 * 1024 * 1024)}</body></html>`;
+    expect(html.length).toBeLessThan(20 * 1024 * 1024);
+    expect(Buffer.byteLength(html, "utf8")).toBeGreaterThan(20 * 1024 * 1024);
+    const c = buildCompositionCensus(html);
+    expect(c.timelineShape.usesDataTimeline).toBe(false);
+  });
 });
 
 describe("renderCompositionCensusBlock", () => {
