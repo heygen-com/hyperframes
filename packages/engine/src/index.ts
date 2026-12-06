@@ -58,7 +58,19 @@ export type {
 
 // ── Configuration ──────────────────────────────────────────────────────────────
 export {
+  capturePlanOf,
+  ENGINE_CONFIG_ROLES,
+  isKeyedSetting,
+  withCapturePlan,
+  type CapturePlan,
+  type ConfigRole,
+} from "./configRoles.js";
+export {
   resolveConfig,
+  resolveCaptureOverrides,
+  withCaptureDefaults,
+  readCaptureOverrides,
+  CAPTURE_OVERRIDE_DEFAULTS,
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,
@@ -71,6 +83,7 @@ export {
   resolveExtractCacheDir,
   defaultExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
+  type CaptureOverrides,
   type EngineConfig,
   type ExtractCacheDirResolution,
 } from "./config.js";
@@ -481,7 +494,7 @@ export {
   type RunFfmpegResult,
 } from "./utils/runFfmpeg.js";
 export { aacSegmentCount, encodeAac } from "./services/aacEncode.js";
-export { applyAudioFxChain } from "./services/audioFxRender.js";
+export { applyAudioFxChain, AudioFxRenderError } from "./services/audioFxRender.js";
 export {
   ManagedChildProcess,
   type ManagedChildProcessOptions,

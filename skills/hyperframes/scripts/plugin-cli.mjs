@@ -122,6 +122,11 @@ export function npmFolder(
   return home;
 }
 
+// npm takes settings from npm_config_* (any case) over the folder it starts in, and `npm run` exports a
+// project's .npmrc that way, so none reach the child.
+const withoutNpmConfig = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_/i.test(name)));
+
 export function invocation(
   args,
   {
@@ -149,13 +154,13 @@ export function invocation(
     );
   const childEnv = version
     ? {
-        ...env,
+        ...withoutNpmConfig(env),
         HYPERFRAMES_SKIP_SKILLS: "1",
         HYPERFRAMES_SKILL_PKG_VERSION: version,
         HYPERFRAMES_PLUGIN_VERSION: version,
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       }
-    : { ...env };
+    : withoutNpmConfig(env);
   if (args[0] === "--script") {
     if (!args[1]) throw new Error("--script requires a Node script path.");
     // Helpers that call the CLI run it through this launcher, never a `hyperframes` from the project.

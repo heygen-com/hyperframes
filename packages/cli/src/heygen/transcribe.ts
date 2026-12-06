@@ -82,7 +82,8 @@ export async function transcribeWithHeygen(
       idempotencyKey(ROUTE.path, [audio, String(diarize)]),
       {
         log: {
-          projectDir: projectOf(dirname(transcriptPath)) ?? process.cwd(),
+          projectDir:
+            projectOf(process.cwd()) ?? projectOf(dirname(transcriptPath)) ?? process.cwd(),
           what: `transcribe ${inputPath}`,
         },
         timeoutMs: 10 * 60_000,

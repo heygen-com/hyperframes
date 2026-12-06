@@ -261,6 +261,22 @@ function verifyPackedCssUrls(workspace, filename, packedFiles) {
   }
 }
 
+const PACKED_TEST_FILE_PATTERN = /(?:(?:^|\/)__tests__\/.*|\.test\.[^/]+)$/;
+
+export function listPackedTestFiles(packedFiles) {
+  return [...packedFiles].filter((file) => PACKED_TEST_FILE_PATTERN.test(file)).sort();
+}
+
+function verifyNoPackedTests(workspace, packedFiles) {
+  const tests = listPackedTestFiles(packedFiles);
+  if (tests.length > 0) {
+    throw new Error(
+      `Packed ${workspace} ships ${tests.length} test files; leave them out of its "files": ` +
+        tests.slice(0, 10).join(", "),
+    );
+  }
+}
+
 function verifyPackedJavaScriptImports(workspace, filename, packedFiles) {
   const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles);
   if (importIssues.length > 0) {
@@ -342,6 +358,7 @@ function verifyPackedWorkspace(workspace, sourcePackage, filename) {
   verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
   verifyPackedJavaScriptImports(workspace, filename, packedFiles);
   verifyPackedCssUrls(workspace, filename, packedFiles);
+  verifyNoPackedTests(workspace, packedFiles);
 }
 
 export function packageExportSpecifier(packageName, exportKey) {
