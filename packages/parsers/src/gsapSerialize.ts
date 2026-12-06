@@ -84,6 +84,7 @@ export interface GsapAnimation {
   hasPartialSelector?: boolean;
   /** Absolute start time computed by walking the timeline chain (handles +=, -=, <, >, labels). */
   resolvedStart?: number;
+  unclampedStart?: number;
   /** True when no position arg was authored — the tween is sequentially placed by GSAP. */
   implicitPosition?: boolean;
   /** Which property group this tween belongs to (position, scale, size, rotation, visual, other).
@@ -221,11 +222,19 @@ export function buildArcPath(
   return { arcPath: { enabled: true, autoRotate, segments }, waypoints };
 }
 
+export interface GsapChildBeforeZero {
+  method: "call" | "add";
+  child: string;
+  position: number | string;
+  start: number;
+}
+
 export interface ParsedGsap {
   animations: GsapAnimation[];
   timelineVar: string;
   preamble: string;
   postamble: string;
+  childrenBeforeZero?: GsapChildBeforeZero[];
   multipleTimelines?: boolean;
   unsupportedTimelinePattern?: boolean;
 }
