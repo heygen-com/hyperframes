@@ -375,7 +375,7 @@ describe("snapshot contact sheet failures", () => {
       );
       // The default is the stable model, not the preview id past its shutdown date (#9162).
       expect(generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({ model: "gemini-3.1-flash-lite" }),
+        expect.objectContaining({ model: "gemini-3.5-flash-lite" }),
       );
       expect(readFileSync(join(project, "snapshots", "descriptions.md"), "utf8")).toContain(
         "a described frame",
