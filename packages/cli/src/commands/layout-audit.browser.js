@@ -1667,7 +1667,8 @@
   const EMPTY_BOX = { left: 0, top: 0, right: -1, bottom: -1 };
 
   // Null when the box can be hit outside its rect in ways not cheap to bound: shadow content,
-  // generated boxes and list markers, and SVG strokes past an overflow:visible root.
+  // generated boxes and list markers, and SVG strokes past an overflow:visible root. A closed shadow
+  // root on a plain element is invisible to page script, so its host stays bounded by its own box.
   function hitBounds(element, range) {
     const style = getComputedStyle(element);
     if (element.getClientRects().length === 0 && style.display !== "contents") return EMPTY_BOX;
@@ -1708,6 +1709,7 @@
         unbounded.push(element);
         continue;
       }
+      if (box === EMPTY_BOX) continue;
       // One pixel of slack for subpixel edges.
       const entry = {
         element,

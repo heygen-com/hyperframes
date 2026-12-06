@@ -770,6 +770,16 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
           ),
         coveredFraction: 0.56,
       },
+      {
+        name: "a custom element whose closed shadow content reaches past its box",
+        body:
+          stage(
+            caption +
+              '<x-cover style="position:absolute;display:block;left:1500px;top:900px;width:10px;height:10px;background:#123"></x-cover>',
+          ) +
+          `<script>document.querySelector("x-cover").attachShadow({ mode: "closed" }).innerHTML = '<div style="position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123"></div>';</script>`,
+        coveredFraction: 0.56,
+      },
     ])("reports text under $name", async ({ body, coveredFraction }) => {
       expect((await occlusions(body)).found).toEqual([{ text: "Caption", coveredFraction }]);
     });
