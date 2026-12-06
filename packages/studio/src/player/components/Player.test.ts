@@ -1340,6 +1340,28 @@ describe("callbacks after the player is already mounted", () => {
     });
     expect(onPreviewError).toHaveBeenCalledWith("boom");
   });
+
+  // fails without the fix: the frame's load cleared a startup failure its runtime never recovered from.
+  it("keeps a startup failure on the shown preview when its frame loads after it, until it comes ready", async () => {
+    const { host, player } = await mountPlayer();
+    const failure = () => host.querySelector('[data-testid="composition-preview-error"]');
+    act(() => void player.dispatchEvent(new CustomEvent("error", { detail: { message: "boom" } })));
+    act(() => void player.iframeElement.dispatchEvent(new Event("load")));
+    expect(failure()).not.toBeNull();
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(failure()).toBeNull();
+  });
+
+  // fails without the fix: paint called the onPainted of the mount, which a host may since have replaced.
+  it("reports a paint to the current onPainted, not the one it was mounted with", async () => {
+    const mounted = vi.fn();
+    const current = vi.fn();
+    const { player, rerender } = await mountPlayer({ onPainted: mounted });
+    await rerender({ onPainted: current });
+    act(() => void player.dispatchEvent(new Event("painted")));
+    expect(mounted).not.toHaveBeenCalled();
+    expect(current).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("ready to show", () => {
