@@ -11,5 +11,16 @@ export function loadPlayerModule(): Promise<unknown> {
 
 if (typeof window !== "undefined") void loadPlayerModule().catch(() => {});
 
-export const afterRegistration = <T>(read: T | Promise<T>) =>
-  customElements.get("hyperframes-player") ? read : loadPlayerModule().then(() => read);
+export const REGISTRATION_DEADLINE_MS = 30_000;
+
+export function afterRegistration(run: () => void, fail: (err: unknown) => void): void {
+  if (customElements.get("hyperframes-player")) return run();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    const message = `The player module did not load within ${REGISTRATION_DEADLINE_MS / 1000}s`;
+    timer = setTimeout(() => reject(new Error(message)), REGISTRATION_DEADLINE_MS);
+  });
+  void Promise.race([loadPlayerModule(), expired])
+    .finally(() => clearTimeout(timer))
+    .then(run, fail);
+}

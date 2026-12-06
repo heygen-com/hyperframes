@@ -37,12 +37,12 @@ it("lets code's fills go before the plan's picks, but never opens an empty stret
   const plan = [
     row("word-fill", 0.5),
     row("calendar-sticker", 3),
-    row("manga", 10.4),
-    row("three-step-strip", 15.5),
-    row("body-shove-title", 23),
-    row("comment-drop", 35),
-    row("follow-pill", 40),
-  ].map((r) => (r.effect === "three-step-strip" ? { ...r, end: 22.8 } : r));
+    row("manga", 7),
+    row("three-step-strip", 10.5),
+    row("body-shove-title", 15),
+    row("comment-drop", 20),
+    row("follow-pill", 24),
+  ].map((r) => (r.effect === "three-step-strip" ? { ...r, end: 14 } : r));
   const picked = new Set([
     "calendar-sticker",
     "manga",
@@ -51,7 +51,7 @@ it("lets code's fills go before the plan's picks, but never opens an empty stret
     "follow-pill",
   ]);
   const said: string[] = [];
-  const kept = fewest(plan, 6, 45, said, picked).map((r) => r.effect);
+  const kept = fewest(plan, 6, 28, said, picked).map((r) => r.effect);
   expect(kept).toEqual([
     "word-fill",
     "manga",
@@ -64,7 +64,7 @@ it("lets code's fills go before the plan's picks, but never opens an empty stret
 
 it("fills a late opening from the clip's start", () => {
   expect(holeIn([row("calendar-sticker", 3), row("follow", 12)], 20)).toEqual([0, 3]);
-  expect(holeIn([row("hook", 1), row("follow", 12)], 20)).toBeNull();
+  expect(holeIn([row("hook", 1), row("follow", 7)], 12)).toBeNull();
 });
 
 it("leaves out a plain effect off the point before a striking one or one on the point", () => {
