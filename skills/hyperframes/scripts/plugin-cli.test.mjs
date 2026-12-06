@@ -429,6 +429,26 @@ for (const [layout, bundle, workDir] of [
   }
 }
 
+// fails without the fix: npx keeps packages it runs in ~/.npm, which was used whoever owned it.
+test("refuses an npm cache folder that another account owns or every account can write", () => {
+  const folders = (cache) => (path) =>
+    path === "/home/person" ? { isDirectory: () => true, uid: 501, mode: 0o40755 } : cache;
+  const cache = (uid, mode) => folders({ isDirectory: () => true, uid, mode });
+  assert.equal(npmFolder("/home/person", cache(501, 0o40755), 501), "/home/person");
+  // npm makes it under the umask, and 002 (writable by the account's own group) is common on Linux.
+  assert.equal(npmFolder("/home/person", cache(501, 0o40775), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", folders(undefined), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", cache(0, 0o40755), null), "/home/person");
+  assert.throws(
+    () => npmFolder("/home/person", cache(0, 0o40755), 501),
+    /\.npm belongs to another account/,
+  );
+  assert.throws(
+    () => npmFolder("/home/person", cache(501, 0o40777), 501),
+    /\.npm .*every account can write/,
+  );
+});
+
 test("starts npx in the home folder and never falls back to a shared folder", () => {
   const folder = (uid, mode) => () => ({ isDirectory: () => true, uid, mode });
   assert.equal(npmFolder("/home/person", folder(501, 0o40755), 501), "/home/person");
