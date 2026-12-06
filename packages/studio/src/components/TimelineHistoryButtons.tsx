@@ -1,8 +1,8 @@
+import { useStudioI18n } from "../i18n/StudioI18n";
 import { useStudioShellContextOptional } from "../contexts/StudioContext";
 import { RotateCcw, RotateCw } from "../icons/SystemIcons";
 import { keyHint, useStudioKeys } from "../player/components/studioShortcuts";
 import { trackStudioEvent } from "../utils/studioTelemetry";
-import { historyTooltipLabel } from "../utils/studioHelpers";
 import { flatDisabled, flatIdle } from "./timelineToolbarStyles";
 import { Tooltip } from "./ui";
 
@@ -14,14 +14,18 @@ interface HistoryButtonProps {
 }
 
 function HistoryButton({ action, can, label, onClick }: HistoryButtonProps) {
+  const { t } = useStudioI18n();
   const Icon = action === "undo" ? RotateCcw : RotateCw;
   const enabled = Boolean(onClick) && can;
   const keys = useStudioKeys();
   return (
-    <Tooltip label={historyTooltipLabel(action, label)} shortcut={keyHint(action, keys)}>
+    <Tooltip
+      label={label ? t(`history.${action}Action`, { action: label }) : t(`history.${action}`)}
+      shortcut={keyHint(action, keys)}
+    >
       <button
         type="button"
-        aria-label={action === "undo" ? "Undo" : "Redo"}
+        aria-label={action === "undo" ? t("history.undo") : t("history.redo")}
         disabled={!enabled}
         className={enabled ? flatIdle : flatDisabled}
         onClick={() => {

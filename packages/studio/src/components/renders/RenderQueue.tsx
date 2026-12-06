@@ -1,3 +1,5 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
+import type { StudioTranslate } from "../../i18n/messages";
 import { memo, useState, useRef, useEffect, useLayoutEffect, useId } from "react";
 import { createPortal } from "react-dom";
 import { CANVAS_DIMENSIONS, checkOutputResolutionCompatibility } from "@hyperframes/parsers";
@@ -6,7 +8,7 @@ import { RenderQueueItem } from "./RenderQueueItem";
 import { FfmpegRequiredNotice } from "./FfmpegRequiredNotice";
 import type { FfmpegStatus } from "./useFfmpegStatus";
 import { Button } from "../ui/Button";
-import { IconButton } from "../ui/IconButton";
+import { RenderActionError, RenderHistoryEmpty } from "./RenderQueueStatus";
 import { Select, type SelectOption } from "../ui/Select";
 import { Tooltip } from "../ui/Tooltip";
 import { resolveFloatingPanelPosition, type FloatingPosition } from "../editor/floatingPanel";
@@ -131,13 +133,13 @@ function scaleApplies(scale: RenderScale, dims: CompositionDimensions | null | u
 function scaleOptionLabel(
   scale: RenderScale,
   dims: CompositionDimensions | null | undefined,
+  t: StudioTranslate,
 ): string {
   const resolved = resolvedDimensions(scale, dims);
-  const base = resolved
-    ? `${SCALE_LABEL[scale]} · ${resolved.width}×${resolved.height}`
-    : SCALE_LABEL[scale];
+  const label = scale === "auto" ? t("common.auto") : SCALE_LABEL[scale];
+  const base = resolved ? `${label} · ${resolved.width}×${resolved.height}` : label;
   if (dims && !scaleApplies(scale, dims)) {
-    return `${base} (not the shape of ${dims.width}×${dims.height})`;
+    return t("render.shapeMismatch", { label: base, width: dims.width, height: dims.height });
   }
   return base;
 }
@@ -153,6 +155,7 @@ const FORMAT_PANEL_SIZE = { width: 208, height: 210 };
 // It renders in a portal because the right panel is overflow-hidden: an
 // in-flow absolute panel gets clipped at the panel edge.
 function FormatInfoTooltip({ format }: { format: "mp4" | "webm" | "mov" | "gif" }) {
+  const { t } = useStudioI18n();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<FloatingPosition | null>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
@@ -200,7 +203,7 @@ function FormatInfoTooltip({ format }: { format: "mp4" | "webm" | "mov" | "gif" 
     <div ref={triggerRef} className="relative" onPointerEnter={show} onPointerLeave={hide}>
       <button
         type="button"
-        aria-label="About video formats"
+        aria-label={t("render.aboutFormats")}
         aria-expanded={open}
         aria-describedby={open ? panelId : undefined}
         onFocus={show}
@@ -235,7 +238,7 @@ function FormatInfoTooltip({ format }: { format: "mp4" | "webm" | "mov" | "gif" 
             style={{ left: position?.left ?? -9999, top: position?.top ?? -9999 }}
           >
             <p className="text-step-10 font-semibold text-text-1 mb-0.5">{info.label}</p>
-            <p className="text-step-9 text-text-3 leading-tight">{info.desc}</p>
+            <p className="text-step-9 text-text-3 leading-tight">{t(`render.format.${format}`)}</p>
             <div className="mt-1.5 pt-1.5 border-t border-border">
               {(["mp4", "mov", "webm", "gif"] as const)
                 .filter((f) => f !== format)
@@ -243,7 +246,7 @@ function FormatInfoTooltip({ format }: { format: "mp4" | "webm" | "mov" | "gif" 
                   <p key={f} className="text-step-9 text-text-4 leading-relaxed">
                     <span className="text-text-3 font-medium">{FORMAT_INFO[f].label}</span>
                     {": "}
-                    {FORMAT_INFO[f].desc}
+                    {t(`render.format.${f}`)}
                   </p>
                 ))}
             </div>
@@ -259,12 +262,6 @@ const FORMAT_OPTIONS: SelectOption[] = [
   { value: "mov", label: "MOV (ProRes)" },
   { value: "webm", label: "WebM" },
   { value: "gif", label: "GIF" },
-];
-
-const QUALITY_OPTIONS: SelectOption[] = [
-  { value: "draft", label: "Draft" },
-  { value: "standard", label: "Standard" },
-  { value: "high", label: "High Quality" },
 ];
 
 function FormatExportButton({
@@ -284,6 +281,7 @@ function FormatExportButton({
   ffmpegChecking: boolean;
   onRecheckFfmpeg: () => void;
 }) {
+  const { t } = useStudioI18n();
   const persisted = getPersistedRenderSettings();
   const [format, setFormat] = useState<"mp4" | "webm" | "mov" | "gif">(persisted.format);
   const [quality, setQuality] = useState<"draft" | "standard" | "high">(persisted.quality);
@@ -299,11 +297,35 @@ function FormatExportButton({
   // probe gave no answer, and refusing to export on no answer would break
   // setups that are perfectly fine. Holding the narrowed value rather than a
   // boolean keeps the notice from re-testing what this line already decided.
-  const missingFfmpeg = ffmpeg && !ffmpeg.ok ? ffmpeg : null;
+  const missingFfmpeg = ffmpeg?.ok === false ? ffmpeg : null;
   const exportBlocked = isRenderExportBlocked(isRendering, missingFfmpeg !== null, invalidGifLoop);
 
   // MOV (ProRes) is a fixed-quality codec — quality selector has no effect.
   const showQuality = format !== "mov";
+  const exportTitle = missingFfmpeg ? t("render.installToExport") : undefined;
+  const exportLabel = isRendering ? t("render.rendering") : t("render.export");
+
+  const scaleOptions = SCALE_OPTION_ORDER.map((value) => ({
+    value,
+    label: scaleOptionLabel(value, compositionDimensions, t),
+    disabled: !scaleApplies(value, compositionDimensions),
+  }));
+
+  const handleExport = () => {
+    // loading already disables the button; this guard also stops a
+    // double-click in the same frame from enqueueing two renders.
+    if (exportBlocked) return;
+    const outputResolution = resolveResolution(resolution, compositionDimensions);
+    trackStudioEvent("render_start", { format, quality, resolution: outputResolution, fps });
+    void startConfiguredRender(onStartRender, {
+      format,
+      quality,
+      resolution: outputResolution,
+      fps,
+      gpu,
+      gifLoop: loopCount,
+    });
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -317,11 +339,11 @@ function FormatExportButton({
       <div className="grid grid-cols-2 gap-2">
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-1">
-            <span className="text-step-10 text-text-4">Format</span>
+            <span className="text-step-10 text-text-4">{t("render.format")}</span>
             <FormatInfoTooltip format={format} />
           </div>
           <Select
-            label="Format"
+            label={t("render.format")}
             value={format}
             options={FORMAT_OPTIONS}
             disabled={isRendering}
@@ -333,23 +355,19 @@ function FormatExportButton({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-step-10 text-text-4">Resolution</span>
+          <span className="text-step-10 text-text-4">{t("render.resolution")}</span>
           <Select
-            label="Resolution"
+            label={t("render.resolution")}
             value={resolution}
-            options={SCALE_OPTION_ORDER.map((value) => ({
-              value,
-              label: scaleOptionLabel(value, compositionDimensions),
-              disabled: !scaleApplies(value, compositionDimensions),
-            }))}
+            options={scaleOptions}
             disabled={isRendering}
             onCommit={(next) => setResolution(next as RenderScale)}
           />
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-step-10 text-text-4">Frame rate</span>
+          <span className="text-step-10 text-text-4">{t("render.frameRate")}</span>
           <Select
-            label="Frame rate"
+            label={t("render.frameRate")}
             value={String(fps)}
             options={getRenderFpsOptions(format)}
             disabled={isRendering}
@@ -362,11 +380,15 @@ function FormatExportButton({
         </div>
         {showQuality && (
           <div className="flex flex-col gap-1">
-            <span className="text-step-10 text-text-4">Quality</span>
+            <span className="text-step-10 text-text-4">{t("render.quality")}</span>
             <Select
-              label="Quality"
+              label={t("render.quality")}
               value={quality}
-              options={QUALITY_OPTIONS}
+              options={[
+                { value: "draft", label: t("render.draft") },
+                { value: "standard", label: t("render.standard") },
+                { value: "high", label: t("render.high") },
+              ]}
               disabled={isRendering}
               onCommit={(next) => {
                 const v = next as "draft" | "standard" | "high";
@@ -399,28 +421,14 @@ function FormatExportButton({
         data-testid="renders-export"
         loading={isRendering}
         disabled={exportBlocked}
-        title={missingFfmpeg ? "Install FFmpeg to export. See the note above." : undefined}
-        onClick={() => {
-          // loading already disables the button; this guard also stops a
-          // double-click in the same frame from enqueueing two renders.
-          if (exportBlocked) return;
-          const outputResolution = resolveResolution(resolution, compositionDimensions);
-          trackStudioEvent("render_start", { format, quality, resolution: outputResolution, fps });
-          void startConfiguredRender(onStartRender, {
-            format,
-            quality,
-            resolution: outputResolution,
-            fps,
-            gpu,
-            gifLoop: loopCount,
-          });
-        }}
+        title={exportTitle}
+        onClick={handleExport}
         // Width only. A type size or a weight here would win the merge against
         // the size recipe and leave this Export a step away from the header's
         // (AE3), which is exactly what it used to do.
         className="w-full"
       >
-        {isRendering ? "Rendering…" : "Export"}
+        {exportLabel}
       </Button>
       <RenderDurationNote durationMs={lastRenderDurationMs} isRendering={isRendering} />
     </div>
@@ -431,7 +439,7 @@ export const RenderQueue = memo(function RenderQueue({
   jobs,
   projectId,
   onDelete,
-  onCancel,
+  onCancel = () => {},
   onClearCompleted,
   onStartRender,
   isRendering,
@@ -454,7 +462,6 @@ export const RenderQueue = memo(function RenderQueue({
     }
   }, [jobs.length]);
 
-  const completedCount = jobs.filter((j) => j.status !== "rendering").length;
   const lastRenderDurationMs = [...jobs]
     .reverse()
     .find((j) => j.status === "complete" && j.durationMs !== undefined)?.durationMs;
@@ -473,105 +480,63 @@ export const RenderQueue = memo(function RenderQueue({
         />
       </div>
 
-      {actionError && (
-        <div
-          role="alert"
-          className="flex items-start justify-between gap-2 px-3 py-2 border-b border-border bg-danger/10"
-        >
-          <span className="text-step-10 text-danger-ink">{actionError}</span>
-          {onDismissActionError && (
-            <IconButton
-              size="sm"
-              onClick={onDismissActionError}
-              aria-label="Dismiss error"
-              className="shrink-0"
-              icon={
-                <svg
-                  width="10"
-                  height="10"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="M18 6L6 18M6 6l12 12" />
-                </svg>
-              }
-            />
-          )}
-        </div>
-      )}
+      {actionError && <RenderActionError error={actionError} onDismiss={onDismissActionError} />}
 
       {/* Job list */}
       <div ref={listRef} className="flex-1 overflow-y-auto">
-        {loadError && jobs.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full px-4 gap-2" role="alert">
-            <p className="text-step-10 text-danger-ink text-center">{loadError}</p>
-            {onRetryLoad && (
-              <Button size="sm" variant="secondary" onClick={onRetryLoad}>
-                Retry
-              </Button>
-            )}
-          </div>
-        ) : jobs.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full px-4 gap-2">
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              className="text-text-5"
-            >
-              <rect
-                x="2"
-                y="2"
-                width="20"
-                height="20"
-                rx="2.18"
-                ry="2.18"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <p className="text-step-10 text-text-5 text-center">No renders yet</p>
-          </div>
+        {jobs.length === 0 ? (
+          <RenderHistoryEmpty error={loadError} onRetry={onRetryLoad} />
         ) : (
-          <div>
-            {completedCount > 0 && (
-              <div className="flex items-center justify-between px-3 py-1.5 border-b border-border">
-                <span className="text-step-10 text-text-4">
-                  {jobs.length} render{jobs.length === 1 ? "" : "s"}
-                </span>
-                {/* "Hide", not "Clear": files stay on disk (delete is per-row
-                    and confirmed); hidden rows don't resurrect on reload. */}
-                <Tooltip label="Hide finished renders from this list (files stay on disk)">
-                  <Button size="sm" variant="ghost" onClick={onClearCompleted}>
-                    Hide finished
-                  </Button>
-                </Tooltip>
-              </div>
-            )}
-            {jobs.map((job) => (
-              <RenderQueueItem
-                key={job.id}
-                job={job}
-                projectId={projectId}
-                onDelete={() => onDelete(job.id)}
-                onCancel={() => onCancel?.(job.id)}
-              />
-            ))}
-          </div>
+          <RenderJobList
+            jobs={jobs}
+            projectId={projectId}
+            onDelete={onDelete}
+            onCancel={onCancel}
+            onClearCompleted={onClearCompleted}
+          />
         )}
       </div>
     </div>
   );
 });
+
+function RenderJobList({
+  jobs,
+  projectId,
+  onDelete,
+  onCancel,
+  onClearCompleted,
+}: Pick<RenderQueueProps, "jobs" | "projectId" | "onDelete" | "onClearCompleted"> & {
+  onCancel: (jobId: string) => void;
+}) {
+  const { t } = useStudioI18n();
+  const countLabel = t(jobs.length === 1 ? "render.countOne" : "render.countOther", {
+    count: jobs.length,
+  });
+  const completedCount = jobs.filter((j) => j.status !== "rendering").length;
+  return (
+    <div>
+      {completedCount > 0 && (
+        <div className="flex items-center justify-between px-3 py-1.5 border-b border-border">
+          <span className="text-step-10 text-text-4">{countLabel}</span>
+          {/* "Hide", not "Clear": files stay on disk (delete is per-row
+                    and confirmed); hidden rows don't resurrect on reload. */}
+          <Tooltip label={t("render.hideFinishedHint")}>
+            <Button size="sm" variant="ghost" onClick={onClearCompleted}>
+              {t("render.hideFinished")}
+            </Button>
+          </Tooltip>
+        </div>
+      )}
+      {jobs.map((job) => (
+        <RenderQueueItem
+          key={job.id}
+          job={job}
+          projectId={projectId}
+          onDelete={() => onDelete(job.id)}
+          onCancel={() => onCancel(job.id)}
+        />
+      ))}
+    </div>
+  );
+}

@@ -1,3 +1,5 @@
+import { useStudioI18n } from "../i18n/StudioI18n";
+import type { StudioTranslate } from "../i18n/messages";
 import { memo, useEffect, useRef, type ReactNode } from "react";
 import {
   ArrowsOutLineHorizontal,
@@ -126,10 +128,15 @@ function isKeyframeable(element: TimelineElement | undefined): boolean {
   return element?.tag !== "audio";
 }
 
-function splitTooltip(canSplit: boolean, splittable: boolean, shortcut: string) {
-  if (canSplit) return { label: "Split at playhead", shortcut };
+function splitTooltip(
+  t: StudioTranslate,
+  canSplit: boolean,
+  splittable: boolean,
+  shortcut: string,
+) {
+  if (canSplit) return { label: t("timeline.split"), shortcut };
   return {
-    label: splittable ? "Move the playhead inside the clip to split" : "Select a clip to split",
+    label: t(splittable ? "timeline.moveToSplit" : "timeline.selectToSplit"),
   };
 }
 
@@ -167,6 +174,7 @@ export const TimelineToolbar = memo(function TimelineToolbar({
   showKeyframes = true,
   rightActions,
 }: TimelineToolbarProps) {
+  const { t } = useStudioI18n();
   const keys = useStudioKeys();
   const kf = keyHint("addKeyframe", keys);
   const timelineSnapEnabled = usePlayerStore((s) => s.timelineSnapEnabled);
@@ -239,30 +247,24 @@ export const TimelineToolbar = memo(function TimelineToolbar({
           <div aria-hidden="true" className="mx-1 h-4 w-px bg-neutral-800" />
           <LinkedSelectionToggle />
           <Tooltip
-            label={timelineSnapEnabled ? "Snapping on" : "Snapping off"}
+            label={timelineSnapEnabled ? t("timeline.snapOn") : t("timeline.snapOff")}
             shortcut={keyHint("timelineSnap", keys)}
           >
             <button
               type="button"
               onClick={() => setTimelineSnapEnabled(!timelineSnapEnabled)}
-              aria-label="Toggle timeline snapping"
+              aria-label={t("timeline.toggleSnap")}
               aria-pressed={timelineSnapEnabled}
               className={timelineSnapEnabled ? flatActive : flatIdle}
             >
               <Magnet size={16} weight="bold" aria-hidden="true" />
             </button>
           </Tooltip>
-          <Tooltip
-            label={
-              rippleEditEnabled
-                ? "Ripple on: keeps the main track gapless"
-                : "Ripple off: deleting a main-track clip leaves a gap"
-            }
-          >
+          <Tooltip label={rippleEditEnabled ? t("timeline.rippleOn") : t("timeline.rippleOff")}>
             <button
               type="button"
               onClick={() => setRippleEditEnabled(!rippleEditEnabled)}
-              aria-label="Toggle ripple edit"
+              aria-label={t("timeline.toggleRipple")}
               aria-pressed={rippleEditEnabled}
               className={rippleEditEnabled ? flatActive : flatIdle}
             >
@@ -270,11 +272,13 @@ export const TimelineToolbar = memo(function TimelineToolbar({
             </button>
           </Tooltip>
           {projectHasAudio && (
-            <Tooltip label={audioMetersVisible ? "Hide audio meters" : "Show audio meters"}>
+            <Tooltip
+              label={audioMetersVisible ? t("timeline.hideMeters") : t("timeline.showMeters")}
+            >
               <button
                 type="button"
                 onClick={() => setAudioMetersVisible(!audioMetersVisible)}
-                aria-label="Toggle audio meters"
+                aria-label={t("timeline.toggleMeters")}
                 aria-pressed={audioMetersVisible}
                 className={audioMetersVisible ? flatActive : flatIdle}
               >
@@ -289,22 +293,22 @@ export const TimelineToolbar = memo(function TimelineToolbar({
               <Tooltip
                 label={
                   keyframePathEndpoint
-                    ? "Motion path endpoints cannot be removed"
+                    ? t("timeline.endpointLocked")
                     : !onToggleKeyframe
-                      ? "Select an animated element to add keyframes"
+                      ? t("timeline.selectAnimated")
                       : keyframeIsMotionPath
                         ? keyframeWillExtend
-                          ? "Extend motion path to playhead"
+                          ? t("timeline.extendPath")
                           : keyframeState === "active"
-                            ? "Remove waypoint from motion path"
-                            : "Add waypoint to motion path"
+                            ? t("timeline.removeWaypoint")
+                            : t("timeline.addWaypoint")
                         : keyframeState === "active"
-                          ? "Remove keyframe at playhead"
+                          ? t("timeline.removeKeyframe")
                           : keyframeState === "inactive"
                             ? keyframeWillExtend
-                              ? "Add keyframe at playhead, extends animation"
-                              : "Add keyframe at playhead"
-                            : "Add keyframe"
+                              ? t("timeline.extendKeyframe")
+                              : t("timeline.addKeyframeAt")
+                            : t("timeline.addKeyframe")
                 }
                 shortcut={keyframePathEndpoint || !onToggleKeyframe ? undefined : kf}
               >
@@ -314,16 +318,16 @@ export const TimelineToolbar = memo(function TimelineToolbar({
                   onClick={onToggleKeyframe}
                   aria-label={
                     keyframePathEndpoint
-                      ? "Motion path endpoint"
+                      ? t("timeline.pathEndpoint")
                       : keyframeIsMotionPath
                         ? keyframeState === "active"
-                          ? "Remove motion path waypoint"
+                          ? t("timeline.removePathWaypoint")
                           : keyframeWillExtend
-                            ? "Extend motion path to playhead"
-                            : "Add motion path waypoint"
+                            ? t("timeline.extendPath")
+                            : t("timeline.addPathWaypoint")
                         : keyframeState === "active"
-                          ? "Remove keyframe at playhead"
-                          : "Add keyframe at playhead"
+                          ? t("timeline.removeKeyframe")
+                          : t("timeline.addKeyframeAt")
                   }
                   className={
                     !onToggleKeyframe
@@ -353,15 +357,13 @@ export const TimelineToolbar = memo(function TimelineToolbar({
               </Tooltip>
               <Tooltip
                 label={
-                  autoKeyframeEnabled
-                    ? "Auto-record manual edits as keyframes (click to turn off)"
-                    : "Manual edits will not be recorded as keyframes (click to turn on)"
+                  autoKeyframeEnabled ? t("timeline.autoRecordOn") : t("timeline.autoRecordOff")
                 }
               >
                 <button
                   type="button"
                   onClick={() => setAutoKeyframeEnabled(!autoKeyframeEnabled)}
-                  aria-label="Auto-record manual edits as keyframes"
+                  aria-label={t("timeline.autoRecord")}
                   aria-pressed={autoKeyframeEnabled}
                   className={`${flatBtn} active:scale-[0.98] hover:bg-hover ${
                     autoKeyframeEnabled
@@ -400,12 +402,17 @@ export const TimelineToolbar = memo(function TimelineToolbar({
                 splittable && currentTime > el.start && currentTime < el.start + el.duration;
               return (
                 <Tooltip
-                  {...splitTooltip(canSplit, splittable, splitShortcut ?? keyHint("split", keys))}
+                  {...splitTooltip(
+                    t,
+                    canSplit,
+                    splittable,
+                    splitShortcut ?? keyHint("split", keys),
+                  )}
                 >
                   <button
                     type="button"
                     disabled={!canSplit}
-                    aria-label="Split at playhead"
+                    aria-label={t("timeline.split")}
                     onClick={() => {
                       if (canSplit && el) onSplitElement(el, currentTime);
                     }}
@@ -442,16 +449,16 @@ export const TimelineToolbar = memo(function TimelineToolbar({
               <Tooltip
                 label={
                   !beatAnalysisReady
-                    ? "Add a music track with beat analysis to place beats"
+                    ? t("timeline.musicForBeats")
                     : canAdd
-                      ? "Add beat at playhead"
-                      : "A beat already exists at the playhead"
+                      ? t("timeline.addBeat")
+                      : t("timeline.beatExists")
                 }
               >
                 <button
                   type="button"
                   disabled={!canAdd}
-                  aria-label="Add beat at playhead"
+                  aria-label={t("timeline.addBeat")}
                   onClick={() => {
                     if (canAdd) addBeatAtCompositionTime(currentTime);
                   }}
@@ -478,18 +485,12 @@ export const TimelineToolbar = memo(function TimelineToolbar({
         <div className="flex items-center gap-0.5">
           {rightActions}
           <Tooltip
-            label={
-              thumbnailsVisible
-                ? "Hide thumbnails: labels only"
-                : "Show thumbnails: posters stay visible; richer previews appear on interaction"
-            }
+            label={thumbnailsVisible ? t("timeline.hideThumbnails") : t("timeline.showThumbnails")}
           >
             <button
               type="button"
               aria-label={
-                thumbnailsVisible
-                  ? "Hide thumbnails: labels only"
-                  : "Show thumbnails: posters stay visible; richer previews appear on interaction"
+                thumbnailsVisible ? t("timeline.hideThumbnails") : t("timeline.showThumbnails")
               }
               aria-pressed={thumbnailsVisible}
               onClick={() => setThumbnailMode(thumbnailsVisible ? "hidden" : "adaptive")}
@@ -503,16 +504,14 @@ export const TimelineToolbar = memo(function TimelineToolbar({
             </button>
           </Tooltip>
           <Tooltip
-            label={
-              canZoomSelection ? "Zoom to selected clips" : "Select a clip to zoom the timeline"
-            }
+            label={canZoomSelection ? t("timeline.zoomSelection") : t("timeline.selectToZoom")}
             shortcut={canZoomSelection ? keyHint("zoomSelection", keys) : undefined}
           >
             <button
               type="button"
               disabled={!canZoomSelection}
               aria-label={
-                canZoomSelection ? "Zoom to selected clips" : "Select a clip to zoom the timeline"
+                canZoomSelection ? t("timeline.zoomSelection") : t("timeline.selectToZoom")
               }
               onClick={() => zoomTimelineToSelectedClips()}
               className={canZoomSelection ? flatIdle : flatDisabled}
@@ -520,11 +519,11 @@ export const TimelineToolbar = memo(function TimelineToolbar({
               <FrameCorners size={16} aria-hidden="true" />
             </button>
           </Tooltip>
-          <Tooltip label="Fit timeline to width">
+          <Tooltip label={t("timeline.fitWidth")}>
             <button
               type="button"
               onClick={() => setZoomMode("fit")}
-              aria-label="Fit timeline to width"
+              aria-label={t("timeline.fitWidth")}
               aria-pressed={zoomMode === "fit"}
               className={`h-7 px-2 rounded-md text-[11px] font-medium transition-colors ${
                 zoomMode === "fit"
@@ -535,10 +534,10 @@ export const TimelineToolbar = memo(function TimelineToolbar({
               <ArrowsOutLineHorizontal size={16} aria-hidden="true" />
             </button>
           </Tooltip>
-          <Tooltip label="Zoom out">
+          <Tooltip label={t("timeline.zoomOut")}>
             <button
               type="button"
-              aria-label="Zoom out"
+              aria-label={t("timeline.zoomOut")}
               onClick={() => zoomTimelineStep("out")}
               className={flatIdle}
             >
@@ -551,7 +550,7 @@ export const TimelineToolbar = memo(function TimelineToolbar({
             max="100"
             value={timelineZoomPercentToSlider(displayedTimelineZoomPercent, timelineFitPps)}
             title={`${displayedTimelineZoomPercent}%`}
-            aria-label="Timeline zoom"
+            aria-label={t("timeline.zoom")}
             onChange={(e) =>
               setManualZoomPercent(
                 timelineSliderToZoomPercent(Number(e.target.value), timelineFitPps),
@@ -561,10 +560,10 @@ export const TimelineToolbar = memo(function TimelineToolbar({
             // track stays 2px and the thumb 10px, only the pointer box grows.
             className="mx-1 h-6 w-[96px] cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-[2px] [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-neutral-700 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-[10px] [&::-webkit-slider-thumb]:h-[10px] [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-text-0 [&::-webkit-slider-thumb]:-mt-1 [&::-webkit-slider-thumb]:shadow-[0_0_0_2px_#0a0a0a,0_1px_3px_rgba(0,0,0,0.5)] [&::-webkit-slider-thumb]:cursor-grab [&::-webkit-slider-thumb:active]:cursor-grabbing"
           />
-          <Tooltip label="Zoom in">
+          <Tooltip label={t("timeline.zoomIn")}>
             <button
               type="button"
-              aria-label="Zoom in"
+              aria-label={t("timeline.zoomIn")}
               onClick={() => zoomTimelineStep("in")}
               className={flatIdle}
             >
@@ -574,9 +573,9 @@ export const TimelineToolbar = memo(function TimelineToolbar({
           {/* Numeric zoom readout (main-parity): "Fit" in fit mode, N% in manual. */}
           <span
             className="ml-1 w-[38px] text-right font-mono text-[11px] tabular-nums text-neutral-500 select-none"
-            aria-label="Timeline zoom level"
+            aria-label={t("timeline.zoomLevel")}
           >
-            {showsFit ? "Fit" : `${displayedTimelineZoomPercent}%`}
+            {showsFit ? t("timeline.fit") : `${displayedTimelineZoomPercent}%`}
           </span>
         </div>
       </div>

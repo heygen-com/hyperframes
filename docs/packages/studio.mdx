@@ -46,6 +46,51 @@ When you run Studio from the monorepo, its dev server listens on `http://localho
 
 Peer dependencies are React 19, React DOM 19, and Zustand 4 or 5.
 
+## Interface language
+
+The browser editor's header includes a language selector with English, Simplified
+Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, and German. On
+first use, Studio selects the first supported language in your browser preferences.
+Your selection is saved in this browser for future visits. Chinese preferences
+with a Traditional script, including Taiwan, Hong Kong, and Macao, select
+Traditional Chinese.
+
+Language changes apply immediately to the main toolbar, dock panel titles and
+menus, playback controls, timeline toolbar, render settings, and local asset and
+file navigation. Some specialized panels, desktop-app prompts, sharing controls,
+and server diagnostics still use English.
+
+### Set a language in an embedded editor
+
+Wrap Studio components in `StudioI18nProvider` to select their language. Each
+provider owns its language state. Embedded components default to English, and
+the provider's language selector is enabled with `showLanguageSelector`.
+
+```tsx
+import { StudioApp, StudioI18nProvider } from "@hyperframes/studio";
+
+export function Editor() {
+  return (
+    <StudioI18nProvider defaultLocale="ja" showLanguageSelector>
+      <StudioApp />
+    </StudioI18nProvider>
+  );
+}
+```
+
+Hosts can also pass `locale` and `onLocaleChange` to control the choice themselves.
+The browser entry point handles browser detection, local storage, and the page's
+`lang` attribute. Embedded hosts manage those preferences in their own application.
+`STUDIO_LOCALES` exposes the supported values and native-language labels, and
+`StudioLocale` provides the corresponding TypeScript type.
+
+### Add a translation
+
+Studio's message catalogs live in `packages/studio/src/i18n/locales/`. Add a JSON
+catalog with the same keys and named placeholders as `en.ts`, register its
+language and native name in `locale.ts`, and include it in `messages.ts`.
+Run the Studio locale tests to check catalog and placeholder parity.
+
 ## Main exports
 
 ### Complete application

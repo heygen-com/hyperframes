@@ -1,3 +1,5 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
+
 export function isInvalidGifLoop(format: string, value: string): boolean {
   return format === "gif" && !isValidGifLoop(value);
 }
@@ -20,10 +22,11 @@ export function GifLoopInput({
   invalid: boolean;
   onChange: (value: string) => void;
 }) {
+  const { t } = useStudioI18n();
   if (format !== "gif") return null;
   return (
     <label className="flex flex-col gap-1 text-step-10 text-text-4">
-      GIF loop count (0 = forever, max 65535)
+      {t("render.gifLoop")}
       <input
         type="number"
         min={0}
