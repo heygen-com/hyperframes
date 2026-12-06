@@ -88,6 +88,12 @@
       "import": "./src/assets.ts",
       "types": "./src/assets.ts"
     },
+    "./url-path": {
+      "bun": "./src/utils/urlPath.ts",
+      "node": "./dist/urlPath.js",
+      "import": "./src/utils/urlPath.ts",
+      "types": "./src/utils/urlPath.ts"
+    },
     "./css-url-scans": {
       "bun": "./src/cssUrlScans.ts",
       "node": "./dist/cssUrlScans.js",
@@ -254,6 +260,10 @@
       "./asset-paths": {
         "import": "./dist/assets.js",
         "types": "./dist/assets.d.ts"
+      },
+      "./url-path": {
+        "import": "./dist/urlPath.js",
+        "types": "./dist/urlPath.d.ts"
       },
       "./css-url-scans": {
         "import": "./dist/cssUrlScans.js",
