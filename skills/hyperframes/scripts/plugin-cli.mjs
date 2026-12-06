@@ -119,13 +119,24 @@ export function npmFolder(
     throw new Error(
       `${home} belongs to another account or other accounts can write it, so npm will not start there. Run as the owner of a private home folder.`,
     );
-  // npx runs packages from its cache here; npm makes it under the umask, so its own group may write it.
+  if (euid == null) return home;
+  // npx runs packages from these. npm makes them under the umask, so the account's group may write them: that trusts
+  // the group to be the account's own, as it is where umask 002 is the default.
   const cache = join(home, ".npm");
-  const cacheStat = euid != null ? statFolder(cache) : undefined;
-  if (cacheStat && (cacheStat.uid !== euid || (cacheStat.mode & 0o002) !== 0))
-    throw new Error(
-      `${cache} belongs to another account or every account can write it, so npm will not start. Remove it, or make it yours and not writable by others.`,
-    );
+  for (const folder of [cache, join(cache, "_npx"), join(cache, "_cacache")]) {
+    const found = statFolder(folder);
+    if (!found) continue;
+    if (!found.isDirectory())
+      throw new Error(`${folder} is not a folder, so npm will not start. Move it aside and retry.`);
+    if (found.uid !== euid)
+      throw new Error(
+        `${folder} belongs to another account, so npm will not start. Make it yours with: sudo chown -R "$(id -un)" "${cache}"`,
+      );
+    if ((found.mode & 0o002) !== 0)
+      throw new Error(
+        `${folder} can be written by every account, so npm will not start. Close it with: chmod -R o-w "${cache}"`,
+      );
+  }
   return home;
 }
 
