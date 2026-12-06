@@ -511,6 +511,7 @@ function claimsHeld(projectDir: string) {
       if (release) held.push(release);
       return release !== null;
     },
+    hold: (path: string) => void held.push(claim(path)),
     releaseAll: () => held.splice(0).forEach((release) => release()),
   };
 }
@@ -1362,7 +1363,7 @@ async function transcodeToCache(
 ): Promise<string> {
   const claims = claimsHeld(projectDir);
   try {
-    return handOut(await makeCopy(job, projectDir, claims.keep, ...rest));
+    return handOut(await makeCopy(job, projectDir, claims, ...rest));
   } finally {
     claims.releaseAll();
   }
@@ -1371,7 +1372,7 @@ async function transcodeToCache(
 async function makeCopy(
   job: ProxyJob,
   projectDir: string,
-  keep: (path: string) => Promise<boolean>,
+  { keep, hold }: ReturnType<typeof claimsHeld>,
   absoluteSourcePath: string,
   cachePath: string,
   variant: ProxyVariant,
@@ -1442,6 +1443,7 @@ async function makeCopy(
       } while (!release && !(await keep(target)));
       if (!release) return await filed();
       const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(target)}`);
+      hold(target);
       pathsInUse.add(target);
       try {
         await runFfmpeg(

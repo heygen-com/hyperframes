@@ -821,6 +821,40 @@ describe("resolveProxy on a source that changes", () => {
     vi.unstubAllEnvs();
   };
 
+  // fails without the fix: a fresh copy has no hold while its job cleans up, so a sweep then removes it.
+  it("a fresh copy stays held until its job has finished cleaning up", async () => {
+    const gate = { reached: false, release: () => {} };
+    const held = new Promise<void>((resolve) => (gate.release = resolve));
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_MAX_BYTES", "1");
+    try {
+      const env = await loadSweeping((real) => ({
+        rm: (async (...args: Parameters<typeof real.rm>) => {
+          if (basename(String(args[0])).startsWith(".lock-") && !gate.reached) {
+            gate.reached = true;
+            await held;
+          }
+          return real.rm(...args);
+        }) as typeof real.rm,
+      }));
+      const projectDir = tmpProject();
+      const source = join(projectDir, "clip.mov");
+      writeFileSync(source, "clip-bytes");
+
+      const resolving = env.resolveProxy(projectDir, source, "h264");
+      await vi.waitFor(() => expect(env.calls.length).toBe(1));
+      succeed(env.calls[0]!, "fresh-copy");
+      await vi.waitFor(() => expect(gate.reached).toBe(true));
+      pastHandOutHolds();
+      await env.sweepStarted(projectDir);
+      await Promise.all(env.sweeps);
+      gate.release();
+
+      expect(existsSync(await resolving)).toBe(true);
+    } finally {
+      unmockSweeping();
+    }
+  });
+
   // fails without the fix: one request's hand-out cleared every claim on the path, another's still in flight.
   it("one request handing out a cached proxy leaves another request's claim on it", async () => {
     const gate = { proxy: "", claims: 0, holds: [] as Array<() => void> };
