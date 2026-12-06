@@ -1,5 +1,6 @@
 import type { HdrTransfer } from "../utils/hdr.js";
 import type { Fps } from "@hyperframes/core";
+import type { VideoEncoderSettings } from "./videoEncoderSettings.js";
 
 export interface EncoderOptions {
   /** Frame rate as an exact rational; see `Fps` in @hyperframes/core. */
@@ -56,6 +57,7 @@ export interface EncodeResult {
   error?: string;
   /** Stable machine-readable cause for failures safe to retry on a fresh host. */
   failureReason?: "external_interruption";
+  encoder?: VideoEncoderSettings;
 }
 
 export interface MuxResult {

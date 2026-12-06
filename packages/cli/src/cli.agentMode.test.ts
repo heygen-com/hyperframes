@@ -311,6 +311,7 @@ describe("agent-mode contract", () => {
       ["capture https://example.com --local-file page.html", "not both"],
       ["capture not-a-url", "Invalid URL"],
       ["benchmark --runs 0", "Invalid runs"],
+      ["benchmark --runs 2.5", "Invalid runs"],
       ["models bogus", "Unknown: models bogus"],
       ["tts", "Provide text to speak"],
       ["tts hello --speed 9", "Speed must be"],

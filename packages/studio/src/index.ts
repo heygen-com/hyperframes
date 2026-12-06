@@ -48,12 +48,20 @@ export {
   liveTime,
   formatTime,
 } from "./player";
+export {
+  buildTimelineElementsFromClips,
+  clipTreeParentMap,
+  collectSubCompositionDomChildren,
+  syncManifestTimeline,
+} from "./player/hooks/timelineSyncHydration";
+export type { ClipManifestClip } from "./player/lib/playbackTypes";
+export type { DomClipChild } from "./player/store/playerStore";
 export { usePreviewIframeStore } from "./player/store/previewIframeStore";
 export {
   frameStyleValue,
   previewAuthoredStyles,
   previewComputedStylesOfEvery,
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewEditingClient,
   previewFontFaces,
   previewFrameOpaque,

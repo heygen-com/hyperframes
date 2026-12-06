@@ -28,6 +28,8 @@ export default defineConfig([
   // An app's bundler takes the runtime from core, which the player depends on, as a chunk loaded only when needed.
   {
     ...shared,
+    // The load limit alone, without the element: a host reads it without registering the player.
+    entry: [...shared.entry, "src/load-limit.ts"],
     format: ["esm"],
     dts: true,
     clean: true,

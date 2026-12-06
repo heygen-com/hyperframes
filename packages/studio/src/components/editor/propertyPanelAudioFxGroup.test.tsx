@@ -28,9 +28,19 @@ const CHAIN = JSON.stringify({
   nodes: [{ type: "lowpass", id: "n1", params: { frequency: 900, q: 1.2, poles: "2" } }],
 });
 
+const roots: ReturnType<typeof createRoot>[] = [];
+
+/** A root unmounted after the test, so none keeps scheduled work past the test environment's teardown. */
+function trackedRoot(host: HTMLElement): ReturnType<typeof createRoot> {
+  const root = createRoot(host);
+  roots.push(root);
+  return root;
+}
+
 // Each mount appends its tracks to the document; without clearing, a later
 // "only one audio track" case would still find the previous test's sibling.
 afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
   usePlayerStore.setState(usePlayerStore.getInitialState());
 });
@@ -93,7 +103,7 @@ function mount(dataAttributes: Record<string, string>, alone = false, voices = 2
   document.body.append(host);
   const selection = audioSelection(dataAttributes, alone, voices);
   act(() => {
-    createRoot(host).render(
+    trackedRoot(host).render(
       <AudioFxGroup
         element={selection}
         onSetAttributeQuiet={onSetAttributeQuiet}
@@ -124,7 +134,7 @@ function mountGroup(memberStart: number, memberTag: "audio" | "video" = "audio")
     tagName: "hf-audio-group",
   } as unknown as DomEditSelection;
   act(() => {
-    createRoot(host).render(
+    trackedRoot(host).render(
       <AudioFxGroup
         element={selection}
         onSetAttributeQuiet={vi.fn()}
@@ -1388,7 +1398,7 @@ describe("AudioFxGroup carve visibility", () => {
       element: voice,
     } as unknown as DomEditSelection;
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={selection}
           onSetAttributeQuiet={vi.fn()}
@@ -1418,7 +1428,7 @@ describe("AudioFxGroup carve visibility", () => {
       element: bed,
     } as unknown as DomEditSelection;
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={selection}
           onSetAttributeQuiet={vi.fn()}
@@ -1766,7 +1776,7 @@ describe("AudioFxGroup carve by default", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -1834,7 +1844,7 @@ describe("AudioFxGroup carve source list", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             { dataAttributes: bedAttrs, id: "bed", element: bed } as unknown as DomEditSelection
@@ -1912,7 +1922,7 @@ describe("AudioFxGroup carve source list", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -1987,20 +1997,6 @@ describe("AudioFxGroup carve source list", () => {
 });
 
 describe("AudioFxGroup carve targets groups (B6)", () => {
-  // These tests are the only ones in this file whose auto-carve effect makes a
-  // real cross-element write call (`onAutoGroupCarveSources`), which can be a
-  // genuine Promise. None of this file's other `mount*` helpers ever unmount
-  // their React root — harmless everywhere else because their effects only
-  // ever touch a plain `onSetAttributeQuiet` mock, so an orphaned root left
-  // over from an earlier test does nothing observable if it ever re-renders.
-  // Here it can re-fire the auto-group effect against WHATEVER a later test's
-  // fixture put in the (file-global) `document`, calling a long-dead test's
-  // mock — unmounting is what prevents that.
-  const roots: ReturnType<typeof createRoot>[] = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) act(() => root.unmount());
-  });
-
   /** A bed, plus tracks that may carry `data-audio-group`, plus an optional auto-group handler. */
   const mountWith = (
     tracks: { id: string; group?: string; start?: string; duration?: string }[],
@@ -2020,8 +2016,7 @@ describe("AudioFxGroup carve targets groups (B6)", () => {
     const onSetAttributeQuiet = vi.fn();
     const host = document.createElement("div");
     document.body.append(host);
-    const root = createRoot(host);
-    roots.push(root);
+    const root = trackedRoot(host);
     act(() => {
       root.render(
         <AudioFxGroup
@@ -2137,7 +2132,7 @@ describe("AudioFxGroup carve source range", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2201,7 +2196,7 @@ describe("AudioFxGroup carve across tracks", () => {
     document.body.append(host);
     const onSetAttributeQuiet = vi.fn();
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2278,7 +2273,7 @@ describe("AudioFxGroup carve against a deleted voice", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2333,7 +2328,7 @@ describe("AudioFxGroup carve against a deleted voice", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2417,7 +2412,7 @@ describe("AudioFxGroup while the carve is measuring", () => {
       const host = document.createElement("div");
       document.body.append(host);
       await act(async () => {
-        createRoot(host).render(
+        trackedRoot(host).render(
           <AudioFxGroup
             element={
               {

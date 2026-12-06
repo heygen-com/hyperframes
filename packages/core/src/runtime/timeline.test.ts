@@ -495,6 +495,68 @@ describe("collectRuntimeTimelinePayload", () => {
     expect([clip?.start, clip?.duration]).toEqual([2, 4]);
   });
 
+  it("places a follower after a start-less nested image in either DOM order, including under an in-point host", () => {
+    const check = (innerHtml: string, expectedPhoto: [number, number], expectedAfter: number) => {
+      document.body.innerHTML = innerHtml;
+      const clips = collectRuntimeTimelinePayload(defaultParams).clips;
+      const photo = clips.find((c) => c.id === "photo");
+      const after = clips.find((c) => c.id === "after");
+      expect([photo?.start, photo?.duration]).toEqual(expectedPhoto);
+      expect(after?.start).toBe(expectedAfter);
+    };
+
+    const endOnlyPhoto = '<img id="photo" src="a.png" data-end="9" data-track-index="0" />';
+    const durationPhoto = '<img id="photo" src="a.png" data-duration="3" data-track-index="0" />';
+    const follower = '<div id="after" data-start="photo" data-duration="2"></div>';
+
+    // End-only nested image (5..9s): follower starts at 9s and runtime window stays visible at 6s in either DOM order.
+    for (const ordered of [`${endOnlyPhoto}${follower}`, `${follower}${endOnlyPhoto}`]) {
+      check(
+        `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="scene" data-start="5" data-duration="10">${ordered}</div></div>`,
+        [5, 4],
+        9,
+      );
+      const photo = document.getElementById("photo")!;
+      const resolver = createRuntimeStartTimeResolver({});
+      expect(runtimeElementWindow(photo, { timelineRegistry: {}, resolver })).toEqual({
+        start: 5,
+        end: 9,
+      });
+      expect(
+        isRuntimeElementVisibleAt(photo, {
+          currentTime: 6,
+          compositionDuration: 20,
+          canonicalFps: 30,
+          timelineRegistry: {},
+          resolver,
+        }),
+      ).toBe(true);
+    }
+
+    // Duration-only nested image under a host with a 1s in-point (5..8s): follower starts at 8s in either DOM order.
+    check(
+      `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="scene" data-start="5" data-duration="10" data-playback-start="1">${durationPhoto}${follower}</div></div>`,
+      [5, 3],
+      8,
+    );
+    check(
+      `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="scene" data-start="5" data-duration="10" data-playback-start="1">${follower}${durationPhoto}</div></div>`,
+      [5, 3],
+      8,
+    );
+
+    // The outer in-point puts the inner composition below 0. The timeline clamps its fallback to 0,
+    // so the photo spans 2..5s and the follower starts at 5s.
+    const longPhoto = '<img id="photo" src="a.png" data-duration="5" data-track-index="0" />';
+    for (const ordered of [`${longPhoto}${follower}`, `${follower}${longPhoto}`]) {
+      check(
+        `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="outer" data-start="2" data-duration="10" data-playback-start="5"><div data-composition-id="inner" data-start="1" data-duration="10">${ordered}</div></div></div>`,
+        [2, 3],
+        5,
+      );
+    }
+  });
+
   it("identifies composition clips", () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "main");

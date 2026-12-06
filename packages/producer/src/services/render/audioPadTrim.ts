@@ -31,6 +31,7 @@ import {
   ManagedChildProcess,
   removeScratch,
   renameWithRetry,
+  retrySpawnWhileLocked,
   runFfmpeg,
   trackChildProcess,
   type AudioMetadata,
@@ -83,6 +84,8 @@ export interface PadTrimAudioInput {
   outputPath: string;
   /** The PCM `audioPath` was encoded from: a pad, trim or peak correction encodes it instead of decoding the AAC. */
   sourcePath?: string;
+  /** True when `audioPath`'s `0:a:0` stream already passed peak guarding; skips copy re-probe. */
+  inputPeakVerified?: boolean;
   signal?: AbortSignal;
   /** Deadline for each ffmpeg process; defaults to the engine's `ffmpegProcessTimeout`. */
   timeoutMs?: number;
@@ -165,13 +168,20 @@ export function buildPadTrimAudioPlan(
   outputPath: string,
   sourceDurationSeconds: number,
   targetDurationSeconds: number,
+  options?: { mapFirstAudioStream?: boolean },
 ): PadTrimAudioPlan {
   const delta = targetDurationSeconds - sourceDurationSeconds;
   const targetSec = formatSeconds(targetDurationSeconds);
   if (Math.abs(delta) < AUDIO_DURATION_TOLERANCE_SECONDS) {
+    const mapArgs = options?.mapFirstAudioStream ? ["-map", "0:a:0"] : [];
     return {
       operation: "copy",
-      steps: [{ kind: "copy", args: ["-i", audioPath, "-c:a", "copy", "-y", outputPath] }],
+      steps: [
+        {
+          kind: "copy",
+          args: ["-i", audioPath, ...mapArgs, "-c:a", "copy", "-y", outputPath],
+        },
+      ],
       cleanupPaths: [],
     };
   }
@@ -314,6 +324,7 @@ export async function padOrTrimAudioToVideoFrameCount(
     input.outputPath,
     audioInfo.durationSeconds,
     targetDurationSeconds,
+    { mapFirstAudioStream: input.inputPeakVerified === true },
   );
 
   try {
@@ -355,7 +366,7 @@ export async function padOrTrimAudioToVideoFrameCount(
   }
 
   let loweredDb = 0;
-  if (probeTruePeak) {
+  if (probeTruePeak && !(plan.operation === "copy" && input.inputPeakVerified)) {
     const correction = await enforceAacTruePeak({
       audioPath: input.outputPath,
       sourcePath: input.sourcePath,
@@ -389,12 +400,14 @@ export async function padOrTrimAudioToVideoFrameCount(
 
 /**
  * The true-peak half of {@link padOrTrimAudioToVideoFrameCount}, for AAC already encoded at its
- * exact length: measures once and re-encodes only when the peak is over the ceiling.
+ * exact length: measures unless `initialTruePeakDbfs` is given, and re-encodes only if over ceiling.
  */
 export async function constrainAacTruePeak(input: {
   audioPath: string;
   /** The PCM `audioPath` was encoded from: a correction re-encodes it instead of decoding the AAC. */
   sourcePath?: string;
+  /** True peak of the exact file at `audioPath`, from `measureTruePeakDbfs`. */
+  initialTruePeakDbfs?: number;
   targetDurationSeconds: number;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -412,6 +425,7 @@ export async function constrainAacTruePeak(input: {
   return enforceAacTruePeak({
     audioPath: input.audioPath,
     sourcePath: input.sourcePath,
+    initialTruePeakDbfs: input.initialTruePeakDbfs,
     targetDurationSeconds: input.targetDurationSeconds,
     signal: input.signal,
     probeTruePeak:
@@ -439,6 +453,7 @@ type SourceRewriter = (
 interface EnforceAacTruePeakInput {
   audioPath: string;
   sourcePath?: string;
+  initialTruePeakDbfs?: number;
   targetDurationSeconds: number;
   signal?: AbortSignal;
   probeTruePeak: (audioPath: string, signal?: AbortSignal) => Promise<number>;
@@ -473,6 +488,12 @@ async function enforceAacTruePeak(input: EnforceAacTruePeakInput): Promise<{
   loweredDb?: number;
   sourceStale?: true;
 }> {
+  if (
+    input.initialTruePeakDbfs !== undefined &&
+    input.initialTruePeakDbfs <= AAC_DELIVERY_TRUE_PEAK_DBFS
+  ) {
+    return { success: true };
+  }
   let scratchDir: string | undefined;
   try {
     scratchDir = createStagingDir(dirname(input.audioPath), ".true-peak-");
@@ -482,7 +503,10 @@ async function enforceAacTruePeak(input: EnforceAacTruePeakInput): Promise<{
     let sourcePeakDbfs: number | undefined;
     let measuredPath = input.audioPath;
     for (let pass = 0; pass <= MAX_TRUE_PEAK_CORRECTION_PASSES; pass += 1) {
-      const truePeakDbfs = await input.probeTruePeak(measuredPath, input.signal);
+      const truePeakDbfs =
+        pass === 0 && input.initialTruePeakDbfs !== undefined
+          ? input.initialTruePeakDbfs
+          : await input.probeTruePeak(measuredPath, input.signal);
       measurements.push(
         `pass ${pass}: ${truePeakDbfs.toFixed(3)} dBFS at ${attenuationDb.toFixed(3)} dB attenuation`,
       );
@@ -693,7 +717,11 @@ function toStepResult(result: RunFfmpegResult, timeoutMs: number): StepResult {
 
 // ── ffprobe JSON runner (shared between fast/slow video probe paths) ─────
 
-export async function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+export function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+  return retrySpawnWhileLocked(getFfprobeBinary(), () => runFfprobeJsonOnce<T>(args, signal));
+}
+
+async function runFfprobeJsonOnce<T>(args: string[], signal?: AbortSignal): Promise<T> {
   // Callers bake the input path into `args` (terminated with "--"), so this
   // helper cannot add the terminator itself — assert they did rather than
   // let a dash-prefixed path silently reach ffprobe as an option.

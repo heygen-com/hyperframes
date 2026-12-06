@@ -119,8 +119,31 @@ export function npmFolder(
     throw new Error(
       `${home} belongs to another account or other accounts can write it, so npm will not start there. Run as the owner of a private home folder.`,
     );
+  if (euid == null) return home;
+  // npx runs packages from these. npm makes them under the umask, so the account's group may write them: that trusts
+  // the group to be the account's own, as it is where umask 002 is the default.
+  const cache = join(home, ".npm");
+  for (const folder of [cache, join(cache, "_npx"), join(cache, "_cacache")]) {
+    const found = statFolder(folder);
+    if (!found) continue;
+    if (!found.isDirectory())
+      throw new Error(`${folder} is not a folder, so npm will not start. Move it aside and retry.`);
+    if (found.uid !== euid)
+      throw new Error(
+        `${folder} belongs to another account, so npm will not start. Make it yours with: sudo chown -R "$(id -un)" "${cache}"`,
+      );
+    if ((found.mode & 0o002) !== 0)
+      throw new Error(
+        `${folder} can be written by every account, so npm will not start. Close it with: chmod -R o-w "${cache}"`,
+      );
+  }
   return home;
 }
+
+// npm takes settings from npm_config_* (any case) over the folder it starts in, and `npm run` exports a
+// project's .npmrc that way, so none reach the child.
+const withoutNpmConfig = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_/i.test(name)));
 
 export function invocation(
   args,
@@ -149,13 +172,13 @@ export function invocation(
     );
   const childEnv = version
     ? {
-        ...env,
+        ...withoutNpmConfig(env),
         HYPERFRAMES_SKIP_SKILLS: "1",
         HYPERFRAMES_SKILL_PKG_VERSION: version,
         HYPERFRAMES_PLUGIN_VERSION: version,
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       }
-    : { ...env };
+    : withoutNpmConfig(env);
   if (args[0] === "--script") {
     if (!args[1]) throw new Error("--script requires a Node script path.");
     // Helpers that call the CLI run it through this launcher, never a `hyperframes` from the project.

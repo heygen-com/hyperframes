@@ -61,6 +61,10 @@ const DEFAULT_MEMORY_MB = 10240;
 const DEFAULT_TIMEOUT_SEC = 900;
 const DEFAULT_CHROME_SOURCE = "sparticuz";
 const DEFAULT_ALARM_THRESHOLD = 1000;
+// producer's CHUNK_RECORD_VERSION, pinned by a test: the stack never loads producer at runtime.
+const CHUNK_RECORD_VERSION_READ = 2;
+const VIDEO_WORKER_OUTDATED_CAUSE =
+  "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release.";
 
 function zipChromeSource(
   source: NonNullable<HyperframesRenderStackProps["chromeSource"]>,
@@ -233,6 +237,9 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_HASH_MISMATCH",
       "S3_URI_NOT_ALLOWED",
       "BROWSER_GPU_NOT_SOFTWARE",
+      "COMPOSITION_SETUP_REJECTED",
+      "RENDER_BLOCKED",
+      "COMPOSITION_SCRIPT_FAILED",
       "FONT_FETCH_FAILED",
       "PLAN_PROTOCOL_UNSUPPORTED",
       "PlanProtocolUnsupportedError",
@@ -247,12 +254,16 @@ export class HyperframesRenderStack extends Construct {
       "CHUNK_EXCEEDS_WORKER_TIMEOUT",
       "ChromeBinaryUnavailableError",
       "SITE_MANIFEST_INVALID",
+      "S3_KEY_TOO_LONG",
     ];
     const NON_RETRYABLE_CHUNK = [
       "FFMPEG_VERSION_MISMATCH",
       "PLAN_HASH_MISMATCH",
       "S3_URI_NOT_ALLOWED",
       "BROWSER_GPU_NOT_SOFTWARE",
+      "COMPOSITION_SETUP_REJECTED",
+      "RENDER_BLOCKED",
+      "COMPOSITION_SCRIPT_FAILED",
       "PLAN_PROTOCOL_UNSUPPORTED",
       "PlanProtocolUnsupportedError",
       "PLAN_V2_INTEGRITY_UNRECOVERABLE",
@@ -261,6 +272,7 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
       "ChromeBinaryUnavailableError",
       "ImageMissingFromFrameError",
+      "CHUNK_RESULTS_MISMATCH",
     ];
     const NON_RETRYABLE_ASSEMBLE = [
       "FFMPEG_VERSION_MISMATCH",
@@ -272,6 +284,9 @@ export class HyperframesRenderStack extends Construct {
       "PlanV2IntegrityError",
       "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED",
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
+      "MixedCaptureModesError",
+      "CHUNK_RESULTS_MISMATCH",
+      "WORKFLOW_OUTDATED",
       "ChromeBinaryUnavailableError",
     ];
 
@@ -340,13 +355,7 @@ export class HyperframesRenderStack extends Construct {
         "ChunkOutputS3Prefix.$": "$.ChunkOutputS3Prefix",
         "Format.$": "$.Format",
       }),
-      resultSelector: {
-        "ChunkS3Uri.$": "$.Payload.ChunkS3Uri",
-        "ChunkIndex.$": "$.Payload.ChunkIndex",
-        "Sha256.$": "$.Payload.Sha256",
-        "FramesEncoded.$": "$.Payload.FramesEncoded",
-        "DurationMs.$": "$.Payload.DurationMs",
-      },
+      resultSelector: { "Payload.$": "$.Payload" },
     });
     renderChunkV2Task.addRetry({ errors: NON_RETRYABLE_CHUNK, maxAttempts: 0 });
     renderChunkV2Task.addRetry(THROTTLED_RETRY);
@@ -373,7 +382,39 @@ export class HyperframesRenderStack extends Construct {
       maxConcurrencyPath: "$.Plan.MaxChunkConcurrency",
       resultPath: "$.Chunks",
     });
-    renderChunksV2.itemProcessor(renderChunkV2Task);
+    // A rollback or a mid-run deploy can serve a chunk from another build than the one checked before the plan.
+    const recordIsCurrent = sfn.Condition.and(
+      sfn.Condition.isPresent("$.Payload.ChunkRecordVersion"),
+      sfn.Condition.numberEquals("$.Payload.ChunkRecordVersion", CHUNK_RECORD_VERSION_READ),
+    );
+    const chunkRecordCurrent = new sfn.Choice(this, "ChunkRecordCurrent")
+      .when(
+        sfn.Condition.and(recordIsCurrent, sfn.Condition.isPresent("$.Payload.CaptureMode")),
+        new sfn.Pass(this, "ChunkRecord", {
+          parameters: {
+            "ChunkIndex.$": "$.Payload.ChunkIndex",
+            "Attempt.$": "$.Payload.Attempt",
+            "CaptureMode.$": "$.Payload.CaptureMode",
+            "FramesEncoded.$": "$.Payload.FramesEncoded",
+            "DurationMs.$": "$.Payload.DurationMs",
+            "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
+          },
+        }),
+      )
+      .when(
+        recordIsCurrent,
+        new sfn.Fail(this, "ChunkRecordWithoutMode", {
+          error: "CHUNK_RESULTS_MISMATCH",
+          cause: "A current chunk record names no capture mode, so its chunk can't be joined.",
+        }),
+      )
+      .otherwise(
+        new sfn.Fail(this, "ChunkWorkerOutdated", {
+          error: "VIDEO_WORKER_OUTDATED",
+          cause: VIDEO_WORKER_OUTDATED_CAUSE,
+        }),
+      );
+    renderChunksV2.itemProcessor(renderChunkV2Task.next(chunkRecordCurrent));
 
     const assembleV2 = new tasks.LambdaInvoke(this, "AssembleV2", {
       lambdaFunction: this.renderFunction,
@@ -383,7 +424,8 @@ export class HyperframesRenderStack extends Construct {
         "PlanV2ManifestS3Uri.$": "$.Plan.PlanV2ManifestS3Uri",
         "PlanV2ArtifactS3Prefix.$": "$.Plan.PlanV2ArtifactS3Prefix",
         "PlanHash.$": "$.Plan.PlanHash",
-        "ChunkS3Uris.$": "$.Render.Chunks[*].ChunkS3Uri",
+        "ChunkResults.$": "$.Render.Chunks",
+        "ChunkOutputS3Prefix.$": "$.PlanOutputS3Prefix",
         "AudioS3Uri.$": "$.Render.Audio.AudioS3Uri",
         "OutputS3Uri.$": "$.OutputS3Uri",
         "Format.$": "$.Plan.Format",
@@ -454,13 +496,44 @@ export class HyperframesRenderStack extends Construct {
       error: "PLAN_PROTOCOL_UNSUPPORTED",
       cause: 'PlanProtocol must be "v2" or absent (defaults to v2).',
     });
+    // An older worker's chunk records fail the map after its uploads, so its version is checked first.
+    const checkVideoWorker = new tasks.LambdaInvoke(this, "CheckVideoWorker", {
+      lambdaFunction: this.renderFunction,
+      payload: sfn.TaskInput.fromObject({ Action: "warm" }),
+      resultSelector: { "Payload.$": "$.Payload" },
+      resultPath: "$.VideoWorker",
+    });
+    checkVideoWorker.addRetry(THROTTLED_RETRY);
+    checkVideoWorker.addRetry({
+      errors: ["States.ALL"],
+      interval: Duration.seconds(2),
+      maxAttempts: 4,
+    });
+    const videoWorkerOutdated = new sfn.Fail(this, "VideoWorkerOutdated", {
+      error: "VIDEO_WORKER_OUTDATED",
+      cause: VIDEO_WORKER_OUTDATED_CAUSE,
+    });
+    checkVideoWorker.next(
+      new sfn.Choice(this, "VideoWorkerCurrent")
+        .when(
+          sfn.Condition.and(
+            sfn.Condition.isPresent("$.VideoWorker.Payload.ChunkRecordVersion"),
+            sfn.Condition.numberEquals(
+              "$.VideoWorker.Payload.ChunkRecordVersion",
+              CHUNK_RECORD_VERSION_READ,
+            ),
+          ),
+          planV2,
+        )
+        .otherwise(videoWorkerOutdated),
+    );
     // A comparison on a missing path is a States.Runtime error, not a non-match, so an omitted
     // PlanProtocol has to be caught before the stringEquals rule.
     return new sfn.Choice(this, "SelectPlanProtocol")
-      .when(sfn.Condition.isNotPresent("$.PlanProtocol"), planV2)
-      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v2"), planV2)
+      .when(sfn.Condition.isNotPresent("$.PlanProtocol"), checkVideoWorker)
+      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v2"), checkVideoWorker)
       .when(sfn.Condition.isPresent("$.PlanProtocol"), unsupportedPlanProtocol)
-      .otherwise(planV2);
+      .otherwise(checkVideoWorker);
   }
 }
 

@@ -17,6 +17,7 @@
  */
 
 import type {
+  ChunkReceiptFields,
   DistributedFormat,
   SerializableDistributedRenderConfig,
 } from "@hyperframes/producer/distributed";
@@ -102,8 +103,8 @@ export type RenderChunkV2Event = RenderChunkEvent;
 /** Activity C: fetch planDir + all chunks + audio, assemble, upload final. */
 export interface AssembleEvent {
   Action: "assemble";
-  /** S3 URIs of every chunk, ordered by chunk index. Length must equal `chunkCount`. */
-  ChunkS3Uris: string[];
+  /** S3 URIs of every chunk in chunk order; when sent, they must match the objects `ChunkResults` name. */
+  ChunkS3Uris?: string[];
   /** S3 URI of the planDir's audio artifact if the composition has audio; `null` otherwise. */
   AudioS3Uri: string | null;
   /** Final output S3 URI (`s3://bucket/key.mp4`). */
@@ -120,6 +121,8 @@ export interface AssembleEvent {
    * unset preserves current `-c copy` behavior.
    */
   Cfr?: boolean;
+  ChunkResults: ChunkReceipt[];
+  ChunkOutputS3Prefix?: string;
   PlanProtocol?: "v2";
   PlanV2ManifestS3Uri: string;
   PlanV2ArtifactS3Prefix: string;
@@ -165,15 +168,19 @@ export interface AudioLambdaResult {
   DurationMs: number;
 }
 
+/** A current chunk's receipt: `renderChunk` returns one and assemble takes them back in `ChunkResults`. */
+export interface ChunkReceipt extends ChunkReceiptFields {
+  ChunkS3Uri?: string;
+}
+
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes per §2.4. */
-export interface RenderChunkLambdaResult {
+export interface RenderChunkLambdaResult extends ChunkReceipt {
   Action: "renderChunk";
   ChunkS3Uri: string;
   ChunkIndex: number;
   Sha256: string;
   FramesEncoded: number;
-  /** Effective engine mode after browser probing. Emitted by current handlers. */
-  CaptureMode?: "beginframe" | "screenshot" | "drawelement";
+  Attempt: string;
   DurationMs: number;
 }
 
@@ -188,6 +195,7 @@ export interface AssembleLambdaResult {
 
 export interface WarmLambdaResult {
   Action: "warm";
+  ChunkRecordVersion: number;
 }
 
 export interface StitchPartsLambdaResult {
