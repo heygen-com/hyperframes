@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";

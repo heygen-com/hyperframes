@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication complexity
+// fallow-ignore-file complexity
 /**
  * Unit tests for `services/distributed/renderChunk.ts`.
  *

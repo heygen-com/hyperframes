@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { parseHTML } from "linkedom";
 import postcss from "postcss";
 import { describe, expect, it } from "vitest";
