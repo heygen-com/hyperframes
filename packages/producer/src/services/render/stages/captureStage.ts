@@ -257,22 +257,73 @@ export function diskCaptureRemedy(
   }
 }
 
+/**
+ * The disk projection proved the disk plan cannot fit. A distinct type —
+ * not a message regex — so the orchestrator can recognise it through the
+ * CaptureStageError wrap and degrade to streaming instead of failing the
+ * render. The `diskCaptureShortfall` discriminant is read structurally so
+ * detection survives duplicated module instances across package boundaries
+ * (same reason as DrawElementVerificationError's `deVerificationFailure`).
+ */
+export class DiskCaptureShortfallError extends Error {
+  readonly basis: "estimate" | "measured";
+  readonly needBytes: number;
+  readonly freeBytes: number;
+  readonly framesDir: string;
+
+  constructor(
+    needBytes: number,
+    freeBytes: number,
+    framesDir: string,
+    basis: "estimate" | "measured",
+    remedy: string,
+  ) {
+    const basisNote =
+      basis === "measured"
+        ? ` (measured from the first ${DISK_PROJECTION_SAMPLE_FRAMES} frames)`
+        : "";
+    super(
+      `Disk capture may need ~${(needBytes / 1e6).toFixed(1)} MB of temporary frame storage${basisNote}, ` +
+        `but only ${(freeBytes / 1e6).toFixed(1)} MB is free at ${framesDir}. ` +
+        `Disk capture stores every frame as an image file (JPEG, or PNG for alpha). ${remedy}`,
+    );
+    this.name = "DiskCaptureShortfallError";
+    this.basis = basis;
+    this.needBytes = needBytes;
+    this.freeBytes = freeBytes;
+    this.framesDir = framesDir;
+    (this as unknown as { diskCaptureShortfall: boolean }).diskCaptureShortfall = true;
+  }
+}
+
 export function diskCaptureShortfallError(
   needBytes: number,
   freeBytes: number,
   framesDir: string,
   basis: "estimate" | "measured",
   remedy: string,
-): Error {
-  const basisNote =
-    basis === "measured"
-      ? ` (measured from the first ${DISK_PROJECTION_SAMPLE_FRAMES} frames)`
-      : "";
-  return new Error(
-    `Disk capture may need ~${(needBytes / 1e6).toFixed(1)} MB of temporary frame storage${basisNote}, ` +
-      `but only ${(freeBytes / 1e6).toFixed(1)} MB is free at ${framesDir}. ` +
-      `Disk capture stores every frame as an image file (JPEG, or PNG for alpha). ${remedy}`,
-  );
+): DiskCaptureShortfallError {
+  return new DiskCaptureShortfallError(needBytes, freeBytes, framesDir, basis, remedy);
+}
+
+/**
+ * True when the error — or anything in its cause chain — is a *measured*
+ * disk shortfall: the projection after the first 10 frames proved the
+ * remainder will not fit. An estimate-basis shortfall (the up-front guess
+ * main no longer enforces) does not qualify: it never proves the render
+ * cannot finish on disk.
+ */
+export function isMeasuredDiskShortfallError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+    const record = current as {
+      diskCaptureShortfall?: boolean;
+      basis?: "estimate" | "measured";
+    };
+    if (record.diskCaptureShortfall === true && record.basis === "measured") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 /** Frame bytes written so far: the merged frames dir plus every capture attempt's worker dirs. */
