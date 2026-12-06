@@ -211,6 +211,7 @@ import {
   startRenderEtaGuard,
 } from "./render/renderEtaGuard.js";
 import { checkPageNeverReady } from "./render/pageNeverReady.js";
+import { liftWrappedRenderErrorCode } from "./safeRenderErrorCode.js";
 import { resolveSegmentFrames } from "./render/segmentPlan.js";
 import { extractAllDeferredFrames } from "./render/deferredVideoFrames.js";
 import { measureLocalShownBoxes, oversizedVideos } from "./render/videoShownBoxes.js";
@@ -6330,9 +6331,11 @@ async function executeRenderPipeline(input: {
     });
     const escapedRejection =
       executionSignal.reason instanceof EscapedRejectionError ? executionSignal.reason : undefined;
-    const error = surfaceScriptFailure(
-      tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
-      job,
+    const error = liftWrappedRenderErrorCode(
+      surfaceScriptFailure(
+        tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
+        job,
+      ),
     );
     if (
       !tooSlowError &&

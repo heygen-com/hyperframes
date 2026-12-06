@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { CaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, PageNotReadyError } from "@hyperframes/engine";
 import { getCaptureStageBrowserConsole, wrapCaptureStageError } from "./captureStageError.js";
-import { extractSafeRenderErrorCode, settleSetupRejectedCode } from "../safeRenderErrorCode.js";
+import {
+  extractSafeRenderErrorCode,
+  liftWrappedRenderErrorCode,
+  settleSetupRejectedCode,
+} from "../safeRenderErrorCode.js";
 
 describe("settleSetupRejectedCode on a capture stage error", () => {
   const CODE = "COMPOSITION_SETUP_REJECTED";
@@ -39,6 +43,58 @@ describe("settleSetupRejectedCode on a capture stage error", () => {
     expect(extractSafeRenderErrorCode(settleSetupRejectedCode(own, false))).toBe(
       "PAGE_NEVER_READY",
     );
+  });
+});
+
+describe("a font or picture that did not settle, under a capture stage error", () => {
+  const CODE = "PAGE_ASSET_NOT_READY";
+  const fromAWorkerInThePool = (cause: Error) =>
+    new CaptureFailure({
+      kind: "io",
+      message: "[Parallel] Capture failed",
+      cause: new CaptureFailure({ kind: "io", message: "worker 0 failed", cause }),
+    });
+  const wrapped = (what: "font" | "picture") =>
+    wrapCaptureStageError(fromAWorkerInThePool(new PageNotReadyError(what, "a.woff2")), []);
+
+  it.each(["font", "picture"] as const)("has no code on the wrap of a %s by itself", (what) => {
+    expect(extractSafeRenderErrorCode(wrapped(what))).toBeUndefined();
+  });
+
+  it.each(["font", "picture"] as const)("gets its code put on the wrap of a %s", (what) => {
+    expect(extractSafeRenderErrorCode(liftWrappedRenderErrorCode(wrapped(what)))).toBe(CODE);
+  });
+
+  it.each([
+    ["nothing set the composition up before", false],
+    ["an earlier session set it up", true],
+  ])("gets its code where a split plan or chunk settles its failure, when %s", (_name, earlier) => {
+    expect(extractSafeRenderErrorCode(settleSetupRejectedCode(wrapped("font"), earlier))).toBe(
+      CODE,
+    );
+  });
+
+  it("leaves a wrap that has its own code as it is", () => {
+    const own = Object.assign(new Error("own", { cause: new PageNotReadyError("font") }), {
+      code: "PAGE_NEVER_READY",
+    });
+    expect(extractSafeRenderErrorCode(liftWrappedRenderErrorCode(own))).toBe("PAGE_NEVER_READY");
+  });
+
+  it("does not put a rejected setup's code on the wrap: that one needs to know what ran before", () => {
+    const rejected = Object.assign(new Error("setup rejected"), {
+      code: "COMPOSITION_SETUP_REJECTED",
+    });
+    const lifted = liftWrappedRenderErrorCode(
+      wrapCaptureStageError(fromAWorkerInThePool(rejected), []),
+    );
+    expect(extractSafeRenderErrorCode(lifted)).toBeUndefined();
+  });
+
+  it("looks no deeper than five causes", () => {
+    let deep: Error = new PageNotReadyError("font");
+    for (let wraps = 0; wraps < 6; wraps++) deep = new Error("wrap", { cause: deep });
+    expect(extractSafeRenderErrorCode(liftWrappedRenderErrorCode(deep))).toBeUndefined();
   });
 });
 
