@@ -234,8 +234,8 @@ interface EvictOptions {
 
 /**
  * Opportunistically bounds a project's transparent-proxy cache, at most one
- * sweep at a time, all of it asynchronous after the rate-limit check. Files go
- * one at a time, each after a last check, and never once `protectedPaths` holds them.
+ * sweep at a time. The folder is read asynchronously; files go one per turn, each
+ * checked and removed in one synchronous step, and never once `protectedPaths` holds them.
  * Errors reject so callers can warn without failing a preview.
  */
 export async function cleanupProxyCache(
