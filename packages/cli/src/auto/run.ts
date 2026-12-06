@@ -9,6 +9,7 @@ import {
   CUTOUT_WAIT_MS,
   inTime,
   lateReason,
+  openingIfSeen,
   withoutCutouts,
 } from "./cutoutWait.js";
 import type { Json } from "./json.js";
@@ -113,7 +114,8 @@ async function runSteps(
     await work.write(name, given);
     return work.file(name);
   };
-  const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus, options.mailbox ?? null);
+  const clip = await work.clip();
+  const cutouts = new Cutouts(clip, work.dir, work.onStatus, options.mailbox ?? null);
   const pick: Pick = afterPick(
     (ask, every) =>
       asked(
@@ -128,7 +130,7 @@ async function runSteps(
         },
         ASK_WITHIN_MS.other,
       ),
-    () => void cutouts.opening().catch(() => undefined),
+    () => void openingIfSeen(cutouts, work.motion(), clip).catch(() => undefined),
   );
 
   work.words().catch(() => undefined);
