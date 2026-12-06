@@ -1,4 +1,46 @@
 import type { ForwardedRef } from "react";
+import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
+import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
+import type { DocumentTicket } from "../lib/frameToken";
+import { expectPreviewDocument } from "../lib/previewChannel";
+
+export const DEFAULT_PREVIEW_ERROR = "The composition preview did not become ready.";
+export type PreviewFailure = { message: string; cause?: string };
+export const READY_TIMED_OUT: PreviewFailure = {
+  message: DEFAULT_PREVIEW_ERROR,
+  cause: READY_TIMEOUT_CAUSE,
+};
+
+export const playerModuleFailure = (err: unknown): PreviewFailure => ({
+  message: DEFAULT_PREVIEW_ERROR,
+  cause: String(err),
+});
+
+/** Times out at the load limit the player put on its `ready`, past which the player times nothing. */
+export function timeoutAtLoadLimit(event: Event, expire: () => void) {
+  const limit: unknown = event instanceof CustomEvent ? event.detail?.loadLimitMs : null;
+  return typeof limit === "number" ? setTimeout(expire, limit) : undefined;
+}
+
+export function withRetryParam(src: string, attempt: number): string {
+  const retryUrl = new URL(src, window.location.origin);
+  retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
+  return retryUrl.pathname + retryUrl.search;
+}
+
+export function previewPath(previewSource: string): string {
+  const url = new URL(previewSource, window.location.origin);
+  applyPreviewVariablesToUrl(url);
+  return url.pathname + url.search;
+}
+
+export function expectTicketedPage(
+  iframe: HTMLIFrameElement,
+  sealed: boolean,
+  ticket: DocumentTicket | null,
+): void {
+  if (sealed) expectPreviewDocument(iframe, ticket?.secret ?? null);
+}
 
 export function handFrameToRef(ref: ForwardedRef<HTMLIFrameElement>, iframe: HTMLIFrameElement) {
   if (typeof ref === "function") ref(iframe);
@@ -20,31 +62,4 @@ export function hideWhileLoading(player: HTMLElement, hidden: boolean) {
   player.style.visibility = hidden ? "hidden" : "";
   player.style.position = hidden ? "absolute" : "";
   player.style.inset = hidden ? "0" : "";
-}
-
-/** A primed frame token found stale, or never confirmed: the preview loads again under the current one. */
-export function staleTokenSwap(canceled: () => boolean) {
-  let loadInFreshPlayer: ((src: string) => void) | null = null;
-  let fresher: string | null = null;
-  let retries = 0;
-  return {
-    onStale(fresh: string) {
-      if (canceled() || retries > 0) return;
-      fresher = fresh;
-      loadInFreshPlayer?.(fresh);
-    },
-    src: (primed: string) => fresher ?? primed,
-    show(load: (src: string) => void) {
-      loadInFreshPlayer = load;
-    },
-    retry(primed: string, load: (src: string) => void, askAgain?: () => Promise<string>) {
-      const attempt = ++retries;
-      if (!askAgain) return load(fresher ?? primed);
-      void askAgain().then((current) => {
-        if (canceled() || attempt !== retries) return;
-        fresher = current;
-        load(current);
-      });
-    },
-  };
 }
