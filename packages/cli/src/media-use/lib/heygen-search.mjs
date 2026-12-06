@@ -1,6 +1,31 @@
 import { execFileSync } from "node:child_process";
+import {
+  heygenAuthHeaders,
+  heygenCredential,
+  searchSounds,
+} from "../../audio/scripts/lib/heygen.mjs";
 import { HEYGEN_CLIENT_SOURCE_ARGV, reportHeygenFailure } from "./heygen-cli.mjs";
-import { terminalLines } from "./terminal-text.mjs";
+import { terminalLines, terminalText } from "./terminal-text.mjs";
+
+/** HeyGen's sound catalog (music, sound effects): the HyperFrames sign-in calls it directly, as the audio engine does;
+ * the heygen CLI is only the fallback, for no sign-in or a call that failed. */
+export async function heygenSounds(query, { type, limit = 5, minScore, onEmpty } = {}) {
+  if (heygenCredential()?.headers) {
+    try {
+      const data = await searchSounds(query, type, heygenAuthHeaders(), { limit, minScore });
+      if (data.length > 0) return data;
+      onEmpty?.();
+      return null;
+    } catch (err) {
+      console.error(
+        terminalText(
+          `media-use: HeyGen sound search with your sign-in failed (${err.message}); trying the heygen CLI`,
+        ),
+      );
+    }
+  }
+  return heygenSearch("audio sounds list", query, { type, limit, minScore, onEmpty });
+}
 
 export function heygenSearch(subcommand, query, { type, limit = 5, minScore, onEmpty } = {}) {
   // execFileSync with an argv array (no shell), so query/type/etc. are passed as
