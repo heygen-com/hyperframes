@@ -163,7 +163,11 @@ const envFileStates = new Map();
 function untrustedOrigin(name) {
   const dir = projectKeyDir(name);
   if (dir === undefined) return null;
-  const atOrAboveOnly = projectEnvValues.get(name)?.parent === true;
+  return envFileOrigin(dir, projectEnvValues.get(name)?.parent === true);
+}
+
+// How the .env in `dir` is not the person's own, as untrustedOrigin says it; null when it is theirs.
+function envFileOrigin(dir, atOrAboveOnly) {
   const id = `${dir}\0${atOrAboveOnly}`;
   if (!envFileStates.has(id))
     envFileStates.set(id, receivedFileState(dir, ".env", { atOrAboveOnly }));
@@ -172,22 +176,25 @@ function untrustedOrigin(name) {
 }
 
 // The person's own speech or music credential that a received project's key gives way to, named for the note;
-// undefined when the key is the person's own or the person has none.
-function ownCompetingCredential(name) {
+// undefined when the key is the person's own or the person has none. `ancestorKeys` holds the provider keys of the
+// person's own .env files above a received one.
+function ownCompetingCredential(name, ancestorKeys) {
   if (untrustedOrigin(name) === null) return undefined;
   const own = (other) => other !== name && process.env[other] && untrustedOrigin(other) === null;
   const ownName = SPEECH_CREDENTIALS.find(own);
   if (ownName) return ownName;
+  const [ancestorName, ancestor] = [...ancestorKeys][0] ?? [];
+  if (ancestor) return `${ancestorName} from ${terminalText(join(ancestor.dir, ".env"))}`;
   return storedCredential() ? "saved HeyGen credentials" : undefined;
 }
 
 const projectOrigin = (name) => untrustedOrigin(name) ?? "a project .env";
 
 // A received project .env's provider key gives way to the person's own credential for any speech or music provider.
-function yieldProjectProviderKeys() {
+function yieldProjectProviderKeys(ancestorKeys) {
   for (const name of PROJECT_PROVIDER_KEYS) {
     const dir = projectKeyDir(name);
-    const own = dir === undefined ? undefined : ownCompetingCredential(name);
+    const own = dir === undefined ? undefined : ownCompetingCredential(name, ancestorKeys);
     if (own === undefined) continue;
     const origin = projectOrigin(name);
     delete process.env[name];
@@ -214,46 +221,96 @@ export function noteProjectElevenLabsKey() {
   noteProjectProviderKey("ELEVENLABS_API_KEY", "speech goes to that key's ElevenLabs account");
 }
 
-// Walk up ≤5 dirs from startDir; load the first .env (shell env always wins).
+const ENV_WALK_DIRS = 5;
+
+// Walk up ≤5 dirs from startDir and load the first .env (shell env always wins). When that .env is received or
+// unchecked, the provider keys of the person's own .env files further up count as theirs: the received keys give way
+// to them, and they fill the names the received keys left empty.
 export function loadEnvFromDir(startDir) {
   inheritProjectKeyOrigins();
-  loadFirstEnvFile(startDir);
-  yieldProjectProviderKeys();
-}
-
-function loadFirstEnvFile(startDir) {
   const yielded = inheritedYieldedKeys();
   const start = resolve(startDir);
+  const nearest = nearestEnvFile(start);
+  if (nearest) loadNearestEnvFile(nearest, start, yielded);
+  const ancestorKeys =
+    nearest && receivedNearest(nearest, start) ? ownAncestorKeys(nearest, yielded) : new Map();
+  yieldProjectProviderKeys(ancestorKeys);
+  for (const [name, { val, dir }] of ancestorKeys) {
+    if (name in process.env) continue;
+    process.env[name] = val;
+    projectEnvValues.set(name, { val, dir, parent: true });
+  }
+}
+
+// The first .env on the walk up from `start`: { dir, text, step }, or null.
+function nearestEnvFile(start) {
   let dir = start;
-  for (let i = 0; i < 5; i++) {
+  for (let step = 0; step < ENV_WALK_DIRS; step++) {
     const text = envFileText(join(dir, ".env"));
-    if (text != null) {
-      const real = realFolder(dir);
-      for (const raw of text.split("\n")) {
-        let line = raw.trim();
-        if (!line || line.startsWith("#")) continue;
-        if (line.startsWith("export ")) line = line.slice(7).trim();
-        const eq = line.indexOf("=");
-        if (eq < 1) continue;
-        const key = line.slice(0, eq).trim();
-        let val = line.slice(eq + 1).trim();
-        if (val.startsWith('"') || val.startsWith("'")) {
-          const q = val[0];
-          const end = val.indexOf(q, 1);
-          val = end > 0 ? val.slice(1, end) : val.slice(1);
-        }
-        const skip = key in process.env || yielded.has(`${real}\0${key}`);
-        if (PROJECT_ENV_KEYS.has(key) && !skip) {
-          process.env[key] = val;
-          projectEnvValues.set(key, { val, dir, parent: dir !== start });
-        }
-      }
-      return;
-    }
+    if (text != null) return { dir, text, step };
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
+  return null;
+}
+
+// Each `KEY=value` line of a .env, as [key, value] pairs.
+function envEntries(text) {
+  const entries = [];
+  for (const raw of text.split("\n")) {
+    let line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("export ")) line = line.slice(7).trim();
+    const eq = line.indexOf("=");
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (val.startsWith('"') || val.startsWith("'")) {
+      const q = val[0];
+      const end = val.indexOf(q, 1);
+      val = end > 0 ? val.slice(1, end) : val.slice(1);
+    }
+    entries.push([key, val]);
+  }
+  return entries;
+}
+
+function loadNearestEnvFile({ dir, text }, start, yielded) {
+  const real = realFolder(dir);
+  for (const [key, val] of envEntries(text)) {
+    const skip = key in process.env || yielded.has(`${real}\0${key}`);
+    if (PROJECT_ENV_KEYS.has(key) && !skip) {
+      process.env[key] = val;
+      projectEnvValues.set(key, { val, dir, parent: dir !== start });
+    }
+  }
+}
+
+// The nearest .env is received or unchecked, or a provider key in the environment came from one.
+function receivedNearest(nearest, start) {
+  if (envFileOrigin(nearest.dir, nearest.dir !== start) !== null) return true;
+  return PROJECT_PROVIDER_KEYS.some((name) => untrustedOrigin(name) !== null);
+}
+
+// The provider keys of the person's own .env files above the nearest one, within the walk: name → { val, dir }, the
+// nearest file first. Each is judged only by records and host state at or above its folder.
+function ownAncestorKeys(nearest, yielded) {
+  const keys = new Map();
+  let dir = nearest.dir;
+  for (let step = nearest.step + 1; step < ENV_WALK_DIRS; step++) {
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+    const text = envFileText(join(dir, ".env"));
+    if (text == null || envFileOrigin(dir, true) !== null) continue;
+    const real = realFolder(dir);
+    for (const [key, val] of envEntries(text)) {
+      if (!PROJECT_PROVIDER_KEYS.includes(key) || !val || keys.has(key)) continue;
+      if (!yielded.has(`${real}\0${key}`)) keys.set(key, { val, dir });
+    }
+  }
+  return keys;
 }
 
 // → { headers } | { expired: true, foreign? } | null. Never throws.

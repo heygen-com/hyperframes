@@ -4,6 +4,8 @@ import type { CaptureSession } from "./frameCapture.js";
 import {
   CompositionSetupError,
   HF_READY_DIAGNOSTIC_EXPR,
+  isBrowsersOwnIconRequest,
+  PageNotReadyError,
   pollHfReadyForSession,
   recordFailedRequest,
   recordRefusedGpuContexts,
@@ -355,5 +357,48 @@ describe("recordRefusedGpuContexts", () => {
     expect(requestAdapter).toHaveBeenCalledWith(options);
     expect(requestAdapter.mock.contexts[0]).toBe(gpu);
     expect(page.__hfGpuContextRefused).toBe(true);
+  });
+});
+
+describe("the icon request a browser makes by itself", () => {
+  const SERVER = "http://127.0.0.1:4173";
+  // What a full Chrome reports for its own /favicon.ico request; each case changes one thing.
+  const request = (changed: Record<string, unknown> = {}) => {
+    const seen = {
+      type: "other",
+      initiator: "other",
+      url: `${SERVER}/favicon.ico`,
+      navigation: false,
+      ...changed,
+    };
+    return {
+      resourceType: () => seen.type,
+      initiator: () => ({ type: seen.initiator }),
+      url: () => seen.url,
+      isNavigationRequest: () => seen.navigation,
+    } as Parameters<typeof isBrowsersOwnIconRequest>[0];
+  };
+
+  it("is the page origin's /favicon.ico that nothing in the page asked for", () => {
+    expect(isBrowsersOwnIconRequest(request(), SERVER)).toBe(true);
+    expect(isBrowsersOwnIconRequest(request({ url: `${SERVER}/favicon.ico?v=2` }), SERVER)).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["a script's fetch of it", { type: "fetch", initiator: "script" }],
+    ["an image of it", { type: "image", initiator: "parser" }],
+    ["a navigation to it", { navigation: true }],
+    ["an icon at another path", { url: `${SERVER}/icons/favicon.ico` }],
+    ["the same path on another origin", { url: "http://127.0.0.1:9/favicon.ico" }],
+  ])("is not %s, which stays counted", (_what, changed) => {
+    expect(isBrowsersOwnIconRequest(request(changed), SERVER)).toBe(false);
+  });
+});
+
+describe("a font or picture that did not settle by the ready limit", () => {
+  it.each(["font", "picture"] as const)("has its own code for a %s", (what) => {
+    expect(new PageNotReadyError(what, "a.woff2").code).toBe("PAGE_ASSET_NOT_READY");
   });
 });

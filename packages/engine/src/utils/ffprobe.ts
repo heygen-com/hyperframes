@@ -1597,22 +1597,42 @@ export async function analyzeKeyframeIntervals(
   return promise;
 }
 
-/** Seconds ffmpeg decodes without output after a seek to `seekSeconds`: back to the keyframe it lands on. */
-export async function keyframeGapSeconds(
+async function landedKeyframe(
   filePath: string,
   seekSeconds: number,
   signal?: AbortSignal,
-): Promise<number> {
+): Promise<{ pts: number; dts: number } | undefined> {
   const stdout = await runFfprobe(
     filePath,
     [
-      ...["-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"],
+      ...["-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0"],
       ...["-read_intervals", readIntervalSpec(seekSeconds, "+#1")],
     ],
     signal,
   );
-  const keyframe = parseFloat(stdout.split("\n")[0] ?? "");
-  return Number.isFinite(keyframe) ? Math.max(0, seekSeconds - keyframe) : 0;
+  const [pts, dts] = (stdout.split("\n")[0] ?? "").split(",").map(parseFloat);
+  if (!Number.isFinite(pts)) return undefined;
+  return { pts: pts!, dts: Number.isFinite(dts) ? dts! : pts! };
+}
+
+const MAX_KEYFRAMES_BACK = 4;
+
+/** Where decoding starts so the frame on screen at `mediaTime` is decoded: at a keyframe presenting by then. */
+export async function decodableStart(
+  filePath: string,
+  mediaTime: number,
+  signal?: AbortSignal,
+): Promise<{ from: number; leadInSeconds: number }> {
+  let from = mediaTime;
+  for (let step = 0; step < MAX_KEYFRAMES_BACK && from > 0; step++) {
+    const landed = await landedKeyframe(filePath, from, signal);
+    if (landed && landed.pts <= mediaTime + 1e-6) {
+      return { from, leadInSeconds: Math.max(0, mediaTime - landed.pts) };
+    }
+    if (!landed) break;
+    from = Math.max(0, Math.min(from, landed.dts) - 1e-3);
+  }
+  return { from: 0, leadInSeconds: Math.max(0, mediaTime) };
 }
 
 async function analyzeKeyframeIntervalsUncached(

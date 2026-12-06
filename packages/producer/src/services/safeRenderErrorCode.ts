@@ -16,10 +16,21 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "COMPILE_TIMEOUT",
   "COMPOSITION_SCRIPT_FAILED",
   "COMPOSITION_SETUP_REJECTED",
+  "PAGE_ASSET_NOT_READY",
   "RENDER_BLOCKED",
 ]);
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
+
+type WhoAndRetry = { owner?: "user" | "system"; retryable: boolean; trueUnderAnyWrapper?: true };
+const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
+  [SETUP_REJECTED, { owner: "user", retryable: false }],
+  ["PAGE_ASSET_NOT_READY", { retryable: true, trueUnderAnyWrapper: true }],
+]);
+
+export function whoAndRetryForCode(code: string): WhoAndRetry | undefined {
+  return WHO_AND_RETRY_BY_CODE.get(code);
+}
 
 export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean): E {
   let found = false;
@@ -31,6 +42,17 @@ export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean
   }
   if (found && !setupPassedEarlier && error instanceof Error && !("code" in error && error.code)) {
     Object.assign(error, { code: SETUP_REJECTED });
+  }
+  return liftWrappedRenderErrorCode(error);
+}
+
+export function liftWrappedRenderErrorCode<E>(error: E): E {
+  if (!(error instanceof Error) || ("code" in error && error.code)) return error;
+  let seen: unknown = error.cause;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++, seen = seen.cause) {
+    const code = "code" in seen ? seen.code : undefined;
+    if (typeof code !== "string" || !WHO_AND_RETRY_BY_CODE.get(code)?.trueUnderAnyWrapper) continue;
+    return Object.assign(error, { code });
   }
   return error;
 }
