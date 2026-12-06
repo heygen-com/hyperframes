@@ -175,7 +175,6 @@ function buildElement(
   const trackAttr = el.getAttribute("data-track-index");
 
   const start = startAttr !== null ? parseFloat(startAttr) : null;
-  // The clip contract owns how data-duration and data-end resolve.
   const duration = start !== null ? readClipTiming(el).duration : null;
   const trackIndex = trackAttr !== null ? parseInt(trackAttr, 10) : null;
 
