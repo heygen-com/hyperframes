@@ -77,9 +77,19 @@ test(
   },
 );
 
-function runScript(engine, cliEngine) {
+function runScript(engine, cliEngine, extraArgs = [], parakeetRunner = false) {
   const root = mkdtempSync(join(tmpdir(), "media-use-transcribe-"));
   try {
+    const parakeetMarker = join(root, "parakeet-ran");
+    if (parakeetRunner) {
+      const runner = join(root, "parakeet-mlx");
+      writeFileSync(
+        runner,
+        `#!/bin/sh\ntouch "${parakeetMarker}"\n` +
+          `printf '{"text":"a","sentences":[]}' > "$7/in.json"\n`,
+      );
+      chmodSync(runner, 0o755);
+    }
     const cli = join(root, "cli.mjs");
     writeFileSync(
       cli,
@@ -93,16 +103,22 @@ function runScript(engine, cliEngine) {
     writeFileSync(input, "");
     const script = fileURLToPath(new URL("./transcribe.mjs", import.meta.url));
     const env = { ...process.env, HYPERFRAMES_CLI_ENTRY: cli, HOME: root };
-    delete env.HYPERFRAMES_PARAKEET;
+    if (parakeetRunner) env.HYPERFRAMES_PARAKEET = join(root, "parakeet-mlx");
+    else delete env.HYPERFRAMES_PARAKEET;
     const out = execFileSync(
       process.execPath,
-      [script, "--input", input, "--engine", engine, "--json"],
+      [script, "--input", input, "--engine", engine, ...extraArgs, "--json"],
       {
         encoding: "utf8",
         env: { ...env, HYPERFRAMES_MEDIA_HOME: join(root, "home"), HYPERFRAMES_NO_TELEMETRY: "1" },
       },
     );
-    return { result: JSON.parse(out.trim()), args: readFileSync(join(root, "args"), "utf8") };
+    const argsPath = join(root, "args");
+    return {
+      result: JSON.parse(out.trim()),
+      args: existsSync(argsPath) ? readFileSync(argsPath, "utf8") : "",
+      parakeetRan: existsSync(parakeetMarker),
+    };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -114,6 +130,7 @@ test(
   () => {
     const { result, args } = runScript("whisper", "whisper");
     assert.match(args, /--engine whisper --json/);
+    assert.doesNotMatch(args, /--language/);
     assert.equal(result.words, 2);
     assert.equal(result.engine, "whisper");
   },
@@ -125,6 +142,7 @@ test(
   () => {
     const { result, args } = runScript("auto", "parakeet");
     assert.match(args, /--engine auto --json/);
+    assert.doesNotMatch(args, /--language/);
     assert.equal(result.engine, "parakeet");
   },
 );
@@ -135,7 +153,29 @@ test(
   () => {
     const { result, args } = runScript("parakeet", "parakeet");
     assert.match(args, /--engine parakeet --json/);
+    assert.doesNotMatch(args, /--language/);
     assert.equal(result.engine, "parakeet");
+  },
+);
+
+test(
+  "--language th is forwarded to the CLI so non-English audio is not translated by small.en",
+  { skip: process.platform === "win32" },
+  () => {
+    const { result, args } = runScript("whisper", "whisper", ["--language", "th"]);
+    assert.match(args, /--language th/);
+    assert.equal(result.engine, "whisper");
+  },
+);
+
+test(
+  "--language th under auto uses the CLI even when parakeet-mlx is installed",
+  { skip: process.platform === "win32" },
+  () => {
+    const { result, args, parakeetRan } = runScript("auto", "whisper", ["--language", "th"], true);
+    assert.equal(parakeetRan, false);
+    assert.match(args, /--language th/);
+    assert.equal(result.engine, "whisper");
   },
 );
 
