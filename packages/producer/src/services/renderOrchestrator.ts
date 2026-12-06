@@ -5419,6 +5419,7 @@ async function executeRenderPipeline(input: {
             gopSize: deliveryEncoder.gopSize,
             pixelFormat: preset.pixelFormat,
             imageFormat: segmentImageFormat,
+            containerExtension: videoExt,
             useGpu: job.config.useGpu === true,
             // Device-scaled: the capture buffer, not the CSS composition size.
             outputWidth: captureCompositionWidth ?? width,
@@ -5467,6 +5468,8 @@ async function executeRenderPipeline(input: {
           completedSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
+            segmentDir,
+            containerExtension: videoExt,
             totalFrames,
             segmentFrames,
             key: manifestKey,
@@ -5474,7 +5477,7 @@ async function executeRenderPipeline(input: {
           const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
           const existing =
             stored && isUsableManifest(stored, check)
-              ? adoptSegments(stored, segmentCacheDir, segmentDir)
+              ? adoptSegments(stored, segmentCacheDir, segmentDir, videoExt)
               : null;
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
