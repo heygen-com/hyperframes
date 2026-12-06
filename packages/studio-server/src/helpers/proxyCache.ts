@@ -168,16 +168,17 @@ const removals = new Map<string, Promise<void>>();
 /** Settles once this process's removal of `path` under way, if any, is over; it never rejects. */
 export const removalOf = (path: string): Promise<void> | undefined => removals.get(path);
 
-type Outcome = "removed" | "kept" | "gone";
+type Outcome = "removed" | "kept" | "gone" | "moved";
 
 async function removeIfStillFree(
   entry: CacheEntry,
   ownership: Ownership,
-  dryRun: boolean,
+  { dryRun, inPlace }: Pick<EvictOptions, "dryRun" | "inPlace">,
 ): Promise<Outcome> {
   if (!isFree(entry, ownership)) return "kept";
   const now = await stat(entry.path).catch(missingAsUndefined);
   if (!now) return "gone";
+  if (!(await inPlace())) return "moved";
   if (!sameFile(now, entry) || !isFree(entry, ownership)) return "kept";
   if (dryRun) return "removed";
   const removal = unlink(entry.path).then(
@@ -196,15 +197,18 @@ async function removeIfStillFree(
 async function evictCacheEntries(
   entries: CacheEntry[],
   staleTemps: CacheEntry[],
-  { maxIdleMs, maxBytes, dryRun, ownership }: EvictOptions,
+  { maxIdleMs, maxBytes, ownership, ...removal }: EvictOptions,
 ): Promise<Omit<ProxyCacheCleanupResult, "skipped">> {
   const bytesBefore = entries.reduce((total, entry) => total + entry.size, 0);
   let bytesAfter = bytesBefore;
   const removed: string[] = [];
+  let moved = false;
   const remove = async (entry: CacheEntry, countsTowardBudget: boolean): Promise<void> => {
-    const outcome = await removeIfStillFree(entry, ownership, dryRun);
+    const outcome = moved ? "moved" : await removeIfStillFree(entry, ownership, removal);
+    moved = outcome === "moved";
     if (outcome === "removed") removed.push(entry.path);
-    if (outcome !== "kept" && countsTowardBudget) bytesAfter -= entry.size;
+    if ((outcome === "removed" || outcome === "gone") && countsTowardBudget)
+      bytesAfter -= entry.size;
   };
 
   for (const entry of staleTemps) await remove(entry, false);
@@ -214,7 +218,7 @@ async function evictCacheEntries(
     else kept.push(entry);
   }
   for (const entry of kept) {
-    if (bytesAfter <= maxBytes) break;
+    if (moved || bytesAfter <= maxBytes) break;
     await remove(entry, true);
   }
   return { removed, bytesBefore, bytesAfter };
@@ -225,6 +229,8 @@ interface EvictOptions {
   maxBytes: number;
   dryRun: boolean;
   ownership: Ownership;
+  /** Whether the folder at the cache path is still the one the sweep checked. */
+  inPlace: () => Promise<boolean>;
 }
 
 /**
@@ -246,6 +252,10 @@ export async function cleanupProxyCache(
   sweeping = true;
   try {
     const found = await lstat(cacheDir).catch(missingAsUndefined);
+    const inPlace = async () => {
+      const now = await lstat(cacheDir).catch(missingAsUndefined);
+      return !!found && !!now?.isDirectory() && now.dev === found.dev && now.ino === found.ino;
+    };
     if (!found?.isDirectory()) {
       return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     }
@@ -265,6 +275,7 @@ export async function cleanupProxyCache(
       maxBytes: options.maxBytes ?? defaults.maxBytes,
       dryRun: options.dryRun ?? false,
       ownership,
+      inPlace,
     });
     return { ...evicted, skipped: false };
   } finally {

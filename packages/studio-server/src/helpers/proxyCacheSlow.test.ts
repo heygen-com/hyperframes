@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const slow = vi.hoisted(() => ({
@@ -360,5 +360,24 @@ describe("cleanupProxyCache on a slow disk", () => {
     } finally {
       process.off("unhandledRejection", note);
     }
+  });
+
+  // fails without the fix: the sweep removes files by path, from whatever folder now sits at the cache path.
+  it("stops when another folder takes the cache's place while it reads", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const other = cacheWithOldProxy();
+    let release = () => {};
+    slow.gate = new Promise((resolve) => (release = resolve));
+
+    const sweep = cleanupProxyCache(cache, idleSweep);
+    await vi.waitFor(() => expect(slow.reads).toBeGreaterThan(0));
+    renameSync(cache, `${cache}-checked`);
+    renameSync(other.cache, cache);
+    const replacement = join(cache, basename(other.old));
+    release();
+    await sweep;
+
+    expect(existsSync(replacement)).toBe(true);
+    expect(existsSync(join(`${cache}-checked`, basename(old)))).toBe(true);
   });
 });
