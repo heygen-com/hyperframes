@@ -6,10 +6,27 @@ import { expectPreviewDocument } from "../lib/previewChannel";
 
 export const DEFAULT_PREVIEW_ERROR = "The composition preview did not become ready.";
 export type PreviewFailure = { message: string; cause?: string };
-export const TOKEN_OR_TICKET_TIMED_OUT: PreviewFailure = {
+export const READY_TIMED_OUT: PreviewFailure = {
   message: DEFAULT_PREVIEW_ERROR,
   cause: READY_TIMEOUT_CAUSE,
 };
+
+export const playerModuleFailure = (err: unknown): PreviewFailure => ({
+  message: DEFAULT_PREVIEW_ERROR,
+  cause: String(err),
+});
+
+/** Times out at the load limit the player put on its `ready`, past which the player times nothing. */
+export function timeoutAtLoadLimit(event: Event, expire: () => void) {
+  const limit: unknown = event instanceof CustomEvent ? event.detail?.loadLimitMs : null;
+  return typeof limit === "number" ? setTimeout(expire, limit) : undefined;
+}
+
+export function withRetryParam(src: string, attempt: number): string {
+  const retryUrl = new URL(src, window.location.origin);
+  retryUrl.searchParams.set("_hfStudioRetry", String(attempt));
+  return retryUrl.pathname + retryUrl.search;
+}
 
 export function previewPath(previewSource: string): string {
   const url = new URL(previewSource, window.location.origin);

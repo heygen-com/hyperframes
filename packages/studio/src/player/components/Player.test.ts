@@ -790,7 +790,7 @@ describe("a host's sandbox origin", () => {
     vi.useFakeTimers();
     stubLookups(async () => answered({ token }), tickets);
     primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
-    const { host } = await renderPlayer({
+    const { host, rerender } = await renderPlayer({
       directUrl: undefined,
       projectId: "demo",
       sandboxOrigin: "opaque",
@@ -798,7 +798,7 @@ describe("a host's sandbox origin", () => {
     });
     await act(() => vi.advanceTimersByTimeAsync(0));
     const players = () => [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")];
-    return { players, original: players()[0]! };
+    return { players, original: players()[0]!, rerender };
   };
 
   // fails without the fix: a background reload whose ticket never came covered the working preview with the failure.
@@ -1039,6 +1039,104 @@ describe("a host's sandbox origin", () => {
     expect(player.isConnected).toBe(true);
     expect(retried.isConnected).toBe(false);
     expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+  });
+
+  const retryAfterFailure = async () => {
+    const { host, player } = await mountPlayer();
+    act(() => void player.dispatchEvent(new CustomEvent("error", { detail: { message: "x" } })));
+    act(() =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Retry preview")!.click(),
+    );
+    const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
+    act(() => {
+      retried.dispatchEvent(new CustomEvent("ready", { detail: { loadLimitMs: 30_000 } }));
+    });
+    return { player, retried };
+  };
+
+  // fails without the fix: nothing timed a candidate past its static ready, so a Retry that never painted hung.
+  it("drops a Retry's candidate that is ready but never paints within the player's load limit, and offers Retry again", async () => {
+    vi.useFakeTimers();
+    try {
+      const { player, retried } = await retryAfterFailure();
+      await act(() => vi.advanceTimersByTimeAsync(29_999));
+      expect(retried.isConnected).toBe(true);
+      expect(failedLoadShown()).toBe(false);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(retried.isConnected).toBe(false);
+      expect(player.isConnected).toBe(true);
+      expect(failedLoadShown()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a Retry's candidate that paints within the load limit past that limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const { player, retried } = await retryAfterFailure();
+      act(() => void retried.dispatchEvent(new Event("painted")));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(retried.isConnected).toBe(true);
+      expect(player.isConnected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: Retry fell back to the first read's token, not the fresher one the first player loaded.
+  it("falls back on Retry preview to the token the first player loaded under, not the one it replaced", async () => {
+    vi.useFakeTimers();
+    try {
+      let tokenAnswers = true;
+      const held: ((ticket: unknown) => void)[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+        String(input).endsWith("/preview-ticket")
+          ? new Promise<Response>((done) => held.push((ticket) => done(answered(ticket))))
+          : answered(tokenAnswers ? { token } : null),
+      );
+      primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
+      const { host } = await renderPlayer({
+        directUrl: undefined,
+        projectId: "demo",
+        sandboxOrigin: "opaque",
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => held[0]?.(TICKET));
+      const first = shown();
+      expect(first.getAttribute("src")).toContain(`/preview/~${token}?`);
+      act(() => void first.dispatchEvent(new CustomEvent("error", { detail: { message: "x" } })));
+      tokenAnswers = false;
+      act(() =>
+        [...host.querySelectorAll("button")]
+          .find((b) => b.textContent === "Retry preview")!
+          .click(),
+      );
+      await act(async () => held[1]?.(TICKET));
+      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      expect(shown()).not.toBe(first);
+      expect(shown().getAttribute("src")).toBe(
+        `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a replacement that painted after its host made the slot live went to the shadow ref.
+  it("hands a replacement that paints after its host swapped the ref to the current ref", async () => {
+    const shadowRef = vi.fn();
+    const liveRef = vi.fn();
+    try {
+      const { players, rerender } = await staleFilm(() => TICKET, { ref: shadowRef });
+      await rerender({ ref: liveRef });
+      const replacement = players().at(-1)!;
+      act(() => void replacement.dispatchEvent(new Event("painted")));
+      expect(liveRef.mock.lastCall?.[0]).toBe(replacement.iframeElement);
+      expect(shadowRef.mock.calls.map(([frame]) => frame)).not.toContain(replacement.iframeElement);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // fails without the fix: a Retry's ticket lookup kept retrying after the next Retry replaced it.
