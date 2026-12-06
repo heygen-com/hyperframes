@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = { attempts: 0, failing: true, pending: false };
 
@@ -19,6 +19,12 @@ async function freshPlayer() {
 }
 
 describe("loadPlayerModule", () => {
+  // Compiles Player's module graph once, so a test's fresh import only re-runs it within the test's time.
+  beforeAll(async () => {
+    vi.doMock("@hyperframes/player", playerChunk);
+    await import("./Player");
+  }, 60_000);
+
   beforeEach(() => {
     vi.resetModules();
     vi.doMock("@hyperframes/player", playerChunk);
