@@ -1,5 +1,5 @@
-import { lstat, readdir, stat, unlink } from "node:fs/promises";
-import type { Stats } from "node:fs";
+import { lstat, readdir, stat } from "node:fs/promises";
+import { lstatSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
 import { copyLockOwners, processIsAlive } from "./proxyLock.js";
@@ -163,34 +163,32 @@ const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
     ? leftoverIsDead(entry, ownership)
     : !ownership.protectedPaths.has(entry.path);
 
-const removals = new Map<string, Promise<void>>();
-
-/** Settles once this process's removal of `path` under way, if any, is over; it never rejects. */
-export const removalOf = (path: string): Promise<void> | undefined => removals.get(path);
-
 type Outcome = "removed" | "kept" | "gone" | "moved";
+type Folder = { path: string; dev: number; ino: number };
 
-async function removeIfStillFree(
+const isSameFolder = ({ path, dev, ino }: Folder): boolean => {
+  const now = lstatSync(path, { throwIfNoEntry: false });
+  return !!now?.isDirectory() && now.dev === dev && now.ino === ino;
+};
+
+/** The last checks and the removal run as one synchronous step, so nothing can change between them. */
+function removeIfStillFree(
   entry: CacheEntry,
   ownership: Ownership,
-  { dryRun, inPlace }: Pick<EvictOptions, "dryRun" | "inPlace">,
-): Promise<Outcome> {
+  { dryRun, folder }: Pick<EvictOptions, "dryRun" | "folder">,
+): Outcome {
   if (!isFree(entry, ownership)) return "kept";
-  const now = await stat(entry.path).catch(missingAsUndefined);
+  if (!isSameFolder(folder)) return "moved";
+  const now = statSync(entry.path, { throwIfNoEntry: false });
   if (!now) return "gone";
-  if (!(await inPlace())) return "moved";
   if (!sameFile(now, entry) || !isFree(entry, ownership)) return "kept";
   if (dryRun) return "removed";
-  const removal = unlink(entry.path).then(
-    (): Outcome => "removed",
-    (error: unknown): Outcome => (missingAsUndefined(error), "gone"),
-  );
-  const settled = () => undefined;
-  removals.set(entry.path, removal.then(settled, settled));
   try {
-    return await removal;
-  } finally {
-    removals.delete(entry.path);
+    unlinkSync(entry.path);
+    return "removed";
+  } catch (error) {
+    missingAsUndefined(error);
+    return "gone";
   }
 }
 
@@ -204,7 +202,8 @@ async function evictCacheEntries(
   const removed: string[] = [];
   let moved = false;
   const remove = async (entry: CacheEntry, countsTowardBudget: boolean): Promise<void> => {
-    const outcome = moved ? "moved" : await removeIfStillFree(entry, ownership, removal);
+    await new Promise((turn) => setImmediate(turn));
+    const outcome = moved ? "moved" : removeIfStillFree(entry, ownership, removal);
     moved = outcome === "moved";
     if (outcome === "removed") removed.push(entry.path);
     if ((outcome === "removed" || outcome === "gone") && countsTowardBudget)
@@ -229,8 +228,8 @@ interface EvictOptions {
   maxBytes: number;
   dryRun: boolean;
   ownership: Ownership;
-  /** Whether the folder at the cache path is still the one the sweep checked. */
-  inPlace: () => Promise<boolean>;
+  /** The folder the sweep checked; nothing is removed once another one is at its path. */
+  folder: Folder;
 }
 
 /**
@@ -252,15 +251,16 @@ export async function cleanupProxyCache(
   sweeping = true;
   try {
     const found = await lstat(cacheDir).catch(missingAsUndefined);
-    const inPlace = async () => {
-      const now = await lstat(cacheDir).catch(missingAsUndefined);
-      return !!found && !!now?.isDirectory() && now.dev === found.dev && now.ino === found.ino;
-    };
     if (!found?.isDirectory()) {
       return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     }
     const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
-    const files = await readCacheFiles(cacheDir);
+    const folder = { path: cacheDir, dev: found.dev, ino: found.ino };
+    const files = await readCacheFiles(cacheDir).catch((error: unknown) => {
+      if (isSameFolder(folder)) throw error;
+      return null;
+    });
+    if (!files) return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     const ownership: Ownership = {
       protectedPaths: options.protectedPaths ?? new Set<string>(),
       lockOwners: files.some((file) => isAgedStagedInput(file, now, staleTempMs))
@@ -275,7 +275,7 @@ export async function cleanupProxyCache(
       maxBytes: options.maxBytes ?? defaults.maxBytes,
       dryRun: options.dryRun ?? false,
       ownership,
-      inPlace,
+      folder,
     });
     return { ...evicted, skipped: false };
   } finally {

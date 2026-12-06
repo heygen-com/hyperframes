@@ -33,7 +33,7 @@ import {
   probeFirstFrameColour,
   probeMediaMetadata,
 } from "./mediaMetadata.js";
-import { cleanupProxyCache, removalOf } from "./proxyCache.js";
+import { cleanupProxyCache } from "./proxyCache.js";
 import { isServing } from "./servedFiles.js";
 import {
   type BoundInput,
@@ -489,12 +489,11 @@ function claim(path: string): Release {
   };
 }
 
-/** A claim on `path` if it is in the cache once any removal of it under way has settled; null if not. */
+/** A claim on `path` if it is in the cache; null if not. */
 async function claimIfMade(projectDir: string, path: string): Promise<Release | null> {
   const release = claim(path);
   let made = false;
   try {
-    await removalOf(path);
     made = await isProjectCacheFileAsync(projectDir, path);
   } finally {
     if (!made) release();

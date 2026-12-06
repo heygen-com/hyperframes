@@ -766,7 +766,7 @@ describe("resolveProxy on a source that changes", () => {
   });
 
   type FsPromises = typeof import("node:fs/promises");
-  /** The module with each sweep recorded, `fake` over the file calls, and `watch` told of each wait on a removal. */
+  /** The module with each sweep recorded, `fake` over the file calls, and `watch` told of each cache-file check. */
   async function loadSweeping(
     fake: (real: FsPromises) => Partial<FsPromises>,
     watch: (path: string) => void = () => {},
@@ -780,8 +780,14 @@ describe("resolveProxy on a source that changes", () => {
         sweeps.push(sweep);
         return sweep;
       };
-      const removalOf: typeof actual.removalOf = (path) => (watch(path), actual.removalOf(path));
-      return { ...actual, cleanupProxyCache, removalOf };
+      return { ...actual, cleanupProxyCache };
+    });
+    vi.doMock("./safePath.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./safePath.js")>();
+      const isProjectCacheFileAsync: typeof actual.isProjectCacheFileAsync = (root, file) => (
+        watch(file), actual.isProjectCacheFileAsync(root, file)
+      );
+      return { ...actual, isProjectCacheFileAsync };
     });
     const real = await vi.importActual<FsPromises>("node:fs/promises");
     vi.doMock("node:fs/promises", () => {
@@ -817,6 +823,7 @@ describe("resolveProxy on a source that changes", () => {
   };
   const unmockSweeping = () => {
     vi.doUnmock("./proxyCache.js");
+    vi.doUnmock("./safePath.js");
     vi.doUnmock("node:fs/promises");
     vi.unstubAllEnvs();
   };
@@ -857,18 +864,19 @@ describe("resolveProxy on a source that changes", () => {
 
   // fails without the fix: one request's hand-out cleared every claim on the path, another's still in flight.
   it("one request handing out a cached proxy leaves another request's claim on it", async () => {
-    const gate = { proxy: "", claims: 0, holds: [] as Array<() => void> };
+    const gate = { proxy: "", armed: false, holds: [] as Array<() => void> };
     try {
       const env = await loadSweeping(
         (real) => ({
           stat: (async (...args: Parameters<typeof real.stat>) => {
-            const claimedFirst = gate.claims > gate.holds.length && gate.holds.length < 2;
-            if (claimedFirst && String(args[0]).endsWith("hit.mov"))
+            if (gate.armed && gate.holds.length < 2 && String(args[0]).endsWith("hit.mov")) {
+              gate.armed = false;
               await new Promise<void>((resolve) => gate.holds.push(resolve));
+            }
             return real.stat(...args);
           }) as typeof real.stat,
         }),
-        (path) => void (path === gate.proxy && (gate.claims += 1)),
+        (path) => void (path === gate.proxy && (gate.armed = true)),
       );
       const projectDir = tmpProject();
       const hit = join(projectDir, "hit.mov");
@@ -899,47 +907,42 @@ describe("resolveProxy on a source that changes", () => {
 
   // fails without the fix: the lock sees the copy as made, a sweep removes it, and the request fails.
   it("a copy removed while the lock reported it made is made again", async () => {
-    const gate = { path: "", reached: false, waited: false, release: () => {} };
-    const held = new Promise<void>((resolve) => (gate.release = resolve));
+    const vanish = { path: "", done: false };
+    vi.doMock("./proxyLock.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./proxyLock.js")>();
+      const acquireCopyLock: typeof actual.acquireCopyLock = async (...args) => {
+        const release = await actual.acquireCopyLock(...args);
+        if (!release && args[0] === vanish.path && !vanish.done) {
+          vanish.done = true;
+          rmSync(args[0]);
+        }
+        return release;
+      };
+      return { ...actual, acquireCopyLock };
+    });
     try {
-      const env = await loadSweeping(
-        (real) => ({
-          unlink: (async (...args: Parameters<typeof real.unlink>) => {
-            if (String(args[0]) === gate.path) {
-              gate.reached = true;
-              await held;
-            }
-            return real.unlink(...args);
-          }) as typeof real.unlink,
-        }),
-        (path) => (gate.waited ||= path === gate.path),
-      );
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
       const projectDir = tmpProject();
       const source = join(projectDir, "clip.mov");
       writeFileSync(source, "clip-bytes");
-      const first = env.resolveProxy(projectDir, source, "h264");
-      await vi.waitFor(() => expect(env.calls.length).toBe(1));
-      succeed(env.calls[0]!, "first-copy");
+      const first = resolveProxy(projectDir, source, "h264");
+      await vi.waitFor(() => expect(calls.length).toBe(1));
+      succeed(calls[0]!, "first-copy");
       const copy = await first;
       for (const name of readdirSync(dirname(copy)))
         if (name.startsWith(".fast-") || name.startsWith(".content-"))
           rmSync(join(dirname(copy), name));
-      fortyDaysOld(copy);
-      gate.path = copy;
+      vanish.path = copy;
 
-      pastHandOutHolds();
-      await env.sweepStarted(projectDir);
-      await vi.waitFor(() => expect(gate.reached).toBe(true));
-      const again = env.resolveProxy(projectDir, source, "h264");
-      await vi.waitFor(() => expect(gate.waited).toBe(true));
-      gate.release();
-      await vi.waitFor(() => expect(env.calls.length).toBe(3));
-      succeed(env.calls[2]!, "made-again");
+      const again = resolveProxy(projectDir, source, "h264");
+      await vi.waitFor(() => expect(calls.length).toBe(2));
+      succeed(calls[1]!, "made-again");
 
+      expect(vanish.done).toBe(true);
       expect(readFileSync(await again, "utf8")).toBe("made-again");
-      await Promise.all(env.sweeps);
     } finally {
-      unmockSweeping();
+      vi.doUnmock("./proxyLock.js");
     }
   });
 
@@ -1048,70 +1051,6 @@ describe("resolveProxy on a source that changes", () => {
       const served = await resolving;
 
       expect(existsSync(served)).toBe(true);
-    } finally {
-      vi.doUnmock("./proxyCache.js");
-      vi.doUnmock("node:fs/promises");
-      vi.unstubAllEnvs();
-    }
-  });
-
-  // fails without the fix: a hit seen while its removal was under way went out as a path about to vanish.
-  it("a cache hit that arrives while its proxy is being removed makes it again", async () => {
-    const sweeps: Promise<unknown>[] = [];
-    const gate = { path: "", reached: false, release: () => {} };
-    const held = new Promise<void>((resolve) => (gate.release = resolve));
-    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_SWEEP_INTERVAL_MS", "1");
-    try {
-      vi.doMock("./proxyCache.js", async (importOriginal) => {
-        const actual = await importOriginal<typeof import("./proxyCache.js")>();
-        const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
-          const sweep = actual.cleanupProxyCache(...args);
-          sweeps.push(sweep);
-          return sweep;
-        };
-        return { ...actual, cleanupProxyCache };
-      });
-      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-      vi.doMock("node:fs/promises", () => {
-        const unlink = (async (...args: Parameters<typeof real.unlink>) => {
-          if (String(args[0]) === gate.path) {
-            gate.reached = true;
-            await held;
-          }
-          return real.unlink(...args);
-        }) as typeof real.unlink;
-        return { ...real, unlink, default: { ...real, unlink } };
-      });
-      const { spawn, calls } = createSpawnSpy();
-      const { resolveProxy, resolveStill, getProxyCachePath } = await loadModule(
-        spawn,
-        FFMPEG_PATH,
-      );
-      const projectDir = tmpProject();
-      const [hit, other] = [join(projectDir, "hit.mov"), join(projectDir, "other.mov")];
-      writeFileSync(hit, "hit-bytes");
-      writeFileSync(other, "other-bytes");
-      const cached = await getProxyCachePath(projectDir, hit);
-      mkdirSync(dirname(cached), { recursive: true });
-      writeFileSync(cached, "old-proxy");
-      const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
-      utimesSync(cached, longAgo, longAgo);
-      gate.path = cached;
-
-      const still = resolveStill(projectDir, other, 1);
-      await flush();
-      succeed(calls.at(-1)!, "still-bytes");
-      await still;
-      await vi.waitFor(() => expect(gate.reached).toBe(true));
-      const resolving = resolveProxy(projectDir, hit, "h264");
-      await flush();
-      gate.release();
-      await Promise.all(sweeps);
-      await vi.waitFor(() => expect(calls.length).toBeGreaterThan(1));
-      succeed(calls.at(-1)!, "made-again");
-      const served = await resolving;
-
-      expect(readFileSync(served, "utf8")).toBe("made-again");
     } finally {
       vi.doUnmock("./proxyCache.js");
       vi.doUnmock("node:fs/promises");

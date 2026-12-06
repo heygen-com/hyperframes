@@ -17,8 +17,6 @@ const slow = vi.hoisted(() => ({
   reads: 0,
   /** Holds the sweep's read of the copy locks, its last wait on the disk before it removes anything. */
   holdLocks: null as { until: Promise<void>; reached: boolean } | null,
-  /** Holds an asynchronous removal of this path, as a slow disk does. */
-  holdUnlink: null as { path: string; until: Promise<void>; reached: boolean } | null,
   /** The removal of this path fails as a locked file's does. */
   unremovable: null as string | null,
   /** Another process removes this path just as the sweep unlinks it. */
@@ -27,10 +25,30 @@ const slow = vi.hoisted(() => ({
   unlinkMs: 0,
   unlinks: 0,
   firedAt: -1,
+  /** Runs once, at the first pause the sweep takes after its last look at `path` (not its inventory read). */
+  afterLastLook: null as {
+    path: string;
+    folder: string;
+    run: () => void;
+    reads: number;
+    looked: boolean;
+    fired: boolean;
+  } | null,
   /** The stat of this path fails as an unreadable disk does. */
   unreadable: null as string | null,
   blocking: [] as string[],
 }));
+
+/** What a slow or contended disk does to one blocking removal of `path`. */
+function slowUnlink(path: string, rmSync: typeof import("node:fs").rmSync): void {
+  if (path === slow.unremovable)
+    throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+  if (path === slow.goneAtUnlink) rmSync(path, { force: true });
+  if (!slow.unlinkMs) return;
+  if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
+  const until = Date.now() + slow.unlinkMs;
+  while (Date.now() < until);
+}
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -46,14 +64,11 @@ vi.mock("node:fs", async (importOriginal) => {
     names.map((name) => [
       name,
       (...args: unknown[]) => {
-        slow.blocking.push(`${name} ${String(args[0])}`);
-        if (name === "unlinkSync" && String(args[0]) === slow.goneAtUnlink)
-          actual.rmSync(String(args[0]), { force: true });
-        if (name === "unlinkSync" && slow.unlinkMs) {
-          if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
-          const until = Date.now() + slow.unlinkMs;
-          while (Date.now() < until);
-        }
+        const path = String(args[0]);
+        slow.blocking.push(`${name} ${path}`);
+        if (name === "statSync" && path === slow.afterLastLook?.path)
+          slow.afterLastLook.looked = true;
+        if (name === "unlinkSync") slowUnlink(path, actual.rmSync);
         return (actual[name] as (...a: unknown[]) => unknown)(...args);
       },
     ]),
@@ -75,27 +90,40 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const stat = (async (...args: Parameters<typeof actual.stat>) => {
     if (String(args[0]) === slow.unreadable)
       throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    return actual.stat(...args);
+    const found = await actual.stat(...args);
+    const look = slow.afterLastLook;
+    if (look && String(args[0]) === look.path && ++look.reads > 1) look.looked = true;
+    return found;
   }) as typeof actual.stat;
-  const unlink = (async (...args: Parameters<typeof actual.unlink>) => {
-    if (String(args[0]) === slow.goneAtUnlink) await actual.rm(args[0], { force: true });
-    if (slow.unlinkMs) {
-      if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
-      await new Promise((resolve) => setTimeout(resolve, slow.unlinkMs));
-    }
-    if (slow.holdUnlink && String(args[0]) === slow.holdUnlink.path) {
-      slow.holdUnlink.reached = true;
-      await slow.holdUnlink.until;
-    }
-    if (String(args[0]) === slow.unremovable)
-      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
-    return actual.unlink(...args);
-  }) as typeof actual.unlink;
-  const fake = { readdir, stat, unlink };
+  const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    const found = await actual.lstat(...args);
+    if (String(args[0]) === slow.afterLastLook?.folder) firePause();
+    return found;
+  }) as typeof actual.lstat;
+  const fake = { readdir, stat, lstat };
   return { ...actual, ...fake, default: { ...actual, ...fake } };
 });
 
-const { cleanupProxyCache, removalOf } = await import("./proxyCache.js");
+function firePause(): void {
+  const look = slow.afterLastLook;
+  if (!look?.looked || look.fired) return;
+  look.fired = true;
+  look.run();
+}
+
+const realSetImmediate = globalThis.setImmediate;
+/** The sweep's own turns between files are pauses too. */
+function pauseAtSweepTurns(): void {
+  vi.spyOn(globalThis, "setImmediate").mockImplementation(((
+    callback: () => void,
+    ...rest: unknown[]
+  ) => {
+    if (new Error().stack?.includes("evictCacheEntries")) firePause();
+    return realSetImmediate(callback, ...rest);
+  }) as typeof setImmediate);
+}
+
+const { cleanupProxyCache } = await import("./proxyCache.js");
 const roots: string[] = [];
 
 const NOW = 1_800_000_000_000;
@@ -135,13 +163,14 @@ afterEach(() => {
   slow.gate = null;
   slow.reads = 0;
   slow.holdLocks = null;
-  slow.holdUnlink = null;
   slow.goneAtUnlink = null;
   slow.unremovable = null;
   slow.unlinkMs = 0;
   slow.unlinks = 0;
   slow.firedAt = -1;
   slow.unreadable = null;
+  slow.afterLastLook = null;
+  vi.restoreAllMocks();
   slow.blocking = [];
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -174,29 +203,6 @@ describe("cleanupProxyCache on a slow disk", () => {
     release();
 
     expect((await sweep).removed).not.toContain(old);
-  });
-
-  // fails without the fix: a claim made while the removal waited on the disk lost its file.
-  it("a claim made while a removal is under way sees the file as it stays", async () => {
-    const { cache, old } = cacheWithOldProxy();
-    const claimed = new Set<string>();
-    let release = () => {};
-    slow.holdUnlink = {
-      path: old,
-      until: new Promise((resolve) => (release = resolve)),
-      reached: false,
-    };
-
-    const sweep = cleanupProxyCache(cache, { ...idleSweep, protectedPaths: claimed });
-    await vi.waitFor(() => expect(slow.holdUnlink?.reached).toBe(true));
-    claimed.add(old);
-    release();
-    await removalOf(old);
-    const seenByClaim = existsSync(old);
-    await sweep;
-
-    expect(seenByClaim).toBe(false);
-    expect(existsSync(old)).toBe(seenByClaim);
   });
 
   it("keeps a piece whose copy is claimed after the sweep read the folder", async () => {
@@ -249,7 +255,7 @@ describe("cleanupProxyCache on a slow disk", () => {
   });
 
   // fails without the fix: the copy-lock check and the link check read the disk with blocking calls.
-  it("walks the folder and reads its locks with no blocking call; only a removal touches the disk at once", async () => {
+  it("walks the folder and reads its locks with no blocking call; only each removal's last check is synchronous", async () => {
     const { cache } = cacheWithOldProxy();
     const staged = oldFile(
       cache,
@@ -267,7 +273,8 @@ describe("cleanupProxyCache on a slow disk", () => {
 
     expect(swept.removed).toContain(staged);
     const away = slow.blocking.filter(
-      (call) => !swept.removed.some((path) => call.endsWith(` ${path}`)),
+      (call) =>
+        call !== `lstatSync ${cache}` && !swept.removed.some((path) => call.endsWith(` ${path}`)),
     );
     expect(away).toEqual([]);
   });
@@ -330,32 +337,19 @@ describe("cleanupProxyCache on a slow disk", () => {
     expect(swept.bytesAfter).toBe(2);
   });
 
-  // fails without the fix: a failed removal rejected the note waiters read, unhandled when none waited.
-  it("a removal that fails leaves no unhandled rejection, and a waiting claim still finds the file", async () => {
+  // fails without the fix: a failed removal rejected a note nobody waited on, so it went unhandled.
+  it("a removal that fails rejects the sweep alone, with no unhandled rejection", async () => {
     const unhandled: unknown[] = [];
     const note = (reason: unknown) => unhandled.push(reason);
     process.on("unhandledRejection", note);
     try {
-      for (const waiting of [false, true]) {
-        const { cache, old } = cacheWithOldProxy();
-        let release = () => {};
-        slow.unremovable = old;
-        slow.holdUnlink = {
-          path: old,
-          until: new Promise((resolve) => (release = resolve)),
-          reached: false,
-        };
+      const { cache, old } = cacheWithOldProxy();
+      slow.unremovable = old;
 
-        const sweep = cleanupProxyCache(cache, idleSweep);
-        await vi.waitFor(() => expect(slow.holdUnlink?.reached).toBe(true));
-        const waited = waiting ? removalOf(old) : undefined;
-        release();
+      await expect(cleanupProxyCache(cache, idleSweep)).rejects.toThrow(/EPERM/);
+      await new Promise((resolve) => setTimeout(resolve, 10));
 
-        await expect(sweep).rejects.toThrow(/EPERM/);
-        if (waited) await expect(waited).resolves.toBeUndefined();
-        expect(existsSync(old)).toBe(true);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      expect(existsSync(old)).toBe(true);
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", note);
@@ -379,5 +373,50 @@ describe("cleanupProxyCache on a slow disk", () => {
 
     expect(existsSync(replacement)).toBe(true);
     expect(existsSync(join(`${cache}-checked`, basename(old)))).toBe(true);
+  });
+
+  // fails without the fix: the file is checked, the sweep pauses, and the file swapped in meanwhile is removed.
+  it("keeps a fresh file put in an expired file's place after the sweep's last look at it", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    pauseAtSweepTurns();
+    const swapFile = () => {
+      rmSync(old);
+      writeFileSync(old, "fresh");
+    };
+    const look = { path: old, folder: cache, reads: 0, looked: false, fired: false, run: swapFile };
+    slow.afterLastLook = look;
+
+    await cleanupProxyCache(cache, idleSweep);
+
+    expect(existsSync(old)).toBe(look.fired);
+  });
+
+  // fails without the fix: the folder is checked, the sweep pauses, and a file in the folder swapped in is removed.
+  it("removes nothing from a folder put in the cache's place after the sweep's last look", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const other = `${cache}-other`;
+    mkdirSync(other);
+    oldFile(other, basename(old));
+    pauseAtSweepTurns();
+    const swapFolder = () => {
+      renameSync(cache, `${cache}-checked`);
+      renameSync(other, cache);
+    };
+    const look = {
+      path: old,
+      folder: cache,
+      reads: 0,
+      looked: false,
+      fired: false,
+      run: swapFolder,
+    };
+    slow.afterLastLook = look;
+
+    await cleanupProxyCache(cache, idleSweep);
+
+    const othersFile = join(look.fired ? cache : other, basename(old));
+    const checkedFile = look.fired ? join(`${cache}-checked`, basename(old)) : old;
+    expect(existsSync(othersFile)).toBe(true);
+    expect(existsSync(checkedFile)).toBe(look.fired);
   });
 });
