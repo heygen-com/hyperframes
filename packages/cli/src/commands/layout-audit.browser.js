@@ -1664,13 +1664,15 @@
   // part of a transient crossfade overlap.
   // fallow-ignore-next-line complexity
   function occluderAt(element, x, y, seenMattes) {
+    // The text, its ancestors, and its descendants end the stack walk before any foreign layer can count.
+    const topHit = document.elementFromPoint?.(x, y);
+    if (topHit && !isForeignElement(element, topHit)) return null;
+
     // Walk the paint-ordered stack: a transparent layer on top must not mask an opaque one below it.
     const stack =
       typeof document.elementsFromPoint === "function"
         ? document.elementsFromPoint(x, y)
-        : typeof document.elementFromPoint === "function"
-          ? [document.elementFromPoint(x, y)].filter(Boolean)
-          : [];
+        : [topHit];
     for (const hit of stack) {
       if (!isForeignElement(element, hit)) return null;
       // Pair-specific exemptions excuse this hit only; keep walking for deeper occluders.

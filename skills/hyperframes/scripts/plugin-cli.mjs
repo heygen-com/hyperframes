@@ -119,8 +119,20 @@ export function npmFolder(
     throw new Error(
       `${home} belongs to another account or other accounts can write it, so npm will not start there. Run as the owner of a private home folder.`,
     );
+  // npx runs packages from its cache here; npm makes it under the umask, so its own group may write it.
+  const cache = join(home, ".npm");
+  const cacheStat = euid != null ? statFolder(cache) : undefined;
+  if (cacheStat && (cacheStat.uid !== euid || (cacheStat.mode & 0o002) !== 0))
+    throw new Error(
+      `${cache} belongs to another account or every account can write it, so npm will not start. Remove it, or make it yours and not writable by others.`,
+    );
   return home;
 }
+
+// npm takes settings from npm_config_* (any case) over the folder it starts in, and `npm run` exports a
+// project's .npmrc that way, so none reach the child.
+const withoutNpmConfig = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_/i.test(name)));
 
 export function invocation(
   args,
@@ -149,13 +161,13 @@ export function invocation(
     );
   const childEnv = version
     ? {
-        ...env,
+        ...withoutNpmConfig(env),
         HYPERFRAMES_SKIP_SKILLS: "1",
         HYPERFRAMES_SKILL_PKG_VERSION: version,
         HYPERFRAMES_PLUGIN_VERSION: version,
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       }
-    : { ...env };
+    : withoutNpmConfig(env);
   if (args[0] === "--script") {
     if (!args[1]) throw new Error("--script requires a Node script path.");
     // Helpers that call the CLI run it through this launcher, never a `hyperframes` from the project.

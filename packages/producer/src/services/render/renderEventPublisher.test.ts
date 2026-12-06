@@ -203,6 +203,31 @@ describe("RenderQualityError", () => {
       expect(extractSafeRenderErrorCode(error)).toBeUndefined();
     },
   );
+
+  const audioFailure = (retryable?: boolean) => ({
+    code: "audio_processing_failed" as const,
+    message: "No space left on device",
+    stage: "capture-readiness",
+    details: retryable === undefined ? {} : { retryable },
+  });
+
+  it("carries no code without a warning", () => {
+    expect(new RenderQualityError([]).code).toBeUndefined();
+  });
+
+  it("carries a fixed code when every warning says another try fails the same way", () => {
+    const error = new RenderQualityError([audioFailure(false), audioFailure(false)]);
+
+    expect(error.code).toBe("RENDER_BLOCKED");
+    expect(extractSafeRenderErrorCode(error)).toBe("RENDER_BLOCKED");
+  });
+
+  it.each([[[audioFailure(false), audioFailure(true)]], [[audioFailure(false), audioFailure()]]])(
+    "carries no code when any warning may pass on another try",
+    (warnings) => {
+      expect(new RenderQualityError(warnings).code).toBeUndefined();
+    },
+  );
 });
 
 describe("updateJobStatus", () => {

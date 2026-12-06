@@ -461,9 +461,12 @@ describe("registerPreviewRoutes", () => {
       location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
     };
     let raise: (event: object) => void = () => undefined;
-    new Function("window", "addEventListener", body)(
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body)(
       previewWindow,
       (_type: string, listener: typeof raise) => (raise = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
     );
     class Custom extends Error {}
     raise({
@@ -493,6 +496,14 @@ describe("registerPreviewRoutes", () => {
       { name: "ReferenceError", origin: "unknown" },
     ]);
     expect(JSON.stringify(previewWindow[STUDIO_PREVIEW_ERROR_KINDS])).not.toContain("secret");
+    // A parent that cannot read the page (a sealed preview) learns the same origins from its posts.
+    expect(posted.map((post) => (post as { origin: string }).origin)).toEqual([
+      "runtime",
+      "project",
+      "studio",
+      "unknown",
+      "unknown",
+    ]);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {

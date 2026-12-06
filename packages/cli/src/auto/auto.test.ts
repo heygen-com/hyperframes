@@ -614,6 +614,7 @@ describe("placements with a finger effect on seconds the hands cannot be read on
       effects: async () => new Map([["count", count]]),
       shots: async () => [],
       styles: async () => [],
+      has: () => false,
       preset: null,
       handsIn: async () => {
         throw new Error("the body is read 15 s at a time at 5 frames a second");
