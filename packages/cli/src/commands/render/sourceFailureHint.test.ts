@@ -40,6 +40,17 @@ describe("sourceFailureHint", () => {
     expect(sourceFailureHint(wrapped)).toContain("ffprobe");
   });
 
+  it("names the local video the compile-stage probe could not read", () => {
+    const probeError = Object.assign(
+      new Error("[FFmpeg] ffprobe exit with code 1: moov atom not found [src=[path]]"),
+      { mediaSrc: "assets/video/take.mp4" },
+    );
+    const hint = sourceFailureHint(new Error("Render failed", { cause: probeError }));
+    expect(hint).toContain("FFmpeg could not read assets/video/take.mp4");
+    expect(hint).toContain('`ffprobe "assets/video/take.mp4"`');
+    expect(hint).not.toContain("--docker");
+  });
+
   it("leaves other failures to the generic hint", () => {
     expect(sourceFailureHint(new Error("Navigation timeout of 60000 ms exceeded"))).toBeNull();
     expect(

@@ -4011,6 +4011,8 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
     // Original ffprobe diagnostic must still be present so failure classifiers
     // downstream (e.g. hyperframes_render_metrics.py) continue to match.
     expect(message).toMatch(/ffprobe|Invalid data|No video stream/i);
+    // The message stays redacted; the CLI names the file from this field instead.
+    expect((thrown as { mediaSrc?: unknown }).mediaSrc).toBe("assets/clip.mp4");
   });
 
   // The STUDIO-5433 case is a remote src, and that is the shape whose
