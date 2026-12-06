@@ -51,6 +51,12 @@ function dispatch(time: number): void {
       pending.push(promise);
     },
   };
+  // Both GPU times hold this seek's time before listeners run: adapters seek
+  // in order and dedup skips the later dispatch, so a listener must not read
+  // the previous seek's time from the adapter that has not seeked yet.
+  const gpuWindow = window as Window & { __hfThreeTime?: number; __hfTypegpuTime?: number };
+  gpuWindow.__hfThreeTime = time;
+  gpuWindow.__hfTypegpuTime = time;
   try {
     window.dispatchEvent(new CustomEvent<HfSeekEventDetail>("hf-seek", { detail }));
   } catch (err) {
