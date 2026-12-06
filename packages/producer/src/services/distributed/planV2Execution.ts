@@ -1,7 +1,12 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assemble, type AssembleChunkPaths, type AssembleResult } from "./assemble.js";
+import {
+  assemble,
+  assertAssembleMayStart,
+  type AssembleChunkPaths,
+  type AssembleResult,
+} from "./assemble.js";
 import { materializePlanV2Target } from "./planV2.js";
 import { renderChunk, type EffectiveChunkResult, type RenderChunkOptions } from "./renderChunk.js";
 import { removeWorkDir } from "./removeWorkDir.js";
@@ -36,6 +41,7 @@ export async function assembleV2(
   outputPath: string,
   options?: Parameters<typeof assemble>[4],
 ): Promise<AssembleResult> {
+  assertAssembleMayStart(options);
   const workRoot = mkdtempSync(join(tmpdir(), "hf-plan-v2-assembler-"));
   const materializedPlanDir = join(workRoot, "plan");
   try {

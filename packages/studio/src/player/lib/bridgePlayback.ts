@@ -4,6 +4,7 @@
 import type { PlaybackAdapter } from "./playbackTypes";
 import { inspectStudioRuntimeMessage, postRuntimeControlMessage } from "./runtimeProtocol";
 import { previewFrameOpaque } from "./previewChannel";
+import { STUDIO_PREVIEW_ERROR_MESSAGE } from "@hyperframes/core/studio-preview-mark";
 
 interface PlaybackMirror {
   iframe: HTMLIFrameElement;
@@ -20,7 +21,14 @@ interface PlaybackMirror {
   playSeq: number;
   stopping: boolean;
   timelinePosted: boolean;
+  loaded: boolean;
+  furthestStep: number;
+  firstErrorFrom: string | null;
 }
+
+// The words Studio reads from the flags of a page it can open (`shadowPagePhase`); "player" ends start-up.
+const PAGE_STEPS = ["scripts-waiting", "no-player", "startup-error", "player"] as const;
+const ERROR_ORIGINS = new Set(["runtime", "project", "studio", "unknown"]);
 
 const SEEK_CONFIRM_MS = 500;
 // A post without fps metadata is matched within half a frame of the lowest frame rate a film may use.
@@ -46,6 +54,9 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       playSeq: 0,
       stopping: false,
       timelinePosted: false,
+      loaded: false,
+      furthestStep: -1,
+      firstErrorFrom: null,
     };
     mirrors.set(frame, mirror);
   }
@@ -55,7 +66,8 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
 
 /** Starts mirroring a preview frame Studio built; call it before the frame loads. */
 export function watchPreviewFrame(iframe: HTMLIFrameElement): void {
-  mirrorOf(iframe);
+  const mirror = mirrorOf(iframe);
+  if (mirror) iframe.addEventListener("load", () => void (mirror.loaded = true), { once: true });
 }
 
 /** The composition size a registered frame's runtime last posted. */
@@ -64,6 +76,27 @@ export function previewStageSize(
 ): { width: number; height: number } | null {
   const frame = iframe.contentWindow;
   return (frame && mirrors.get(frame)?.stageSize) ?? null;
+}
+
+/** Null once its player is up. */
+export function previewPageStep(
+  iframe: HTMLIFrameElement,
+): Exclude<(typeof PAGE_STEPS)[number], "player"> | "runtime-not-run" | "page-loading" | null {
+  const frame = iframe.contentWindow;
+  const mirror = frame ? mirrors.get(frame) : undefined;
+  if (!mirror || mirror.furthestStep < 0)
+    return mirror?.loaded ? "runtime-not-run" : "page-loading";
+  const step = PAGE_STEPS[mirror.furthestStep]!;
+  return step === "player" ? null : step;
+}
+
+export function previewFirstErrorFrom(iframe: HTMLIFrameElement): string | null {
+  const frame = iframe.contentWindow;
+  return (frame && mirrors.get(frame)?.firstErrorFrom) ?? null;
+}
+
+function reachStep(mirror: PlaybackMirror, step: (typeof PAGE_STEPS)[number]) {
+  mirror.furthestStep = Math.max(mirror.furthestStep, PAGE_STEPS.indexOf(step));
 }
 
 /** The runtime answered with its timeline but never a size: its root measures 0x0 or isn't laid out. */
@@ -185,7 +218,17 @@ function mirrorPost(mirror: PlaybackMirror, message: Record<string, unknown>, fp
     const measured = message.measuredSize as Record<string, unknown> | undefined;
     const { width, height } = measured ?? message;
     if (finitePositive(width) && finitePositive(height)) mirror.stageSize = { width, height };
-  }
+  } else mirrorStartup(mirror, message);
+}
+
+function mirrorStartup(mirror: PlaybackMirror, message: Record<string, unknown>) {
+  if (message.type === "page-step") reachStep(mirror, message.step as (typeof PAGE_STEPS)[number]);
+  else if (message.type === "ready") reachStep(mirror, "player");
+  else if (
+    message.type === STUDIO_PREVIEW_ERROR_MESSAGE &&
+    ERROR_ORIGINS.has(message.origin as string)
+  )
+    mirror.firstErrorFrom ??= message.origin as string;
 }
 
 function studioPreviewMirror(event: MessageEvent): PlaybackMirror | undefined {

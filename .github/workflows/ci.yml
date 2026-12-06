@@ -646,7 +646,9 @@ jobs:
           lfs: true
           fetch-depth: 0
       - uses: ./.github/actions/setup-test-workspace
-      - run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3
+      # Shuffled, so a test that leans on another's leftovers fails. The seed is the run id: a rerun repeats it.
+      - name: Test, shuffled with seed ${{ github.run_id }}
+        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }}
 
   sealed-parity:
     name: Sealed parity

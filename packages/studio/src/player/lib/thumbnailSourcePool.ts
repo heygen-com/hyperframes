@@ -1,9 +1,11 @@
 import type { Input, InputVideoTrack } from "mediabunny";
+import { PREVIEW_PROXY_PARAM, previewCopyAddress } from "@hyperframes/core/preview-quality";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
   reportMediaFetchFailure,
   selfContainedFormats,
+  waitForCopy,
 } from "./mediaFetch";
 
 export interface SourceInfo {
@@ -85,6 +87,9 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   const track = await input.getPrimaryVideoTrack();
   live();
   if (!track) throw new Error("Video source has no decodable video track");
+  const decodes = await track.canDecode();
+  live();
+  if (!decodes) return openCopy(source, pooled);
   const [displayWidth, displayHeight] = await Promise.all([
     track.getDisplayWidth(),
     track.getDisplayHeight(),
@@ -97,6 +102,19 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   live();
   const info = { aspect: displayWidth / displayHeight, metadataDuration };
   return { mediabunny, track, info, etag: options.etagOf() };
+}
+
+async function openCopy(source: string, pooled: () => PooledSource): Promise<OpenedSource> {
+  pooled().input?.dispose();
+  pooled().input = null;
+  if (new URL(source, globalThis.location.href).searchParams.has(PREVIEW_PROXY_PARAM)) {
+    throw new Error("Video source's preview copy cannot be decoded");
+  }
+  const copy = previewCopyAddress(source, globalThis.location.href);
+  if (!(await waitForCopy(copy, () => !pooled().disposed))) {
+    throw new Error("Video source cannot be decoded and its preview copy was not made");
+  }
+  return open(copy, pooled);
 }
 
 function pooledSource(source: string, version: string | undefined): PooledSource {
