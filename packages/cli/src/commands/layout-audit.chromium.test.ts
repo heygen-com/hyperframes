@@ -53,6 +53,35 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     }
   }
 
+  it("skips full hit-test stacks for visible text but sees through transparent overlays", async () => {
+    const page = await browser.newPage();
+    const labels = stage(heading(50, "Visible") + heading(300, "Covered"));
+    const overlay = "position:fixed;left:80px;top:290px;width:570px;height:145px;";
+    try {
+      await page.setContent(
+        `<body style="margin:0">${labels}<div id="cover" style="${overlay}background:#000;z-index:1"></div><div style="${overlay}z-index:2"></div></body>`,
+      );
+      await page.addScriptTag({ content: script });
+      const { visibleStacks, occlusions } = await page.evaluate(() => {
+        let visibleStacks = 0;
+        const elementsFromPoint = document.elementsFromPoint.bind(document);
+        document.elementsFromPoint = (x, y) => {
+          if (y < 200) visibleStacks += 1;
+          return elementsFromPoint(x, y);
+        };
+        const occlusions = window
+          .__hyperframesLayoutAudit({ time: 1, tolerance: 2 })
+          .filter((issue) => issue.code === "text_occluded");
+        return { visibleStacks, occlusions };
+      });
+      expect(visibleStacks).toBe(0);
+      expect(occlusions).toHaveLength(1);
+      expect(occlusions[0]).toMatchObject({ text: "Covered", containerSelector: "#cover" });
+    } finally {
+      await page.close();
+    }
+  });
+
   function gradientHeading(content: string, backgroundStyle = ""): string {
     return `<div data-composition-id="main" data-width="640" data-height="360" style="position:relative;width:640px;height:360px;background:#0a0a0a">
       <h1 style="position:absolute;left:40px;top:100px;width:560px;margin:0;font:700 64px/1.2 Arial;-webkit-text-fill-color:transparent;background-image:linear-gradient(90deg,#f4f4f4,#f5e6c8);background-clip:text;${backgroundStyle}">${content}</h1>

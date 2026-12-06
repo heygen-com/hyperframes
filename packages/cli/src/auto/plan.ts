@@ -9,6 +9,7 @@ import { nextPicks } from "./nextPick.js";
 import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import { ridesFingers } from "./said.js";
+import { cutInside } from "./shots.js";
 import type { Word } from "./words.js";
 
 const KEY_WORDS = 3;
@@ -156,6 +157,7 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
         row.effect !== one.effect &&
         !twice &&
         to <= closes + 1e-3 &&
+        cutInside(shots, from, to) === undefined &&
         !ridesFingers(e) &&
         !isKind(e.id, TAKEOVERS)
       );
@@ -241,11 +243,28 @@ export function emptied(
   return widest[1] - widest[0] > most ? widest : null;
 }
 
+export function holesIn(
+  made: { start: number; end: number }[],
+  seconds: number,
+): [number, number][] {
+  const sorted = [...made].sort((a, b) => a.start - b.start);
+  const first = sorted[0]?.start ?? seconds;
+  const ends = [0, ...sorted.map((p) => p.end)];
+  const gaps = ends
+    .map((from, k): [number, number] => [from, sorted[k]?.start ?? seconds])
+    .filter(([from, to]) => to - from > EMPTY_SECONDS && (from > 0 || first <= OPENS_BY));
+  return [...(first > OPENS_BY ? [[0, first] as [number, number]] : []), ...gaps];
+}
+
 export const cutOutOf = <T extends { effect: Effect }>(made: T[]): T[] =>
   made.filter((p) => p.effect.slots.includes("main_matte"));
 
 /** What is wrong with the clip's picks together: too many, overlaps, the same again, empty stretches, the mix. */
-export function mixed(made: Placed[], seconds: number): string[] {
+export function mixed(
+  made: Placed[],
+  seconds: number,
+  fillable: (hole: [number, number]) => boolean = () => true,
+): string[] {
   const wrong: string[] = [];
   const most = mostFor(seconds);
   if (effectsCounted(made) > most)
@@ -262,28 +281,18 @@ export function mixed(made: Placed[], seconds: number): string[] {
     );
     if (same && each.start - same.end < AGAIN_SECONDS)
       wrong.push(`${each.effect.id} twice within ${AGAIN_SECONDS} s`);
-    const from = before?.end ?? 0;
-    if (each.start - from > EMPTY_MOST)
-      wrong.push(`nothing from ${numberText(from)} to ${numberText(each.start)} s`);
   });
   const takeovers = made.filter((p) => isKind(p.effect.id, TAKEOVERS));
   if (takeovers.length > Math.ceil(made.length * TAKEOVER_SHARE))
     wrong.push(
       `${takeovers.length} of ${made.length} are takeovers (${takeovers.map((p) => p.effect.id).join(", ")}): keep ${Math.ceil(made.length * TAKEOVER_SHARE)}`,
     );
-  const first = made[0];
-  if (first && first.start > OPENS_BY)
+  for (const [from, to] of made.length ? holesIn(made, seconds).filter(fillable) : [])
     wrong.push(
-      `the first effect starts at ${numberText(first.start)} s: it starts by ${OPENS_BY} s`,
+      from === 0 && to === made[0]?.start
+        ? `the first effect starts at ${numberText(to)} s: it starts by ${OPENS_BY} s`
+        : `nothing plays from ${numberText(from)} to ${numberText(to)} s: at most ${EMPTY_SECONDS} s go without an effect`,
     );
-  const hole = emptied(made, seconds, EMPTY_SECONDS);
-  if (hole)
-    wrong.push(
-      `nothing plays from ${numberText(hole[0])} to ${numberText(hole[1])} s: at most ${EMPTY_SECONDS} s go without an effect`,
-    );
-  const ended = made.at(-1)?.end ?? 0;
-  if (made.length && seconds - ended > EMPTY_MOST)
-    wrong.push(`nothing from ${numberText(ended)} s to the end`);
   return wrong;
 }
 

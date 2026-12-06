@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { usePlayerStore } from "./playerStore";
 import { readStudioUiPreferences } from "../../utils/studioUiPreferences";
 import { parsePlaybackHealth, parsePreviewCopies, parsePreviewFacts } from "./previewQualitySlice";
 
 describe("preview quality in the player store", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    usePlayerStore.setState(usePlayerStore.getInitialState());
+  });
+
   it("starts at full quality with no copies, and counts retries", () => {
     const state = usePlayerStore.getState();
     expect(state.previewQuality).toBe(1);

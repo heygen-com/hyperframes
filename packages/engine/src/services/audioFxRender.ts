@@ -38,8 +38,12 @@ import { windowPrerollSeconds } from "./audioFxWarmup.js";
 import type { AudioVolumeKeyframe } from "./audioMixer.types.js";
 import { terminalText } from "@hyperframes/core";
 
+/** `retryable` is false only when the same input fails the same way: a bad WAV, an input past the size limit. */
 export class AudioFxRenderError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly retryable = true,
+  ) {
     super(message);
     this.name = "AudioFxRenderError";
   }
@@ -76,7 +80,8 @@ function readWavChunks(buf: Buffer): {
   for (const { id, body, size } of riffChunks(buf)) {
     if (id === "fmt ") {
       const format = wavFormatTag(buf, body, size);
-      if (format === null) throw new AudioFxRenderError("Invalid or unsupported WAV format header");
+      if (format === null)
+        throw new AudioFxRenderError("Invalid or unsupported WAV format header", false);
       head.format = format;
       head.channels = buf.readUInt16LE(body + 2);
       head.sampleRate = buf.readUInt32LE(body + 4);
@@ -146,10 +151,10 @@ export function readWavHeader(path: string): WavHeader | null {
 export function readWav(path: string): WavData {
   const buf = readFileSync(path);
   if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF") {
-    throw new AudioFxRenderError(`Not a WAV file: ${path}`);
+    throw new AudioFxRenderError(`Not a WAV file: ${path}`, false);
   }
   const { format, channels, sampleRate, bits, data } = readWavChunks(buf);
-  if (!data) throw new AudioFxRenderError(`WAV has no data chunk: ${path}`);
+  if (!data) throw new AudioFxRenderError(`WAV has no data chunk: ${path}`, false);
   return {
     samples: decodeSamples(data, format, bits, path),
     sampleRate,
@@ -176,7 +181,7 @@ function decodeSamples(data: Buffer, format: number, bits: number, path: string)
     for (let i = 0; i < n; i++) out[i] = data.readInt16LE(i * 2) / 32768;
     return out;
   }
-  throw new AudioFxRenderError(`Unsupported WAV format ${format}/${bits}-bit: ${path}`);
+  throw new AudioFxRenderError(`Unsupported WAV format ${format}/${bits}-bit: ${path}`, false);
 }
 
 function wavHeader(bytes: number, sampleRate: number, channels: number, float: boolean): Buffer {
@@ -567,7 +572,10 @@ export async function applyAudioFxChain(
     const why = options.automation
       ? "parameter automation is not supported on inputs over 2 GiB"
       : "the WAV header of an input over 2 GiB could not be read";
-    throw new AudioFxRenderError(`Audio FX for track ${options.trackId}: ${why} (${inputWav})`);
+    throw new AudioFxRenderError(
+      `Audio FX for track ${options.trackId}: ${why} (${inputWav})`,
+      false,
+    );
   }
   const input = readWav(inputWav);
   const planes = deinterleave(input.samples, input.channels);

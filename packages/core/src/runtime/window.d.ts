@@ -56,6 +56,8 @@ declare global {
     __renderReady?: boolean;
     /** Set when start-up or the render-ready publish threw; readiness waits fail with it instead of seeking. */
     __hfStartupError?: string;
+    /** The rejected `buildReady` key, the startup error it recorded (a later startup error no longer equals `message`), and the other keys unsettled then. */
+    __hfBuildReadyRejection?: { key: string; message: string; pending: string[] };
     __hfRuntimeTeardown?: (() => void) | null;
     /** What each composition's scripts started on gsap's global timeline, by composition id. */
     __hfSceneAnimations?: Record<string, SceneAnimation[]> | null;
