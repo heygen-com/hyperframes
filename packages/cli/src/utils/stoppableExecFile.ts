@@ -39,13 +39,18 @@ export async function stoppableExecFile(
 ): Promise<void> {
   const { signal, ...syncOptions } = options;
   if (!signal) {
-    execFileSync(file, args, syncOptions);
+    execFileSync(file, args, { ...syncOptions, windowsHide: true });
     return;
   }
   signal.throwIfAborted();
   const maxBuffer = options.maxBuffer ?? 1024 * 1024;
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(file, args, { cwd: options.cwd, env: options.env, stdio: options.stdio });
+    const child = spawn(file, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: options.stdio,
+      windowsHide: true,
+    });
     let failure: "ETIMEDOUT" | "ENOBUFS" | undefined;
     const stopWith = (code: "ETIMEDOUT" | "ENOBUFS") => {
       failure ??= code;
