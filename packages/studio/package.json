@@ -34,6 +34,11 @@
       "import": "./src/playerEntry.ts",
       "types": "./src/playerEntry.ts"
     },
+    "./captions-model": {
+      "bun": "./src/captionsModel.ts",
+      "import": "./src/captionsModel.ts",
+      "types": "./src/captionsModel.ts"
+    },
     "./keys": {
       "bun": "./src/keys.ts",
       "import": "./src/keys.ts",
@@ -63,6 +68,10 @@
       "./player": {
         "import": "./dist/player.js",
         "types": "./dist/player.d.ts"
+      },
+      "./captions-model": {
+        "import": "./dist/captions-model.js",
+        "types": "./dist/captions-model.d.ts"
       },
       "./keys": {
         "import": "./dist/keys.js",
