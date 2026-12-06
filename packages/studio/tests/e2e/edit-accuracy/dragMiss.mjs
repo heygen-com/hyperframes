@@ -14,6 +14,8 @@ const KEPT = new Set([
   "DrawFrame",
   "Commit",
   "Paint",
+  "UpdateLayoutTree",
+  "Layout",
 ]);
 const BENCH_MARK = "edit-bench-";
 const DRAFT = `${BENCH_MARK}draft `;
@@ -94,7 +96,8 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
       ...at(e),
       ...(e.dur && { d: ms(e.dur) }),
       tid: e.tid,
-      ...whose(e.args?.data),
+      // A layout or style recalc names its frame in beginData.
+      ...whose(e.args?.data ?? e.args?.beginData),
     }));
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)
