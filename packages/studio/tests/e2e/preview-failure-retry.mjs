@@ -40,20 +40,42 @@ const painted = (page) =>
     timeout: 60_000,
   });
 
+// What a timed-out wait saw: every player, the failure shown and the route.
+const seen = (page) =>
+  page.evaluate(() => ({
+    hash: location.hash,
+    frameLoads: window.__frameLoads,
+    failure: document.querySelector('[data-testid="composition-preview-error"]')?.innerText ?? null,
+    players: [...document.querySelectorAll("hyperframes-player")].map((p) => ({
+      src: p
+        .getAttribute("src")
+        ?.replace(/~[\w-]{43}/, "~<token>")
+        .replace(/hf-doc=[\w-]+/, "hf-doc=<ticket>"),
+      ready: p.ready,
+      painted: p.painted,
+      hidden: getComputedStyle(p).visibility,
+    })),
+  }));
+
 async function open(page, project) {
   await page.evaluate(() => (window.__frameLoads = 0));
   await page.goto(`${ORIGIN}/#project/${project}`, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(
-    (project) => {
-      const player = document.querySelector("hyperframes-player");
-      return (
-        player?.getAttribute("src")?.includes(`/projects/${project}/`) && player.painted === true
-      );
-    },
-    { timeout: 60_000 },
-    project,
-  );
-  await frameLoadedSince(page, 0);
+  try {
+    await page.waitForFunction(
+      (project) => {
+        const player = document.querySelector("hyperframes-player");
+        return (
+          player?.getAttribute("src")?.includes(`/projects/${project}/`) && player.painted === true
+        );
+      },
+      { timeout: 60_000 },
+      project,
+    );
+    await frameLoadedSince(page, 0);
+  } catch (error) {
+    console.error(`opening ${project} timed out; saw ${JSON.stringify(await seen(page))}`);
+    throw error;
+  }
 }
 
 // A sealed frame is reached as a frame, never through contentDocument, which Studio's page cannot read.
