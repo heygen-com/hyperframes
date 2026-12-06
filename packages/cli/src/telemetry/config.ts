@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { randomUUID } from "node:crypto";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { telemetryRuntimeOverride } from "./policy.js";
@@ -131,7 +132,7 @@ function warnSeedBackfillFailed(error: string | undefined): void {
   // all. `hyperframes doctor` still surfaces it on demand.
   if (telemetryRuntimeOverride() !== null) return;
   console.warn(
-    `[hyperframes] Could not persist telemetry config${error ? `: ${error}` : ""}. ` +
+    `[hyperframes] Could not persist telemetry config${error ? `: ${terminalText(String(error))}` : ""}. ` +
       "Canary cohort assignment will not be stable across runs.",
   );
 }
@@ -509,6 +510,10 @@ export interface HyperframesConfig {
   skillsOutdatedCount?: number;
   /** How many skills were missing (not installed) at the last check. */
   skillsMissingCount?: number;
+  /** Names of the HyperFrames skills installed at the last check (current or outdated). */
+  skillsInstalled?: string[];
+  /** Names of the installed skills that were outdated at the last check. */
+  skillsOutdated?: string[];
   /** How many installed skills were flagged removed-upstream at the last check. */
   /**
    * True once the DE parallel-router experiment ("HF_DE_PARALLEL_ROUTER")
@@ -741,6 +746,8 @@ function passthroughFields(parsed: Partial<HyperframesConfig>): Partial<Hyperfra
     skillsUpdateAvailable: parsed.skillsUpdateAvailable,
     skillsOutdatedCount: parsed.skillsOutdatedCount,
     skillsMissingCount: parsed.skillsMissingCount,
+    skillsInstalled: stringList(parsed.skillsInstalled),
+    skillsOutdated: stringList(parsed.skillsOutdated),
     localEmbeddingEnabled: consentFrom(parsed.localEmbeddingEnabled),
   };
 }
@@ -924,7 +931,7 @@ function warnSettingsLockedOnce(error: unknown): void {
     process.argv.some((arg) => arg === "--json" || arg.startsWith("--json="))
   )
     return;
-  console.error(`${(error as Error).message} (see \`hyperframes doctor\`).`);
+  console.error(`${terminalText((error as Error).message)} (see \`hyperframes doctor\`).`);
 }
 
 export function updateLocalModelConsent(
@@ -945,6 +952,11 @@ export function updateLocalModelConsent(
     warnSettingsLockedOnce(error);
     return localModelConsentOnDisk();
   }
+}
+
+/** A list of names from disk, or absent when what is there is not one. */
+function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : undefined;
 }
 
 /** Absent means never asked; anything present but not `true` counts as a no. */

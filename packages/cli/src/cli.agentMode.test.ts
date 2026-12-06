@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CommandDef } from "citty";
+import { runCommand, type CommandDef } from "citty";
 import { afterAll, describe, expect, it } from "vitest";
+import { showUsage } from "./help.js";
+import { trackCommandFailures } from "./utils/command-failure-tracking.js";
+import { commandResultForError } from "./utils/commandResult.js";
 import { isDefinedCommand } from "./utils/defineCommand.js";
-import { checkStudioWorkspaceBuild } from "./utils/workspaceBuildCheck.js";
 
 // Runs every registered command the way a coding agent does: no terminal, stdin closed, CI set,
 // an agent marker in the environment, and a home folder of its own. A new command is covered as
@@ -24,7 +26,10 @@ const NAG = /Update available|auto-updated to|skills? out of date or missing/;
 interface Registered {
   path: string[];
   command: CommandDef;
+  parent: CommandDef;
 }
+
+const ROOT: CommandDef = { meta: { name: "hyperframes" } };
 
 type Resolvable = CommandDef | Promise<CommandDef> | (() => CommandDef | Promise<CommandDef>);
 
@@ -44,13 +49,18 @@ function registeredModules(): { name: string; file: string; exportName: string }
   }));
 }
 
-async function walk(path: string[], command: CommandDef, out: Registered[]): Promise<void> {
-  out.push({ path, command });
+async function walk(
+  path: string[],
+  command: CommandDef,
+  parent: CommandDef,
+  out: Registered[],
+): Promise<void> {
+  out.push({ path, command, parent });
   const subCommands = (await resolveCommand(
     (command.subCommands ?? {}) as Resolvable,
   )) as unknown as Record<string, Resolvable>;
   for (const [name, sub] of Object.entries(subCommands)) {
-    await walk([...path, name], await resolveCommand(sub), out);
+    await walk([...path, name], await resolveCommand(sub), command, out);
   }
 }
 
@@ -58,7 +68,7 @@ async function registeredCommands(): Promise<Registered[]> {
   const out: Registered[] = [];
   for (const { name, file, exportName } of registeredModules()) {
     const mod = (await import(`./commands/${file}.ts`)) as Record<string, CommandDef>;
-    await walk([name], mod[exportName]!, out);
+    await walk([name], mod[exportName]!, ROOT, out);
   }
   return out;
 }
@@ -81,7 +91,7 @@ function runAsAgent(args: string[], { ci = true } = {}): Promise<Run> {
         HOME: home,
         USERPROFILE: home,
         ...(ci ? { CI: "1" } : {}),
-        CLAUDECODE: "1",
+        CLAUDE_CODE_CHILD_SESSION: "1",
       },
     });
     let stdout = "";
@@ -113,11 +123,50 @@ function expectJsonFailure(run: Run, code?: string): void {
   if (code) expect(parsed.error?.code).toBe(code);
 }
 
+const RAN = new Error("the command ran");
+
+// A copy of the command tree whose code never runs, so a guard that fails to refuse shows as RAN.
+async function withoutCode(command: CommandDef): Promise<CommandDef> {
+  const copy: CommandDef = { ...command, setup: undefined, cleanup: undefined };
+  if (command.run) {
+    copy.run = () => {
+      throw RAN;
+    };
+  }
+  if (command.subCommands) {
+    const subs = (await resolveCommand(command.subCommands as Resolvable)) as unknown as Record<
+      string,
+      Resolvable
+    >;
+    copy.subCommands = Object.fromEntries(
+      await Promise.all(
+        Object.entries(subs).map(async ([name, sub]) => [
+          name,
+          await withoutCode(await resolveCommand(sub)),
+        ]),
+      ),
+    );
+  }
+  return copy;
+}
+
+// What the root's guards do with `flags` on the command at `path`, in this process.
+async function refusalOf(path: string[], flags: string[]): Promise<unknown> {
+  const top = commands.find((c) => c.path.length === 1 && c.path[0] === path[0])!.command;
+  const guarded = await trackCommandFailures(() => withoutCode(top))();
+  return runCommand(guarded, { rawArgs: [...path.slice(1), ...flags] }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
+function expectUsageRefusal(error: unknown): void {
+  expect(error, "the command ran instead of refusing").not.toBe(RAN);
+  expect(error, "refused").toBeDefined();
+  expect(commandResultForError(error)).toMatchObject({ exitCode: 2, kind: "usage_error" });
+}
+
 const commands = await registeredCommands();
-// From source, `preview` refuses to load until the studio packages are built; the test job does
-// not build them, so preview is only spawned where they are.
-const studioBuilt = checkStudioWorkspaceBuild(join(srcDir, "..", "..", "..")).length === 0;
-const spawnable = commands.filter((c) => studioBuilt || c.path[0] !== "preview");
 
 describe("agent-mode contract", () => {
   it("finds the registered commands", () => {
@@ -131,8 +180,51 @@ describe("agent-mode contract", () => {
     },
   );
 
-  describe.concurrent("each command", () => {
-    it.each(spawnable.map((c) => [c.path.join(" "), c.path] as const))(
+  // Every command's own contract, in this process: its help renders and the root's guards refuse
+  // a flag it does not take before its code runs. A process per command ran the file past the flake
+  // gate's limit on a busy runner; the spawned set below keeps the real binary's side of it.
+  describe("each command", () => {
+    it.each(commands.map((c) => [c.path.join(" "), c] as const))(
+      "%s --help renders its usage",
+      async (_label, { command, parent }) => {
+        let help = "";
+        await showUsage(command, parent, (text) => (help += text));
+        expect(help).toContain("USAGE");
+        expect(help).not.toMatch(PROMPT);
+        expect(help).not.toMatch(NAG);
+      },
+    );
+
+    it.each(
+      commands
+        .filter((c) => declaresJson(c.command))
+        .map((c) => [c.path.join(" "), c.path] as const),
+    )("%s --json refuses an unknown flag as a usage error", async (_label, path) => {
+      expectUsageRefusal(await refusalOf(path, ["--json", "--not-a-real-flag"]));
+    });
+
+    it.each(
+      commands
+        .filter((c) => !declaresJson(c.command))
+        .map((c) => [c.path.join(" "), c.path] as const),
+    )("%s has no JSON output, so --json is a usage error", async (_label, path) => {
+      expectUsageRefusal(await refusalOf(path, ["--json"]));
+    });
+
+    it.each(commands.map((c) => [c.path.join(" "), c.path] as const))(
+      "%s rejects an unknown flag as a usage error",
+      async (_label, path) => {
+        expectUsageRefusal(await refusalOf(path, ["--not-a-real-flag"]));
+      },
+    );
+  });
+
+  // The same contract through the real binary, one command of each shape: top level, a group,
+  // a group's command, and one that takes --json.
+  const SHAPES = [["catalog"], ["media-use"], ["cloud", "render"], ["render"]];
+
+  describe.concurrent("each command shape, as an agent runs it", () => {
+    it.each(SHAPES.map((path) => [path.join(" "), path] as const))(
       "%s --help prints plain help and exits 0",
       async (_label, path) => {
         const run = await runAsAgent([...path, "--help"]);
@@ -142,21 +234,20 @@ describe("agent-mode contract", () => {
       },
     );
 
-    it.each(
-      spawnable
-        .filter((c) => declaresJson(c.command))
-        .map((c) => [c.path.join(" "), c.path] as const),
-    )("%s --json answers a usage error with the JSON envelope", async (_label, path) => {
-      const run = await runAsAgent([...path, "--json", "--not-a-real-flag"]);
-      expectQuiet(run);
-      expect(run.code, run.stderr).toBe(2);
-      expectJsonFailure(run);
-    });
+    it.each(SHAPES.map((path) => [path.join(" "), path] as const))(
+      "%s --json answers an unknown flag with the JSON envelope",
+      async (_label, path) => {
+        const run = await runAsAgent([...path, "--json", "--not-a-real-flag"]);
+        expectQuiet(run);
+        expect(run.code, run.stderr).toBe(2);
+        expectJsonFailure(run);
+      },
+    );
 
     it.each(
-      spawnable
-        .filter((c) => !declaresJson(c.command))
-        .map((c) => [c.path.join(" "), c.path] as const),
+      SHAPES.filter(
+        (path) => !declaresJson(commands.find((c) => c.path.join(" ") === path.join(" "))!.command),
+      ).map((path) => [path.join(" "), path] as const),
     )(
       "%s has no JSON output, so --json is a usage error, answered as JSON",
       async (_label, path) => {
@@ -167,7 +258,7 @@ describe("agent-mode contract", () => {
       },
     );
 
-    it.each(spawnable.map((c) => [c.path.join(" "), c.path] as const))(
+    it.each(SHAPES.map((path) => [path.join(" "), path] as const))(
       "%s rejects an unknown flag with exit 2",
       async (_label, path) => {
         const run = await runAsAgent([...path, "--not-a-real-flag"]);
@@ -231,8 +322,14 @@ describe("agent-mode contract", () => {
       ["snapshot --frames -3", "--frames must be a positive integer"],
       ["compare a.html", "need 2+ paths"],
       ["compare a.html b.html --cols 0", "--cols must be"],
+      ["compare a.html b.html --timeout abc", "--timeout must be a positive integer"],
+      ["compare a.html b.html --timeout -1", "--timeout must be a positive integer"],
       ["grade-compare --for frame.png", "Exactly one of --grades or --luts"],
+      ["catalog --type widget", 'Invalid --type: "widget". Use "block" or "component".'],
+      ["catalog --type=", 'Invalid --type: "". Use "block" or "component".'],
       ["check --range 5,1", "Invalid --range"],
+      ["check --samples ten", "Invalid --samples"],
+      ["check --tolerance=-1", "Invalid --tolerance"],
       ["normalize-audio --target music --tolerance=-1", "--tolerance must be"],
       ["media-treatment --capabilities --all --capability x", "--all or --capability"],
     ])("`%s` exits 2 with a usage_error envelope", async (args, message) => {
@@ -291,7 +388,6 @@ describe("agent-mode contract", () => {
     ["find crossfade", "Did you mean 'hyperframes catalog'?"],
     ["list", "Did you mean 'hyperframes catalog'?"],
     ["browse", "Did you mean 'hyperframes catalog'?"],
-    ["registry", "Did you mean 'hyperframes catalog'?"],
   ])(
     "unknown command `%s` suggests the closest one, usage on stderr, exit 2",
     async (args, hint) => {
@@ -302,6 +398,17 @@ describe("agent-mode contract", () => {
       expect(run.stderr).toContain(hint);
     },
   );
+
+  it("`registry search` runs catalog, unlisted", async () => {
+    const [alias, catalog] = await Promise.all([
+      runAsAgent(["registry", "search", "--help"]),
+      runAsAgent(["catalog", "--help"]),
+    ]);
+    expectQuiet(alias);
+    expect(alias.code).toBe(0);
+    expect(alias.stdout).toBe(catalog.stdout);
+    expect((await runAsAgent(["--help"])).stdout).not.toMatch(/^\s+registry\b/m);
+  });
 
   it.each([["lint"], ["check"], ["info"], ["validate"], ["layout"], ["inspect"]])(
     "%s --json in an empty directory names the real failure, and no notice",
@@ -353,7 +460,9 @@ describe("agent-mode contract", () => {
     expect(run.code, run.stderr).toBe(1);
     expectJsonFailure(run, "runtime_error");
     const { message } = JSON.parse(run.stdout).error as { message: string };
-    expect(message).toMatch(/Aborting render due to lint issues in --strict mode: [1-9]\d* error/);
+    expect(message).toMatch(/Cannot render: [1-9]\d* error/);
+    expect(message).toContain("root_missing_dimensions");
+    expect(message).toContain("Run hyperframes lint for details.");
     expect(run.stderr).toContain(message);
   });
 

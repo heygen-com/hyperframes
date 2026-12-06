@@ -314,7 +314,9 @@ describe("encodeFramesChunkedConcat ffmpegEncodeTimeout", () => {
       expect(dirname(chunkPath)).not.toBe(legacyDir);
       expect(dirname(list)).toBe(dirname(chunkPath));
       expect(dirname(dirname(list))).toBe(root);
-      expect(readFileSync(list, "utf8")).toBe(`file '${chunkPath.replace(/'/g, "'\\''")}'`);
+      expect(readFileSync(list, "utf8")).toBe(
+        `file '${chunkPath.replace(/'/g, "'\\''")}'\noption format_whitelist mov,matroska\n`,
+      );
     }
     expect(readFileSync(legacyList, "utf8")).toBe("another render's concat list");
   });
@@ -940,6 +942,31 @@ describe("getEncoderPreset", () => {
     expect(preset.codec).toBe("h264");
     expect(preset.pixelFormat).toBe("yuv420p");
   });
+
+  it("returns yuv444p for SDR mp4 when 4:4:4 chroma is requested", () => {
+    for (const q of ["draft", "standard", "high"] as const) {
+      const preset = getEncoderPreset(q, "mp4", undefined, undefined, "444");
+      expect(preset.codec).toBe("h264");
+      expect(preset.preset).toBe(ENCODER_PRESETS[q].preset);
+      expect(preset.pixelFormat).toBe("yuv444p");
+    }
+  });
+
+  it("keeps yuv420p for SDR mp4 when 4:2:0 chroma is requested explicitly", () => {
+    expect(getEncoderPreset("standard", "mp4", undefined, "420").pixelFormat).toBe("yuv420p");
+  });
+
+  it("ignores the chroma option for webm, mov and HDR presets", () => {
+    expect(getEncoderPreset("standard", "webm", undefined, undefined, "444").pixelFormat).toBe(
+      "yuva420p",
+    );
+    expect(getEncoderPreset("standard", "mov", undefined, undefined, "444").pixelFormat).toBe(
+      "yuva444p10le",
+    );
+    expect(
+      getEncoderPreset("standard", "mp4", { transfer: "pq" }, undefined, "444").pixelFormat,
+    ).toBe("yuv420p10le");
+  });
 });
 
 describe("buildEncoderArgs anti-banding", () => {
@@ -1234,6 +1261,27 @@ describe("buildEncoderArgs color space", () => {
     expect(args[vfIdx + 1]).toBe(`${SDR_CAPTURE_TO_BT709_FILTER},pad=ceil(iw/2)*2:ceil(ih/2)*2`);
   });
 
+  it("encodes 4:4:4 at odd dimensions without padding, keeping BT.709 tags", () => {
+    const args = buildEncoderArgs(
+      {
+        ...baseOptions,
+        width: 1081,
+        height: 721,
+        codec: "h264",
+        preset: "medium",
+        quality: 18,
+        pixelFormat: "yuv444p",
+      },
+      inputArgs,
+      "out.mp4",
+    );
+    expect(args[args.indexOf("-c:v") + 1]).toBe("libx264");
+    expect(args[args.indexOf("-pix_fmt") + 1]).toBe("yuv444p");
+    expect(args[args.indexOf("-vf") + 1]).toBe(SDR_CAPTURE_TO_BT709_FILTER);
+    expect(args[args.indexOf("-colorspace:v") + 1]).toBe("bt709");
+    expect(args[args.indexOf("-color_range") + 1]).toBe("tv");
+  });
+
   it("prepends range conversion to VAAPI filter chain", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "h264", preset: "medium", quality: 23, useGpu: true },
@@ -1315,13 +1363,14 @@ describe("buildEncoderArgs color space", () => {
     expect(args.join(" ")).not.toContain("pad=");
   });
 
-  it("does not add color metadata for VP9", () => {
+  it("tags VP9 BT.709 and converts its frames to it", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "vp9", preset: "good", quality: 23 },
       inputArgs,
       "out.webm",
     );
-    expect(args).not.toContain("-colorspace:v");
+    expect(args[args.indexOf("-colorspace:v") + 1]).toBe("bt709");
+    expect(args[args.indexOf("-vf") + 1]).toBe(SDR_CAPTURE_TO_BT709_FILTER);
   });
 
   it("adds video_track_timescale for h264", () => {
@@ -1873,11 +1922,16 @@ describe("buildEncoderArgs HDR color space", () => {
 describe("buildConcatArgs", () => {
   it("stream-copies the concat list and writes provenance before the output", () => {
     const args = buildConcatArgs("/w/concat-list.txt", "/w/video-only.mp4");
-    expect(args.slice(0, 8)).toEqual([
+    expect(args.slice(0, 13)).toEqual([
+      "-xerror",
+      "-protocol_whitelist",
+      "file",
       "-f",
       "concat",
       "-safe",
       "0",
+      "-format_whitelist",
+      "concat,mov,matroska",
       "-i",
       "/w/concat-list.txt",
       "-c",
@@ -2013,6 +2067,69 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
 
     expect(streamTagsThrough(args, x265)).toBe(`bt2020nc,${trc},bt2020`);
   });
+
+  // ProRes is limited range by definition: some FFmpeg builds write that range into a MOV, others write none.
+  it.each([
+    ["webm", "libvpx-vp9", ["tv"]],
+    ["mov", "prores", [undefined, "tv"]],
+  ] as const)(
+    "tags a %s BT.709 and delivers its frames' colour and alpha in it",
+    (format, decoder, ranges) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-sdr-alpha-"));
+      try {
+        const png = join(dir, "frame.png");
+        const out = join(dir, `out.${format}`);
+        const synth = [
+          "-v",
+          "error",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0xC83C2880:s=64x16,format=rgba",
+        ];
+        expect(
+          spawnSync(ffmpeg, [...synth, "-frames:v", "1", "-pix_fmt", "rgba", png]).status,
+        ).toBe(0);
+        const { codec, preset, quality, pixelFormat } = getEncoderPreset("standard", format);
+        const options = { ...tinyFrame, codec, preset, quality, pixelFormat };
+        expect(spawnSync(ffmpeg, buildEncoderArgs(options, ["-i", png], out)).status).toBe(0);
+
+        const entries = "stream=color_space,color_transfer,color_primaries,color_range";
+        const probe = ["-v", "error", "-show_entries", entries, "-of", "json", "--", out];
+        const [stream] = JSON.parse(spawnSync(getFfprobeBinary(), probe).stdout.toString()).streams;
+        const { color_range: range, ...tags } = stream;
+        expect(tags).toEqual({
+          color_space: "bt709",
+          color_transfer: "bt709",
+          color_primaries: "bt709",
+        });
+        expect(ranges).toContain(range);
+
+        const decode = ["-v", "error", "-c:v", decoder, "-i", out, "-vf"];
+        const asBt709 = "scale=in_color_matrix=bt709:in_range=tv,format=rgba,crop=1:1:8:8";
+        const rgba = spawnSync(ffmpeg, [
+          ...decode,
+          asBt709,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-",
+        ]);
+        expect(rgba.status).toBe(0);
+        expect(rgba.stdout).toHaveLength(4);
+        const delivered = [...rgba.stdout];
+        const worst = Math.max(
+          ...delivered.map((v, i) => Math.abs(v - [0xc8, 0x3c, 0x28, 0x80][i]!)),
+        );
+        expect(worst, `delivered ${delivered}`).toBeLessThanOrEqual(2);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it("keeps the rightmost 8 columns of a 1080-wide (16n + 8) mp4", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-sdr-right-edge-"));

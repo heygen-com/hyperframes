@@ -17,8 +17,9 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -111,17 +112,19 @@ const FETCH_TIMEOUT_MS = 4000;
 //              structurally (sibling `../hyperframes/references/…` paths,
 //              "call /media-use" preambles). These must be present and current
 //              for any video work, so `init` / `skills update` keep them fresh.
-//   on-demand — everything else: decks, Remotion ports, video rebuilds
-//              (reverse-any-video, style-sampling) and optional integrations (figma).
-//              They install when named (`hyperframes skills update <name>`),
+//              So are the video rebuilds, which only trigger when installed.
+//   on-demand — everything else: decks, Remotion ports and optional integrations
+//              (figma). They install when named (`hyperframes skills update <name>`),
 //              instead of being sprayed onto every machine that runs `init`.
 
 /** The entry skill — read first for any video request. */
 const ENTRY_SKILL = "hyperframes";
 
-/** True for skills every other skill depends on (see "Skill tiers" above). */
+const NAMED_CORE_SKILLS = new Set(["media-use", "reverse-any-video", "style-sampling"]);
+
+/** True for skills every machine gets with `init` / `skills update` (see "Skill tiers" above). */
 export function isCoreSkill(name: string): boolean {
-  return name === ENTRY_SKILL || name.startsWith("hyperframes-") || name === "media-use";
+  return name === ENTRY_SKILL || name.startsWith("hyperframes-") || NAMED_CORE_SKILLS.has(name);
 }
 
 /**
@@ -138,6 +141,8 @@ export const FALLBACK_CORE_SKILLS: readonly string[] = [
   "hyperframes-cli",
   "hyperframes-registry",
   "media-use",
+  "reverse-any-video",
+  "style-sampling",
 ];
 
 /**
@@ -286,7 +291,10 @@ function agentLabel(hostDir: string): string {
 function agentFromDir(dir: string): string {
   const parts = dir.split(sep).filter(Boolean);
   const i = parts.lastIndexOf("skills");
-  return agentLabel(i > 0 ? parts[i - 1]! : (parts[parts.length - 1] ?? ""));
+  if (i >= 2 && parts[i - 2]?.replace(/^\.+/, "") === "gemini" && parts[i - 1] === "config") {
+    return "antigravity";
+  }
+  return agentLabel(i > 0 ? (parts[i - 1] ?? "") : (parts[parts.length - 1] ?? ""));
 }
 
 /** Immediate subdirectory names of `dir` (including symlinked dirs); [] if unreadable. */
@@ -308,16 +316,32 @@ function listSubdirs(dir: string): string[] {
  * as upstream adds agents. claude-code is ordered first; the rest
  * deterministically by agent then path.
  */
-function discoverSkillRoots(base: string, scope: "project" | "global"): SkillRoot[] {
+function discoverSkillRoots(
+  base: string,
+  scope: "project" | "global",
+  extraGlobalDirs: ReadonlyArray<{ agent: string; sub: string }> = [],
+): SkillRoot[] {
   const candidates: SkillRoot[] = [];
+  const seen = new Set<string>();
+  const addDir = (dir: string, agent: string): void => {
+    if (seen.has(dir)) return;
+    if (existsSync(dir) && statSync(dir).isDirectory()) {
+      seen.add(dir);
+      candidates.push({ dir, agent, scope });
+    }
+  };
   const add = (hostBase: string, host: string): void => {
-    const dir = join(hostBase, host, "skills");
-    if (existsSync(dir) && statSync(dir).isDirectory())
-      candidates.push({ dir, agent: agentLabel(host), scope });
+    addDir(join(hostBase, host, "skills"), agentLabel(host));
   };
   for (const host of listSubdirs(base)) add(base, host);
   const xdg = join(base, ".config");
   for (const host of listSubdirs(xdg)) add(xdg, host);
+  if (scope === "global") {
+    for (const { agent, sub } of extraGlobalDirs) {
+      const segs = sub.split("/").filter(Boolean);
+      if (segs.length > 0) addDir(join(base, ...segs), agent);
+    }
+  }
   return candidates.sort((a, b) => {
     if (a.agent !== b.agent) {
       if (a.agent === "claude-code") return -1;
@@ -371,7 +395,12 @@ function scopeForDir(dir: string, home: string, cwd: string): "project" | "globa
  */
 function locateInstall(
   skillNames: string[],
-  opts: { dir?: string; cwd?: string; home?: string } = {},
+  opts: {
+    dir?: string;
+    cwd?: string;
+    home?: string;
+    extraGlobalDirs?: ReadonlyArray<{ agent: string; sub: string }>;
+  } = {},
 ): SkillRoot | null {
   if (opts.dir) {
     return existsSync(opts.dir)
@@ -383,7 +412,7 @@ function locateInstall(
       : null;
   }
   const roots = [
-    ...discoverSkillRoots(opts.home ?? homedir(), "global"),
+    ...discoverSkillRoots(opts.home ?? homedir(), "global", opts.extraGlobalDirs),
     ...discoverSkillRoots(opts.cwd ?? process.cwd(), "project"),
   ];
   for (const root of roots) {
@@ -407,7 +436,13 @@ function globalInstallRoot(home = homedir()): SkillRoot {
  */
 export function presentSkills(
   skillNames: readonly string[],
-  opts: { dir?: string; cwd?: string; home?: string; installTarget?: boolean } = {},
+  opts: {
+    dir?: string;
+    cwd?: string;
+    home?: string;
+    installTarget?: boolean;
+    extraGlobalDirs?: ReadonlyArray<{ agent: string; sub: string }>;
+  } = {},
 ): string[] {
   const root = opts.installTarget
     ? globalInstallRoot(opts.home)
@@ -629,10 +664,13 @@ async function fetchManifest(url: string): Promise<SkillsManifest> {
  * Credential Manager (the Git for Windows default) answers a private or missing
  * repo's auth challenge with a blocking sign-in window. An empty credential.helper
  * clears every helper; an empty GIT_ASKPASS also skips core.askPass and SSH_ASKPASS.
+ * Git's folder and repository are an empty folder of its own, so no project's repo config is read.
  */
 async function remoteHeadSha(repoSlug: string): Promise<string | null> {
   if (!REPO_SLUG_PATTERN.test(repoSlug)) return null;
+  let noRepo: string | undefined;
   try {
+    noRepo = mkdtempSync(join(tmpdir(), "hyperframes-git-"));
     const { stdout } = await execFileAsync(
       "git",
       [
@@ -644,8 +682,10 @@ async function remoteHeadSha(repoSlug: string): Promise<string | null> {
       ],
       {
         timeout: FETCH_TIMEOUT_MS,
+        cwd: noRepo,
         env: {
           ...process.env,
+          GIT_DIR: noRepo,
           GIT_TERMINAL_PROMPT: "0",
           GIT_ASKPASS: "",
           GCM_INTERACTIVE: "never",
@@ -657,6 +697,16 @@ async function remoteHeadSha(repoSlug: string): Promise<string | null> {
     return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
   } catch {
     return null;
+  } finally {
+    if (noRepo) await removeTempFolderIfPossible(noRepo);
+  }
+}
+
+async function removeTempFolderIfPossible(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {
+    return;
   }
 }
 
@@ -780,6 +830,7 @@ export async function checkSkills(
     cliVersion?: string;
     /** Check the global store written by the installer, even before it exists. */
     installTarget?: boolean;
+    extraGlobalDirs?: ReadonlyArray<{ agent: string; sub: string }>;
   } = {},
 ): Promise<SkillsCheckResult> {
   const { manifest: latest, ref } = await resolveLatestManifest(opts.source, opts.cwd, {

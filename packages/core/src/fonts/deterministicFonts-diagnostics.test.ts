@@ -81,7 +81,7 @@ const attempt = (o: Partial<FontAttemptDiag> = {}): FontAttemptDiag => ({
   cssStatus: 200,
   blocksTotal: 0,
   regexMatches: 0,
-  assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {} },
+  assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {}, errored: 0 },
   ...o,
 });
 const diagOf = (attempts: FontAttemptDiag[]): FontDiagnostics => ({
@@ -132,7 +132,7 @@ const ROWS: Array<{ name: string; css: Rule; woff?: Rule; expected: FontAttemptD
     expected: attempt({
       blocksTotal: 3,
       regexMatches: 3,
-      assets: { total: 3, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 3 } },
+      assets: { total: 3, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 3 }, errored: 0 },
     }),
   },
 ];
@@ -290,7 +290,7 @@ describe("authored stylesheet falling back to the default request", () => {
           attempt({
             blocksTotal: 1,
             regexMatches: 1,
-            assets: { total: 1, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 1 } },
+            assets: { total: 1, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 1 }, errored: 0 },
           }),
         ],
       },
@@ -322,7 +322,7 @@ describe("authored stylesheet falling back to the default request", () => {
           authoredAttempt({
             blocksTotal: 1,
             regexMatches: 1,
-            assets: { total: 1, diskCacheHit: 0, fetchedOk: 1, nonOk: {} },
+            assets: { total: 1, diskCacheHit: 0, fetchedOk: 1, nonOk: {}, errored: 0 },
           }),
         ],
       },

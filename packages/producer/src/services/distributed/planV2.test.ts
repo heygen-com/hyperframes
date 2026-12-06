@@ -1,5 +1,6 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -14,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { mediaIdPathSegment } from "@hyperframes/engine";
 import { planFileSha256, recomputePlanHashFromPlanDir } from "../render/stages/freezePlan.js";
 import { canonicalJsonStringify, sha256Hex } from "../render/stages/planHash.js";
 import { chunkAudioSlicePath } from "./chunkAudio.js";
@@ -38,7 +40,9 @@ import {
 } from "./planV2.js";
 import { planV2BlobPath } from "./planV2Layout.js";
 import { LocalPlanV2ArtifactPublisher, type PlanV2ArtifactPublisher } from "./planV2Publisher.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 import { buildPlanVideosJson, isPlanAudioArtifactPath, type PlanVideosJson } from "./shared.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 // Frozen public reader/materializer from base 5e50ac1; execute it rather than imitating its hash rules.
 const legacySource = readFileSync(
@@ -776,13 +780,13 @@ describe("Plan v2 manifest", () => {
     });
   }
 
-  it("rejects an extracted video identifier that escapes the video-frame root", () => {
+  it("reads an extracted video identifier with parent segments only inside the video-frame root", () => {
     const root = tempPath("hf-plan-v2-unsafe-video-id-");
     const v1 = createV1Plan(root, { video: true, videoId: "../escape" });
+    const frameRoot = join(v1, "video-frames", mediaIdPathSegment("../escape"));
 
-    expect(() => createPlanV2FromV1(v1, join(root, "v2"))).toThrow(
-      'unsafe extracted video id: "../escape"',
-    );
+    expect(() => createPlanV2FromV1(v1, join(root, "v2"))).toThrow(frameRoot);
+    expect(existsSync(join(v1, "escape"))).toBe(false);
   });
 
   it("falls back to the full source frame pack when video metadata is absent", () => {
@@ -1004,34 +1008,88 @@ describe("Plan v2 artifact publisher", () => {
     });
   });
 
-  it("falls back to an atomic copy when hard-linking is unavailable", async () => {
-    const root = tempPath("hf-plan-v2-publisher-copy-");
+  // fails without the fix: EISDIR (Windows on a Google Drive folder) failed the publish instead of copying.
+  it.each(["EXDEV", "EISDIR", "ENOSYS", "EOPNOTSUPP"])(
+    "falls back to an atomic copy when hard-linking fails with %s",
+    async (code) => {
+      const root = tempPath("hf-plan-v2-publisher-copy-");
+      const v1 = createV1Plan(root);
+      const destination = join(root, "v2");
+      const publisher = new LocalPlanV2ArtifactPublisher(destination, {
+        linkFile() {
+          throw Object.assign(new Error("hard links are not supported"), { code });
+        },
+      });
+      const manifest = await publishPlanV2FromV1(v1, publisher);
+      const artifact = manifest.artifacts.find(
+        (candidate) => candidate.path === "compiled/asset.txt",
+      );
+      if (artifact === undefined) throw new Error("test fixture is missing compiled/asset.txt");
+      const sourcePath = join(v1, artifact.path);
+      const blobPath = join(
+        destination,
+        "artifacts",
+        "sha256",
+        artifact.sha256.slice(0, 2),
+        artifact.sha256,
+      );
+
+      expect(readFileSync(blobPath)).toEqual(readFileSync(sourcePath));
+      expect({ dev: statSync(blobPath).dev, ino: statSync(blobPath).ino }).not.toEqual({
+        dev: statSync(sourcePath).dev,
+        ino: statSync(sourcePath).ino,
+      });
+    },
+  );
+
+  // fails without the fix: a logger that threw while reporting a failed removal rejected a committed plan.
+  it("keeps a cleanup quiet when its logger throws as well", () => {
+    const realRm = fs.rmSync;
+    const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+      if (String(args[0]).endsWith("held-scratch")) throw new Error("EBUSY: folder held");
+      return realRm(...args);
+    });
+    const warn = mock(() => {
+      throw new Error("log sink closed");
+    });
+    try {
+      expect(() =>
+        removeWorkDir("held-scratch", { info() {}, debug() {}, warn, error() {} }),
+      ).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  // fails without the fix: a blob's staging folder that could not be removed failed the whole publish.
+  it("publishes when a blob's staging folder cannot be removed", async () => {
+    const root = tempPath("hf-plan-v2-publisher-held-");
     const v1 = createV1Plan(root);
     const destination = join(root, "v2");
-    const publisher = new LocalPlanV2ArtifactPublisher(destination, {
-      linkFile() {
-        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
-      },
+    const realRm = fs.rmSync;
+    const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+      if (String(args[0]).includes(".plan-v2-blob-")) throw new Error("EBUSY: folder held");
+      return realRm(...args);
     });
-    const manifest = await publishPlanV2FromV1(v1, publisher);
-    const artifact = manifest.artifacts.find(
-      (candidate) => candidate.path === "compiled/asset.txt",
-    );
-    if (artifact === undefined) throw new Error("test fixture is missing compiled/asset.txt");
-    const sourcePath = join(v1, artifact.path);
-    const blobPath = join(
-      destination,
-      "artifacts",
-      "sha256",
-      artifact.sha256.slice(0, 2),
-      artifact.sha256,
-    );
-
-    expect(readFileSync(blobPath)).toEqual(readFileSync(sourcePath));
-    expect({ dev: statSync(blobPath).dev, ino: statSync(blobPath).ino }).not.toEqual({
-      dev: statSync(sourcePath).dev,
-      ino: statSync(sourcePath).ino,
-    });
+    try {
+      const manifest = await publishPlanV2FromV1(v1, new LocalPlanV2ArtifactPublisher(destination));
+      expect(remove.mock.calls.some(([path]) => String(path).includes(".plan-v2-blob-"))).toBe(
+        true,
+      );
+      for (const artifact of manifest.artifacts) {
+        const blob = join(
+          destination,
+          "artifacts",
+          "sha256",
+          artifact.sha256.slice(0, 2),
+          artifact.sha256,
+        );
+        expect(readFileSync(blob)).toEqual(readFileSync(join(v1, artifact.path)));
+      }
+    } finally {
+      remove.mockRestore();
+    }
   });
 
   it("produces byte-identical local CAS output through both publication paths", async () => {
@@ -1152,8 +1210,6 @@ describe("Plan v2 artifact publisher", () => {
 });
 
 describe("Plan v2 planning", () => {
-  const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
-
   it("reuses a digest taken earlier in the plan instead of rehashing the file", () => {
     const planDir = createV1Plan(tempPath("hf-plan-v2-digests-"));
     const asset = join(planDir, "compiled", "asset.txt");
@@ -1165,7 +1221,7 @@ describe("Plan v2 planning", () => {
     );
   });
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "publishes the compiled tree while the audio mixes, with the serial manifest",
     async () => {
       const root = tempPath("hf-plan-v2-overlap-");
@@ -1173,7 +1229,7 @@ describe("Plan v2 planning", () => {
       const stagingParentDir = join(root, "staging");
       mkdirSync(projectDir);
       mkdirSync(stagingParentDir);
-      const silence = spawnSync("ffmpeg", [
+      const silence = spawnSync(FFMPEG, [
         ...["-nostdin", "-v", "error", "-f", "lavfi"],
         ...["-i", "anullsrc=channel_layout=mono:sample_rate=44100", "-t", "1"],
         ...["-c:a", "pcm_s16le", join(projectDir, "silence.wav")],
@@ -1258,14 +1314,14 @@ describe("Plan v2 planning", () => {
     60_000,
   );
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "cuts the audio into one slice per chunk when chunks carry their audio",
     async () => {
       const root = tempPath("hf-plan-v2-audio-slices-");
       const projectDir = join(root, "project");
       mkdirSync(projectDir);
       // 2.1 s is not a whole number of 1024-sample AAC frames.
-      const tone = spawnSync("ffmpeg", [
+      const tone = spawnSync(FFMPEG, [
         ...["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"],
         ...["-t", "2.1", "-c:a", "pcm_s16le", join(projectDir, "tone.wav")],
       ]);

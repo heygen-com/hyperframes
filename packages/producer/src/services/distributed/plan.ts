@@ -1,3 +1,4 @@
+import type { ExpectedOutputDimensions } from "../render/outputDimensions.js";
 import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
@@ -49,6 +50,7 @@ import {
   fpsToNumber,
   HF_COLOR_GRADING_ATTR,
 } from "@hyperframes/core";
+import { isSafePath } from "@hyperframes/core/safe-path";
 import {
   type EngineConfig,
   type VideoFrameFormat,
@@ -57,12 +59,15 @@ import {
   keyframeIntervalToGopSize,
   normalizeVp9CpuUsed,
   resolveConfig,
+  resolveCaptureOverrides,
+  capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
   renameWithRetry,
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
+import { refusesOutsideLink } from "../../utils/paths.js";
 import {
   applyRenderWarningPolicy,
   type RenderJob,
@@ -70,12 +75,14 @@ import {
 } from "../renderOrchestrator.js";
 import { closeFileServerSafely } from "../fileServer.js";
 import { measurePlanSecondsPerFrame } from "./planFrameCost.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   buildWeightedChunkSlices,
   planFrameWeights,
   withChunkCaptureCost,
 } from "./chunkWeights.js";
 import { runAudioStage } from "../render/stages/audioStage.js";
+import { audioWorkDir } from "../render/shared.js";
 import { runCompileStage } from "../render/stages/compileStage.js";
 import {
   appendVideoAudioFromProbe,
@@ -123,6 +130,7 @@ import {
   type PlanSizeBreakdown,
   type PlanSizeRootKind,
 } from "./planSize.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 /**
  * Caller-supplied configuration for a distributed render. `fps`, `width`,
@@ -308,6 +316,9 @@ export interface DistributedRenderConfig extends Pick<RenderRequestOptions, "pag
    * rather than mid-plan; the producer-side throw is the fallback.
    */
   variables?: Record<string, unknown>;
+  /** Fails with `VARIABLES_INVALID` before any frame if `variables` mismatch the page's declarations. Default off. */
+  strictVariables?: boolean;
+  expectedOutputDimensions?: ExpectedOutputDimensions;
 }
 
 /** Shared local representation consumed by both distributed plan transports. */
@@ -322,6 +333,9 @@ export interface LocalExecutionPlan extends Partial<ReferenceBackgroundResult> {
   format: DistributedFormat;
   ffmpegVersion: string;
   producerVersion: string;
+  /** Present when `strictVariables` was asked; true only if this producer honoured it. */
+  strictVariablesChecked?: boolean;
+  outputDimensionsChecked?: boolean;
 }
 
 export interface BuildLocalExecutionPlanOptions {
@@ -349,6 +363,9 @@ export interface BuildLocalExecutionPlanOptions {
   readonly sliceChunkAudio?: boolean;
   /** Leave the audio to {@link buildPlanAudio}; chunks render video only. mp4 without `cfr` only. */
   readonly deferAudio?: boolean;
+  /** Trusted local callers only; see CompileForRenderOptions. Never read from config. */
+  readonly allowOutsideProjectAssets?: boolean;
+  readonly includeOutsideScripts?: boolean;
 }
 
 export interface RemoteProjectFile {
@@ -384,6 +401,9 @@ export interface PlanResult extends Partial<ReferenceBackgroundResult> {
   format: DistributedFormat;
   ffmpegVersion: string;
   producerVersion: string;
+  /** Present when `strictVariables` was asked; true only if this producer honoured it. */
+  strictVariablesChecked?: boolean;
+  outputDimensionsChecked?: boolean;
 }
 
 /** Applies the same audio correctness policy used by the in-process renderer. */
@@ -945,12 +965,13 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed">;
+  engineConfig: EngineConfig;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
   chunksCarryAudio: boolean;
   separateAudio: boolean;
+  setupChecked: boolean;
 }): LockedRenderConfig {
   const { config, forceScreenshot, deviceScaleFactor, ffmpegVersion } = input;
   const { encoder, pixelFormat, preset } = resolveEncoderTriple(config);
@@ -959,6 +980,9 @@ function buildLockedRenderConfig(input: {
       ? { vp9CpuUsed: normalizeVp9CpuUsed(input.engineConfig.vp9CpuUsed) }
       : {};
   return {
+    ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.setupChecked && { setupChecked: true }),
+    capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
@@ -1090,8 +1114,10 @@ function resolveNonMp4EncoderTriple(
 
 /** Test-visible construction of the engine config used by distributed planning. */
 export function resolveDistributedEngineConfig(config: DistributedRenderConfig): EngineConfig {
+  const given = config.producerConfig ?? config.engineConfig ?? resolveConfig();
   return {
-    ...(config.producerConfig ?? config.engineConfig ?? resolveConfig()),
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
     browserGpuMode: "software",
     forceScreenshot: false,
     // Distributed rendering deliberately opts into deterministic BeginFrame
@@ -1102,9 +1128,14 @@ export function resolveDistributedEngineConfig(config: DistributedRenderConfig):
   };
 }
 
+/** True when `rel`, a path relative to some root, is the root's parent, above it, or on another drive. */
+function leavesRoot(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
 function pathInside(root: string, path: string): string | null {
   const rel = relative(root, path);
-  return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? null : rel;
+  return rel === "" || leavesRoot(rel) ? null : rel;
 }
 
 /**
@@ -1184,7 +1215,13 @@ async function compilePlanComposition(
   projectDir: string,
   config: DistributedRenderConfig,
   planDir: string,
-  options: Pick<BuildLocalExecutionPlanOptions, "executionPlanSizeLimitBytes" | "remoteFiles">,
+  options: Pick<
+    BuildLocalExecutionPlanOptions,
+    | "executionPlanSizeLimitBytes"
+    | "remoteFiles"
+    | "allowOutsideProjectAssets"
+    | "includeOutsideScripts"
+  >,
 ) {
   // Plan-time validation. Rejections here surface as typed errors with
   // non-retryable codes so workflow adapters don't waste retry budget on
@@ -1228,6 +1265,11 @@ async function compilePlanComposition(
     logger: config.logger,
     producerConfig: cfg,
     variables: config.variables,
+    strictVariables: config.strictVariables,
+    expectedOutputDimensions: config.expectedOutputDimensions,
+    pageMotionBlur: config.pageMotionBlur,
+    allowOutsideProjectAssets: options.allowOutsideProjectAssets === true,
+    includeOutsideScripts: options.includeOutsideScripts === true,
   });
   const entryFile = config.entryFile ?? "index.html";
   const htmlPath = join(projectDir, entryFile);
@@ -1261,7 +1303,13 @@ async function compilePlanComposition(
       // so a parent directory of projectDir matching a skip name doesn't
       // false-positive every descendant.
       const rel = relative(projectDir, src);
-      if (rel === "" || rel.startsWith("..")) return true;
+      if (rel === "") return true;
+      if (leavesRoot(rel)) return false;
+      if (job.config.allowOutsideProjectAssets) {
+        const warn = (line: string) => log.warn(`[Plan] ${line}`);
+        const policy = { includeScripts: job.config.includeOutsideScripts };
+        if (refusesOutsideLink(projectDir, src, warn, policy)) return false;
+      } else if (!isSafePath(projectDir, src)) return false;
       const firstSegment = rel.split(sep, 1)[0];
       return firstSegment === undefined || !PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(firstSegment);
     },
@@ -1337,7 +1385,7 @@ async function compilePlanComposition(
   // TODO: move this bump into compileStage so both call sites simplify and
   // the rule lives in one place (follow-up; out of scope for #1236 fix).
   let forceScreenshot = compileResult.forceScreenshot;
-  if (cfg.lowMemoryMode) forceScreenshot = true;
+  if (cfg.lowMemoryMode || deviceScaleFactor !== 1) forceScreenshot = true;
   // composition.{width,height} are the authored page dimensions. The
   // post-supersample output dims are `compileResult.outputWidth/outputHeight`
   // — chunks render at output dims, but planHash + composition.json record
@@ -1375,6 +1423,7 @@ async function compilePlanComposition(
     subTimelineWaitMemo: {},
   });
   logPlanStage(log, "probe", stageStarted);
+  const setupChecked = probeResult.probeSession !== null;
   if (!probeResult.probeSession) {
     stageStarted = Date.now();
     Object.assign(
@@ -1391,6 +1440,7 @@ async function compilePlanComposition(
     logPlanStage(log, "reference_background", stageStarted);
   }
   compiled = probeResult.compiled;
+  job.strictVariablesChecked = probeResult.strictVariablesChecked;
   job.duration = probeResult.duration;
   job.totalFrames = probeResult.totalFrames;
   const totalFrames = probeResult.totalFrames;
@@ -1435,6 +1485,7 @@ async function compilePlanComposition(
     width,
     height,
     totalFrames,
+    setupChecked,
   };
 }
 
@@ -1448,6 +1499,7 @@ function mixPlanAudio(c: PlanComposition, compiledDir: string) {
     compiledDir,
     urlByAbsentLocalPath: c.urlByAbsentLocalPath,
     audioSidecarUrlByLocalPath: c.audioSidecarUrlByLocalPath,
+    allowOutsideProjectAssets: c.job.config.allowOutsideProjectAssets,
     totalFrames: c.totalFrames,
     fps: c.job.config.fps,
     ffmpegProcessTimeout: c.cfg.ffmpegProcessTimeout,
@@ -1511,6 +1563,7 @@ export async function buildLocalExecutionPlan(
     width,
     height,
     totalFrames,
+    setupChecked,
   } = c;
 
   // ── Chunking decisions ── (before extraction so an impossible plan fails fast; graded
@@ -1664,7 +1717,9 @@ export async function buildLocalExecutionPlan(
   ]);
   if (audioOutcome.status === "rejected") throw audioOutcome.reason;
   if (overlapOutcome.status === "rejected") throw overlapOutcome.reason;
-  if (frameCostOutcome.status === "rejected") throw frameCostOutcome.reason;
+  if (frameCostOutcome.status === "rejected") {
+    throw settleSetupRejectedCode(frameCostOutcome.reason, setupChecked);
+  }
   if (frameCostOutcome.value !== undefined) {
     log.info("[plan] measured frame cost", { secondsPerFrame: frameCostOutcome.value });
     maxParallel = resolveMaxParallelChunks(
@@ -1732,6 +1787,7 @@ export async function buildLocalExecutionPlan(
     runtimeEnv,
     chunksCarryAudio,
     separateAudio,
+    setupChecked: setupChecked || frameCostOutcome.value !== undefined,
   });
 
   // ── Freeze the plan ──
@@ -1766,14 +1822,7 @@ export async function buildLocalExecutionPlan(
   //       with `.plan-work/` already gone (the controller can also
   //       prune before transit), so their recomputed hash would not
   //       match if .plan-work/* were included on the controller side.
-  try {
-    rmSync(workDir, { recursive: true, force: true });
-  } catch (err) {
-    log.warn("[plan] failed to remove temp work dir", {
-      workDir,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  rmSync(workDir, { recursive: true, force: true });
 
   // A caller may reuse an existing planDir. freezePlan overwrites these four
   // files, so remove stale versions before the preliminary measurement; the
@@ -1831,6 +1880,12 @@ export async function buildLocalExecutionPlan(
     format: config.format,
     ffmpegVersion,
     producerVersion,
+    ...(job.outputDimensionsChecked === undefined
+      ? {}
+      : { outputDimensionsChecked: job.outputDimensionsChecked }),
+    ...(job.strictVariablesChecked === undefined
+      ? {}
+      : { strictVariablesChecked: job.strictVariablesChecked }),
   };
 }
 
@@ -1851,7 +1906,12 @@ export async function buildPlanAudio(
   });
   try {
     let stageStarted = Date.now();
-    await appendVideoAudioFromProbe(c);
+    await appendVideoAudioFromProbe({
+      ...c,
+      downloadDir: audioWorkDir(c.workDir),
+      allowOutsideProjectAssets: c.job.config.allowOutsideProjectAssets,
+      signal: c.abortSignal,
+    });
     logPlanStage(c.log, "extract", stageStarted);
     stageStarted = Date.now();
     const mixed = await mixPlanAudio(c, c.compiledDir);
@@ -1863,7 +1923,7 @@ export async function buildPlanAudio(
     renameWithRetry(mixed.audioOutputPath, outputPath);
     return { hasAudio: true };
   } finally {
-    rmSync(c.workDir, { recursive: true, force: true });
+    removeWorkDir(c.workDir, c.log);
   }
 }
 
@@ -1877,7 +1937,10 @@ export async function plan(
   projectDir: string,
   config: DistributedRenderConfig,
   planDir: string,
-  options: Pick<BuildLocalExecutionPlanOptions, "chunksCarryAudio"> = {},
+  options: Pick<
+    BuildLocalExecutionPlanOptions,
+    "chunksCarryAudio" | "allowOutsideProjectAssets" | "includeOutsideScripts"
+  > = {},
 ): Promise<PlanResult> {
   const executionPlan = await buildLocalExecutionPlan(projectDir, config, planDir, options);
   return {
@@ -1893,5 +1956,11 @@ export async function plan(
     format: executionPlan.format,
     ffmpegVersion: executionPlan.ffmpegVersion,
     producerVersion: executionPlan.producerVersion,
+    ...(executionPlan.outputDimensionsChecked === undefined
+      ? {}
+      : { outputDimensionsChecked: executionPlan.outputDimensionsChecked }),
+    ...(executionPlan.strictVariablesChecked === undefined
+      ? {}
+      : { strictVariablesChecked: executionPlan.strictVariablesChecked }),
   };
 }

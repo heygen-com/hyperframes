@@ -7,6 +7,7 @@ const shouldTrack = vi.fn(() => true);
 vi.mock("./client.js", () => ({
   trackEvent: (...args: unknown[]) => trackEvent(...args),
   flush: () => flush(),
+  flushSync: () => undefined,
   shouldTrack: () => shouldTrack(),
 }));
 
@@ -21,8 +22,17 @@ vi.mock("./system.js", async () => ({
 
 // identifyUser reads the install anonymousId; pin it so the $identify alias is
 // deterministic and the test never touches disk.
+const cachedSkills = vi.hoisted(() => ({
+  installed: undefined as string[] | undefined,
+  outdated: undefined as string[] | undefined,
+}));
 vi.mock("./config.js", () => ({
-  readConfig: () => ({ anonymousId: "anon-test-123", telemetryEnabled: true }),
+  readConfig: () => ({
+    anonymousId: "anon-test-123",
+    telemetryEnabled: true,
+    skillsInstalled: cachedSkills.installed,
+    skillsOutdated: cachedSkills.outdated,
+  }),
 }));
 
 const {
@@ -41,8 +51,40 @@ const {
   trackAuthLoginStarted,
   trackAuthLoginCompleted,
   trackAuthLoginFailed,
+  trackSkillCommandRan,
   identifyUser,
 } = await import("./events.js");
+const { default: beaconCommand } = await import("../commands/events.js");
+
+describe("a skill run seen by its beacon and by its command", () => {
+  it("leaves skill_invoked one observation: the command and its retry go to skill_command_ran", async () => {
+    trackEvent.mockClear();
+    await beaconCommand.run?.({
+      args: { _: [], skill: "reverse-any-video", event: "skill_invoked" },
+      rawArgs: [],
+      cmd: beaconCommand,
+    } as never);
+    trackSkillCommandRan({ skill: "reverse-any-video", command: "reverse start", signedIn: false });
+    trackSkillCommandRan({
+      skill: "reverse-any-video",
+      command: "reverse start",
+      signedIn: true,
+      sessionId: "rvs_1",
+    });
+    const names = trackEvent.mock.calls.map((call) => call[0]);
+    expect(names.filter((n) => n === "skill_invoked")).toHaveLength(1);
+    expect(trackEvent).toHaveBeenCalledWith("skill_invoked", {
+      authoring_skill: "reverse-any-video",
+    });
+    expect(names.filter((n) => n === "skill_command_ran")).toHaveLength(2);
+    expect(trackEvent).toHaveBeenLastCalledWith("skill_command_ran", {
+      authoring_skill: "reverse-any-video",
+      command: "reverse start",
+      signed_in: true,
+      session_id: "rvs_1",
+    });
+  });
+});
 
 describe("command telemetry events", () => {
   beforeEach(() => {
@@ -56,6 +98,21 @@ describe("command telemetry events", () => {
       command: "check",
       run_id: "run-123",
     });
+  });
+
+  it("says which HyperFrames skills the last check found, once one has run", () => {
+    cachedSkills.installed = ["hyperframes", "media-use", "reverse-any-video"];
+    cachedSkills.outdated = ["media-use"];
+    trackCommand("render");
+    expect(trackEvent).toHaveBeenLastCalledWith("cli_command", {
+      command: "render",
+      skills_installed: "hyperframes,media-use,reverse-any-video",
+      skills_outdated: "media-use",
+    });
+    cachedSkills.installed = undefined;
+    cachedSkills.outdated = undefined;
+    trackCommand("render");
+    expect(trackEvent.mock.lastCall?.[1]).not.toHaveProperty("skills_installed");
   });
 
   it("omits run_id from cli_command when no run ID is provided", () => {
@@ -633,6 +690,24 @@ describe("render telemetry events", () => {
     expect(props.hf_env_overrides).toEqual(["HF_DE_VERIFY", "HYPERFRAMES_FONT_CACHE_DIR"]);
   });
 
+  it("sends only the closed-list missing-path facts on render_error", () => {
+    trackRenderError({
+      fps: 30,
+      quality: "draft",
+      docker: false,
+      missingPath: { scope: "cache_entry", synced: true, root: "system_temp" },
+    });
+    const props = trackEvent.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(props).toMatchObject({
+      missing_path_scope: "cache_entry",
+      missing_path_synced: true,
+      missing_path_root: "system_temp",
+    });
+    expect(Object.values(props).filter((v) => typeof v === "string" && /[\\/]/.test(v))).toEqual(
+      [],
+    );
+  });
+
   it("reports an empty array, not an absent field, when no override was resolved", () => {
     trackRenderError({ fps: 30, quality: "draft", docker: false });
     const props = trackEvent.mock.calls[0]?.[1] as Record<string, unknown>;
@@ -896,6 +971,7 @@ describe("render telemetry events", () => {
       captureCapturePath: "streaming",
       captureSegmentIndex: 3,
       captureSegmentRetries: 1,
+      captureScreenshotRetries: 2,
     });
 
     expect(trackEvent).toHaveBeenCalledWith(
@@ -909,6 +985,26 @@ describe("render telemetry events", () => {
         capture_path: "streaming",
         segment_index: 3,
         segment_retries: 1,
+        screenshot_retries: 2,
+      }),
+      undefined,
+    );
+  });
+
+  it("emits screenshot_retries on render_complete when in-place retries recovered frames", () => {
+    trackRenderComplete({
+      durationMs: 1000,
+      fps: 30,
+      quality: "draft",
+      docker: false,
+      gpu: false,
+      captureScreenshotRetries: 1,
+    });
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      "render_complete",
+      expect.objectContaining({
+        screenshot_retries: 1,
       }),
       undefined,
     );

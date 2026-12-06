@@ -1,11 +1,13 @@
+import { terminalLines, terminalText } from "@hyperframes/core";
 // fallow-ignore-file complexity
 import { defineCommand } from "../utils/defineCommand.js";
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync } from "node:fs";
 import { platform } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { resolveExtractCacheDir } from "@hyperframes/engine";
+import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
 import type { Example } from "./_examples.js";
 import { CONFIG_PATH } from "../telemetry/config.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
@@ -41,6 +43,7 @@ export const examples: Example[] = [
 interface Check {
   name: string;
   run: () => CheckResult | Promise<CheckResult>;
+  optional?: boolean;
 }
 
 interface CheckResult {
@@ -61,22 +64,44 @@ export function ffmpegDoctorDetail(detail: string): string {
     : `${detail}; loudness numbers are only comparable on ${TESTED_FFMPEG_VERSION}`;
 }
 
-function checkDocker(): CheckResult {
+const DOCKER_INSTALL_HINT = "https://docs.docker.com/get-docker/";
+
+type RunFile = (file: string, args: string[], options: ExecFileSyncOptions) => string | Buffer;
+
+const findDocker = (): string | undefined => findTrustedExecutable("docker");
+
+function dockerInsideProject(cwd = process.cwd()): string | undefined {
+  const names = process.platform === "win32" ? ["docker.exe", "docker.cmd"] : ["docker"];
+  return names.map((name) => join(cwd, "node_modules", ".bin", name)).find(existsSync);
+}
+
+function dockerNotFound(): CheckResult {
+  const skipped = dockerInsideProject();
+  return {
+    ok: false,
+    detail: "Not found",
+    hint: skipped
+      ? `Skipped ${skipped}: the CLI only runs helper programs from folders outside the project. ${DOCKER_INSTALL_HINT}`
+      : DOCKER_INSTALL_HINT,
+  };
+}
+
+export function checkDocker(find = findDocker, run: RunFile = execFileSync): CheckResult {
+  const docker = find();
+  if (!docker) return dockerNotFound();
   try {
-    const version = execSync("docker --version", { encoding: "utf-8", timeout: 5000 }).trim();
-    return { ok: true, detail: version };
+    const version = run(docker, ["--version"], { encoding: "utf-8", timeout: 5000 });
+    return { ok: true, detail: version.toString().trim() };
   } catch {
-    return {
-      ok: false,
-      detail: "Not found",
-      hint: "https://docs.docker.com/get-docker/",
-    };
+    return dockerNotFound();
   }
 }
 
-function checkDockerRunning(): CheckResult {
+export function checkDockerRunning(find = findDocker, run: RunFile = execFileSync): CheckResult {
   try {
-    execSync("docker info", { stdio: "pipe", timeout: 5000 });
+    const docker = find();
+    if (!docker) throw new Error("docker not found");
+    run(docker, ["info"], { stdio: "pipe", timeout: 5000 });
     return { ok: true, detail: "Running" };
   } catch {
     return {
@@ -233,12 +258,7 @@ function sourceLabel(source: "env" | "default"): string {
 }
 
 function commandExists(command: string): boolean {
-  try {
-    execFileSync("which", [command], { stdio: "ignore", timeout: 5000 });
-    return true;
-  } catch {
-    return false;
-  }
+  return findTrustedExecutable(command) !== undefined;
 }
 
 /**
@@ -342,6 +362,16 @@ export interface CheckOutcome {
   ok: boolean;
   detail: string;
   hint?: string;
+  /** Present (true) on a check only some features need: its failure is a warning, not a failure. */
+  optional?: true;
+}
+
+function isWarning(o: CheckOutcome): boolean {
+  return !o.ok && o.optional === true;
+}
+
+function requiredOk(outcomes: CheckOutcome[]): boolean {
+  return outcomes.every((o) => o.ok || o.optional === true);
 }
 
 /**
@@ -361,6 +391,7 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
     ok: o.ok,
     detail: redactHome(o.detail),
     ...(o.hint ? { hint: redactHome(o.hint) } : {}),
+    ...(o.optional ? { optional: true } : {}),
   };
 }
 
@@ -377,11 +408,46 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
 export function buildDoctorReport(outcomes: CheckOutcome[], options: { redact?: boolean } = {}) {
   const checks = options.redact ? outcomes.map(redactOutcome) : outcomes;
   return withMeta({
-    ok: checks.every((o) => o.ok),
+    ok: requiredOk(checks),
+    warnings: checks.filter(isWarning).map((o) => o.name),
     platform: process.platform,
     arch: process.arch,
     checks,
   });
+}
+
+export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
+  const allOk = requiredOk(outcomes);
+  const warnings = outcomes.filter(isWarning);
+  console.log();
+  console.log(c.bold("hyperframes doctor"));
+  console.log();
+
+  for (const outcome of outcomes) {
+    const warning = isWarning(outcome);
+    const icon = outcome.ok ? c.success("\u2713") : warning ? c.warn("!") : c.error("\u2717");
+    const name = terminalText(outcome.name).padEnd(16);
+    const detail = terminalLines(outcome.detail);
+    console.log(
+      `  ${icon} ${c.bold(name)} ${outcome.ok ? c.dim(detail) : warning ? c.warn(detail) : c.error(detail)}`,
+    );
+    if (!outcome.ok && outcome.hint) {
+      console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
+    }
+  }
+
+  console.log();
+  if (allOk && warnings.length === 0) {
+    console.log(`  ${c.success("\u25C7")}  ${c.success("All checks passed")}`);
+  } else if (allOk) {
+    const n = warnings.length;
+    console.log(
+      `  ${c.success("\u25C7")}  ${c.success("Required checks passed")} ${c.warn(`\u2014 ${n} optional ${n === 1 ? "check" : "checks"} not met, see hints above`)}`,
+    );
+  } else {
+    console.log(`  ${c.warn("\u25C7")}  ${c.warn("Some checks failed \u2014 see hints above")}`);
+  }
+  console.log();
 }
 
 export default defineCommand({
@@ -392,7 +458,7 @@ export default defineCommand({
   async run({ args }) {
     const environment = await runEnvironmentChecks({ includeBrowser: true });
     const checks: Check[] = [
-      { name: "Version", run: checkVersion },
+      { name: "Version", run: checkVersion, optional: true },
       { name: "CLI binary", run: checkInstall },
       { name: "Node.js", run: checkNode },
       { name: "CPU", run: checkCPU },
@@ -409,11 +475,11 @@ export default defineCommand({
     }
 
     checks.push({ name: "Environment", run: checkEnvironment });
-    checks.push({ name: "whisper-cpp", run: checkWhisper });
-    checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice });
-    checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic });
+    checks.push({ name: "whisper-cpp", run: checkWhisper, optional: true });
+    checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice, optional: true });
+    checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic, optional: true });
     for (const name of Object.keys(OPTIONAL_PACKAGES) as OptionalPackage[]) {
-      checks.push({ name, run: () => checkOptionalPackage(name) });
+      checks.push({ name, run: () => checkOptionalPackage(name), optional: true });
     }
 
     const outcomes: CheckOutcome[] = [];
@@ -424,6 +490,7 @@ export default defineCommand({
         ok: result.ok,
         detail: result.detail,
         ...(result.hint ? { hint: result.hint } : {}),
+        ...(check.optional ? { optional: true } : {}),
       });
     }
     for (const result of environment.outcomes) {
@@ -436,8 +503,8 @@ export default defineCommand({
       });
     }
     for (const check of [
-      { name: "Docker", run: checkDocker },
-      { name: "Docker running", run: checkDockerRunning },
+      { name: "Docker", run: () => checkDocker() },
+      { name: "Docker running", run: () => checkDockerRunning() },
     ]) {
       const result = await check.run();
       outcomes.push({
@@ -445,10 +512,9 @@ export default defineCommand({
         ok: result.ok,
         detail: result.detail,
         ...(result.hint ? { hint: result.hint } : {}),
+        optional: true,
       });
     }
-    const allOk = outcomes.every((o) => o.ok);
-
     if (args.json) {
       // Exit code intentionally reflects command success, not environment
       // health — `checkVersion` returns ok:false when an npm update is
@@ -460,27 +526,6 @@ export default defineCommand({
       return;
     }
 
-    console.log();
-    console.log(c.bold("hyperframes doctor"));
-    console.log();
-
-    for (const outcome of outcomes) {
-      const icon = outcome.ok ? c.success("\u2713") : c.error("\u2717");
-      const name = outcome.name.padEnd(16);
-      console.log(
-        `  ${icon} ${c.bold(name)} ${outcome.ok ? c.dim(outcome.detail) : c.error(outcome.detail)}`,
-      );
-      if (!outcome.ok && outcome.hint) {
-        console.log(`  ${" ".repeat(19)}${c.accent(outcome.hint)}`);
-      }
-    }
-
-    console.log();
-    if (allOk) {
-      console.log(`  ${c.success("\u25C7")}  ${c.success("All checks passed")}`);
-    } else {
-      console.log(`  ${c.warn("\u25C7")}  ${c.warn("Some checks failed \u2014 see hints above")}`);
-    }
-    console.log();
+    printDoctorOutcomes(outcomes);
   },
 });

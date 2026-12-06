@@ -13,6 +13,9 @@ function bodyOf(method, path) {
 }
 
 describe("Studio runtime smoke fixtures", () => {
+  it("bootstraps the sharing entry point without credentials", () => {
+    assert.deepEqual(bodyOf("GET", "/api/share/bootstrap"), { csrf: "s".repeat(43) });
+  });
   it("matches the collection and project-detail API schemas", () => {
     assert.deepEqual(bodyOf("GET", "/api/projects"), {
       projects: [{ id: "smoke-test", dir: "/tmp/smoke-test", title: "Smoke test" }],
@@ -51,6 +54,27 @@ describe("Studio runtime smoke fixtures", () => {
     );
     assert.ok(response);
     assert.equal(response.contentType, "image/svg+xml");
+  });
+
+  // fails without the fix: the smoke answered the runtime a sealed player loads with 501, so Studio failed to load.
+  it("lets the runtime a sealed player loads come from Studio's dev server", () => {
+    assert.equal(studioSmokeApiResponse("GET", "http://localhost:5199/api/runtime.js"), undefined);
+  });
+
+  it("serves a sealed preview's frame token and the preview under it", () => {
+    const { token } = bodyOf("GET", "/api/projects/smoke-test/frame-token");
+    assert.match(token, /^[\w-]{43}$/);
+    const preview = studioSmokeApiResponse(
+      "GET",
+      `http://localhost:5199/api/projects/smoke-test/preview/~${token}/index.html`,
+    );
+    assert.equal(preview?.body, SMOKE_COMPOSITION_HTML);
+  });
+
+  it("serves the document ticket a sealed preview write asks for first", () => {
+    const { ticket, secret } = bodyOf("GET", "/api/projects/smoke-test/preview-ticket");
+    assert.match(ticket, /^[\w-]{43}$/);
+    assert.match(secret, /^[\w-]{43}$/);
   });
 
   it("marks unknown API requests as fixture failures", () => {
