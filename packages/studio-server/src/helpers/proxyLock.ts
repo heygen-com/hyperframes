@@ -1,6 +1,5 @@
 import { open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { missingAsUndefined } from "./safePath.js";
 
 const POLL_MS = 500;
 const UNREADABLE_LOCK_MS = 10_000;
@@ -9,13 +8,13 @@ function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
 }
 
+const namesNoOwner = () => undefined;
+
 export async function copyLockOwners(cacheDir: string): Promise<Set<number>> {
   const owners = new Set<number>();
   for (const marker of await readdir(cacheDir, { withFileTypes: true })) {
     if (!marker.isFile() || !marker.name.startsWith(".lock-")) continue;
-    const pid = Number(
-      await readFile(join(cacheDir, marker.name), "utf8").catch(missingAsUndefined),
-    );
+    const pid = Number(await readFile(join(cacheDir, marker.name), "utf8").catch(namesNoOwner));
     if (pid) owners.add(pid);
   }
   return owners;

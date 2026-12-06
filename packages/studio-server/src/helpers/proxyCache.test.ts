@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -38,6 +39,29 @@ afterEach(() => {
 });
 
 describe("cleanupProxyCache", () => {
+  // fails without the fix: the sweep reads every lock, and one it cannot read ends the whole sweep.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a lock nobody can read stops no removal that does not depend on it",
+    async () => {
+      const cache = cacheDir();
+      const now = Date.now();
+      const longAgo = now - 40 * 24 * 60 * 60 * 1000;
+      const deadPid = 2 ** 22 + 7;
+      const staged = join(cache, `.in-${deadPid}-${randomUUID()}-${"a".repeat(64)}.mov`);
+      const expired = proxy(cache, "expired");
+      writeEntry(staged, 4, longAgo);
+      writeEntry(expired, 4, longAgo);
+      const unreadable = join(cache, `.lock-${basename(proxy(cache, "other"))}`);
+      writeFileSync(unreadable, "12345");
+      chmodSync(unreadable, 0);
+
+      await cleanupProxyCache(cache, { now, minSweepIntervalMs: 0 });
+
+      expect(existsSync(staged)).toBe(false);
+      expect(existsSync(expired)).toBe(false);
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "removes nothing from the folder a linked .transcode-cache points at",
     async () => {
