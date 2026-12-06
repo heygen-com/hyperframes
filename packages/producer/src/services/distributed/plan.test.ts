@@ -661,6 +661,28 @@ describe("plan() defaults", () => {
     expect(costly.chunkCount).toBe(3);
   }, 30_000);
 
+  it("locks allowSoftwareWebGpu into the plan, so every worker renders WebGPU the controller's way", async () => {
+    const planDir = join(runRoot, "plan-software-webgpu");
+    mkdirSync(planDir, { recursive: true });
+    await plan(
+      projectDir,
+      {
+        fps: 30,
+        width: 320,
+        height: 240,
+        format: "mp4",
+        producerConfig: { allowSoftwareWebGpu: true },
+      },
+      planDir,
+    );
+
+    const encoder = JSON.parse(
+      readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
+    ) as Record<string, unknown>;
+    expect(encoder.allowSoftwareWebGpu).toBe(true);
+    expect((encoder.capturePlan as Record<string, unknown>).allowSoftwareWebGpu).toBe(true);
+  }, 30_000);
+
   it("rejects at plan time when no chunk can finish inside the worker limit", async () => {
     await expect(
       plan(

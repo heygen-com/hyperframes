@@ -1648,4 +1648,15 @@ describe("chunkEngineConfig", () => {
         .windowsBeginFrame,
     ).toBe(true);
   });
+
+  it("uses the plan's software-WebGPU setting, whatever the worker's own config says", () => {
+    const allowingWorker = { ...resolveConfig(), allowSoftwareWebGpu: true };
+    expect(chunkEngineConfig({ forceScreenshot: false }, allowingWorker).allowSoftwareWebGpu).toBe(
+      false,
+    );
+    expect(
+      chunkEngineConfig({ forceScreenshot: false, allowSoftwareWebGpu: true }, resolveConfig())
+        .allowSoftwareWebGpu,
+    ).toBe(true);
+  });
 });

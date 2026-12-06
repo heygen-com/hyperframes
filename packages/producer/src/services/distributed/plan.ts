@@ -981,6 +981,7 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.engineConfig.allowSoftwareWebGpu && { allowSoftwareWebGpu: true }),
     ...(input.setupChecked && { setupChecked: true }),
     capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
