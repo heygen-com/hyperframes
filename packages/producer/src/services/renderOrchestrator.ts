@@ -571,6 +571,8 @@ export interface RenderPerfSummary {
   totalElapsedMs: number;
   fps: number;
   quality: string;
+  /** What the video encoder was given, overrides included; an h264 encode with a bitrate uses it in place of crf. */
+  encoder: { codec: string; preset: string; crf: number; bitrate: string | null };
   workers: number;
   /**
    * Provenance of the auto worker-sizing decision (undefined when the
@@ -6293,6 +6295,12 @@ async function executeRenderPipeline(input: {
       peakRssBytes: memSampler.peakRssBytes(),
       peakHeapUsedBytes: memSampler.peakHeapUsedBytes(),
       gpuDisabled: cfg.disableGpu,
+      encoder: {
+        codec: preset.codec,
+        preset: preset.preset,
+        crf: effectiveQuality,
+        bitrate: effectiveBitrate ?? null,
+      },
     });
     job.perfSummary = perfSummary;
     if (job.config.debug) {
