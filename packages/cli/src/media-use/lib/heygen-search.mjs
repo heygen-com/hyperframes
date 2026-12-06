@@ -4,7 +4,11 @@ import {
   heygenCredential,
   searchSounds,
 } from "../../audio/scripts/lib/heygen.mjs";
-import { HEYGEN_CLIENT_SOURCE_ARGV, reportHeygenFailure } from "./heygen-cli.mjs";
+import {
+  HEYGEN_CLIENT_SOURCE_ARGV,
+  noteSignedInSearchFailure,
+  reportHeygenFailure,
+} from "./heygen-cli.mjs";
 import { terminalLines, terminalText } from "./terminal-text.mjs";
 
 /** HeyGen's sound catalog (music, sound effects): the HyperFrames sign-in calls it directly, as the audio engine does;
@@ -17,6 +21,7 @@ export async function heygenSounds(query, { type, limit = 5, minScore, onEmpty }
       onEmpty?.();
       return null;
     } catch (err) {
+      noteSignedInSearchFailure(err);
       console.error(
         terminalText(
           `media-use: HeyGen sound search with your sign-in failed (${err.message}); trying the heygen CLI`,

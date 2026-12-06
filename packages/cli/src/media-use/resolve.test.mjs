@@ -70,12 +70,28 @@ function makeRecord(overrides = {}) {
 // Run resolve.mjs with argv passed as a literal array (no shell). Each token is
 // a separate argv entry, so a value with spaces or shell metacharacters can't
 // break out — never build a command string and hand it to a shell.
+// The runner's own HeyGen credentials and endpoints never reach a case: each sets what it means to test.
+const HEYGEN_CREDENTIAL_ENV = [
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "HEYGEN_ACCESS_TOKEN",
+  "HEYGEN_API_BASE",
+  "HEYGEN_ALLOW_HTTP",
+  "HYPERFRAMES_CONFIG_DIR",
+  "HYPERFRAMES_MEDIA_CREDENTIAL",
+];
+function caseEnv(env) {
+  const base = { ...process.env, DO_NOT_TRACK: "1" };
+  for (const name of HEYGEN_CREDENTIAL_ENV) delete base[name];
+  return { ...base, ...env };
+}
+
 function runResolve(args, opts = {}) {
   const { env, ...rest } = opts;
   return execFileSync(process.execPath, [RESOLVE_CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    env: { ...process.env, DO_NOT_TRACK: "1", ...env },
+    env: caseEnv(env),
     ...rest,
   });
 }
@@ -85,7 +101,7 @@ function spawnResolve(args, opts = {}) {
   return spawnSync(process.execPath, [...nodeArgs, RESOLVE_CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    env: { ...process.env, DO_NOT_TRACK: "1", ...env },
+    env: caseEnv(env),
     ...rest,
   });
 }
@@ -95,7 +111,7 @@ function spawnResolveAsync(args, opts = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [...nodeArgs, RESOLVE_CLI, ...args], {
       cwd: REPO_ROOT,
-      env: { ...process.env, DO_NOT_TRACK: "1", ...env },
+      env: caseEnv(env),
       stdio: ["ignore", "pipe", "pipe"],
       ...rest,
     });
@@ -307,6 +323,29 @@ test("--doctor addresses the bundled SFX repair to the person", () => {
   cleanup();
 });
 
+test("--doctor says signed-in music and sound effects need no heygen CLI, which then serves images and icons", () => {
+  setup();
+  const result = spawnResolve(["--doctor"], { env: signedInEnv(tmp) });
+  assert.match(result.stdout, /^✓ music and sound effects search with your HyperFrames sign-in$/m);
+  assert.match(
+    result.stdout,
+    /^- heygen not found — HeyGen catalog search: images, icons — fix: /m,
+  );
+  assert.doesNotMatch(result.stdout, /^✗ heygen/m);
+  const home = join(tmp, "signed-out");
+  mkdirSync(home);
+  const signedOut = spawnResolve(["--doctor"], { env: { HOME: home, PATH: home } });
+  assert.match(
+    signedOut.stdout,
+    /^✗ no HyperFrames sign-in: music and sound effects search goes through the heygen CLI — fix: hyperframes auth login$/m,
+  );
+  assert.match(
+    signedOut.stdout,
+    /^✗ heygen not found — HeyGen catalog search: music, sound effects, images, icons/m,
+  );
+  cleanup();
+});
+
 function writeFakeHeygen(body, exitCode = 0) {
   const binDir = join(tmp, "bin");
   mkdirSync(binDir, { recursive: true });
@@ -507,7 +546,7 @@ globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.startsWith("https://api.heygen.com/v3/audio/sounds")) {
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ url: u, auth: new Headers(init?.headers).get("authorization") }) + "\\n");
-    return ${sounds === 500 ? 'new Response("", { status: 500 })' : `Response.json({ data: ${JSON.stringify(sounds)} })`};
+    return ${typeof sounds === "number" ? `new Response("", { status: ${sounds} })` : `Response.json({ data: ${JSON.stringify(sounds)} })`};
   }
   if (u.startsWith("https://cdn.heygen.test/")) return new Response("ID3 catalog bytes");
   return real(url, init);
@@ -593,6 +632,46 @@ test("music falls back to the heygen CLI when the signed-in search fails", () =>
     /HeyGen sound search with your sign-in failed .*; trying the heygen CLI/,
   );
   assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+  cleanup();
+});
+
+test("music whose sign-in HeyGen refuses, with no heygen CLI, says to sign in again", () => {
+  setup();
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    { env: signedInEnv(tmp), nodeArgs: heygenSoundsImport(401, join(tmp, "sounds.log")) },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.code, "heygen_signin_refused");
+  assert.equal(parsed.fix, "hyperframes auth login");
+  assert.match(parsed.error, /HTTP 401/);
+  cleanup();
+});
+
+test("music falls back to the heygen CLI when the signed-in search has no playable track", () => {
+  setup();
+  const cli = {
+    id: "c1",
+    audio_url: "https://cdn.heygen.test/cli.mp3",
+    description: "calm piano",
+    score: 0.8,
+  };
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    {
+      env: {
+        ...signedInEnv(tmp),
+        PATH: writeFakeHeygen(`echo '${JSON.stringify({ data: [cli] })}'`),
+      },
+      nodeArgs: heygenSoundsImport(
+        [{ id: "t1", description: "calm piano", score: 0.9 }],
+        join(tmp, "sounds.log"),
+      ),
+    },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.match(result.stderr, /no playable audio_url\); trying the heygen CLI/);
   cleanup();
 });
 

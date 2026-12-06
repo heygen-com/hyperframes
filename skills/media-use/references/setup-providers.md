@@ -16,7 +16,7 @@ heygen update                  # requires v0.3.0+
 npx hyperframes auth login     # dedicated HyperFrames OAuth session
 ```
 
-HyperFrames owns the OAuth session in `~/.hyperframes/credentials` and supplies an access-only temporary credential to the HeyGen helper. Signing into `heygen` separately does not configure this path. The server decides subscription eligibility, free allowances and charges; an explicit API key uses API billing. **media-use requires heygen >= v0.3.0 uniformly.** Verify setup with:
+HyperFrames owns the OAuth session in `~/.hyperframes/credentials` and supplies an access-only temporary credential to the HeyGen helper. Signing into `heygen` separately does not configure this path. The server decides subscription eligibility, free allowances and charges; an explicit API key uses API billing. **Wherever media-use runs `heygen`, it needs v0.3.0 or later.** Verify setup with:
 
 ```bash
 npx hyperframes media-use resolve --doctor
@@ -37,10 +37,10 @@ message (for example "add a key in Settings > Account") as written.
 
 ## Providers
 
-HyperFrames selects the credential for its HeyGen media helpers. Install
-`heygen` and sign in with `hyperframes auth login` before resolving
-bgm/sfx/image/icon/voice/video; music and sound effects from
-a host app's own tools need none of it. To make something new on HeyGen, use
+HyperFrames selects the credential for its HeyGen media helpers. Sign in with
+`hyperframes auth login`: `resolve` then finds bgm and sfx on that sign-in
+alone. Image and icon search also need `heygen` installed, and so do bgm and
+sfx with no sign-in. A host app's own tools need none of it. To make something new on HeyGen, use
 `media-use generate` (`references/heygen.md`). `resolve` spec-checks
 AVAILABLE RAM for the local ladders inside the CLI (the image tiers are listed
 in `references/operations.md`).
