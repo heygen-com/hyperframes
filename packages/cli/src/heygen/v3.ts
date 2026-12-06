@@ -253,8 +253,7 @@ export interface JobLog {
   projectDir?: string;
   /** What the job is for, in a few words. */
   what: string;
-  /** The folder the job's output lands in: a credit limit in any folder from the project down to it applies too. */
-  limitsTo?: string;
+  outputFolder?: string;
 }
 
 const JOB_LOG = "heygen-jobs.jsonl";
@@ -302,7 +301,7 @@ function withinLimit(
   vendorPriced?: boolean,
 ): boolean {
   if (!limitLog?.projectDir) return false;
-  const limit = strictestLimit(limitLog.projectDir, limitLog.limitsTo);
+  const limit = strictestLimit(limitLog.projectDir, limitLog.outputFolder);
   if (limit === undefined) return false;
   const spent = spentIn(limitLog.projectDir, at);
   if ((spent.own.get(sent) ?? 0) > 0) return false;
