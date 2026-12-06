@@ -221,6 +221,10 @@ export {
 } from "./services/screenshotService.js";
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
+export {
+  describeVideoEncoderArgs,
+  type VideoEncoderSettings,
+} from "./services/videoEncoderSettings.js";
 export { concatListInputArgs, concatListText } from "@hyperframes/parsers/ff-binaries";
 export {
   buildEncoderArgs,
