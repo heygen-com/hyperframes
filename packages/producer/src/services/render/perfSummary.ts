@@ -472,7 +472,7 @@ export function buildRenderPerfSummary(input: {
   capturedModes?: ReadonlySet<string>;
   /** `cfg.disableGpu` — the hard `--disable-gpu` flag, for the `host` GPU picture. */
   gpuDisabled: boolean;
-  encoder: NonNullable<RenderPerfSummary["encoder"]>;
+  encoder: RenderPerfSummary["encoder"] | undefined;
 }): RenderPerfSummary {
   return {
     renderId: input.job.id,

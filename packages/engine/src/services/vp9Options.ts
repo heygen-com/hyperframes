@@ -11,3 +11,8 @@ export function normalizeVp9CpuUsed(value: number | undefined): number {
 export function appendVp9CpuUsedArg(args: string[], value: number | undefined): void {
   args.push("-cpu-used", String(normalizeVp9CpuUsed(value)));
 }
+
+/** Draft webm runs VP9 realtime; its preset arrives as `realtime` (getEncoderPreset) or as x264's `ultrafast`. */
+export function vp9Deadline(preset: string): "realtime" | "good" {
+  return preset === "realtime" || preset === "ultrafast" ? "realtime" : "good";
+}
