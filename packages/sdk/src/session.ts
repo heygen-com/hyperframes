@@ -279,6 +279,26 @@ class CompositionImpl implements Composition {
     this.dispatch({ type: "removeElement", target: id });
   }
 
+  /** Each patched path's latest value, null when removed, in the override-set. */
+  private recordOverrides(patches: readonly JsonPatchOp[]): void {
+    for (const p of patches) {
+      const key = pathToKey(p.path);
+      if (key === null) continue;
+      delete this.overrides[key];
+      this.overrides[key] =
+        p.op === "remove"
+          ? null
+          : (p.value as string | number | boolean | Record<string, unknown> | null);
+    }
+  }
+
+  splitElement(id: HfId, at: number): HfId | null {
+    if (!this.can({ type: "splitElement", target: id, at }).ok) return null;
+    return (
+      this._dispatch({ type: "splitElement", target: id, at }, ORIGIN_LOCAL).meta?.newId ?? null
+    );
+  }
+
   addElement(parent: HfId | null, index: number, html: string): HfId {
     const result = this._dispatch({ type: "addElement", parent, index, html }, ORIGIN_LOCAL);
     return result.meta?.newId ?? "";
@@ -729,17 +749,7 @@ class CompositionImpl implements Composition {
     this.elementsCache = null;
     this.rootsCache = null;
 
-    // Update override-set from forward patches
-    for (const p of forward) {
-      const key = pathToKey(p.path);
-      if (key !== null) {
-        delete this.overrides[key];
-        this.overrides[key] =
-          p.op === "remove"
-            ? null
-            : (p.value as string | number | boolean | Record<string, unknown> | null);
-      }
-    }
+    this.recordOverrides(forward);
 
     // Purge orphan property keys for removed elements so the override-set stays
     // compact and a future T3 session doesn't replay stale properties onto a
@@ -937,17 +947,7 @@ class CompositionImpl implements Composition {
     this.elementsCache = null;
     this.rootsCache = null;
 
-    // Update override-set
-    for (const p of patches) {
-      const key = pathToKey(p.path);
-      if (key !== null) {
-        delete this.overrides[key];
-        this.overrides[key] =
-          p.op === "remove"
-            ? null
-            : (p.value as string | number | boolean | Record<string, unknown> | null);
-      }
-    }
+    this.recordOverrides(patches);
 
     const opTypes = ["applyPatches"];
     const event = buildPatchEvent(patches, [], origin, opTypes);

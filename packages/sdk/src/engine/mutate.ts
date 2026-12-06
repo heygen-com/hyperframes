@@ -60,10 +60,15 @@ import {
   patchAdd,
   patchRemove,
 } from "./patches.js";
-import { upsertCssRule } from "./cssWriter.js";
+import { duplicateIdRules, upsertCssRule } from "./cssWriter.js";
 import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
-import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
+import {
+  readClipTiming,
+  SPLIT_BOUNDARY_EPSILON_S,
+  writeClipTiming,
+} from "@hyperframes/core/composition-contract";
+import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
 import { parseGsapScriptAcornForWrite } from "@hyperframes/core/gsap-parser-acorn";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import {
@@ -401,6 +406,7 @@ function partnerDuration(
   return (edit.start ?? grabbedStart) + edit.duration - partnerStart;
 }
 
+// fallow-ignore-next-line complexity
 export function applyOp(
   parsed: ParsedDocument,
   op: EditOp,
@@ -425,6 +431,8 @@ export function applyOp(
       return handleRemoveElement(parsed, targets(op.target), externalRefs);
     case "addElement":
       return handleAddElement(parsed, op.parent, op.index, op.html);
+    case "splitElement":
+      return handleSplitElement(parsed, op.target, op.at);
     case "reorderElements":
       return handleReorderElements(parsed, op.entries);
     case "setCompositionMetadata":
@@ -927,6 +935,96 @@ function handleAddElement(
     inverse: [patchRemove(path)],
     meta: { newId },
   };
+}
+
+/** The element to cut and its window, or why `at` can't split it. */
+function planSplit(
+  document: Document,
+  id: HfId,
+  at: number,
+): { el: Element; start: number; duration: number } | string {
+  const el = resolveEditable(document, id);
+  if (!el?.parentElement) return `Element not found: "${id}".`;
+  const { start, duration } = readClipTiming(el);
+  if (start === null || duration === null || !(duration > 0))
+    return `"${id}" has no timing to split.`;
+  const inside =
+    at >= start + SPLIT_BOUNDARY_EPSILON_S && at <= start + duration - SPLIT_BOUNDARY_EPSILON_S;
+  return inside
+    ? { el, start, duration }
+    : `${at} s is not inside "${id}" (${start} s to ${start + duration} s).`;
+}
+
+/** The attribute holding where in its media an element starts playing, as Studio's split writes it. */
+function mediaStartAttribute(el: Element): string | null {
+  if (el.hasAttribute("data-playback-start")) return "data-playback-start";
+  if (el.hasAttribute("data-media-start")) return "data-media-start";
+  if (el.matches("[data-composition-src], [data-composition-id]")) return "data-playback-start";
+  return el.matches("audio, video") ? "data-media-start" : null;
+}
+
+/** The right half plays on from where the left half stops; the left half gets an explicit in-point if it had none. */
+function startRightHalfLater(
+  parsed: ParsedDocument,
+  id: HfId,
+  el: Element,
+  clone: Element,
+  left: number,
+): MutationResult {
+  const attr = mediaStartAttribute(el);
+  if (!attr) return EMPTY;
+  const read = (name: string) => el.getAttribute(name);
+  const offset = readMediaOffsetSeconds(read);
+  const roundMs = (seconds: number) => String(Math.round(seconds * 1000) / 1000);
+  clone.setAttribute(attr, roundMs(offset + left * readPlaybackRate(read)));
+  return el.hasAttribute(attr) ? EMPTY : handleSetAttribute(parsed, [id], attr, roundMs(offset));
+}
+
+/** Copies the stylesheet rules naming `#fromId` to `#toId`, as one stylesheet patch. */
+function copyIdStyles(parsed: ParsedDocument, fromId: string, toId: string): MutationResult {
+  const oldCss = getStyleSheet(parsed.document);
+  const newCss = duplicateIdRules(oldCss, fromId, toId);
+  if (newCss === oldCss) return EMPTY;
+  setStyleSheet(parsed.document, newCss);
+  const path = styleSheetPath();
+  return {
+    forward: [{ op: "replace", path, value: newCss }],
+    inverse: [{ op: "replace", path, value: oldCss }],
+  };
+}
+
+function uniqueDomId(document: Document, base: string): string {
+  let id = base;
+  for (let n = 2; document.getElementById(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/**
+ * The left half keeps the element; a clone after it becomes the right half, starting at `at` and as far into its
+ * media as the left half plays (rate included). Rules styling the element by id are copied to the clone's new id.
+ */
+function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): MutationResult {
+  const plan = planSplit(parsed.document, id, at);
+  if (typeof plan === "string") return EMPTY;
+  const { el, start, duration } = plan;
+  const left = at - start;
+  const clone = el.cloneNode(true) as Element;
+  for (const node of [clone, ...clone.querySelectorAll("[data-hf-id]")])
+    node.removeAttribute("data-hf-id");
+  const domId = el.getAttribute("id");
+  const cloneDomId = domId ? uniqueDomId(parsed.document, `${domId}-split`) : null;
+  if (cloneDomId) clone.setAttribute("id", cloneDomId);
+  writeClipTiming(clone, { start: at, duration: duration - left });
+  let result = startRightHalfLater(parsed, id, el, clone, left);
+  const parent = el.parentElement!;
+  const index = Array.from(parent.children).indexOf(el) + 1;
+  const added = handleAddElement(parsed, scopedIdForElement(parent), index, clone.outerHTML);
+  result = concatResults(
+    concatResults(result, handleSetTiming(parsed, [id], { duration: left })),
+    added,
+  );
+  if (domId && cloneDomId) result = concatResults(result, copyIdStyles(parsed, domId, cloneDomId));
+  return { ...result, meta: added.meta };
 }
 
 function handleReorderElements(
@@ -1802,6 +1900,10 @@ export function validateOp(
           ? planLinkedTiming(parsed, ids, op).refusal
           : null;
       return refusal ? canErr("E_LINKED_PARTNER_CROSSED", refusal) : CAN_OK;
+    }
+    case "splitElement": {
+      const plan = planSplit(parsed.document, op.target, op.at);
+      return typeof plan === "string" ? canErr("E_INVALID_ARGS", plan) : CAN_OK;
     }
     case "addElement": {
       if (op.parent !== null && resolveScoped(parsed.document, op.parent) === null)

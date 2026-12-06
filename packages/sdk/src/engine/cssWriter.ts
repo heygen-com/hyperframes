@@ -148,3 +148,15 @@ export function upsertCssRule(
   const sep = css.length > 0 && !css.endsWith("\n") ? "\n" : "";
   return css + sep + newRuleText + "\n";
 }
+
+/** Copies every rule naming `#fromId` with `#toId` in its place, so a clone styled by its id looks the same. */
+export function duplicateIdRules(css: string, fromId: string, toId: string): string {
+  const id = new RegExp(`#${fromId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g");
+  const copies = parseCssRules(css).flatMap((rule) => {
+    const selector = rule.selector.replace(id, `#${toId}`);
+    return selector === rule.selector ? [] : [`${selector} {${rule.body}}`];
+  });
+  if (copies.length === 0) return css;
+  const sep = css.length > 0 && !css.endsWith("\n") ? "\n" : "";
+  return `${css}${sep}${copies.join("\n")}\n`;
+}

@@ -122,6 +122,8 @@ export type EditOp =
   | { type: "setHold"; target: HfId | HfId[]; hold: ElasticHold }
   | { type: "moveElement"; target: HfId | HfId[]; x: number; y: number }
   | { type: "removeElement"; target: HfId | HfId[] }
+  /** Cuts a timed element at `at` (composition seconds) into two halves that keep playing the same media. */
+  | { type: "splitElement"; target: HfId; at: number }
   | {
       type: "addElement";
       /** Id of the parent element, or null to insert at the document body root. */
@@ -426,6 +428,8 @@ export interface Composition {
   moveIntoSync(id: HfId): void;
   slipIntoSync(id: HfId): void;
   removeElement(id: HfId): void;
+  /** Splits a timed element at `at`; returns the right half's id, or null when `at` is not inside it. */
+  splitElement(id: HfId, at: number): HfId | null;
   /**
    * Insert an HTML fragment as a child of `parent` at `index` (WS-D).
    * Mints a stable hf-id against the live document's existing id set.
