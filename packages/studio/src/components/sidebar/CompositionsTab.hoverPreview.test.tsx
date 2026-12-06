@@ -8,11 +8,10 @@ import {
   settleFrameToken,
   stubFrameTokenFetch,
 } from "./compositionsTabTestUtils";
-import { FRAME_TOKEN_DEADLINE_MS } from "../../player/lib/frameToken";
 
 type PostedControl = { source: string; type: string; action: string; muted?: boolean };
 
-async function hoverPreview(waitMs = 0) {
+async function hoverPreview() {
   const host = mountCompositionsTab();
   const card = host.querySelector<HTMLElement>('[draggable="true"]');
   if (!card) throw new Error("composition card did not render");
@@ -21,7 +20,6 @@ async function hoverPreview(waitMs = 0) {
     vi.advanceTimersByTime(300);
   });
   await settleFrameToken();
-  await act(() => vi.advanceTimersByTimeAsync(waitMs));
   const iframe = host.querySelector("iframe");
   if (!iframe) throw new Error("hover preview did not mount");
   // Stand-in for the frame's window. The document getter throws, as reading into
@@ -76,10 +74,13 @@ describe("composition card hover preview", () => {
     expect(iframe.sandbox.contains("allow-same-origin")).toBe(false);
   });
 
-  it("keeps the still when the token is unavailable by the deadline", async () => {
+  it("falls back to the plain path when the token is unavailable", async () => {
     vi.restoreAllMocks();
     stubFrameTokenFetch(null);
-    await expect(hoverPreview(FRAME_TOKEN_DEADLINE_MS)).rejects.toThrow("did not mount");
+    const { iframe } = await hoverPreview();
+    expect(iframe.getAttribute("src")).toBe(
+      "/api/projects/demo/preview/comp/compositions/headline.html",
+    );
   });
 
   it("plays muted over the runtime bridge once the runtime is listening", async () => {
