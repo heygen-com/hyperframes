@@ -12,7 +12,7 @@ function playerChunk() {
 
 // A fresh Player module per test: its module-scope kick consumes the first, failing attempt.
 async function freshPlayer() {
-  const { loadPlayerModule } = await import("./Player");
+  const { loadPlayerModule } = await import("./playerModule");
   await loadPlayerModule().catch(() => {});
   return loadPlayerModule;
 }
@@ -49,5 +49,30 @@ describe("loadPlayerModule", () => {
 
     expect(loadPlayerModule()).toBe(first);
     expect(loadPlayerModule()).toBe(first);
+  });
+
+  // fails without the fix: a player module that failed to load left the first load waiting with no Retry.
+  it("fails a mount with Retry preview when the player module cannot load", async () => {
+    const fresh = { react: await import("react"), dom: await import("react-dom/client") };
+    const { Player } = await import("./Player");
+    const onPreviewError = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = fresh.dom.createRoot(host);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    await fresh.react.act(async () => {
+      root.render(
+        fresh.react.createElement(Player, {
+          directUrl: "/api/projects/demo/preview",
+          onLoad: vi.fn(),
+          onPreviewError,
+        }),
+      );
+    });
+    await fresh.react.act(() => vi.waitFor(() => expect(onPreviewError).toHaveBeenCalledTimes(1)));
+    expect(host.querySelector("hyperframes-player")).toBeNull();
+    expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+    fresh.react.act(() => root.unmount());
+    host.remove();
   });
 });
