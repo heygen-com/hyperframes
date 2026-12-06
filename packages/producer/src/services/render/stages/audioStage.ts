@@ -70,6 +70,8 @@ export interface AudioStageInput {
 export interface AudioStageResult {
   /** Actual delivery attenuation, for the render warning and metadata. */
   audioLoweredDb?: number;
+  /** True when `audioOutputPath` passed true-peak guarding in this stage. */
+  audioPeakVerified?: boolean;
   /** Always `join(workDir, MIXED_AUDIO_FILENAME)`. */
   audioOutputPath: string;
   /** The PCM `audioOutputPath` encodes, when `keepDeliverySource` asked for it. */
@@ -126,6 +128,7 @@ async function runAudioStageScoped(input: AudioStageInput): Promise<AudioStageRe
   try {
     const result = await mixAudioForDelivery(input, duration, pcmSourcePath, window);
     let audioLoweredDb: number | undefined;
+    let audioPeakVerified: boolean | undefined;
     if (result.hasAudio) {
       const guardStart = Date.now();
       const guard = await guardDeliveryPeaks(
@@ -135,6 +138,7 @@ async function runAudioStageScoped(input: AudioStageInput): Promise<AudioStageRe
         window?.durationSeconds ?? duration,
       );
       audioLoweredDb = guard.loweredDb;
+      audioPeakVerified = true;
       input.log?.info("[audio] phases", { ...result.audioPhaseMs, guard: Date.now() - guardStart });
       if (input.keepDeliverySource && !guard.sourceStale && existsSync(pcmSourcePath)) {
         deliverySourcePath = pcmSourcePath;
@@ -143,6 +147,7 @@ async function runAudioStageScoped(input: AudioStageInput): Promise<AudioStageRe
     return {
       ...result,
       audioLoweredDb,
+      audioPeakVerified,
       deliverySourcePath,
       audioProcessMs: Date.now() - stageStart,
     };
@@ -169,6 +174,7 @@ async function guardDeliveryPeaks(
   const peak = await constrainAacTruePeak({
     audioPath,
     sourcePath,
+    initialTruePeakDbfs: limited.measuredPeakDbfs,
     targetDurationSeconds: duration,
     signal: input.abortSignal,
     timeoutMs: input.ffmpegProcessTimeout,
