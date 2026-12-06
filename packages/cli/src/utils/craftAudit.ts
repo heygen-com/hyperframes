@@ -253,9 +253,12 @@ interface Anchor {
 function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
   const tracks: BlockTrack[] = [];
   const byKey = new Map<number, BlockTrack>();
+  let activeByText = new Map<string, BlockTrack[]>();
+
   frames.forEach((frame, index) => {
+    const nextByText = new Map<string, BlockTrack[]>();
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      let track = byKey.get(key) ?? trackContinuedBy(tracks, index, block);
+      let track = byKey.get(key) ?? trackContinuedBy(activeByText, index, block);
       if (!track) {
         track = {
           blockKeys: new Set(),
@@ -268,17 +271,24 @@ function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
       track.blockKeys.add(key);
       byKey.set(key, track);
       track.seen.set(index, { text: block.text, rect: block.rect });
+
+      for (const map of [nextByText, activeByText]) {
+        const bucket = map.get(block.text);
+        if (!bucket) map.set(block.text, [track]);
+        else if (!bucket.includes(track)) bucket.push(track);
+      }
     }
+    activeByText = nextByText;
   });
   return tracks;
 }
 
 function trackContinuedBy(
-  tracks: BlockTrack[],
+  byText: Map<string, BlockTrack[]>,
   index: number,
   block: BlockFrame,
 ): BlockTrack | undefined {
-  return tracks.find((track) => {
+  return byText.get(block.text)?.find((track) => {
     const last = track.seen.get(index) ?? track.seen.get(index - 1);
     return !!last && last.text === block.text && sameBox(last.rect, block.rect);
   });

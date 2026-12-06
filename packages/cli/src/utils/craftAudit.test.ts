@@ -257,6 +257,32 @@ describe("line_unread", () => {
     ];
     expect(await detectLineUnread(film(8, shown), 8, CANVAS, probeFor(shown))).toEqual([]);
   });
+
+  it("tracks 28,800 distinct blocks across frames without quadratic slowdown", async () => {
+    const framesCount = 240;
+    const blocksPerFrame = 120;
+    const frames: CraftFrame[] = Array.from({ length: framesCount }, (_, frameIndex) => ({
+      time: frameIndex * STEP,
+      parts: Array.from({ length: blocksPerFrame }, (_, blockIndex) =>
+        part({
+          key: frameIndex * blocksPerFrame + blockIndex + 1,
+          text: `Line ${blockIndex}`,
+          from: 0,
+          to: framesCount * STEP,
+          top: 100 + blockIndex * 5,
+        }),
+      ),
+      held: false,
+      painted: true,
+      presence: 1,
+      signature: `moving-${frameIndex}`,
+    }));
+    const start = performance.now();
+    const findings = await detectLineUnread(frames, framesCount * STEP, CANVAS);
+    const elapsedMs = performance.now() - start;
+    expect(findings).toEqual([]);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });
 
 describe("dead_stretch", () => {
