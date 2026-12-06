@@ -942,6 +942,7 @@ export async function generate(
       log: {
         projectDir: project ?? process.cwd(),
         what: `generate ${r.type} ${relative(project ?? ".", out)}`,
+        limitsTo: dirname(out),
       },
       onWait: (j) => onWait?.(j.status),
       timeoutMs: 30 * 60_000,
