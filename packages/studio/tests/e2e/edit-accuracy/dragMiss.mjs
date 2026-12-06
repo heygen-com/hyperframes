@@ -18,6 +18,16 @@ const KEPT = new Set([
 const BENCH_MARK = "edit-bench-";
 const DRAFT = `${BENCH_MARK}draft `;
 export const MAX_EVENTS = 1000;
+
+/** Whose script work an event was: file and function (never the path, which holds a sealed token) and frame. */
+function whose(data) {
+  if (!data) return {};
+  const file = typeof data.url === "string" ? data.url.split(/[?#]/)[0].split("/").pop() : "";
+  return {
+    ...(file && { src: (data.functionName ? `${file}:${data.functionName}` : file).slice(0, 80) }),
+    ...(typeof data.frame === "string" && { frame: data.frame }),
+  };
+}
 const BEFORE_MS = 50;
 const AFTER_MS = 20;
 const ms = (us) => Math.round(us / 10) / 100;
@@ -74,6 +84,7 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
       ...at(e),
       ...(e.dur && { d: ms(e.dur) }),
       tid: e.tid,
+      ...whose(e.args?.data),
     }));
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)

@@ -45,6 +45,55 @@ describe("dragMiss", () => {
   });
 
   // fails without the fix: an isolated preview's events and marks were dropped with every process but the page's.
+  // fails without the fix: a miss kept script events by name only, so it could not say whose work delayed a draft.
+  it("names each kept script event's file, function and frame, without the script's path", () => {
+    const events = [
+      {
+        name: "FunctionCall",
+        ts: 8_895_000,
+        dur: 800,
+        pid: 7,
+        tid: 1,
+        args: {
+          data: {
+            url:
+              "http://localhost:5800/api/projects/case/preview/~" +
+              "t".repeat(43) +
+              "/runtime.js?v=2",
+            functionName: "drawFrame",
+            frame: "F2",
+          },
+        },
+      },
+      {
+        name: "FireAnimationFrame",
+        ts: 8_896_000,
+        dur: 100,
+        pid: 7,
+        tid: 1,
+        args: { data: { id: 3, frame: "F1" } },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      {
+        n: "FunctionCall",
+        t: 65,
+        d: 0.8,
+        pid: 7,
+        tid: 1,
+        src: "runtime.js:drawFrame",
+        frame: "F2",
+      },
+      { n: "FireAnimationFrame", t: 66, d: 0.1, pid: 7, tid: 1, frame: "F1" },
+    ]);
+    expect(JSON.stringify(miss)).not.toContain("t".repeat(43));
+  });
+
   it("keeps the preview renderer's events and this page's marks from every process, with their pid", () => {
     const events = [
       mark("edit-bench-read 0 from t1", 8_880_000, 7),
