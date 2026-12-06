@@ -126,6 +126,18 @@ describe("buildCompositionCensus", () => {
       expect(c.structuralAttributes.positionFixed).toBe(true);
     });
 
+    it("positionFixed is true for inline position:fixed !important", () => {
+      const html = `<html><body><div data-composition-id="m" style="position: fixed !important"></div></body></html>`;
+      const c = buildCompositionCensus(html);
+      expect(c.structuralAttributes.positionFixed).toBe(true);
+    });
+
+    it("positionFixed is false for inline position:absolute !important", () => {
+      const html = `<html><body><div data-composition-id="m" style="position: absolute !important"></div></body></html>`;
+      const c = buildCompositionCensus(html);
+      expect(c.structuralAttributes.positionFixed).toBe(false);
+    });
+
     it("overflowHidden catches inline overflow:hidden (symmetric with style-tag path)", () => {
       const html = `<html><body><div data-composition-id="m" style="overflow: hidden"></div></body></html>`;
       const c = buildCompositionCensus(html);

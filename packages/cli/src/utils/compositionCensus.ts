@@ -193,7 +193,11 @@ export function buildCompositionCensus(html: string): CompositionCensus {
       mixBlendMode: anyStyle("mix-blend-mode", /mix-blend-mode\s*:/i),
       transform: anyStyle("transform", /(^|\s|\{)transform\s*:/i),
       mask: anyStyle("mask", /(^|\s|\{)mask\s*:/i),
-      positionFixed: anyStyleValue("position", /^fixed$/i, /position\s*:\s*fixed/i),
+      positionFixed: anyStyleValue(
+        "position",
+        /^fixed(?:\s*!\s*important)?$/i,
+        /position\s*:\s*fixed/i,
+      ),
       overflowHidden: anyStyleValue(
         "overflow",
         /(^|\b)hidden(\b|$)/i,
