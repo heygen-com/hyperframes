@@ -68,6 +68,23 @@ describe("studioSelectionClient", () => {
     expect(scan).toHaveBeenCalledWith(3002);
   });
 
+  it("probes a recorded port outside the scan range, so a preview on --port 8080 is found", async () => {
+    const scan = vi.fn(async () => servers.slice(0, 1));
+    const probe = vi.fn(async (port: number) =>
+      port === 8080 ? { ...servers[1]!, port: 8080 } : null,
+    );
+
+    const server = await findPreviewServerForProject(resolve("/tmp/demo"), 3002, scan, undefined, {
+      recordedPorts: [3002, 8080],
+      probe,
+    });
+
+    expect(server?.port).toBe(8080);
+    // A recorded port the scan already answered is not probed again.
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(8080);
+  });
+
   it("matches by project directory when multiple projects are open", async () => {
     const scan = vi.fn(async () => [
       ...servers,

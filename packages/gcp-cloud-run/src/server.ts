@@ -18,13 +18,22 @@
 
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Storage } from "@google-cloud/storage";
 import { Hono } from "hono";
 import {
   assemble,
+  assertChunkCount,
+  assertChunksShareCaptureMode,
+  assertPrefixFitsObjectKeys,
+  CHUNK_RECORD_VERSION,
+  chunkObjectUri,
+  chunkReceiptUris,
+  chunkResultsMismatch,
+  newChunkAttempt,
+  receiptCaptureMode,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -98,8 +107,9 @@ export interface HandlerDeps {
  */
 // fallow-ignore-next-line complexity
 export async function dispatch(event: CloudRunEvent, deps?: HandlerDeps): Promise<CloudRunResult> {
-  const unwrapped = unwrapEvent(event);
-  validatePlanProtocolShape(unwrapped);
+  const request = unwrapEvent(event);
+  validatePlanProtocolShape(request);
+  const unwrapped = withChunkUris(request);
   validateEventGcsUris(unwrapped);
   logEvent({ event: "handler_start", action: unwrapped.Action, input: summarizeEvent(unwrapped) });
   try {
@@ -181,7 +191,10 @@ function normalizeTerminalErrorName(error: unknown): void {
     candidate.code === "VIDEO_SOURCE_UNRENDERABLE" ||
     candidate.code === "VIDEO_EXTRACTION_FAILED" ||
     candidate.code === "INVALID_VIDEO_METADATA" ||
-    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT"
+    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
+    candidate.code === "COMPOSITION_SETUP_REJECTED" ||
+    candidate.code === "RENDER_BLOCKED" ||
+    candidate.code === "COMPOSITION_SCRIPT_FAILED"
   ) {
     candidate.name = candidate.code;
   }
@@ -192,6 +205,31 @@ function normalizeTerminalErrorName(error: unknown): void {
 const MAX_ENVELOPE_DEPTH = 4;
 
 // fallow-ignore-next-line complexity
+/** An assemble event with the chunk list its checked records name. */
+type ResolvedAssembleEvent = AssembleEvent & { ChunkGcsUris: string[] };
+type HandlerEvent = PlanEvent | RenderChunkEvent | ResolvedAssembleEvent;
+
+function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): HandlerEvent {
+  if (event.Action !== "assemble") return event;
+  const ChunkGcsUris = chunkReceiptUris({
+    receipts: event.ChunkResults,
+    uriField: "ChunkGcsUri",
+    scheme: "gs",
+    given: event.ChunkGcsUris,
+    prefix: event.ChunkOutputGcsPrefix,
+    format: event.Format,
+  });
+  const modes = event.ChunkResults.map((chunk) => chunk.CaptureMode);
+  const given: unknown = event.ChunkCaptureModes;
+  const agrees =
+    given === undefined ||
+    (Array.isArray(given) &&
+      given.length === modes.length &&
+      given.every((m, i) => m === modes[i]));
+  if (!agrees) throw chunkResultsMismatch();
+  return { ...event, ChunkGcsUris, ChunkCaptureModes: modes };
+}
+
 export function unwrapEvent(event: CloudRunEvent): PlanEvent | RenderChunkEvent | AssembleEvent {
   let cursor: CloudRunEvent = event;
   for (let i = 0; i < MAX_ENVELOPE_DEPTH; i++) {
@@ -237,9 +275,7 @@ function logEvent(payload: Record<string, unknown>): void {
  */
 // Keep event variants together so Cloud Logging has one redaction boundary.
 // fallow-ignore-next-line complexity
-function summarizeEvent(
-  event: PlanEvent | RenderChunkEvent | AssembleEvent,
-): Record<string, unknown> {
+function summarizeEvent(event: HandlerEvent): Record<string, unknown> {
   switch (event.Action) {
     case "plan":
       return {
@@ -283,6 +319,10 @@ function primeChrome(deps?: HandlerDeps): void {
 // ── Plan ────────────────────────────────────────────────────────────────────
 
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanResultBody> {
+  assertPrefixFitsObjectKeys(event.PlanOutputGcsPrefix, event.Config.format, {
+    field: "PlanOutputGcsPrefix",
+    name: "GCS_NAME_TOO_LONG",
+  });
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.planV2WithPublisher ?? planV2WithPublisher;
@@ -308,6 +348,7 @@ async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanRes
       PlanProtocol: "v2",
       PlanV2ManifestGcsUri: publisher.manifestUri,
       PlanV2ArtifactGcsPrefix: publisher.artifactPrefix,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
       PlanHash: manifest.planHash,
       ChunkCount: manifest.chunkCount,
       TotalFrames: manifest.totalFrames,
@@ -340,7 +381,7 @@ async function handleRenderChunk(
 
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-chunk-v2-"));
   try {
-    const planDir = await downloadAndMaterializePlanV2(
+    const { planDir } = await downloadAndMaterializePlanV2(
       storage,
       event,
       { role: "chunk", chunkIndex: event.ChunkIndex },
@@ -353,20 +394,25 @@ async function handleRenderChunk(
         : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
-    const chunkUri = await uploadChunkOutput(
-      storage,
-      result,
+    const captureMode = receiptCaptureMode(result.captureMode);
+    const attempt = newChunkAttempt();
+    const chunkUri = chunkObjectUri(
       event.ChunkOutputGcsPrefix,
       event.ChunkIndex,
+      attempt,
+      event.Format,
     );
+    await uploadChunkOutput(storage, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkGcsUri: chunkUri,
       ChunkIndex: event.ChunkIndex,
+      Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
+      CaptureMode: captureMode,
       DurationMs: Date.now() - started,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
   } finally {
     cleanupDir(work);
@@ -376,39 +422,38 @@ async function handleRenderChunk(
 async function uploadChunkOutput(
   storage: Storage,
   result: ChunkResult,
-  prefix: string,
-  chunkIndex: number,
-): Promise<string> {
-  const trimmed = trimTrailingSlash(prefix);
+  uri: string,
+): Promise<void> {
   if (result.outputKind === "file") {
-    const ext = extname(result.outputPath);
-    const uri = `${trimmed}/chunks/${pad(chunkIndex)}${ext}`;
     await uploadFileToGcs(storage, result.outputPath, uri);
-    return uri;
+    return;
   }
-  // frame-dir: upload as a tarball so a single GCS object represents the
-  // chunk. Assemble's png-sequence path expects a directory per chunk; it
-  // untars on its end.
+  // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${trimmed}/chunks/${pad(chunkIndex)}.tar.gz`;
   await uploadFileToGcs(storage, tarball, uri, "application/gzip");
-  return uri;
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
 
 // fallow-ignore-next-line complexity
 async function handleAssemble(
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
+  assertChunksShareCaptureMode(event.ChunkCaptureModes);
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-assemble-v2-"));
   try {
-    const planDir = await downloadAndMaterializePlanV2(storage, event, { role: "assembler" }, work);
+    const { planDir, manifest } = await downloadAndMaterializePlanV2(
+      storage,
+      event,
+      { role: "assembler" },
+      work,
+    );
+    assertChunkCount(event.ChunkGcsUris.length, manifest.chunkCount);
     const audioPath = resolvePlanAudioPath(planDir);
     const chunkPaths = await downloadChunkObjects(storage, event.ChunkGcsUris, work, event.Format);
     const finalOutput =
@@ -446,7 +491,7 @@ async function downloadAndMaterializePlanV2(
   },
   target: PlanV2MaterializationTarget,
   work: string,
-): Promise<string> {
+): Promise<{ planDir: string; manifest: PlanV2Manifest }> {
   const transportDir = join(work, "plan-v2");
   mkdirSync(transportDir, { recursive: true });
   await downloadGcsObjectToFile(
@@ -467,7 +512,7 @@ async function downloadAndMaterializePlanV2(
   });
   const planDir = join(work, "plan");
   materializePlanV2Target(transportDir, target, planDir);
-  return planDir;
+  return { planDir, manifest };
 }
 
 async function downloadPlanV2Artifact(
@@ -563,7 +608,7 @@ async function downloadChunkObjects(
 /** Collect every GCS URI that the handler will touch for a given event. */
 // This exhaustive event projection is the bucket-allowlist security boundary.
 // fallow-ignore-next-line complexity
-function getEventGcsUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): string[] {
+function getEventGcsUris(event: HandlerEvent): string[] {
   switch (event.Action) {
     case "plan":
       return [event.ProjectGcsUri, event.PlanOutputGcsPrefix];
@@ -600,7 +645,7 @@ let warnedAllowlistDisabled = false;
  * wires the bucket name, so the prod path enforces.
  */
 // fallow-ignore-next-line complexity
-function validateEventGcsUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): void {
+function validateEventGcsUris(event: HandlerEvent): void {
   const allowedBucket = process.env.HYPERFRAMES_RENDER_BUCKET?.trim();
   if (allowedBucket === "*") return; // explicit, intentional opt-out
   if (!allowedBucket) {
@@ -661,6 +706,9 @@ function cleanupDir(dir: string): void {
 const NON_RETRYABLE_ERROR_NAMES = new Set([
   // Handler-boundary guards.
   "GCS_URI_NOT_ALLOWED",
+  "GCS_NAME_TOO_LONG",
+  "CHUNK_RESULTS_MISMATCH",
+  "WORKFLOW_OUTDATED",
   "PLAN_HASH_MISMATCH",
   "PLAN_ARTIFACT_DIGEST_MISMATCH",
   "PLAN_PROTOCOL_UNSUPPORTED",
@@ -668,6 +716,9 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "VIDEO_SOURCE_UNRENDERABLE",
   "INVALID_VIDEO_METADATA",
   "CHUNK_EXCEEDS_WORKER_TIMEOUT",
+  "COMPOSITION_SETUP_REJECTED",
+  "RENDER_BLOCKED",
+  "COMPOSITION_SCRIPT_FAILED",
   "NOT_MEDIA_PAYLOAD",
   // Producer error class names (`.name`) + their string code aliases — the
   // class sets `.name` to the class name but wraps a `code`; cover both so a
@@ -684,6 +735,7 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "FONT_FETCH_FAILED",
   "ChromeBinaryUnavailableError",
   "ImageMissingFromFrameError",
+  "MixedCaptureModesError",
 ]);
 
 /**

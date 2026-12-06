@@ -16,7 +16,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
   setStudioKeys(null);
   document.body.innerHTML = "";
-  usePlayerStore.getState().reset();
+  usePlayerStore.setState(usePlayerStore.getInitialState());
   useLinkedClipPreferences.getState().setCompositionFps(30);
 });
 

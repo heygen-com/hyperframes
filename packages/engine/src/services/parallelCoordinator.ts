@@ -9,7 +9,7 @@ import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
-import { join } from "path";
+import { join, resolve } from "path";
 import { getHeapStatistics } from "v8";
 
 import {
@@ -89,6 +89,10 @@ export interface WorkerResult {
   frameStride?: number;
   durationMs: number;
   perf?: CapturePerfSummary;
+  /** Mode of this worker's session once it initialised, on failure too. */
+  captureMode?: CaptureSession["captureMode"];
+  /** Mode of the frames this worker kept; absent when none landed. */
+  frameCaptureMode?: CaptureSession["captureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -942,7 +946,7 @@ export async function verifyDiskDrawElementSamples(
   if (streaming || session.captureMode !== "drawelement") return;
   const truths = session.deVerifyFrames;
   if (!truths || truths.size === 0) return;
-  const verifyMinDb = resolveDeVerifyMinDb();
+  const verifyMinDb = resolveDeVerifyMinDb(session.config?.captureOverrides?.verifyMinDb);
   const ext = session.options.format === "png" ? "png" : "jpg";
   const offset = task.outputFrameOffset ?? 0;
   for (const idx of selectVerifySampleIndicesForTask(truths.keys(), task)) {
@@ -952,6 +956,14 @@ export async function verifyDiskDrawElementSamples(
     const db = await psnrForDiskSample(framePath, truth, task.workerId, idx);
     if (db === null) continue;
     assertDiskSampleAboveFloor(db, verifyMinDb, idx, task.workerId);
+  }
+}
+
+function dropSetupRejectedCode(failure: unknown): void {
+  let seen = failure;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
+    if ("code" in seen && seen.code === "COMPOSITION_SETUP_REJECTED") seen.code = undefined;
+    seen = seen.cause;
   }
 }
 
@@ -986,6 +998,8 @@ async function executeWorkerTask(
 
   let session: CaptureSession | null = null;
   let perf: CapturePerfSummary | undefined;
+  let captureMode: CaptureSession["captureMode"] | undefined;
+  let frameCaptureMode: CaptureSession["captureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -1046,6 +1060,7 @@ async function executeWorkerTask(
         await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
       }
       await initializeSession(activeSession);
+      captureMode = activeSession.captureMode;
       await onLoaded?.(activeSession);
       await preparation?.prepare(activeSession, task.workerId);
       prepared = true;
@@ -1062,7 +1077,10 @@ async function executeWorkerTask(
       task,
       captureOptions,
       signal,
-      onFrameCaptured,
+      (workerId, frameIndex, landedFrame) => {
+        frameCaptureMode = activeSession.captureMode;
+        onFrameCaptured?.(workerId, frameIndex, landedFrame);
+      },
       onFrameBuffer,
       phaseTimeoutMs,
       diagnosticFor,
@@ -1081,6 +1099,8 @@ async function executeWorkerTask(
       frameStride: task.frameStride,
       durationMs: Date.now() - startTime,
       perf,
+      captureMode,
+      frameCaptureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
@@ -1108,6 +1128,8 @@ async function executeWorkerTask(
       frameStride: task.frameStride,
       durationMs: Date.now() - startTime,
       perf,
+      captureMode,
+      frameCaptureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
@@ -1485,7 +1507,17 @@ export async function executeParallelCapture(
   // Worker 0 samples its memory before the pool is fitted, so the watch counts the browsers started, not asked for.
   let started = 0;
   const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
-  const runTask = (task: WorkerTask, onLoaded?: (session: CaptureSession) => Promise<void>) => {
+  // A setup that already passed in one session of this render can pass again, so a later rejection is not final.
+  let aSessionWasReady = false;
+  const runTask = (task: WorkerTask, afterLoad?: (session: CaptureSession) => Promise<void>) => {
+    const onLoaded = async (session: CaptureSession) => {
+      aSessionWasReady = true;
+      await afterLoad?.(session);
+    };
+    const onFailure = (failure: CaptureFailure) => {
+      if (aSessionWasReady) dropSetupRejectedCode(failure);
+      failureHandler.onFailure(failure);
+    };
     started++;
     return executeWorkerTask(
       task,
@@ -1555,6 +1587,10 @@ export async function executeParallelCapture(
       cause: representative,
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
+      sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
+      frameModes: results.flatMap((result) =>
+        result.frameCaptureMode ? [result.frameCaptureMode] : [],
+      ),
     });
   }
 
@@ -1565,6 +1601,7 @@ export async function mergeWorkerFrames(
   workDir: string,
   tasks: WorkerTask[],
   outputDir: string,
+  onlyPaths?: ReadonlySet<string>,
 ): Promise<number> {
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
@@ -1578,6 +1615,7 @@ export async function mergeWorkerFrames(
 
     const files = readdirSync(task.outputDir)
       .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
+      .filter((f) => !onlyPaths || onlyPaths.has(resolve(task.outputDir, f)))
       .sort();
     const copyTasks = files.map(async (file) => {
       const sourcePath = join(task.outputDir, file);

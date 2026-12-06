@@ -518,7 +518,12 @@ export async function serveStaticProjectHtml(
     neverAsked.add(socket);
     socket.once("close", () => neverAsked.delete(socket));
   });
-  server.on("request", (req) => neverAsked.delete(req.socket));
+  const answering = new Set<ServerResponse>();
+  server.on("request", (req, res) => {
+    neverAsked.delete(req.socket);
+    answering.add(res);
+    res.once("close", () => answering.delete(res));
+  });
 
   // Bind loopback only (SECURITY F-001): a bare listen(0) binds 0.0.0.0/::,
   // which an IDE's port auto-forward surfaces as a transient "preview". The
@@ -558,6 +563,8 @@ export async function serveStaticProjectHtml(
         copies.abort();
         server.close(() => resolveClose());
         for (const socket of neverAsked) socket.destroy();
+        // A video response the browser stopped reading never ends on its own; one not yet started still answers.
+        for (const res of answering) if (res.headersSent) res.destroy();
       }),
   };
 }

@@ -29,7 +29,7 @@ npm install -g hyperframes
 | Look at it, or share it  | [`share`](#share), [`preview`](#preview), [`present`](#present-and-play), [`play`](#present-and-play), [`publish`](#publish), [`open`](#open-and-catch-up), [`catch-up`](#open-and-catch-up)                                                        |
 | Find problems            | [`lint`](#lint), [`check`](#check), [`snapshot`](#snapshot), [`keyframes`](#keyframes), [`compare`](#compare-and-grade-compare), [`grade-compare`](#compare-and-grade-compare)                                                   |
 | Rebuild a video          | [`reverse`](#reverse), [`measure`](#measure), [`diff`](#diff)                                                                                                                                                                     |
-| Edit from the terminal   | [`timeline`](#timeline), [`history`](#history)                                                                                                                                                                                   |
+| Edit from the terminal   | [`timeline`](#timeline), [`history`](#history), [`auto`](#auto)                                                                                                                                                                  |
 | Make a file              | [`render`](#render), [`benchmark`](#benchmark)                                                                                                                                                                                   |
 | Render somewhere else    | [`cloud`](#hyperframes-cloud), [`lambda`](#hyperframes-lambda), [`cloudrun`](#hyperframes-cloudrun)                                                                                                                              |
 | Fix your setup           | [`doctor`](#doctor), [`browser`](#browser), [`update`](#update), [`upgrade`](#upgrade), [`docs`](#docs), [`info`](#info-and-compositions), [`compositions`](#info-and-compositions), [`clean`](#clean)                                                                   |
@@ -582,20 +582,24 @@ cues with no internal spaces — single-word or CJK captions.
 
 ### `models`
 
-List or download on-device models. Only asked-for installs happen; nothing downloads
-on first use.
+List every on-device model, the command that uses it, and whether it is downloaded;
+or install Parakeet, which only downloads when asked.
 
 ```bash
-npx hyperframes models list                      # Parakeet and any downloaded whisper models
-npx hyperframes models list --json               # { ok, models: [{ engine, model, installed, runner, path }] }
+npx hyperframes models list                      # every on-device model, its command, and its state
+npx hyperframes models list --json               # { ok, models: [{ engine, model, usedBy, installed, runner, path, unsupported }] }
 npx hyperframes models install parakeet          # progress on stderr
 npx hyperframes models install parakeet --json   # one JSON result
 ```
 
-`list` reports Parakeet as installed only when `transcribe` would use it, through
-the CLI's own runtime or `parakeet-mlx` (`runner`), and gives the reason when this
-machine cannot run it. Whisper models appear once
-`transcribe` has downloaded them.
+`engine` is `parakeet` or `whisper` (`transcribe`), `kokoro` (`tts`), `u2net`
+(`remove-background`), `bge` (`catalog search`), `mediapipe` (`measure hands`) or
+`opencv` (`measure face`); `usedBy` names that command. `list` reports Parakeet as
+installed only when `transcribe` would use it, through the CLI's own runtime or
+`parakeet-mlx` (`runner`), and gives the reason when this machine cannot run it
+(`unsupported`). Whisper models appear once `transcribe` has downloaded them. The
+other models download on their command's first run; `list` counts one as installed
+when each of its cached files is present at its pinned size.
 
 `parakeet` installs the sherpa-onnx runtime from npm and NVIDIA's Parakeet TDT
 0.6B v3 speech model (int8, about 640 MB, CC-BY-4.0) into
@@ -1744,6 +1748,12 @@ Each snapshot is a 1920×1080 PNG taken by bundling the project, serving it,
 launching headless Chrome, and seeking. Useful for visual verification while
 an agent builds, for example a [product or website video](/guides/product-launch-video).
 
+On Windows with Smart App Control (or an App Control policy) on, Windows can refuse to load the
+unsigned native library of [sharp](https://sharp.pixelplumbing.com/), which `snapshot` uses for its
+contact sheets. The frame PNGs are still written. The contact sheet and the `--against` pair sheets
+are skipped with a warning that names App Control. Smart App Control can't allow a single file, and
+signing the library is up to sharp.
+
 ### `keyframes`
 
 Show the GSAP, CSS, and Anime.js keyframes actually detected in a composition —
@@ -2075,6 +2085,66 @@ Folders are not affected. A project from `hyperframes init` keeps its compositio
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
 
+### `auto`
+
+Puts effects and captions across a talking-head clip, chosen for what is said
+and shown. Every effect is written into `index.html` as a live composition over
+the clip; nothing is rendered. Render when you want a file.
+
+```bash
+npx hyperframes auto run clip.mp4 --library .hyperframes/effects --json
+npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt --note "keep it calm"
+```
+
+The clip is checked the way `check` and `snapshot` check a video: a regular file
+inside the project, not a private one, that reads as media. Auto refuses any
+other clip before it decodes or sends anything.
+
+`--library` is a folder of effects (each with `effect.json`, `SKILL.md` and
+`template/`), with `looks/`, `styles/` and, for `--style <id>`, a preset at
+`presets/<id>/`. `run` reads the clip on your machine (words, stills, the
+head, shots, and the hands only where a chosen effect follows them), asks
+HeyGen's Auto service to choose and fit the effects, and sends the seconds that
+need you cut out to HeyGen. Each effect's layout is checked in a headless page
+and put right in code where it can be. Then each effect is fitted in a short
+loop, up to four rounds or a minute: the model edits its page, looks at frames
+of the film with what code measured in them, and says when it is done, or takes
+the effect off and its seconds are filled. A last step in code keeps words
+inside their box and the frame and takes off what is still wrong. `--no-look`
+skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
+cloud commands, and spends credits on your plan.
+
+With `--json`, `run` prints one event per line:
+
+| Event | When |
+| --- | --- |
+| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "layout" \| "look","message":"…"}` | a stage begins |
+| `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
+| `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
+| `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
+| `{"type":"beat","seconds":N}` | every 10 s while the run goes on |
+
+The same run in steps, each offline, its input and output files in one work
+folder, for a server that makes the model calls itself. The work folder is
+inside the project; Auto refuses one outside it on every system. A step run from
+a folder that does not hold the work folder needs `--project <dir>`:
+
+| Step | Reads | Writes |
+| --- | --- | --- |
+| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out .hyperframes/auto/` | the project | `plan-ask.json` |
+| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
+| `auto layout --work .hyperframes/auto/ [--no-look]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
+| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
+| `auto faults --work .hyperframes/auto/` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
+| `auto finish --work .hyperframes/auto/` | `look.json`, if `faults` was not run | the `done` event |
+
+Each step prints one JSON object: `{"ok":true,…}`, or
+`{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
+question should be told. `--last` takes an answer that would be refused, when
+it came from the last model there is.
+
 ## Render to a file
 
 ### `render`
@@ -2107,7 +2177,7 @@ The flags that come up most:
 | `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and MOV carry transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
 | `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. MOV always uses the fixed alpha-preserving ProRes 4444 profile. |
-| `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; upscaling requires an integer multiple. 720p→1440p and 4K→1440p work; 1080p→1440p is refused. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
+| `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; any scale works, so 720p, 1080p and 4K all render to 1440p. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
 | `--docker`          | off                           | Render inside Docker for [deterministic output](/concepts/determinism)                                                                             |
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
@@ -2156,6 +2226,12 @@ How it uses the machine, and when it gives up:
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
 
+Source video is decoded on the processor, except on macOS, where VideoToolbox
+decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
+`PRODUCER_LINUX_NVDEC=true` decodes SDR sources without alpha with CUDA (`-hwaccel
+cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again on
+the processor.
+
 A local render brings in images, video, audio, fonts and CSS that the project
 references from outside its folder. It leaves out scripts from outside the
 folder, warning with each one's name, because a script runs in the render's
@@ -2193,7 +2269,12 @@ browser, packages and helpers each account runs. HyperFrames never
 runs a cached one that another account can write: it installs its own copy,
 under `~/.cache/hyperframes` when another account can write the cache folder
 itself (a shared folder such as `/tmp` included), and stops with an error rather
-than install into a folder inside it that another account owns. A render whose process died frees its slot on its own. `--workers` is
+than install into a folder inside it that another account owns. The same rule covers what it
+trusts from the cache: cached registry manifests, the on-device search model and catalog
+vectors, the file lists of pulled templates, cloud-render asset links and prepared GIF videos are
+only read from and written to folders no other account can change, so a shared cache folder is
+passed over for a per-user one. When no private folder exists, on-device search says which folder
+another account can change and stays off. A render whose process died frees its slot on its own. `--workers` is
 unaffected: it sets the parallelism inside the one render that runs.
 
 Low-memory detection reads **host** RAM, not cgroup or container limits, so
@@ -2255,14 +2336,22 @@ minute at 1080p30. Streaming is the default for single-worker mp4/mov renders
 **at any duration**: the old four-minute ceiling guarded an FFmpeg timeout that
 is now per-frame rather than whole-render, so it no longer applies.
 
-Multi-worker mp4/mov renders also stream where capture runs BeginFrame — Linux
-on the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. On
-macOS and Windows, multi-worker capture is screenshot-based and still writes
+Multi-worker mp4/mov renders also stream where capture runs BeginFrame on Linux:
+the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. Elsewhere,
+Windows with BeginFrame turned on included, multi-worker capture still writes
 frames to disk unless you opt in with `HF_CAPTURE_PARALLEL_STREAM=true`. That
 path now retries a stalled worker pool or a mid-stream encoder exit on a fresh
 screenshot session, dropping an interleaved render to one worker, instead of
 failing the render; it stays opt-in until its error rate matches the disk
 path's.
+
+On Windows, `PRODUCER_WINDOWS_BEGINFRAME=true` asks for BeginFrame capture with the
+bundled `chrome-headless-shell`, as on Linux. It is opt-in while it is measured on
+more GPUs and drivers. A render checks BeginFrame when the browser starts and falls
+back to screenshot capture if the browser refuses to start with it or the check
+fails, and the render summary names the path used. Supersampled renders and
+sub-frame motion blur capture by screenshot either way. A distributed render's
+plan records the setting, so every worker captures the same way.
 
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
@@ -2276,9 +2365,10 @@ stores frames too: free disk, render to mp4, or undo the switch.
 | Environment variable                             | Default | Effect                                                                                  |
 | ------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------- |
 | `PRODUCER_ENABLE_STREAMING_ENCODE`               | `true`  | `false` sends every render to the disk path                                             |
-| `HF_CAPTURE_PARALLEL_STREAM`                     | on for BeginFrame | `true` also streams multi-worker screenshot capture; `false` disables the router entirely |
+| `HF_CAPTURE_PARALLEL_STREAM`                     | on for Linux BeginFrame | `true` also streams other multi-worker capture; `false` disables the router entirely |
 | `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` | `false` | `true` restores the duration ceiling below                                              |
-| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless the flag above is `true`, including the `0` ("never") setting |
+| `PRODUCER_WINDOWS_BEGINFRAME`                    | `false` | `true` asks for BeginFrame capture on Windows, with screenshot capture as the fallback   |
+| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` is `true`, including the `0` ("never") setting |
 
 #### Segmented capture
 
@@ -2289,9 +2379,17 @@ against a single-encoder streaming render, and buys three things:
 - Scratch is encoded video rather than raw frames, at any duration.
 - The browser restarts at segment boundaries, so a session never accumulates
   the tens of thousands of frames where Chrome starts losing its target.
-- A crash costs one segment. `--resume` re-runs the render and reuses the
-  segments a previous attempt finished, after re-validating each one; a
-  resumed render is byte-identical to an uninterrupted one.
+- A crash usually costs one segment. `--resume` re-runs the render and reuses
+  the segments a previous attempt finished, after re-validating each one. A
+  resumed render matches an uninterrupted one in the same capture mode. When
+  the earlier attempt fell back to screenshot capture, the resume continues in
+  screenshot mode, so its frames can differ from a fresh render that keeps
+  drawElement or BeginFrame capture. A resume reuses
+  segments only when it can tell, before capturing, which capture mode the run
+  will use. When it can't, it captures every segment again, and so does each
+  later resume that can't tell. That happens while drawElement setup waits
+  for the capture stage, when the probe page leaves some frames to screenshot
+  capture, and in a screenshot render under `HF_FORCE_DRAWELEMENT`.
 
 Segments live in the local HyperFrames cache under `segments/<project-key>/<plan-hash>/`.
 Run `--resume` from the same project location with the same render settings.
@@ -2409,8 +2507,8 @@ npx hyperframes benchmark [dir]
 ```
 
 It runs several configurations — varying fps, quality, and worker count — and
-compares time and file size. `--runs` sets runs per configuration (1–20,
-default 3); `--json` prints the results as JSON.
+compares time and file size. `--runs` sets runs per configuration (a whole
+number from 1 to 20, default 3); `--json` prints the results as JSON.
 
 ## Keep the environment healthy
 
@@ -2774,6 +2872,11 @@ match the CLI that runs them; a development build uses `main`. It links the glob
 bundles into whichever compatible agents it finds. After scaffolding, `init`
 installs the core set if it is missing. It never refreshes or removes a skill you already have; run `skills update` for that.
 
+The install runs `npx` from your home directory, never from the project or the temp
+folder. On POSIX systems the home directory must belong to the effective user and allow
+writes only by its owner, as for CLI updates. When it is missing or another account can
+write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
+
 #### `fatal: active post-checkout hook found during git clone`
 
 If Git LFS is installed globally, Git 2.45+ refuses to run the LFS
@@ -2878,14 +2981,18 @@ npx hyperframes billing add-credits --needed 180
 Pulls a style template into the project's `templates/<slug>/`, for a HyperFrames
 Pro account: `collage-explainer`, `finance-explainer`, `animated-science-explainer`,
 `3d-brand-explainer` or `3d-true-crime`. A pull costs no credits, and a template already there is left alone.
+`templates list` prints the templates this CLI can pull and their download sizes; it reads them from the CLI itself, so
+it works offline and without signing in.
 
 ```bash
+npx hyperframes templates list
 npx hyperframes templates pull collage-explainer
 ```
 
-| Flag    | Description                                     |
-| ------- | ----------------------------------------------- |
-| `--dir` | Project folder (default: the current folder)    |
+| Flag     | Description                                     |
+| -------- | ----------------------------------------------- |
+| `--dir`  | Project folder (default: the current folder)    |
+| `--json` | With `list`: print one JSON result              |
 
 ### `figma` and `events`
 
@@ -3043,6 +3150,12 @@ long source fits. Media inside sub-compositions, looping clips, clips with
 `data-var-src` and files a script names keep their full length. A file no
 plain string names, such as one a script builds a path to or one picked through
 `--variables`, stays in the zip, as do animated GIFs inside sub-compositions.
+
+Under `--json`, each re-encode prints its progress on stderr as
+`{"event":"reencode_progress","file":…,"percent":…,"done_seconds":…,"total_seconds":…}`,
+once per whole percent, so a wrapper can tell a long encode from a stalled one. When the
+file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
+about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`
