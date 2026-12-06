@@ -62,21 +62,24 @@ type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode">;
 export class ObservedCaptureModes {
   readonly sessions = new Set<string>();
   readonly frames = new Set<string>();
+  readonly launches = new Set<string>();
 
   session(mode: string | undefined): void {
     if (mode) this.sessions.add(mode);
   }
 
-  frame(mode: string | undefined): void {
+  frame(mode: string | undefined, launchMode?: string): void {
     if (!mode) return;
     this.frames.add(mode);
     this.sessions.add(mode);
+    if (launchMode) this.launches.add(launchMode);
   }
 
   /** The attempt's output was discarded; the next attempt starts with no modes. */
   reset(): void {
     this.sessions.clear();
     this.frames.clear();
+    this.launches.clear();
   }
 
   /** Adds a worker pool's modes, from its results or from the failure it threw. */
@@ -102,13 +105,22 @@ export function capturedBeyondViewport(
   return used.length > 0 ? used.includes(true) : fallback;
 }
 
+/** Sessions of one output launched in different modes: one BeginFrame check failed and that session fell back alone. */
+export class MixedCaptureModesError extends Error {
+  constructor(readonly modes: readonly string[]) {
+    super(`capture sessions reported inconsistent modes: ${modes.join(",")}`);
+    this.name = "MixedCaptureModesError";
+  }
+}
+
 /** The capture mode `recorded` names (else the sessions' perf): screenshot if any fell back to it, else `fallback`. */
 export function observedCaptureMode(
   perfs: ReadonlyArray<CapturePerfSummary>,
   fallback: RenderCaptureObservability["captureMode"],
   recorded: Iterable<string> = [],
+  launches: Iterable<string> = [],
 ): RenderCaptureObservability["captureMode"] {
-  const named = [...recorded];
+  const named = [...recorded].flatMap((mode) => (mode === "drawelement" ? [...launches] : [mode]));
   const modes = named.length > 0 ? named : perfs.map((perf) => perf.captureMode);
   if (modes.includes("screenshot")) return "screenshot";
   return modes.includes("beginframe") ? "beginframe" : fallback;
@@ -119,9 +131,10 @@ export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
   recorded: Iterable<string> = [],
+  launches: Iterable<string> = [],
 ): RenderCaptureObservability {
   const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded, launches);
   if (
     captureBeyondViewport === capture.captureBeyondViewport &&
     captureMode === capture.captureMode
@@ -234,9 +247,12 @@ export interface DrawElementPerfInput {
 function aggregateDrawElement(
   perfs: CapturePerfSummary[],
   de: DrawElementPerfInput,
+  captured: ReadonlySet<string>,
 ): RenderPerfSummary["drawElement"] {
-  if (perfs.length === 0) return undefined;
-  const modes = [...new Set(perfs.map((p) => p.captureMode).filter(Boolean))].sort();
+  if (perfs.length === 0 && captured.size === 0) return undefined;
+  const modes = [...(captured.size > 0 ? captured : new Set(perfs.map((p) => p.captureMode)))]
+    .filter(Boolean)
+    .sort();
   const gateReasons = [
     ...new Set(
       [de.probeGateReason, ...perfs.map((p) => p.deGateReason)].filter((r): r is string => !!r),
@@ -452,6 +468,8 @@ export function buildRenderPerfSummary(input: {
   /** Per-session/per-worker static-dedup perf; aggregated into `staticDedup`. */
   dedupPerfs: CapturePerfSummary[];
   drawElement?: DrawElementPerfInput;
+  /** Modes of the frames the output kept, resumed segments' signed modes included; they name the drawElement mode. */
+  capturedModes?: ReadonlySet<string>;
   /** `cfg.disableGpu` — the hard `--disable-gpu` flag, for the `host` GPU picture. */
   gpuDisabled: boolean;
 }): RenderPerfSummary {
@@ -526,6 +544,7 @@ export function buildRenderPerfSummary(input: {
     drawElement: aggregateDrawElement(
       input.dedupPerfs,
       input.drawElement ?? { selfVerifyFallback: false },
+      input.capturedModes ?? new Set(),
     ),
     host: {
       platform: platform(),

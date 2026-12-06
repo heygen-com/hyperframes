@@ -11,7 +11,7 @@ import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from ".
 import { HyperframesApiError, HyperframesCloudClient } from "../cloud/_gen/client.js";
 import { Fix } from "../measure/media.js";
 import { appendRecord } from "../utils/projectRecords.js";
-import { creditLimit } from "../media-use/lib/credit-limit.mjs";
+import { strictestLimit } from "../media-use/lib/credit-limit.mjs";
 import { goneNote, ledgerScope, noteOwn, spentIn } from "./jobLedger.js";
 import { cliCheckoutLink, pageUrl } from "./plan.js";
 
@@ -253,6 +253,7 @@ export interface JobLog {
   projectDir?: string;
   /** What the job is for, in a few words. */
   what: string;
+  outputFolder?: string;
 }
 
 const JOB_LOG = "heygen-jobs.jsonl";
@@ -300,7 +301,7 @@ function withinLimit(
   vendorPriced?: boolean,
 ): boolean {
   if (!limitLog?.projectDir) return false;
-  const limit = creditLimit(limitLog.projectDir);
+  const limit = strictestLimit(limitLog.projectDir, limitLog.outputFolder);
   if (limit === undefined) return false;
   const spent = spentIn(limitLog.projectDir, at);
   if ((spent.own.get(sent) ?? 0) > 0) return false;

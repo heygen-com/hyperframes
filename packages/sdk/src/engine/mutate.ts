@@ -26,6 +26,7 @@ import {
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
+  scopedIdForElement,
   escapeHfId,
   findRoot,
   declarationElement,
@@ -797,7 +798,7 @@ function handleRemoveElement(
     const el = resolveRemovable(parsed.document, id, externalRefs);
     if (!el) continue;
     const parentEl = el.parentElement;
-    const parentId = parentEl?.getAttribute("data-hf-id") ?? null;
+    const parentId = parentEl ? scopedIdForElement(parentEl) : null;
     const siblingIndex = getSiblingIndex(el);
     const html = el.outerHTML;
 

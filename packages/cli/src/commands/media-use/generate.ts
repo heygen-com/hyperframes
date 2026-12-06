@@ -166,10 +166,11 @@ export default defineCommand({
       if (!isType(type))
         throw new Fix(`unknown --type ${type}`, `--type ${GENERATE_TYPES.join("|")}`);
       if (!args.out) throw new Fix("--out is required", "--out assets/<name>.<ext>");
-      checkOutInside(String(args.out));
+      const project = checkOutInside(String(args.out));
       const request: GenerateRequest = {
         type,
         out: String(args.out),
+        project,
         prompt: args.prompt,
         references: args.reference
           ?.split(",")
