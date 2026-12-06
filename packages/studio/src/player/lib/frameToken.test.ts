@@ -1,11 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  FRAME_TOKEN_DEADLINE_MS,
-  fetchDocumentTicket,
-  previewUnderFrameToken,
-  primeFrameToken,
-} from "./frameToken";
+import { loadLimitMs } from "@hyperframes/player/load-limit";
+import { fetchDocumentTicket, previewUnderFrameToken, primeFrameToken } from "./frameToken";
+
+const LOOKUP_DEADLINE_MS = loadLimitMs();
 
 const PRIMED = "P".repeat(43);
 const CURRENT = "C".repeat(43);
@@ -91,7 +89,7 @@ it("gives up on a token lookup that never answers at the deadline, and hands bac
   try {
     answer("pending");
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBeNull();
   } finally {
     vi.useRealTimers();
@@ -111,7 +109,7 @@ it("asks again past an answer without a usable token, and loads under the next o
   try {
     answerInTurn(["", "short", CURRENT]);
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBe(`/api/projects/demo/preview/~${CURRENT}`);
   } finally {
     vi.useRealTimers();
@@ -124,7 +122,7 @@ it("never puts a token outside the server's form into the address", async () => 
   try {
     answerInTurn(Array.from({ length: 10 }, () => "not/a token"));
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBeNull();
   } finally {
     vi.useRealTimers();
@@ -143,7 +141,7 @@ it("asks again past a ticket outside the server's form, and takes the next one t
       async () => ({ ok: true, json: async () => answers.shift() ?? null }) as Response,
     );
     const ticket = fetchDocumentTicket("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(ticket).resolves.toEqual({ ticket: PRIMED, secret: CURRENT });
   } finally {
     vi.useRealTimers();

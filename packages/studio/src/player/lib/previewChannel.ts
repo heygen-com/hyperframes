@@ -482,12 +482,25 @@ export async function previewDocumentMarkup(iframe: HTMLIFrameElement): Promise<
   return (await documentMarkup(iframe))?.html ?? null;
 }
 
-export async function previewDocumentCopy(iframe: HTMLIFrameElement): Promise<Document | null> {
-  const markup = await documentMarkup(iframe);
-  if (!markup) return null;
-  const doc = new DOMParser().parseFromString(markup.html, "text/html");
+function parsedCopy({ html, baseURI }: { html: string; baseURI: string }): Document {
+  const doc = new DOMParser().parseFromString(html, "text/html");
   const base = doc.createElement("base");
-  base.setAttribute("href", markup.baseURI);
+  base.setAttribute("href", baseURI);
   doc.head.prepend(base);
   return doc;
+}
+
+const releaseMediaHeldCopy = (doc: Document | null) => doc?.documentElement?.remove();
+
+export async function readPreviewDocumentCopy<T>(
+  iframe: HTMLIFrameElement,
+  read: (doc: Document | null) => T | Promise<T>,
+): Promise<T> {
+  const markup = await documentMarkup(iframe);
+  const doc = markup && parsedCopy(markup);
+  try {
+    return await read(doc);
+  } finally {
+    releaseMediaHeldCopy(doc);
+  }
 }
