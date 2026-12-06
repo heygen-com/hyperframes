@@ -95,6 +95,18 @@ Cut a timed element at `at` (composition seconds). The element keeps the left ha
 const right = comp.splitElement("hf-intro", 2.5);
 ```
 
+### `freezeFrame`
+
+```typescript
+freezeFrame(id: HfId, at: number, imageSrc: string, hold: number): HfId | null
+```
+
+Hold the moment `at` for `hold` seconds, the way Studio's freeze frame does. The clip splits at `at`, and the rest of its track moves right by `hold`. An `<img>` of `imageSrc`, a still of that frame the host captured, fills the gap with `data-timeline-label="Freeze"`. The composition grows to fit. Returns the still's id, or `null` when it can't freeze there. A clip linked to another with `data-link` is refused; unlink it first. One `undo()` restores everything.
+
+```typescript
+const still = comp.freezeFrame("hf-intro", 2, "stills/intro-2s.jpg", 1);
+```
+
 ### `addElement`
 
 ```typescript

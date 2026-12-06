@@ -299,6 +299,12 @@ class CompositionImpl implements Composition {
     );
   }
 
+  freezeFrame(id: HfId, at: number, imageSrc: string, hold: number): HfId | null {
+    const op = { type: "freezeFrame" as const, target: id, at, imageSrc, hold };
+    if (!this.can(op).ok) return null;
+    return this._dispatch(op, ORIGIN_LOCAL).meta?.newId ?? null;
+  }
+
   addElement(parent: HfId | null, index: number, html: string): HfId {
     const result = this._dispatch({ type: "addElement", parent, index, html }, ORIGIN_LOCAL);
     return result.meta?.newId ?? "";
