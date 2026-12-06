@@ -18,6 +18,15 @@ import { GetAccountSettingsCommand, InvokeCommand, LambdaClient } from "@aws-sdk
 import { S3Client } from "@aws-sdk/client-s3";
 import {
   assemble,
+  assertChunkCount,
+  assertChunksShareCaptureMode,
+  assertPrefixFitsObjectKeys,
+  audioObjectUri,
+  CHUNK_RECORD_VERSION,
+  chunkObjectUri,
+  chunkReceiptUris,
+  newChunkAttempt,
+  receiptCaptureMode,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
@@ -119,13 +128,14 @@ export async function handler(event: LambdaEvent, deps?: HandlerDeps): Promise<L
   if ((event as { Action?: unknown }).Action === "warm") {
     primeRuntimeEnv();
     await ensureChromePath(deps);
-    return { Action: "warm" };
+    return { Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION };
   }
   if ((event as { Action?: unknown }).Action === "stitchParts") {
     return await handleStitchParts(event as StitchPartsEvent, deps);
   }
-  const unwrapped = unwrapEvent(event);
-  validatePlanProtocolShape(unwrapped);
+  const request = unwrapEvent(event);
+  validatePlanProtocolShape(request);
+  const unwrapped = withChunkUris(request);
   validateEventS3Uris(unwrapped);
   primeRuntimeEnv();
   // Single structured boot log line — CloudWatch Logs Insights queries
@@ -190,7 +200,10 @@ function normalizeTerminalErrorName(error: unknown): void {
     candidate.code === "VIDEO_EXTRACTION_FAILED" ||
     candidate.code === "INVALID_VIDEO_METADATA" ||
     candidate.code === "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED" ||
-    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT"
+    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
+    candidate.code === "COMPOSITION_SETUP_REJECTED" ||
+    candidate.code === "RENDER_BLOCKED" ||
+    candidate.code === "COMPOSITION_SCRIPT_FAILED"
   ) {
     candidate.name = candidate.code;
   }
@@ -204,6 +217,28 @@ function normalizeTerminalErrorName(error: unknown): void {
 // machine; 4 levels is 2× headroom for unusual Map / Wait state
 // configurations and prevents infinite loops on malformed input.
 const MAX_ENVELOPE_DEPTH = 4;
+
+/** An assemble event with the chunk list its checked records name. */
+type ResolvedAssembleEvent = AssembleEvent & { ChunkS3Uris: string[] };
+type HandlerEvent = PlanEvent | AudioEvent | RenderChunkEvent | ResolvedAssembleEvent;
+
+function withChunkUris(
+  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
+): HandlerEvent {
+  if (event.Action !== "assemble") return event;
+  const ChunkS3Uris = chunkReceiptUris({
+    receipts: event.ChunkResults,
+    uriField: "ChunkS3Uri",
+    scheme: "s3",
+    given: event.ChunkS3Uris,
+    prefix: event.ChunkOutputS3Prefix,
+    format: event.Format,
+  });
+  return {
+    ...event,
+    ChunkS3Uris,
+  };
+}
 
 export function unwrapEvent(
   event: LambdaEvent,
@@ -284,9 +319,7 @@ function logEvent(payload: Record<string, unknown>): void {
  */
 // Keep event variants together so logs share one redaction and summarization boundary.
 // fallow-ignore-next-line complexity
-function summarizeEvent(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): Record<string, unknown> {
+function summarizeEvent(event: HandlerEvent): Record<string, unknown> {
   switch (event.Action) {
     case "plan":
       return {
@@ -441,6 +474,10 @@ async function fetchProject(
 // and manifest-last publication must stay ordered and fail together.
 // fallow-ignore-next-line complexity
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanLambdaResult> {
+  assertPrefixFitsObjectKeys(event.PlanOutputS3Prefix, event.Config.format, {
+    field: "PlanOutputS3Prefix",
+    name: "S3_KEY_TOO_LONG",
+  });
   const started = Date.now();
   const config = await planConfig(event, deps);
   const s3 = deps?.s3 ?? getS3Client();
@@ -525,7 +562,7 @@ async function handleAudio(event: AudioEvent, deps?: HandlerDeps): Promise<Audio
       remoteFiles,
     });
     if (!hasAudio) return none();
-    const audioUri = `${trimTrailingSlash(event.PlanOutputS3Prefix)}/audio/${PLAN_AUDIO_RELATIVE_PATH}`;
+    const audioUri = audioObjectUri(event.PlanOutputS3Prefix);
     await uploadFileToS3(s3, audioPath, audioUri, "audio/mp4");
     return {
       Action: "audio",
@@ -590,20 +627,25 @@ async function handleRenderChunk(
       captureMode: result.captureMode,
       ...chunkStageTimings(result, primitiveStarted - started, chromeMs),
     });
-    const chunkUri = await uploadChunkOutput(
-      s3,
-      result,
+    const captureMode = receiptCaptureMode(result.captureMode);
+    const attempt = newChunkAttempt();
+    const chunkUri = chunkObjectUri(
       event.ChunkOutputS3Prefix,
       event.ChunkIndex,
+      attempt,
+      event.Format,
     );
+    await uploadChunkOutput(s3, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkS3Uri: chunkUri,
       ChunkIndex: event.ChunkIndex,
+      Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
+      CaptureMode: captureMode,
       DurationMs: Date.now() - started,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
   } finally {
     cleanupDir(work);
@@ -623,27 +665,15 @@ function chunkStageTimings(result: ChunkResult, setupMs: number, chromeMs: numbe
   };
 }
 
-async function uploadChunkOutput(
-  s3: S3Client,
-  result: ChunkResult,
-  prefix: string,
-  chunkIndex: number,
-): Promise<string> {
-  const trimmed = trimTrailingSlash(prefix);
+async function uploadChunkOutput(s3: S3Client, result: ChunkResult, uri: string): Promise<void> {
   if (result.outputKind === "file") {
-    const ext = result.outputPath.slice(result.outputPath.lastIndexOf("."));
-    const uri = `${trimmed}/chunks/${pad(chunkIndex)}${ext}`;
     await uploadFileToS3(s3, result.outputPath, uri);
-    return uri;
+    return;
   }
-  // frame-dir: upload as a tarball so a single S3 object represents the chunk.
-  // Assemble's png-sequence path expects a directory per chunk; it untars on
-  // its end.
+  // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${trimmed}/chunks/${pad(chunkIndex)}.tar.gz`;
   await uploadFileToS3(s3, tarball, uri, "application/gzip");
-  return uri;
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
@@ -652,9 +682,10 @@ async function uploadChunkOutput(
 // keeping the steps local makes its temporary-storage ownership explicit.
 // fallow-ignore-next-line complexity
 async function handleAssemble(
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
+  assertChunksShareCaptureMode(event.ChunkResults?.map((chunk) => chunk.CaptureMode));
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -666,6 +697,7 @@ async function handleAssemble(
       { role: "assembler" },
       work,
     );
+    assertChunkCount(event.ChunkS3Uris.length, manifest.chunkCount);
     // Only a plan that left its audio to the audio task takes it by URI; any other v2 plan ships it.
     if (event.AudioS3Uri !== null && !stitchesSeparateAudio(planDir)) {
       const error = new Error("[handler] v2 assemble audio must be materialized from the manifest");
@@ -720,16 +752,11 @@ async function handleAssemble(
 }
 async function stitchChunksInS3(
   s3: S3Client,
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   plan: PlanV2Manifest,
   started: number,
   lambda?: LambdaClient,
 ): Promise<AssembleLambdaResult> {
-  if (event.ChunkS3Uris.length !== plan.chunkCount) {
-    throw new Error(
-      `[handler] ${event.ChunkS3Uris.length} chunk URIs for a plan of ${plan.chunkCount} chunks`,
-    );
-  }
   const stitchStarted = Date.now();
   const stitched = await stitchMp4InS3(s3, event.ChunkS3Uris, event.OutputS3Uri, {
     audioUri: event.AudioS3Uri ?? undefined,
@@ -889,9 +916,7 @@ async function downloadChunkObjects(
 /** Collect every S3 URI that the handler will touch for a given event. */
 // This is an exhaustive event-union projection used only for safe log summaries.
 // fallow-ignore-next-line complexity
-function getEventS3Uris(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): string[] {
+function getEventS3Uris(event: HandlerEvent): string[] {
   switch (event.Action) {
     case "plan":
     case "audio":
@@ -964,9 +989,7 @@ async function handleStitchParts(
  * Skipped when `HYPERFRAMES_RENDER_BUCKET` is unset so existing deployments
  * without the env var continue to work.
  */
-function validateEventS3Uris(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): void {
+function validateEventS3Uris(event: HandlerEvent): void {
   assertAllowedBuckets(getEventS3Uris(event));
 }
 

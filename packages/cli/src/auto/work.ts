@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { BodyReader } from "./body.js";
 import { busyWith } from "./mailbox.js";
 import { selfCommand } from "./cutouts.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
 import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
 import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
@@ -292,6 +293,7 @@ export async function transcribe(project: string, clip: string, into: string): P
   const [command, args] = selfCommand(["transcribe", clip, "--dir", into, "--engine", "heygen"]);
   await execFileAsync(command, args, {
     cwd: project,
+    env: projectEnvForChild(),
     timeout: 660_000,
     maxBuffer: 64 * 1024 * 1024,
   });

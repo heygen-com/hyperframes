@@ -64,9 +64,12 @@ it("keeps a shadow reload whose runtime boots after 8 s, and its player comes re
 // fails without the fix: the live player kept its own 8 s deadline and a sealed film that came up later had errored.
 it("hands the live preview's load deadline to a host that owns it, so a sealed film booting after 8 s comes ready", async () => {
   await import("@hyperframes/player");
-  const frameToken = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValue({ ok: true, json: async () => ({ token: "T".repeat(43) }) } as Response);
+  const frameToken = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const body = String(input).endsWith("/preview-ticket")
+      ? { ticket: "t".repeat(43), secret: "s".repeat(43) }
+      : { token: "T".repeat(43) };
+    return { ok: true, json: async () => body } as Response;
+  });
   vi.useFakeTimers();
   const host = document.createElement("div");
   document.body.append(host);

@@ -25,6 +25,10 @@
       "script": "./dist/slideshow/hyperframes-slideshow.global.js",
       "import": "./dist/slideshow/hyperframes-slideshow.js",
       "require": "./dist/slideshow/hyperframes-slideshow.cjs"
+    },
+    "./load-limit": {
+      "types": "./dist/load-limit.d.ts",
+      "import": "./dist/load-limit.js"
     }
   },
   "scripts": {

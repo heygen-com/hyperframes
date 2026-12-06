@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -34,6 +34,17 @@ function fixture(t, manifest = "plugin.json", version = "1.2.3", bundle = "plugi
     );
   }
   return { base, root, launcher };
+}
+
+// A spawned run sees none of the shell's own launcher settings, and its home is private whatever the umask.
+function runEnv(home, bin) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const shell = Object.entries(process.env).filter(([name]) => !name.startsWith("HYPERFRAMES_"));
+  return {
+    ...Object.fromEntries(shell),
+    HOME: home,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+  };
 }
 
 for (const manifest of [
@@ -191,6 +202,33 @@ test("pins CLI, suppresses standalone refresh, preserves unrelated environment",
   assert.throws(() => invocation(["skills", "update"], { version: "1.2.3" }), /plugin manager/);
 });
 
+// fails without the fix: npm settings in the caller's environment (as `npm run` exports them) reached npx.
+test("no npm setting from the caller's environment reaches npx or a helper", () => {
+  const env = {
+    PATH: "/bin",
+    npm_config_registry: "http://127.0.0.1:9/",
+    NPM_CONFIG_USERCONFIG: "/work/project/.npmrc",
+    Npm_Config_Cache: "/work/project/.cache",
+  };
+  for (const version of ["1.2.3", undefined])
+    for (const args of [["--version"], ["--script", "helper.mjs"]]) {
+      const options = {
+        version,
+        env,
+        platform: "darwin",
+        cwd: "/work/project",
+        npmCwd: "/home/person",
+      };
+      const names = Object.keys(invocation(args, options).env);
+      assert.deepEqual(
+        names.filter((name) => /^npm_config_/i.test(name)),
+        [],
+        `${version} ${args}`,
+      );
+      assert.ok(names.includes("PATH"));
+    }
+});
+
 test("Windows launches npx through Node without shell argument interpretation", () => {
   const result = invocation(["render", "a & b"], {
     version: "1.2.3",
@@ -287,7 +325,6 @@ for (const [install, manifest, spec] of [
       const home = join(base, "home");
       const bin = join(base, "bin");
       const project = join(base, "user project");
-      mkdirSync(home);
       mkdirSync(bin);
       mkdirSync(join(project, "node_modules/.bin"), { recursive: true });
       writeFileSync(
@@ -298,19 +335,21 @@ for (const [install, manifest, spec] of [
       writeFileSync(join(project, "node_modules/.bin/hyperframes"), "#!/bin/sh\n", { mode: 0o755 });
       writeFileSync(
         join(bin, "npx"),
-        `#!${process.execPath}\nconsole.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),project:process.env.HYPERFRAMES_PLUGIN_CWD}));`,
+        `#!${process.execPath}\nconst e=process.env;console.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),project:e.HYPERFRAMES_PLUGIN_CWD,registry:e.npm_config_registry??null}));`,
         { mode: 0o755 },
       );
       const result = spawnSync(process.execPath, [launcher, "--version"], {
         cwd: project,
         encoding: "utf8",
-        env: { ...process.env, HOME: home, PATH: `${bin}${delimiter}${process.env.PATH}` },
+        // As `npm run` exports the project's .npmrc.
+        env: { ...runEnv(home, bin), npm_config_registry: "http://127.0.0.1:9/" },
       });
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), {
         cwd: realpathSync(home),
         args: ["--yes", spec, "--version"],
         project: realpathSync(project),
+        registry: null,
       });
     },
   );
@@ -365,7 +404,7 @@ for (const [layout, bundle, workDir] of [
         const home = join(base, "home");
         const bin = join(base, "bin");
         const cwd = join(base, workDir);
-        for (const dir of [home, bin, cwd]) mkdirSync(dir, { recursive: true });
+        for (const dir of [bin, cwd]) mkdirSync(dir, { recursive: true });
         writeFileSync(
           join(bin, "npx"),
           `#!${process.execPath}\nconst e=process.env;console.log(JSON.stringify({args:process.argv.slice(2),skip:e.HYPERFRAMES_SKIP_SKILLS,noUpdate:e.HYPERFRAMES_NO_UPDATE_CHECK,plugin:e.HYPERFRAMES_PLUGIN_VERSION,pkg:e.HYPERFRAMES_SKILL_PKG_VERSION}));`,
@@ -375,7 +414,7 @@ for (const [layout, bundle, workDir] of [
           const result = spawnSync(process.execPath, [launcher, ...args], {
             cwd,
             encoding: "utf8",
-            env: { ...process.env, HOME: home, PATH: `${bin}${delimiter}${process.env.PATH}` },
+            env: runEnv(home, bin),
           });
           assert.equal(result.status, 0, result.stderr);
           return JSON.parse(result.stdout);
@@ -389,6 +428,54 @@ for (const [layout, bundle, workDir] of [
     );
   }
 }
+
+// fails without the fix: npx keeps packages it runs in ~/.npm, which was used whoever owned it.
+test("refuses an npm cache folder that another account owns or every account can write", () => {
+  const folders = (cache) => (path) =>
+    path === "/home/person" ? { isDirectory: () => true, uid: 501, mode: 0o40755 } : cache;
+  const cache = (uid, mode) => folders({ isDirectory: () => true, uid, mode });
+  assert.equal(npmFolder("/home/person", cache(501, 0o40755), 501), "/home/person");
+  // npm makes it under the umask, and 002 (writable by the account's own group) is common on Linux.
+  assert.equal(npmFolder("/home/person", cache(501, 0o40775), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", folders(undefined), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", cache(0, 0o40755), null), "/home/person");
+  assert.throws(
+    () => npmFolder("/home/person", cache(0, 0o40755), 501),
+    /\.npm belongs to another account/,
+  );
+  assert.throws(
+    () => npmFolder("/home/person", cache(501, 0o40777), 501),
+    /\.npm can be written by every account/,
+  );
+});
+
+// fails without the fix: only ~/.npm itself was checked, and npx runs packages from the folders inside it.
+test("refuses npm's package folders inside the cache, or a cache that is not a folder, and says how to fix it", () => {
+  const own = { isDirectory: () => true, uid: 501, mode: 0o40755 };
+  const at = (name, stat) => (path) =>
+    path === "/home/person" ? own : path.replaceAll("\\", "/").endsWith(name) ? stat : own;
+  for (const inner of ["/.npm/_npx", "/.npm/_cacache"]) {
+    assert.throws(
+      () => npmFolder("/home/person", at(inner, { ...own, uid: 0 }), 501),
+      (error) =>
+        error.message.includes(inner.slice(1).replace("/", sep)) &&
+        /another account.*chown -R/.test(error.message),
+    );
+    assert.throws(
+      () => npmFolder("/home/person", at(inner, { ...own, mode: 0o40777 }), 501),
+      (error) =>
+        error.message.includes(inner.slice(1).replace("/", sep)) &&
+        /every account.*chmod -R o-w/.test(error.message),
+    );
+    assert.equal(npmFolder("/home/person", at(inner, undefined), 501), "/home/person");
+    assert.equal(
+      npmFolder("/home/person", at(inner, { ...own, mode: 0o40775 }), 501),
+      "/home/person",
+    );
+  }
+  const file = { isDirectory: () => false, uid: 501, mode: 0o100644 };
+  assert.throws(() => npmFolder("/home/person", at("/.npm", file), 501), /\.npm is not a folder/);
+});
 
 test("starts npx in the home folder and never falls back to a shared folder", () => {
   const folder = (uid, mode) => () => ({ isDirectory: () => true, uid, mode });
