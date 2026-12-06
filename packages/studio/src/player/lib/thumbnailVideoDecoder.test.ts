@@ -5,7 +5,7 @@ import { decodeVideoThumbnail, videoThumbnailTimestamps } from "./thumbnailVideo
 import { MediaFetchError } from "./mediaFetch";
 import { resolveTimelineViewportBudgets } from "./timelineViewportBudgets";
 import { releaseSharedFrames } from "./thumbnailFrameCache";
-import { storedThumbnailsSettled } from "./thumbnailDiskCache";
+import { storedThumbnailsSettledForTests } from "./thumbnailDiskCache";
 
 const dispose = vi.fn();
 const sourceRetryRules: string[] = [];
@@ -1123,7 +1123,7 @@ describe("decodeVideoThumbnail's shared source", () => {
     const request = { source, sourceStart: 0, sourceRangeDuration: 4, frameCount: 2 };
     await decodeVideoThumbnail({ ...request, contentVersion: "session-1" }, signal);
     // the source's facts and its three frames, then the index the next session reads
-    await storedThumbnailsSettled();
+    await storedThumbnailsSettledForTests();
     expect([...stores.values()][0]?.size).toBe(4);
     expect(localStorage.getItem("hf-thumbnails-index")).toContain("take-v1");
 
@@ -1152,7 +1152,7 @@ describe("decodeVideoThumbnail's shared source", () => {
     recordDecodes([]);
     const request = { source, sourceStart: 0, sourceRangeDuration: 4, frameCount: 2 };
     await decodeVideoThumbnail({ ...request, contentVersion: "open-1" }, signal);
-    await storedThumbnailsSettled();
+    await storedThumbnailsSettledForTests();
     expect([...stores.values()][0]?.size).toBe(4);
 
     // the video is replaced at the same path, then its project opened again in this page

@@ -27,8 +27,7 @@ const dropped = new Set<string>();
 const sourcesThisTabMovedOn = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let warned = false;
-// disk work started and not yet finished, which storedThumbnailsSettled waits for
-const inFlight = new Set<Promise<unknown>>();
+const unsettledWrites = new Set<Promise<unknown>>();
 
 const available = () => typeof caches !== "undefined" && typeof crypto?.subtle !== "undefined";
 
@@ -40,8 +39,8 @@ function quietly<T>(work: () => Promise<T>): Promise<T | undefined> {
     warned = true;
     return undefined;
   });
-  inFlight.add(done);
-  void done.finally(() => inFlight.delete(done));
+  unsettledWrites.add(done);
+  void done.finally(() => unsettledWrites.delete(done));
   return done;
 }
 
@@ -219,9 +218,8 @@ async function dropLeastUsed(budgetBytes: number): Promise<void> {
   saveIndexSoon();
 }
 
-/** Tests only: every disk write started so far has finished, and the index they changed is saved. */
-export async function storedThumbnailsSettled(): Promise<void> {
-  while (inFlight.size > 0) await Promise.all(inFlight);
+export async function storedThumbnailsSettledForTests(): Promise<void> {
+  while (unsettledWrites.size > 0) await Promise.all(unsettledWrites);
   if (saveTimer !== undefined) saveIndex();
 }
 
