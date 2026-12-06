@@ -18,7 +18,7 @@ import {
   updateAnimationInScript,
   convertToKeyframesFromScript,
 } from "./gsapWriterAcorn.js";
-import { parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
+import { parseGsapScriptAcorn, parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
 
 // ── #2 — findKfPropByPct must hit the CLOSEST keyframe, not first-within-2% ──
 
@@ -324,5 +324,21 @@ tl.to(".a", { x: 100, duration: 1, delay: 0.3 }, 0);`;
     expect(out).toContain("keyframes:");
     expect(out).toContain("delay: 0.3"); // was lost → tween started 0.3s early
     expect(out).toContain("duration: 1");
+  });
+});
+
+// ── Module-syntax scripts: the write parse falls back like the read parse ──
+
+describe("module-syntax script edits apply instead of silently no-oping", () => {
+  const MODULE_SCRIPT = `const base = import.meta.url;
+const tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 10, duration: 1 }, 0);`;
+
+  it("applies a duration edit on a tween read from a module-syntax script", () => {
+    const anim = parseGsapScriptAcorn(MODULE_SCRIPT).animations[0];
+    const out = updateAnimationInScript(MODULE_SCRIPT, anim!.id, { duration: 3 });
+    expect(out).not.toBe(MODULE_SCRIPT);
+    expect(out).toContain("duration: 3");
+    expect(out).toContain("import.meta.url");
   });
 });
