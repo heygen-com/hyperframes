@@ -441,11 +441,11 @@ test("refuses an npm cache folder that another account owns or every account can
   assert.equal(npmFolder("/home/person", cache(0, 0o40755), null), "/home/person");
   assert.throws(
     () => npmFolder("/home/person", cache(0, 0o40755), 501),
-    /\/home\/person\/\.npm .*another account/,
+    /\.npm belongs to another account/,
   );
   assert.throws(
     () => npmFolder("/home/person", cache(501, 0o40777), 501),
-    /\/home\/person\/\.npm .*every account/,
+    /\.npm .*every account can write/,
   );
 });
 
