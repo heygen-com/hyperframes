@@ -19,7 +19,7 @@ describe("the timeline-model entry's import graph", () => {
           name: "only-workspace",
           setup(b) {
             b.onResolve({ filter: /^[^./]/ }, (args) =>
-              args.path.startsWith("@hyperframes/")
+              args.kind === "entry-point" || args.path.startsWith("@hyperframes/")
                 ? undefined
                 : { path: args.path, external: true },
             );
