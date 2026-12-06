@@ -35,6 +35,7 @@ import { syncFixFor, syncOffsetOf } from "./engine/syncTiming.js";
 import type { PersistAdapter, PreviewAdapter } from "./adapters/types.js";
 import { parseMutable } from "./engine/model.js";
 import type { ParsedDocument } from "./engine/model.js";
+import type { TransitionPreset } from "./engine/transitions.js";
 import { applyOp, validateOp, type MutationResult } from "./engine/mutate.js";
 import {
   getGsapScripts,
@@ -277,6 +278,14 @@ class CompositionImpl implements Composition {
 
   removeElement(id: HfId): void {
     this.dispatch({ type: "removeElement", target: id });
+  }
+
+  setTransition(from: HfId, to: HfId, preset: TransitionPreset): void {
+    this.dispatch({ type: "setTransition", from, to, preset });
+  }
+
+  removeTransition(from: HfId, to: HfId): void {
+    this.dispatch({ type: "removeTransition", from, to });
   }
 
   addElement(parent: HfId | null, index: number, html: string): HfId {

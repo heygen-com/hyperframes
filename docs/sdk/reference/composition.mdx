@@ -83,6 +83,19 @@ Remove an element and all its descendants from the composition. The inverse is a
 comp.removeElement("hf-old-badge");
 ```
 
+### `setTransition` and `removeTransition`
+
+```typescript
+setTransition(from: HfId, to: HfId, preset: TransitionPreset): void
+removeTransition(from: HfId, to: HfId): void
+```
+
+Put a transition on the seam where `to` starts as `from` ends, or take it off. `setTransition` writes Studio's transition label, `hf:transition:<from>:<to>:<preset>`, at the seam. It also writes two GSAP tweens tagged with that label: the outgoing clip's half before the seam, and the incoming clip's half after it. The length is a third of the shorter clip, 0.3 s to 1 s. Setting a different preset replaces the old one. `can()` refuses clips that don't meet or a composition with no GSAP script. Presets: `fade-through`, `flash-through-white`, `transitions-blur`, `cinematic-zoom` (`TRANSITION_PRESETS`).
+
+```typescript
+comp.setTransition("hf-intro", "hf-product", "fade-through");
+```
+
 ### `addElement`
 
 ```typescript

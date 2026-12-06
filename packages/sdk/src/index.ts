@@ -42,6 +42,9 @@ export type { VariableUsageReport } from "./types.js";
 
 export { UnsupportedOpError } from "./engine/mutate.js";
 
+export { TRANSITION_PRESETS } from "./engine/transitions.js";
+export type { TransitionPreset } from "./engine/transitions.js";
+
 export { buildDocument, buildRoots, flatElements } from "./document.js";
 
 export { isNewHostBoundary, bareId, resolveScoped, findById, escapeHfId } from "./engine/model.js";

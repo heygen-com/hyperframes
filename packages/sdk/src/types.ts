@@ -1,3 +1,4 @@
+import type { TransitionPreset } from "./engine/transitions.js";
 import type {
   CompositionVariable,
   FontValue,
@@ -195,6 +196,8 @@ export type EditOp =
       elementDuration: number;
     }
   | { type: "addLabel"; name: string; position: number }
+  | { type: "setTransition"; from: HfId; to: HfId; preset: TransitionPreset }
+  | { type: "removeTransition"; from: HfId; to: HfId }
   | { type: "removeLabel"; name: string }
   | {
       type: "setArcPath";
@@ -426,6 +429,8 @@ export interface Composition {
   moveIntoSync(id: HfId): void;
   slipIntoSync(id: HfId): void;
   removeElement(id: HfId): void;
+  setTransition(from: HfId, to: HfId, preset: TransitionPreset): void;
+  removeTransition(from: HfId, to: HfId): void;
   /**
    * Insert an HTML fragment as a child of `parent` at `index` (WS-D).
    * Mints a stable hf-id against the live document's existing id set.

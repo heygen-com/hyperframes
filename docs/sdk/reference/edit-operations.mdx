@@ -96,6 +96,8 @@ These ops target one or more elements by explicit hf-id. `target` accepts a sing
 | `setHold` | `target`, `hold` | Sets an elastic hold window; see `ElasticHold` shape below. |
 | `moveElement` | `target`, `x`, `y` | Repositions the element by setting `data-x` / `data-y` (not CSS `left`/`top`). |
 | `removeElement` | `target` | Removes the element and all its children from the document. Inverse of `addElement`. |
+| `setTransition` | `from`, `to`, `preset` | Puts a transition on the seam where `to` starts as `from` ends: the `hf:transition:<from>:<to>:<preset>` label at the seam and the preset's two tweens around it, each half as long as the transition (a third of the shorter clip, 0.3 s to 1 s). Replaces a transition already on that seam. Presets: `fade-through`, `flash-through-white`, `transitions-blur`, `cinematic-zoom`. |
+| `removeTransition` | `from`, `to` | Removes the seam's transition label and its tweens. |
 
 ### setStyle
 

@@ -61,6 +61,7 @@ import {
   patchRemove,
 } from "./patches.js";
 import { upsertCssRule } from "./cssWriter.js";
+import { scriptWithoutTransition, scriptWithTransition, seamBetween } from "./transitions.js";
 import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
@@ -266,13 +267,18 @@ function applyGsapWithKeyframesOp(parsed: ParsedDocument, op: EditOp): MutationR
   }
 }
 
+const GSAP_OP_FAMILIES = [
+  applyGsapKeyframeOp,
+  applyArcPathOp,
+  applyGsapWithKeyframesOp,
+  applyTransitionOp,
+];
+
 function applyGsapOp(parsed: ParsedDocument, op: EditOp): MutationResult | undefined {
-  const kf = applyGsapKeyframeOp(parsed, op);
-  if (kf !== undefined) return kf;
-  const arc = applyArcPathOp(parsed, op);
-  if (arc !== undefined) return arc;
-  const wkf = applyGsapWithKeyframesOp(parsed, op);
-  if (wkf !== undefined) return wkf;
+  for (const applyFamily of GSAP_OP_FAMILIES) {
+    const result = applyFamily(parsed, op);
+    if (result !== undefined) return result;
+  }
   switch (op.type) {
     case "addGsapTween":
       return handleAddGsapTween(parsed, op.target, op.tween);
@@ -1682,6 +1688,51 @@ function handleRemoveGsapKeyframeByPercentage(
   return gsapScriptChange(script, newScript);
 }
 
+function applyTransitionOp(parsed: ParsedDocument, op: EditOp): MutationResult | undefined {
+  if (op.type === "setTransition") return handleSetTransition(parsed, op);
+  if (op.type === "removeTransition")
+    return changeGsapScript(parsed, (script) => scriptWithoutTransition(script, op.from, op.to));
+  return undefined;
+}
+
+function changeGsapScript(
+  parsed: ParsedDocument,
+  change: (script: string) => string,
+): MutationResult {
+  const script = getGsapScript(parsed.document);
+  if (!script) return EMPTY;
+  const next = change(script);
+  if (next === script) return EMPTY;
+  setGsapScript(parsed.document, next);
+  return gsapScriptChange(script, next);
+}
+
+function transitionEnds(document: Document, from: HfId, to: HfId) {
+  const outgoing = resolveEditable(document, from);
+  const incoming = resolveEditable(document, to);
+  if (!outgoing || !incoming) return `Clip not found: "${outgoing ? to : from}".`;
+  const seam = seamBetween(outgoing, incoming);
+  return typeof seam === "string" ? seam : { outgoing, incoming, seam };
+}
+
+function handleSetTransition(
+  parsed: ParsedDocument,
+  op: Extract<EditOp, { type: "setTransition" }>,
+): MutationResult {
+  const ends = transitionEnds(parsed.document, op.from, op.to);
+  if (typeof ends === "string") return EMPTY;
+  const bare = (id: HfId) => id.split("/").at(-1) ?? id;
+  const clips = {
+    from: bare(op.from),
+    to: bare(op.to),
+    fromSelector: gsapTargetSelector(parsed.document, bare(op.from)),
+    toSelector: gsapTargetSelector(parsed.document, bare(op.to)),
+  };
+  return changeGsapScript(parsed, (script) =>
+    scriptWithTransition(script, clips, op.preset, ends.seam),
+  );
+}
+
 function handleAddLabel(parsed: ParsedDocument, name: string, position: number): MutationResult {
   const script = getGsapScript(parsed.document);
   if (!script) return EMPTY;
@@ -1802,6 +1853,13 @@ export function validateOp(
           ? planLinkedTiming(parsed, ids, op).refusal
           : null;
       return refusal ? canErr("E_LINKED_PARTNER_CROSSED", refusal) : CAN_OK;
+    }
+    case "setTransition":
+    case "removeTransition": {
+      if (!getGsapScript(parsed.document))
+        return canErr("E_INVALID_ARGS", "No GSAP script block found in the composition.");
+      const ends = transitionEnds(parsed.document, op.from, op.to);
+      return typeof ends === "string" ? canErr("E_INVALID_ARGS", ends) : CAN_OK;
     }
     case "addElement": {
       if (op.parent !== null && resolveScoped(parsed.document, op.parent) === null)
