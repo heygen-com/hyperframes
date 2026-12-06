@@ -19,7 +19,8 @@ vi.mock("../../utils/studioApiFetch", () => ({
 vi.mock("../../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
 const { PageAsWritten } = await import("./StoryboardBoardView");
-const { FRAME_TOKEN_DEADLINE_MS } = await import("../../player/lib/frameToken");
+const { loadLimitMs } = await import("@hyperframes/player/load-limit");
+const LOOKUP_DEADLINE_MS = loadLimitMs();
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -47,7 +48,7 @@ it("shows the failed load with Retry preview when no token comes by the deadline
   try {
     fetchFrameToken.mockResolvedValue(null);
     await shown("/api/projects/demo/preview/storyboard.html");
-    await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+    await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
     expect(document.querySelector("iframe")).toBeNull();
     const retry = [...document.querySelectorAll("button")].find(
       (button) => button.textContent === "Retry preview",
@@ -79,7 +80,7 @@ it("stops asking for the token once the page is closed", async () => {
     const asked = fetchFrameToken.mock.calls.length;
     expect(asked).toBeGreaterThan(0);
     act(() => root.unmount());
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     expect(fetchFrameToken).toHaveBeenCalledTimes(asked);
   } finally {
     vi.useRealTimers();

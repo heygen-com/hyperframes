@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = { attempts: 0, failing: true, pending: false };
 
@@ -19,6 +19,12 @@ async function freshPlayer() {
 }
 
 describe("loadPlayerModule", () => {
+  // Compiles Player's module graph once, so a test's fresh import only re-runs it within the test's time.
+  beforeAll(async () => {
+    vi.doMock("@hyperframes/player", playerChunk);
+    await import("./Player");
+  }, 60_000);
+
   beforeEach(() => {
     vi.resetModules();
     vi.doMock("@hyperframes/player", playerChunk);
@@ -97,9 +103,10 @@ describe("loadPlayerModule", () => {
         "fetch",
         vi.fn(async () => new Response("", { status: 503 })),
       );
-      const { FRAME_TOKEN_DEADLINE_MS } = await import("../lib/frameToken");
+      const { loadLimitMs } = await import("@hyperframes/player/load-limit");
+      const LOOKUP_DEADLINE_MS = loadLimitMs();
       const view = await renderFresh({ projectId: "demo", sandboxOrigin: "opaque" });
-      await view.act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      await view.act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
       expect(view.failed()).toBe(true);
       expect(view.mounted()).toBe(false);
       view.unmount();
@@ -107,7 +114,8 @@ describe("loadPlayerModule", () => {
 
     // fails without the fix: nothing bounded the import, so the first load waited forever with no Retry.
     it("fails the preview with Retry once the module's deadline passes", async () => {
-      const { REGISTRATION_DEADLINE_MS } = await import("./playerModule");
+      const { loadLimitMs } = await import("@hyperframes/player/load-limit");
+      const REGISTRATION_DEADLINE_MS = loadLimitMs();
       const view = await renderFresh({ directUrl: "/api/projects/demo/preview" });
       await view.act(() => vi.advanceTimersByTimeAsync(REGISTRATION_DEADLINE_MS - 1));
       expect(view.failed()).toBe(false);
