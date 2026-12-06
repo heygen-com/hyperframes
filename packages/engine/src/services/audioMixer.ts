@@ -230,6 +230,7 @@ const VOLUME_SIMPLIFY_EPSILON = 0.005;
 // `-ac 2` uses FFmpeg's default mono-to-stereo rematrix, which attenuates a
 // mono source by 3 dB. Explicitly map front-center into both stereo channels;
 // native stereo sources have FL/FR and pass through unchanged.
+const FFMPEG_EXIT_ENOSPC = 228;
 const STEREO_CHANNEL_FILTER = "pan=stereo|FL=FL+FC|FR=FR+FC";
 
 /**
@@ -416,7 +417,18 @@ function boundedDetail(message: string, maxLength = 2_000): string {
     : `${redacted.slice(0, head)}…${redacted.slice(-(maxLength - head - 1))}`;
 }
 
-function probeFailure(message: string, elementId: string): AudioProcessingFailure {
+/** Bad media is proven only by bytes we hold: a link that failed to read looks like bad media to ffmpeg. */
+function asLinkReadFailure(failure: AudioProcessingFailure): AudioProcessingFailure {
+  return failure.reason === "invalid_media" || failure.reason === "ffmpeg_failed"
+    ? { ...failure, reason: "download_failed", owner: "system", retryable: true }
+    : failure;
+}
+
+function probeFailure(
+  message: string,
+  elementId: string,
+  readsUrl: boolean,
+): AudioProcessingFailure {
   const unavailable = /(?:not found|ENOENT|spawn)/i.test(message);
   const cancelled = /(?:aborted|AbortError|cancelled|canceled)/i.test(message);
   const timedOut = /(?:timed?\s*out|timeout|deadline|inactivity)/i.test(message);
@@ -424,7 +436,7 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
     /(?:invalid data found|could not find codec parameters|moov atom not found|no audio stream)/i.test(
       message,
     );
-  return {
+  const failure: AudioProcessingFailure = {
     stage: "probe",
     reason: cancelled
       ? "cancelled"
@@ -436,10 +448,11 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
             ? "ffmpeg_timeout"
             : "probe_failed",
     owner: cancelled || invalidMedia ? "user" : "system",
-    retryable: !cancelled && !invalidMedia && (unavailable || timedOut),
+    retryable: !cancelled && !invalidMedia,
     elementId,
     detail: boundedDetail(`Audio probe failed for element ${elementId}: ${message}`),
   };
+  return readsUrl ? asLinkReadFailure(failure) : failure;
 }
 
 function downloadFailure(error: unknown, elementId: string): AudioProcessingFailure {
@@ -473,7 +486,9 @@ function ffmpegFailure(
   const stderr = result.stderr ?? "";
   let reason: AudioProcessingFailure["reason"] = "ffmpeg_failed";
   let owner: AudioProcessingFailure["owner"] = "system";
-  let retryable = false;
+  const diskFull =
+    result.exitCode === FFMPEG_EXIT_ENOSPC || /No space left on device/i.test(stderr);
+  let retryable = !diskFull;
 
   if (result.failureReason === "external_interruption") {
     reason = "external_interruption";
@@ -481,6 +496,7 @@ function ffmpegFailure(
   } else if (result.terminationReason === "abort") {
     reason = "cancelled";
     owner = "user";
+    retryable = false;
   } else if (result.terminationReason === "inactivity") {
     reason = "ffmpeg_timeout";
     retryable = true;
@@ -491,12 +507,14 @@ function ffmpegFailure(
     /(?:unrecognized option|option (?:was )?not found|no option name near)/i.test(stderr)
   ) {
     reason = "ffmpeg_unsupported";
+    retryable = false;
   } else if (
     (stage === "extract" || stage === "prepare") &&
     /(?:invalid data found|could not find codec parameters|moov atom not found)/i.test(stderr)
   ) {
     reason = "invalid_media";
     owner = "user";
+    retryable = false;
   }
 
   return {
@@ -838,12 +856,8 @@ async function extractAudioSegment(
       failure,
     };
   }
-  let failure = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
-  const probedLinkFailedToRead =
-    readsUrl && (failure?.reason === "invalid_media" || failure?.reason === "ffmpeg_failed");
-  if (failure && probedLinkFailedToRead) {
-    failure = { ...failure, reason: "download_failed", owner: "system", retryable: true };
-  }
+  const failed = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
+  const failure = failed && readsUrl ? asLinkReadFailure(failed) : failed;
   return {
     success: result.success,
     outputPath,
@@ -1620,7 +1634,11 @@ export async function processCompositionAudio(
               );
             } catch (err: unknown) {
               failures.push(
-                probeFailure(err instanceof Error ? err.message : String(err), element.id),
+                probeFailure(
+                  err instanceof Error ? err.message : String(err),
+                  element.id,
+                  isHttpUrl(srcPath),
+                ),
               );
               return;
             }
@@ -1656,7 +1674,7 @@ export async function processCompositionAudio(
                       stage: "extract",
                       reason: "ffmpeg_failed",
                       owner: "system",
-                      retryable: false,
+                      retryable: true,
                       elementId: element.id,
                       detail: boundedDetail(`Audio extract failed for element ${element.id}`),
                     },
@@ -1686,7 +1704,7 @@ export async function processCompositionAudio(
                       stage: "prepare",
                       reason: "ffmpeg_failed",
                       owner: "system",
-                      retryable: false,
+                      retryable: true,
                       elementId: element.id,
                       detail: boundedDetail(`Audio prepare failed for element ${element.id}`),
                     },
@@ -1782,7 +1800,7 @@ export async function processCompositionAudio(
             stage: "internal",
             reason: "internal",
             owner: "system",
-            retryable: false,
+            retryable: true,
             elementId: element.id,
             detail: boundedDetail(
               `Audio processing failed for element ${element.id}: ${
@@ -1986,7 +2004,7 @@ export async function processCompositionAudio(
         stage: "mix",
         reason: "internal",
         owner: "system",
-        retryable: false,
+        retryable: true,
         elementId: groupId,
         detail: boundedDetail(
           `Audio processing failed for group ${groupId}: ${

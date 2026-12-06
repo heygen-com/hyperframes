@@ -18,7 +18,7 @@
  * available on the host — CI runs the real check inside `Dockerfile.test`.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
 import { effectiveChunkFrames } from "./chunkWeights.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -625,6 +625,62 @@ describe("renderChunk() — a setup the composition rejects", () => {
 
     expect(lockedConfig(probedPlanDir).setupChecked).toBe(true);
     expect(await rejectedChunkCode(probedPlanDir, "chunk-after-probe")).toBeUndefined();
+  }, 60_000);
+
+  it("a plan whose frame-timing session rejects setup keeps the code only when its probe opened no session before it", async () => {
+    if (!hasChrome) {
+      console.warn(
+        "[renderChunk.test] skipping rejected-setup plan test — no usable chrome-headless-shell",
+      );
+      return;
+    }
+    const graded = FIXTURE_HTML.replace("<p ", '<p data-color-grading="{}" ');
+    const probed = graded
+      .replace(
+        ' data-no-timeline data-width="160" data-height="120" data-duration="0.16667"',
+        ' data-width="160" data-height="120"',
+      )
+      .replace(
+        "</body>",
+        "<script>window.__timelines = { root: { duration: () => 0.16667, time: () => 0, seek() {}, pause() {} } };</script>\n</body>",
+      );
+    expect(probed).not.toContain("data-duration");
+    const realFrameTiming = (await import("./planFrameCost.js")).measurePlanSecondsPerFrame;
+
+    // Plans the composition with a frame-timing session whose setup rejects, and returns the code plan() throws.
+    async function rejectedPlanCode(name: string, html: string): Promise<unknown> {
+      const projectDir = join(runRoot, `project-${name}`);
+      const outDir = join(runRoot, `plan-${name}`);
+      mkdirSync(projectDir, { recursive: true });
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(projectDir, "index.html"), html, "utf-8");
+      let timed = 0;
+      mock.module("./planFrameCost.js", () => ({
+        measurePlanSecondsPerFrame: async () => {
+          timed++;
+          throw Object.assign(new Error("setup rejected"), { code: "COMPOSITION_SETUP_REJECTED" });
+        },
+      }));
+      try {
+        await plan(
+          projectDir,
+          { fps: 30, width: 160, height: 120, format: "png-sequence", workerTimeoutSeconds: 900 },
+          outDir,
+        );
+        throw new Error("expected the plan to fail");
+      } catch (error) {
+        expect((error as Error).message).toBe("setup rejected");
+        expect(timed).toBe(1);
+        return (error as { code?: unknown }).code;
+      } finally {
+        mock.module("./planFrameCost.js", () => ({ measurePlanSecondsPerFrame: realFrameTiming }));
+      }
+    }
+
+    // A declared duration: the plan opens no probe, so the frame-timing session is the first to set the page up.
+    expect(await rejectedPlanCode("timing-first", graded)).toBe("COMPOSITION_SETUP_REJECTED");
+    // No declared duration: the probe's session passed setup before the frame-timing session rejected it.
+    expect(await rejectedPlanCode("timing-after-probe", probed)).toBeUndefined();
   }, 60_000);
 });
 

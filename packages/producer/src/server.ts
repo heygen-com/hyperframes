@@ -72,7 +72,7 @@ import {
 } from "@hyperframes/core";
 import { parseEncoderOptions } from "@hyperframes/studio-server/encoder-options";
 import { createRenderRequest, renderConfigFromRequest } from "./renderRequest.js";
-import { extractSafeRenderErrorCode } from "./services/safeRenderErrorCode.js";
+import { extractSafeRenderErrorCode, whoAndRetryForCode } from "./services/safeRenderErrorCode.js";
 import { readProducerVersion } from "./services/distributed/shared.js";
 
 export { extractSafeRenderErrorCode };
@@ -189,8 +189,9 @@ export function extractSafeRenderErrorMetadata(
 ): SafeRenderErrorMetadata | undefined {
   const errorCode = extractSafeRenderErrorCode(error);
   if (!errorCode || typeof error !== "object" || error === null) return undefined;
-  const owner = "owner" in error ? error.owner : undefined;
-  const retryable = "retryable" in error ? error.retryable : undefined;
+  const said = whoAndRetryForCode(errorCode) ?? error;
+  const owner = "owner" in said ? said.owner : undefined;
+  const retryable = "retryable" in said ? said.retryable : undefined;
   const publicMetadata = "publicMetadata" in error ? error.publicMetadata : undefined;
   return {
     errorCode,
