@@ -1,7 +1,7 @@
 {
   "@hyperframes/aws-lambda": {
     "packed": 85447,
-    "unpacked": 298000
+    "unpacked": 320236
   },
   "@hyperframes/cli": {
     "packed": 9132424,
@@ -13,7 +13,7 @@
   },
   "@hyperframes/engine": {
     "packed": 560644,
-    "unpacked": 1790000
+    "unpacked": 1906154
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,

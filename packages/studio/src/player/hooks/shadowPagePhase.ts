@@ -1,7 +1,10 @@
 import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
 import type { IframeWindow } from "../lib/playbackTypes";
+import { previewPageStep } from "../lib/bridgePlayback";
+import { previewFrameOpaque } from "../lib/previewChannel";
 
 export function shadowPlayerReachable(iframe: HTMLIFrameElement | null): boolean {
+  if (iframe && previewFrameOpaque(iframe)) return previewPageStep(iframe) === null;
   try {
     return Boolean((iframe?.contentWindow as IframeWindow | null | undefined)?.__player);
   } catch {
@@ -35,6 +38,10 @@ export const waitsOnServer = (iframe: HTMLIFrameElement | null, graceMs: number)
   shadowPagePhase(iframe) === "blank" &&
   Date.now() - frameAddedAt.get(iframe!)! < STUDIO_PREVIEW_PAGE_DEADLINE_MS + graceMs;
 export function pageGotTo(iframe: HTMLIFrameElement | null): string {
+  if (iframe && previewFrameOpaque(iframe)) {
+    const step = previewPageStep(iframe);
+    return step ? ` Its page had got to: ${step}.` : "";
+  }
   const phase = shadowPlayerReachable(iframe) ? null : shadowPagePhase(iframe);
   if (phase !== "blank" && phase !== "unreadable")
     return phase ? ` Its page had got to: ${phase}.` : "";

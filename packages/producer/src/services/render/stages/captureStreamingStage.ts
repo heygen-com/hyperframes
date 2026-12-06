@@ -48,6 +48,7 @@ import {
   type CaptureOptions,
   type CapturePerfSummary,
   type CaptureSession,
+  type CaptureOverrides,
   type EngineConfig,
   type ParallelWorkerPhaseDiagnostic,
   type StreamingEncoder,
@@ -434,8 +435,9 @@ function createDrainFrameGuard(args: {
   log: CaptureStreamingStageInput["log"];
   stats: DeDrainStats;
   frameTime: (i: number) => number;
+  overrides: CaptureOverrides | undefined;
 }): (session: CaptureSession, idx: number, buf: Buffer) => Promise<Buffer> {
-  const { log, stats, frameTime } = args;
+  const { log, stats, frameTime, overrides } = args;
   //
   // 1. Blank guard (worker-path analogue of the serial-path guard in
   //    frameCapture): drawElement intermittently returns an anomalously small
@@ -458,11 +460,11 @@ function createDrainFrameGuard(args: {
   // Single-sourced clamp (psnr.ts) so the disk and streaming verify paths can
   // never apply different PSNR floors to the same composition. The warn stays
   // here because only this path has a logger in scope.
-  const verifyMinDb = resolveDeVerifyMinDb();
-  const rawEnv = process.env.HF_DE_VERIFY_MIN_DB;
-  if (rawEnv !== undefined && Number(rawEnv) !== verifyMinDb) {
+  const verifyMinDb = resolveDeVerifyMinDb(overrides?.verifyMinDb);
+  const requested = overrides?.verifyMinDb;
+  if (requested !== undefined && requested !== verifyMinDb) {
     log.warn(`[Render] HF_DE_VERIFY_MIN_DB out of range [10,60]; using ${verifyMinDb}`, {
-      raw: rawEnv,
+      raw: requested,
     });
   }
   const sizes: number[] = [];
@@ -477,7 +479,7 @@ function createDrainFrameGuard(args: {
   };
   let acceptedSmall: Buffer | null = null;
   return async (session: CaptureSession, idx: number, buf: Buffer): Promise<Buffer> => {
-    if (process.env.HF_FORCE_DRAWELEMENT !== "1") {
+    if (overrides?.forceDrawElement !== true) {
       const floor = blankFloor();
       if (floor > 0 && buf.length < floor && acceptedSmall?.equals(buf)) {
         stats.blankSuspects += 1;
@@ -615,7 +617,12 @@ async function runWorkerEncodePipelineLoop(
   type Pending = { idx: number; encodeResult: Promise<Buffer>; trusted?: boolean };
   let prev: Pending | null = null;
   const frameTime = (i: number) => (i * job.config.fps.den) / job.config.fps.num;
-  const guard = createDrainFrameGuard({ log, stats, frameTime });
+  const guard = createDrainFrameGuard({
+    log,
+    stats,
+    frameTime,
+    overrides: session.config?.captureOverrides,
+  });
   // Drain-time self-verification checks drawElement frames against a pre-injection screenshot;
   // a screenshot-session frame is that ground truth already.
   const guardFrame = (item: Pending, buf: Buffer): Promise<Buffer> =>
@@ -703,7 +710,7 @@ async function runWorkerEncodePipelineLoop(
     }
   };
   if (batchN > 1 && !session.onBeforeCapture) {
-    const boundarySS = process.env.HF_FAST_CAPTURE_BOUNDARY_SS === "true";
+    const boundarySS = session.config?.captureOverrides?.boundaryScreenshots === true;
     const batchable = (f: number) =>
       !session.staticFrames?.has(f) &&
       !(boundarySS && session.clipBoundaryFrames?.has(f)) &&
@@ -904,6 +911,7 @@ export async function runCaptureStreamingStage(
         log,
         stats: parallelStats,
         frameTime: (i: number) => (i * job.config.fps.den) / job.config.fps.num,
+        overrides: cfg.captureOverrides,
       });
       let parallelGuardRan = false;
       let writtenFrames = 0;
@@ -1245,7 +1253,7 @@ export async function runCaptureStreamingStage(
             );
           } else {
             const stallTimeoutMs = resolveCaptureStallTimeoutMs();
-            const verifyMinDb = resolveDeVerifyMinDb();
+            const verifyMinDb = resolveDeVerifyMinDb(cfg.captureOverrides?.verifyMinDb);
             let lastProgressAt = Date.now();
             for (let i = resume.from; i < totalFrames; i++) {
               assertNotAborted();

@@ -946,7 +946,7 @@ export async function verifyDiskDrawElementSamples(
   if (streaming || session.captureMode !== "drawelement") return;
   const truths = session.deVerifyFrames;
   if (!truths || truths.size === 0) return;
-  const verifyMinDb = resolveDeVerifyMinDb();
+  const verifyMinDb = resolveDeVerifyMinDb(session.config?.captureOverrides?.verifyMinDb);
   const ext = session.options.format === "png" ? "png" : "jpg";
   const offset = task.outputFrameOffset ?? 0;
   for (const idx of selectVerifySampleIndicesForTask(truths.keys(), task)) {
@@ -956,6 +956,14 @@ export async function verifyDiskDrawElementSamples(
     const db = await psnrForDiskSample(framePath, truth, task.workerId, idx);
     if (db === null) continue;
     assertDiskSampleAboveFloor(db, verifyMinDb, idx, task.workerId);
+  }
+}
+
+function dropSetupRejectedCode(failure: unknown): void {
+  let seen = failure;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
+    if ("code" in seen && seen.code === "COMPOSITION_SETUP_REJECTED") seen.code = undefined;
+    seen = seen.cause;
   }
 }
 
@@ -1499,7 +1507,17 @@ export async function executeParallelCapture(
   // Worker 0 samples its memory before the pool is fitted, so the watch counts the browsers started, not asked for.
   let started = 0;
   const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
-  const runTask = (task: WorkerTask, onLoaded?: (session: CaptureSession) => Promise<void>) => {
+  // A setup that already passed in one session of this render can pass again, so a later rejection is not final.
+  let aSessionWasReady = false;
+  const runTask = (task: WorkerTask, afterLoad?: (session: CaptureSession) => Promise<void>) => {
+    const onLoaded = async (session: CaptureSession) => {
+      aSessionWasReady = true;
+      await afterLoad?.(session);
+    };
+    const onFailure = (failure: CaptureFailure) => {
+      if (aSessionWasReady) dropSetupRejectedCode(failure);
+      failureHandler.onFailure(failure);
+    };
     started++;
     return executeWorkerTask(
       task,
