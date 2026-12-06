@@ -14,7 +14,7 @@ const SELECTION_BOX = '[data-dom-edit-selection-box="true"]';
 const CANVAS_MENU = "body > div.fixed.z-200";
 const TEXT_TOOLBAR = '[role="toolbar"][aria-label="Text formatting"]';
 
-// Studio handles the frame's load after the player paints, and that load clears a failure shown before it.
+// Studio handles the frame's load after the player paints, so each step waits for that load before it acts.
 function countFrameLoads() {
   window.__frameLoads = 0;
   const onLoad = (event) => {

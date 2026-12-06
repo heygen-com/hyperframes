@@ -14,7 +14,7 @@ import {
   handFrameToRef,
   hideWhileLoading,
   type PreviewFailure,
-  playerModuleFailure,
+  failureFrom,
   previewPath,
   READY_TIMED_OUT,
   timeoutAtLoadLimit,
@@ -217,7 +217,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           () => {
             if (isCurrent(attempt)) mount(attempt, src, ticket);
           },
-          (err: unknown) => fail(attempt, playerModuleFailure(err)),
+          (err: unknown) => fail(attempt, failureFrom(err)),
         );
       };
       const begin = (
@@ -233,7 +233,10 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         if (typeof read === "string" && !opaque) settle(attempt, read, null, pick);
         else {
           const ticket = opaque ? fetchDocumentTicket(plainSrc, attempt.reads.signal) : null;
-          void Promise.all([read, ticket]).then(([src, t]) => settle(attempt, src, t, pick));
+          void Promise.all([read, ticket]).then(
+            ([src, t]) => settle(attempt, src, t, pick),
+            (err: unknown) => fail(attempt, failureFrom(err)),
+          );
         }
         return attempt;
       };

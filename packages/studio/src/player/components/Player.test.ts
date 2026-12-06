@@ -407,6 +407,20 @@ describe("a host's sandbox origin", () => {
     vi.restoreAllMocks();
   });
 
+  // fails without the fix: a read that rejected left the attempt open, with no player, failure or Retry.
+  it("fails with Retry preview when reading the preview's path throws", async () => {
+    stubFrameToken({ token });
+    primeFrameToken({ projectId: "..", token: "S".repeat(43) });
+    const { host } = await renderPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(host.querySelector("hyperframes-player")).toBeNull();
+    expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+  });
+
   // fails without the fix: a stale primed token left the player on a path the server refuses.
   it("loads a sealed preview again under the current token when the primed one is stale", async () => {
     stubFrameToken({ token });
