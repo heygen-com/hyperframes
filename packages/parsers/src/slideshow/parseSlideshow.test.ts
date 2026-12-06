@@ -273,12 +273,28 @@ describe("resolveSlideshow", () => {
     expect(resolved.slides[0].end).toBe(3);
   });
 
+  it("reports an error when startTime is past the scene end", () => {
+    const m: import("./slideshow.types").SlideshowManifest = {
+      slides: [{ sceneId: "a", startTime: 6 }],
+    };
+    const { errors } = resolveSlideshow(m, SCENES);
+    expect(errors).toEqual(['slide "a" has endTime (5) <= startTime (6)']);
+  });
+
+  it("reports an error when endTime is before the scene start", () => {
+    const m: import("./slideshow.types").SlideshowManifest = {
+      slides: [{ sceneId: "b", endTime: 4 }],
+    };
+    const { errors } = resolveSlideshow(m, SCENES);
+    expect(errors).toEqual(['slide "b" has endTime (4) <= startTime (5)']);
+  });
+
   it("reports a clear error when only startTime is provided but scene is absent", () => {
     const m: import("./slideshow.types").SlideshowManifest = {
       slides: [{ sceneId: "x", startTime: 2 }],
     };
     const { errors } = resolveSlideshow(m, SCENES);
-    expect(errors.length).toBeGreaterThan(0);
+    expect(errors).toHaveLength(1);
     // Must mention the missing bound (endTime), not the misleading "unresolved sceneId"
     expect(errors.some((e) => e.includes("endTime"))).toBe(true);
     expect(errors.some((e) => e.includes("unresolved sceneId"))).toBe(false);
@@ -289,7 +305,7 @@ describe("resolveSlideshow", () => {
       slides: [{ sceneId: "x", endTime: 5 }],
     };
     const { errors } = resolveSlideshow(m, SCENES);
-    expect(errors.length).toBeGreaterThan(0);
+    expect(errors).toHaveLength(1);
     // Must mention the missing bound (startTime), not the misleading "unresolved sceneId"
     expect(errors.some((e) => e.includes("startTime"))).toBe(true);
     expect(errors.some((e) => e.includes("unresolved sceneId"))).toBe(false);

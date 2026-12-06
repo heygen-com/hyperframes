@@ -201,7 +201,14 @@ function resolveSlide(
 ): ResolvedSlide {
   const scene = sceneById.get(ref.sceneId);
   const { start, end } = resolveTimeRange(ref, scene, errors);
-  if (ref.startTime !== undefined && ref.endTime !== undefined && end <= start) {
+  // A bound inherited from the scene can still invert the range. Without a
+  // scene, a one-bound slide gets a zero-length placeholder that already has
+  // its own error.
+  if (
+    end <= start &&
+    ((ref.startTime !== undefined && ref.endTime !== undefined) ||
+      (scene && (ref.startTime !== undefined || ref.endTime !== undefined)))
+  ) {
     errors.push(`slide "${ref.sceneId}" has endTime (${end}) <= startTime (${start})`);
   }
   const fragments = [...new Set(ref.fragments ?? [])].sort((a, b) => a - b);

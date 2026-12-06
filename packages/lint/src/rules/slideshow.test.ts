@@ -32,6 +32,20 @@ describe("slideshow lint rule", () => {
     expect(findings[0]?.message).toContain("a");
   });
 
+  it("flags an inverted range when only startTime overrides the scene timing", async () => {
+    const html = `<div data-composition-id="c" data-width="1920" data-height="1080">
+      <div data-composition-id="a" data-start="0" data-duration="5"></div>
+      <script type="application/hyperframes-slideshow+json">{"slides":[{"sceneId":"a","startTime":6}]}</script>
+    </div>`;
+    expect(await findSlideshow(html)).toEqual([
+      expect.objectContaining({
+        code: "slideshow_unresolved_ref",
+        severity: "error",
+        message: 'Slideshow manifest error: slide "a" has endTime (5) <= startTime (6)',
+      }),
+    ]);
+  });
+
   it("flags an unresolved sceneId", async () => {
     const html = `<div data-composition-id="c" data-width="1920" data-height="1080">
       <div id="a" class="clip" data-start="0" data-duration="5"></div>
