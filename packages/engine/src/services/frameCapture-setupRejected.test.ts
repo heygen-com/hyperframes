@@ -5,6 +5,7 @@ import {
   CompositionSetupError,
   HF_READY_DIAGNOSTIC_EXPR,
   isBrowsersOwnIconRequest,
+  PageNotReadyError,
   pollHfReadyForSession,
   recordFailedRequest,
   recordRefusedGpuContexts,
@@ -393,5 +394,11 @@ describe("the icon request a browser makes by itself", () => {
     ["the same path on another origin", { url: "http://127.0.0.1:9/favicon.ico" }],
   ])("is not %s, which stays counted", (_what, changed) => {
     expect(isBrowsersOwnIconRequest(request(changed), SERVER)).toBe(false);
+  });
+});
+
+describe("a font or picture that did not settle by the ready limit", () => {
+  it.each(["font", "picture"] as const)("has its own code for a %s", (what) => {
+    expect(new PageNotReadyError(what, "a.woff2").code).toBe("PAGE_ASSET_NOT_READY");
   });
 });

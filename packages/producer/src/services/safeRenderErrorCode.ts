@@ -16,10 +16,21 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "COMPILE_TIMEOUT",
   "COMPOSITION_SCRIPT_FAILED",
   "COMPOSITION_SETUP_REJECTED",
+  "PAGE_ASSET_NOT_READY",
   "RENDER_BLOCKED",
 ]);
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
+
+type WhoAndRetry = { owner?: "user" | "system"; retryable: boolean };
+const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
+  [SETUP_REJECTED, { owner: "user", retryable: false }],
+  ["PAGE_ASSET_NOT_READY", { retryable: true }],
+]);
+
+export function whoAndRetryForCode(code: string): WhoAndRetry | undefined {
+  return WHO_AND_RETRY_BY_CODE.get(code);
+}
 
 export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean): E {
   let found = false;
