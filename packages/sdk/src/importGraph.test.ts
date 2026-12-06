@@ -21,7 +21,9 @@ async function packagesReached(): Promise<{ external: string[]; inputs: string[]
         name: "only-workspace",
         setup(b) {
           b.onResolve({ filter: /^[^./]/ }, (args) =>
-            args.path.startsWith("@hyperframes/") ? undefined : { path: args.path, external: true },
+            args.kind === "entry-point" || args.path.startsWith("@hyperframes/")
+              ? undefined
+              : { path: args.path, external: true },
           );
         },
       },
