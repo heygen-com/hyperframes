@@ -209,6 +209,8 @@ interface BlockTrack {
   sourceFile: string;
   /** Frame index → what the block showed there. */
   seen: Map<number, BlockFrame>;
+  /** Creation order, so a continuation picks the same track the full scan did. */
+  order: number;
 }
 
 /** Readable blocks in one frame: non-caption parts at ≥ 0.5 opacity whose union is reading-sized. */
@@ -253,32 +255,44 @@ interface Anchor {
 function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
   const tracks: BlockTrack[] = [];
   const byKey = new Map<number, BlockTrack>();
+  let previousFrame: BlockTrack[] = [];
   frames.forEach((frame, index) => {
+    const thisFrame: BlockTrack[] = [];
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      let track = byKey.get(key) ?? trackContinuedBy(tracks, index, block);
+      let track = byKey.get(key) ?? trackContinuedBy(previousFrame, thisFrame, index, block);
       if (!track) {
         track = {
           blockKeys: new Set(),
           selector: block.selector,
           sourceFile: block.sourceFile,
           seen: new Map(),
+          order: tracks.length,
         };
         tracks.push(track);
       }
+      if (!thisFrame.includes(track)) thisFrame.push(track);
       track.blockKeys.add(key);
       byKey.set(key, track);
       track.seen.set(index, { text: block.text, rect: block.rect });
     }
+    previousFrame = thisFrame;
   });
   return tracks;
 }
 
+/**
+ * Only a track seen in this frame or the one before it can continue a block, so
+ * the search covers those and not every track the film has ever opened. With
+ * every track in scope this was quadratic in the film's distinct text blocks.
+ */
 function trackContinuedBy(
-  tracks: BlockTrack[],
+  previousFrame: BlockTrack[],
+  thisFrame: BlockTrack[],
   index: number,
   block: BlockFrame,
 ): BlockTrack | undefined {
-  return tracks.find((track) => {
+  const candidates = [...previousFrame, ...thisFrame].sort((a, b) => a.order - b.order);
+  return candidates.find((track) => {
     const last = track.seen.get(index) ?? track.seen.get(index - 1);
     return !!last && last.text === block.text && sameBox(last.rect, block.rect);
   });

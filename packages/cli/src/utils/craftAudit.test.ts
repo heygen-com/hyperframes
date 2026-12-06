@@ -403,3 +403,26 @@ describe("auditCraft", () => {
     expect(result).toMatchObject({ enabled: true, step: STEP, samples: 160, findings: [] });
   });
 });
+
+describe("tracking cost", () => {
+  it("does not rescan every earlier track for each new block", async () => {
+    const count = 20_000;
+    const frames: CraftFrame[] = [];
+    for (let index = 0; index < count; index += 1) {
+      frames.push({
+        time: index * STEP,
+        parts: [part({ key: index, text: `block ${index}`, from: 0, to: 0 })],
+        held: false,
+        painted: true,
+        presence: 1,
+        signature: `moving-${index}`,
+      });
+    }
+
+    const started = performance.now();
+    await detectLineUnread(frames, count * STEP, CANVAS);
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(3000);
+  });
+});
