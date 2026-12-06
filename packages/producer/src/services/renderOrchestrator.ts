@@ -572,7 +572,7 @@ export interface RenderPerfSummary {
   fps: number;
   quality: string;
   /** What the video encoder was given, overrides included; an h264 encode with a bitrate uses it in place of crf. */
-  encoder: { codec: string; preset: string; crf: number; bitrate: string | null };
+  encoder?: { codec: string; preset: string; crf: number; bitrate: string | null };
   workers: number;
   /**
    * Provenance of the auto worker-sizing decision (undefined when the
