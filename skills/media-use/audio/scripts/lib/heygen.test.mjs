@@ -1252,6 +1252,7 @@ test("searchSounds counts only rows with playable audio, and an error reply or n
   for (const body of [
     { error: { code: "internal_error", message: "try again" } },
     { data: [{ name: "no url" }, row("file:///etc/passwd")] },
+    { data: [row("https://")] },
   ])
     await withCatalog(json(body), async () => {
       await assert.rejects(searchSounds("rain", "music", KEY));

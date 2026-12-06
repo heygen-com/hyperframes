@@ -1,4 +1,4 @@
-import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
+import { fetchMedia, isPublicMediaUrl } from "../../../scripts/lib/media-fetch.mjs";
 import { receivedFileState } from "../../../scripts/lib/received-env.mjs";
 import { terminalText } from "../../../scripts/lib/terminal-text.mjs";
 // heygen.mjs — vendored HeyGen REST helpers (auth + transport) for the audio
@@ -534,9 +534,13 @@ export async function downloadTo(url, destPath) {
 // `minScore`: omit to use the server default (0.7). That default is TOO HIGH for
 // sound_effects — good SFX hits score ~0.5–0.67, so callers wanting SFX should
 // pass a lower floor (~0.4); music scores high and is fine at the default.
+/** Sound rows the downloader will fetch: an `audio_url` it accepts. */
+export const playableSoundRows = (rows) =>
+  rows.filter((row) => isPublicMediaUrl(row?.audio_url ?? ""));
+
 // `timeoutMs` bounds the request and the body read, as the heygen CLI's 15 s does; a redirect is refused so the
-// credential never leaves the base it was meant for. A row without an http(s) `audio_url` cannot be played and is
-// dropped; a reply that had rows but none playable, or an error reply, throws so a caller can try another source.
+// credential never leaves the base it was meant for. A reply that had rows but none playable, or an error reply,
+// throws so a caller can try another source.
 export async function searchSounds(
   query,
   type,
@@ -566,7 +570,7 @@ export async function searchSounds(
     throw new Error(
       `unexpected /audio/sounds shape — top keys: ${Object.keys(payload ?? {}).join(", ")}`,
     );
-  const playable = rows.filter((row) => /^https?:\/\//.test(row?.audio_url ?? ""));
+  const playable = playableSoundRows(rows);
   if (rows.length > 0 && playable.length === 0)
     throw new Error(`/audio/sounds returned ${rows.length} result(s) with no playable audio_url`);
   return playable;

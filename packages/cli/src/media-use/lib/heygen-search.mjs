@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   heygenAuthHeaders,
   heygenCredential,
+  playableSoundRows,
   searchSounds,
 } from "../../audio/scripts/lib/heygen.mjs";
 import {
@@ -29,7 +30,13 @@ export async function heygenSounds(query, { type, limit = 5, minScore, onEmpty }
       );
     }
   }
-  return heygenSearch("audio sounds list", query, { type, limit, minScore, onEmpty });
+  const rows = heygenSearch("audio sounds list", query, { type, limit, minScore, onEmpty });
+  const playable = rows && playableSoundRows(rows);
+  if (rows && !playable.length)
+    console.error(
+      `media-use: \`heygen audio sounds list\` returned ${rows.length} result(s) with no playable audio_url`,
+    );
+  return playable?.length ? playable : null;
 }
 
 export function heygenSearch(subcommand, query, { type, limit = 5, minScore, onEmpty } = {}) {

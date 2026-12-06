@@ -675,6 +675,32 @@ test("music falls back to the heygen CLI when the signed-in search has no playab
   cleanup();
 });
 
+test("music falls back to the heygen CLI when the signed-in search's track URL has no host", () => {
+  setup();
+  const cli = {
+    id: "c1",
+    audio_url: "https://cdn.heygen.test/cli.mp3",
+    description: "calm piano",
+    score: 0.8,
+  };
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    {
+      env: {
+        ...signedInEnv(tmp),
+        PATH: writeFakeHeygen(`echo '${JSON.stringify({ data: [cli] })}'`),
+      },
+      nodeArgs: heygenSoundsImport(
+        [{ id: "t1", audio_url: "https://", description: "calm piano", score: 0.9 }],
+        join(tmp, "sounds.log"),
+      ),
+    },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.equal(JSON.parse(result.stdout).provenance.provider, "heygen.audio.sounds");
+  cleanup();
+});
+
 test("music with an outdated HeyGen CLI fails naming the update", () => {
   setup();
   const binDir = writeFakeHeygen('echo "heygen v0.1.5 does not support --headers" >&2', 1);
