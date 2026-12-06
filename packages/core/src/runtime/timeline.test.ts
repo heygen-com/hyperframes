@@ -545,7 +545,8 @@ describe("collectRuntimeTimelinePayload", () => {
       8,
     );
 
-    // Nested composition whose own start falls below 0 under an outer in-point: timeline clamps fallback to 0 (cut to 2..5s), so follower starts at 5s.
+    // The outer in-point puts the inner composition below 0. The timeline clamps its fallback to 0,
+    // so the photo spans 2..5s and the follower starts at 5s.
     const longPhoto = '<img id="photo" src="a.png" data-duration="5" data-track-index="0" />';
     for (const ordered of [`${longPhoto}${follower}`, `${follower}${longPhoto}`]) {
       check(
