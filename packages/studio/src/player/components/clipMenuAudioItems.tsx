@@ -15,7 +15,7 @@ import {
   type DuckOutcome,
   type GroupClips,
 } from "./clipMenuDuck";
-import { previewDocumentCopy, previewFrameOpaque } from "../lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../lib/previewChannel";
 
 const ITEM_CLASS =
   "w-full flex items-center justify-between px-3 py-1.5 text-xs text-left outline-hidden text-neutral-300 hover:bg-neutral-800 focus-visible:bg-neutral-800 cursor-pointer";
@@ -38,9 +38,15 @@ function usePreviewDocument(iframe: HTMLIFrameElement | null): {
   useEffect(() => {
     if (!iframe || !sealed) return;
     let current = true;
-    void previewDocumentCopy(iframe).then((doc) => current && setRead({ iframe, doc }));
+    let closeMenu!: () => void;
+    const menuClosed = new Promise<void>((resolve) => (closeMenu = resolve));
+    void readPreviewDocumentCopy(iframe, (doc) => {
+      if (current) setRead({ iframe, doc });
+      return menuClosed;
+    });
     return () => {
       current = false;
+      closeMenu();
     };
   }, [iframe, sealed]);
   if (!sealed) return { doc: iframe?.contentDocument ?? null, copy: null };

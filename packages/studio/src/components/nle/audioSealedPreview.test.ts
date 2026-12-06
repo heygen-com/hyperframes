@@ -11,7 +11,7 @@ import { createAudioGroupAndAssignMembers } from "../../hooks/timelineAudioGroup
 import { mintGroupId } from "../editor/useFxCarveGrouping";
 import { useAudioMetersVisible } from "../../utils/audioMeterVisibility";
 import { useSetAudioGroupAttribute } from "../../hooks/timelineAudioGroupVolume";
-import { previewDocumentCopy } from "../../player/lib/previewChannel";
+import { readPreviewDocumentCopy } from "../../player/lib/previewChannel";
 import { AudioMeterStrip } from "./AudioMeterStrip";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
 
@@ -230,11 +230,12 @@ it("ends a sealed group's undo cleanly when the frame's reply is not the shape i
 
 it("reads a sealed preview's groups and ids off an inert copy", async () => {
   document.body.innerHTML = `<audio id="voiceover"></audio><audio id="music" src="bed.wav"></audio>`;
-  const copy = await previewDocumentCopy(sealedPreviewFrame().iframe);
-  expect(copy).not.toBeNull();
-  expect(copy).not.toBe(document);
-  expect(mintGroupId(copy!)).toBe("voiceover-2");
-  expect(copy!.baseURI).toBe(document.baseURI);
+  const read = await readPreviewDocumentCopy(sealedPreviewFrame().iframe, (copy) => ({
+    copied: copy !== null && copy !== document,
+    groupId: copy && mintGroupId(copy),
+    baseURI: copy?.baseURI,
+  }));
+  expect(read).toEqual({ copied: true, groupId: "voiceover-2", baseURI: document.baseURI });
 });
 
 it("offers Duck under voice for a bed in a sealed preview", async () => {

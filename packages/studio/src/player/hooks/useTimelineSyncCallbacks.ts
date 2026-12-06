@@ -18,8 +18,8 @@ import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
   previewClipManifest,
   previewClipParents,
-  previewDocumentCopy,
   previewFrameOpaque,
+  readPreviewDocumentCopy,
   samePreviewLoad,
 } from "../lib/previewChannel";
 import { inOrder, writesWaiting } from "../../hooks/sealedTimingQueue";
@@ -297,15 +297,15 @@ export function useTimelineSyncCallbacks({
       const revision = nextTimelineRevision();
       const sameLoad = samePreviewLoad(iframe);
       schedule(async () => {
-        const [data, doc, parents] = await Promise.all([
-          manifest,
-          previewDocumentCopy(iframe),
-          previewClipParents(iframe),
-        ]);
-        // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
-        if (!data || !iframe.isConnected || !sameLoad()) return;
-        if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
-          addMissingCompositions(doc, manifestTimelines(data.clips));
+        const read = readPreviewDocumentCopy(iframe, async (doc) => {
+          const [data, parents] = await facts;
+          // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
+          if (!data || !iframe.isConnected || !sameLoad()) return;
+          if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
+            addMissingCompositions(doc, manifestTimelines(data.clips));
+        });
+        const facts = Promise.all([manifest, previewClipParents(iframe)]);
+        await Promise.all([read, facts]);
       });
     },
     [applyTimelineMessage, addMissingCompositions],
