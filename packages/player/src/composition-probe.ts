@@ -109,7 +109,7 @@ export class CompositionProbe {
   private _limitMs = loadLimitMs();
   private _navigationPending = false;
   private _timedFromNavigation = false;
-  private _preparationTimer: ReturnType<typeof setTimeout> | null = null;
+  private _beforeLoadTimer: ReturnType<typeof setTimeout> | null = null;
   private _limitReportedBeforeLoad = false;
   private _preparedDocumentUnwritten = false;
   private _frameError: string | null = null;
@@ -134,6 +134,7 @@ export class CompositionProbe {
     this._frameError = null;
     this._awaitingRuntime = false;
     this._endPreparation();
+    this._beforeLoadTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
   }
 
   reportFrameError(value: unknown): void {
@@ -154,7 +155,6 @@ export class CompositionProbe {
   markPreparation(): void {
     this.markNavigation();
     this._preparedDocumentUnwritten = true;
-    this._preparationTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
   }
 
   frameWritten(): void {
@@ -167,14 +167,14 @@ export class CompositionProbe {
   }
 
   private _endPreparation(): void {
-    if (this._preparationTimer !== null) clearTimeout(this._preparationTimer);
-    this._preparationTimer = null;
+    if (this._beforeLoadTimer !== null) clearTimeout(this._beforeLoadTimer);
+    this._beforeLoadTimer = null;
     this._limitReportedBeforeLoad = false;
     this._preparedDocumentUnwritten = false;
   }
 
   private _reportLimitBeforeLoad(): void {
-    this._preparationTimer = null;
+    this._beforeLoadTimer = null;
     if (!this._navigationPending || this._callbacks.hostOwnsDeadline?.()) return;
     this._limitReportedBeforeLoad = true;
     this._callbacks.onError(
