@@ -11,7 +11,7 @@ import {
   publishKeyframeCache,
   writeGsapAnimationsForElement,
 } from "./gsapKeyframeCacheHelpers";
-import { resolveClipTimingBasis, toClipKeyframes, tweenTargetDocument } from "./gsapShared";
+import { readTweenTargetDocument, resolveClipTimingBasis, toClipKeyframes } from "./gsapShared";
 import {
   deduplicateKeyframes,
   isStaticPositionHold,
@@ -307,12 +307,21 @@ export function usePopulateKeyframeCacheForFile(
     if (!sameData) pruneKeyframeCacheToFiles(files);
     if (stale.length === 0) return;
     runtimeScanDoneRef.current = "";
-    const doc = tweenTargetDocument(iframeRef?.current);
-    for (const sf of stale) {
-      void populateKeyframeCacheFromAst(projectId, sf, doc).then((loaded) => {
+    let give!: (doc: Document | null) => void;
+    let fail!: (error: unknown) => void;
+    const target = new Promise<Document | null>((resolve, reject) => {
+      give = resolve;
+      fail = reject;
+    });
+    const loads = stale.map((sf) =>
+      populateKeyframeCacheFromAst(projectId, sf, target).then((loaded) => {
         if (!loaded && loadedRef.current.dataKey === dataKey) loadedRef.current.files.delete(sf);
-      });
-    }
+      }),
+    );
+    void readTweenTargetDocument(iframeRef?.current, (doc) => {
+      give(doc);
+      return Promise.allSettled(loads);
+    }).catch(fail);
     // elementCount is in the deps because new timeline elements (e.g. after a
     // sub-composition expand) need their keyframe cache populated immediately;
     // without it the effect won't re-run when elements appear/disappear.

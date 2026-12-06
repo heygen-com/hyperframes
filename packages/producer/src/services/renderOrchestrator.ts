@@ -3,6 +3,7 @@ import {
   DISABLE_FRAME_RATE_LIMIT_FLAG,
   audioFailureDiagnostics,
   cpuBudget,
+  type VideoEncoderSettings,
 } from "@hyperframes/engine";
 // fallow-ignore-file unused-type circular-dependency code-duplication complexity
 /**
@@ -211,6 +212,7 @@ import {
   startRenderEtaGuard,
 } from "./render/renderEtaGuard.js";
 import { checkPageNeverReady } from "./render/pageNeverReady.js";
+import { liftWrappedRenderErrorCode } from "./safeRenderErrorCode.js";
 import { resolveSegmentFrames } from "./render/segmentPlan.js";
 import { extractAllDeferredFrames } from "./render/deferredVideoFrames.js";
 import { measureLocalShownBoxes, oversizedVideos } from "./render/videoShownBoxes.js";
@@ -571,6 +573,8 @@ export interface RenderPerfSummary {
   totalElapsedMs: number;
   fps: number;
   quality: string;
+  /** What the video encoder ran with, read from its ffmpeg arguments; absent for png-sequence, which has none. */
+  encoder?: VideoEncoderSettings;
   workers: number;
   /**
    * Provenance of the auto worker-sizing decision (undefined when the
@@ -3318,6 +3322,7 @@ async function executeRenderPipeline(input: {
   let captureCompositionHeight: number | undefined;
   let captureTotalFrames: number | undefined;
   const perfStages: Record<string, number> = {};
+  let videoEncoder: VideoEncoderSettings | undefined;
   // The audio mix runs while capture sets up; a failure in between still waits for it.
   let pendingAudio: Promise<unknown> | undefined;
   const hdrDiagnostics: HdrDiagnostics = {
@@ -5387,6 +5392,7 @@ async function executeRenderPipeline(input: {
       perfStages.captureSetupMs = Math.max(0, Date.now() - stage4Start - hdrRes.captureDurationMs);
       perfStages.encodeMs = hdrRes.encodeMs;
       perfStages.encoderDrainWaitMs = hdrRes.encoderDrainWaitMs ?? 0;
+      videoEncoder = hdrRes.videoEncoder;
     } else {
       // ── Standard capture paths (SDR or DOM-only HDR) ──────────────────
       // Streaming encode mode pipes frame buffers directly to FFmpeg stdin,
@@ -5661,6 +5667,7 @@ async function executeRenderPipeline(input: {
           perfStages.captureSetupMs = Math.max(0, perfStages.captureMs - perfStages.captureFrameMs);
           perfStages.encodeMs = segmentedRes.encodeMs;
           perfStages.encoderDrainWaitMs = segmentedRes.encoderDrainWaitMs ?? 0;
+          videoEncoder = segmentedRes.videoEncoder;
           log.info(
             `[Render] Segmented capture complete: ${segmentedRes.segments} segment(s) concatenated.`,
             {
@@ -5930,6 +5937,7 @@ async function executeRenderPipeline(input: {
           perfStages.captureSetupMs = Math.max(0, perfStages.captureMs - captureFrameMs);
           perfStages.encodeMs = streamingRes.encodeMs; // Overlapped with capture
           perfStages.encoderDrainWaitMs = streamingRes.encoderDrainWaitMs ?? 0;
+          videoEncoder = streamingRes.videoEncoder;
         } else {
           if (capturePlan.kind === "sdr_streaming") {
             capturePlan = replanAfterFailure(capturePlan, { kind: "streaming_unavailable" });
@@ -6134,6 +6142,7 @@ async function executeRenderPipeline(input: {
               : runEncodeStage({ ...encodeInput, hasAudio, audioOutputPath }),
         );
         perfStages.encodeMs = encodeRes.encodeMs;
+        videoEncoder = encodeRes.videoEncoder;
       }
     } // end SDR capture paths block
 
@@ -6172,7 +6181,7 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
-    const { audioOutputPath, deliverySourcePath, hasAudio } = await mixedAudio();
+    const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
         observability,
@@ -6183,6 +6192,7 @@ async function executeRenderPipeline(input: {
             job,
             videoOnlyPath,
             audioOutputPath,
+            audioPeakVerified,
             audioPcmPath: deliverySourcePath,
             outputPath: stagedOutputPath,
             hasAudio,
@@ -6293,6 +6303,7 @@ async function executeRenderPipeline(input: {
       peakRssBytes: memSampler.peakRssBytes(),
       peakHeapUsedBytes: memSampler.peakHeapUsedBytes(),
       gpuDisabled: cfg.disableGpu,
+      encoder: videoEncoder,
     });
     job.perfSummary = perfSummary;
     if (job.config.debug) {
@@ -6330,9 +6341,11 @@ async function executeRenderPipeline(input: {
     });
     const escapedRejection =
       executionSignal.reason instanceof EscapedRejectionError ? executionSignal.reason : undefined;
-    const error = surfaceScriptFailure(
-      tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
-      job,
+    const error = liftWrappedRenderErrorCode(
+      surfaceScriptFailure(
+        tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
+        job,
+      ),
     );
     if (
       !tooSlowError &&

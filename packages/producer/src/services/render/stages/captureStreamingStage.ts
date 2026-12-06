@@ -52,6 +52,7 @@ import {
   type EngineConfig,
   type ParallelWorkerPhaseDiagnostic,
   type StreamingEncoder,
+  type VideoEncoderSettings,
   DrawElementVerificationError,
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
@@ -407,6 +408,7 @@ export type CaptureStreamingStageResult =
       /** Wall-clock ms for the encode phase (overlapped with capture; from the encoder's own report). */
       encodeMs: number;
       encoderDrainWaitMs?: number;
+      videoEncoder: VideoEncoderSettings | undefined;
       probeSession: CaptureSession | null;
       lastBrowserConsole: string[];
       workerCount: number;
@@ -1343,6 +1345,7 @@ export async function runCaptureStreamingStage(
       success: true,
       encodeMs: encodeResult.durationMs,
       encoderDrainWaitMs: encodeResult.drainWaitMs,
+      videoEncoder: encodeResult.encoder,
       probeSession,
       lastBrowserConsole,
       workerCount,

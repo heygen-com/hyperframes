@@ -15,7 +15,7 @@ import {
   type DuckOutcome,
   type GroupClips,
 } from "./clipMenuDuck";
-import { previewDocumentCopy, previewFrameOpaque } from "../lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../lib/previewChannel";
 
 const ITEM_CLASS =
   "w-full flex items-center justify-between px-3 py-1.5 text-xs text-left outline-hidden text-neutral-300 hover:bg-neutral-800 focus-visible:bg-neutral-800 cursor-pointer";
@@ -38,9 +38,15 @@ function usePreviewDocument(iframe: HTMLIFrameElement | null): {
   useEffect(() => {
     if (!iframe || !sealed) return;
     let current = true;
-    void previewDocumentCopy(iframe).then((doc) => current && setRead({ iframe, doc }));
+    let closeMenu!: () => void;
+    const menuClosed = new Promise<void>((resolve) => (closeMenu = resolve));
+    void readPreviewDocumentCopy(iframe, (doc) => {
+      if (current) setRead({ iframe, doc });
+      return menuClosed;
+    });
     return () => {
       current = false;
+      closeMenu();
     };
   }, [iframe, sealed]);
   if (!sealed) return { doc: iframe?.contentDocument ?? null, copy: null };
@@ -83,22 +89,33 @@ export function ClipMenuAudioItems({
     return null;
   }
 
-  const toggleDuck = async () => {
-    onClose();
-    if (!doc || !bed) return;
-    const outcome = await setDuckUnderVoice(
-      doc,
-      bed,
+  const duckIn = (target: Document | null, sealedCopy: Document | null) => {
+    const targetBed = target?.getElementById(element.domId ?? element.id);
+    if (!target || !targetBed) return Promise.resolve(null);
+    return setDuckUnderVoice(
+      target,
+      targetBed,
       !ducked,
       async (attr, value) => {
         throwUnlessSaved(
           await onSetElementAttributeQuiet(element, attr, value, "Duck under voice"),
         );
       },
-      onGroupClips && voiceGrouper(onGroupClips, copy),
-    ).catch((error: unknown): DuckOutcome | TimelineSaveError =>
+      onGroupClips && voiceGrouper(onGroupClips, sealedCopy),
+    );
+  };
+
+  const toggleDuck = async () => {
+    onClose();
+    if (!doc || !bed) return;
+    const duck =
+      copy && iframe
+        ? readPreviewDocumentCopy(iframe, (own) => duckIn(own, own))
+        : duckIn(doc, null);
+    const outcome = await duck.catch((error: unknown): DuckOutcome | TimelineSaveError =>
       error instanceof TimelineSaveError ? error : "aborted",
     );
+    if (outcome === null) return;
     if (outcome instanceof TimelineSaveError) {
       showToast(outcome.message, "error");
       return;

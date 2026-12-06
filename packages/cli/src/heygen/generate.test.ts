@@ -248,6 +248,41 @@ describe("generate", () => {
     expect(sent).toEqual([]);
   });
 
+  // fails without the fix: only the project's own limit was read, so one set in the folder resolve names was skipped.
+  it("applies the smallest credit limit from the project down to the output's folder", async () => {
+    for (const [root, sub] of [
+      [undefined, 10],
+      [10, 1000],
+    ]) {
+      const dir = mkdtempSync(join(tmpdir(), "hf-generate-strictest-"));
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      const limit = (folder: string, credits: number | undefined) => {
+        if (credits === undefined) return;
+        mkdirSync(join(folder, ".hyperframes"), { recursive: true });
+        writeFileSync(join(folder, ".hyperframes/credit-limit.json"), JSON.stringify({ credits }));
+      };
+      limit(dir, root);
+      limit(join(dir, "scene"), sub);
+      const request = {
+        type: "image",
+        out: join(dir, "scene/.hyperframes/made/cup.png"),
+        prompt: "a cup",
+        model: "gpt-image-2.6",
+        aspect: "16:9",
+        project: dir,
+      } as const;
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        sent.push(url);
+        return json({ data: { id: "img9", status: "completed", images: [] } });
+      });
+      await expect(
+        generate(request, undefined, creditsOf(priceOf(request)) ?? undefined),
+      ).rejects.toThrow("the run's credit limit of 10 leaves 10");
+      expect(sent).toEqual([]);
+    }
+  });
+
   it("sends a MiniMax H3 image one picture at its aspect, with no seed", async () => {
     const sent: Record<string, unknown>[] = [];
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {

@@ -50,10 +50,16 @@ const baseInput = {
   hdrDiagnostics: { videoExtractionFailures: 0, imageDecodeFailures: 0 },
   peakRssBytes: 0,
   peakHeapUsedBytes: 0,
+  encoder: { codec: "h264", preset: "medium", crf: 18, bitrate: null },
   dedupPerfs: [],
 };
 
 describe("buildRenderPerfSummary host telemetry", () => {
+  it("carries the settings the video encoder was given, so encode time can be split by them", () => {
+    const encoder = { codec: "h264", preset: "fast", crf: 23, bitrate: null };
+    expect(buildRenderPerfSummary({ ...baseInput, encoder }).encoder).toEqual(encoder);
+  });
+
   it("captures host facts and threads gpuDisabled through", () => {
     const summary = buildRenderPerfSummary({ ...baseInput, gpuDisabled: true });
     expect(summary.host).toBeDefined();

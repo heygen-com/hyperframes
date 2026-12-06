@@ -19,7 +19,10 @@ const { processCompositionAudioMock, constrainAacTruePeakMock } = vi.hoisted(() 
 }));
 
 vi.mock("../audioPadTrim.js", () => ({ constrainAacTruePeak: constrainAacTruePeakMock }));
-const limitDeliveryPeaksMock = vi.hoisted(() => vi.fn(async () => ({ success: true })));
+import type { limitDeliveryPeaks } from "../audioDeliveryLimit.js";
+const limitDeliveryPeaksMock = vi.hoisted(() =>
+  vi.fn<typeof limitDeliveryPeaks>(async () => ({ success: true })),
+);
 vi.mock("../audioDeliveryLimit.js", () => ({ limitDeliveryPeaks: limitDeliveryPeaksMock }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => {
@@ -91,6 +94,24 @@ describe("runAudioStage", () => {
     expect(limitDeliveryPeaksMock.mock.invocationCallOrder[0]).toBeLessThan(
       constrainAacTruePeakMock.mock.invocationCallOrder[0] as number,
     );
+  });
+
+  it("forwards limitDeliveryPeaks measuredPeakDbfs to constrainAacTruePeak and marks audioPeakVerified", async () => {
+    processCompositionAudioMock.mockResolvedValueOnce({ success: true, tracksProcessed: 1 });
+    limitDeliveryPeaksMock.mockResolvedValueOnce({
+      success: true,
+      measuredPeakDbfs: -1.35,
+    });
+
+    const result = await runAudioStage(makeInput());
+
+    expect(constrainAacTruePeakMock).toHaveBeenCalledWith(
+      expect.objectContaining({ initialTruePeakDbfs: -1.35 }),
+    );
+    expect(result.audioPeakVerified).toBe(true);
+
+    const silent = await runAudioStage(makeInput({ audios: [] }));
+    expect(silent.audioPeakVerified).toBeUndefined();
   });
 
   it("keeps PCM through the encoded peak check and removes it afterwards", async () => {

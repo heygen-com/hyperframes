@@ -472,6 +472,7 @@ export function buildRenderPerfSummary(input: {
   capturedModes?: ReadonlySet<string>;
   /** `cfg.disableGpu` — the hard `--disable-gpu` flag, for the `host` GPU picture. */
   gpuDisabled: boolean;
+  encoder: RenderPerfSummary["encoder"] | undefined;
 }): RenderPerfSummary {
   return {
     renderId: input.job.id,
@@ -482,6 +483,7 @@ export function buildRenderPerfSummary(input: {
     // back can read `job.config.fps`.
     fps: fpsToNumber(input.job.config.fps),
     quality: input.job.config.quality,
+    encoder: input.encoder,
     workers: input.workerCount,
     workerSizing: input.workerSizing,
     chunkedEncode: input.enableChunkedEncode,
