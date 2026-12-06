@@ -1,4 +1,3 @@
-import { readdirSync, readFileSync } from "node:fs";
 import { open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -9,18 +8,16 @@ function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
 }
 
-export function holdsACopyLock(cacheDir: string, pid: number): boolean {
-  const lockedBy = (name: string) => {
-    try {
-      return Number(readFileSync(join(cacheDir, name), "utf8"));
-    } catch {
-      return Number.NaN;
-    }
-  };
-  return (
-    processIsAlive(pid) &&
-    readdirSync(cacheDir).some((name) => name.startsWith(".lock-") && lockedBy(name) === pid)
-  );
+const namesNoOwner = () => undefined;
+
+export async function copyLockOwners(cacheDir: string): Promise<Set<number>> {
+  const owners = new Set<number>();
+  for (const marker of await readdir(cacheDir, { withFileTypes: true })) {
+    if (!marker.isFile() || !marker.name.startsWith(".lock-")) continue;
+    const pid = Number(await readFile(join(cacheDir, marker.name), "utf8").catch(namesNoOwner));
+    if (pid) owners.add(pid);
+  }
+  return owners;
 }
 
 export class CopyLockStalledError extends Error {
