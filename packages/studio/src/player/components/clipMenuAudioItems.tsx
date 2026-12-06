@@ -89,22 +89,33 @@ export function ClipMenuAudioItems({
     return null;
   }
 
-  const toggleDuck = async () => {
-    onClose();
-    if (!doc || !bed) return;
-    const outcome = await setDuckUnderVoice(
-      doc,
-      bed,
+  const duckIn = (target: Document | null, sealedCopy: Document | null) => {
+    const targetBed = target?.getElementById(element.domId ?? element.id);
+    if (!target || !targetBed) return Promise.resolve(null);
+    return setDuckUnderVoice(
+      target,
+      targetBed,
       !ducked,
       async (attr, value) => {
         throwUnlessSaved(
           await onSetElementAttributeQuiet(element, attr, value, "Duck under voice"),
         );
       },
-      onGroupClips && voiceGrouper(onGroupClips, copy),
-    ).catch((error: unknown): DuckOutcome | TimelineSaveError =>
+      onGroupClips && voiceGrouper(onGroupClips, sealedCopy),
+    );
+  };
+
+  const toggleDuck = async () => {
+    onClose();
+    if (!doc || !bed) return;
+    const duck =
+      copy && iframe
+        ? readPreviewDocumentCopy(iframe, (own) => duckIn(own, own))
+        : duckIn(doc, null);
+    const outcome = await duck.catch((error: unknown): DuckOutcome | TimelineSaveError =>
       error instanceof TimelineSaveError ? error : "aborted",
     );
+    if (outcome === null) return;
     if (outcome instanceof TimelineSaveError) {
       showToast(outcome.message, "error");
       return;

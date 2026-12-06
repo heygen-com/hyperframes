@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usePlayerStore, type TimelineElement } from "../../player";
 import { ClipMenuAudioItems } from "../../player/components/clipMenuAudioItems";
@@ -14,6 +15,13 @@ import { useSetAudioGroupAttribute } from "../../hooks/timelineAudioGroupVolume"
 import { readPreviewDocumentCopy } from "../../player/lib/previewChannel";
 import { AudioMeterStrip } from "./AudioMeterStrip";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
+
+const carve = vi.hoisted(() => ({ measured: vi.fn() }));
+vi.mock("../editor/useFxCarveNodes", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../editor/useFxCarveNodes")>();
+  carve.measured.mockImplementation(actual.measureCarve);
+  return { ...actual, measureCarve: carve.measured };
+});
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -272,4 +280,54 @@ it("offers Duck under voice for a bed in a sealed preview", async () => {
     ),
   );
   await vi.waitFor(() => expect(host.textContent).toContain("Duck under voice"));
+});
+
+// fails without the fix: closing the menu let go of its copy mid-action, so the carve found no voice to measure.
+it("ducks a bed in a sealed preview after the menu that started it has closed", async () => {
+  document.body.innerHTML = `<main data-composition-id="root">
+    <audio id="music" src="bed.wav" data-start="0" data-duration="10"></audio>
+    <audio id="voiceover" src="vo.wav" data-start="1" data-duration="2"></audio>
+  </main>`;
+  usePreviewIframeStore.setState({ iframe: sealedPreviewFrame().iframe });
+  usePlayerStore.getState().beginTimelineSession("project-1");
+  const bed: TimelineElement = {
+    id: "music",
+    domId: "music",
+    tag: "audio",
+    start: 0,
+    duration: 10,
+    track: 0,
+  };
+  carve.measured.mockResolvedValueOnce(null);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.push(root);
+  const value = {
+    onSetElementAttributeQuiet: vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { status: "saved" as const };
+    }),
+    onNotice: vi.fn(),
+  };
+  const menu = (open: boolean) =>
+    createElement(
+      TimelineEditProvider,
+      { value },
+      open
+        ? createElement(ClipMenuAudioItems, {
+            part: "duck",
+            element: bed,
+            onClose: () => queueMicrotask(() => flushSync(() => root.render(menu(false)))),
+          })
+        : null,
+    );
+  act(() => root.render(menu(true)));
+  await vi.waitFor(() => expect(host.textContent).toContain("Duck under voice"));
+
+  act(() => host.querySelector("button")!.click());
+
+  await vi.waitFor(() => expect(carve.measured).toHaveBeenCalled());
+  expect(host.textContent).not.toContain("Duck under voice");
+  expect(carve.measured.mock.calls[0]![1]).not.toHaveLength(0);
 });
