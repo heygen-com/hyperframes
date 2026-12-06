@@ -27,7 +27,7 @@
     },
     "packages/aws-lambda": {
       "name": "@hyperframes/aws-lambda",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@aws-sdk/client-ecr": "^3.1146.0",
         "@aws-sdk/client-lambda": "^3.1146.0",
@@ -39,7 +39,7 @@
         "ffmpeg-static": "^5.2.0",
         "ffprobe-static": "^3.1.0",
         "puppeteer-core": "^25.8.0",
-        "tar": "^7.5.22",
+        "tar": "^7.5.24",
       },
       "devDependencies": {
         "@hyperframes/engine": "workspace:*",
@@ -63,7 +63,7 @@
     },
     "packages/cli": {
       "name": "@hyperframes/cli",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "bin": {
         "hyperframes": "./bin/hyperframes.mjs",
         "hyperframes-localize-fonts": "./bin/hyperframes-localize-fonts.mjs",
@@ -122,7 +122,7 @@
     },
     "packages/core": {
       "name": "@hyperframes/core",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@chenglou/pretext": "^0.0.5",
         "@hyperframes/lint": "workspace:*",
@@ -167,7 +167,7 @@
     },
     "packages/engine": {
       "name": "@hyperframes/engine",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hono/node-server": "^2.1.6",
         "@hyperframes/core": "workspace:^",
@@ -189,7 +189,7 @@
     },
     "packages/gcp-cloud-run": {
       "name": "@hyperframes/gcp-cloud-run",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@google-cloud/storage": "^7.14.0",
         "@google-cloud/workflows": "^4.2.0",
@@ -197,7 +197,7 @@
         "@hyperframes/producer": "workspace:^",
         "hono": "^4.13.16",
         "puppeteer-core": "^25.8.0",
-        "tar": "^7.5.22",
+        "tar": "^7.5.24",
       },
       "devDependencies": {
         "@types/node": "^25.0.10",
@@ -210,7 +210,7 @@
     },
     "packages/inspector": {
       "name": "@hyperframes/inspector",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "bin": {
         "hyperframes-inspector": "./dist/server.js",
       },
@@ -233,7 +233,7 @@
     },
     "packages/lint": {
       "name": "@hyperframes/lint",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hyperframes/parsers": "workspace:*",
         "acorn": "^8.17.0",
@@ -254,7 +254,7 @@
     },
     "packages/parsers": {
       "name": "@hyperframes/parsers",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@babel/parser": "^7.27.0",
         "acorn": "^8.17.0",
@@ -276,7 +276,7 @@
     },
     "packages/player": {
       "name": "@hyperframes/player",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hyperframes/core": "workspace:*",
       },
@@ -291,7 +291,7 @@
     },
     "packages/producer": {
       "name": "@hyperframes/producer",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hono/node-server": "^2.1.6",
         "@hyperframes/core": "workspace:*",
@@ -320,7 +320,7 @@
     },
     "packages/sdk": {
       "name": "@hyperframes/sdk",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hyperframes/core": "workspace:*",
         "@hyperframes/parsers": "workspace:*",
@@ -350,7 +350,7 @@
     },
     "packages/shader-transitions": {
       "name": "@hyperframes/shader-transitions",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "html2canvas": "^1.4.1",
       },
@@ -363,7 +363,7 @@
     },
     "packages/share": {
       "name": "@hyperframes/share",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hyperframes/parsers": "workspace:*",
         "acorn": "^8.17.0",
@@ -380,7 +380,7 @@
     },
     "packages/studio": {
       "name": "@hyperframes/studio",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@base-ui/react": "1.7.0",
         "@codemirror/autocomplete": "^6.20.1",
@@ -434,7 +434,7 @@
     },
     "packages/studio-server": {
       "name": "@hyperframes/studio-server",
-      "version": "0.10.10",
+      "version": "0.10.11",
       "dependencies": {
         "@hyperframes/core": "workspace:*",
         "@hyperframes/parsers": "workspace:*",
@@ -2123,7 +2123,7 @@
 
     "tapable": ["tapable@2.3.3", "", {}, "sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A=="],
 
-    "tar": ["tar@7.5.22", "", { "dependencies": { "@isaacs/fs-minipass": "^4.0.0", "chownr": "^3.0.0", "minipass": "^7.1.2", "minizlib": "^3.1.0", "yallist": "^5.0.0" } }, "sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA=="],
+    "tar": ["tar@7.5.24", "", { "dependencies": { "@isaacs/fs-minipass": "^4.0.0", "chownr": "^3.0.0", "minipass": "^7.1.2", "minizlib": "^3.1.0", "yallist": "^5.0.0" } }, "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w=="],
 
     "tar-fs": ["tar-fs@3.1.2", "", { "dependencies": { "pump": "^3.0.0", "tar-stream": "^3.1.5" }, "optionalDependencies": { "bare-fs": "^4.0.1", "bare-path": "^3.0.0" } }, "sha512-QGxxTxxyleAdyM3kpFs14ymbYmNFrfY+pHj7Z8FgtbZ7w2//VAgLMac7sT6nRpIHjppXO2AwwEOg0bPFVRcmXw=="],
 
