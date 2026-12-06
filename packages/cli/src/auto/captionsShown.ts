@@ -3,7 +3,7 @@
 // words that never reach the screen (a track turned off, words behind the person, a line that lands late).
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
-import { fewFrames, filmFrames } from "./filmFrames.js";
+import { filmFrames } from "./filmFrames.js";
 import { folderIn } from "./output.js";
 import type { Placed } from "./plan.js";
 import type { Live } from "./layout.js";
@@ -43,8 +43,6 @@ export async function captionsMeasured(work: Work, live: Live[], words: Word[]):
           g.map((p) => ({ id: p.id, start: p.start, end: p.end })),
           clip.seconds,
           join(dir),
-          // Only the words on screen are read here; with few frames none is pictured.
-          fewFrames() ? 0 : undefined,
         ),
       ),
   );

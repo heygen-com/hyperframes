@@ -73,8 +73,7 @@ export function frameFacts(
         ? `${seconds(one.at - p.end)} s after it ends`
         : `${seconds(one.at - p.start)} s into it`;
   const out: string[] = [];
-  if (one.light !== null && one.light < BLACK)
-    out.push(`THE PICTURE IS BLACK (light ${one.light} of 255)`);
+  if (one.light < BLACK) out.push(`THE PICTURE IS BLACK (light ${one.light} of 255)`);
   const face = head && {
     x: head[0] * one.width,
     y: head[1] * one.height,
@@ -85,8 +84,8 @@ export function frameFacts(
     const notes: string[] = [
       `at x ${line.x}, y ${line.y}, ${line.w}x${line.h} px, ${line.size} px type (${share(line.size, one.height)}% of the frame's height)`,
     ];
-    const c = one.contrast?.[n];
-    if (c !== undefined) notes.push(`contrast ${c}:1${c < READABLE ? " (hard to read)" : ""}`);
+    const c = one.contrast[n] ?? 0;
+    notes.push(`contrast ${c}:1${c < READABLE ? " (hard to read)" : ""}`);
     if (line.colour[3] < 0.9) notes.push(`${Math.round((1 - line.colour[3]) * 100)}% see-through`);
     const past = [
       line.x < -2 ? `${-line.x} px past the left` : null,
@@ -111,8 +110,7 @@ export function frameFacts(
     out.push("the effect shows no words and no picture");
   const captions = one.captions.map((c) => c.text).join(" / ");
   out.push(captions ? `captions: "${captions.slice(0, 100)}"` : "no captions");
-  const shown = one.file ? "" : ", read from the page, not pictured";
-  return `Frame ${k + 1}, ${seconds(one.at)} s of the clip (${when}${shown}): ${out.join("; ")}.`;
+  return `Frame ${k + 1}, ${seconds(one.at)} s of the clip (${when}): ${out.join("; ")}.`;
 }
 
 /** Across the frames: how long each line stays against how long it takes to read, words left from the template, and
@@ -153,7 +151,7 @@ export function wholeFacts(p: Placed, seen: Seen[], words: Word[], step: number)
   if (pictures.length) out.push(`pictures of the template's own sample: ${pictures.join(", ")}`);
   if (inside.length && inside.every((one) => !one.lines.length && !one.pictures.length))
     out.push("in no frame does the effect show any words or picture");
-  const black = inside.filter((one) => one.light !== null && one.light < BLACK).length;
+  const black = inside.filter((one) => one.light < BLACK).length;
   if (black) out.push(`${black} of its ${inside.length} frames are black`);
   return out;
 }

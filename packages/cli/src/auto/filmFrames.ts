@@ -3,9 +3,7 @@
 // the words on screen and where, their colour and how see-through they are, the pictures shown, and how light the frame
 // and the ground under each line are. Code only measures; what the frames mean is the model's to judge.
 import { join } from "node:path";
-import type { Page } from "puppeteer-core";
 import {
-  AUDIT_SEEK_OPTIONS,
   openSettledCompositionPage,
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
@@ -25,11 +23,6 @@ const READY_MS = 45_000;
 const LONGEST = 768;
 /** The size the frame is read at for light. */
 const GREY_HIGH = 180;
-/** A moment only read from the page needs no video frame and no font wait: boxes and text are right after the seek. */
-const READ_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFontsMs: 0 };
-
-/** A run that sends few frames (`HF_AUTO_FEW_FRAMES=1`): a look pictures a few moments and reads the rest from the page. */
-export const fewFrames = (): boolean => process.env.HF_AUTO_FEW_FRAMES === "1";
 
 export interface Box {
   x: number;
@@ -48,17 +41,16 @@ export interface Line extends Box {
 export interface Seen {
   /** Seconds of the clip. */
   at: number;
-  /** The frame sent, or null when the moment was only read from the page. */
-  file: string | null;
+  file: string;
   /** The effect's own lines; empty when it is not on screen then. */
   lines: Line[];
   captions: Line[];
   /** Pictures the effect shows: the file names of its images. */
   pictures: string[];
-  /** Mean light of the whole frame, 0 to 255; null when not pictured. */
-  light: number | null;
-  /** For each of the effect's lines, its contrast against the ground under it, as a ratio like 4.5; null when not pictured. */
-  contrast: number[] | null;
+  /** Mean light of the whole frame, 0 to 255. */
+  light: number;
+  /** For each of the effect's lines, its contrast against the ground under it, as a ratio like 4.5. */
+  contrast: number[];
   /** The frame in px. */
   width: number;
   height: number;
@@ -80,7 +72,7 @@ function timesOf(s: Stretch, seconds: number): number[] {
   return out;
 }
 
-export interface Read {
+interface Read {
   lines: Line[];
   captions: Line[];
   pictures: string[];
@@ -218,80 +210,12 @@ const smaller = (from: string, file: string) =>
     ]),
   );
 
-const pastFrame = (line: Box, read: Read) =>
-  line.x < -2 ||
-  line.y < -2 ||
-  line.x + line.w > read.width + 2 ||
-  line.y + line.h > read.height + 2;
-const onCaptions = (line: Box, read: Read) =>
-  read.captions.some((cap) => {
-    const w = Math.min(line.x + line.w, cap.x + cap.w) - Math.max(line.x, cap.x);
-    const h = Math.min(line.y + line.h, cap.y + cap.h) - Math.max(line.y, cap.y);
-    return w > 0 && h > 0 && w * h > 0.1 * line.w * line.h;
-  });
-
-/** The moments pictured when only `most` are: evenly across the effect's own seconds (its first, middle and last for
- * three), and the first moment a line of it is past the frame or on the captions. */
-export function picturedOf(s: Stretch, times: number[], reads: Read[], most: number): Set<number> {
-  const out = new Set<number>();
-  if (most <= 0 || !times.length) return out;
-  const inside = times.flatMap((t, k) => (t >= s.start && t < s.end ? [k] : []));
-  const from = inside.length ? inside : times.map((_, k) => k);
-  for (let n = 0; n < most; n += 1)
-    out.add(from[most === 1 ? 0 : Math.round((n * (from.length - 1)) / (most - 1))] ?? 0);
-  const flagged = inside.find((k) => {
-    const read = reads[k];
-    return !!read && read.lines.some((line) => pastFrame(line, read) || onCaptions(line, read));
-  });
-  if (flagged !== undefined) out.add(flagged);
-  return out;
-}
-
-/** What the effect shows at a moment, read from the page; the moment pictured too when `shot` names its frame. */
-async function seenAt(
-  page: Page,
-  s: Stretch,
-  t: number,
-  read: Read,
-  shot: { raw: string; file: string } | null,
-): Promise<Seen> {
-  const inFrame = t >= s.start && t < s.end;
-  const lines = inFrame ? read.lines : [];
-  const base = {
-    at: t,
-    lines,
-    captions: read.captions,
-    pictures: inFrame ? read.pictures : [],
-    width: read.width,
-    height: read.height,
-  };
-  if (!shot) return { ...base, file: null, light: null, contrast: null };
-  await page.screenshot({ path: shot.raw, type: "jpeg", quality: 85 });
-  await smaller(shot.raw, shot.file);
-  const { light, grounds } = await lightOf(shot.raw, read, lines);
-  return {
-    ...base,
-    file: shot.file,
-    light,
-    contrast: lines.map((line, n) => contrastOf(line, grounds[n] ?? 0)),
-  };
-}
-
-const readAt = (page: Page, s: Stretch) =>
-  page.evaluate(
-    readInPage,
-    `[data-composition-id="auto-${s.id}"]`,
-    `[data-composition-id="auto-captions"]`,
-  );
-
-/** Every stretch's frames as the film plays, read: one browser for the stretches given. Every moment is pictured, or with
- * `pictured`, only that many of each stretch (`picturedOf`); the rest are read from the page alone. */
+/** Every stretch's frames as the film plays, read: one browser for the stretches given. */
 export async function filmFrames(
   project: string,
   stretches: Stretch[],
   seconds: number,
   dir: string,
-  pictured?: number,
 ): Promise<Map<string, Seen[]>> {
   const out = new Map<string, Seen[]>();
   if (!stretches.length) return out;
@@ -306,31 +230,33 @@ export async function filmFrames(
     browser = session.browser;
     if (session.renderReadyTimedOut) throw new Error("the page never became ready to look at");
     const page = session.page;
-    const shotOf = (s: Stretch, k: number) => ({
-      raw: join(dir, `${s.id}.${k}.raw.jpg`),
-      file: join(dir, `${s.id}.${k}.jpg`),
-    });
     for (const s of stretches) {
-      const times = timesOf(s, seconds);
       const seen: Seen[] = [];
-      if (pictured === undefined) {
-        for (const [k, t] of times.entries()) {
-          await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
-          seen.push(await seenAt(page, s, t, await readAt(page, s), shotOf(s, k)));
-        }
-      } else {
-        const reads: Read[] = [];
-        for (const t of times) {
-          await seekCompositionTimeline(page, t, READ_SEEK);
-          reads.push(await readAt(page, s));
-        }
-        const shots = picturedOf(s, times, reads, pictured);
-        for (const [k, t] of times.entries()) {
-          const read = reads[k];
-          if (!read) continue;
-          if (shots.has(k)) await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
-          seen.push(await seenAt(page, s, t, read, shots.has(k) ? shotOf(s, k) : null));
-        }
+      for (const [k, t] of timesOf(s, seconds).entries()) {
+        await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
+        const read = await page.evaluate(
+          readInPage,
+          `[data-composition-id="auto-${s.id}"]`,
+          `[data-composition-id="auto-captions"]`,
+        );
+        const raw = join(dir, `${s.id}.${k}.raw.jpg`);
+        await page.screenshot({ path: raw, type: "jpeg", quality: 85 });
+        const file = join(dir, `${s.id}.${k}.jpg`);
+        await smaller(raw, file);
+        const inFrame = t >= s.start && t < s.end;
+        const lines = inFrame ? read.lines : [];
+        const { light, grounds } = await lightOf(raw, read, lines);
+        seen.push({
+          at: t,
+          file,
+          lines,
+          captions: read.captions,
+          pictures: inFrame ? read.pictures : [],
+          light,
+          contrast: lines.map((line, n) => contrastOf(line, grounds[n] ?? 0)),
+          width: read.width,
+          height: read.height,
+        });
       }
       out.set(s.id, seen);
     }

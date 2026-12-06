@@ -27,7 +27,7 @@ import { type Bounded, fixedBounds } from "./layoutBounds.js";
 import { LayoutWatch } from "./layoutWatch.js";
 import { keptLayout } from "./layoutKept.js";
 import { dropFromHere } from "./look.js";
-import { fewFrames, filmFrames } from "./filmFrames.js";
+import { filmFrames } from "./filmFrames.js";
 import { frameFacts, wholeFacts } from "./lookFacts.js";
 import { loopAsk, MOST_ROUNDS, seconds } from "./loopAsk.js";
 import { faceIn } from "./said.js";
@@ -45,8 +45,6 @@ const LOOKS_AT_ONCE = 3;
 /** Over more than this much of the head, an effect is taken off. */
 const HEAD_COVERED = 0.5;
 const LOOK_SHOTS = "loop-shots";
-/** With few frames, a look the model sees pictures this many moments of the effect, and a look after an edit none. */
-const FEW_PICTURED = 3;
 
 /** What the model answers to fill an effect: values for its params, edits to its page, either or both. */
 export interface Answer {
@@ -151,13 +149,12 @@ async function oneAtATime<T>(make: () => Promise<T>): Promise<T> {
 }
 
 /** A look: the effect as the film plays, a frame every half second from just before it to just after, captions, cut-out
- * and the effects beside it in each; what code measures in each frame, across them, and on the page. `pictured` limits
- * the moments pictured (`filmFrames`); the rest are read from the page. */
+ * and the effects beside it in each; what code measures in each frame, across them, and on the page. */
 async function lookedAt(
   work: Work,
   p: Placed,
+  _at: number[],
   round: number,
-  pictured?: number,
 ): Promise<{ files: string[]; at: number[]; facts: string; faults: number }> {
   const dir = work.file(join(LOOK_SHOTS, `${p.id}-${round}`));
   folderIn(work.dir, work.file(LOOK_SHOTS));
@@ -180,7 +177,6 @@ async function lookedAt(
           [{ id: p.id, start: p.start, end: p.end }],
           clip.seconds,
           dir,
-          pictured,
         ),
         checkedNow(work, kept, [p]).catch((err: unknown) => ({ found: [], failed: reasonOf(err) })),
       ]),
@@ -192,16 +188,9 @@ async function lookedAt(
   const step = seen.length > 1 ? (seen[1]?.at ?? 0) - (seen[0]?.at ?? 0) : 0.5;
   const failed = "failed" in checked ? `; part of it could not be measured: ${checked.failed}` : "";
   const whole = wholeFacts(p, seen, words, step);
-  const shown = seen.flatMap((one, k) => (one.file ? [k + 1] : []));
-  const framesSaid =
-    shown.length === seen.length
-      ? `The pictures are ${seen.length} frames of the film`
-      : shown.length
-        ? `The pictures are frames ${shown.join(", ")} of these ${seen.length} moments of the film`
-        : `No frame is pictured this time; code read ${seen.length} moments of the film`;
   const facts = [
     `${measured(p, checked.found)}${failed}.`,
-    `${framesSaid}, one every ${seconds(step)} s from just before it to just after it. What code read in each (px of the frame; contrast 4.5:1 reads well, under 3:1 is hard):`,
+    `The pictures are ${seen.length} frames of the film, one every ${seconds(step)} s from just before it to just after it. What code read in each (px of the frame; contrast 4.5:1 reads well, under 3:1 is hard):`,
     ...seen.map((one, k) =>
       frameFacts(p, one, k, faceIn(motion, clip, one.at - 0.25, one.at + 0.25)),
     ),
@@ -211,8 +200,7 @@ async function lookedAt(
     .join("\n");
   const faults =
     "failed" in checked || !seen.length ? Number.POSITIVE_INFINITY : checked.found.length;
-  const files = seen.flatMap((one) => (one.file ? [one.file] : []));
-  return { files, at: seen.map((one) => one.at), facts, faults };
+  return { files: seen.map((one) => one.file), at: seen.map((one) => one.at), facts, faults };
 }
 
 export interface Looped {
@@ -240,11 +228,8 @@ export async function loopOn(
   let round = 1;
   let best: { faults: number; back: () => Promise<void> } | null = null;
   let faults = Number.NaN;
-  const few = fewFrames();
-  // With few frames, only a look the model sees is pictured: the first, and one it asks for; after an edit code reads it.
-  const look = async (why: string, asked: boolean) => {
-    const pictured = few ? (asked ? FEW_PICTURED : 0) : undefined;
-    const seen = await lookedAt(work, p, round, pictured).catch((err: unknown) => ({
+  const look = async (at: number[], why: string) => {
+    const seen = await lookedAt(work, p, at, round).catch((err: unknown) => ({
       files: [],
       at: [],
       facts: `the look failed: ${reasonOf(err)}`,
@@ -255,12 +240,10 @@ export async function loopOn(
     faults = seen.faults;
     if (kept && faults < (best?.faults ?? Number.POSITIVE_INFINITY))
       best = { faults, back: await kept() };
-    return pictured === 0
-      ? `${why} (what code read is below; no frames this time: answer {"look": []} to see them)`
-      : `${why} (what it showed is below, with the frames)`;
+    return `${why} (what it showed is below, with the frames)`;
   };
   if (lookFirst) {
-    const seen = await look("code looked at it", true);
+    const seen = await look([], "code looked at it");
     history[0] = `${history[0]} Then ${seen}.`;
     out.rounds[0] = { ...first, result: `${first.result}; ${seen}` };
   }
@@ -308,7 +291,7 @@ export async function loopOn(
       break;
     }
     if ("look" in action) {
-      const seen = await look("you looked", true);
+      const seen = await look(action.look, "you looked");
       out.rounds.push({ action: `look ${action.look.join(", ")}`, result: seen });
       history.push(`Round ${round}: ${seen}.`);
       continue;
@@ -323,7 +306,7 @@ export async function loopOn(
       continue;
     }
     faults = Number.NaN;
-    const seen = round < MOST_ROUNDS ? await look("code looked at it", false) : "made";
+    const seen = round < MOST_ROUNDS ? await look([], "code looked at it") : "made";
     out.rounds.push({ action: what, result: seen });
     history.push(`Round ${round}: ${what}; ${seen}.`);
   }

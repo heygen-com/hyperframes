@@ -16,7 +16,6 @@ type PageDriver = ReturnType<typeof createPageDriver>;
 import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { fewFrames } from "./filmFrames.js";
 import { round } from "./json.js";
 import { type FramedAt, framesInPage } from "./layoutFrame.js";
 import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
@@ -156,8 +155,7 @@ async function lookAt(
     picture ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
   );
   if (picture) await pictured(page, one.id, shots);
-  // The held frame is only sent with a layout ask (`againAsk`); a run with few frames sends none.
-  if (held && !fewFrames())
+  if (held)
     await page.screenshot({ path: join(shots, `${one.id}.held.jpg`), type: "jpeg", quality: 70 });
   if (held) {
     const framed = await page.evaluate(framesInPage, `[data-composition-id="auto-${one.id}"]`);
