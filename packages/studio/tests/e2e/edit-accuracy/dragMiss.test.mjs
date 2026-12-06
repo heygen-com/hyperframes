@@ -86,12 +86,65 @@ describe("dragMiss", () => {
         d: 0.8,
         pid: 7,
         tid: 1,
-        src: "runtime.js:drawFrame",
+        src: "runtime.js",
+        fn: "drawFrame",
         frame: "F2",
       },
       { n: "FireAnimationFrame", t: 66, d: 0.1, pid: 7, tid: 1, frame: "F1" },
     ]);
     expect(JSON.stringify(miss)).not.toContain("t".repeat(43));
+  });
+
+  // fails without the fix: an inline callback has its document URL, so a sealed path's token became a "file".
+  it("keeps no file for a script event whose URL is a document's, only its function and frame", () => {
+    const token = "k".repeat(43);
+    const events = [
+      {
+        name: "FunctionCall",
+        ts: 8_895_000,
+        dur: 800,
+        pid: 7,
+        tid: 1,
+        args: {
+          data: {
+            url: `http://localhost:5800/api/projects/case/preview/~${token}?hf-doc=d#x`,
+            functionName: "onTick",
+            frame: "F2",
+          },
+        },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      { n: "FunctionCall", t: 65, d: 0.8, pid: 7, tid: 1, fn: "onTick", frame: "F2" },
+    ]);
+    expect(JSON.stringify(miss)).not.toContain(token);
+  });
+
+  // fails without the fix: Chrome leaves the URL empty for the bench's own loops, and their function name was dropped.
+  it("keeps the function and frame of a script event with no URL", () => {
+    const events = [
+      {
+        name: "FunctionCall",
+        ts: 8_895_000,
+        dur: 800,
+        pid: 7,
+        tid: 1,
+        args: { data: { url: "", functionName: "sampleFrame", frame: "F1" } },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      { n: "FunctionCall", t: 65, d: 0.8, pid: 7, tid: 1, fn: "sampleFrame", frame: "F1" },
+    ]);
   });
 
   it("keeps the preview renderer's events and this page's marks from every process, with their pid", () => {
