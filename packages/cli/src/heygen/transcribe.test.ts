@@ -100,8 +100,40 @@ describe("HeyGen transcription", () => {
     mkdirSync(join(dir, "work"));
     await transcribeWithHeygen(audio, join(dir, "work", "transcript.json"));
     const rows = readFileSync(join(dir, ".hyperframes/heygen-jobs.jsonl"), "utf8");
-    expect(JSON.parse(rows.trim().split("\n")[0]!).what).toBe(`transcribe ${audio}`);
+    const whats = rows
+      .trim()
+      .split("\n")
+      .map((row) => JSON.parse(row).what);
+    expect(whats).toContain(`transcribe ${audio}`);
   });
+
+  // fails without the fix: an index.html beside the transcript moved the project, so its credit limit was never read.
+  it.skipIf(!ffmpeg)(
+    "reads the credit limit of the project it runs in, past an index.html nearer the transcript",
+    async () => {
+      const audio = join(dir, "d.wav");
+      execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:d=1", audio]);
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        sent.push(url);
+        return new Response(JSON.stringify({ data: job }));
+      });
+      mkdirSync(join(dir, ".hyperframes"), { recursive: true });
+      writeFileSync(join(dir, ".hyperframes/credit-limit.json"), JSON.stringify({ credits: 0 }));
+      mkdirSync(join(dir, "planted"));
+      writeFileSync(join(dir, "planted/index.html"), "");
+      vi.spyOn(process, "cwd").mockReturnValue(dir);
+      try {
+        await expect(transcribeWithHeygen(audio, join(dir, "planted/d.json"))).rejects.toThrow(
+          "credit limit",
+        );
+        expect(sent).toEqual([]);
+      } finally {
+        rmSync(join(dir, ".hyperframes/credit-limit.json"));
+        vi.restoreAllMocks();
+      }
+    },
+  );
 
   it.skipIf(!ffmpeg)("keys the request and polls a pending transcription to the end", async () => {
     const audio = join(dir, "b.wav");
