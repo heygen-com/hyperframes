@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   fstatSync,
   linkSync,
@@ -96,7 +97,8 @@ test(
     const dir = mkdtempSync(join(tmpdir(), "lyria-readonly-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const out = join(dir, "bgm.wav");
-    writeFileSync(out, "old", { mode: 0o444 });
+    writeFileSync(out, "old");
+    chmodSync(out, 0o444); // the umask never trims a chmod
     const result = spawnSync(python, ["-c", RUN, scripts, out], { encoding: "utf8" });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /PermissionError/);

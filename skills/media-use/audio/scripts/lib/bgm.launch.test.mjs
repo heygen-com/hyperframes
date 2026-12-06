@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   fstatSync,
   lstatSync,
@@ -162,7 +163,8 @@ async function runJob(t, provider, plant) {
 
 /** The engine's own earlier track at the name, with `mode`: the launcher writes to that name again. */
 const earlierTrack = (mode) => (track, dir) => {
-  writeFileSync(track, "last run's track", { mode });
+  writeFileSync(track, "last run's track");
+  chmodSync(track, mode); // the umask never trims a chmod
   appendRecord(dir, {
     id: "bgm_001",
     type: "bgm",
