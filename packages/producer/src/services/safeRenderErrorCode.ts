@@ -22,6 +22,16 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
 
+type WhoAndRetry = { owner?: "user" | "system"; retryable: boolean };
+const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
+  [SETUP_REJECTED, { owner: "user", retryable: false }],
+  ["PAGE_ASSET_NOT_READY", { retryable: true }],
+]);
+
+export function whoAndRetryForCode(code: string): WhoAndRetry | undefined {
+  return WHO_AND_RETRY_BY_CODE.get(code);
+}
+
 export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean): E {
   let found = false;
   let seen: unknown = error;
@@ -31,7 +41,7 @@ export function settleSetupRejectedCode<E>(error: E, setupPassedEarlier: boolean
     if (setupPassedEarlier) seen.code = undefined;
   }
   if (found && !setupPassedEarlier && error instanceof Error && !("code" in error && error.code)) {
-    Object.assign(error, { code: SETUP_REJECTED, owner: "user", retryable: false });
+    Object.assign(error, { code: SETUP_REJECTED });
   }
   return error;
 }

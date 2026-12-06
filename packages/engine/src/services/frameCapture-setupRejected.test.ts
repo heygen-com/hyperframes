@@ -396,32 +396,9 @@ describe("the icon request a browser makes by itself", () => {
     expect(isBrowsersOwnIconRequest(request(changed), SERVER)).toBe(false);
   });
 });
-describe("whose failure a setup error is, and whether another try can pass", () => {
-  it("is the user's and final while it carries the code", () => {
-    const rejected = new CompositionSetupError(REJECTION, true);
-    rejected.code = "COMPOSITION_SETUP_REJECTED";
-    expect([rejected.owner, rejected.retryable]).toEqual(["user", false]);
-  });
-
-  it("is left unsaid without the code, and again once the code is dropped", () => {
-    const rejected = new CompositionSetupError(REJECTION, true);
-    expect([rejected.owner, rejected.retryable]).toEqual([undefined, undefined]);
-    rejected.code = "COMPOSITION_SETUP_REJECTED";
-    rejected.code = undefined;
-    expect([rejected.owner, rejected.retryable]).toEqual([undefined, undefined]);
-  });
-});
 
 describe("a font or picture that did not settle by the ready limit", () => {
-  it.each(["font", "picture"] as const)(
-    "has its own code for a %s, is worth another try, and names no owner",
-    (what) => {
-      const late = new PageNotReadyError(what, "a.woff2");
-      expect([late.code, late.retryable, "owner" in late]).toEqual([
-        "PAGE_ASSET_NOT_READY",
-        true,
-        false,
-      ]);
-    },
-  );
+  it.each(["font", "picture"] as const)("has its own code for a %s", (what) => {
+    expect(new PageNotReadyError(what, "a.woff2").code).toBe("PAGE_ASSET_NOT_READY");
+  });
 });

@@ -12,7 +12,7 @@ import {
 import { AssetMediaTypeMismatchError } from "./services/assetMediaType.js";
 import { EncoderInterruptedError } from "./services/render/encoderInterruption.js";
 import { RenderStageStalledError } from "./services/render/observability.js";
-import { RenderQualityError } from "./services/renderOrchestrator.js";
+import { EscapedRejectionError, RenderQualityError } from "./services/renderOrchestrator.js";
 import { settleSetupRejectedCode } from "./services/safeRenderErrorCode.js";
 
 describe("extractSafeRenderErrorCode", () => {
@@ -163,12 +163,16 @@ describe("COMPOSITION_SETUP_REJECTED", () => {
   const setupFailure = (code: string) =>
     Object.assign(new Error("buildReady rejected at /tmp/job/index.html?token=secret"), { code });
 
+  const USERS_AND_FINAL = {
+    errorCode: "COMPOSITION_SETUP_REJECTED",
+    errorOwner: "user",
+    retryable: false,
+  };
+
   it("is what both error responses send for a rejected setup promise, and nothing from its message", () => {
-    expect(extractSafeRenderErrorMetadata(setupFailure("COMPOSITION_SETUP_REJECTED"))).toEqual({
-      errorCode: "COMPOSITION_SETUP_REJECTED",
-      errorOwner: undefined,
-      retryable: undefined,
-    });
+    expect(extractSafeRenderErrorMetadata(setupFailure("COMPOSITION_SETUP_REJECTED"))).toEqual(
+      USERS_AND_FINAL,
+    );
   });
 
   it("is not replaced by a code the producer does not list", () => {
@@ -177,12 +181,6 @@ describe("COMPOSITION_SETUP_REJECTED", () => {
     ).toBeUndefined();
   });
 
-  const USERS_AND_FINAL = {
-    errorCode: "COMPOSITION_SETUP_REJECTED",
-    errorOwner: "user",
-    retryable: false,
-  };
-
   it("is sent as the user's, with no retry, from the error a later stage wrapped it in", () => {
     const wrapped = new Error("capture failed", {
       cause: setupFailure("COMPOSITION_SETUP_REJECTED"),
@@ -190,6 +188,19 @@ describe("COMPOSITION_SETUP_REJECTED", () => {
     expect(extractSafeRenderErrorMetadata(settleSetupRejectedCode(wrapped, false))).toEqual(
       USERS_AND_FINAL,
     );
+  });
+
+  it("keeps whose it is when an unhandled rejection carries it out of the render", () => {
+    const escaped = new EscapedRejectionError(setupFailure("COMPOSITION_SETUP_REJECTED"));
+    expect(extractSafeRenderErrorMetadata(escaped)).toEqual(USERS_AND_FINAL);
+  });
+
+  it("says the same whatever the error object itself claims", () => {
+    const claimsOtherwise = Object.assign(setupFailure("COMPOSITION_SETUP_REJECTED"), {
+      owner: "system",
+      retryable: true,
+    });
+    expect(extractSafeRenderErrorMetadata(claimsOtherwise)).toEqual(USERS_AND_FINAL);
   });
 
   it("is not sent at all once an earlier pass of the same setup drops the code", () => {
