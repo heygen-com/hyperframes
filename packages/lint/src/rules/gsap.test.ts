@@ -3,6 +3,98 @@ import { describe, it, expect } from "vitest";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 
 describe("GSAP rules", () => {
+  describe("network-dependent timeline registration", () => {
+    async function findingsFor(script: string, type = "") {
+      const result = await lintHyperframeHtml(`<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <script ${type}>
+    ${script}
+  </script>
+</body></html>`);
+      return result.findings.filter(
+        (finding) => finding.code === "gsap_timeline_registered_behind_network_fetch",
+      );
+    }
+
+    it.each([
+      `fetch("/map.json").then((response) => response.json()).then(() => {
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      });`,
+      `d3.json("/map.json").then(() => {
+        window.__timelines = { c1: gsap.timeline({ paused: true }) };
+      });`,
+      `fetch("/map.json").catch(() => ({})).finally(() => {
+        window.__timelines[compositionId] = gsap.timeline({ paused: true });
+      });`,
+      `(async () => {
+        const response = await window.fetch("/map.json");
+        const map = await response.json();
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      })();`,
+      `(() => {
+        fetch("/map.json").then(() => { buildTimeline(); });
+        function buildTimeline() {
+          window.__timelines.c1 = gsap.timeline({ paused: true });
+        }
+      })();`,
+      `fetch("/map.json").then(buildTimeline);
+       function buildTimeline() {
+         window.__timelines.c1 = gsap.timeline({ paused: true });
+       }`,
+    ])("reports a registration deferred by a network request", async (script) => {
+      expect(await findingsFor(script)).toEqual([
+        expect.objectContaining({ severity: "error", line: expect.any(Number) }),
+      ]);
+    });
+
+    it("checks top-level await in module scripts", async () => {
+      expect(
+        await findingsFor(
+          `await globalThis.fetch("/map.json");
+           window.__timelines.c1 = gsap.timeline({ paused: true });`,
+          'type="module"',
+        ),
+      ).toHaveLength(1);
+    });
+
+    it.each([
+      `fetch("/map.json").then((response) => response.ok);
+       window.__timelines.c1 = gsap.timeline({ paused: true });`,
+      `async function getMap() { await fetch("/map.json"); }
+       window.__timelines.c1 = gsap.timeline({ paused: true });`,
+      `document.fonts.ready.then(() => {
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      });`,
+      `fetch("/map.json").then(() => { window.__timelines = {}; });`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines = { c1: tl };
+       fetch("/map.json").then(() => { window.__timelines["c1"] = tl; });`,
+      `(async () => {
+        const load = () => fetch("/map.json");
+        await document.fonts.ready;
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      })();`,
+      `function buildTimeline() { window.__timelines.c1 = gsap.timeline({ paused: true }); }
+       buildTimeline();
+       fetch("/map.json").then(buildTimeline);`,
+      `function buildTimeline() { window.__timelines.c1 = gsap.timeline({ paused: true }); }
+       function update(buildTimeline) { fetch("/map.json").then(buildTimeline); }`,
+      `function buildTimeline() { window.__timelines.c1 = gsap.timeline({ paused: true }); }
+       const build = buildTimeline;
+       fetch("/map.json").then(build);`,
+    ])("accepts code without a registration blocked on the request", async (script) => {
+      expect(await findingsFor(script)).toEqual([]);
+    });
+
+    it("reports the assignment at its source line", async () => {
+      expect(
+        await findingsFor(`fetch("/map.json").then(() => {
+  window.__timelines.c1 = gsap.timeline({ paused: true });
+});`),
+      ).toEqual([expect.objectContaining({ line: 5, column: 3 })]);
+    });
+  });
+
   it("warns when a GSAP color tween uses an undefined CSS variable", async () => {
     const html = `
 <html><body>
