@@ -229,6 +229,44 @@ test("no npm setting from the caller's environment reaches npx or a helper", () 
     }
 });
 
+test("caller npm config does not reach npx", () => {
+  const env = {
+    PATH: "/bin",
+    npm_config_registry: "https://registry.example.invalid/",
+    NPM_CONFIG_USERCONFIG: "/work/project/.npmrc",
+    npm_config_cache: "/work/project/.npm",
+    npm_execpath: "/usr/lib/node_modules/npm/bin/npm-cli.js",
+  };
+  const pinned = invocation(["--version"], {
+    version: "1.2.3",
+    platform: "linux",
+    cwd: "/work/project",
+    npmCwd: "/home/person",
+    env,
+  });
+  assert.deepEqual(pinned.env, {
+    PATH: "/bin",
+    npm_execpath: "/usr/lib/node_modules/npm/bin/npm-cli.js",
+    HYPERFRAMES_SKIP_SKILLS: "1",
+    HYPERFRAMES_SKILL_PKG_VERSION: "1.2.3",
+    HYPERFRAMES_PLUGIN_VERSION: "1.2.3",
+    HYPERFRAMES_NO_UPDATE_CHECK: "1",
+    HYPERFRAMES_PLUGIN_CWD: "/work/project",
+  });
+  const standalone = invocation(["--version"], {
+    version: null,
+    platform: "linux",
+    cwd: "/work/project",
+    npmCwd: "/home/person",
+    env,
+  });
+  assert.deepEqual(standalone.env, {
+    PATH: "/bin",
+    npm_execpath: "/usr/lib/node_modules/npm/bin/npm-cli.js",
+    HYPERFRAMES_PLUGIN_CWD: "/work/project",
+  });
+});
+
 test("Windows launches npx through Node without shell argument interpretation", () => {
   const result = invocation(["render", "a & b"], {
     version: "1.2.3",

@@ -187,7 +187,7 @@ export function invocation(
     return { command: node, args: args.slice(1), env, cwd };
   }
   const cliArgs = ["--yes", release ? `hyperframes@${release}` : STANDALONE_CLI, ...args];
-  const cliEnv = { ...childEnv, HYPERFRAMES_PLUGIN_CWD: cwd };
+  const cliEnv = { ...withoutNpmConfig(childEnv), HYPERFRAMES_PLUGIN_CWD: cwd };
   const npxCwd = npmCwd ?? npmFolder();
   if (platform !== "win32") return { command: "npx", args: cliArgs, env: cliEnv, cwd: npxCwd };
   const candidates = [
