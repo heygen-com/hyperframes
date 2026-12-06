@@ -11,7 +11,6 @@ export function loadPlayerModule(): Promise<unknown> {
 
 if (typeof window !== "undefined") void loadPlayerModule().catch(() => {});
 
-// The shortest load limit the player gives a page.
 export const REGISTRATION_DEADLINE_MS = 30_000;
 
 export function afterRegistration(run: () => void, fail: (err: unknown) => void): void {
