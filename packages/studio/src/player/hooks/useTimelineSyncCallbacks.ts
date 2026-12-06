@@ -16,11 +16,13 @@ import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../l
 import { buildMissingCompositionElements, manifestTimelines } from "../lib/timelineIframeHelpers";
 import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
+  previewClipManifest,
   previewClipParents,
   previewDocumentCopy,
   previewFrameOpaque,
   samePreviewLoad,
 } from "../lib/previewChannel";
+import { inOrder, writesWaiting } from "../../hooks/sealedTimingQueue";
 import { useLinkedClipPreferences } from "../../utils/linkedClipPreferences";
 import {
   buildTimelineElementsFromClips,
@@ -287,7 +289,7 @@ export function useTimelineSyncCallbacks({
 
   // A sealed frame's rows bind to its document copy and clip tree from the editing port.
   const sealedReads = useRef(new WeakMap<HTMLIFrameElement, (read: () => Promise<void>) => void>());
-  const readSealedTimeline = useCallback<SealedTimelineRead>(
+  const readSealedNow = useCallback<SealedTimelineRead>(
     (iframe, manifest, previewDuration) => {
       let schedule = sealedReads.current.get(iframe);
       if (!schedule)
@@ -307,6 +309,16 @@ export function useTimelineSyncCallbacks({
       });
     },
     [applyTimelineMessage, addMissingCompositions],
+  );
+  // A manifest taken before queued timing writes reached the frame would undo them on the timeline.
+  const readSealedTimeline = useCallback<SealedTimelineRead>(
+    (iframe, manifest, previewDuration) => {
+      if (!writesWaiting(iframe)) return readSealedNow(iframe, manifest, previewDuration);
+      inOrder(iframe, async () =>
+        readSealedNow(iframe, Promise.resolve(await previewClipManifest(iframe)), previewDuration),
+      );
+    },
+    [readSealedNow],
   );
 
   const processTimelineMessage = useCallback(
