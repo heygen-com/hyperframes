@@ -499,6 +499,103 @@ test("a project sound found by one shared word of its file name is flagged, not 
   cleanup();
 });
 
+// Node args that answer HeyGen's sound search at its real address, logging the query and the sign-in it was sent with.
+function heygenSoundsImport(sounds, log) {
+  const stub = `const real = globalThis.fetch;
+const { appendFileSync } = await import("node:fs");
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  if (u.startsWith("https://api.heygen.com/v3/audio/sounds")) {
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ url: u, auth: new Headers(init?.headers).get("authorization") }) + "\\n");
+    return ${sounds === 500 ? 'new Response("", { status: 500 })' : `Response.json({ data: ${JSON.stringify(sounds)} })`};
+  }
+  if (u.startsWith("https://cdn.heygen.test/")) return new Response("ID3 catalog bytes");
+  return real(url, init);
+};`;
+  return [`--import=data:text/javascript,${encodeURIComponent(stub + ROUTE_DOWNLOADS)}`];
+}
+
+// A `hyperframes auth login` session, as the CLI saves it; no other HeyGen credential from the runner's shell.
+function signedInEnv(dir) {
+  const config = join(dir, ".hyperframes");
+  mkdirSync(config, { recursive: true });
+  const oauth = {
+    access_token: "signed-in-token",
+    client_id: "Zg3LF4FCLoeJoGs2YqMtZ17g",
+    token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+    expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  writeFileSync(join(config, "credentials"), JSON.stringify({ oauth }));
+  const unset = {
+    HEYGEN_API_KEY: "",
+    HYPERFRAMES_API_KEY: "",
+    HEYGEN_ACCESS_TOKEN: "",
+    HEYGEN_API_BASE: "",
+  };
+  return { HOME: dir, PATH: dir, HYPERFRAMES_CONFIG_DIR: config, ...unset };
+}
+
+test("music and sound effects resolve through the HyperFrames sign-in, without the heygen CLI", () => {
+  for (const [type, intent, searched] of [
+    ["bgm", "calm piano", "music"],
+    ["sfx", "rubber stamp", "sound_effects"],
+  ]) {
+    setup();
+    const log = join(tmp, "sounds.log");
+    const sound = {
+      id: "t1",
+      audio_url: `https://cdn.heygen.test/${type}.mp3`,
+      description: intent,
+      duration: 30,
+      score: 0.8,
+    };
+    const result = spawnResolve(["--type", type, "--intent", intent, "--project", tmp, "--json"], {
+      env: signedInEnv(tmp),
+      nodeArgs: heygenSoundsImport([sound], log),
+    });
+    assert.equal(result.status, 0, `${type}: ${result.stdout}${result.stderr}`);
+    assert.equal(JSON.parse(result.stdout).provenance.provider, "heygen.audio.sounds");
+    const [asked] = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(asked.auth, "Bearer signed-in-token");
+    assert.equal(new URL(asked.url).searchParams.get("type"), searched);
+    assert.equal(new URL(asked.url).searchParams.get("query"), intent);
+    cleanup();
+  }
+});
+
+test("music falls back to the heygen CLI when the signed-in search fails", () => {
+  setup();
+  const log = join(tmp, "sounds.log");
+  const sound = {
+    id: "c1",
+    audio_url: "https://cdn.heygen.test/cli.mp3",
+    description: "calm piano",
+    score: 0.8,
+  };
+  const env = {
+    ...signedInEnv(tmp),
+    PATH: writeFakeHeygen(`echo '${JSON.stringify({ data: [sound] })}'`),
+  };
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    {
+      env,
+      nodeArgs: heygenSoundsImport(500, log),
+    },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.equal(JSON.parse(result.stdout).provenance.provider, "heygen.audio.sounds");
+  assert.match(
+    result.stderr,
+    /HeyGen sound search with your sign-in failed .*; trying the heygen CLI/,
+  );
+  assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+  cleanup();
+});
+
 test("music with an outdated HeyGen CLI fails naming the update", () => {
   setup();
   const binDir = writeFakeHeygen('echo "heygen v0.1.5 does not support --headers" >&2', 1);
