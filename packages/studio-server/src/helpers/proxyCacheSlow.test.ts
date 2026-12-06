@@ -100,7 +100,25 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     if (String(args[0]) === slow.afterLastLook?.folder) firePause();
     return found;
   }) as typeof actual.lstat;
-  const fake = { readdir, stat, lstat };
+  const rename = (async (...args: Parameters<typeof actual.rename>) => {
+    const from = String(args[0]);
+    if (from === slow.unremovable)
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    if (from === slow.goneAtUnlink) await actual.rm(from, { force: true });
+    return actual.rename(...args);
+  }) as typeof actual.rename;
+  const unlink = (async (...args: Parameters<typeof actual.unlink>) => {
+    const path = String(args[0]);
+    if (path === slow.unremovable)
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    if (path === slow.goneAtUnlink) await actual.rm(path, { force: true });
+    if (slow.unlinkMs) {
+      if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
+      await new Promise((resolve) => setTimeout(resolve, slow.unlinkMs));
+    }
+    return actual.unlink(...args);
+  }) as typeof actual.unlink;
+  const fake = { readdir, stat, lstat, rename, unlink };
   return { ...actual, ...fake, default: { ...actual, ...fake } };
 });
 
@@ -418,5 +436,37 @@ describe("cleanupProxyCache on a slow disk", () => {
     const checkedFile = look.fired ? join(`${cache}-checked`, basename(old)) : old;
     expect(existsSync(othersFile)).toBe(true);
     expect(existsSync(checkedFile)).toBe(look.fired);
+  });
+
+  it("does not block a 20 ms timer when one removal takes 250 ms", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    slow.unlinkMs = 250;
+    const startedAt = Date.now();
+    const timerElapsed = new Promise<number>((resolve) =>
+      setTimeout(() => resolve(Date.now() - startedAt), 20),
+    );
+
+    const sweep = cleanupProxyCache(cache, idleSweep);
+    expect(await timerElapsed).toBeLessThan(200);
+    await sweep;
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it("stops quietly when the cache folder is renamed while reading locks", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const release = holdLockRead(cache);
+
+    const sweep = cleanupProxyCache(cache, {
+      now: NOW,
+      minSweepIntervalMs: 0,
+      staleTempMs: 60_000,
+    });
+    await vi.waitFor(() => expect(slow.holdLocks?.reached).toBe(true));
+    renameSync(cache, `${cache}-renamed`);
+    release();
+
+    const result = await sweep;
+    expect(result.removed).toEqual([]);
+    expect(existsSync(join(`${cache}-renamed`, basename(old)))).toBe(true);
   });
 });
