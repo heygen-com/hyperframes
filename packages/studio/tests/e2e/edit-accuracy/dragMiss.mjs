@@ -21,6 +21,10 @@ export const MAX_EVENTS = 1000;
 
 const SCRIPT_FILE = /\.(?:[cm]?js|jsx|tsx?)$/;
 
+/** Where a call starts in its file (Chrome's 1-based line:column), to tell apart callbacks of one name. */
+const startOf = ({ lineNumber: line, columnNumber: col }) =>
+  Number.isInteger(line) && Number.isInteger(col) ? { loc: `${line}:${col}` } : {};
+
 /** Whose script work an event was: a script file's own name (never a document's URL), its function, its frame. */
 function whose(data) {
   if (!data) return {};
@@ -31,6 +35,7 @@ function whose(data) {
     ...(typeof data.functionName === "string" &&
       data.functionName && { fn: data.functionName.slice(0, 80) }),
     ...(typeof data.frame === "string" && { frame: data.frame }),
+    ...startOf(data),
   };
 }
 const BEFORE_MS = 50;

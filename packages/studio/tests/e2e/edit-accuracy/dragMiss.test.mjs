@@ -125,6 +125,29 @@ describe("dragMiss", () => {
     expect(JSON.stringify(miss)).not.toContain(token);
   });
 
+  // fails without the fix: two callbacks named alike in one frame and thread read as the same work.
+  it("tells apart two script events with one name by their line and column", () => {
+    const call = (ts, lineNumber, columnNumber) => ({
+      name: "FunctionCall",
+      ts,
+      dur: 800,
+      pid: 7,
+      tid: 1,
+      args: {
+        data: { url: "", functionName: "loop", frame: "F1", lineNumber, columnNumber },
+      },
+    });
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec([call(8_895_000, 2, 14), call(8_896_000, 4, 30)]),
+    });
+    expect(miss.events).toEqual([
+      { n: "FunctionCall", t: 65, d: 0.8, pid: 7, tid: 1, fn: "loop", frame: "F1", loc: "2:14" },
+      { n: "FunctionCall", t: 66, d: 0.8, pid: 7, tid: 1, fn: "loop", frame: "F1", loc: "4:30" },
+    ]);
+  });
+
   // fails without the fix: Chrome leaves the URL empty for the bench's own loops, and their function name was dropped.
   it("keeps the function and frame of a script event with no URL", () => {
     const events = [
