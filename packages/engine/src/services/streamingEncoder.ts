@@ -203,7 +203,6 @@ export interface StreamingEncoderResult {
   failureReason?: "external_interruption";
   /** Total time `writeFrame` waited for FFmpeg to drain its stdin pipe. */
   drainWaitMs?: number;
-  /** What the video encoder ran with; set on success. */
   encoder?: VideoEncoderSettings;
 }
 

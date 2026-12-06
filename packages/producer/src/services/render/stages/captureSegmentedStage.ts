@@ -145,7 +145,6 @@ export type CaptureSegmentedStageResult =
       success: true;
       encodeMs: number;
       encoderDrainWaitMs?: number;
-      /** What the video encoder ran with; every segment is encoded with the same options. */
       videoEncoder: VideoEncoderSettings | undefined;
       probeSession: null;
       lastBrowserConsole: string[];

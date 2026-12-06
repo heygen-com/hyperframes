@@ -148,7 +148,6 @@ export type VideoEncodeInput = Omit<EncodeStageInput, "hasAudio" | "audioOutputP
 export interface EncodeStageResult {
   /** Wall-clock ms for the encode (or png-copy) phase. */
   encodeMs: number;
-  /** What the video encoder ran with; absent for png-sequence, which has none. */
   videoEncoder?: VideoEncoderSettings;
 }
 

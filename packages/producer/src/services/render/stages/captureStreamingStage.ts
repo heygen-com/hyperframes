@@ -408,7 +408,6 @@ export type CaptureStreamingStageResult =
       /** Wall-clock ms for the encode phase (overlapped with capture; from the encoder's own report). */
       encodeMs: number;
       encoderDrainWaitMs?: number;
-      /** What the video encoder ran with. */
       videoEncoder: VideoEncoderSettings | undefined;
       probeSession: CaptureSession | null;
       lastBrowserConsole: string[];

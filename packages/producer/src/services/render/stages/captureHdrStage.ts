@@ -137,7 +137,6 @@ export interface CaptureHdrStageResult {
   /** ffmpeg-reported encode duration; overlapped with capture. */
   encodeMs: number;
   encoderDrainWaitMs?: number;
-  /** What the video encoder ran with. */
   videoEncoder: VideoEncoderSettings | undefined;
   warnings: CaptureWarning[];
 }

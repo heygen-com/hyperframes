@@ -57,7 +57,6 @@ export interface EncodeResult {
   error?: string;
   /** Stable machine-readable cause for failures safe to retry on a fresh host. */
   failureReason?: "external_interruption";
-  /** What the video encoder ran with; set on success. */
   encoder?: VideoEncoderSettings;
 }
 
