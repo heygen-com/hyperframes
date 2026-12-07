@@ -44,6 +44,10 @@ const MAX_ITERS = 512;
 // ponytail: clone budget per script; >10x the measured max of 21,000 (registry, examples, skills, docs, producer tests).
 const MAX_EXPANDED_NODES = 250_000;
 
+export function expansionBudget(): { left: number } {
+  return { left: MAX_EXPANDED_NODES };
+}
+
 class ExpansionBudgetExceeded extends Error {}
 
 export function isFunctionNode(node: Node): boolean {
@@ -789,6 +793,7 @@ export function inlineComputedTimelines(
   ast: Node,
   timelineVar: string,
   resolve: LiteralResolver,
+  budget: { left: number } = expansionBudget(),
 ): void {
   const helpers = collectInlinableHelpers(ast, timelineVar);
   const ctx: ExpandCtx = {
@@ -799,7 +804,7 @@ export function inlineComputedTimelines(
     site: { n: 0 },
     order: { n: 0 },
     rootStart: 0,
-    budget: { left: MAX_EXPANDED_NODES },
+    budget,
   };
   const body = (ast.body ?? []).filter((stmt: Node) => !isHelperDecl(stmt, helpers));
   try {
