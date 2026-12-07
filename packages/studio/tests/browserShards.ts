@@ -1,0 +1,46 @@
+import { posix } from "node:path";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+import timings from "./browserTimings.json";
+import { packByTime } from "./packByTime.mjs";
+
+const SECONDS: Record<string, number> = timings;
+/** Measured seconds (browserTimings.json, from browserTimings.mjs); a file never measured counts as the slowest. */
+export const browserSeconds = (id: string) => SECONDS[id] ?? Math.max(0, ...Object.values(SECONDS));
+/** A test file's id in browserTimings.json: its path from `root`, with / on every platform. */
+export const fileId = (root: string, moduleId: string) =>
+  posix.relative(root.replaceAll("\\", "/"), moduleId.replaceAll("\\", "/"));
+
+/**
+ * Files of a project that runs them one at a time make a shard as long as their sum, so they are packed by measured
+ * time; the rest keep Vitest's even split.
+ */
+export class BrowserTimeSequencer extends BaseSequencer {
+  override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const { index, count } = this.ctx.config.shard!;
+    // Resolved on each project's config, though Vitest's ResolvedConfig type leaves it out.
+    const serial = (f: TestSpecification) =>
+      (f.project.config as { fileParallelism?: boolean }).fileParallelism === false;
+    const timed = files
+      .filter(serial)
+      .map((spec) => ({ spec, id: fileId(this.ctx.config.root, spec.moduleId) }));
+    const rest = await super.shard(files.filter((f) => !serial(f)));
+    return [
+      ...rest,
+      ...packByTime(timed, index, count, (t) => browserSeconds(t.id)).map((t) => t.spec),
+    ];
+  }
+
+  // A custom sequencer replaces Vitest's shuffling one, and CI shuffles by seed to catch a test leaning on another.
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const { shuffle, seed } = this.ctx.config.sequence;
+    if (!shuffle) return super.sort(files);
+    let state = seed >>> 0;
+    const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+    const out = [...files];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+}

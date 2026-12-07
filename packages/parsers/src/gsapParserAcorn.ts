@@ -696,7 +696,9 @@ function propKeyName(prop: any): string | undefined {
 
 function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
-  for (const prop of varsArgNode.properties ?? []) {
+  const properties = varsArgNode.properties ?? [];
+  for (let index = properties.length - 1; index >= 0; index--) {
+    const prop = properties[index];
     if (!isObjectProperty(prop)) continue;
     if (propKeyName(prop) === key) return prop.value;
   }
@@ -755,14 +757,18 @@ interface TimelineDefaults {
   durationUnresolved?: boolean;
 }
 
+function varsMayHideKeys(varsNode: any): boolean {
+  if (!varsNode) return false;
+  if (varsNode.type !== "ObjectExpression") return true;
+  return (varsNode.properties ?? []).some((p: any) => p.type === "SpreadElement");
+}
+
 /** True when the vars argument may carry a duration that static evaluation could not read. */
 function hasUnknownDuration(varsNode: any, scope: ScopeBindings): boolean {
   if (!varsNode) return false;
-  if (varsNode.type !== "ObjectExpression") return true;
-  const props: any[] = varsNode.properties ?? [];
-  if (props.some((p) => p.type === "SpreadElement")) return true;
-  const prop = props.find((p) => isObjectProperty(p) && propKeyName(p) === "duration");
-  return prop !== undefined && typeof resolveNode(prop.value, scope) !== "number";
+  if (varsMayHideKeys(varsNode)) return true;
+  const duration = findPropertyNode(varsNode, "duration");
+  return duration !== undefined && typeof resolveNode(duration, scope) !== "number";
 }
 
 // How the timeline is referred to in source. `identifier` is the canonical
@@ -1323,7 +1329,9 @@ function tweenCallToAnimation(
 
     if (EXTRAS_KEYS.has(key)) {
       const rawSource = extractRawPropertySource(call.varsArg, key, source);
-      if (rawSource !== undefined) {
+      if (provenance && (typeof val === "string" || typeof val === "number")) {
+        extras[key] = val;
+      } else if (rawSource !== undefined) {
         extras[key] = `__raw:${rawSource}`;
       } else if (val !== undefined) {
         extras[key] = val;
@@ -1451,6 +1459,7 @@ function tweenCallToAnimation(
   if (keyframesData) anim.keyframes = keyframesData;
   if (motionPathResult) anim.arcPath = motionPathResult.arcPath;
   if (hasUnresolvedKeyframes) anim.hasUnresolvedKeyframes = true;
+  if (varsMayHideKeys(call.varsArg)) anim.hasUnresolvedVars = true;
   if (durationUnresolved) anim.durationUnresolved = true;
   if (selector === "__unresolved__") anim.hasUnresolvedSelector = true;
   if (call.selectorPartial) anim.hasPartialSelector = true;
@@ -2263,6 +2272,7 @@ export const timelineReadInternals = {
   collectTargetBindings,
   assignStableIds,
   timelineRootSource,
+  staticMemberKey,
   extractTimelineDefaults,
   isGsapTimelineCall,
   isStaticMemberRef,

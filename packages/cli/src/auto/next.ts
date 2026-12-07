@@ -1,6 +1,6 @@
 // `auto next`: one round of a run in a sandbox with no network: the whole run() again over what was kept and
 // what the server answered, ended when nothing can move without a new answer, saying what it waits on.
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
@@ -8,7 +8,7 @@ import { keepFramesIn } from "./clip.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
-import { workFolderIn } from "./output.js";
+import { copyOver, copyOwn, workFolderIn, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Event, run } from "./run.js";
 import { Work } from "./work.js";
@@ -44,6 +44,7 @@ export interface NextArgs {
   note?: string;
   brand?: string;
   untilMs?: number;
+  stay?: boolean;
 }
 
 /** The first round: the run's work folder, its transcript, the page as it was before, and the person's note. */
@@ -52,9 +53,9 @@ async function begun(args: NextArgs, project: string, dir: string): Promise<void
     throw new Refused("the first round of `auto next` needs the clip, --library and --run-id");
   await mkdir(dir, { recursive: true });
   // The input first, naming the project, and the state last: a setup cut short between them is provably Auto's.
-  await writeFile(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
+  await writeOver(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
   await transcriptIn(project, dir, args.transcript);
-  await copyFile(join(project, "index.html"), join(dir, BASE_PAGE));
+  await copyOver(join(project, "index.html"), join(dir, BASE_PAGE));
   const work = await Work.create(
     dir,
     { project, library: resolve(args.library), clip: args.clip, run_id: args.runId },
@@ -66,8 +67,8 @@ async function begun(args: NextArgs, project: string, dir: string): Promise<void
 // No transcript is a clip with no speech: the run goes on without words, as it cannot transcribe here.
 const transcriptIn = (project: string, dir: string, given: string | undefined) =>
   given
-    ? copyFile(resolve(project, given), join(dir, "transcript.json"))
-    : writeFile(join(dir, "transcript.json"), '{"words":[]}');
+    ? copyOver(resolve(project, given), join(dir, "transcript.json"))
+    : writeOver(join(dir, "transcript.json"), '{"words":[]}');
 
 /** What the person asked for, and the brand kit's lines when the project has a kit. */
 function noteOf(project: string, args: NextArgs): string {
@@ -77,7 +78,7 @@ function noteOf(project: string, args: NextArgs): string {
 
 /** The folder as the first round left it, with what the server answered since. */
 async function reset(project: string, dir: string): Promise<void> {
-  await copyFile(join(dir, BASE_PAGE), join(project, "index.html"));
+  await copyOwn(join(dir, BASE_PAGE), join(project, "index.html"));
   for (const name of await readdir(dir))
     if (!keptAcrossRounds(name)) await rm(join(dir, name), { recursive: true, force: true });
 }
@@ -92,7 +93,7 @@ const OWN = new RegExp(
     String.raw`(?:asks|times|notes)\.jsonl`,
     String.raw`(?:brand|chosen|scene|here|plan|plan-ask|pick-ask|picked|mended|parts|filled|layout|report|loops|looked|look|look-ask|review|captions|captions-shown|captions-review|faces|auto-plan)\.json`,
     String.raw`start\.md|clip\.jpg|scan|made|snapshots|shots|(?:layout|loop|look|review|caption)-shots`,
-    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}\.jpg`,
+    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}(?:-look)?\.jpg`,
     String.raw`(?:book|layout|layout-ask|look|look-ask|again|again-ask)-${P}\.json|review-ask-\d+-${P}\.json`,
     String.raw`edit-${P}\.html|src-${P}\.mp4|cut-out-${P}|stand-in-${N}-${N}\.webm`,
   ].join("|")})$`,
@@ -158,7 +159,26 @@ async function begin(args: NextArgs, project: string, dir: string): Promise<void
   });
 }
 
-/** One round, told as events and ended with the line the server acts on. */
+/** The round's end short of done: nothing can move without a new answer, unless it stays, or `untilMs` is over. */
+function roundEnd(
+  mailbox: Mailbox,
+  args: NextArgs,
+  line: (type: "waiting" | "continue") => Line,
+): { ended: Promise<Line>; stop: () => void } {
+  const until = Date.now() + (args.untilMs ?? Number.POSITIVE_INFINITY);
+  let look: ReturnType<typeof setInterval> | undefined;
+  const ended = new Promise<Line>((done) => {
+    look = setInterval(() => {
+      if (!args.stay && mailbox.stuck(QUIET_MS)) done(line("waiting"));
+      else if (Date.now() >= until) done(line("continue"));
+      else return;
+      clearInterval(look);
+    }, LOOK_EVERY_MS);
+  });
+  return { ended, stop: () => clearInterval(look) };
+}
+
+/** One round, told as events and ended with the line the server acts on; one that stays goes on as needs are answered. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
   const dir = workFolderIn(project, resolve(project, args.work));
@@ -171,8 +191,11 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   keepFramesIn(join(dir, FRAMES));
-  const mailbox = new Mailbox(join(dir, MAILBOX), project);
-  const work = await Work.open(dir, () => {}, project);
+  const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
+  const library = args.library
+    ? resolve(args.library)
+    : String(objectOf(jsonIn(join(dir, "state.json"))).library);
+  const work = await Work.open(dir, () => {}, project, library);
   let layers: Layers | null = null;
   let step: string | null = null;
   const told = (event: Event) => {
@@ -180,16 +203,12 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     if (event.type === "step") step = event.step;
     emit(event);
   };
-  const until = Date.now() + (args.untilMs ?? Number.POSITIVE_INFINITY);
-  const needs = () => [...mailbox.waiting].map(([id, kind]) => ({ id, kind }));
-  const ended = new Promise<Line>((done) => {
-    const look = setInterval(() => {
-      if (mailbox.stuck(QUIET_MS)) done({ type: "waiting", needs: needs(), layers, step });
-      else if (Date.now() >= until) done({ type: "continue", needs: needs(), layers, step });
-      else return;
-      clearInterval(look);
-    }, LOOK_EVERY_MS);
-  });
+  const { ended, stop } = roundEnd(mailbox, args, (type) => ({
+    type,
+    needs: [...mailbox.waiting].map(([id, kind]) => ({ id, kind })),
+    layers,
+    step,
+  }));
   const ran = (async (): Promise<Line> => {
     const done = await run(work, new MailboxAsker(mailbox), told, {
       note: String(input.note ?? ""),
@@ -214,6 +233,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   try {
     return await Promise.race([ran, ended]);
   } finally {
+    stop();
     await work.close();
   }
 }

@@ -62,16 +62,23 @@ import {
   probeBeginFrameLiveness,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
+  withCapturePlan,
   type ShownBox,
   cpuBudget,
 } from "@hyperframes/engine";
 import { defaultLogger } from "../../logger.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   applyRenderWarningPolicy,
   collectVideoMetadataHints,
   frameStallRule,
 } from "../renderOrchestrator.js";
-import { RenderObservabilityRecorder, observeRenderStage } from "../render/observability.js";
+import {
+  RenderObservabilityRecorder,
+  observeRenderStage,
+  type RenderObservationData,
+} from "../render/observability.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import {
   canEncodeWhileCapturing,
   encodeWhileCapturing,
@@ -81,6 +88,7 @@ import {
 } from "../render/stages/encodeStage.js";
 import { frameCacheOptions } from "../render/frameCacheBudget.js";
 import { runCaptureStage } from "../render/stages/captureStage.js";
+import { ObservedCaptureModes } from "../render/perfSummary.js";
 import { createCapturePlan } from "../render/capturePlan.js";
 import {
   type ChunkSliceJson,
@@ -139,6 +147,7 @@ export {
 } from "./chunkFrames.js";
 import { noteCaptureActivity } from "../render/shared.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { isCaptureMode } from "./chunkObjectKeys.js";
 
 const LEGACY_DISTRIBUTED_VP9_CPU_USED = 2;
 
@@ -254,6 +263,25 @@ export function resolveChunkCaptureWorkers(
   return Math.max(machineSized, Math.floor(Math.min(maxCaptureWorkers, byFrames)));
 }
 
+/**
+ * What a chunk's capture stage reports on each of its notes. The two frame counts are read when a
+ * note is written, so a "stage still running" note says how far the capture has got.
+ */
+export function chunkCaptureObservationData(
+  chunkIndex: number,
+  job: { totalFrames?: number; framesRendered?: number },
+): RenderObservationData {
+  return {
+    chunkIndex,
+    get totalFrames() {
+      return job.totalFrames ?? 0;
+    },
+    get framesCompleted() {
+      return job.framesRendered ?? 0;
+    },
+  };
+}
+
 /** One chunk's capture in a line: how many browsers it ran and why, and what a frame cost in wall time. */
 export function chunkCaptureSizingLog(input: {
   chunkIndex: number;
@@ -364,22 +392,8 @@ export async function createVerifiedDistributedCaptureSession(
   }
 }
 
-function isCaptureMode(value: string): value is CaptureMode {
-  return value === "beginframe" || value === "screenshot" || value === "drawelement";
-}
-
-/** Workers of one chunk launched in different modes: one worker's BeginFrame check failed and it fell back alone. */
-export class MixedCaptureModesError extends Error {
-  constructor(readonly modes: readonly string[]) {
-    super(`[renderChunk] capture workers reported inconsistent modes: ${modes.join(",")}`);
-    this.name = "MixedCaptureModesError";
-  }
-}
-
-export function observedChunkCaptureMode(
-  perfs: readonly Pick<CapturePerfSummary, "captureMode">[],
-): CaptureMode {
-  const modes = [...new Set(perfs.map((perf) => perf.captureMode))];
+export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
+  const modes = [...new Set(captured)];
   if (modes.length > 1) throw new MixedCaptureModesError(modes);
   const [mode] = modes;
   if (!mode || !isCaptureMode(mode)) {
@@ -403,6 +417,7 @@ export function shouldRetryChunkCaptureWithScreenshot(error: unknown): boolean {
     /HeadlessExperimental\.beginFrame/i.test(failure.message) ||
     /beginFrame probe timeout/i.test(failure.message) ||
     failure.message.includes(PROBE_SELECTED_SCREENSHOT) ||
+    error instanceof MixedCaptureModesError ||
     /Another frame is pending|Frame still pending/i.test(failure.message)
   );
 }
@@ -594,13 +609,18 @@ export function resolvePresetForLockedEncoder<
   return basePreset;
 }
 
-/** A chunk's engine config: the plan's locked capture decisions over this worker's own defaults and env. */
+/** A chunk's engine config: the plan's capture settings and locked decisions over this worker's own machine. */
 export function chunkEngineConfig(
-  encoder: Pick<LockedRenderConfig, "forceScreenshot" | "windowsBeginFrame">,
+  encoder: Pick<
+    LockedRenderConfig,
+    "forceScreenshot" | "windowsBeginFrame" | "capturePlan" | "useDrawElement" | "captureOverrides"
+  >,
   base: EngineConfig = resolveConfig(),
 ): EngineConfig {
   return {
-    ...base,
+    ...(encoder.capturePlan
+      ? withCapturePlan(base, encoder.capturePlan)
+      : legacyChunkConfig(encoder, base)),
     browserGpuMode: "software",
     forceScreenshot: encoder.forceScreenshot,
     // `encoder.forceScreenshot=false` is a locked distributed-render
@@ -608,6 +628,18 @@ export function chunkEngineConfig(
     // the software-GPU clamp so buildChromeArgs includes BeginFrameControl.
     forceScreenshotExplicitlyOptedOut: !encoder.forceScreenshot,
     windowsBeginFrame: encoder.windowsBeginFrame === true,
+  };
+}
+
+/** A plan from before `capturePlan` locked two settings; the rest stay this worker's own, as they always did. */
+function legacyChunkConfig(
+  encoder: Pick<LockedRenderConfig, "useDrawElement" | "captureOverrides">,
+  base: EngineConfig,
+): EngineConfig {
+  return {
+    ...base,
+    ...(encoder.useDrawElement !== undefined && { useDrawElement: encoder.useDrawElement }),
+    ...(encoder.captureOverrides && { captureOverrides: encoder.captureOverrides }),
   };
 }
 
@@ -769,6 +801,12 @@ export async function renderChunk(
   // `finally` so multi-chunk workers (Cloud Run Jobs, Temporal activity
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
+  let setupPassedEarlier = encoder.setupChecked === true;
+  const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
+    const opened = await createVerifiedDistributedCaptureSession(...args);
+    setupPassedEarlier = true;
+    return opened;
+  };
 
   try {
     // Synthesize a RenderJob the existing stages can consume. The chunk's
@@ -830,6 +868,7 @@ export async function renderChunk(
       // These dimensions are frozen by the controller from the render job, so
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
+      captureOverrides: cfg.captureOverrides,
     });
 
     const captureOptions = buildChunkCaptureOptions({
@@ -881,6 +920,7 @@ export async function renderChunk(
     let encodeStageMs = 0;
     let captureMode: CaptureMode | undefined;
     const capturePerfs: CapturePerfSummary[] = [];
+    const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
     let forceScreenshotForChunk = encoder.forceScreenshot;
     let shownBoxes: Map<string, ShownBox> | undefined;
@@ -912,7 +952,11 @@ export async function renderChunk(
         boxesMeasured();
         if (pass) log.info("[renderChunk] video boxes measured", { chunkIndex, ...pass });
       });
+      const rememberSetup: ParallelCaptureHooks["prepareSession"] = async () => {
+        setupPassedEarlier = true;
+      };
       const measureShare: ParallelCaptureHooks["prepareSession"] = async (session, worker) => {
+        setupPassedEarlier = true;
         if (sharedBoxes.settled()) return;
         const started = Date.now();
         const times = chunkFrameTimes.filter((_, i) => i % worker.workerCount === worker.workerId);
@@ -922,12 +966,7 @@ export async function renderChunk(
       if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
         const bootStarted = Date.now();
-        session = await createVerifiedDistributedCaptureSession(
-          fileServer.url,
-          framesDir,
-          captureOptions,
-          cfg,
-        );
+        session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
         sessionBootMs = Date.now() - bootStarted;
         await measureBoxes(session.page);
         // `discardWarmupCapture` is intentionally NOT called: every frame
@@ -957,7 +996,7 @@ export async function renderChunk(
             forceScreenshot: true,
             forceScreenshotExplicitlyOptedOut: false,
           };
-          session = await createVerifiedDistributedCaptureSession(
+          session = await openVerifiedSession(
             fileServer.url,
             framesDir,
             captureOptions,
@@ -1129,7 +1168,7 @@ export async function renderChunk(
                   forceScreenshotExplicitlyOptedOut: !forceScreenshot,
                 };
           if (chunkWorkerCount === 1 && session === null) {
-            session = await createVerifiedDistributedCaptureSession(
+            session = await openVerifiedSession(
               fileServer.url,
               framesDir,
               captureOptions,
@@ -1160,7 +1199,7 @@ export async function renderChunk(
           await observeRenderStage(
             new RenderObservabilityRecorder({ pipelineStartMs: start, log }),
             "capture_chunk",
-            { chunkIndex },
+            chunkCaptureObservationData(chunkIndex, job),
             (openAttempt) =>
               runCaptureStage({
                 fileServer,
@@ -1176,17 +1215,21 @@ export async function renderChunk(
                 // This sink records each worker's effective capture mode so a
                 // fallback remains observable to adapters and smoke tests.
                 dedupPerfs: capturePerfs,
+                observedModes,
                 buildCaptureOptions: () => captureOptions,
                 createRenderVideoFrameInjector: createChunkVideoFrameInjector,
                 abortSignal: undefined,
                 assertNotAborted: () => {},
                 frameRange: range,
-                onFrameLanded: (frame) => overlap.current?.onFrameLanded(frame),
+                onFrameLanded: (frame) => {
+                  setupPassedEarlier = true;
+                  overlap.current?.onFrameLanded(frame);
+                },
                 interleaveFrames: interleavesCapture(overlap.current !== null, options),
                 openAttempt,
                 verifyFirstSession:
                   forceScreenshot || !verifyInWorker ? undefined : verifyFirstWorker,
-                prepareSession: forceScreenshot || !verifyInWorker ? undefined : measureShare,
+                prepareSession: forceScreenshot || !verifyInWorker ? rememberSetup : measureShare,
                 onSessionUnprepared: () => sharedBoxes.fullSize(),
               }),
             { stall: frameStallRule(job, framesInChunk, undefined) },
@@ -1196,9 +1239,11 @@ export async function renderChunk(
             throw captureError;
           });
 
-          return observedChunkCaptureMode(capturePerfs);
+          return observedChunkCaptureMode(observedModes.frames);
         },
-        resetForScreenshotRetry: () => {
+        resetForScreenshotRetry: async () => {
+          await overlap.current?.abort();
+          overlap.current = null;
           // A mode switch is a whole-chunk retry. Do not allow successfully
           // captured BeginFrame files or attempt telemetry to mix with the
           // screenshot result.
@@ -1207,6 +1252,7 @@ export async function renderChunk(
           sharedBoxes.fullSize();
           mkdirSync(framesDir, { recursive: true });
           capturePerfs.length = 0;
+          observedModes.reset();
           captureAttempts.length = 0;
           job.framesRendered = 0;
         },
@@ -1342,6 +1388,8 @@ export async function renderChunk(
       captureMode,
       perfPath,
     };
+  } catch (error) {
+    throw settleSetupRejectedCode(error, setupPassedEarlier);
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.

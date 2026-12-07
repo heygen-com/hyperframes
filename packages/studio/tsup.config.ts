@@ -7,6 +7,8 @@ export default defineConfig({
     index: "src/index.ts",
     ui: "src/ui.ts",
     player: "src/playerEntry.ts",
+    "timeline-model": "src/timelineModel.ts",
+    "captions-model": "src/captionsModel.ts",
     keys: "src/keys.ts",
     "styles/tailwind-preset": "src/styles/tailwind-preset.ts",
   },

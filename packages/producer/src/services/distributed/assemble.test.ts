@@ -42,7 +42,14 @@ import {
 import * as audioPadTrim from "../render/audioPadTrim.js";
 import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
-import { assemble, cfrEncodeArgs, cfrRateControlArgs } from "./assemble.js";
+import {
+  assemble,
+  assertChunksShareCaptureMode,
+  cfrEncodeArgs,
+  cfrRateControlArgs,
+} from "./assemble.js";
+import { assembleV2 } from "./planV2Execution.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import type { DistributedFormat } from "./shared.js";
 import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
@@ -325,8 +332,66 @@ function diskKb(path: string): number {
   return Number(spawnSync("du", ["-sk", path]).stdout.toString().split("\t")[0]);
 }
 
+describe("assertChunksShareCaptureMode", () => {
+  it("passes chunks that share a mode, ignoring chunks that reported none", () => {
+    expect(() =>
+      assertChunksShareCaptureMode(["beginframe", null, undefined, "beginframe"]),
+    ).not.toThrow();
+  });
+
+  it("refuses chunks captured in different modes", () => {
+    expect(() => assertChunksShareCaptureMode(["beginframe", "screenshot"])).toThrow(
+      MixedCaptureModesError,
+    );
+  });
+});
+
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
+
+  it("reports a cancel through the v2 entry point before it reads the plan", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("render cancelled"));
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4"], join(runRoot, "never.mp4"), {
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow("render cancelled");
+  });
+
+  it("refuses mixed chunk modes through the v2 entry point before it reads the plan", async () => {
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+  });
+
+  it("reports a cancel that came first, not the chunks' mixed modes", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("render cancelled"));
+    await expect(
+      assemble(
+        join(runRoot, "no-plan-here"),
+        ["a.mp4", "b.mp4"],
+        null,
+        join(runRoot, "never.mp4"),
+        {
+          chunkCaptureModes: ["beginframe", "screenshot"],
+          abortSignal: controller.signal,
+        },
+      ),
+    ).rejects.toThrow("render cancelled");
+  });
+
+  it("refuses chunks captured in different modes before it reads anything", async () => {
+    const missingPlanDir = join(runRoot, "no-plan-here");
+    await expect(
+      assemble(missingPlanDir, ["a.mp4", "b.mp4"], null, join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toThrow(MixedCaptureModesError);
+  });
 
   it.skipIf(NO_FFMPEG)(
     "a join cancelled while its stitched mp4 is staged publishes nothing and reports the cancel",
@@ -1333,7 +1398,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it("rejects when chunkPaths.length does not match chunks.json length", async () => {
+  it("rejects, as a chunk results mismatch, chunk paths that don't cover every planned chunk", async () => {
     const chunks: ChunkSliceJson[] = [
       { index: 0, startFrame: 0, endFrame: 5 },
       { index: 1, startFrame: 5, endFrame: 10 },
@@ -1346,7 +1411,8 @@ describe("assemble()", () => {
       caught = err;
     }
     expect(caught).toBeDefined();
-    expect((caught as Error).message).toContain("does not match");
+    expect((caught as Error).message).toBe("assemble got 1 chunks for a plan of 2");
+    expect((caught as Error).name).toBe("CHUNK_RESULTS_MISMATCH");
   });
 
   it("rejects a planDir missing plan.json", async () => {
