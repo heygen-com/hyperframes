@@ -247,33 +247,56 @@ function retargetCopiedScript(
   return result;
 }
 
-/** Each rule naming a renamed id gets a copy right after it (in the same @media) for just the selectors naming it. */
+/** `selector` without its `:not(...)` parts, whose ids exclude an element rather than name it. */
+function withoutNot(selector: string): string {
+  let out = "";
+  for (let i = 0; i < selector.length; i++) {
+    if (!selector.startsWith(":not(", i)) {
+      out += selector[i];
+      continue;
+    }
+    let depth = 0;
+    for (i += 4; i < selector.length; i++) {
+      if (selector[i] === "(") depth++;
+      else if (selector[i] === ")" && --depth === 0) break;
+    }
+  }
+  return out;
+}
+
+const namesAny = (selector: string, ids: ReadonlySet<string>) =>
+  selectorIdTokens(withoutNot(selector)).some((id) => ids.has(id));
+
+/** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
+ * the same @media) for just the selectors naming it. */
 function copyIdRules(
   document: Document,
   ids: ReadonlyMap<string, string>,
   rewritten: SplitDone["rewritten"],
 ) {
-  const oldIds = [...ids.keys()];
   const rename = idRenamer(ids);
+  const oldIds = new Set(ids.keys());
+  const newIds = new Set(ids.values());
   for (const styleEl of document.querySelectorAll("style")) {
     const css = styleEl.textContent ?? "";
-    if (!oldIds.some((id) => css.includes(id))) continue;
+    if (![...oldIds, ...newIds].some((id) => css.includes(id))) continue;
     let root: postcss.Root;
     try {
       root = parseCss(css);
     } catch {
       continue;
     }
+    const stale: postcss.Rule[] = [];
     const originals: postcss.Rule[] = [];
     root.walkRules((rule) => {
-      if (rule.selectors.some((s) => selectorIdTokens(s).some((id) => ids.has(id))))
-        originals.push(rule);
+      if (rule.selectors.length > 0 && rule.selectors.every((sel) => namesAny(sel, newIds)))
+        stale.push(rule);
+      else if (rule.selectors.some((sel) => namesAny(sel, oldIds))) originals.push(rule);
     });
-    if (originals.length === 0) continue;
+    if (stale.length === 0 && originals.length === 0) continue;
+    for (const rule of stale) rule.remove();
     for (const rule of originals) {
-      const naming = rule.selectors.filter((sel) =>
-        selectorIdTokens(sel).some((id) => ids.has(id)),
-      );
+      const naming = rule.selectors.filter((sel) => namesAny(sel, oldIds));
       rule.after(rule.clone({ selectors: naming.map(rename) }));
     }
     rewritten.push({ element: styleEl, before: css });
@@ -307,6 +330,44 @@ function renameCopy(
     twin.setAttribute("id", next);
   }
   return ids;
+}
+
+const ID_LIST_ATTRS = new Set([
+  "for",
+  "headers",
+  "list",
+  "form",
+  "aria-labelledby",
+  "aria-describedby",
+  "aria-controls",
+  "aria-owns",
+  "aria-activedescendant",
+  "aria-details",
+  "aria-errormessage",
+  "aria-flowto",
+]);
+
+/** References inside the copy to an element inside it (url(#g), href="#g", for, aria-*) follow its new id. */
+function pointAtCopy(twin: Element, ids: ReadonlyMap<string, string>): void {
+  for (const { name, value } of [...twin.attributes]) {
+    let next = value.replace(
+      /url\(\s*(["']?)#([^"')\s]+)\1\s*\)/g,
+      (all, quote: string, id: string) =>
+        ids.has(id) ? `url(${quote}#${ids.get(id)}${quote})` : all,
+    );
+    if (
+      (name === "href" || name === "xlink:href") &&
+      value.startsWith("#") &&
+      ids.has(value.slice(1))
+    )
+      next = `#${ids.get(value.slice(1))}`;
+    if (ID_LIST_ATTRS.has(name))
+      next = value
+        .split(/(\s+)/)
+        .map((part) => ids.get(part) ?? part)
+        .join("");
+    if (next !== value) twin.setAttribute(name, next);
+  }
 }
 
 /** An inline composition's copy defines a composition of its own; a mount of another one keeps its id. */
@@ -421,6 +482,7 @@ export function applySplit(
   const copy = el.cloneNode(true) as Element;
   const pairs = pairNodes(el, copy);
   const ids = renameCopy(document, pairs, newId);
+  if (ids.size > 0) for (const [, twin] of pairs) pointAtCopy(twin, ids);
   const composition = renameCopiedComposition(document, el, copy);
   for (const script of copy.querySelectorAll("script"))
     script.textContent = retargetCopiedScript(script.textContent ?? "", ids, composition);
