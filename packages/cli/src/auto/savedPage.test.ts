@@ -75,13 +75,26 @@ describe("the page Auto saves is judged as a browser reads it", () => {
       "<math><foreignObject><style><img src=x onerror=go()></style></foreignObject></math>",
     ],
     ["a CDATA section holding a comment end", "<![CDATA[ --><img src=x onerror=go()> ]]>"],
-    ["an end tag with a trailing slash", "<style>h1{}</style/><img src=x onerror=go()></style>"],
-    [
-      "a script end tag with a trailing slash",
-      "<script>1</script/><img src=x onerror=go()></script>",
-    ],
   ])("refuses %s", (_name, now) => {
     expect(() => saved(edited(now))).toThrow(Refused);
+  });
+
+  // Each fails without the fix: the old reader kept the end tag as text, so it saw one comment, not a new script.
+  it.each([
+    [
+      "a style end tag with a trailing slash",
+      "h1{ color:var(--accent) }",
+      "h1{ color:var(--accent) } /* </style/><script>go()</script> */",
+    ],
+    [
+      "a script end tag with a trailing slash",
+      "const hold = 1.2;",
+      "const hold = 1.2; // </script/><script>go()</script>",
+    ],
+  ])("refuses %s written into the page's own element", (_name, old, now) => {
+    expect(() =>
+      saved(compose({ ...card, template: applied(TEMPLATE, [{ old, new: now }]) }, clip).html),
+    ).toThrow(Refused);
   });
 
   it.each([
