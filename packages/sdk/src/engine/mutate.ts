@@ -37,7 +37,7 @@ import {
   setOwnText,
   getSiblingIndex,
   gsapScriptFor,
-  gsapScriptHolding,
+  gsapScriptWhere,
   querySelectorAllDeep,
   type GsapScriptSlot,
   getStyleSheet,
@@ -64,7 +64,10 @@ import { upsertCssRule } from "./cssWriter.js";
 import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
-import { parseGsapScriptAcornForWrite } from "@hyperframes/core/gsap-parser-acorn";
+import {
+  extractGsapLabels,
+  parseGsapScriptAcornForWrite,
+} from "@hyperframes/core/gsap-parser-acorn";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import {
   addAnimationToScript,
@@ -226,8 +229,21 @@ function applyGsapKeyframeOp(parsed: ParsedDocument, op: EditOp): MutationResult
   }
 }
 
+type ArcOp = Extract<
+  EditOp,
+  { type: "setArcPath" | "updateArcSegment" | "removeArcPath" | "unrollDynamicAnimations" }
+>;
+const ARC_OPS: ReadonlySet<EditOp["type"]> = new Set([
+  "setArcPath",
+  "updateArcSegment",
+  "removeArcPath",
+  "unrollDynamicAnimations",
+]);
+const isArcOp = (op: EditOp): op is ArcOp => ARC_OPS.has(op.type);
+
 function applyArcPathOp(parsed: ParsedDocument, op: EditOp): MutationResult | undefined {
-  const slot = "animationId" in op ? scriptHolding(parsed, op.animationId) : topLevelScript(parsed);
+  if (!isArcOp(op)) return undefined;
+  const slot = scriptHolding(parsed, op.animationId);
   const s = slot.text ?? "";
   switch (op.type) {
     case "setArcPath": {
@@ -1340,7 +1356,14 @@ const scriptOfSelector = (parsed: ParsedDocument, selector: string) =>
   gsapScriptFor(parsed.document, querySelectorAllDeep(parsed.document, selector)[0] ?? null);
 
 const scriptHolding = (parsed: ParsedDocument, animationId: string) =>
-  gsapScriptHolding(parsed.document, animationId);
+  gsapScriptWhere(parsed.document, (script) =>
+    Boolean(parseGsapScriptAcornForWrite(script)?.located.some((l) => l.id === animationId)),
+  );
+
+const scriptHoldingLabel = (parsed: ParsedDocument, name: string) =>
+  gsapScriptWhere(parsed.document, (script) =>
+    extractGsapLabels(script).some((l) => l.name === name),
+  );
 
 const topLevelScript = (parsed: ParsedDocument) => gsapScriptFor(parsed.document, null);
 
@@ -1720,7 +1743,7 @@ function handleAddLabel(parsed: ParsedDocument, name: string, position: number):
 }
 
 function handleRemoveLabel(parsed: ParsedDocument, name: string): MutationResult {
-  const slot = topLevelScript(parsed);
+  const slot = scriptHoldingLabel(parsed, name);
   const script = slot.text;
   if (!script) return EMPTY;
   const newScript = removeLabelFromScript(script, name);
@@ -1984,7 +2007,7 @@ export function validateOp(
     case "deleteAllForSelector":
       return gsapScriptMissing(scriptOfSelector(parsed, op.selector)) ?? CAN_OK;
     case "removeLabel":
-      return gsapScriptMissing(topLevelScript(parsed)) ?? CAN_OK;
+      return gsapScriptMissing(scriptHoldingLabel(parsed, op.name)) ?? CAN_OK;
     case "addWithKeyframes":
       return (
         gsapScriptMissing(scriptOfSelector(parsed, op.targetSelector)) ??

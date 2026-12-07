@@ -6,10 +6,7 @@
  */
 
 import { isFullHtmlDocument, parseHTMLContent } from "@hyperframes/core/compiler/html-document";
-import {
-  findTimelineScript,
-  parseGsapScriptAcornForWrite,
-} from "@hyperframes/core/gsap-parser-acorn";
+import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
 import { gsapScriptPath } from "./patches.js";
 import { findVariableDeclaration } from "./variableModel.js";
 import {
@@ -586,18 +583,17 @@ export function gsapScriptOfComposition(
   return slotFor(document, host === findRoot(document) ? null : host);
 }
 
-/** The script holding the animation `animationId`, else the top level's. */
-export function gsapScriptHolding(document: Document, animationId: string): GsapScriptSlot {
+/** The first composition's script that `holds` accepts, else the top level's. */
+export function gsapScriptWhere(
+  document: Document,
+  holds: (script: string) => boolean,
+): GsapScriptSlot {
   const scopes = new Set(
     findScriptElementsDeep(document).map((s) => compositionScopeOf(document, s)),
   );
   for (const scope of scopes) {
     const slot = slotFor(document, scope);
-    if (
-      slot.text &&
-      parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
-    )
-      return slot;
+    if (slot.text && holds(slot.text)) return slot;
   }
   return slotFor(document, null);
 }

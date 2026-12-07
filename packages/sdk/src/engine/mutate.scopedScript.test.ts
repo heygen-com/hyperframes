@@ -12,6 +12,7 @@ const HTML = `<div data-hf-id="hf-stage" data-composition-id="main" data-hf-root
     <div data-hf-id="hf-inner" data-start="0" data-duration="10"></div>
     <script>var stl = gsap.timeline({ paused: true });
 stl.to('[data-hf-id="hf-inner"]', { opacity: 1, duration: 1 }, 2);
+stl.addLabel("beat", 4);
 window.__timelines["scene"] = stl;</script>
   </div>
   <div data-hf-id="hf-top" data-start="10" data-duration="10" data-track-index="0"></div>
@@ -80,5 +81,14 @@ describe("an edit lands in the timeline of the composition it touches", () => {
   });
   it("names the top level's script as the document's script", () => {
     expect(buildDocument(HTML).gsapScript).toContain('__timelines["main"]');
+  });
+  it("removes a label from the scene timeline that holds it, and undo restores it", () => {
+    const parsed = parseMutable(HTML);
+    const before = scripts(parsed);
+    const result = applyOp(parsed, { type: "removeLabel", name: "beat" });
+    expect(scripts(parsed).scene).not.toContain('"beat"');
+    expect(result.forward[0]?.path).toBe("/script/gsap/scene");
+    applyPatchesToDocument(parsed, result.inverse);
+    expect(scripts(parsed)).toEqual(before);
   });
 });
