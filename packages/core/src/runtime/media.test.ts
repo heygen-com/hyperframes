@@ -93,6 +93,12 @@ describe("readElementPlaybackStart fallback", () => {
   });
 });
 
+// Seeks and starts in any test feed module-wide state the next test reads, in whatever order tests run.
+afterEach(() => {
+  resetSeekDispatchState();
+  resetVideoStartLatency();
+});
+
 describe("refreshRuntimeMediaCache", () => {
   afterEach(() => {
     document.body.innerHTML = "";
@@ -790,8 +796,6 @@ describe("syncRuntimeMedia", () => {
   });
 
   describe("video seek completion", () => {
-    afterEach(() => resetSeekDispatchState());
-
     function seekColdVideo(): RuntimeMediaClip {
       const clip = createMockClip({ start: 7.1, end: 18.24 });
       Object.defineProperty(clip.el, "seeking", { value: true, configurable: true });
@@ -2500,8 +2504,6 @@ describe("syncRuntimeMedia", () => {
     });
 
     describe("start latency", () => {
-      afterEach(() => resetVideoStartLatency());
-
       // Plays `clip` at `playAt`, then has its element `lag` s behind the playhead at `sampleAt`.
       const startWithLag = (
         clip: RuntimeMediaClip,
