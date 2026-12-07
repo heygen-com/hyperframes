@@ -404,8 +404,6 @@ function replaceImageWithVideo(input: {
     if (attr.name === "src") continue;
     video.setAttribute(attr.name, attr.value);
   }
-  // The prepared WebM already embodies the bound source; a runtime rebind
-  // to the raw GIF would undo the preparation.
   video.removeAttribute("data-var-src");
   video.setAttribute("id", input.id);
   video.setAttribute("src", input.outputSrc);

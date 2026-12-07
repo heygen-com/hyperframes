@@ -179,7 +179,6 @@ function hasGifMagic(header: Buffer): boolean {
   return magic === "GIF87a" || magic === "GIF89a";
 }
 
-/** First bytes of a local file, or undefined when it cannot be read. */
 function readFileHeader(path: string, length: number): Buffer | undefined {
   let fd: number | undefined;
   try {
@@ -193,7 +192,6 @@ function readFileHeader(path: string, length: number): Buffer | undefined {
   }
 }
 
-/** Whether a local file parses as an animated GIF. Unreadable files are not. */
 function isAnimatedGifFile(path: string): boolean {
   let bytes: Buffer;
   try {
@@ -204,12 +202,6 @@ function isAnimatedGifFile(path: string): boolean {
   return parseAnimatedGifMetadata(bytes)?.animated ?? false;
 }
 
-/**
- * Fingerprints of elements whose local file is a GIF that compile-time
- * preparation never saw: a GIF under a <video> is a prepared video rebound
- * to the raw GIF at runtime, and an animated GIF under an <img> was set
- * from a script after compile. Still GIFs under <img> stay valid images.
- */
 function unpreparedAnimatedGifFingerprints(byPath: Map<string, MediaReference[]>): string[] {
   const fingerprints: string[] = [];
   for (const [resolvedPath, pathReferences] of byPath) {
@@ -268,9 +260,6 @@ export async function preflightCompositionAssetMediaTypes(input: {
     byPath.set(resolvedPath, [...(byPath.get(resolvedPath) ?? []), reference]);
   }
 
-  // A GIF that only appeared once the page ran cannot be seek-synced, so
-  // refuse it here with an actionable error instead of letting the probe
-  // below report a cryptic mismatch or silently mistime it.
   const unpreparedGifFingerprints = unpreparedAnimatedGifFingerprints(byPath);
   if (unpreparedGifFingerprints.length > 0) {
     throw new UnpreparedAnimatedGifError(unpreparedGifFingerprints);
