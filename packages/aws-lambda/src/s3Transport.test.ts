@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication complexity
+// fallow-ignore-file complexity
 /**
  * Unit tests for the S3 URI parser + tar helpers. Real S3 network calls
  * are covered by the dispatch tests in `handler.test.ts` via a fake
