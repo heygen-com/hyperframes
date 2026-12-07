@@ -14,17 +14,24 @@ export type TransitionPreset =
   | "transitions-blur"
   | "cinematic-zoom";
 
-/** The look each clip passes through at the seam: the outgoing clip tweens to it, the incoming one from it. */
-const PRESETS: Record<TransitionPreset, Record<string, number | string>> = {
-  "fade-through": { opacity: 0 },
-  "flash-through-white": { filter: "brightness(4)" },
-  "transitions-blur": { filter: "blur(16px)" },
-  "cinematic-zoom": { scale: 1.25 },
+/** The look each clip passes through at the seam (the outgoing clip tweens to it, the incoming one from it), and the
+ * value of its property that changes nothing. */
+const PRESETS: Record<
+  TransitionPreset,
+  { property: string; look: number | string; identity: number | string }
+> = {
+  "fade-through": { property: "opacity", look: 0, identity: 1 },
+  "flash-through-white": { property: "filter", look: "brightness(4)", identity: "brightness(1)" },
+  "transitions-blur": { property: "filter", look: "blur(16px)", identity: "blur(0px)" },
+  "cinematic-zoom": { property: "scale", look: 1.25, identity: 1 },
 };
 
-/** A filter that changes nothing, set where a filter preset's half begins on a clip with no filter of its own: GSAP
- * reads no filter as zero, so the half would otherwise pass through black. */
-const NEUTRAL_FILTER = `__raw:(_, el) => { const own = gsap.getProperty(el, "filter"); return typeof own === "string" && own !== "" && own !== "none" ? own : "brightness(1)"; }`;
+/** A clip's resting value: its own, when GSAP reads one of the property's kind, else the identity. GSAP reads a clip
+ * with no filter as the number 0, which a tween would pass through as black. */
+function restingValue({ property, identity }: (typeof PRESETS)[TransitionPreset]): string {
+  const [p, i] = [JSON.stringify(property), JSON.stringify(identity)];
+  return `__raw:(_, el) => { const own = gsap.getProperty(el, ${p}); return typeof own === typeof ${i} && own !== "" && own !== "none" ? own : ${i}; }`;
+}
 
 export const TRANSITION_PRESETS = Object.keys(PRESETS) as TransitionPreset[];
 
@@ -81,28 +88,24 @@ export function scriptWithTransition(
 ): string {
   const label = transitionLabel(ends.from, ends.to, preset);
   const half = seam.length / 2;
-  // `to` and `from` start and end on the clip's own look, so the clip keeps it away from the seam; the incoming `from`
-  // waits for its half, so it reads a look earlier tweens set.
+  // Each clip rests on its resting value from time 0, never rewound past; a look set later still wins. Its half tweens
+  // between that and the preset's look; the incoming `from` waits for its half, to read a look set earlier.
   const id = `__raw:${JSON.stringify(label)}`;
-  const neutral = "filter" in PRESETS[preset];
+  const { property, look } = PRESETS[preset];
   const steps = (targetSelector: string, method: "to" | "from", position: number) => [
-    ...(neutral
-      ? [
-          {
-            targetSelector,
-            method: "set" as const,
-            position,
-            properties: { filter: NEUTRAL_FILTER },
-            extras: { id },
-          },
-        ]
-      : []),
+    {
+      targetSelector,
+      method: "set" as const,
+      position: 0,
+      properties: { [property]: restingValue(PRESETS[preset]) },
+      extras: { id },
+    },
     {
       targetSelector,
       method,
       position,
       duration: half,
-      properties: PRESETS[preset],
+      properties: { [property]: look },
       extras: { id, ...(method === "from" && { immediateRender: "__raw:false" }) },
     },
   ];

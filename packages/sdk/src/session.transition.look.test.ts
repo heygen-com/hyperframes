@@ -57,6 +57,27 @@ window.__timelines = { t: tl };</script>
 const brightness = (filter: string) => Number(/brightness\(([\d.]+)\)/.exec(filter)?.[1] ?? 1);
 
 describe("a transition preset changes the clips only around the seam", () => {
+  it.each(TRANSITION_PRESETS)(
+    "%s leaves two clips with no look of their own unchanged away from the seam",
+    async (preset) => {
+      const comp = await openComposition(PLAIN_HTML);
+      comp.setTransition("hf-a", "hf-b", preset);
+      const neutral = (look: { opacity: string; filter: string; scale: boolean }) => ({
+        opacity: look.opacity === "" ? "1" : look.opacity,
+        filter: ["", "none", "brightness(1)", "blur(0px)"].includes(look.filter)
+          ? "neutral"
+          : look.filter,
+        scale: look.scale,
+      });
+      const plain = { opacity: "1", filter: "neutral", scale: false };
+      for (const { at, a, b } of looksAt(comp.serialize(), [1.5, 5, 1.5])) {
+        if (at < 3) expect(neutral(a), `outgoing at ${at}s`).toEqual(plain);
+        else expect(neutral(b), `incoming at ${at}s`).toEqual(plain);
+      }
+      comp.dispose();
+    },
+  );
+
   it("flash-through-white brightens a clip with no filter of its own, never darkens it", async () => {
     const comp = await openComposition(PLAIN_HTML);
     comp.setTransition("hf-a", "hf-b", "flash-through-white");
