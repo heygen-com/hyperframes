@@ -43,4 +43,12 @@ tl.to("#t", { y: 20, duration: 1 }, "+=0.2");`);
     expect(script).not.toContain('"#t-split", { y: 20');
     expect(skippedSelectors).toEqual(["#t (a tween that could not be copied)"]);
   });
+  it("copies a tween without its callbacks, so each runs once", () => {
+    const { script } = split(`var tl = gsap.timeline({ paused: true });
+tl.to("#t", { x: 100, duration: 1, onComplete: done, onStartParams: [1], ease: "none" }, 3);`);
+    expect(script).toContain(
+      'tl.to("#t", { x: 100, duration: 1, onComplete: done, onStartParams: [1], ease: "none" }, 3)',
+    );
+    expect(script).toContain('tl.to("#t-split", { x: 100, duration: 1, ease: "none" }, 3)');
+  });
 });

@@ -126,7 +126,9 @@ function shiftTracks(document: Document, tracks: Set<number>, from: number, by: 
     const start = numberAttr(el, "data-start");
     if (start === null || start < from - EPSILON) continue;
     el.setAttribute("data-start", String(round3(start + by)));
+    const hfId = el.getAttribute("data-hf-id");
     if (el.id) moved.push(`#${el.id}`);
+    else if (hfId) moved.push(`[data-hf-id="${hfId}"]`);
   }
   shiftTweens(document, moved, by);
 }

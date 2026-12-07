@@ -514,8 +514,11 @@ function applyRetime(
   retime: ClipTweenRetime,
 ): { position: boolean; duration: boolean } {
   if (retime.kind === "shift") {
-    if (!hasExplicitTime(animation)) return { position: false, duration: false };
-    animation.position = shiftedPosition(animation.position, retime.delta);
+    const shifted = hasExplicitTime(animation)
+      ? shiftedPosition(animation.position, retime.delta)
+      : shiftedLabelPosition(animation.position, retime.delta);
+    if (shifted === null) return { position: false, duration: false };
+    animation.position = shifted;
     return { position: true, duration: false };
   }
   const touched = { position: false, duration: false };
@@ -562,7 +565,7 @@ export function retimeClipTweensInScript(
       duration ||= touched.duration;
       if (before[0] !== animation.position || before[1] !== animation.duration) changed[i] = true;
     });
-    if (position) overwritePosition(ms, entry.call, animation.position as number);
+    if (position) overwritePosition(ms, entry.call, animation.position as number | string);
     if (duration) upsertProp(ms, entry.call.varsArg, "duration", animation.duration);
     wrote ||= position || duration;
   }
@@ -576,6 +579,7 @@ export function copyAnimationsInScript(
   fromSelector: string,
   toSelector: string,
   delta: number,
+  { callbacks = true }: { callbacks?: boolean } = {},
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
@@ -585,7 +589,7 @@ export function copyAnimationsInScript(
   const tweens: string[] = [];
   for (const { animation, call } of parsed.located) {
     if (animation.targetSelector !== fromSelector || !copyable(call)) continue;
-    const args = [target, ...argumentText(call, script)];
+    const args = [target, ...argumentText(call, script, callbacks)];
     const statement = findEnclosingExpressionStatement(call.ancestors);
     if (call.global && statement && inBlock(call, statement)) {
       ms.appendLeft(
@@ -617,12 +621,27 @@ function inBlock(call: TweenCallInfo, statement: Node): boolean {
   return Array.isArray(call.ancestors[call.ancestors.indexOf(statement) - 1]?.body);
 }
 
-/** The call's own text for every argument but its target and position. */
-function argumentText(call: TweenCallInfo, script: string): string[] {
+/** The call's own text for every argument but its target and position; without `callbacks`, its vars drop them. */
+function argumentText(call: TweenCallInfo, script: string, callbacks = true): string[] {
   return call.node.arguments
     .slice(1)
     .filter((arg: Node) => arg !== call.positionArg)
-    .map((arg: Node) => script.slice(arg.start, arg.end));
+    .map((arg: Node) =>
+      callbacks || arg.type !== "ObjectExpression"
+        ? script.slice(arg.start, arg.end)
+        : varsWithoutCallbacks(arg, script),
+    );
+}
+
+const CALLBACK_KEY = /^(on[A-Z]\w*|callbackScope)$/;
+
+function varsWithoutCallbacks(vars: Node, script: string): string {
+  const kept = vars.properties.filter(
+    (prop: Node) =>
+      prop.type !== "Property" || !CALLBACK_KEY.test(prop.key?.name ?? prop.key?.value ?? ""),
+  );
+  if (kept.length === vars.properties.length) return script.slice(vars.start, vars.end);
+  return `{ ${kept.map((prop: Node) => script.slice(prop.start, prop.end)).join(", ")} }`;
 }
 
 function indentAt(script: string, at: number): string {
@@ -651,6 +670,20 @@ function copiedPosition(call: TweenCallInfo, script: string, delta: number): str
   if (typeof value === "number") return valueToCode(shiftedPosition(value, delta));
   if (delta !== 0 || typeof value !== "string" || /^\s*([<>]|[+-]=)/.test(value)) return null;
   return script.slice(call.positionArg!.start, call.positionArg!.end);
+}
+
+/** A position at a label ("end", "end-=1") moved by `delta` as a new offset from the same label. One relative to the
+ *  tween before it ("+=1", "<") is not the clip's own time, so it stays. */
+function shiftedLabelPosition(position: unknown, delta: number): string | null {
+  const match =
+    typeof position === "string"
+      ? /^([^<>+\-=\s][^+=]*?)(?:([+-])=([\d.]+))?$/.exec(position)
+      : null;
+  if (!match) return null;
+  const [, label, sign, amount] = match;
+  const offset = Math.round(((sign === "-" ? -1 : 1) * Number(amount ?? 0) + delta) * 1000) / 1000;
+  if (offset === 0) return label!;
+  return offset > 0 ? `${label}+=${offset}` : `${label}-=${-offset}`;
 }
 
 function shiftedPosition(position: number, delta: number): number {
@@ -2570,23 +2603,6 @@ export function removeArcPathFromScript(script: string, animationId: string): st
 
 // ── splitAnimationsInScript helpers ──────────────────────────────────────────
 
-/** Overwrite the selector (first arg) of a tween call. */
-function updateAnimationSelectorInScript(
-  script: string,
-  animationId: string,
-  newSelector: string,
-): string {
-  const parsed = parseGsapScriptAcornForWrite(script);
-  if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
-  if (!target) return script;
-  const selectorArg = target.call.node.arguments?.[0];
-  if (!selectorArg) return script;
-  const ms = new MagicString(script);
-  ms.overwrite(selectorArg.start, selectorArg.end, scriptJson(newSelector));
-  return ms.toString();
-}
-
 /**
  * Insert a `tl.set()` call immediately after the timeline declaration
  * (before existing tweens) to establish inherited state on a new element.
@@ -2755,7 +2771,7 @@ export function splitAnimationsInScript(
 
   let result = script;
   for (const [selector, next] of groups) {
-    result = splitSelectorTweens(result, selector, next, opts.splitTime, skippedSelectors);
+    result = splitSelectorTweens(result, selector, next, skippedSelectors);
   }
   return { script: result, skippedSelectors };
 }
@@ -2765,27 +2781,19 @@ const tweensOn = (script: string, selector: string) =>
     (l) => l.animation.targetSelector === selector,
   );
 
-/** The right half replays its clip's timeline exactly: a tween that starts at or after the cut moves to it, and every
- *  other one is copied to it with the same timing, which plays hidden until the right half's window opens. */
+/** The right half replays its clip's timeline exactly: every tween is copied to it with the same timing, which plays
+ *  hidden outside its window, and the left half keeps its own. A copy runs no callbacks, so each runs once. */
 function splitSelectorTweens(
   script: string,
   originalSelector: string,
   newSelector: string,
-  splitTime: number,
   skippedSelectors: string[],
 ): string {
-  const tweens = tweensOn(script, originalSelector);
-  const after = tweens.filter(
-    (l) => typeof l.animation.position === "number" && l.animation.position >= splitTime,
-  );
-  let result = script;
-  // In reverse, so moving one can't shift the count-based ids of the ones not yet moved.
-  for (const { id } of [...after].reverse())
-    result = updateAnimationSelectorInScript(result, id, newSelector);
-  const kept = tweens.length - after.length;
-  const before = tweensOn(result, newSelector).length;
-  result = copyAnimationsInScript(result, originalSelector, newSelector, 0);
-  if (tweensOn(result, newSelector).length - before < kept)
+  const before = tweensOn(script, newSelector).length;
+  const result = copyAnimationsInScript(script, originalSelector, newSelector, 0, {
+    callbacks: false,
+  });
+  if (tweensOn(result, newSelector).length - before < tweensOn(script, originalSelector).length)
     skippedSelectors.push(`${originalSelector} (a tween that could not be copied)`);
   return result;
 }
