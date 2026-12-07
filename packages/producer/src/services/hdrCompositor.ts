@@ -20,6 +20,7 @@ import {
   type HdrTransfer,
   type ElementStackingInfo,
   type HfTransitionMeta,
+  type AlphaPlane,
   TRANSITIONS,
   captureAlphaPng,
   applyDomLayerMask,
@@ -243,6 +244,7 @@ export async function blitHdrVideoLayer(
   sourceTransfer?: HdrTransfer,
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
+  alpha?: AlphaPlane,
 ): Promise<void> {
   const frameSource = hdrVideoFrameSources.get(el.id);
   const startTime = hdrStartTimes.get(el.id);
@@ -279,6 +281,7 @@ export async function blitHdrVideoLayer(
       sourceTransfer,
       targetTransfer,
       hdrPerf,
+      alpha,
     );
   } finally {
     lease.release();
@@ -297,6 +300,7 @@ function blitScratchFrameWithoutYielding(
   sourceTransfer: HdrTransfer | undefined,
   targetTransfer: HdrTransfer | undefined,
   hdrPerf: HdrPerfCollector | undefined,
+  alpha: AlphaPlane | undefined,
 ): void {
   try {
     const bytesRead = timeHdrPhase(hdrPerf, "hdrVideoReadDecodeMs", () =>
@@ -370,6 +374,7 @@ function blitScratchFrameWithoutYielding(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else if (clipped) {
         const croppedBuf = cropRgb48le(hdrRgb, srcW, srcH, blitSrcX, blitSrcY, blitW, blitH);
@@ -384,6 +389,7 @@ function blitScratchFrameWithoutYielding(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else {
         blitRgb48leRegion(
@@ -397,6 +403,7 @@ function blitScratchFrameWithoutYielding(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       }
     });
@@ -440,6 +447,7 @@ export function blitHdrImageLayer(
   sourceTransfer?: HdrTransfer,
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
+  alpha?: AlphaPlane,
 ): void {
   const buf = hdrImageBuffers.get(el.id);
   if (!buf || el.opacity <= 0) {
@@ -479,6 +487,7 @@ export function blitHdrImageLayer(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else {
         blitRgb48leRegion(
@@ -492,6 +501,7 @@ export function blitHdrImageLayer(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       }
     });
@@ -599,6 +609,7 @@ export async function compositeHdrFrame(
   fullStacking: ElementStackingInfo[],
   elementFilter?: Set<string>,
   debugFrameIndex: number = -1,
+  alpha?: AlphaPlane,
 ): Promise<void> {
   const {
     log,
@@ -673,6 +684,7 @@ export async function compositeHdrFrame(
           imageTransfers.get(layer.element.id),
           hdrTargetTransfer,
           hdrPerf,
+          alpha,
         );
       } else {
         await blitHdrVideoLayer(
@@ -688,6 +700,7 @@ export async function compositeHdrFrame(
           videoTransfers.get(layer.element.id),
           hdrTargetTransfer,
           hdrPerf,
+          alpha,
         );
       }
       if (shouldLog) {
@@ -795,7 +808,7 @@ export async function compositeHdrFrame(
         const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
         const alphaPixels = shouldLog ? countNonZeroAlpha(domRgba) : 0;
         timeHdrPhase(hdrPerf, "domBlitMs", () =>
-          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer),
+          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha),
         );
         if (shouldLog && debugDumpDir) {
           const after = countNonZeroRgb48(canvas);
