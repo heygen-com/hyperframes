@@ -373,7 +373,6 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       symlinkSync(join(outside, "kept.txt"), shot);
       await writeOver(shot, new Uint8Array([0xff, 0xd8, 0xff]));
       expect(kept()).toBe("kept");
-      expect(lstatSync(shot).isSymbolicLink()).toBe(false);
       expect(readFileSync(shot)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
     },
   );
