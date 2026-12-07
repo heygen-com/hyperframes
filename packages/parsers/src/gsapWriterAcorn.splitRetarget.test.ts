@@ -26,16 +26,21 @@ describe("splitting tweens on a clip's children", () => {
     expect(script).toContain('tl.to("#t-split .w", { y: 20, duration: 0.5 }, 3)');
   });
 
-  it("cuts a child's tween across the cut in two, the second half on the right half", () => {
+  it("copies a child's tween across the cut to the right half with its own timing", () => {
     const { script, skippedSelectors } = split(SCRIPT);
-    expect(script).toContain('tl.to("#t .w", { duration: 1, x: 25 }, 1)');
-    expect(script).toMatch(
-      /tl\.fromTo\("#t-split \.w", \{ x: 25 \}, \{ x: 50, duration: 1 \}, 2\)/,
-    );
+    expect(script).toContain('tl.to("#t .w", { x: 50, duration: 2 }, 1)');
+    expect(script).toContain('tl.to("#t-split .w", { x: 50, duration: 2 }, 1)');
     expect(skippedSelectors).toEqual([]);
   });
 
   it("leaves tweens on other clips alone", () => {
     expect(split(SCRIPT).script).toContain('tl.to("#other", { x: 1, duration: 1 }, 3)');
+  });
+  it("reports a tween placed after the one before it, which a copy would move", () => {
+    const { script, skippedSelectors } = split(`var tl = gsap.timeline({ paused: true });
+tl.to("#t", { x: 100, duration: 1 }, 0);
+tl.to("#t", { y: 20, duration: 1 }, "+=0.2");`);
+    expect(script).not.toContain('"#t-split", { y: 20');
+    expect(skippedSelectors).toEqual(["#t (a tween that could not be copied)"]);
   });
 });

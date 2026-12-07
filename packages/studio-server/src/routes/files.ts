@@ -1953,7 +1953,6 @@ async function executeGsapMutationRecast(
     addMotionPathToScript,
     removeArcPathFromScript,
     addAnimationWithKeyframesToScript,
-    splitAnimationsInScript,
     splitIntoPropertyGroups,
     dedupePositionWritesInScript,
   } = parser;

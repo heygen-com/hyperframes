@@ -125,4 +125,41 @@ window.__timelines = { stage: tl };</script>`),
     );
     expect(doc.querySelector("style")!.textContent).toContain("#a-split { color: red; }");
   });
+  it("leaves a rule that only excludes the clip with :not() alone", () => {
+    split(
+      stage(`<style>.x:not(#a) { color: red; }</style>
+<div id="a" class="x" data-hf-id="hf-a" data-start="0" data-duration="4">A</div>`),
+      "hf-a",
+      2,
+    );
+    expect(doc.querySelector("style")!.textContent).not.toContain("#a-split");
+  });
+
+  it("drops a rule an earlier piece left for the new id, so the copied one applies", () => {
+    split(
+      stage(`<style>#a-split { color: blue; } #a { color: red; }</style>
+<div id="a" data-hf-id="hf-a" data-start="0" data-duration="4">A</div>`),
+      "hf-a",
+      2,
+    );
+    const css = doc.querySelector("style")!.textContent!.replace(/\s+/g, " ");
+    expect(css).not.toContain("color: blue");
+    expect(css).toContain("#a-split { color: red; }");
+  });
+  it("points references inside the copy at the copy's own elements", () => {
+    split(
+      stage(`<div id="a" data-hf-id="hf-a" data-start="0" data-duration="4">
+<svg><defs><linearGradient id="g"></linearGradient></defs><rect fill="url(#g)"></rect><use href="#g"></use>
+<use href="#elsewhere"></use></svg><label for="f">x</label><input id="f" aria-describedby="f hint"></div>`),
+      "hf-a",
+      2,
+    );
+    const copy = doc.querySelector("#a-split")!;
+    expect(copy.querySelector("rect")!.getAttribute("fill")).toBe("url(#g-split)");
+    expect(copy.querySelector("use")!.getAttribute("href")).toBe("#g-split");
+    expect(copy.querySelectorAll("use")[1]!.getAttribute("href")).toBe("#elsewhere");
+    expect(copy.querySelector("label")!.getAttribute("for")).toBe("f-split");
+    expect(copy.querySelector("input")!.getAttribute("aria-describedby")).toBe("f-split hint");
+    expect(doc.querySelector("#a rect")!.getAttribute("fill")).toBe("url(#g)");
+  });
 });

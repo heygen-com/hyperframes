@@ -3,6 +3,7 @@ import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import { resolveRateSpec, sourceTimeAt } from "@hyperframes/core/speed-ramp";
 import { MEDIA_LINK_ATTR as LINK_ATTR, relinkSplitHalves } from "@hyperframes/core/media-link";
+import { clipQueryRoot, retimeClipTweensInScript } from "@hyperframes/parsers/gsap-writer-acorn";
 import { mediaInputArgs } from "./mediaExtensions.js";
 import {
   findTargetElement,
@@ -118,12 +119,30 @@ function spans(el: Element, time: number): boolean {
   return time > start + EPSILON && time < start + duration - EPSILON;
 }
 
+/** Pushes every clip on `tracks` from `from` on later by `by`, its tweens with it. */
 function shiftTracks(document: Document, tracks: Set<number>, from: number, by: number): void {
+  const moved: string[] = [];
   for (const el of document.querySelectorAll("[data-start]")) {
     if (el.hasAttribute("data-composition-id") || !tracks.has(trackOf(el))) continue;
     const start = numberAttr(el, "data-start");
     if (start === null || start < from - EPSILON) continue;
     el.setAttribute("data-start", String(round3(start + by)));
+    if (el.id) moved.push(`#${el.id}`);
+  }
+  shiftTweens(document, moved, by);
+}
+
+function shiftTweens(document: Document, clipSelectors: string[], by: number): void {
+  if (clipSelectors.length === 0) return;
+  const shifts = clipSelectors.map((targetSelector) => ({
+    kind: "shift" as const,
+    targetSelector,
+    delta: by,
+  }));
+  for (const script of document.querySelectorAll("script:not([src])")) {
+    const text = script.textContent ?? "";
+    const { script: next } = retimeClipTweensInScript(text, shifts, clipQueryRoot(script));
+    if (next !== text) script.textContent = next;
   }
 }
 
