@@ -2,6 +2,7 @@
 // layer over the whole clip and off the effects that fill the frame with words.
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { type JsonObject, numberText, objectOf, round } from "./json.js";
+import { fontFormat } from "./brand.js";
 import type { Style } from "./plan.js";
 import { shown, type Word } from "./words.js";
 
@@ -158,7 +159,7 @@ export const facesIn = (template: string, style: Style): string =>
     style.faces
       .map(
         ([family, weight, kind, file]) =>
-          `@font-face { font-family: "${family}"; font-style: ${kind}; font-weight: ${weight}; src: url("fonts/${file}") format("woff2"); font-display: block; }`,
+          `@font-face { font-family: "${family}"; font-style: ${kind}; font-weight: ${weight}; src: url("fonts/${file}") format("${fontFormat(file)}"); font-display: block; }`,
       )
       .join("\n    "),
   );

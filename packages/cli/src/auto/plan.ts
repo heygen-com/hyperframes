@@ -3,18 +3,22 @@
 // is refused with the reason, for the plan to be asked again.
 import { isObject, type Json, type JsonObject, listOf, numberText, objectOf } from "./json.js";
 import { findLast } from "./json.js";
+import { effectsCounted, mostFor, worthIn } from "./count.js";
 import { onGrid } from "./grid.js";
+import { nextPicks } from "./nextPick.js";
+import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
+import { ridesFingers } from "./said.js";
+import { cutInside } from "./shots.js";
 import type { Word } from "./words.js";
 
 const KEY_WORDS = 3;
 const KEY_SHARE = 0.3;
 const PAUSE = 0.5;
-export const A_MINUTE = [6, 8] as const;
-export const EMPTY_SECONDS = 10;
-const EMPTY_MOST = 15;
+export const EMPTY_SECONDS = 5;
+const EMPTY_MOST = 8;
 const OPENS_BY = 1.5;
-export const AGAIN_SECONDS = 60;
+export const AGAIN_SECONDS = 30;
 export const TAKEOVER_SHARE = 0.35;
 
 export interface Style {
@@ -53,14 +57,12 @@ export function stylesFrom(given: Json): Style[] {
     }));
 }
 
-export const mostFor = (seconds: number): number =>
-  Math.max(1, Math.round((A_MINUTE[1] * seconds) / 60));
-
-export const planText = (styles: Style[]): string =>
+export const planText = (styles: Style[], own?: string): string =>
   [
-    `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5}, ...]}, seconds of the clip; "series" first names them all, or is [].`,
+    `auto-plan.json is {"style": "<id>", "key": [[12, 13], [20, 20]], "series": ["days"], "placements": [{"effect": "<id>", "start": 5.6, "end": 9.0, "series": "days"}, {"effect": "<id>", "start": 11.0, "end": 13.5, "point": true}, ...]}, seconds of the clip; "series" first names them all, or is []. "point": true marks the two or three placements on the lines the video is most about.`,
     `First read the whole of it and see its parts: the hook, each claim, each list, each number, the last line. Then:`,
-    `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
+    own ??
+      `"style" is one for the whole video, from what it is about and what the clip looks like (never one whose accent is the colour of the clothes or the room behind the captions). Its captions run under every word by themselves and its colours and fonts go on every effect:\n${styles.map((s) => `- ${s.id} (accent ${s.colours.accent}): ${s.look}`).join("\n")}`,
     `"key" names the words the captions make big, by the number of the first and the last (1 to ${KEY_WORDS} words said without a pause): the number, the name, the turn, what the sentence is about. About one in seven words, never more than ${Math.round(KEY_SHARE * 100)} of 100, and none in the seconds of a title or a takeover, which the captions leave alone.`,
     `"series" is the first thing to look for: a place the talk comes back to the same kind of thing (day one, week two, week three; step one, two and three said as sentences of their own; a number, then another number). Give all of one series one name and the same effect, each on its own seconds, so they look alike: the viewer sees it is the same thing again. A series may carry two to four effects and its effect is one that can hold each of its words. A list said in one breath is one effect that shows it all, not a series. Only when the talk never comes back to the same kind of thing does the plan have none.`,
   ].join("\n\n");
@@ -78,6 +80,7 @@ export interface Rules {
   /** Whether an effect that rides raised fingers has none up in these seconds. */
   fingers: (effect: Effect, from: number, to: number) => boolean;
   shots: number[];
+  moments?: Moment[];
 }
 
 const isInt = (v: unknown): v is number => Number.isInteger(v);
@@ -107,7 +110,8 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
   }
   let rows: JsonObject[] = [];
   const placements = listOf(given.placements).filter(isObject);
-  for (const one of [...placements].sort((a, b) => Number(a.start) - Number(b.start))) {
+  const sorted = [...placements].sort((a, b) => Number(a.start) - Number(b.start));
+  for (const [k, one] of sorted.entries()) {
     const effect = allowed.get(String(one.effect));
     const drop = (why: string) =>
       said.push(`${String(one.effect)} at ${String(one.start)} s dropped: ${why}`);
@@ -132,24 +136,36 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
       rows,
       (each) => each.effect === one.effect && !(one.series && each.series === one.series),
     );
-    if (same && start - Number(same.end) < again) drop(`again within ${again} s`);
-    else if (fingers(effect, start, end)) drop("no finger is held up");
-    else {
+    const why =
+      same && start - Number(same.end) < again
+        ? `again within ${again} s`
+        : fingers(effect, start, end)
+          ? "no finger is held up"
+          : null;
+    if (!why) {
       const from = onGrid(start);
       rows.push({ ...one, start: from, end: onGrid(from + end - start) });
+      continue;
     }
+    const free = { start: Number(before?.end ?? 0), end: Number(sorted[k + 1]?.start ?? closes) };
+    const [instead] = nextPicks({ start, end }, free, rules.moments ?? [], allowed, (row, e) => {
+      const [from, to] = [Number(row.start), Number(row.end)];
+      const twice = rows.some(
+        (r) => r.effect === row.effect && Math.abs(Number(r.start) - from) < again,
+      );
+      return (
+        row.effect !== one.effect &&
+        !twice &&
+        to <= closes + 1e-3 &&
+        cutInside(shots, from, to) === undefined &&
+        !ridesFingers(e) &&
+        !isKind(e.id, TAKEOVERS)
+      );
+    });
+    drop(instead ? `${why}; ${String(instead.effect)} in its place` : why);
+    if (instead) rows.push({ ...instead, ...(one.point === true ? { point: true } : {}) });
   }
-  // One too many: the one closest to its neighbours goes, a series whole stays.
-  while (rows.length > most) {
-    const room = (k: number) =>
-      Number(rows[k]!.start) -
-      Number(rows[k - 1]?.end ?? -9) +
-      (Number(rows[k + 1]?.start ?? seconds + 9) - Number(rows[k]!.end));
-    const free = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1 && !rows[k]!.series);
-    if (!free.length) break;
-    const [gone] = rows.splice(free.sort((a, b) => room(a) - room(b))[0]!, 1);
-    said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
-  }
+  rows = fewest(rows, most, seconds, said, undefined, worthIn(allowed));
   const count = (name: Json) => rows.filter((r) => r.series === name).length;
   rows = rows.map(({ series, ...row }) => (series && count(series) > 1 ? { ...row, series } : row));
   return {
@@ -166,6 +182,41 @@ export function mended(given: JsonObject, rules: Rules): { given: JsonObject; sa
     said,
   };
 }
+
+/** At most `most` rows: no stretch left empty, code's additions before the plan's picks, then the least worth. */
+export function fewest(
+  given: JsonObject[],
+  most: number,
+  seconds: number,
+  said: string[],
+  picked: Set<string> = new Set(given.map((r) => String(r.effect))),
+  worth: (row: JsonObject) => number = () => 0,
+): JsonObject[] {
+  const rows = [...given];
+  while (effectsCounted(rows) > most) {
+    const room = (k: number) =>
+      Number(rows[k]!.start) -
+      Number(rows[k - 1]?.end ?? -9) +
+      (Number(rows[k + 1]?.start ?? seconds + 9) - Number(rows[k]!.end));
+    const inside = rows.map((_, k) => k).filter((k) => k && k < rows.length - 1);
+    const loose = inside.filter((k) => !rows[k]!.series);
+    const free = loose.length ? loose : inside.length ? inside : rows.map((_, k) => k);
+    const closed = free.filter((k) => !emptied(spansWithout(rows, k), seconds, EMPTY_SECONDS));
+    const pool = closed.length ? closed : free;
+    const added = pool.filter((k) => !picked.has(String(rows[k]!.effect)));
+    const [gone] = rows.splice(
+      (added.length ? added : pool).sort(
+        (a, b) => worth(rows[a]!) - worth(rows[b]!) || room(a) - room(b),
+      )[0]!,
+      1,
+    );
+    said.push(`${String(gone!.effect)} at ${String(gone!.start)} s dropped: too many`);
+  }
+  return rows;
+}
+
+const spansWithout = (rows: JsonObject[], k: number) =>
+  rows.filter((_, j) => j !== k).map((r) => ({ start: Number(r.start), end: Number(r.end) }));
 
 export interface Placed {
   id: string;
@@ -192,15 +243,34 @@ export function emptied(
   return widest[1] - widest[0] > most ? widest : null;
 }
 
+export function holesIn(
+  made: { start: number; end: number }[],
+  seconds: number,
+): [number, number][] {
+  const sorted = [...made].sort((a, b) => a.start - b.start);
+  const first = sorted[0]?.start ?? seconds;
+  const ends = [0, ...sorted.map((p) => p.end)];
+  const gaps = ends
+    .map((from, k): [number, number] => [from, sorted[k]?.start ?? seconds])
+    .filter(([from, to]) => to - from > EMPTY_SECONDS && (from > 0 || first <= OPENS_BY));
+  return [...(first > OPENS_BY ? [[0, first] as [number, number]] : []), ...gaps];
+}
+
 export const cutOutOf = <T extends { effect: Effect }>(made: T[]): T[] =>
   made.filter((p) => p.effect.slots.includes("main_matte"));
 
 /** What is wrong with the clip's picks together: too many, overlaps, the same again, empty stretches, the mix. */
-export function mixed(made: Placed[], seconds: number): string[] {
+export function mixed(
+  made: Placed[],
+  seconds: number,
+  fillable: (hole: [number, number]) => boolean = () => true,
+): string[] {
   const wrong: string[] = [];
   const most = mostFor(seconds);
-  if (made.length > most)
-    wrong.push(`a clip of ${seconds} s takes at most ${most} effects; ${made.length} were given`);
+  if (effectsCounted(made) > most)
+    wrong.push(
+      `a clip of ${seconds} s takes at most ${most} effects, a series counting as one; ${effectsCounted(made)} were given`,
+    );
   made.forEach((each, k) => {
     const before = made[k - 1];
     if (before && each.start < before.end - 1e-3)
@@ -209,30 +279,20 @@ export function mixed(made: Placed[], seconds: number): string[] {
       made.slice(0, k),
       (one) => one.effect === each.effect && !(each.series && one.series === each.series),
     );
-    if (same && each.start - same.end < AGAIN_SECONDS)
+    if (same && each.start - same.end < AGAIN_SECONDS - 1e-3)
       wrong.push(`${each.effect.id} twice within ${AGAIN_SECONDS} s`);
-    const from = before?.end ?? 0;
-    if (each.start - from > EMPTY_MOST)
-      wrong.push(`nothing from ${numberText(from)} to ${numberText(each.start)} s`);
   });
   const takeovers = made.filter((p) => isKind(p.effect.id, TAKEOVERS));
   if (takeovers.length > Math.ceil(made.length * TAKEOVER_SHARE))
     wrong.push(
       `${takeovers.length} of ${made.length} are takeovers (${takeovers.map((p) => p.effect.id).join(", ")}): keep ${Math.ceil(made.length * TAKEOVER_SHARE)}`,
     );
-  const first = made[0];
-  if (first && first.start > OPENS_BY)
+  for (const [from, to] of made.length ? holesIn(made, seconds).filter(fillable) : [])
     wrong.push(
-      `the first effect starts at ${numberText(first.start)} s: it starts by ${OPENS_BY} s`,
+      from === 0 && to === made[0]?.start
+        ? `the first effect starts at ${numberText(to)} s: it starts by ${OPENS_BY} s`
+        : `nothing plays from ${numberText(from)} to ${numberText(to)} s: at most ${EMPTY_SECONDS} s go without an effect`,
     );
-  const hole = emptied(made, seconds, EMPTY_SECONDS);
-  if (hole)
-    wrong.push(
-      `nothing plays from ${numberText(hole[0])} to ${numberText(hole[1])} s: at most ${EMPTY_SECONDS} s go without an effect`,
-    );
-  const ended = made.at(-1)?.end ?? 0;
-  if (made.length && seconds - ended > EMPTY_MOST)
-    wrong.push(`nothing from ${numberText(ended)} s to the end`);
   return wrong;
 }
 
@@ -242,9 +302,10 @@ export function planWrong(
   styles: Style[],
   made: Placed[],
   words: Word[],
+  own = false,
 ): string[] {
   const wrong: string[] = [];
-  if (!styles.some((s) => s.id === given.style))
+  if (!(own && isObject(given.style)) && !styles.some((s) => s.id === given.style))
     wrong.push(
       `"style" is one of ${styles.map((s) => s.id).join(", ")}, not ${JSON.stringify(given.style ?? null)}`,
     );
@@ -300,7 +361,7 @@ export function partsOf(made: Placed[], most: number): number[][] {
 }
 
 export const sheetText = (style: Style, band: [number, number] | null): string =>
-  `The video's style, the same on every effect: ${style.look} Motion: ${style.motion}. Colours: words on the picture ${style.colours.words}, the one accent ${style.colours.accent}, a card or paper ${style.colours.paper} with ink ${style.colours.ink}. Set every colour and font value the handbook has, the template's own included, to these, plain black, white or grey, and the fonts ${style.fonts.map((f) => `"${f}"`).join(" and ")}; only what copies a real app (a phone's call, a message) keeps its own. Rows of one series get the same values, only their words, numbers and times differ.${band ? ` Captions run in y ${band[0]} to ${band[1]} of the frame: keep words and cards out of it.` : ""}`;
+  `The video's style, the same on every effect: ${style.look} Motion: ${style.motion}. Colours: words on the picture ${style.colours.words}, the one accent ${style.colours.accent}, a card or paper ${style.colours.paper} with ink ${style.colours.ink}. Set every colour value the handbook has, the template's own included, to these, plain black, white or grey, and every heading and body font to ${style.fonts.map((f) => `"${f}"`).join(" and ")}; a handwritten, decorative or code font keeps the template's own, and only what copies a real app (a phone's call, a message) keeps its own colours. Rows of one series get the same values, only their words, numbers and times differ.${band ? ` Captions run in y ${band[0]} to ${band[1]} of the frame: keep words and cards out of it.` : ""}`;
 
 const HEX = /#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?\b/gi;
 const NEUTRAL = 24;
@@ -309,6 +370,11 @@ const rgbOf = (hex: string) =>
     ? [...hex].map((c) => parseInt(c + c, 16))
     : [0, 2, 4].map((k) => parseInt(hex.slice(k, k + 2), 16));
 const apart = (a: number[], b: number[]) => Math.max(...a.map((v, k) => Math.abs(v - (b[k] ?? 0))));
+
+const OWN_KEY = /hand|script|marker|scrawl|doodle|deco|mono|code/i;
+const OWN_FAMILY =
+  /mono|code|courier|consol|menlo|hand|marker|script|caveat|kalam|gochi|indie flower|permanent|shadows into|architects|rock salt|reenie|nanum pen|gloria|sketch|comic/i;
+const ownFace = (key: string, value: string) => OWN_KEY.test(key) || OWN_FAMILY.test(value);
 
 /** The colours and fonts a row has that its video's style has not. */
 export function offStyle(style: Style, params: Json): string[] {
@@ -332,7 +398,12 @@ export function offStyle(style: Style, params: Json): string[] {
       )
         off.add(whole);
     }
-    if (value && isFont(key, under) && !style.fonts.some((f) => plain(value).startsWith(plain(f))))
+    if (
+      value &&
+      isFont(key, under) &&
+      !ownFace(key, value) &&
+      !style.fonts.some((f) => plain(value).startsWith(plain(f)))
+    )
       off.add(value);
   };
   walk(params, "", "");

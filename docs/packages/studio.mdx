@@ -89,6 +89,15 @@ Peer dependencies are React 19, React DOM 19, and Zustand 4 or 5.
 The package also exports `CompositionLevel`, `TimelineElement`, `PickedElement`,
 and `PatchOperation`.
 
+### Low-level timeline hydration
+
+`clipTreeParentMap`, `collectSubCompositionDomChildren`, `buildTimelineElementsFromClips`
+and `syncManifestTimeline` are the steps `useTimelinePlayer` runs on each composition
+manifest, with the `ClipManifestClip` and `DomClipChild` types. They let a host read a
+sub-composition's own elements, for example to build a scene's rows in its own timeline.
+They are low-level: the stock `Timeline` shows top-level clips only and these exports don't
+change that, and the player owns `usePlayerStore`, so don't write their output into it.
+
 `useElementPicker` remembers the current selection while inspection is active.
 Press Escape in either Studio or the preview to cancel and restore that selection. The
 hovered target is identified beside the preview as `tag#id`, `tag.class`, or the

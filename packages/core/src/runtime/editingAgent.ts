@@ -437,7 +437,7 @@ export function offerEditingPort(
         source: "hf-preview",
         type: EDITING_PORT,
         v: EDITING_PROTOCOL_VERSION,
-        ...(documentSecret && { doc: documentSecret }),
+        ...(documentSecret && markedForStudio(document) && { doc: documentSecret }),
       },
       "*",
       [channel.give],

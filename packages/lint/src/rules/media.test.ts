@@ -1605,6 +1605,8 @@ describe("duplicate_media_discovery_risk", () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]?.severity).toBe("warning");
     expect(findings[0]?.message).toContain("2 matching video entries");
+    // `check` prints the message, not the snippet, so the message has to say which clip.
+    expect(findings[0]?.message).toContain('(src="clip.mp4", data-start="0", data-duration="4")');
   });
 
   it.each([

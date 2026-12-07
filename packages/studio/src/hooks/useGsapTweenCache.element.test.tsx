@@ -43,7 +43,7 @@ it("reads a file with no tweens once: the parse endpoint answers from the file o
   vi.useFakeTimers();
   vi.mocked(fetchParsedAnimations)
     .mockClear()
-    .mockResolvedValue({ animations: [] } as never);
+    .mockResolvedValueOnce({ animations: [] } as never);
   const selection = { id: "card", sourceFile: "index.html" } as DomEditSelection;
   function Harness() {
     useGsapAnimationsForElement("p", "index.html", selection, 0);

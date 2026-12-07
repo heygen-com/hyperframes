@@ -1,11 +1,24 @@
 // The person's clip as the project has it: its size and length, its words, its shots, and stills of it.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { assertLiteralMediaInput, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
+import {
+  projectLocalFile,
+  readableAsMediaWithinProbeLimit,
+} from "../commands/snapshotHeldVideos.js";
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
@@ -16,6 +29,7 @@ import type { Word } from "./words.js";
 const execFileAsync = promisify(execFile);
 const MAX_SECONDS = 300;
 const FPS = 30;
+const RUN_LIMIT_MS = { ffmpeg: 10 * 60_000, ffprobe: 30_000 };
 
 export const refuse = (text: string): never => {
   throw new Refused(text);
@@ -30,6 +44,7 @@ export async function exec(
   if (!path) throw new Refused(`${bin} is not installed: Auto needs it`);
   const { stdout, stderr } = await execFileAsync(path, args, {
     cwd,
+    timeout: RUN_LIMIT_MS[bin],
     maxBuffer: 256 * 1024 * 1024,
     encoding: "buffer",
     windowsHide: true,
@@ -37,12 +52,15 @@ export async function exec(
   return { stdout, stderr: stderr.toString() };
 }
 
+export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] {
+  const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
+  if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
+  return mediaInputArgs(tool, path, { playlists: true });
+}
+
 export interface Clip {
-  /** As index.html names it, relative to the project. */
   src: string;
-  /** The file itself. */
   path: string;
-  /** The <video> tag that plays it in index.html. */
   tag: string;
   seconds: number;
   width: number;
@@ -56,7 +74,8 @@ export async function clipOf(project: string, want?: string): Promise<Clip> {
     refuse(`${project} has no index.html: Auto needs a project with the clip in it.`),
   );
   const videos = [...page.matchAll(/<video\b[^>]*>/g)].map((m) => m[0]);
-  const srcOf = (tag: string) => decodeURIComponent(/\ssrc="([^"]+)"/.exec(tag)?.[1] ?? "");
+  const rawSrcOf = (tag: string) => /\ssrc="([^"]+)"/.exec(tag)?.[1] ?? "";
+  const srcOf = (tag: string) => decodeURIComponent(rawSrcOf(tag));
   const wanted = want
     ? relative(project, isAbsolute(want) ? want : join(process.cwd(), want))
     : null;
@@ -70,14 +89,41 @@ export async function clipOf(project: string, want?: string): Promise<Clip> {
         : "index.html has no video: Auto needs the person's clip on the timeline.",
     );
   const src = srcOf(tag);
-  return { tag, ...(await probed(project, src)) };
+  return { tag, ...(await probed(await clipFile(project, rawSrcOf(tag), src), src)) };
 }
 
-async function probed(project: string, src: string): Promise<Omit<Clip, "tag">> {
-  const path = isAbsolute(src) ? src : join(project, src);
+const REMOTE_OR_INLINE_SRC = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+
+async function holdsFile(project: string, file: string): Promise<boolean> {
+  const [real, root] = await Promise.all([realpath(file), realpath(project)]).catch(() => []);
+  if (!real || !root) return false;
+  const rel = relative(root, real);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+async function clipFile(project: string, rawSrc: string, src: string): Promise<string> {
+  const path = REMOTE_OR_INLINE_SRC.test(rawSrc) ? null : projectLocalFile(project, rawSrc);
+  if (!path || !(await holdsFile(project, path)) || !(await stat(path)).isFile())
+    return refuse(`${src} is not a file in the project: Auto takes a clip that sits inside it.`);
+  try {
+    assertLiteralMediaInput(path);
+  } catch (error) {
+    return refuse(
+      `${src} cannot be read as a clip: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!(await readableAsMediaWithinProbeLimit(path)))
+    return refuse(
+      `${src} is not a video file: a document, or a playlist naming files outside its folder.`,
+    );
+  return path;
+}
+
+async function probed(path: string, src: string): Promise<Omit<Clip, "tag">> {
   const { stdout } = await exec("ffprobe", [
     "-v",
     "error",
+    ...clipReadArgs("ffprobe", path),
     "-show_streams",
     "-show_format",
     "-of",
@@ -111,39 +157,28 @@ async function probed(project: string, src: string): Promise<Omit<Clip, "tag">> 
 const wordsIn = (file: string): Word[] =>
   loadTranscript(file).words.map(({ text, start, end }) => ({ text, start, end }));
 
-/** The clip's words: the transcript beside it (Desktop's own, or the CLI's transcript.json), else transcribed now. */
+/** The clip's words: this run's own transcript once made, else transcribed now; never a transcript found beside it. */
 export async function wordsOf(
-  project: string,
   clip: Clip,
   kept: string,
   transcribe: (clip: string, into: string) => Promise<void>,
-  waitSeconds = 0,
 ): Promise<Word[]> {
   if (!clip.sound) return [];
   if (isOwnFile(kept)) return wordsIn(kept);
-  const beside = `${clip.path.replace(/\.[^.]+$/, "")}.transcript.json`;
-  const candidates = [beside, join(project, "transcript.json")];
-  for (let k = 0; k < waitSeconds * 2 && !existsSync(beside); k += 1)
-    await new Promise((done) => setTimeout(done, 500));
-  const found = candidates.find((file) => existsSync(file));
-  if (!found) {
-    const awayFromCompositions = freshFolder(dirname(kept));
-    try {
-      await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
-        refuse(
-          `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
-        ),
-      );
-      const written = join(awayFromCompositions, "transcript.json");
-      if (!isOwnFile(written))
-        return refuse("The clip could not be transcribed: no transcript was written.");
-      await copyOver(written, kept);
-    } finally {
-      await rm(awayFromCompositions, { recursive: true, force: true });
-    }
-    return wordsIn(kept);
+  const awayFromCompositions = freshFolder(dirname(kept));
+  try {
+    await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
+      refuse(
+        `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
+      ),
+    );
+    const written = join(awayFromCompositions, "transcript.json");
+    if (!isOwnFile(written))
+      return refuse("The clip could not be transcribed: no transcript was written.");
+    await copyOver(written, kept);
+  } finally {
+    await rm(awayFromCompositions, { recursive: true, force: true });
   }
-  await copyOver(found, kept);
   return wordsIn(kept);
 }
 
@@ -151,36 +186,66 @@ export async function wordsOf(
 export const between = (from: number, to: number, count: number): number[] =>
   Array.from({ length: count }, (_, k) => from + ((to - from) / count) * (k + 0.5));
 
-/** The clip small, for stills: made once. */
-export async function smallOf(clip: Clip, work: string): Promise<string> {
-  const kept = join(work, "small.mp4");
-  if (isOwnFile(kept)) return kept;
-  await makeFile(kept, (part) =>
-    exec("ffmpeg", [
-      "-v",
-      "error",
-      "-y",
-      "-i",
-      clip.path,
-      "-an",
-      "-vf",
-      "scale=-2:360",
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-crf",
-      "18",
-      "-g",
-      "8",
-      part,
-    ]),
-  );
-  return kept;
+// One decode, 10 fps at 360 lines, feeds both the cut scores and a frame a second for the head.
+const SCAN_FPS = 10;
+const SCAN_LINES = 360;
+export const HEAD_FPS = 1;
+const HEAD_WIDTH = 480;
+
+export interface Scanned {
+  cuts: number[];
+  heads: { dir: string; names: string[] };
 }
 
-/** Pictures side by side, `columns` to a row, as one JPEG. */
+// Kept across `auto next` rounds: the same inputs give the same bytes, so a later round copies them.
+let frameCache: string | null = null;
+
+export function keepFramesIn(dir: string | null): void {
+  frameCache = dir;
+}
+
+const keyOf = (parts: unknown[]) =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24);
+
+async function framed(key: string, file: string, make: () => Promise<void>): Promise<void> {
+  if (!frameCache) return make();
+  const kept = join(frameCache, `${key}.jpg`);
+  if (isOwnFile(kept)) return copyOver(kept, file);
+  await make();
+  await mkdir(frameCache, { recursive: true });
+  await copyFile(file, kept);
+}
+
+export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Promise<T> {
+  if (!frameCache) return make();
+  const kept = join(frameCache, `${keyOf(parts)}.json`);
+  if (isOwnFile(kept)) return JSON.parse(await readFile(kept, "utf8")) as T;
+  const made = await make();
+  await mkdir(frameCache, { recursive: true });
+  await writeFile(kept, JSON.stringify(made));
+  return made;
+}
+
+const sizeOf = async (file: string) => (await stat(file)).size;
+
 export async function tiled(files: string[], file: string, columns: number): Promise<void> {
+  const key = frameCache
+    ? keyOf([
+        "tiled",
+        columns,
+        ...(await Promise.all(
+          files.map(async (each) =>
+            createHash("sha256")
+              .update(await readFile(each))
+              .digest("hex"),
+          ),
+        )),
+      ])
+    : "";
+  return framed(key, file, () => tiledNow(files, file, columns));
+}
+
+async function tiledNow(files: string[], file: string, columns: number): Promise<void> {
   const rows = Math.ceil(files.length / columns);
   const sum = (side: string, n: number) => (n ? Array(n).fill(`${side}0`).join("+") : "0");
   const cells = files.map(
@@ -209,6 +274,20 @@ export async function sheet(
   file: string,
   columns: number,
 ): Promise<string[]> {
+  const key = frameCache ? keyOf(["sheet", resolve(from), await sizeOf(from), at, columns]) : "";
+  let moments: string[] = at.map((t) => t.toFixed(1));
+  await framed(key, file, async () => {
+    moments = await sheetNow(from, at, file, columns);
+  });
+  return moments;
+}
+
+async function sheetNow(
+  from: string,
+  at: number[],
+  file: string,
+  columns: number,
+): Promise<string[]> {
   await mkdir(dirname(file), { recursive: true });
   // Each still under a fresh name, so a link planted at a still's name is never written through.
   const token = randomBytes(6).toString("hex");
@@ -221,6 +300,7 @@ export async function sheet(
         "-y",
         "-ss",
         String(t),
+        ...clipReadArgs("ffmpeg", from),
         "-i",
         from,
         "-frames:v",
@@ -243,30 +323,60 @@ export async function sheet(
 }
 
 /** The seconds the clip itself cuts to another shot. */
-export async function cutsIn(clip: Clip): Promise<number[]> {
+// A cut is one frame scoring well above its neighbours; a hand-held swing scores alike over many frames.
+const CUT_SCORE = 0.3;
+const CUT_ABOVE = 0.15;
+const NEIGHBOUR_S = 0.05;
+const SHOT_SHORTEST = 0.4;
+
+/** The cuts among frames scored for how much of the picture changed, each [seconds, score], those under 0.15 left out. */
+export function cutsOfScores(scored: [number, number][]): number[] {
+  const cuts: number[] = [];
+  for (const [k, [t, score]] of scored.entries()) {
+    const near = [scored[k - 1], scored[k + 1]]
+      .filter((one): one is [number, number] => !!one && Math.abs(one[0] - t) <= NEIGHBOUR_S)
+      .map((one) => one[1]);
+    if (score < CUT_SCORE || score - Math.max(0, ...near) < CUT_ABOVE) continue;
+    if (t - (cuts.at(-1) ?? -Infinity) < SHOT_SHORTEST) continue;
+    cuts.push(Math.round(t * 100) / 100);
+  }
+  return cuts;
+}
+
+function scoresIn(log: string): [number, number][] {
+  const scored: [number, number][] = [];
+  let at: number | null = null;
+  for (const line of log.split("\n")) {
+    const time = /pts_time:([\d.]+)/.exec(line);
+    if (time) at = Number(time[1]);
+    const score = /lavfi\.scene_score=([\d.]+)/.exec(line);
+    if (score && at !== null) scored.push([at, Number(score[1])]);
+  }
+  return scored;
+}
+
+/** The cuts in the clip and a frame a second for its heads, from one decode of the clip, the frames kept in `dir`. */
+export async function scanned(clip: string, dir: string): Promise<Scanned> {
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
   const { stderr } = await exec("ffmpeg", [
-    "-hide_banner",
-    "-hwaccel",
-    "auto",
-    "-i",
-    clip.path,
-    "-an",
-    "-vf",
-    "fps=10,scale=160:-2,select='gt(scene,0.15)',showinfo",
-    "-f",
-    "null",
-    "-",
+    ...["-hide_banner", ...clipReadArgs("ffmpeg", clip), "-i", clip, "-an", "-filter_complex"],
+    `[0:v]fps=${SCAN_FPS},scale=-2:${SCAN_LINES},split=2[a][b];` +
+      // The first frame always passes, so a clip with no cut still gives the scores' output a frame to open on.
+      `[a]scale=160:-2,select='gt(scene,0.15)+eq(n,0)',metadata=print[cuts];` +
+      `[b]fps=${HEAD_FPS}:round=near,scale=${HEAD_WIDTH}:-2[heads]`,
+    ...["-map", "[cuts]", "-f", "null", "-"],
+    ...["-map", "[heads]", "-q:v", "3", join(dir, "t%05d.jpg")],
   ]);
-  return [...stderr.matchAll(/pts_time:([\d.]+)/g)].map(
-    (m) => Math.round(Number(m[1]) * 100) / 100,
-  );
+  const names = (await readdir(dir)).filter((name) => /^t\d{5}\.jpg$/.test(name)).sort();
+  return { cuts: cutsOfScores(scoresIn(stderr)), heads: { dir, names } };
 }
 
 const LIGHT = [6, 10] as const;
 
 /** How light and how busy each part of the picture is in an effect's middle, for where its words go and in which colour. */
 export async function lightSaid(
-  small: string,
+  video: string,
   middle: number,
   clip: { width: number; height: number },
 ): Promise<string> {
@@ -277,8 +387,9 @@ export async function lightSaid(
     "error",
     "-ss",
     String(round(middle)),
+    ...clipReadArgs("ffmpeg", video),
     "-i",
-    small,
+    video,
     "-frames:v",
     "1",
     "-vf",
@@ -297,7 +408,6 @@ export async function lightSaid(
 export const span = (p: { start: number; end: number }): string =>
   `${round(p.start)}-${round(p.end)}`;
 
-/** The clip's own seconds under an effect, at 30 fps, kept in `work`. */
 // One job per file in this process: a cut-out and its effect may ask for the same seconds at once.
 const cutting = new Map<string, Promise<string>>();
 
@@ -316,31 +426,120 @@ export function cutOf(
   return job;
 }
 
+// Two re-encodes at a time leave the CPU to the rest of the run.
+const ENCODES = 2;
+let encoding = 0;
+const waiting: (() => void)[] = [];
+
+async function oneOfFew<T>(run: () => Promise<T>): Promise<T> {
+  if (encoding >= ENCODES) await new Promise<void>((go) => waiting.push(go));
+  encoding += 1;
+  try {
+    return await run();
+  } finally {
+    encoding -= 1;
+    waiting.shift()?.();
+  }
+}
+
 async function cutNow(
   p: { start: number; end: number },
   clip: Clip,
   kept: string,
 ): Promise<string> {
   if (isOwnFile(kept) && (await stat(kept)).size > 0) return kept;
-  await makeFile(kept, (part) =>
-    exec("ffmpeg", [
-      ...[
-        "-v",
-        "error",
-        "-y",
-        "-ss",
-        String(round(p.start)),
-        "-t",
-        String(round(p.end - p.start)),
-        "-i",
-        clip.path,
-      ],
-      ...["-r", String(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16"],
-      ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
-    ]),
-  );
+  const encode = ([decode, codec]: string[][]) =>
+    makeFile(kept, (part) =>
+      exec("ffmpeg", [
+        ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start))],
+        ...[
+          "-t",
+          String(round(p.end - p.start)),
+          ...clipReadArgs("ffmpeg", clip.path),
+          "-i",
+          clip.path,
+          "-r",
+          String(FPS),
+          ...(codec ?? []),
+        ],
+        ...["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", part],
+      ]),
+    );
+  await oneOfFew(async () => {
+    if (hardware)
+      try {
+        return await encode(HARDWARE);
+      } catch {
+        hardware = false;
+      }
+    return encode(SOFTWARE);
+  });
   return kept;
 }
+
+// The Mac's hardware encoder when it works, else the fastest software one.
+const HARDWARE = [
+  ["-hwaccel", "videotoolbox"],
+  ["-c:v", "h264_videotoolbox", "-q:v", "65"],
+];
+const SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"]];
+let hardware = process.platform === "darwin";
+
+const SENT_TAIL = 0.5;
+
+/** `start` to a little past `end` at 720 px short side for HeyGen's cut-out; its first frame is `start`, so no trim. */
+export async function storedCut(
+  p: { start: number; end: number },
+  clip: Clip,
+  into: string,
+): Promise<{ file: string; start: number }> {
+  const encode = ([decode, codec]: string[][]) =>
+    makeFile(into, (part) =>
+      exec("ffmpeg", [
+        ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start, 3))],
+        ...["-t", String(round(p.end + SENT_TAIL - p.start, 3))],
+        ...[...clipReadArgs("ffmpeg", clip.path), "-i", clip.path],
+        ...["-map", "0:v:0", "-vf", SENT_SIZE, ...(codec ?? [])],
+        ...["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", part],
+      ]),
+    );
+  if (sentHardware)
+    try {
+      await encode(SENT_HARDWARE);
+    } catch {
+      sentHardware = false;
+    }
+  if (!sentHardware) await encode(SENT_SOFTWARE);
+  const { stdout } = await exec("ffprobe", [
+    ...["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "--", into],
+  ]);
+  if (!(Number(String(stdout).trim()) > 0))
+    throw new Error(`the seconds from ${p.start} s were not made`);
+  return { file: into, start: p.start };
+}
+
+const SENT_SIZE = "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)'";
+const SENT_HARDWARE = [
+  ["-hwaccel", "videotoolbox"],
+  ["-c:v", "h264_videotoolbox", "-b:v", "2M"],
+];
+const SENT_SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"]];
+let sentHardware = process.platform === "darwin";
+
+/** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
+export const cutPart = (
+  file: string,
+  fileStart: number,
+  start: number,
+  end: number,
+  into: string,
+) =>
+  exec("ffmpeg", [
+    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
+    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
+    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
+    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
+  ]);
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {
@@ -377,6 +576,7 @@ export async function ownStills(folder: string, clip: Clip): Promise<void> {
             "-y",
             "-ss",
             String(round(times[k] ?? 0)),
+            ...clipReadArgs("ffmpeg", clip.path),
             "-i",
             clip.path,
             "-frames:v",

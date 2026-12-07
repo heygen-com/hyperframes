@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   addAnimationToScript,
   addKeyframeToScript,
+  addLabelToScript,
   convertToKeyframesFromScript,
   copyAnimationsInScript,
   removeAnimationFromScript,
@@ -87,6 +88,35 @@ describe("T6c — updateAnimationInScript", () => {
     expect(result).toContain("duration: 1.2");
     expect(result).not.toContain("duration: 0.5");
     expect(result).toContain('"power3.out"');
+  });
+
+  it("updates the duration GSAP receives when the tween defines it twice", () => {
+    const script = `
+const tl = gsap.timeline({ paused: true });
+tl.to("#hero", { duration: 1, opacity: 1, "duration": 3 }, 0);`;
+    const [animation] = parseGsapScriptAcorn(script).animations;
+    if (!animation) throw new Error("Expected the fixture to parse as an animation");
+    expect(animation.duration).toBe(3);
+
+    const edited = updateAnimationInScript(script, animation.id, { duration: 2 });
+    const durations: number[] = [];
+    new Function("gsap", edited)({
+      timeline: () => ({
+        to: (_target: string, vars: { duration: number }) => durations.push(vars.duration),
+      }),
+    });
+
+    expect(durations).toEqual([2]);
+    expect(edited).toBe(script.replace('"duration": 3', '"duration": 2'));
+    expect(parseGsapScriptAcorn(edited).animations[0]?.duration).toBe(2);
+  });
+
+  it("reads the last repeat value for timeline inspection", () => {
+    const script = `
+const tl = gsap.timeline({ paused: true });
+tl.to("#hero", { opacity: 1, repeat: 1, repeat: 3 }, 0);`;
+
+    expect(parseGsapScriptAcorn(script).animations[0]?.inspectionTiming?.repeat).toBe(3);
   });
 
   it("updates position arg in-place", () => {
@@ -606,5 +636,158 @@ window.__timelines["t"] = tl;`;
     const result = updateAnimationInScript(script, id, { position: 0.5 });
     expect(() => new Function("gsap", "window", result)).not.toThrow();
     expect(parseGsapScriptAcorn(result).animations[0]!.position).toBe(0.5);
+  });
+});
+
+describe("trailing commas, shorthand properties, and empty vars", () => {
+  const runScript = (script: string) => {
+    const toCalls: Array<[string, Record<string, unknown>, ...unknown[]]> = [];
+    const labelCalls: unknown[][] = [];
+    const tl = {
+      to: (target: string, vars: Record<string, unknown>, ...rest: unknown[]) => {
+        toCalls.push([target, vars, ...rest]);
+        return tl;
+      },
+      addLabel: (...args: unknown[]) => {
+        labelCalls.push(args);
+        return tl;
+      },
+    };
+    const gsap = { timeline: () => tl };
+    const win: { __timelines: Record<string, unknown> } = { __timelines: {} };
+    new Function("gsap", "window", script)(gsap, win);
+    return { toCalls, labelCalls };
+  };
+
+  it("inserts new vars properties before a trailing comma and line comment", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", {
+  x: 100, // keep trailing comma
+}, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const result = updateAnimationInScript(script, id, { duration: 1.5, ease: "power2.out" });
+    const { toCalls } = runScript(result);
+    expect(toCalls[0]![1]).toEqual({ x: 100, duration: 1.5, ease: "power2.out" });
+    const anim = parseGsapScriptAcorn(result).animations[0]!;
+    expect(anim.duration).toBe(1.5);
+    expect(anim.ease).toBe("power2.out");
+  });
+
+  it("keeps newly appended properties when also overwriting the last property", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 100, ease: "none" }, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const result = updateAnimationInScript(script, id, { duration: 2, ease: "power2.out" });
+    const { toCalls } = runScript(result);
+    expect(toCalls[0]![1]).toEqual({ x: 100, ease: "power2.out", duration: 2 });
+  });
+
+  it("expands ES6 shorthand properties without dropping newly appended siblings", () => {
+    const script = `const ease = "none";
+var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 100, ease }, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const result = updateAnimationInScript(script, id, { duration: 2.5, ease: "power2.out" });
+    const { toCalls } = runScript(result);
+    expect(toCalls[0]![1]).toEqual({ x: 100, ease: "power2.out", duration: 2.5 });
+  });
+
+  it("keeps __proto__ as an own property when expanding shorthand", () => {
+    const script = `const __proto__ = "x";
+var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 100, __proto__ }, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const result = updateAnimationInScript(script, id, { extras: { ["__proto__"]: "next" } });
+    const { toCalls } = runScript(result);
+    const vars = toCalls[0]![1];
+    expect(Object.hasOwn(vars, "__proto__")).toBe(true);
+    expect(vars["__proto__"]).toBe("next");
+  });
+
+  it("appends a new keyframe while backfilling the previous last keyframe and merging props", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", {
+  keyframes: {
+    "0%": { x: 0 },
+    "50%": { x: 50 },
+  },
+  duration: 1,
+}, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const added = addKeyframeToScript(script, id, 100, { x: 100, y: 5 }, undefined, { y: 0 });
+    const addedRun = runScript(added);
+    expect(addedRun.toCalls[0]![1]).toEqual({
+      keyframes: {
+        "0%": { x: 0, y: 0 },
+        "50%": { x: 50, y: 0 },
+        "100%": { x: 100, y: 5 },
+      },
+      duration: 1,
+    });
+
+    const id2 = parseGsapScriptAcorn(added).animations[0]!.id;
+    const merged = addKeyframeToScript(added, id2, 100, { z: 9, y: 8 });
+    const mergedRun = runScript(merged);
+    expect(mergedRun.toCalls[0]![1]).toEqual({
+      keyframes: {
+        "0%": { x: 0, y: 0 },
+        "50%": { x: 50, y: 0 },
+        "100%": { x: 100, y: 8, z: 9 },
+      },
+      duration: 1,
+    });
+  });
+
+  it("appends an addLabel position outside trailing commas and parenthesized names", () => {
+    const trailingComma = `var tl = gsap.timeline({ paused: true });
+tl.addLabel(
+  "intro",
+);
+window.__timelines["t"] = tl;`;
+    expect(runScript(addLabelToScript(trailingComma, "intro", 2)).labelCalls).toEqual([
+      ["intro", 2],
+    ]);
+
+    const parenthesized = `var tl = gsap.timeline({ paused: true });
+tl.addLabel((("intro") /* keep */), );
+window.__timelines["t"] = tl;`;
+    expect(runScript(addLabelToScript(parenthesized, "intro", 2)).labelCalls).toEqual([
+      ["intro", 2],
+    ]);
+
+    const htmlCommentBefore = `var tl = gsap.timeline({ paused: true });
+tl.addLabel(<!-- label name
+  ("intro"));
+window.__timelines["t"] = tl;`;
+    expect(runScript(addLabelToScript(htmlCommentBefore, "intro", 2)).labelCalls).toEqual([
+      ["intro", 2],
+    ]);
+
+    const htmlCommentInside = `var tl = gsap.timeline({ paused: true });
+tl.addLabel(("intro" <!-- comment
+));
+window.__timelines["t"] = tl;`;
+    expect(runScript(addLabelToScript(htmlCommentInside, "intro", 2)).labelCalls).toEqual([
+      ["intro", 2],
+    ]);
+  });
+
+  it("separates multiple properties inserted into an empty vars object", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", {}, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const result = updateAnimationInScript(script, id, {
+      duration: 1.5,
+      ease: "power2.out",
+      extras: { stagger: 0.1 },
+    });
+    const { toCalls } = runScript(result);
+    expect(toCalls[0]![1]).toEqual({ duration: 1.5, ease: "power2.out", stagger: 0.1 });
   });
 });

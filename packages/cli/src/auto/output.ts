@@ -139,6 +139,20 @@ export function workFolder(
   return dir;
 }
 
+/** `dir` as a work folder strictly inside `project`: never the project itself, nor beyond a link. */
+export function workFolderIn(project: string, dir: string): string {
+  workFolder(project, dir);
+  if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() === false)
+    throw new Refused(
+      `${dir} is a file; Auto keeps its work in a folder of its own inside the project.`,
+    );
+  if (rootOnPath(project, dir) === resolve(dir))
+    throw new Refused(
+      `${dir} is the project itself; Auto keeps its work in a folder of its own inside it.`,
+    );
+  return dir;
+}
+
 function outsideRefusal(
   project: string,
   dir: string,

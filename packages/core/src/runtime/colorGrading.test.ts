@@ -400,6 +400,28 @@ describe("createColorGradingRuntime", () => {
     }
   });
 
+  it("lets a seek go at once for a graded video whose clip hides it", async () => {
+    resetSeekDispatchState();
+    vi.useFakeTimers();
+    try {
+      const scene = document.createElement("div");
+      const video = makeDrawableVideo();
+      scene.appendChild(video);
+      document.body.appendChild(scene);
+      runtime = createColorGradingRuntime();
+      scene.style.visibility = "hidden";
+      runtime.holdSeekUntilDrawn();
+      let settled = false;
+      void waitForSeekCompletion().then(() => (settled = true));
+
+      expect(runtime.redraw()).toBe(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets a seek go after a bounded wait when a graded video never draws", async () => {
     resetSeekDispatchState();
     vi.useFakeTimers();
@@ -1290,6 +1312,44 @@ describe("createColorGradingRuntime", () => {
 
     expect(canvas.style.visibility).toBe("visible");
     expect(canvas.style.opacity).toBe("1");
+  });
+
+  it("draws only the graded images whose shot is showing, however many shots showed before", () => {
+    // An export shows one shot after another; each image its shot had shown stayed graded and was redrawn on
+    // every frame after, so each frame took longer than the last shot's.
+    const scenes = Array.from({ length: 4 }, () => {
+      const scene = document.createElement("div");
+      scene.style.visibility = "hidden";
+      scene.appendChild(makeDrawableImage());
+      document.body.appendChild(scene);
+      return scene;
+    });
+    runtime = createColorGradingRuntime();
+    for (const shown of scenes) {
+      for (const scene of scenes) scene.style.visibility = scene === shown ? "visible" : "hidden";
+      runtime.redraw();
+    }
+
+    const uploadsBefore = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length - uploadsBefore).toBe(1);
+    for (const scene of scenes.slice(0, -1)) {
+      const canvas = scene.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      expect(canvas?.style.visibility).toBe("hidden");
+    }
+
+    // A shot that shows again draws graded again.
+    const [first, , , last] = scenes;
+    first!.style.visibility = "visible";
+    last!.style.visibility = "hidden";
+    const uploadsBack = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length - uploadsBack).toBe(1);
+    const canvas = first!.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+    expect(canvas?.style.visibility).toBe("visible");
+    expect(first!.querySelector("img")?.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)).toBe(
+      "true",
+    );
   });
 
   it.each([
