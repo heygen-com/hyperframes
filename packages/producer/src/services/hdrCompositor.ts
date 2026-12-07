@@ -142,6 +142,23 @@ export interface TransitionRange extends HdrTransitionMeta {
   endFrame: number;
 }
 
+/** The page's shader transitions as film frame ranges, `endFrame` inclusive. */
+export async function readTransitionRanges(
+  page: CaptureSession["page"],
+  fps: number,
+  warn: (message: string, meta: Record<string, unknown>) => void,
+): Promise<TransitionRange[]> {
+  const meta = sanitizeTransitionMeta(
+    await page.evaluate((): unknown => window.__hf?.transitions ?? []),
+    warn,
+  );
+  return meta.map((t) => ({
+    ...t,
+    startFrame: Math.floor(t.time * fps),
+    endFrame: Math.ceil((t.time + t.duration) * fps),
+  }));
+}
+
 // ─── Video frame source ────────────────────────────────────────────────────
 
 /**

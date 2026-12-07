@@ -42,6 +42,8 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   useLayeredHdrComposite: boolean;
+  /** Film frames the page's shader transitions cover, `endFrame` inclusive. Absent: every chunk blends. */
+  transitionFrames?: Array<{ startFrame: number; endFrame: number }>;
   /** Hard-pinned to "software" in v1 distributed renders. */
   browserGpuMode: "software";
   warmupTicks: number;
