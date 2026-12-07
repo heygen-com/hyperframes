@@ -79,11 +79,19 @@ export async function makeFile(
 /** A new folder in `dir` under a name nothing else has, for one step's own output; only that step removes it. */
 export const freshFolder = (dir: string): string => createStagingDir(dir, ".hf");
 
-export const writeOver = async (file: string, text: string): Promise<void> =>
+export const writeOver = async (file: string, text: string | Uint8Array): Promise<void> =>
   replaceFile(file, text);
 
 export const copyOver = (from: string, file: string): Promise<void> =>
   makeFile(file, (fresh) => copyFile(from, fresh, constants.COPYFILE_EXCL));
+
+export const copyOwn = (from: string, file: string): Promise<void> => {
+  if (!isOwnFile(from))
+    throw new Refused(
+      `${from} is missing, a link or shares its data with another file; Auto copies only its own files.`,
+    );
+  return copyOver(from, file);
+};
 
 export async function appendTo(file: string, text: string): Promise<void> {
   await appendFile(ownOrMissing(file), text);

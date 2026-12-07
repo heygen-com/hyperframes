@@ -1,13 +1,15 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
   copyOver,
+  copyOwn,
   copyRealTree,
   folderIn,
+  isOwnFile,
   makeFile,
   writeOver,
   writeProjectFile,
@@ -64,7 +66,7 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 /** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
 async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
   const file = work.file(`stand-in-${span(p)}.webm`);
-  if (existsSync(file)) return file;
+  if (isOwnFile(file)) return file;
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
       ...["-v", "error", "-y", "-f", "lavfi"],
@@ -91,10 +93,10 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await rm(at, { recursive: true, force: true });
   await copyRealTree(join(p.effect.folder, "template"), at);
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
-  await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
+  await copyOwn(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
-    await copyOver(
-      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
+    await copyOwn(
+      hasCutout(work, p) ? cutoutAt(work, p) : await standIn(work, p, clip),
       join(at, MATTE),
     );
   if (work.brand) await brandFilesIn(at, p.params, work.brand);
@@ -184,7 +186,7 @@ async function composed(
       effect.meta,
       params,
       join(folder, MATTE),
-      existsSync(cutoutAt(work, p)),
+      hasCutout(work, p),
       round(p.end - p.start),
       clip.height / clip.width,
     );
@@ -533,4 +535,4 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
   );
 }
 
-export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));
+export const hasCutout = (work: Work, p: Placed): boolean => isOwnFile(cutoutAt(work, p));

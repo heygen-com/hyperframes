@@ -16,9 +16,20 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
-import { type Clip, wordsOf } from "./clip.js";
-import { pool } from "./library.js";
-import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
+import { type Clip, span, wordsOf } from "./clip.js";
+import { lookOf } from "./fitBook.js";
+import { hasCutout } from "./layout.js";
+import { type Effect, pool } from "./library.js";
+import {
+  copyOwn,
+  copyRealTree,
+  folderIn,
+  makeFile,
+  workFolder,
+  writeOver,
+  writeProjectFile,
+} from "./output.js";
+import type { Placed } from "./plan.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -326,6 +337,62 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     await makeFile(join(work, "clip.jpg"), async (fresh) => writeFileSync(fresh, "jpeg"));
     expect(kept()).toBe("kept");
     expect(readFileSync(join(work, "clip.jpg"), "utf8")).toBe("jpeg");
+  });
+
+  it.each([
+    ["a link", (to: string, at: string) => symlinkSync(to, at)],
+    ["a file sharing its data", (to: string, at: string) => linkSync(to, at)],
+  ])("a cut-out that is %s is not taken as made, and is never copied", async (_, plant) => {
+    const made = await Work.create(work, state());
+    const p = { start: 1, end: 2.5 } as Placed;
+    const cutout = join(work, `cutout-${span(p)}.webm`);
+    plant(join(outside, "kept.txt"), cutout);
+    expect(hasCutout(made, p)).toBe(false);
+    const into = join(work, "made", "p10", "matte.webm");
+    mkdirSync(join(work, "made", "p10"), { recursive: true });
+    await expect(copyOwn(cutout, into)).rejects.toBeInstanceOf(Refused);
+    expect(existsSync(into)).toBe(false);
+    expect(kept()).toBe("kept");
+  });
+
+  it("a cut-out of Auto's own is taken as made and copied", async () => {
+    const made = await Work.create(work, state());
+    const p = { start: 1, end: 2.5 } as Placed;
+    const cutout = join(work, `cutout-${span(p)}.webm`);
+    writeFileSync(cutout, "webm");
+    expect(hasCutout(made, p)).toBe(true);
+    await copyOwn(cutout, join(work, "matte.webm"));
+    expect(readFileSync(join(work, "matte.webm"), "utf8")).toBe("webm");
+  });
+
+  it.each(["layout-shots/p10.held.jpg", "loop-shots/p10-1/p10.0.raw.jpg"])(
+    "a page picture taken at %s replaces a link there",
+    async (name) => {
+      const shot = join(work, name);
+      mkdirSync(join(shot, ".."), { recursive: true });
+      symlinkSync(join(outside, "kept.txt"), shot);
+      await writeOver(shot, new Uint8Array([0xff, 0xd8, 0xff]));
+      expect(kept()).toBe("kept");
+      expect(lstatSync(shot).isSymbolicLink()).toBe(false);
+      expect(readFileSync(shot)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+    },
+  );
+
+  it("a clocks folder that is a link is refused, nothing written beneath it", async () => {
+    const made = await Work.create(work, state());
+    symlinkSync(outside, join(work, "clocks"));
+    await expect(made.startedAt("loop p10")).rejects.toBeInstanceOf(Refused);
+    expect(readdirSync(outside)).toEqual(["kept.txt"]);
+  });
+
+  it("an effect's reference picture that is a link is not used", () => {
+    const folder = join(dir, "library", "glow");
+    mkdirSync(join(dir, "library", "looks"), { recursive: true });
+    symlinkSync(join(outside, "kept.txt"), join(dir, "library", "looks", "glow.jpg"));
+    expect(lookOf({ folder, id: "glow" } as Effect)).toBeNull();
+    rmSync(join(dir, "library", "looks", "glow.jpg"));
+    writeFileSync(join(dir, "library", "looks", "glow.jpg"), "jpeg");
+    expect(lookOf({ folder, id: "glow" } as Effect)).toBe(join(dir, "library", "looks", "glow.jpg"));
   });
 
   it("a project file replaces a link at its name and is refused under a linked folder", async () => {

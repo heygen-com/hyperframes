@@ -52,10 +52,10 @@ export async function exec(
   return { stdout, stderr: stderr.toString() };
 }
 
-export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] {
+export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string, playlists = true): string[] {
   const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
   if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
-  return mediaInputArgs(tool, path, { playlists: true });
+  return mediaInputArgs(tool, path, { playlists });
 }
 
 export interface Clip {
@@ -534,12 +534,14 @@ export const cutPart = (
   end: number,
   into: string,
 ) =>
-  exec("ffmpeg", [
-    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
-    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
-    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
-    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
-  ]);
+  makeFile(into, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
+      ...["-ss", String(round(start - fileStart, 3)), "-i", file],
+      ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
+      ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", fresh],
+    ]),
+  );
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {

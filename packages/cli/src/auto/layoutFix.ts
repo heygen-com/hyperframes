@@ -117,7 +117,7 @@ export async function checkedNow(
   ps: Placed[],
   browser?: PrelaunchedBrowser,
 ): Promise<Checked> {
-  const shots = work.file(SHOTS);
+  const shots = folderIn(work.dir, work.file(SHOTS));
   const words = await work.words();
   const result = await checkLayout(
     work.state.project,

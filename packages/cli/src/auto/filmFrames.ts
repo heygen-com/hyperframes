@@ -12,7 +12,7 @@ import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { exec } from "./clip.js";
 import { round } from "./json.js";
-import { makeFile } from "./output.js";
+import { makeFile, writeOver } from "./output.js";
 
 export const EVERY = 0.5;
 /** Frames of one stretch at most: a longer effect is looked at a little less often. */
@@ -240,7 +240,7 @@ export async function filmFrames(
           `[data-composition-id="auto-captions"]`,
         );
         const raw = join(dir, `${s.id}.${k}.raw.jpg`);
-        await page.screenshot({ path: raw, type: "jpeg", quality: 85 });
+        await writeOver(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
         const file = join(dir, `${s.id}.${k}.jpg`);
         await smaller(raw, file);
         const inFrame = t >= s.start && t < s.end;

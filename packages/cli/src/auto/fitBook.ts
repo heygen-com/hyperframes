@@ -1,16 +1,14 @@
 // What each effect's fit is told on its first ask, beside the goal, the actions and the page: its seconds and words, three
 // stills, the head, the hands, the light, the template's own words, its handbook, the style and the switches it carries.
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { promisify } from "node:util";
 import { dirname, join } from "node:path";
-import { between, lightSaid, sheet } from "./clip.js";
+import { between, clipReadArgs, exec, lightSaid, sheet } from "./clip.js";
 import { defaultsOf } from "./defaults.js";
 import { pageTexts } from "./pageText.js";
 import { sampleTexts } from "./fit.js";
 import { type JsonObject, listOf, objectOf } from "./json.js";
 import { captionBand } from "./layout.js";
 import { type Effect, handbook, WITHOUT } from "./library.js";
+import { isOwnFile, makeFile } from "./output.js";
 import { wantsHands } from "./motion.js";
 import { cutOutOf, type Placed, sheetText } from "./plan.js";
 import { roomOf } from "./parts.js";
@@ -102,17 +100,19 @@ export function roomLine(p: Placed, room: number, words: Word[]): string | null 
 
 export function lookOf(effect: Effect): string | null {
   const file = join(dirname(effect.folder), "looks", `${effect.id}.jpg`);
-  return existsSync(file) ? file : null;
+  return isOwnFile(file) ? file : null;
 }
 
-const exec = promisify(execFile);
+const stillIn = (path: string) => [...clipReadArgs("ffmpeg", path, false), "-i", path];
 
 async function besideLook(stills: string, look: string, file: string): Promise<string> {
-  await exec("ffmpeg", [
-    ...["-v", "error", "-y", "-i", stills, "-i", look],
-    ...["-filter_complex", "[1:v][0:v]scale=w=-2:h=rh[l];[0:v][l]hstack=inputs=2"],
-    ...["-frames:v", "1", "-q:v", "4", file],
-  ]);
+  await makeFile(file, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", ...stillIn(stills), ...stillIn(look)],
+      ...["-filter_complex", "[1:v][0:v]scale=w=-2:h=rh[l];[0:v][l]hstack=inputs=2"],
+      ...["-frames:v", "1", "-q:v", "4", fresh],
+    ]),
+  );
   return file;
 }
 

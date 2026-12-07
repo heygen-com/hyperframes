@@ -10,7 +10,7 @@ import { busyWith } from "./mailbox.js";
 import { selfCommand } from "./cutouts.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
 import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
-import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
+import { appendTo, folderIn, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
@@ -276,7 +276,7 @@ export class Work {
     const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
     if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));
     const now = Date.now();
-    await mkdir(this.file(CLOCKS), { recursive: true });
+    folderIn(this.dir, this.file(CLOCKS));
     await writeOver(this.file(name), String(now));
     return now;
   }
