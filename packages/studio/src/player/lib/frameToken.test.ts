@@ -193,3 +193,20 @@ it("asks for a fresh ticket in place of one primed for another project, misshape
     vi.useRealTimers();
   }
 });
+
+// fails without the fix: a host that primed a spent ticket again had it handed out again, and the page loaded refused.
+it("never hands out a ticket it already handed out, even when a host primes it again", async () => {
+  const SPENT = { ticket: "D".repeat(43), secret: "E".repeat(43) };
+  const fetch = answer("pending");
+  primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
+  await expect(fetchDocumentTicket("/api/projects/demo/preview")).resolves.toEqual(SPENT);
+  primeFrameToken({
+    projectId: "other",
+    token: PRIMED,
+    ticket: { ...SPENT, ticket: "O".repeat(43) },
+  });
+  await fetchDocumentTicket("/api/projects/other/preview");
+  primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
+  void fetchDocumentTicket("/api/projects/demo/preview");
+  expect(fetch).toHaveBeenCalledWith("/api/projects/demo/preview-ticket", expect.anything());
+});

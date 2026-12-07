@@ -64,6 +64,7 @@ export const documentTicketMissing = (src: string, ticket: DocumentTicket | null
 export const PRIMED_TICKET_MS = 30_000;
 
 let primedTicket: { project: string; ticket: DocumentTicket; until: number } | null = null;
+const handedTickets = new Set<string>();
 
 export async function fetchDocumentTicket(
   src: string,
@@ -72,9 +73,19 @@ export async function fetchDocumentTicket(
   const project = projectOfPreview(src);
   const held = primedTicket;
   primedTicket = null;
-  const given = held && held.project === project && Date.now() < held.until ? held.ticket : null;
+  const given =
+    held &&
+    held.project === project &&
+    Date.now() < held.until &&
+    !handedTickets.has(held.ticket.ticket)
+      ? held.ticket
+      : null;
   if (!project) return null;
-  return given ?? readUntilDeadline(`${project}/preview-ticket`, pickDocumentTicket, signal);
+  if (given) {
+    handedTickets.add(given.ticket);
+    return given;
+  }
+  return readUntilDeadline(`${project}/preview-ticket`, pickDocumentTicket, signal);
 }
 
 export function underDocumentTicket(src: string, ticket: DocumentTicket | null): string {
