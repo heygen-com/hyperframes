@@ -189,7 +189,7 @@ async function evictDeadOwner(file: string): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    if (holder !== null && !(await deadHolder(evictor, holder))) return false;
+    if (holder === null || !(await deadHolder(evictor, holder))) return false;
     await rm(evictor, { force: true });
     return true;
   }
