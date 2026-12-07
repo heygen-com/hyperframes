@@ -46,4 +46,23 @@ describe("splitElement", () => {
     expect(comp.serialize()).toBe(before);
     comp.dispose();
   });
+
+  it("keeps every tween at its own time, handing the right half the ones after the cut", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<div id="t" data-hf-id="hf-t" data-start="0" data-duration="4" data-track-index="0">Hi</div>
+<script>var tl = gsap.timeline({ paused: true });
+tl.from("#t", { opacity: 0, duration: 1 }, 0);
+tl.to("#t", { x: 100, duration: 0.5 }, 3);
+window.__timelines = { stage: tl };</script>
+</div>`);
+    const before = comp.serialize();
+    comp.splitElement("hf-t", 2);
+    const html = comp.serialize();
+    expect(html).toContain('tl.from("#t", { opacity: 0, duration: 1 }, 0);');
+    expect(html).toContain('tl.to("#t-split", { x: 100, duration: 0.5 }, 3);');
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+    comp.dispose();
+  });
 });

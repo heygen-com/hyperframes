@@ -590,6 +590,83 @@ function handleSetAttribute(
   return result;
 }
 
+/** Writes an element's timing attributes and their patches; its GSAP tweens are left as they are. */
+function writeTimingAttributes(
+  id: HfId,
+  el: Element,
+  timing: { start?: number; duration?: number; trackIndex?: number },
+): MutationResult {
+  const result: MutationResult = { forward: [], inverse: [] };
+  const beforeAttributes = {
+    start: el.getAttribute("data-start"),
+    duration: el.getAttribute("data-duration"),
+    end: el.getAttribute("data-end"),
+    trackIndex: el.getAttribute("data-track-index"),
+    layer: el.getAttribute("data-layer"),
+  };
+  writeClipTiming(el, timing);
+  const afterAttributes = {
+    start: el.getAttribute("data-start"),
+    duration: el.getAttribute("data-duration"),
+    end: el.getAttribute("data-end"),
+    trackIndex: el.getAttribute("data-track-index"),
+    layer: el.getAttribute("data-layer"),
+  };
+
+  const recordAttributeChange = (
+    path: string,
+    before: string | null,
+    after: string | null,
+    numeric: boolean,
+  ) => {
+    if (before === after) return;
+    const toPatchValue = (value: string): string | number => {
+      if (!numeric) return value;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : value;
+    };
+    if (after === null) {
+      if (before === null) return;
+      const patch = scalarDelete(path, toPatchValue(before));
+      result.forward.push(patch.forward);
+      result.inverse.push(patch.inverse);
+      return;
+    }
+    const oldValue = before === null ? null : toPatchValue(before);
+    const newValue = toPatchValue(after);
+    const patch = scalarChange(path, oldValue, newValue);
+    result.forward.push(patch.forward);
+    result.inverse.push(patch.inverse);
+  };
+
+  recordAttributeChange(
+    timingPath(id, "start"),
+    beforeAttributes.start,
+    afterAttributes.start,
+    true,
+  );
+  recordAttributeChange(
+    timingPath(id, "duration"),
+    beforeAttributes.duration,
+    afterAttributes.duration,
+    true,
+  );
+  recordAttributeChange(timingPath(id, "end"), beforeAttributes.end, afterAttributes.end, true);
+  recordAttributeChange(
+    timingPath(id, "trackIndex"),
+    beforeAttributes.trackIndex,
+    afterAttributes.trackIndex,
+    true,
+  );
+  recordAttributeChange(
+    attrPath(id, "data-layer"),
+    beforeAttributes.layer,
+    afterAttributes.layer,
+    false,
+  );
+  return result;
+}
+
 // fallow-ignore-next-line complexity
 function handleSetTiming(
   parsed: ParsedDocument,
@@ -610,13 +687,6 @@ function handleSetTiming(
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
 
-    const beforeAttributes = {
-      start: el.getAttribute("data-start"),
-      duration: el.getAttribute("data-duration"),
-      end: el.getAttribute("data-end"),
-      trackIndex: el.getAttribute("data-track-index"),
-      layer: el.getAttribute("data-layer"),
-    };
     const oldTiming = readClipTiming(el);
     const oldStart = oldTiming.start;
     const oldDuration = oldTiming.duration;
@@ -624,66 +694,9 @@ function handleSetTiming(
     const newStart = timing.start ?? oldStart;
     const newDuration = timing.duration ?? oldDuration;
 
-    writeClipTiming(el, timing);
-    const afterAttributes = {
-      start: el.getAttribute("data-start"),
-      duration: el.getAttribute("data-duration"),
-      end: el.getAttribute("data-end"),
-      trackIndex: el.getAttribute("data-track-index"),
-      layer: el.getAttribute("data-layer"),
-    };
-
-    const recordAttributeChange = (
-      path: string,
-      before: string | null,
-      after: string | null,
-      numeric: boolean,
-    ) => {
-      if (before === after) return;
-      const toPatchValue = (value: string): string | number => {
-        if (!numeric) return value;
-        const parsed = Number(value);
-        return Number.isFinite(parsed) ? parsed : value;
-      };
-      if (after === null) {
-        if (before === null) return;
-        const patch = scalarDelete(path, toPatchValue(before));
-        result.forward.push(patch.forward);
-        result.inverse.push(patch.inverse);
-        return;
-      }
-      const oldValue = before === null ? null : toPatchValue(before);
-      const newValue = toPatchValue(after);
-      const patch = scalarChange(path, oldValue, newValue);
-      result.forward.push(patch.forward);
-      result.inverse.push(patch.inverse);
-    };
-
-    recordAttributeChange(
-      timingPath(id, "start"),
-      beforeAttributes.start,
-      afterAttributes.start,
-      true,
-    );
-    recordAttributeChange(
-      timingPath(id, "duration"),
-      beforeAttributes.duration,
-      afterAttributes.duration,
-      true,
-    );
-    recordAttributeChange(timingPath(id, "end"), beforeAttributes.end, afterAttributes.end, true);
-    recordAttributeChange(
-      timingPath(id, "trackIndex"),
-      beforeAttributes.trackIndex,
-      afterAttributes.trackIndex,
-      true,
-    );
-    recordAttributeChange(
-      attrPath(id, "data-layer"),
-      beforeAttributes.layer,
-      afterAttributes.layer,
-      false,
-    );
+    const attributes = writeTimingAttributes(id, el, timing);
+    result.forward.push(...attributes.forward);
+    result.inverse.push(...attributes.inverse);
 
     // Sync GSAP tween positions: the GSAP script is the source of truth at play time —
     // the timeline rebuilds from it on every seek. Without this, DOM attribute edits
@@ -1020,10 +1033,23 @@ function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): Mutat
   const index = Array.from(parent.children).indexOf(el) + 1;
   const added = handleAddElement(parsed, scopedIdForElement(parent), index, clone.outerHTML);
   result = concatResults(
-    concatResults(result, handleSetTiming(parsed, [id], { duration: left })),
+    concatResults(result, writeTimingAttributes(id, el, { duration: left })),
     added,
   );
-  if (domId && cloneDomId) result = concatResults(result, copyIdStyles(parsed, domId, cloneDomId));
+  if (domId && cloneDomId) {
+    result = concatResults(result, copyIdStyles(parsed, domId, cloneDomId));
+    result = concatResults(
+      result,
+      handleSplitAnimations(parsed, {
+        type: "splitAnimations",
+        originalId: domId,
+        newId: cloneDomId,
+        splitTime: at,
+        elementStart: start,
+        elementDuration: duration,
+      }),
+    );
+  }
   return { ...result, meta: added.meta };
 }
 
