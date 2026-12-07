@@ -35,15 +35,23 @@ describe("an edit changes what the page shows and nothing it can load or run", (
   });
 
   it.each([
-    ["a script element", "</div>", '</div><script>alert(1)</script>'],
+    ["a script element", "</div>", "</div><script>alert(1)</script>"],
     ["a script element", "</div>", '</div><script src="x.js"></script>'],
     ["the source of a script (other.js)", 'src="gsap.min.js"', 'src="other.js"'],
     ["a frame or embedded document", "</div>", '<iframe src="page.html"></iframe></div>'],
     ["a link, base, meta or form element", "</div>", '<link rel="stylesheet" href="a.css"></div>'],
     ["an event-handler attribute", '<h1 class="title">', '<h1 class="title" onclick="go()">'],
     ["an event-handler attribute", '<p class="sub">', '<p class="sub"/onmouseover=go()>'],
-    ["an address with a scheme", '<p class="sub">', '<p class="sub" style="background:url(https://a.example/x.png)">'],
-    ["an address on another host", '<p class="sub">', '<img src="//a.example/x.png"><p class="sub">'],
+    [
+      "an address with a scheme",
+      '<p class="sub">',
+      '<p class="sub" style="background:url(https://a.example/x.png)">',
+    ],
+    [
+      "an address on another host",
+      '<p class="sub">',
+      '<img src="//a.example/x.png"><p class="sub">',
+    ],
     ["an address with a scheme", '<p class="sub">', '<a href="javascript:go()"><p class="sub">'],
     ["an @import", "<style>", "<style>@import 'x.css';"],
     ["a network call", "const root", 'fetch("/index.html"); const root'],

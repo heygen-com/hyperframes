@@ -2,7 +2,8 @@
 import { tokenizer } from "acorn";
 
 const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
-const SOURCE = /<(script|i?frame|embed|object|portal)\b[^>]*?\s(?:src|data)\s*=\s*["']?([^"'\s>]+)/gi;
+const SOURCE =
+  /<(script|i?frame|embed|object|portal)\b[^>]*?\s(?:src|data)\s*=\s*["']?([^"'\s>]+)/gi;
 
 const IN_PAGE: [string, RegExp][] = [
   ["a script element", /<script\b/gi],
@@ -49,16 +50,21 @@ const IN_CODE: [string, RegExp][] = [
 
 const isText = (type: string) => type === "string" || type === "template";
 
-/** A script's code without the text of its strings, so words a person says are never read as calls. */
+/** The script with strings and comments blanked: what a person says is never read as a call. */
 function codeOf(script: string): string {
-  const parts: string[] = [];
+  const out = script.split("");
+  const blank = (start: number, end: number) => out.fill(" ", start, end);
   try {
-    for (const token of tokenizer(script, { ecmaVersion: "latest", allowHashBang: true }))
-      if (!isText(token.type.label)) parts.push(script.slice(token.start, token.end));
+    const tokens = tokenizer(script, {
+      ecmaVersion: "latest",
+      allowHashBang: true,
+      onComment: (_block, _text, start, end) => blank(start, end),
+    });
+    for (const token of tokens) if (isText(token.type.label)) blank(token.start, token.end);
   } catch {
     return script;
   }
-  return parts.join(" ");
+  return out.join("");
 }
 
 function counted(into: Map<string, number>, text: string, rules: [string, RegExp][]): void {
@@ -66,7 +72,7 @@ function counted(into: Map<string, number>, text: string, rules: [string, RegExp
     into.set(kind, (into.get(kind) ?? 0) + (text.match(rule)?.length ?? 0));
 }
 
-export function reachOf(page: string): Map<string, number> {
+function reachOf(page: string): Map<string, number> {
   const out = new Map<string, number>();
   counted(out, page, IN_PAGE);
   counted(out, page.replace(SCRIPT, "<script$1></script>"), IN_MARKUP);
