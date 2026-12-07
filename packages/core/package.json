@@ -98,6 +98,12 @@
       "import": "./src/atomicFile.ts",
       "types": "./src/atomicFile.ts"
     },
+    "./load-limit": {
+      "bun": "./src/loadLimit.ts",
+      "node": "./dist/loadLimit.js",
+      "import": "./src/loadLimit.ts",
+      "types": "./src/loadLimit.ts"
+    },
     "./preview-proof": {
       "bun": "./src/previewProof.ts",
       "node": "./dist/previewProof.js",
@@ -830,6 +836,11 @@
         "import": "./dist/atomicFile.js",
         "types": "./dist/atomicFile.d.ts",
         "default": "./dist/atomicFile.js"
+      },
+      "./load-limit": {
+        "import": "./dist/loadLimit.js",
+        "types": "./dist/loadLimit.d.ts",
+        "default": "./dist/loadLimit.js"
       },
       "./preview-proof": {
         "import": "./dist/previewProof.js",
