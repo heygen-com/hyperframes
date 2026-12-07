@@ -362,6 +362,12 @@
       "types": "./dist/mediaLink.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./clip-split": {
+      "source": "./src/clipSplit.ts",
+      "runtime": "./dist/clipSplit.js",
+      "types": "./dist/clipSplit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./audio-groups": {
       "source": "./src/audioGroups.ts",
       "runtime": "./dist/audioGroups.js",
