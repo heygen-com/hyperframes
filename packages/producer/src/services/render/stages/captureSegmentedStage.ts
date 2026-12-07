@@ -34,6 +34,7 @@ import {
   type EngineConfig,
   type StreamingEncoder,
   type StreamingEncoderResult,
+  type VideoEncoderSettings,
 } from "@hyperframes/engine";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
@@ -144,6 +145,7 @@ export type CaptureSegmentedStageResult =
       success: true;
       encodeMs: number;
       encoderDrainWaitMs?: number;
+      videoEncoder: VideoEncoderSettings | undefined;
       probeSession: null;
       lastBrowserConsole: string[];
       workerCount: number;
@@ -473,6 +475,7 @@ interface SegmentWorker {
 interface SegmentTotals {
   encodeMs: number;
   encoderDrainWaitMs: number;
+  videoEncoder?: VideoEncoderSettings;
   segmentRetries: number;
   browserRecycles: number;
 }
@@ -618,6 +621,7 @@ async function retryAfterTargetLoss(
 function addSegmentEncode(totals: SegmentTotals, result: StreamingEncoderResult): void {
   totals.encodeMs += result.durationMs;
   totals.encoderDrainWaitMs += result.drainWaitMs ?? 0;
+  totals.videoEncoder ??= result.encoder;
 }
 
 async function runOneSegment(
@@ -672,6 +676,7 @@ async function concatResumedRun(
   return {
     success: true,
     encodeMs: 0,
+    videoEncoder: undefined,
     probeSession: null,
     lastBrowserConsole: [],
     workerCount: run.workerCount,
@@ -774,6 +779,7 @@ export async function runCaptureSegmentedStage(
     success: true,
     encodeMs: run.totals.encodeMs,
     encoderDrainWaitMs: run.totals.encoderDrainWaitMs,
+    videoEncoder: run.totals.videoEncoder,
     probeSession: null,
     lastBrowserConsole,
     workerCount: run.workerCount,

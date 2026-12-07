@@ -503,6 +503,7 @@ export class HyperframesRenderStack extends Construct {
       resultSelector: { "Payload.$": "$.Payload" },
       resultPath: "$.VideoWorker",
     });
+    checkVideoWorker.addRetry({ errors: ["ChromeBinaryUnavailableError"], maxAttempts: 0 });
     checkVideoWorker.addRetry(THROTTLED_RETRY);
     checkVideoWorker.addRetry({
       errors: ["States.ALL"],

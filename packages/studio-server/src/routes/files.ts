@@ -1953,7 +1953,6 @@ async function executeGsapMutationRecast(
     addMotionPathToScript,
     removeArcPathFromScript,
     addAnimationWithKeyframesToScript,
-    splitAnimationsInScript,
     splitIntoPropertyGroups,
     dedupePositionWritesInScript,
   } = parser;
@@ -2309,19 +2308,16 @@ const CUT_REFUSALS: Record<SplitRefusal, string> = {
   "outside-clip": "Cut point was outside the clip's start and end",
 };
 
-async function foldAtomicCutFile(
+function foldAtomicCutFile(
   c: RouteContext,
   file: AtomicCutFileRequest,
   absPath: string,
   before: string,
-  writer: "recast" | "acorn",
-): Promise<FoldedAtomicCutFile | Response> {
+): FoldedAtomicCutFile | Response {
   let after = before;
   let splitCount = 0;
   const skippedSelectors = new Set<string>();
   const rightHalfIds: string[] = [];
-  const respond = (data: unknown, status?: number) =>
-    status ? c.json(data, status) : c.json(data);
 
   const orderedTargets = file.targets
     .map((cut, index) => ({ cut, index }))
@@ -2360,35 +2356,7 @@ async function foldAtomicCutFile(
     after = split.html;
     splitCount++;
     rightHalfIds.push(split.newId);
-
-    if (!split.originalId) continue;
-    const block = extractGsapScriptBlock(after);
-    if (!block) continue;
-    const result = await executeGsapMutation(
-      {
-        type: "split-animations",
-        originalId: split.originalId,
-        newId: split.newId,
-        splitTime: cut.splitTime,
-        elementStart: cut.elementStart,
-        elementDuration: cut.elementDuration,
-      },
-      block,
-      respond,
-      writer,
-    );
-    if (result instanceof Response) return result;
-    let script = typeof result === "string" ? result : result.script;
-    if (typeof result !== "string") {
-      for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
-    }
-    if (script !== block.scriptText) {
-      script =
-        writer === "acorn"
-          ? syncPositionHoldsBeforeKeyframes(script, block.scriptText)
-          : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(script, block.scriptText);
-      after = block.replaceScript(script);
-    }
+    for (const selector of split.skippedSelectors ?? []) skippedSelectors.add(selector);
   }
 
   after = relinkSplitHalvesInHtml(after, rightHalfIds);
@@ -3011,14 +2979,6 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const files = body.files as AtomicCutFileRequest[];
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
-    let writer: "recast" | "acorn";
-    try {
-      writer = resolveGsapWriter({
-        HYPERFRAMES_GSAP_WRITER: process.env["HYPERFRAMES_GSAP_WRITER"],
-      });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
 
     return serializeAtomicCut(async () => {
       const seen = new Set<string>();
@@ -3052,7 +3012,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         }
         let folded: FoldedAtomicCutFile | Response;
         try {
-          folded = await foldAtomicCutFile(c, file, absPath, before, writer);
+          folded = foldAtomicCutFile(c, file, absPath, before);
         } catch (error) {
           const message = error instanceof Error ? error.message : "Cut transform failed";
           return c.json({ error: message }, 400);
