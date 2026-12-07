@@ -1,6 +1,7 @@
 // fallow-ignore-file code-duplication
 
 import type { ExtractedFrames, VideoElement, VideoMetadata } from "@hyperframes/engine";
+import { sourceTimeAt } from "@hyperframes/core";
 import { describe, expect, it } from "vitest";
 import {
   assertVideoFrameCoverage,
@@ -92,21 +93,21 @@ describe("expectedFramesForClip", () => {
     expect(expectedFramesForClip(0, 0.316666, 30)).toBe(10);
   });
 
-  it("matches the CFR fps filter's nearest-boundary rounding when requested", () => {
-    expect(expectedFramesForClip(0, 0.616666, 30, "nearest")).toBe(18);
-    expect(expectedFramesForClip(0, 0.316666, 30, "nearest")).toBe(9);
-    expect(expectedFramesForClip(0, 0.633333, 30, "nearest")).toBe(19);
+  it("counts every output slot a CFR window covers when requested", () => {
+    expect(expectedFramesForClip(0, 0.616666, 30, "slots")).toBe(19);
+    expect(expectedFramesForClip(0, 0.316666, 30, "slots")).toBe(10);
+    expect(expectedFramesForClip(0, 0.633333, 30, "slots")).toBe(19);
   });
 
   it("uses exact NTSC rationals for short CFR and VFR boundaries", () => {
-    expect(expectedFramesForClip(0, 0.25025, { num: 30000, den: 1001 }, "nearest")).toBe(8);
+    expect(expectedFramesForClip(0, 0.25025, { num: 30000, den: 1001 }, "slots")).toBe(8);
     expect(expectedFramesForClip(0, 0.125125, { num: 24000, den: 1001 })).toBe(3);
     expect(expectedFramesForClip(0, 0.5005, { num: 24000, den: 1001 })).toBe(12);
   });
 
   it("requires one frame for every positive sub-frame clip", () => {
     expect(expectedFramesForClip(0, 0.001, 30)).toBe(1);
-    expect(expectedFramesForClip(0, 0.001, 30, "nearest")).toBe(1);
+    expect(expectedFramesForClip(0, 0.001, 30, "slots")).toBe(1);
     expect(expectedFramesForClip(1, 1, 30)).toBe(0);
   });
 });
@@ -166,15 +167,56 @@ describe("computeVideoFrameCoverage", () => {
     });
   });
 
-  it("reports full coverage for a short CFR clip matching FFmpeg boundary rounding", () => {
+  it("expects a short CFR clip to fill every output slot it covers", () => {
     const videos = [makeVideo({ id: "short", start: 0, end: 0.616666 })];
-    const reports = computeVideoFrameCoverage(videos, [makeExtracted("short", 18)], 30);
+    const reports = computeVideoFrameCoverage(videos, [makeExtracted("short", 19)], 30);
     expect(reports[0]).toMatchObject({
-      expectedFrames: 18,
-      capturedFrames: 18,
+      expectedFrames: 19,
+      capturedFrames: 19,
       ratio: 1,
     });
     expect(() => assertVideoFrameCoverage(reports, 0.95)).not.toThrow();
+  });
+
+  // fails without the fix: the error named only frame counts, so a field failure said nothing of the source's shape.
+  it("names the clip's source in the error's first sentence, so a cut report still says what the video was", () => {
+    const videos = [makeVideo({ id: "rec-end", start: 0, end: 34 / 30, mediaStart: 2.5 })];
+    const extracted = [makeExtracted("rec-end", 21, { fps: 60, durationSeconds: 4, isVFR: true })];
+    const reports = computeVideoFrameCoverage(videos, extracted, 30);
+    expect(reports[0]).toMatchObject({ expectedFrames: 34, capturedFrames: 21 });
+    expect(() => assertVideoFrameCoverage(reports, 0.95)).toThrow(
+      'Video "rec-end" captured 21 of expected 34 frames (coverage 61.8%, threshold 95.0%; ' +
+        "source h264, 60 fps, variable frame rate, plays to 4.000 s; clip 0.000-1.133 s reads source " +
+        "2.500-3.633 s at 1x).",
+    );
+  });
+
+  // fails without the fix: a ramp read as its first second's rate, and a video's lead hid inside "stream length".
+  it("names a speed ramp's whole source range and a lead before the video's first frame", () => {
+    const ramp = {
+      target: "rate",
+      points: [
+        { t: 0, v: 1 },
+        { t: 1, v: 3 },
+      ],
+    };
+    const videos = [makeVideo({ id: "ramp", start: 0, end: 1, playbackRate: ramp })];
+    const extracted = [
+      makeExtracted("ramp", 10, { durationSeconds: 4, videoStreamDurationSeconds: 3.8 }),
+    ];
+    extracted[0]!.metadata.videoStreamLeadSeconds = 0.2;
+    const reports = computeVideoFrameCoverage(videos, extracted, 30);
+    expect(() => assertVideoFrameCoverage(reports, 0.95)).toThrow(
+      "plays to 4.000 s, video from 0.200 s; clip 0.000-1.000 s reads source " +
+        `0.000-${sourceTimeAt(ramp, 1).toFixed(3)} s on a speed ramp).`,
+    );
+  });
+
+  it("rejects a short CFR clip missing the last output slot it covers", () => {
+    const videos = [makeVideo({ id: "aligned", start: 1 / 30, end: 0.28 })];
+    const reports = computeVideoFrameCoverage(videos, [makeExtracted("aligned", 7)], 30);
+    expect(reports[0]).toMatchObject({ expectedFrames: 8, capturedFrames: 7 });
+    expect(() => assertVideoFrameCoverage(reports, 0.95)).toThrow(/captured 7 of expected 8/);
   });
 
   it("tolerates a single FFmpeg boundary frame on a short 18/19 VFR extraction", () => {
@@ -227,6 +269,18 @@ describe("computeVideoFrameCoverage", () => {
       capturedFrames: 0,
       ratio: 0,
     });
+  });
+
+  it("coverage does not report a deferred video as uncovered", () => {
+    const video = makeVideo({ id: "long", start: 0, end: 10 });
+    const deferred: ExtractedFrames = {
+      ...makeExtracted("long", 0, { durationSeconds: 10 }),
+      totalFrames: 300,
+      deferredRange: { startTime: 0, durationSeconds: 10, format: "jpg" },
+    };
+    const [report] = computeVideoFrameCoverage([video], [deferred], 30);
+    expect(report).toMatchObject({ capturedFrames: 300, expectedFrames: 300, ratio: 1 });
+    expect(() => assertVideoFrameCoverage([report!], 0.95)).not.toThrow();
   });
 
   it("uses delivered framePaths.size, not the possibly-stale totalFrames field", () => {

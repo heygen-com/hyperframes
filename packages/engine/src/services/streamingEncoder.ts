@@ -13,9 +13,11 @@
  *      exposes an async `writeFrame(buffer)` + `close()` API.
  */
 
+import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { jpegInputError } from "../utils/jpegInput.js";
 import { spawn, type ChildProcess } from "child_process";
 import { once } from "events";
+import { constants, getPriority, setPriority } from "os";
 import { trackChildProcess } from "../utils/processTracker.js";
 import {
   ManagedChildProcess,
@@ -27,6 +29,7 @@ import { dirname } from "path";
 import {
   type GpuEncoder,
   getCachedGpuEncoder,
+  getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
   mapPresetForGpuEncoder,
@@ -37,15 +40,19 @@ import {
   isExternalFfmpegInterruption,
 } from "../utils/runFfmpeg.js";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
-import { getHdrEncoderColorParams, hdrFrameTagsFilter } from "../utils/hdr.js";
+import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } from "../utils/hdr.js";
+import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
   SDR_CAPTURE_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
+  sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
-import { appendVp9CpuUsedArg } from "./vp9Options.js";
+import type { VideoLayerInput } from "./videoFrameExtractor.js";
+import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
@@ -170,6 +177,8 @@ export interface StreamingEncoderOptions {
   useGpu?: boolean;
   imageFormat?: "jpeg" | "png";
   hdr?: { transfer: import("../utils/hdr.js").HdrTransfer };
+  /** A source video ffmpeg composites under the piped RGBA frames; see `buildVideoLayerInput`. */
+  videoLayer?: VideoLayerInput;
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
   rawInputFormat?: "rgb48le";
   /**
@@ -182,6 +191,8 @@ export interface StreamingEncoderOptions {
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
+  softwareEncoderThreads?: number;
+  belowNormalPriority?: boolean;
 }
 
 export interface StreamingEncoderResult {
@@ -193,6 +204,7 @@ export interface StreamingEncoderResult {
   failureReason?: "external_interruption";
   /** Total time `writeFrame` waited for FFmpeg to drain its stdin pipe. */
   drainWaitMs?: number;
+  encoder?: VideoEncoderSettings;
 }
 
 export interface StreamingEncoder {
@@ -230,6 +242,7 @@ export function buildStreamingArgs(
   options: StreamingEncoderOptions,
   outputPath: string,
   gpuEncoder: GpuEncoder = null,
+  nvencPresets?: ReadonlySet<string>,
 ): string[] {
   const {
     fps,
@@ -287,10 +300,27 @@ export function buildStreamingArgs(
       "-",
     );
   }
+  if (options.videoLayer) args.push(...options.videoLayer.inputArgs);
   args.push("-r", fpsToFfmpegArg(fps));
 
   const shouldUseGpu = useGpu && gpuEncoder !== null;
+  if (
+    options.videoLayer &&
+    (imageFormat !== "png" ||
+      options.rawInputFormat ||
+      shouldUseGpu ||
+      (codec !== "h264" && codec !== "h265"))
+  ) {
+    throw new Error("videoLayer needs software h264/h265 and PNG frames");
+  }
   appendRateCapArgs(args, options);
+
+  // Color space metadata.
+  // When rawInputFormat is set, data comes from the WebGPU HDR pipeline
+  // (PQ-encoded) — tag with bt2020/PQ truthfully.
+  // Otherwise, Chrome captures sRGB — tag as bt709.
+  const hdrFrames = (codec === "h264" || codec === "h265") && options.rawInputFormat;
+  args.push(...streamColourTagArgs(hdrFrames ? options.hdr : undefined));
 
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {
@@ -299,7 +329,7 @@ export function buildStreamingArgs(
 
       switch (gpuEncoder) {
         case "nvenc":
-          args.push("-preset", mapPresetForGpuEncoder("nvenc", preset));
+          args.push("-preset", mapPresetForGpuEncoder("nvenc", preset, nvencPresets));
           if (bitrate) args.push("-b:v", bitrate);
           else args.push("-cq", String(quality));
           break;
@@ -349,7 +379,7 @@ export function buildStreamingArgs(
     } else {
       const encoderName = codec === "h264" ? "libx264" : "libx265";
       args.push("-c:v", encoderName, "-preset", preset);
-      appendSoftwareEncoderThreadsArg(args, encoderName);
+      appendSoftwareEncoderThreadsArg(args, encoderName, options.softwareEncoderThreads);
       if (bitrate) args.push("-b:v", bitrate);
       else args.push("-crf", String(quality));
 
@@ -391,9 +421,10 @@ export function buildStreamingArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
+    args.push("-deadline", vp9Deadline(preset));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
     if (pixelFormat === "yuva420p") {
       args.push("-auto-alt-ref", "0");
       args.push("-metadata:s:v:0", "alpha_mode=1");
@@ -406,35 +437,7 @@ export function buildStreamingArgs(
     return [...args, "-y", outputPath];
   }
 
-  // Color space metadata.
-  // When rawInputFormat is set, data comes from the WebGPU HDR pipeline
-  // (PQ-encoded) — tag with bt2020/PQ truthfully.
-  // Otherwise, Chrome captures sRGB — tag as bt709.
   if (codec === "h264" || codec === "h265") {
-    if (options.rawInputFormat && options.hdr) {
-      args.push(
-        "-colorspace:v",
-        "bt2020nc",
-        "-color_primaries:v",
-        "bt2020",
-        "-color_trc:v",
-        options.hdr.transfer === "pq" ? "smpte2084" : "arib-std-b67",
-        "-color_range",
-        "tv",
-      );
-    } else {
-      args.push(
-        "-colorspace:v",
-        "bt709",
-        "-color_primaries:v",
-        "bt709",
-        "-color_trc:v",
-        "bt709",
-        "-color_range",
-        "tv",
-      );
-    }
-
     // Raw HDR input (from WebGPU pipeline) is already PQ-encoded and is only tagged; SDR is
     // converted: raw sRGB or Chrome's BT.601 JPEG screenshots to tagged BT.709 limited range.
     const frameFilter =
@@ -450,6 +453,20 @@ export function buildStreamingArgs(
       if (vfIdx !== -1) {
         args[vfIdx + 1] = `${frameFilter},${args[vfIdx + 1]}`;
       }
+    } else if (options.videoLayer) {
+      const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
+      const tail = withEvenDimensionPad(
+        SDR_RGB_TO_TAGGED_BT709_FILTER,
+        pixelFormat,
+        options.width,
+        options.height,
+      );
+      args.push(
+        "-filter_complex",
+        `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
+        "-map",
+        "[vout]",
+      );
     } else {
       // Pad odd dimensions up to even so 4:2:0 encoders (software and
       // nvenc/videotoolbox/qsv/amf) don't abort with "height not divisible by 2".
@@ -480,28 +497,81 @@ export function buildStreamingArgs(
 /**
  * Spawn a streaming FFmpeg encoder that accepts frame buffers on stdin.
  */
-export async function spawnStreamingEncoder(
+export function spawnStreamingEncoder(
   outputPath: string,
   options: StreamingEncoderOptions,
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
-  const outputDir = dirname(outputPath);
-  if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
+  return retrySpawnWhileLocked(getFfmpegBinary(), () =>
+    spawnStreamingEncoderOnce(outputPath, options, signal, config),
+  );
+}
 
+async function spawnStreamingEncoderOnce(
+  outputPath: string,
+  options: StreamingEncoderOptions,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
+): Promise<StreamingEncoder> {
   let gpuEncoder: GpuEncoder = null;
   if (options.useGpu) {
     gpuEncoder = await getCachedGpuEncoder();
   }
 
-  const args = buildStreamingArgs(options, outputPath, gpuEncoder);
+  const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
+  const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);
+  const checksJpeg = !options.rawInputFormat && (options.imageFormat ?? "jpeg") === "jpeg";
+  return spawnFfmpegStream(outputPath, args, {
+    signal,
+    config,
+    belowNormalPriority: options.belowNormalPriority,
+    checkFrame: checksJpeg
+      ? (frame, index) => {
+          const error = jpegInputError(frame);
+          if (error) throw new Error(`Invalid JPEG input at frame ${index}: ${error}`);
+        }
+      : undefined,
+  });
+}
+
+export function lowerPriority(current: number): number {
+  const { PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = constants.priority;
+  return current < PRIORITY_BELOW_NORMAL ? PRIORITY_BELOW_NORMAL : PRIORITY_LOW;
+}
+
+export function spawnFfmpegStream(
+  outputPath: string,
+  args: string[],
+  {
+    signal,
+    config,
+    belowNormalPriority,
+    checkFrame,
+  }: {
+    signal?: AbortSignal;
+    config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>;
+    belowNormalPriority?: boolean;
+    checkFrame?: (frame: Buffer, index: number) => void;
+  },
+): StreamingEncoder {
+  const outputDir = dirname(outputPath);
+  if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
   const ffmpeg: ChildProcess = spawn(getFfmpegBinary(), args, {
     stdio: ["pipe", "pipe", "pipe"],
+    cwd: ffmpegCwd(),
     // See runFfmpeg.ts: keeps a console window off the user's desktop on Windows.
     windowsHide: true,
   });
   trackChildProcess(ffmpeg);
+  if (belowNormalPriority && ffmpeg.pid !== undefined) {
+    try {
+      setPriority(ffmpeg.pid, lowerPriority(getPriority(ffmpeg.pid)));
+    } catch {
+      // expected: a system that refuses keeps the inherited priority; the encode runs either way
+    }
+  }
 
   let exitStatus: "running" | "success" | "error" = "running";
   let stderr = "";
@@ -608,10 +678,7 @@ export async function spawnStreamingEncoder(
       // so without this copy the pipe would read partially-overwritten data
       // and flicker.
       const copy = Buffer.from(buffer);
-      if (!options.rawInputFormat && (options.imageFormat ?? "jpeg") === "jpeg") {
-        const error = jpegInputError(copy);
-        if (error) throw new Error(`Invalid JPEG input at frame ${inputFrameIndex}: ${error}`);
-      }
+      checkFrame?.(copy, inputFrameIndex);
       const accepted = stdin.write(copy);
       inputFrameIndex++;
       // Reset inactivity timer immediately ONLY on `accepted === true`. `true`
@@ -697,7 +764,13 @@ export async function spawnStreamingEncoder(
 
       const fileSize = existsSync(outputPath) ? statSync(outputPath).size : 0;
 
-      return { success: true, durationMs, fileSize, drainWaitMs };
+      return {
+        success: true,
+        durationMs,
+        fileSize,
+        drainWaitMs,
+        encoder: describeVideoEncoderArgs(args),
+      };
     },
 
     getExitStatus: () => exitStatus,

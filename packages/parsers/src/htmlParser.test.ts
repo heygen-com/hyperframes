@@ -1,7 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { Parser } from "acorn";
 import { ensureHfIds } from "./hfIds.js";
 import {
   parseHtml,
@@ -594,6 +595,59 @@ describe("addElementToHtml", () => {
 });
 
 describe("removeElementFromHtml", () => {
+  it.each([
+    "const nested = gsap.timeline();",
+    "nested = gsap.timeline();",
+    'window.__timelines["nested"] = gsap.timeline();',
+  ])("rediscovers a timeline when its declaration is deleted: %s", (declaration) => {
+    const html = `<html><body><div id="box"></div><div id="keep"></div>
+      <script>gsap.set("#box", { onComplete: () => { ${declaration} } });
+        const tl = gsap.timeline();
+        tl.to("#box", { x: 2 }); tl.to("#keep", { x: 3 });
+      </script></body></html>`;
+    const updated = removeElementFromHtml(html, "box");
+    expect(updated).not.toContain('"#box"');
+    expect(updated).not.toContain(declaration);
+    expect(updated).toContain('tl.to("#keep", { x: 3 });');
+  });
+
+  it("parses a script once when deleting a subtree with many tweens", () => {
+    const html = `<!doctype html><html><body>
+      <div id="parent"><div id="box"></div></div>
+      <div id="keep"></div>
+      <script>const tl = gsap.timeline();
+        tl.to("#box", { x: 10 }, 0); tl.to("#box", { x: 20 }, 0);
+        tl.to("#parent", { opacity: 0 }, 1);
+        tl.to("#keep", { x: 30 }, 2);
+      </script></body></html>`;
+    const parse = vi.spyOn(Parser, "parse");
+    try {
+      const updated = removeElementFromHtml(html, "parent");
+      expect(updated).not.toContain('"#box"');
+      expect(updated).not.toContain('"#parent"');
+      expect(updated).toContain('tl.to("#keep", { x: 30 }, 2);');
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each([
+    ['tl.to("#box", { x: 10 }).to("#box", { x: 20 });', ""],
+    [
+      'tl.to("#box", { x: 10 }).addLabel("hold", 1).to("#keep", { x: 20 });',
+      'tl.addLabel("hold", 1).to("#keep", { x: 20 });',
+    ],
+  ])("preserves surviving chain operations when deleting tweens: %s", (chain, expected) => {
+    const preamble = "const tl = gsap.timeline();";
+    const html = `<html><body><div id="box"></div><div id="keep"></div><script>${preamble}${chain}</script></body></html>`;
+    const updated = removeElementFromHtml(html, "box");
+    const script = new DOMParser()
+      .parseFromString(updated, "text/html")
+      .querySelector("script")?.textContent;
+    expect(script).toBe(preamble + expected);
+  });
+
   it("removes an element by id", () => {
     const html = `<!DOCTYPE html>
 <html><body>
@@ -663,6 +717,29 @@ describe("removeElementFromHtml", () => {
 
     expect(updated).not.toContain('data-hf-id="box"');
     expect(updated).not.toContain("x: 100");
+  });
+
+  // fails without the fix: removeElementFromHtml removed a sub-composition's root element or its wrapper.
+  it("removes the last clip but keeps a file's composition root", () => {
+    const scene = `<!doctype html><html><body><div id="wrap"><div id="root" data-composition-id="scene-1" data-width="1920" data-height="1080"><div id="only" data-start="0" data-duration="4">Hi</div></div></div></body></html>`;
+    const afterLast = removeElementFromHtml(scene, "only");
+    expect(afterLast).not.toContain('id="only"');
+    expect(afterLast).toContain('data-composition-id="scene-1"');
+    expect(removeElementFromHtml(afterLast, "root")).toContain('data-composition-id="scene-1"');
+    expect(removeElementFromHtml(afterLast, "wrap")).toContain('data-composition-id="scene-1"');
+
+    const index = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="scene-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html"></div></div></body></html>`;
+    const withoutHost = removeElementFromHtml(index, "scene-host");
+    expect(withoutHost).not.toContain('id="scene-host"');
+    expect(withoutHost).toContain('data-composition-id="main"');
+
+    const ownedChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><div data-composition-id="child"></div><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    const withoutNested = removeElementFromHtml(ownedChildTpl, "nested");
+    expect(withoutNested).not.toContain('id="nested"');
+    expect(withoutNested).toContain('data-composition-id="main"');
+
+    const unmountedChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    expect(removeElementFromHtml(unmountedChildTpl, "nested")).toContain('id="child-template"');
   });
 });
 

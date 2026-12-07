@@ -6,11 +6,16 @@
  * bucket over 30 days — ~1% of local renders).
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
 import { parseHTML } from "linkedom";
 import { AUTHORED_SOURCE_BEGIN, AUTHORED_SOURCE_END } from "@hyperframes/core";
-import { authorScriptsMayRegisterTimelines, pollSubCompositionTimelines } from "./frameCapture.js";
+import type { CaptureSession } from "./frameCapture.js";
+import {
+  authorScriptsMayRegisterTimelines,
+  pollSubCompositionTimelines,
+  recordFailedRequest,
+} from "./frameCapture.js";
 
 // A function argument is the author-script scan; these tests model pages whose scripts may register.
 function makeMockPage(evaluateResults: (expr: string) => unknown): Page {
@@ -133,6 +138,54 @@ describe("pollSubCompositionTimelines fail-fast", () => {
   });
 });
 
+describe("pollSubCompositionTimelines when one answer from the page outlasts the timeout", () => {
+  const TIMEOUT_MS = 45_000;
+
+  // The first "all registered?" answer takes longer than the whole timeout and says no;
+  // `registeredLater` is what the page answers once the deadline has passed.
+  function slowPage(registeredLater: boolean): { page: Page; rebinds: () => number } {
+    let asked = 0;
+    let rebinds = 0;
+    const page = makeMockPage((expr) => {
+      if (expr.includes("__hfForceTimelineRebind")) {
+        rebinds += 1;
+        return undefined;
+      }
+      if (expr.includes("m.push(id)")) return registeredLater ? [] : ["intro"];
+      asked += 1;
+      if (asked > 1) return registeredLater;
+      vi.setSystemTime(Date.now() + TIMEOUT_MS + 1);
+      return false;
+    });
+    return { page, rebinds: () => rebinds };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is ready and rebinds when the timeline registered during that answer", async () => {
+    const { page, rebinds } = slowPage(true);
+    await expect(pollSubCompositionTimelines(page, TIMEOUT_MS)).resolves.toBe("ready");
+    expect(rebinds()).toBe(1);
+  });
+
+  it("still times out and names the composition when it has not registered", async () => {
+    const { page, rebinds } = slowPage(false);
+    const onPending = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(pollSubCompositionTimelines(page, TIMEOUT_MS, { onPending })).resolves.toBe(
+      "timeout",
+    );
+    expect(onPending).toHaveBeenCalledWith(["intro"]);
+    expect(rebinds()).toBe(0);
+    warn.mockRestore();
+  });
+});
+
 describe("pollSubCompositionTimelines when no author script can register a timeline", () => {
   it("is ready at once instead of waiting out the timeout", async () => {
     const evaluate = vi.fn(async (expr: string | (() => unknown)) =>
@@ -239,6 +292,13 @@ describe("authorScriptsMayRegisterTimelines", () => {
     ).toBe(true);
   });
 
+  // fails without the fix: an SVG element named template has no content, and the scan read it as an HTML one.
+  it("skips an SVG element named template", async () => {
+    expect(await scan(`<body><svg><template></template></svg><script>draw()</script></body>`)).toBe(
+      false,
+    );
+  });
+
   it("answers true for a module script or any code that imports another file", async () => {
     expect(await scan(`<body><script type="module">draw()</script></body>`)).toBe(true);
     expect(await scan(`<body><script>import("./scene.js").then(run)</script></body>`)).toBe(true);
@@ -308,5 +368,46 @@ describe("authorScriptsMayRegisterTimelines", () => {
   it("does not wait on a host that opted out or is in the skipped list", async () => {
     const html = `<body><div data-composition-id="x" data-no-timeline></div><script>window.__timelines["x"] = tl</script></body>`;
     expect(await scan(html)).toBe(false);
+  });
+});
+
+describe("a script request the page cancelled", () => {
+  const failedScript = (url: string, errorText: string) => ({
+    resourceType: () => "script" as const,
+    url: () => url,
+    method: () => "GET",
+    failure: () => ({ errorText }),
+  });
+  const newSession = () =>
+    ({
+      scriptLoadFailures: [],
+      pageErrors: [],
+      browserConsoleBuffer: [],
+    }) as unknown as CaptureSession;
+
+  it("is not a load failure: a timeline that registers after the grace still ends the wait ready", async () => {
+    const session = newSession();
+    recordFailedRequest(session, failedScript("http://localhost/other.js", "net::ERR_ABORTED"));
+    expect(session.scriptLoadFailures).toEqual([]);
+
+    const started = Date.now();
+    const page = makeMockPage((expr) =>
+      expr.includes("__hfForceTimelineRebind") ? undefined : Date.now() - started > 150,
+    );
+    const outcome = await pollSubCompositionTimelines(page, 60_000, {
+      intervalMs: 10,
+      getScriptLoadFailures: () => session.scriptLoadFailures,
+      scriptFailureGraceMs: 50,
+    });
+    expect(outcome).toBe("ready");
+  });
+
+  it("still counts a script the network refused", () => {
+    const session = newSession();
+    recordFailedRequest(
+      session,
+      failedScript("http://localhost/a.js", "net::ERR_CONNECTION_RESET"),
+    );
+    expect(session.scriptLoadFailures).toEqual(["http://localhost/a.js"]);
   });
 });

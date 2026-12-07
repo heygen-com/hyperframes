@@ -16,27 +16,31 @@
  * adapters stay easy to diff.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Storage } from "@google-cloud/storage";
 import { Hono } from "hono";
 import {
   assemble,
-  type AssembleResult,
+  assertChunkCount,
+  assertChunksShareCaptureMode,
+  assertPrefixFitsObjectKeys,
+  CHUNK_RECORD_VERSION,
+  chunkObjectUri,
+  chunkReceiptUris,
+  chunkResultsMismatch,
+  newChunkAttempt,
+  receiptCaptureMode,
   type ChunkRenderer,
   type ChunkResult,
-  type DistributedRenderConfig,
   listPlanV2ArtifactsForTarget,
   materializePlanV2Target,
-  plan,
   isPlanAudioArtifactPath,
-  PLAN_AUDIO_RELATIVE_PATH,
   resolvePlanAudioPath,
   planV2WithPublisher,
-  type PlanResult,
   type PlanV2Artifact,
   type PlanV2Manifest,
   type PlanV2MaterializationTarget,
@@ -46,16 +50,13 @@ import {
 import { resolveChromeExecutablePath } from "./chromium.js";
 import type {
   AssembleEvent,
-  AssembleV2Event,
   AssembleResultBody,
   CloudRunAction,
   CloudRunEvent,
   CloudRunResult,
   PlanEvent,
-  PlanV2Event,
   PlanResultBody,
   RenderChunkEvent,
-  RenderChunkV2Event,
   RenderChunkResultBody,
 } from "./events.js";
 import { type DistributedFormat, formatExtension } from "./formatExtension.js";
@@ -89,7 +90,6 @@ function getStorage(): Storage {
 export interface HandlerDeps {
   storage?: Storage;
   primitives?: {
-    plan: typeof plan;
     planV2WithPublisher?: typeof planV2WithPublisher;
     renderChunk: ChunkRenderer;
     assemble: typeof assemble;
@@ -107,8 +107,9 @@ export interface HandlerDeps {
  */
 // fallow-ignore-next-line complexity
 export async function dispatch(event: CloudRunEvent, deps?: HandlerDeps): Promise<CloudRunResult> {
-  const unwrapped = unwrapEvent(event);
-  validatePlanProtocolShape(unwrapped);
+  const request = unwrapEvent(event);
+  validatePlanProtocolShape(request);
+  const unwrapped = withChunkUris(request);
   validateEventGcsUris(unwrapped);
   logEvent({ event: "handler_start", action: unwrapped.Action, input: summarizeEvent(unwrapped) });
   try {
@@ -149,31 +150,27 @@ export async function dispatch(event: CloudRunEvent, deps?: HandlerDeps): Promis
 function validatePlanProtocolShape(event: PlanEvent | RenderChunkEvent | AssembleEvent): void {
   const raw = event as unknown as Record<string, unknown>;
   const protocol = raw.PlanProtocol;
-  if (protocol !== undefined && protocol !== "v1" && protocol !== "v2") {
+  if (protocol !== undefined && protocol !== "v2") {
     const error = new Error(
-      `[handler] unsupported PlanProtocol ${JSON.stringify(protocol)}; expected "v1", "v2", or absent`,
+      `[handler] unsupported PlanProtocol ${JSON.stringify(protocol)}; expected "v2" or absent`,
     );
     error.name = "PLAN_PROTOCOL_UNSUPPORTED";
     throw error;
   }
   if (event.Action === "plan") return;
 
-  const effectiveProtocol = protocol ?? "v2";
   const hasV1Locator = typeof raw.PlanGcsUri === "string";
   const hasV2Manifest = typeof raw.PlanV2ManifestGcsUri === "string";
   const hasV2Prefix = typeof raw.PlanV2ArtifactGcsPrefix === "string";
-  const valid =
-    effectiveProtocol === "v2"
-      ? !hasV1Locator && hasV2Manifest && hasV2Prefix
-      : hasV1Locator && !hasV2Manifest && !hasV2Prefix;
+  const valid = !hasV1Locator && hasV2Manifest && hasV2Prefix;
   if (!valid) {
     const error = new Error(
-      `[handler] ${effectiveProtocol} ${event.Action} event has mixed or missing plan locators`,
+      `[handler] v2 ${event.Action} event has mixed or missing plan locators`,
     );
     error.name = "PLAN_PROTOCOL_UNSUPPORTED";
     throw error;
   }
-  if (effectiveProtocol === "v2" && event.Action === "assemble" && event.AudioGcsUri !== null) {
+  if (event.Action === "assemble" && event.AudioGcsUri !== null) {
     const error = new Error("[handler] v2 assemble audio must be materialized from the manifest");
     error.name = "PLAN_PROTOCOL_UNSUPPORTED";
     throw error;
@@ -188,14 +185,16 @@ function normalizeTerminalErrorName(error: unknown): void {
   const candidate = error as { code?: unknown; name?: string };
   if (
     candidate.code === "PLAN_PROTOCOL_UNSUPPORTED" ||
-    candidate.code === "PLAN_TOO_LARGE" ||
     candidate.code === "PLAN_V2_INTEGRITY_UNRECOVERABLE" ||
     candidate.code === "FONT_FETCH_FAILED" ||
     candidate.code === "FONT_FETCH_UNAVAILABLE" ||
     candidate.code === "VIDEO_SOURCE_UNRENDERABLE" ||
     candidate.code === "VIDEO_EXTRACTION_FAILED" ||
     candidate.code === "INVALID_VIDEO_METADATA" ||
-    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT"
+    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
+    candidate.code === "COMPOSITION_SETUP_REJECTED" ||
+    candidate.code === "RENDER_BLOCKED" ||
+    candidate.code === "COMPOSITION_SCRIPT_FAILED"
   ) {
     candidate.name = candidate.code;
   }
@@ -206,6 +205,31 @@ function normalizeTerminalErrorName(error: unknown): void {
 const MAX_ENVELOPE_DEPTH = 4;
 
 // fallow-ignore-next-line complexity
+/** An assemble event with the chunk list its checked records name. */
+type ResolvedAssembleEvent = AssembleEvent & { ChunkGcsUris: string[] };
+type HandlerEvent = PlanEvent | RenderChunkEvent | ResolvedAssembleEvent;
+
+function withChunkUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): HandlerEvent {
+  if (event.Action !== "assemble") return event;
+  const ChunkGcsUris = chunkReceiptUris({
+    receipts: event.ChunkResults,
+    uriField: "ChunkGcsUri",
+    scheme: "gs",
+    given: event.ChunkGcsUris,
+    prefix: event.ChunkOutputGcsPrefix,
+    format: event.Format,
+  });
+  const modes = event.ChunkResults.map((chunk) => chunk.CaptureMode);
+  const given: unknown = event.ChunkCaptureModes;
+  const agrees =
+    given === undefined ||
+    (Array.isArray(given) &&
+      given.length === modes.length &&
+      given.every((m, i) => m === modes[i]));
+  if (!agrees) throw chunkResultsMismatch();
+  return { ...event, ChunkGcsUris, ChunkCaptureModes: modes };
+}
+
 export function unwrapEvent(event: CloudRunEvent): PlanEvent | RenderChunkEvent | AssembleEvent {
   let cursor: CloudRunEvent = event;
   for (let i = 0; i < MAX_ENVELOPE_DEPTH; i++) {
@@ -251,9 +275,7 @@ function logEvent(payload: Record<string, unknown>): void {
  */
 // Keep event variants together so Cloud Logging has one redaction boundary.
 // fallow-ignore-next-line complexity
-function summarizeEvent(
-  event: PlanEvent | RenderChunkEvent | AssembleEvent,
-): Record<string, unknown> {
+function summarizeEvent(event: HandlerEvent): Record<string, unknown> {
   switch (event.Action) {
     case "plan":
       return {
@@ -266,18 +288,14 @@ function summarizeEvent(
     case "renderChunk":
       return {
         planProtocol: event.PlanProtocol ?? "v2",
-        ...(event.PlanProtocol !== "v1"
-          ? { planV2ManifestGcsUri: event.PlanV2ManifestGcsUri }
-          : { planGcsUri: event.PlanGcsUri }),
+        planV2ManifestGcsUri: event.PlanV2ManifestGcsUri,
         chunkIndex: event.ChunkIndex,
         format: event.Format,
       };
     case "assemble":
       return {
         planProtocol: event.PlanProtocol ?? "v2",
-        ...(event.PlanProtocol !== "v1"
-          ? { planV2ManifestGcsUri: event.PlanV2ManifestGcsUri }
-          : { planGcsUri: event.PlanGcsUri }),
+        planV2ManifestGcsUri: event.PlanV2ManifestGcsUri,
         chunkCount: event.ChunkGcsUris.length,
         hasAudio: event.AudioGcsUri !== null,
         outputGcsUri: event.OutputGcsUri,
@@ -300,79 +318,11 @@ function primeChrome(deps?: HandlerDeps): void {
 
 // ── Plan ────────────────────────────────────────────────────────────────────
 
-// fallow-ignore-next-line complexity
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanResultBody> {
-  if (event.PlanProtocol !== "v1") {
-    return handlePlanV2(event, deps);
-  }
-  const started = Date.now();
-  const storage = deps?.storage ?? getStorage();
-  const primitive = deps?.primitives?.plan ?? plan;
-
-  // The producer's probe stage launches Chromium whenever the composition
-  // needs a runtime duration probe or has unresolved sub-compositions, so
-  // plan has to resolve Chrome the same way renderChunk does.
-  primeChrome(deps);
-
-  const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-plan-"));
-  const projectArchive = join(work, "project.tar.gz");
-  const projectDir = join(work, "project");
-  const planDir = join(work, "plan");
-
-  try {
-    await downloadGcsObjectToFile(storage, event.ProjectGcsUri, projectArchive);
-    await untarDirectory(projectArchive, projectDir);
-
-    const config: DistributedRenderConfig = {
-      ...event.Config,
-    };
-    const result: PlanResult = await primitive(projectDir, config, planDir);
-
-    // Upload the planDir as a single tarball. The workflow cannot pass a
-    // directory-shaped artifact between steps; we serialize and rely on the
-    // consumer (renderChunk / assemble) to untar. The audio artifact lives inside
-    // planDir, so it already rides along in this tarball — every consumer
-    // (including assemble) gets it from the untar. We deliberately do NOT
-    // upload a separate audio object: it would duplicate the bytes on every
-    // plan upload and be re-downloaded + overwritten by assemble. `AudioGcsUri`
-    // stays in the result shape for wire compatibility but is null.
-    const planTar = join(work, "plan.tar.gz");
-    await tarDirectory(planDir, planTar);
-    const planTarUri = `${trimTrailingSlash(event.PlanOutputGcsPrefix)}/plan.tar.gz`;
-    const audioPath = join(planDir, PLAN_AUDIO_RELATIVE_PATH);
-    const hasAudio = existsSync(audioPath) && statSync(audioPath).size > 0;
-    await uploadFileToGcs(storage, planTar, planTarUri, "application/gzip");
-
-    return {
-      Action: "plan",
-      PlanGcsUri: planTarUri,
-      PlanHash: result.planHash,
-      ChunkCount: result.chunkCount,
-      TotalFrames: result.totalFrames,
-      Fps: result.fps,
-      Width: result.width,
-      Height: result.height,
-      Format: result.format,
-      HasAudio: hasAudio,
-      AudioGcsUri: null,
-      FfmpegVersion: result.ffmpegVersion,
-      ProducerVersion: result.producerVersion,
-      DurationMs: Date.now() - started,
-    };
-  } finally {
-    cleanupDir(work);
-  }
-}
-
-/**
- * Publish immutable v2 artifacts directly to GCS, with the manifest as the
- * final commit point. Planner-local paths never cross a worker boundary.
- */
-// fallow-ignore-next-line complexity
-async function handlePlanV2(
-  event: PlanV2Event,
-  deps?: HandlerDeps,
-): Promise<Extract<PlanResultBody, { PlanProtocol: "v2" }>> {
+  assertPrefixFitsObjectKeys(event.PlanOutputGcsPrefix, event.Config.format, {
+    field: "PlanOutputGcsPrefix",
+    name: "GCS_NAME_TOO_LONG",
+  });
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.planV2WithPublisher ?? planV2WithPublisher;
@@ -398,6 +348,7 @@ async function handlePlanV2(
       PlanProtocol: "v2",
       PlanV2ManifestGcsUri: publisher.manifestUri,
       PlanV2ArtifactGcsPrefix: publisher.artifactPrefix,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
       PlanHash: manifest.planHash,
       ChunkCount: manifest.chunkCount,
       TotalFrames: manifest.totalFrames,
@@ -423,66 +374,6 @@ async function handleRenderChunk(
   event: RenderChunkEvent,
   deps?: HandlerDeps,
 ): Promise<RenderChunkResultBody> {
-  if (event.PlanProtocol !== "v1") {
-    return handleRenderChunkV2(event, deps);
-  }
-  const started = Date.now();
-  const storage = deps?.storage ?? getStorage();
-  const primitive = deps?.primitives?.renderChunk ?? renderChunk;
-
-  primeChrome(deps);
-
-  const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-chunk-"));
-  const planTar = join(work, "plan.tar.gz");
-  const planDir = join(work, "plan");
-
-  try {
-    await downloadGcsObjectToFile(storage, event.PlanGcsUri, planTar);
-    await untarDirectory(planTar, planDir);
-
-    // Verify the plan's hash matches what the workflow told us to render.
-    // The producer's renderChunk re-checks internally (defense-in-depth),
-    // but doing it here at the handler boundary lets us fail before paying
-    // the Chrome-launch + render cost on a misrouted chunk. Throws a typed
-    // PLAN_HASH_MISMATCH the workflow can route as non-retryable.
-    verifyPlanHash(planDir, event.PlanHash);
-
-    const chunkOutputBase = join(
-      work,
-      event.Format === "png-sequence"
-        ? `chunk-${pad(event.ChunkIndex)}`
-        : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
-    );
-
-    const result: ChunkResult = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
-
-    const chunkUri = await uploadChunkOutput(
-      storage,
-      result,
-      event.ChunkOutputGcsPrefix,
-      event.ChunkIndex,
-    );
-
-    return {
-      Action: "renderChunk",
-      ChunkGcsUri: chunkUri,
-      ChunkIndex: event.ChunkIndex,
-      Sha256: result.sha256,
-      FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
-      DurationMs: Date.now() - started,
-    };
-  } finally {
-    cleanupDir(work);
-  }
-}
-
-/** Materialize only this chunk's verified v2 dependencies before rendering. */
-// fallow-ignore-next-line complexity
-async function handleRenderChunkV2(
-  event: RenderChunkV2Event,
-  deps?: HandlerDeps,
-): Promise<RenderChunkResultBody> {
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.renderChunk ?? renderChunk;
@@ -490,7 +381,7 @@ async function handleRenderChunkV2(
 
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-chunk-v2-"));
   try {
-    const planDir = await downloadAndMaterializePlanV2(
+    const { planDir } = await downloadAndMaterializePlanV2(
       storage,
       event,
       { role: "chunk", chunkIndex: event.ChunkIndex },
@@ -503,20 +394,25 @@ async function handleRenderChunkV2(
         : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
-    const chunkUri = await uploadChunkOutput(
-      storage,
-      result,
+    const captureMode = receiptCaptureMode(result.captureMode);
+    const attempt = newChunkAttempt();
+    const chunkUri = chunkObjectUri(
       event.ChunkOutputGcsPrefix,
       event.ChunkIndex,
+      attempt,
+      event.Format,
     );
+    await uploadChunkOutput(storage, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkGcsUri: chunkUri,
       ChunkIndex: event.ChunkIndex,
+      Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
+      CaptureMode: captureMode,
       DurationMs: Date.now() - started,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
   } finally {
     cleanupDir(work);
@@ -526,107 +422,38 @@ async function handleRenderChunkV2(
 async function uploadChunkOutput(
   storage: Storage,
   result: ChunkResult,
-  prefix: string,
-  chunkIndex: number,
-): Promise<string> {
-  const trimmed = trimTrailingSlash(prefix);
+  uri: string,
+): Promise<void> {
   if (result.outputKind === "file") {
-    const ext = extname(result.outputPath);
-    const uri = `${trimmed}/chunks/${pad(chunkIndex)}${ext}`;
     await uploadFileToGcs(storage, result.outputPath, uri);
-    return uri;
+    return;
   }
-  // frame-dir: upload as a tarball so a single GCS object represents the
-  // chunk. Assemble's png-sequence path expects a directory per chunk; it
-  // untars on its end.
+  // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${trimmed}/chunks/${pad(chunkIndex)}.tar.gz`;
   await uploadFileToGcs(storage, tarball, uri, "application/gzip");
-  return uri;
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
 
 // fallow-ignore-next-line complexity
 async function handleAssemble(
-  event: AssembleEvent,
+  event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
-  if (event.PlanProtocol !== "v1") {
-    return handleAssembleV2(event, deps);
-  }
-  const started = Date.now();
-  const storage = deps?.storage ?? getStorage();
-  const primitive = deps?.primitives?.assemble ?? assemble;
-
-  const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-assemble-"));
-  const planTar = join(work, "plan.tar.gz");
-  const planDir = join(work, "plan");
-
-  try {
-    await downloadGcsObjectToFile(storage, event.PlanGcsUri, planTar);
-    await untarDirectory(planTar, planDir);
-
-    const chunkPaths = await downloadChunkObjects(storage, event.ChunkGcsUris, work, event.Format);
-
-    // Audio rides inside the plan tarball, so it's already on disk after the
-    // untar above — no separate download. Fall back to a supplied AudioGcsUri
-    // only for backward compatibility with an older Plan that uploaded it
-    // standalone.
-    let audioPath: string | null = null;
-    const planAudio = resolvePlanAudioPath(planDir) ?? join(planDir, PLAN_AUDIO_RELATIVE_PATH);
-    if (existsSync(planAudio) && statSync(planAudio).size > 0) {
-      audioPath = planAudio;
-    } else if (event.AudioGcsUri) {
-      audioPath = planAudio;
-      await downloadGcsObjectToFile(storage, event.AudioGcsUri, audioPath);
-    }
-
-    const finalOutput =
-      event.Format === "png-sequence"
-        ? join(work, "output-frames")
-        : join(work, `output${formatExtension(event.Format)}`);
-
-    const result: AssembleResult = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
-      cfr: event.Cfr === true,
-    });
-
-    if (event.Format === "png-sequence") {
-      const tarball = `${finalOutput}.tar.gz`;
-      await tarDirectory(finalOutput, tarball);
-      await uploadFileToGcs(storage, tarball, event.OutputGcsUri, "application/gzip");
-    } else {
-      await uploadFileToGcs(storage, finalOutput, event.OutputGcsUri);
-    }
-
-    return {
-      Action: "assemble",
-      OutputGcsUri: event.OutputGcsUri,
-      FramesEncoded: result.framesEncoded,
-      FileSize: result.fileSize,
-      DurationMs: Date.now() - started,
-    };
-  } finally {
-    cleanupDir(work);
-  }
-}
-
-/**
- * Materialize the assembler target. Audio is declared assembler-only by the
- * v2 manifest and therefore is never downloaded by chunk workers.
- */
-// fallow-ignore-next-line complexity
-async function handleAssembleV2(
-  event: AssembleV2Event,
-  deps?: HandlerDeps,
-): Promise<AssembleResultBody> {
+  assertChunksShareCaptureMode(event.ChunkCaptureModes);
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-cr-assemble-v2-"));
   try {
-    const planDir = await downloadAndMaterializePlanV2(storage, event, { role: "assembler" }, work);
+    const { planDir, manifest } = await downloadAndMaterializePlanV2(
+      storage,
+      event,
+      { role: "assembler" },
+      work,
+    );
+    assertChunkCount(event.ChunkGcsUris.length, manifest.chunkCount);
     const audioPath = resolvePlanAudioPath(planDir);
     const chunkPaths = await downloadChunkObjects(storage, event.ChunkGcsUris, work, event.Format);
     const finalOutput =
@@ -664,7 +491,7 @@ async function downloadAndMaterializePlanV2(
   },
   target: PlanV2MaterializationTarget,
   work: string,
-): Promise<string> {
+): Promise<{ planDir: string; manifest: PlanV2Manifest }> {
   const transportDir = join(work, "plan-v2");
   mkdirSync(transportDir, { recursive: true });
   await downloadGcsObjectToFile(
@@ -685,7 +512,7 @@ async function downloadAndMaterializePlanV2(
   });
   const planDir = join(work, "plan");
   materializePlanV2Target(transportDir, target, planDir);
-  return planDir;
+  return { planDir, manifest };
 }
 
 async function downloadPlanV2Artifact(
@@ -781,19 +608,20 @@ async function downloadChunkObjects(
 /** Collect every GCS URI that the handler will touch for a given event. */
 // This exhaustive event projection is the bucket-allowlist security boundary.
 // fallow-ignore-next-line complexity
-function getEventGcsUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): string[] {
+function getEventGcsUris(event: HandlerEvent): string[] {
   switch (event.Action) {
     case "plan":
       return [event.ProjectGcsUri, event.PlanOutputGcsPrefix];
     case "renderChunk":
-      return event.PlanProtocol !== "v1"
-        ? [event.PlanV2ManifestGcsUri, event.PlanV2ArtifactGcsPrefix, event.ChunkOutputGcsPrefix]
-        : [event.PlanGcsUri, event.ChunkOutputGcsPrefix];
+      return [
+        event.PlanV2ManifestGcsUri,
+        event.PlanV2ArtifactGcsPrefix,
+        event.ChunkOutputGcsPrefix,
+      ];
     case "assemble":
       return [
-        ...(event.PlanProtocol !== "v1"
-          ? [event.PlanV2ManifestGcsUri, event.PlanV2ArtifactGcsPrefix]
-          : [event.PlanGcsUri]),
+        event.PlanV2ManifestGcsUri,
+        event.PlanV2ArtifactGcsPrefix,
         ...event.ChunkGcsUris,
         event.OutputGcsUri,
         event.AudioGcsUri,
@@ -817,7 +645,7 @@ let warnedAllowlistDisabled = false;
  * wires the bucket name, so the prod path enforces.
  */
 // fallow-ignore-next-line complexity
-function validateEventGcsUris(event: PlanEvent | RenderChunkEvent | AssembleEvent): void {
+function validateEventGcsUris(event: HandlerEvent): void {
   const allowedBucket = process.env.HYPERFRAMES_RENDER_BUCKET?.trim();
   if (allowedBucket === "*") return; // explicit, intentional opt-out
   if (!allowedBucket) {
@@ -865,36 +693,6 @@ function cleanupDir(dir: string): void {
   }
 }
 
-/**
- * Read the untarred planDir's `plan.json` and assert its `planHash` matches
- * what the workflow event claims. Throws on mismatch with a typed
- * `PLAN_HASH_MISMATCH` error name so the workflow's non-retryable list
- * routes it correctly. Defense-in-depth — the producer's `renderChunk` does
- * the same check internally — but performing it here lets us fail before
- * paying the Chrome-launch + per-frame capture cost on a misrouted chunk.
- */
-// fallow-ignore-next-line complexity
-function verifyPlanHash(planDir: string, expected: string): void {
-  const planJsonPath = join(planDir, "plan.json");
-  let parsed: { planHash?: unknown };
-  try {
-    parsed = JSON.parse(readFileSync(planJsonPath, "utf-8")) as { planHash?: unknown };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const error = new Error(`PLAN_HASH_MISMATCH: failed to read ${planJsonPath}: ${msg}`);
-    error.name = "PLAN_HASH_MISMATCH";
-    throw error;
-  }
-  const actual = parsed.planHash;
-  if (typeof actual !== "string" || actual !== expected) {
-    const error = new Error(
-      `PLAN_HASH_MISMATCH: event PlanHash=${expected} did not match plan.json planHash=${String(actual)}`,
-    );
-    error.name = "PLAN_HASH_MISMATCH";
-    throw error;
-  }
-}
-
 // ── HTTP shell ───────────────────────────────────────────────────────────────
 
 /**
@@ -908,6 +706,9 @@ function verifyPlanHash(planDir: string, expected: string): void {
 const NON_RETRYABLE_ERROR_NAMES = new Set([
   // Handler-boundary guards.
   "GCS_URI_NOT_ALLOWED",
+  "GCS_NAME_TOO_LONG",
+  "CHUNK_RESULTS_MISMATCH",
+  "WORKFLOW_OUTDATED",
   "PLAN_HASH_MISMATCH",
   "PLAN_ARTIFACT_DIGEST_MISMATCH",
   "PLAN_PROTOCOL_UNSUPPORTED",
@@ -915,6 +716,9 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "VIDEO_SOURCE_UNRENDERABLE",
   "INVALID_VIDEO_METADATA",
   "CHUNK_EXCEEDS_WORKER_TIMEOUT",
+  "COMPOSITION_SETUP_REJECTED",
+  "RENDER_BLOCKED",
+  "COMPOSITION_SCRIPT_FAILED",
   "NOT_MEDIA_PAYLOAD",
   // Producer error class names (`.name`) + their string code aliases — the
   // class sets `.name` to the class name but wraps a `code`; cover both so a
@@ -922,16 +726,16 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   // non-retryable list.
   "FormatNotSupportedInDistributedError",
   "NotMediaPayloadError",
-  "PlanTooLargeError",
   "PlanProtocolUnsupportedError",
   "PlanV2IntegrityError",
   "RenderChunkValidationError",
   "FFMPEG_VERSION_MISMATCH",
   "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED",
-  "PLAN_TOO_LARGE",
   "BROWSER_GPU_NOT_SOFTWARE",
   "FONT_FETCH_FAILED",
   "ChromeBinaryUnavailableError",
+  "ImageMissingFromFrameError",
+  "MixedCaptureModesError",
 ]);
 
 /**
@@ -950,6 +754,13 @@ export function createApp(deps?: HandlerDeps): Hono {
 
   // fallow-ignore-next-line complexity
   app.post("/", async (c) => {
+    const sentByBrowserPage = c.req.header("origin") !== undefined;
+    if (sentByBrowserPage) {
+      return c.json(
+        { error: "FORBIDDEN", message: "requests from a browser page are refused" },
+        403,
+      );
+    }
     let body: CloudRunEvent;
     try {
       body = (await c.req.json()) as CloudRunEvent;

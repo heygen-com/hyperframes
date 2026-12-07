@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
@@ -22,11 +22,14 @@ import {
   readClip,
   round,
   runFfmpeg,
+  sumOf,
   videoClip,
   type Frames,
   type Roi,
   type VideoInfo,
 } from "../../measure/media.js";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 
 export const examples: Example[] = [
   ["An overview sheet, one frame a second", "hyperframes measure frames ref.mp4 --every 1"],
@@ -62,9 +65,9 @@ function runsOf(ks: number[]): [number, number][] {
 
 /** The frames at these indexes (sorted, unique), in order, from one decode pass. */
 function framesAt(info: VideoInfo, ks: number[], roi: Roi, width: number): Frames {
-  const expr = runsOf(ks)
-    .map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`))
-    .join("+");
+  const expr = sumOf(
+    runsOf(ks).map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)),
+  );
   // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
   const clip = {
     ...videoClip(info.path, 0, undefined, info),
@@ -83,7 +86,7 @@ function writeFrames(
   prefix: string,
 ): string[] {
   // Beside the output, so the move below stays on one filesystem (a container's /tmp often is not the project's).
-  const work = mkdtempSync(join(dir, ".frames-"));
+  const work = createStagingDir(dir, ".frames-");
   try {
     const raw = Buffer.concat(
       f.frames
@@ -179,9 +182,14 @@ export default defineCommand({
       description: "One strip of consecutive frames per window from measure events --map",
       default: false,
     },
-    start: { type: "string", description: "With --events or --every: first second (default 0)" },
+    start: {
+      type: "string",
+      alias: ["from"],
+      description: "With --events or --every: first second (default 0)",
+    },
     end: {
       type: "string",
+      alias: ["to"],
       description: "With --events or --every: last second (default: the end)",
     },
     max: {
@@ -190,7 +198,7 @@ export default defineCommand({
     },
     width: {
       type: "string",
-      description: `Picture width in pixels (default ${TILE_W}; 0 keeps the ROI's size)`,
+      description: `Picture width in pixels (default ${TILE_W}, with --at the ROI's size; 0 keeps the ROI's size)`,
     },
     roi: roiArg,
     out: outArg,
@@ -209,6 +217,7 @@ export default defineCommand({
         );
       const { info, roi } = videoAndRoi(args.video, args.roi);
       const dir = outDir(args.out, "measure/frames");
+      assertLiteralMediaOutput(dir);
       const width = num(args.width, "--width", TILE_W);
       const max = num(args.max, "--max", STRIP_MAX);
       const last = info.frames - 1;

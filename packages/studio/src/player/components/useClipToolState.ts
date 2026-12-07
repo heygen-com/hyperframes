@@ -7,7 +7,7 @@ import type { TimelineElement } from "../store/playerStore";
 import { useLivePreviewIframe } from "../store/previewIframeStore";
 import { useStudioShellContextOptional } from "../../contexts/StudioContext";
 import { findTimelineElementInIframe } from "../../hooks/timelineEditingHelpers";
-import { committedClipPath } from "../../components/editor/cropPresetStore";
+import { committedClipPath } from "../../components/editor/committedClipPath";
 import { isAudibleVideoNode } from "../lib/timelineElementHelpers";
 import type { ClipToolState } from "./clipToolAttrs";
 
@@ -51,9 +51,9 @@ function toolStateFromElement(el: TimelineElement): ClipToolState {
     muted: el.muted === true,
     fxChain: el.fxChain ?? null,
     automation: el.automation ?? null,
-    colorGrading: null,
-    clipPath: null,
-    carve: null,
+    colorGrading: el.colorGrading ?? null,
+    clipPath: el.clipPath ?? null,
+    carve: el.carve ?? null,
   };
 }
 

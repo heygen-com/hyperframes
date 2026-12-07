@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const openComposition = vi.fn();
 
@@ -443,11 +443,8 @@ describe("useSdkSession unavailable telemetry", () => {
   });
 
   it("records the page as hidden when the rejection lands after the tab is backgrounded", async () => {
-    const originalDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: () => "hidden",
-    });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    onTestFinished(() => visibility.mockRestore());
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -465,7 +462,6 @@ describe("useSdkSession unavailable telemetry", () => {
       hidden: true,
     });
     await act(async () => root.unmount());
-    if (originalDescriptor) Object.defineProperty(document, "visibilityState", originalDescriptor);
   });
 
   it("separates an unexpected response shape from a failed request", async () => {
@@ -797,6 +793,7 @@ describe("useSdkSession unavailable telemetry", () => {
     expect(trackMock).toHaveBeenCalledWith("sdk_session_unavailable", {
       stage: "open",
       error: "unparseable composition",
+      error_name: "Error",
     });
     await act(async () => root.unmount());
   });

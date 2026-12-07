@@ -1,5 +1,7 @@
 import { END_CARD_HOLD_SEC, type Canvas } from "./motionAudit.js";
+import { detectBlankSpans, type StageProbe } from "./blankSpan.js";
 import type { CheckBbox, CraftFinding, CraftFrame, CraftResult } from "./checkTypes.js";
+import { filmFinding, ZERO_BBOX } from "./craftFinding.js";
 
 /**
  * Craft thresholds. Line holds follow the skills' target of 0.5 s + 0.3 s a word and warn
@@ -28,17 +30,24 @@ const CRAFT_THRESHOLDS = {
 } as const;
 
 const T = CRAFT_THRESHOLDS;
-const ZERO_BBOX: CheckBbox = { x: 0, y: 0, width: 0, height: 0 };
-const WORD_RUNS = /[\p{L}\p{M}\p{N}%$]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+const WORD_CHARS = "[\\p{L}\\p{M}\\p{N}%$]+";
+const CONTRACTION_TAIL = "['’][\\p{L}\\p{M}\\p{N}]+";
+const DIGIT_SEPARATOR_TAIL = `(?<=\\p{N})[.,](?=\\p{N})${WORD_CHARS}`;
+const WORD_RUNS = new RegExp(`${WORD_CHARS}(?:${CONTRACTION_TAIL}|${DIGIT_SEPARATOR_TAIL})*`, "gu");
 // Chinese and Japanese have no spaces; a dictionary segmenter counts their words like an English line's.
 const WORD_SEGMENTER = new Intl.Segmenter("ja", { granularity: "word" });
+const UNSPACED_SCRIPT =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
 /** Words a viewer reads: letter/number runs, with CJK runs split into dictionary words. */
 export function readingWords(text: string): number {
   const runs = text.toLowerCase().normalize("NFC").match(WORD_RUNS) ?? [];
   return runs.reduce(
     (count, run) =>
-      count + Math.max(1, [...WORD_SEGMENTER.segment(run)].filter((s) => s.isWordLike).length),
+      count +
+      (UNSPACED_SCRIPT.test(run)
+        ? Math.max(1, [...WORD_SEGMENTER.segment(run)].filter((s) => s.isWordLike).length)
+        : 1),
     0,
   );
 }
@@ -59,6 +68,7 @@ export interface CraftAuditInput {
   duration: number;
   canvas: Canvas;
   soundSources: number | null;
+  blankAllowed: boolean;
   /** sweep_static fired, a whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
 }
@@ -66,7 +76,11 @@ export interface CraftAuditInput {
 /** Seeks to `time` and samples it again, for re-measuring a line's edges between grid samples. */
 export type CraftProbe = (time: number) => Promise<CraftFrame>;
 
-export async function auditCraft(input: CraftAuditInput, probe?: CraftProbe): Promise<CraftResult> {
+export async function auditCraft(
+  input: CraftAuditInput,
+  probe?: CraftProbe,
+  stageIsEmpty?: StageProbe,
+): Promise<CraftResult> {
   const frames = [...input.frames].sort((a, b) => a.time - b.time);
   const step = sampleStep(frames);
   const findings: CraftFinding[] = [
@@ -75,6 +89,9 @@ export async function auditCraft(input: CraftAuditInput, probe?: CraftProbe): Pr
     ...(input.stillnessJudgedElsewhere ? [] : detectDeadStretches(frames, input.duration)),
     ...detectTextBelowFloor(frames, input.duration, input.canvas),
     ...detectFilmSilent(input.duration, input.soundSources),
+    ...(probe && stageIsEmpty && !input.blankAllowed
+      ? await detectBlankSpans(frames, probe, stageIsEmpty)
+      : []),
   ].sort((a, b) => a.time - b.time);
   return { enabled: true, step, samples: frames.length, findings };
 }
@@ -90,25 +107,6 @@ function sampleStep(frames: CraftFrame[]): number {
 
 function seconds(value: number): string {
   return `${value.toFixed(2)} s`;
-}
-
-function filmFinding(
-  code: CraftFinding["code"],
-  time: number,
-  message: string,
-  extra: Partial<CraftFinding> = {},
-): CraftFinding {
-  return {
-    code,
-    severity: "warning",
-    message,
-    selector: "[data-composition-id]",
-    dataAttributes: {},
-    sourceFile: "index.html",
-    bbox: ZERO_BBOX,
-    time,
-    ...extra,
-  };
 }
 
 // ---------- first_frame_empty ----------
@@ -205,8 +203,9 @@ interface CraftRect {
   bottom: number;
 }
 
-interface BlockTrack {
-  key: number;
+export interface BlockTrack {
+  order: number;
+  blockKeys: Set<number>;
   selector: string;
   sourceFile: string;
   /** Frame index → what the block showed there. */
@@ -252,21 +251,71 @@ interface Anchor {
   sourceFile: string;
 }
 
-function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
-  const tracks = new Map<number, BlockTrack>();
+export function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
+  const tracks: BlockTrack[] = [];
+  const byKey = new Map<number, BlockTrack>();
+  const seenAt = new Map<number, BlockTrack[]>();
   frames.forEach((frame, index) => {
+    seenAt.delete(index - 2);
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      const track = tracks.get(key) ?? {
-        key,
-        selector: block.selector,
-        sourceFile: block.sourceFile,
-        seen: new Map<number, BlockFrame>(),
-      };
+      let track = byKey.get(key) ?? trackContinuedBy(seenAt, index, block);
+      if (!track) {
+        track = {
+          order: tracks.length,
+          blockKeys: new Set(),
+          selector: block.selector,
+          sourceFile: block.sourceFile,
+          seen: new Map(),
+        };
+        tracks.push(track);
+      }
+      track.blockKeys.add(key);
+      byKey.set(key, track);
+      if (!track.seen.has(index)) {
+        let bucket = seenAt.get(index);
+        if (!bucket) {
+          bucket = [];
+          seenAt.set(index, bucket);
+        }
+        bucket.push(track);
+      }
       track.seen.set(index, { text: block.text, rect: block.rect });
-      tracks.set(key, track);
     }
   });
-  return [...tracks.values()];
+  return tracks;
+}
+
+function matchesContinuation(track: BlockTrack, index: number, block: BlockFrame): boolean {
+  const last = track.seen.get(index) ?? track.seen.get(index - 1);
+  return !!last && last.text === block.text && sameBox(last.rect, block.rect);
+}
+
+function trackContinuedBy(
+  seenAt: Map<number, BlockTrack[]>,
+  index: number,
+  block: BlockFrame,
+): BlockTrack | undefined {
+  let best: BlockTrack | undefined;
+  const check = (candidates: BlockTrack[] | undefined) => {
+    if (!candidates) return;
+    for (const track of candidates) {
+      if (best && track.order >= best.order) continue;
+      if (matchesContinuation(track, index, block)) best = track;
+    }
+  };
+  check(seenAt.get(index));
+  check(seenAt.get(index - 1));
+  return best;
+}
+
+const SAME_BOX_OVERLAP = 0.9;
+
+function sameBox(a: CraftRect, b: CraftRect): boolean {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (width <= 0 || height <= 0) return false;
+  const area = (rect: CraftRect) => (rect.right - rect.left) * (rect.bottom - rect.top);
+  return (width * height) / Math.max(area(a), area(b)) >= SAME_BOX_OVERLAP;
 }
 
 /** Maximal runs of consecutive frame indices. */
@@ -301,6 +350,7 @@ interface LineCandidate {
   floor: number;
   window: LineWindow;
   firstIndex: number;
+  lastIndex: number;
 }
 
 /** A run that reaches the last sample lasts to the film's end; one at sample 0 starts exactly there. */
@@ -348,7 +398,16 @@ function lineCandidates(frames: CraftFrame[], duration: number, canvas: Canvas):
     const floor = lineFloorSec(words, finalLine);
     // Clearly long enough even at the shortest the grid allows.
     if (window.endIn - window.startIn >= floor) continue;
-    candidates.push({ track, words, text, finalLine, floor, window, firstIndex: run[0] });
+    candidates.push({
+      track,
+      words,
+      text,
+      finalLine,
+      floor,
+      window,
+      firstIndex: run[0],
+      lastIndex: run[1],
+    });
   }
   return candidates;
 }
@@ -359,8 +418,10 @@ async function refineWindow(
   canvas: Canvas,
 ): Promise<LineWindow> {
   const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
-  const visibleAt = async (time: number) =>
-    readableBlocks(await probe(time), readHeight).has(candidate.track.key);
+  const visibleAt = async (time: number) => {
+    const blocks = readableBlocks(await probe(time), readHeight);
+    return [...candidate.track.blockKeys].some((key) => blocks.has(key));
+  };
   const window = { ...candidate.window };
   for (let step = 0; step < T.refineSteps; step += 1) {
     if (window.startIn > window.startOut) {
@@ -393,7 +454,7 @@ export async function detectLineUnread(
     const held = windowSeconds(window);
     if (held >= candidate.floor - T.measureToleranceSec) continue;
     const error = Math.max(window.startIn - window.startOut, window.endOut - window.endIn) / 2;
-    findings.push(lineUnreadFinding(candidate, window, held, error));
+    findings.push(lineUnreadFinding(candidate, window, held, error, frames));
   }
   return findings;
 }
@@ -403,6 +464,7 @@ function lineUnreadFinding(
   window: LineWindow,
   held: number,
   error: number,
+  frames: CraftFrame[],
 ): CraftFinding {
   const { track, words, text, finalLine, floor } = candidate;
   const quoted = quote(text, 60);
@@ -429,7 +491,41 @@ function lineUnreadFinding(
     words,
     seconds: round(held),
     floorSeconds: round(floor),
+    measured: measuredAround(frames, track.blockKeys, candidate.firstIndex, candidate.lastIndex),
   };
+}
+
+const MEASURED_SPAN = 3;
+
+/** The samples at both ends of the line's run, as the sampler measured them. */
+function measuredAround(
+  frames: CraftFrame[],
+  keys: Set<number>,
+  first: number,
+  last: number,
+): NonNullable<CraftFinding["measured"]> {
+  const indices = new Set<number>();
+  for (const edge of [first, last]) {
+    for (let at = edge - MEASURED_SPAN; at <= edge + MEASURED_SPAN; at += 1) indices.add(at);
+  }
+  const out: NonNullable<CraftFinding["measured"]> = [];
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const frame = frames[index];
+    if (!frame) continue;
+    const parts = frame.parts.filter((part) => keys.has(part.block) && !part.captions);
+    if (parts.length === 0) {
+      out.push({ time: round(frame.time), opacity: null, heightPx: null });
+      continue;
+    }
+    const top = Math.min(...parts.map((part) => part.rect.top));
+    const bottom = Math.max(...parts.map((part) => part.rect.top + part.rect.height));
+    out.push({
+      time: round(frame.time),
+      opacity: round(Math.max(...parts.map((part) => part.opacity))),
+      heightPx: Math.round(bottom - top),
+    });
+  }
+  return out;
 }
 
 // ---------- text_below_floor ----------

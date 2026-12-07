@@ -12,24 +12,33 @@ export type AuthErrorCode =
   | "DEVICE_AUTH_FAILED"
   | "REFRESH_FAILED"
   | "LOGIN_EXPIRED"
-  | "LOGIN_CHANGED";
+  | "LOGIN_CHANGED"
+  | "GATEWAY_NEEDS_KEY";
 
 export class AuthError extends Error {
   readonly code: AuthErrorCode;
   readonly hint?: string;
+  /** HeyGen refused a token refresh (400/401), so the grant is gone; a reply the CLI couldn't read is not this. */
+  readonly refused: boolean;
 
-  constructor(code: AuthErrorCode, message: string, hint?: string) {
+  constructor(
+    code: AuthErrorCode,
+    message: string,
+    hint?: string,
+    opts: { refused?: boolean } = {},
+  ) {
     super(message);
     this.name = "AuthError";
     this.code = code;
     this.hint = hint;
+    this.refused = opts.refused ?? false;
   }
 }
 
 export const ErrNotConfigured = () =>
   new AuthError(
     "NOT_CONFIGURED",
-    "No HeyGen credentials found",
+    "No HeyGen credentials found.",
     "Run `hyperframes auth login` to sign in.",
   );
 
@@ -57,11 +66,12 @@ export const ErrOAuthNotConfigured = () =>
     "Set HYPERFRAMES_OAUTH_CLIENT_ID, or run `hyperframes auth login --api-key`.",
   );
 
-export const ErrRefreshFailed = (detail?: string) =>
+export const ErrRefreshFailed = (detail?: string, opts: { refused?: boolean } = {}) =>
   new AuthError(
     "REFRESH_FAILED",
     detail ? `Failed to refresh OAuth tokens: ${detail}` : "Failed to refresh OAuth tokens",
     "Run `hyperframes auth login` to re-authenticate.",
+    opts,
   );
 
 export const ErrLoginExpired = () =>
@@ -76,6 +86,13 @@ export const ErrLoginChanged = () =>
     "LOGIN_CHANGED",
     "Your HeyGen login changed while this command ran",
     "Run the command again.",
+  );
+
+export const ErrGatewayNeedsKey = (envName: string) =>
+  new AuthError(
+    "GATEWAY_NEEDS_KEY",
+    `Your saved HeyGen login is not sent to a custom API host, and ${envName} from this folder's .env is not used while you have a saved login.`,
+    `Set ${envName} in your shell for this API host, or unset HEYGEN_API_URL and HEYGEN_API_BASE to use your login.`,
   );
 
 export const ErrDeviceAuthFailed = (detail: string) =>

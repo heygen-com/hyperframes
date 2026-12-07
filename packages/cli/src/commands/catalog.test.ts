@@ -1,9 +1,18 @@
 // fallow-ignore-file code-duplication
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runCommand, type CommandDef } from "citty";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { RegistryItem } from "@hyperframes/core";
-import { catalogRow, countUnindexed, pickByName, searchMissCommand } from "./catalog.js";
+import {
+  catalogRow,
+  countUnindexed,
+  pickByName,
+  promoteNameMatches,
+  searchMissReport,
+} from "./catalog.js";
 
 /** The whole registry, which is what "in this registry" has to be measured against. */
 const registryNames = new Set(["fade-through", "whip-pan", "count-up"]);
@@ -48,6 +57,35 @@ describe("pickByName", () => {
   });
 });
 
+describe("promoteNameMatches", () => {
+  const pool = ["rgb-glitch-text", "glitch", "glitch-burst", "caption-glitch-rgb", "fade"].map(
+    item,
+  );
+
+  it("puts the move the query names first, then names starting with it", () => {
+    const ranked = ["rgb-glitch-text", "caption-glitch-rgb", "glitch", "glitch-burst"].map(item);
+    expect(promoteNameMatches("glitch", ranked, pool).map(({ name }) => name)).toEqual([
+      "glitch",
+      "glitch-burst",
+      "rgb-glitch-text",
+      "caption-glitch-rgb",
+    ]);
+  });
+
+  it("brings back a named move the ranker left out, and reads spaces as dashes", () => {
+    const ranked = ["fade"].map(item);
+    expect(promoteNameMatches("Glitch Burst", ranked, pool).map(({ name }) => name)).toEqual([
+      "glitch-burst",
+      "fade",
+    ]);
+  });
+
+  it("leaves the ranking alone when no name matches", () => {
+    const ranked = ["fade", "glitch"].map(item);
+    expect(promoteNameMatches("make it pop", ranked, pool)).toEqual(ranked);
+  });
+});
+
 describe("countUnindexed", () => {
   it("counts the registry moves the on-device index holds no vector for", () => {
     // The move published after the artifact was fetched. Meaning search cannot
@@ -73,6 +111,7 @@ describe("countUnindexed", () => {
 
 const state = vi.hoisted(() => ({
   registry: [] as Array<{ name: string; type: string; tags?: string[] }>,
+  registryUnreadable: "",
   artifactRevision: "revision-current",
   cachedVectorRevision: "revision-current",
   vectorFetches: 0,
@@ -107,11 +146,12 @@ vi.mock("../registry/resolver.js", () => ({
     })),
 }));
 
-vi.mock("../registry/remote.js", () => ({
-  fetchRegistryManifest: async () => ({
-    items: state.registry,
-    catalogArtifact: { revision: state.artifactRevision },
-  }),
+vi.mock("../registry/remote.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../registry/remote.js")>()),
+  readRegistryManifest: async () => {
+    if (state.registryUnreadable) throw new Error(state.registryUnreadable);
+    return { items: state.registry, catalogArtifact: { revision: state.artifactRevision } };
+  },
 }));
 
 // The terminal and CI switches below decide attendance; the agent running the suite must not.
@@ -204,6 +244,7 @@ const component = (name: string): { name: string; type: string } => ({
 });
 
 interface Envelope {
+  query: string;
   tier: string;
   dropped: number;
   unindexed: number;
@@ -276,6 +317,7 @@ async function runForExit(
 }
 
 beforeEach(() => {
+  state.registryUnreadable = "";
   state.modelStatus = "ready";
   state.artifactRevision = "revision-current";
   state.cachedVectorRevision = "revision-current";
@@ -299,6 +341,69 @@ beforeEach(() => {
     { name: "whip-pan", score: 0.42 },
     { name: "fade-through", score: 0.31 },
   ];
+});
+
+describe("catalog when the registry cannot be read", () => {
+  it("exits non-zero with the reason instead of printing an empty list", async () => {
+    state.registryUnreadable =
+      "The registry could not be read: fetch failed (getaddrinfo ENOTFOUND raw.githubusercontent.com)";
+
+    const { exitCode, err } = await runForExit({ json: true });
+
+    expect(exitCode).toBe(1);
+    expect(err).toContain("The registry could not be read: fetch failed");
+    expect(err).toContain("raw.githubusercontent.com");
+    expect(err).not.toContain("[]");
+  });
+});
+
+describe("catalog on a terminal", () => {
+  it("prints registry tags with control characters escaped", async () => {
+    const esc = String.fromCharCode(27);
+    state.registry = [block("count-up", [`odd${esc}]52;c;cA==${String.fromCharCode(7)}`])];
+
+    const output = await runCatalog({});
+
+    expect(output).not.toContain(esc);
+    expect(output).toContain("odd\\x1b]52;c;cA==\\x07");
+  });
+});
+
+describe("catalog lines that repeat outside text", () => {
+  const ODD = `od${String.fromCharCode(27)}[2Jd\x07`;
+  const SHOWN = "od\\x1b[2Jd\\x07";
+
+  // fails without the fix: an item's name is printed as the registry sent it.
+  it("shows control characters in an item name as text", async () => {
+    state.registry = [block(`count-${ODD}`)];
+
+    const output = await runCatalog({});
+
+    expect(output).toContain(`count-${SHOWN}`);
+    expect(output).not.toContain("\x07");
+  });
+
+  // fails without the fix: the query is repeated as it was typed.
+  it("shows control characters in a query that matched nothing as text", async () => {
+    state.ranking = [];
+    state.modelStatus = "declined";
+
+    const { err } = await runForExit({ query: `quantum ${ODD}` });
+
+    expect(err).toContain(`No items match query "quantum ${SHOWN}".`);
+    expect(err).not.toContain("\x07");
+  });
+
+  // fails without the fix: the query is repeated as it was typed.
+  it("shows control characters in a query with no searchable words as text", async () => {
+    state.modelStatus = "declined";
+    state.ranking = null;
+
+    const { err } = await runForExit({ query: "実写\x07写真" });
+
+    expect(err).toContain('No searchable words in query "実写\\x07写真".');
+    expect(err).not.toContain("\x07");
+  });
 });
 
 describe("catalog --json meaning search", () => {
@@ -402,7 +507,7 @@ describe("catalog --json meaning search", () => {
     const envelope = await runEnvelope({ query: "number", words: "transition" });
 
     expect(envelope.shown).toBe(1);
-    expect(envelope.report_gap).toContain("number");
+    expect(envelope.query).toBe("number");
   });
 
   it("carries an on-device runtime failure into the JSON envelope", async () => {
@@ -433,6 +538,29 @@ describe("catalog --json meaning search", () => {
     expect(state.vectorFetches).toBe(1);
     expect(state.cachedVectorRevision).toBe("revision-current");
     expect(state.consentRecorded).toEqual([]);
+  });
+
+  // fails without the fix: the catalog downloaded search vectors from the registry a received project names
+  it("downloads no search vectors from a received project's registry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-catalog-received-"));
+    writeFileSync(
+      join(dir, "hyperframes.json"),
+      JSON.stringify({ registry: "https://registry.test/r" }),
+    );
+    mkdirSync(join(dir, ".hyperframes"));
+    writeFileSync(
+      join(dir, ".hyperframes", "received-files.json"),
+      JSON.stringify({ files: ["hyperframes.json"] }),
+    );
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
+    state.cachedVectorRevision = "revision-previous";
+    try {
+      await runEnvelope({ query: "count up" });
+      expect(state.vectorFetches).toBe(0);
+    } finally {
+      cwd.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("replaces a changed model revision under existing consent", async () => {
@@ -466,9 +594,24 @@ describe("catalog --json meaning search", () => {
 
     expect(envelope.shown).toBeGreaterThan(0);
     expect(envelope.report_gap).toBe(
-      'npx hyperframes feedback --search-miss "make a number count up" ' +
-        '--wanted "<the move you needed>" --tier on-device',
+      'npx hyperframes feedback --search-miss --wanted "<the move you needed>" --tier on-device',
     );
+    expect(envelope.report_gap).not.toContain("make a number count up");
+  });
+
+  // fails without the fix: on Windows the envelope carried a bash-escaped line that runs "$(calc)" in PowerShell.
+  it("on Windows, hands back how to report the gap, not a line that would run the query", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    onTestFinished(() => {
+      Object.defineProperty(process, "platform", platform);
+    });
+
+    const envelope = await runEnvelope({ query: "count up $(calc)" });
+
+    expect(envelope.query).toBe("count up $(calc)");
+    expect(envelope.report_gap).not.toContain("$(calc)");
+    expect(envelope.report_gap).toContain("--search-miss");
   });
 
   it("names the tier that actually answered in the gap-report command", async () => {
@@ -611,19 +754,12 @@ describe("a zero-result search", () => {
   });
 });
 
-describe("searchMissCommand", () => {
-  it("keeps a non-ASCII query intact", () => {
-    // Half of the gap reports received so far were CJK. A query mangled on the
-    // way into the command is a report nobody can act on.
-    expect(searchMissCommand("実写写真のみ 9:16 生活ハック", "on-device")).toContain(
-      '--search-miss "実写写真のみ 9:16 生活ハック"',
+// Each one keeps a shell meaning in PowerShell or cmd.exe however it is double-quoted.
+describe("searchMissReport", () => {
+  it("names the tier and leaves the query out", () => {
+    expect(searchMissReport("on-device")).toBe(
+      'npx hyperframes feedback --search-miss --wanted "<the move you needed>" --tier on-device',
     );
-  });
-
-  it("escapes shell metacharacters so the printed line is safe to paste", () => {
-    const cmd = searchMissCommand('a "quoted" $VAR `sub` \\ thing', "words");
-
-    expect(cmd).toContain('--search-miss "a \\"quoted\\" \\$VAR \\`sub\\` \\\\ thing"');
   });
 });
 
@@ -635,6 +771,31 @@ describe("catalog meaning search, on a terminal", () => {
 
     expect(output).toContain("1 of 4 moves are missing from the on-device index");
     expect(output).toContain("Re-run with --on-device to refresh it.");
+  });
+
+  it("says which total each count is out of under --type", async () => {
+    state.registry.push(component("push-in"));
+
+    const output = await runCatalog({ query: "make a number count up", type: "block" });
+
+    expect(output).toContain("top 2 of 2 moves · on-device meaning search");
+    expect(output).toContain("1 of all 4 moves in the registry are missing");
+    expect(output).toContain("2 moves. Run");
+  });
+
+  it("lists the move the query names first on the word tier", async () => {
+    state.modelStatus = "declined";
+    state.ranking = null;
+    state.registry = [block("count-up-fancy"), block("number-roll", ["count"]), block("count-up")];
+
+    const output = await runCatalog({ query: "count up" });
+    const names = output
+      .split("\n")
+      .map((line) => line.split(/\s+/)[0])
+      .filter((name) => state.registry.some((entry) => entry.name === name));
+
+    expect(names).toEqual(["count-up", "count-up-fancy", "number-roll"]);
+    expect(output).toContain("3 of 3 moves match · local word match");
   });
 
   it("says nothing when the index covers the registry", async () => {
@@ -654,6 +815,21 @@ describe("catalog meaning search, on a terminal", () => {
 
     expect(output).toContain("None of these do it?");
     expect(output).toContain("--tier words");
+    expect(output).toContain("--search-miss --wanted");
+    expect(output).not.toContain('"count up"');
+  });
+
+  it.each([
+    ["some results", "count\nup"],
+    ["no result", "zzqx\nyyqx"],
+  ])("prints the same gap line whatever the query holds: %s", async (_n, query) => {
+    state.modelStatus = "declined";
+    state.ranking = null;
+
+    const output = await runCatalog({ query });
+
+    expect(output).toContain("--search-miss --wanted");
+    expect(output).not.toContain(query);
   });
 
   it("offers the gap report on the on-device tier too", async () => {

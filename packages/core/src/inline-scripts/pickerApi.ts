@@ -7,6 +7,7 @@ export type HyperframePickerBoundingBox = {
 
 export type HyperframePickerElementInfo = {
   id: string | null;
+  className?: string | null;
   tagName: string;
   selector: string;
   label: string;
@@ -14,6 +15,8 @@ export type HyperframePickerElementInfo = {
   textContent: string | null;
   src: string | null;
   dataAttributes: Record<string, string>;
+  sourceFile: string | null;
+  animatedByGsap: boolean;
 };
 
 export type HyperframePickerApi = {

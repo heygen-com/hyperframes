@@ -1,6 +1,7 @@
 import { TimeoutError, type Browser } from "puppeteer-core";
 import { describe, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "./chromeTestUtils";
+import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
 
 vi.mock("../vite.browser", () => ({
   findSystemChrome: () => "/test/chrome",
@@ -60,6 +61,19 @@ describe("launchTestChrome", () => {
     }
   });
 
+  it("names a launch failure that is not an Error by what it holds", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      // Puppeteer rejects a dropped DevTools socket with an event that holds the Error.
+      const dropped = { error: new Error("read ECONNRESET") };
+      await expect(launchTestChrome(vi.fn().mockRejectedValue(dropped))).rejects.toBe(dropped);
+      expect(String(error.mock.calls[0]?.[0])).toContain("read ECONNRESET");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("stops after the second stuck launch and preserves its error", async () => {
     const failure = new TimeoutError("still stuck");
     const launch = vi.fn().mockRejectedValue(failure);
@@ -96,9 +110,42 @@ describe("launchTestChrome", () => {
     }
   });
 
+  it("kills and retries a launch that hangs after Chrome announced its DevTools address", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser } = fakeBrowser(async () => undefined);
+      const launch = vi
+        .fn()
+        .mockImplementationOnce(
+          ({ signal }: { signal?: AbortSignal }) =>
+            new Promise((_, reject) =>
+              signal?.addEventListener("abort", () => reject(new Error("Target closed"))),
+            ),
+        )
+        .mockResolvedValueOnce(browser);
+      const launched = launchTestChrome(launch);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(launched).resolves.toBe(browser);
+      expect(launch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not retry a launch that failed for another reason", async () => {
     const launch = vi.fn().mockRejectedValue(new Error("no such file"));
     await expect(launchTestChrome(launch)).rejects.toThrow("no such file");
     expect(launch).toHaveBeenCalledOnce();
   });
+});
+
+describe("browser project", () => {
+  it("gives a browser test's beforeAll time for every Chrome launch attempt", async () => {
+    const { default: config } = await import("../vitest.config");
+    const projects = (config.test?.projects ?? []) as {
+      test?: { name?: string; hookTimeout?: number };
+    }[];
+    const browser = projects.find((project) => project.test?.name === "browser");
+    expect(browser?.test?.hookTimeout).toBeGreaterThan(LAUNCH_TIMEOUT_MS * LAUNCH_ATTEMPTS);
+  }, 30_000); // loading the real vite config took over 5 s on a busy CI runner
 });

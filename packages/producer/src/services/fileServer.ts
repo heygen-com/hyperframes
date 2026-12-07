@@ -8,9 +8,17 @@
  * all relative URLs (compositions, CSS, JS, assets) resolving correctly.
  */
 
+import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
-import { settleOnBrowserSafePort } from "@hyperframes/engine";
+import {
+  answerOwnLoopbackHostOnly,
+  boundedPageText,
+  CAPTURE_OVERRIDE_DEFAULTS,
+  settleOnBrowserSafePort,
+  withCaptureDefaults,
+  type CaptureOverrides,
+} from "@hyperframes/engine";
 import type { IncomingMessage } from "node:http";
 import {
   existsSync,
@@ -28,11 +36,17 @@ import { promisify } from "node:util";
 import { Readable } from "node:stream";
 import { join, extname, resolve, sep } from "node:path";
 import { injectScriptsAtHeadStart, injectScriptsIntoHtml } from "@hyperframes/core/compiler";
-import { fpsToNumber, type Fps } from "@hyperframes/core";
+import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
+import { serviceWorkerScriptFetch } from "@hyperframes/core/studio-preview-mark";
+import { fpsToNumber, type Fps, terminalText } from "@hyperframes/core";
+import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
+import { openRangeEnd } from "@hyperframes/studio-server/media-range";
 import { getVerifiedHyperframeRuntimeSource } from "./hyperframeRuntimeLoader.js";
+import { servedPath } from "./servedPath.js";
 import { getHfEarlyStub } from "../generated/hf-early-stub-inline.js";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
+import { refusesOutsideLink } from "../utils/paths.js";
 
 const readFileAsync = promisify(readFile);
 
@@ -95,6 +109,7 @@ const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".mjs": "application/javascript; charset=utf-8",
+  ".cjs": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".cube": "text/plain; charset=utf-8",
   ".png": "image/png",
@@ -144,7 +159,7 @@ export type RangeRequest =
  *
  * Supports the three forms of `bytes=...`:
  *   - `bytes=START-END`: closed range, both bounds inclusive.
- *   - `bytes=START-`: open-ended, serve from START to EOF.
+ *   - `bytes=start-`: open-ended, from start to EOF (audio/video: see `openRangeEnd`).
  *   - `bytes=-SUFFIX`: last SUFFIX bytes.
  *
  * Multi-range requests (`bytes=0-99,200-299`) are treated as `absent`. The
@@ -154,7 +169,11 @@ export type RangeRequest =
  *
  * Exported for unit tests; not part of the public package surface.
  */
-export function parseRangeHeader(header: string | null | undefined, size: number): RangeRequest {
+export function parseRangeHeader(
+  header: string | null | undefined,
+  size: number,
+  contentType = "application/octet-stream",
+): RangeRequest {
   if (!header) return { kind: "absent" };
   const match = /^\s*bytes\s*=\s*(.*?)\s*$/i.exec(header);
   if (!match) return { kind: "absent" };
@@ -183,10 +202,10 @@ export function parseRangeHeader(header: string | null | undefined, size: number
   const start = Number(rawStart);
   if (!Number.isFinite(start)) return { kind: "absent" };
 
-  // Open-ended form: `bytes=START-` returns from START to EOF.
+  // Open-ended form: `bytes=start-` returns from start to EOF, or one bounded piece of audio/video.
   if (rawEnd === "") {
     if (start >= size) return { kind: "unsatisfiable" };
-    return { kind: "satisfiable", start, end: size - 1 };
+    return { kind: "satisfiable", start, end: openRangeEnd(start, size - 1, contentType) };
   }
 
   // Closed form: `bytes=START-END`
@@ -201,47 +220,29 @@ export function parseRangeHeader(header: string | null | undefined, size: number
 }
 
 /**
- * Options for {@link buildVirtualTimeShim}.
+ * Page-side virtual-time shim, installed before page scripts on every render path.
+ * Holds Date.now, performance.now, rAF and later timers at the seek time, and seeds Math.random and
+ * crypto.getRandomValues from it, so a re-render repeats. Draws at page load or inside a frame also match
+ * across worker counts; a value resolved on a tween's first render depends on the frame a worker reaches first.
  */
-export interface VirtualTimeShimOptions {
-  /**
-   * When `true`, the shim additionally replaces `Math.random` and
-   * `crypto.getRandomValues` with a Mulberry32-seeded PRNG keyed by the
-   * current frame's virtual time. Compositions that call `Math.random()`
-   * during render then produce byte-identical pixels across machines and
-   * across replays of the same `(planDir, chunkIndex)` pair.
-   *
-   * Default `false`: leaves `Math.random` / `crypto.getRandomValues` native,
-   * preserving the in-process renderer's non-deterministic behavior for
-   * compositions that rely on it.
-   */
-  seedRandomFromFrame: boolean;
-}
+const VIRTUAL_TIME_SHIM = String.raw`(function() {
+  if (window.__HF_VIRTUAL_TIME__) return;
 
-/**
- * Build the page-side virtual-time shim script.
- *
- * The shim freezes `Date.now`, `performance.now`, and the rAF/setTimeout
- * pipeline so a render seek can deterministically advance the page's
- * notion of "now". The renderer issues `__HF_VIRTUAL_TIME__.seekToTime(ms)`
- * before every frame capture; everything timing-related on the page sees
- * exactly `ms` until the next seek.
- *
- * When `options.seedRandomFromFrame` is `true`, the returned script also
- * installs a seeded `Math.random` / `crypto.getRandomValues` keyed by the
- * current virtual time — so compositions with stochastic visuals retry
- * identically. When `false`, the shim emits no random-override code; the
- * page's native `Math.random` is left alone (the in-process default).
- */
-export function buildVirtualTimeShim(options: VirtualTimeShimOptions): string {
-  const seedRandomFromFrame = options.seedRandomFromFrame === true;
-  // The seeded-RNG block is gated at build time so the unlocked shim is
-  // byte-identical to the pre-flag form. Producer regression baselines
-  // compare on rendered pixels — but the file-server unit tests in
-  // `fileServer.test.ts` also string-match `VIRTUAL_TIME_SHIM`, and we want
-  // those matches to remain stable.
-  const seededRandomBlock = seedRandomFromFrame
-    ? String.raw`
+  var virtualNowMs = 0;
+  var rafId = 1;
+  var rafQueue = [];
+  var OriginalDate = Date;
+  var originalSetTimeout = window.setTimeout.bind(window);
+  var originalClearTimeout = window.clearTimeout.bind(window);
+  var originalSetInterval = window.setInterval.bind(window);
+  var originalClearInterval = window.clearInterval.bind(window);
+  var originalRequestAnimationFrame = window.requestAnimationFrame
+    ? window.requestAnimationFrame.bind(window)
+    : null;
+  var originalCancelAnimationFrame = window.cancelAnimationFrame
+    ? window.cancelAnimationFrame.bind(window)
+    : null;
+
   // Seeded Math.random / crypto.getRandomValues, keyed by virtual time.
   // Mulberry32: single uint32 state, deterministic, fast.
   var rngState = 0;
@@ -283,30 +284,7 @@ export function buildVirtualTimeShim(options: VirtualTimeShimOptions): string {
       window.crypto.getRandomValues = __seededGetRandomValues;
     } catch (e) {}
   }
-`
-    : "";
-  // The seekToTime hook reseeds when seeding is on; under seedRandomFromFrame=false
-  // we emit no extra call so the function body is byte-identical to the
-  // unseeded shim.
-  const seekToTimeReseedCall = seedRandomFromFrame ? "reseedRngFromTime(safeTimeMs);\n      " : "";
-  return String.raw`(function() {
-  if (window.__HF_VIRTUAL_TIME__) return;
 
-  var virtualNowMs = 0;
-  var rafId = 1;
-  var rafQueue = [];
-  var OriginalDate = Date;
-  var originalSetTimeout = window.setTimeout.bind(window);
-  var originalClearTimeout = window.clearTimeout.bind(window);
-  var originalSetInterval = window.setInterval.bind(window);
-  var originalClearInterval = window.clearInterval.bind(window);
-  var originalRequestAnimationFrame = window.requestAnimationFrame
-    ? window.requestAnimationFrame.bind(window)
-    : null;
-  var originalCancelAnimationFrame = window.cancelAnimationFrame
-    ? window.cancelAnimationFrame.bind(window)
-    : null;
-${seededRandomBlock}
   function flushAnimationFrame() {
     if (!rafQueue.length) return;
     var current = rafQueue.slice();
@@ -367,6 +345,83 @@ ${seededRandomBlock}
     }
   };
 
+  // Timers set once rendering has started run on film time: each seek fires every timer due by then, in
+  // due order. Until a seek after the page reports ready, timers keep the wall clock: setup code waits on
+  // them while the renderer may already be seeking.
+  var rendering = false;
+  var timerQueue = [];
+  var nextTimerId = 1000000000;
+  var firingDepth = 0;
+  function addTimer(callback, delay, args, repeats) {
+    // A timer set from a firing timer waits at least 1 ms, so a zero-delay chain cannot stall a seek.
+    var ms = Math.max(firingDepth > 0 ? 1 : 0, Number(delay) || 0);
+    var entry = { id: nextTimerId++, callback: callback, args: args, due: virtualNowMs + ms, every: repeats ? Math.max(1, ms) : 0, cancelled: false };
+    timerQueue.push(entry);
+    return entry.id;
+  }
+  function cancelTimer(id) {
+    for (var i = 0; i < timerQueue.length; i++) {
+      if (timerQueue[i].id === id) {
+        timerQueue[i].cancelled = true;
+        return true;
+      }
+    }
+    return false;
+  }
+  function fireDueTimers(untilMs) {
+    // Frame times are fractional, so a timer due on a frame lands a rounding error past it; it still fires on it.
+    untilMs += 0.000001;
+    while (true) {
+      var next = null;
+      for (var i = 0; i < timerQueue.length; i++) {
+        var candidate = timerQueue[i];
+        if (!candidate.cancelled && candidate.due <= untilMs && (next === null || candidate.due < next.due)) next = candidate;
+      }
+      if (next === null) break;
+      var dueMs = next.due;
+      if (next.every) next.due += next.every;
+      else next.cancelled = true;
+      virtualNowMs = dueMs;
+      firingDepth++;
+      try {
+        next.callback.apply(window, next.args);
+      } catch (err) {
+        originalSetTimeout(function() { throw err; }, 0);
+      }
+      firingDepth--;
+    }
+    timerQueue = timerQueue.filter(function(entry) { return !entry.cancelled; });
+  }
+  window.setTimeout = function(callback, delay) {
+    if (!rendering || typeof callback !== "function") return originalSetTimeout.apply(null, arguments);
+    return addTimer(callback, delay, Array.prototype.slice.call(arguments, 2), false);
+  };
+  window.setInterval = function(callback, delay) {
+    if (!rendering || typeof callback !== "function") return originalSetInterval.apply(null, arguments);
+    return addTimer(callback, delay, Array.prototype.slice.call(arguments, 2), true);
+  };
+  window.clearTimeout = function(id) {
+    if (!cancelTimer(id)) originalClearTimeout(id);
+  };
+  window.clearInterval = function(id) {
+    if (!cancelTimer(id)) originalClearInterval(id);
+  };
+
+  function seekToTime(nextTimeMs) {
+    var safeTimeMs = Math.max(0, Number(nextTimeMs) || 0);
+    if (!rendering && window.__renderReady === true) {
+      rendering = true;
+      // A worker whose first frame is past the start plays the film's first frame first, so timers the
+      // page starts there keep the schedule a one-worker render gives them.
+      if (safeTimeMs > 0) seekToTime(0);
+    }
+    reseedRngFromTime(safeTimeMs);
+    fireDueTimers(safeTimeMs);
+    virtualNowMs = safeTimeMs;
+    flushAnimationFrame();
+    return virtualNowMs;
+  }
+
   window.__HF_VIRTUAL_TIME__ = {
     originalSetTimeout: originalSetTimeout,
     originalClearTimeout: originalClearTimeout,
@@ -374,43 +429,18 @@ ${seededRandomBlock}
     originalClearInterval: originalClearInterval,
     originalRequestAnimationFrame: originalRequestAnimationFrame,
     originalCancelAnimationFrame: originalCancelAnimationFrame,
-    seekToTime: function(nextTimeMs) {
-      var safeTimeMs = Math.max(0, Number(nextTimeMs) || 0);
-      virtualNowMs = safeTimeMs;
-      ${seekToTimeReseedCall}flushAnimationFrame();
-      return virtualNowMs;
-    },
+    seekToTime: seekToTime,
     getTime: function() {
       return virtualNowMs;
     },
   };
 })();`;
-}
-
-/**
- * Default in-process virtual-time shim — `seedRandomFromFrame: false`.
- * Existing call sites (`renderOrchestrator`, `probeStage`) import this
- * constant. Distributed callers build their own with seeding enabled.
- */
-const VIRTUAL_TIME_SHIM = buildVirtualTimeShim({ seedRandomFromFrame: false });
 
 /**
  * Render mode extension -- adds renderSeek() for frame-accurate seeking
  * without media sync (videos are replaced with frame images during render).
  */
-const RENDER_SEEK_MODE =
-  process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE === "strict-boundary"
-    ? "strict-boundary"
-    : "preview-phase";
 const RENDER_SEEK_DIAGNOSTICS = process.env.PRODUCER_DEBUG_SEEK_DIAGNOSTICS === "true";
-const RENDER_SEEK_STEP = Math.max(
-  1 / 600,
-  Number(process.env.PRODUCER_RENDER_SEEK_STEP || 1 / 120),
-);
-const RENDER_SEEK_OFFSET_FRACTION = Math.max(
-  0,
-  Math.min(0.95, Number(process.env.PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION || 0.5)),
-);
 
 export function resolveRenderFpsConfig(fps: Fps | undefined): {
   value: number;
@@ -425,17 +455,23 @@ export function resolveRenderFpsConfig(fps: Fps | undefined): {
   return { value, source: "render-options" };
 }
 
-function buildRenderModeScript(fps: Fps | undefined): string {
+function buildRenderModeScript(fps: Fps | undefined, overrides: CaptureOverrides): string {
   const renderFps = resolveRenderFpsConfig(fps);
+  const seekMode = overrides.strictBoundarySeek === true ? "strict-boundary" : "preview-phase";
+  const seekStep = Math.max(1 / 600, overrides.seekStep ?? CAPTURE_OVERRIDE_DEFAULTS.seekStep);
+  const seekOffsetFraction = Math.max(
+    0,
+    Math.min(0.95, overrides.seekOffsetFraction ?? CAPTURE_OVERRIDE_DEFAULTS.seekOffsetFraction),
+  );
   return `(function() {
   var __realSetTimeout =
     window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalSetTimeout === "function"
       ? window.__HF_VIRTUAL_TIME__.originalSetTimeout
       : window.setTimeout.bind(window);
-  var __seekMode = ${JSON.stringify(RENDER_SEEK_MODE)};
+  var __seekMode = ${JSON.stringify(seekMode)};
   var __seekDiagnostics = ${RENDER_SEEK_DIAGNOSTICS ? "true" : "false"};
-  var __seekStep = ${RENDER_SEEK_STEP};
-  var __seekOffsetFraction = ${RENDER_SEEK_OFFSET_FRACTION};
+  var __seekStep = ${seekStep};
+  var __seekOffsetFraction = ${seekOffsetFraction};
   var __renderFps = ${renderFps.value};
   var __renderFpsSource = ${JSON.stringify(renderFps.source)};
   var __renderFpsFallbackReason = ${JSON.stringify(renderFps.fallbackReason ?? null)};
@@ -686,8 +722,12 @@ export interface FileServerOptions {
   bodyScripts?: string[];
   /** Actual render fps so page-side runtime quantization matches the output container. */
   fps?: Fps;
+  captureOverrides?: CaptureOverrides;
   /** Strip embedded runtime scripts from HTML before injection. Default: true. */
   stripEmbeddedRuntime?: boolean;
+  /** Serve project symlinks that lead outside projectDir, as local preview does. Default: false. */
+  allowOutsideProjectAssets?: boolean;
+  includeOutsideScripts?: boolean;
 }
 
 export interface FileServerHandle {
@@ -729,17 +769,15 @@ export function closeFileServerSafely(
   }
 }
 
+const NO_FILE_AT_NAME = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG"]);
+
 function openRegularFile(filePath: string) {
   let fd: number;
   try {
     // Reject FIFOs with fstat without waiting for a writer to connect.
     fd = openSync(filePath, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    )
+    if (error instanceof Error && "code" in error && NO_FILE_AT_NAME.has(String(error.code)))
       return null;
     // A failed open of a directory/socket has platform-specific errors.
     // Classifying it here never authorizes a later pathname read.
@@ -758,7 +796,14 @@ function openRegularFile(filePath: string) {
 }
 
 export function createFileServer(options: FileServerOptions): Promise<FileServerHandle> {
-  const { projectDir, compiledDir, port = 0, stripEmbeddedRuntime = true } = options;
+  const {
+    projectDir,
+    compiledDir,
+    port = 0,
+    stripEmbeddedRuntime = true,
+    allowOutsideProjectAssets = false,
+    includeOutsideScripts = false,
+  } = options;
 
   // HF_EARLY_STUB must run before *any* page script so libraries that write
   // to window.__hf during page-script execution (e.g. shader-transitions
@@ -773,43 +818,54 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
   // Default scripts: Hyperframe runtime in <head>, render mode in </body>
   const headScripts = options.headScripts ?? [getVerifiedHyperframeRuntimeSource()];
-  const bodyScripts = options.bodyScripts ?? [buildRenderModeScript(options.fps), HF_BRIDGE_SCRIPT];
+  const bodyScripts = options.bodyScripts ?? [
+    buildRenderModeScript(options.fps, withCaptureDefaults(options.captureOverrides)),
+    HF_BRIDGE_SCRIPT,
+  ];
 
   const app = new Hono();
+  const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
+  const outsidePolicy = { includeScripts: includeOutsideScripts };
+  let listeningPort = -1;
+
+  app.use(async function loadEachFileOnlyAsItsNamedType(c, next) {
+    await next();
+    c.res.headers.set("X-Content-Type-Options", "nosniff");
+  });
+  answerOwnLoopbackHostOnly(app, () => listeningPort);
+  app.use(async function refuseServiceWorkerScripts(c, next) {
+    const serviceWorker = c.req.header("service-worker");
+    if (!serviceWorkerScriptFetch({ serviceWorker, fetchDest: c.req.header("sec-fetch-dest") }))
+      return next();
+    return c.text("Forbidden", 403);
+  });
 
   app.get("/*", async (c) => {
     let requestPath = c.req.path;
     if (requestPath === "/") requestPath = "/index.html";
 
-    const relativePath = requestPath
-      .replace(/^\//, "")
-      .split("/")
-      .map((seg) => {
-        try {
-          return decodeURIComponent(seg);
-        } catch {
-          return seg;
-        }
-      })
-      .join("/");
+    const relativePath = servedPath(requestPath);
 
-    // Resolve against compiledDir first (preferred — overrides project files
-    // for compositions emitted by the build), then projectDir as fallback.
-    // Each candidate is rejected if `..` segments push it outside the
-    // intended root: `path.join` normalizes traversal but does not enforce
-    // containment, so a request like `GET /../etc/passwd` would otherwise
-    // be served straight off the filesystem. Keep this lexical so project
-    // symlinks to sibling asset directories behave like preview mode.
+    // compiledDir (the build's output) wins over projectDir. A candidate `..` pushes outside its root is
+    // rejected: `path.join` does not enforce containment, so `GET /../etc/passwd` would be served.
+    // compiledDir stays lexical: it links extracted frame directories in from the work directory.
     let file: ReturnType<typeof openRegularFile> = null;
     for (const root of compiledDir ? [compiledDir, projectDir] : [projectDir]) {
       const candidate = join(root, relativePath);
-      if (isPathInside(candidate, root)) file = openRegularFile(candidate);
+      const resolveSymlinks = !allowOutsideProjectAssets && root !== compiledDir;
+      if (!isPathInside(candidate, root, { resolveSymlinks })) continue;
+      if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) continue;
+      const checksLinks = allowOutsideProjectAssets && root !== compiledDir;
+      if (checksLinks && refusesOutsideLink(root, candidate, warnLeftOut, outsidePolicy)) continue;
+      file = openRegularFile(candidate);
       if (file) break;
     }
 
     if (!file) {
+      const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
+      if (font) return font;
       if (!/favicon\.ico$/i.test(requestPath)) {
-        console.warn(`[FileServer] 404 Not Found: ${requestPath}`);
+        console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(requestPath))}`);
       }
       return c.text("Not found", 404);
     }
@@ -835,6 +891,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
         html = isIndex
           ? injectScriptsIntoHtml(html, headScripts, bodyScripts, stripEmbeddedRuntime)
           : html;
+        html = markForAnotherSite(html);
         return c.text(html, 200, { "Content-Type": contentType });
       }
 
@@ -866,7 +923,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       // full-body 200s) so the client knows ranges are supported.
       const totalSize = stat.size;
       const rangeHeader = c.req.header("range");
-      const rangeRequest = parseRangeHeader(rangeHeader, totalSize);
+      const rangeRequest = parseRangeHeader(rangeHeader, totalSize, contentType);
 
       if (rangeRequest.kind === "unsatisfiable") {
         // 416 Range Not Satisfiable. RFC 7233 §4.4 mandates `Content-Range`
@@ -934,6 +991,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       const bound =
         port === 0 ? settleOnBrowserSafePort(server, "127.0.0.1") : Promise.resolve(info.port);
       bound.then((boundPort) => {
+        listeningPort = boundPort;
         resolve({
           url: `http://localhost:${boundPort}`,
           port: boundPort,

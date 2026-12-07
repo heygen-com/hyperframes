@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import {
   AmbiguousPreviewServerError,
   fetchStudioLint,
+  fetchLoopback,
   fetchStudioSelection,
   studioApiUrl,
   findPreviewServerForProject,
@@ -10,6 +13,7 @@ import {
   studioSelectionUrl,
 } from "./studioSelectionClient";
 import type { ActiveServer } from "../server/portUtils";
+import { previewConfigPayload } from "../../../studio/vite.preview-config";
 
 const servers: ActiveServer[] = [
   {
@@ -17,6 +21,7 @@ const servers: ActiveServer[] = [
     projectName: "other",
     projectDir: "/tmp/other",
     version: "0.7.17",
+    proven: true,
     pid: null,
   },
   {
@@ -24,12 +29,25 @@ const servers: ActiveServer[] = [
     projectName: "demo project",
     projectDir: "/tmp/demo",
     version: "0.7.17",
+    proven: true,
     pid: "123",
   },
 ];
 
+// The real Studio dev server's answer to the CLI's challenge, started by hand (no launch project).
+function proofResponse(url: string, init?: RequestInit): Response | null {
+  const { hostname, port, pathname } = new URL(url);
+  if (pathname !== "/__hyperframes_config") return null;
+  const headers = init?.headers as Record<string, string> | undefined;
+  const socket = { localAddress: hostname.replace(/^\[|\]$/g, ""), localPort: Number(port) };
+  const answer = previewConfigPayload({}, 1, "dev", { headers, socket } as never);
+  return new Response(JSON.stringify(answer), { status: answer ? 200 : 404 });
+}
+
 function mockProjectsFetch(port = 5190): typeof fetch {
-  return vi.fn(async (url: string | URL | Request) => {
+  return vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const proven = proofResponse(String(url), init);
+    if (proven) return proven;
     expect(String(url)).toBe(`http://127.0.0.1:${port}/api/projects`);
     return new Response(
       JSON.stringify({
@@ -50,6 +68,23 @@ describe("studioSelectionClient", () => {
     expect(scan).toHaveBeenCalledWith(3002);
   });
 
+  it("probes a recorded port outside the scan range, so a preview on --port 8080 is found", async () => {
+    const scan = vi.fn(async () => servers.slice(0, 1));
+    const probe = vi.fn(async (port: number) =>
+      port === 8080 ? { ...servers[1]!, port: 8080 } : null,
+    );
+
+    const server = await findPreviewServerForProject(resolve("/tmp/demo"), 3002, scan, undefined, {
+      recordedPorts: [3002, 8080],
+      probe,
+    });
+
+    expect(server?.port).toBe(8080);
+    // A recorded port the scan already answered is not probed again.
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(8080);
+  });
+
   it("matches by project directory when multiple projects are open", async () => {
     const scan = vi.fn(async () => [
       ...servers,
@@ -58,6 +93,7 @@ describe("studioSelectionClient", () => {
         projectName: "third",
         projectDir: "/tmp/third",
         version: "0.7.17",
+        proven: true,
         pid: null,
       },
     ]);
@@ -116,6 +152,7 @@ describe("studioSelectionClient", () => {
       projectName: "demo project",
       projectDir: "/tmp/demo",
       version: "studio-dev",
+      proven: true,
       pid: null,
     });
   });
@@ -123,8 +160,10 @@ describe("studioSelectionClient", () => {
   it("discovers a Vite Studio that only binds IPv6 loopback ([::1])", async () => {
     const scan = vi.fn(async () => []);
     // Vite binds ::1 only: the IPv4 probe is refused, the IPv6 probe succeeds.
-    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const u = String(url);
+      const proven = proofResponse(u, init);
+      if (proven) return proven;
       if (u === "http://127.0.0.1:5190/api/projects") throw new Error("ECONNREFUSED");
       expect(u).toBe("http://[::1]:5190/api/projects");
       return new Response(
@@ -141,6 +180,7 @@ describe("studioSelectionClient", () => {
       projectName: "demo project",
       projectDir: "/tmp/demo",
       version: "studio-dev",
+      proven: true,
       pid: null,
     });
     // Follow-up API calls must target the IPv6 host the server was found on.
@@ -159,6 +199,27 @@ describe("studioSelectionClient", () => {
 
     expect(server?.port).toBe(5191);
     expect(fetchImpl).not.toHaveBeenCalledWith("http://127.0.0.1:5190/api/projects");
+  });
+
+  it("fetches from a loopback server that accepts the connection", async () => {
+    const server = createServer((_, res) => res.end("ok"));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const response = await fetchLoopback(`http://127.0.0.1:${port}/api/projects`);
+      expect(await response.text()).toBe("ok");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("fails without fetching when nothing accepts the connection", async () => {
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    await new Promise<void>((done) => server.close(() => done()));
+
+    await expect(fetchLoopback(`http://127.0.0.1:${port}/api/projects`)).rejects.toThrow();
   });
 
   it("builds a URL to the existing preview server's selection endpoint", () => {

@@ -8,6 +8,7 @@ import { createTimelineRowGeometry, getTimelineRowTop } from "./timelineLayout";
 import { createTimelineClipIndex } from "../lib/timelineClipIndex";
 import { useTimelineRangeSelection } from "./useTimelineRangeSelection";
 import { configureTimelineTestViewport } from "./timelineTestViewport";
+import { cancelFromSealedCanvas, onSealedCanvasCancel } from "../../player/lib/sealedFrameKeyboard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,18 +104,29 @@ function renderHarness(sessionEpoch = 1) {
 
 function dragMarquee(
   view: ReturnType<typeof renderHarness>,
-  options: { secondPointer?: boolean; release?: boolean } = {},
+  options: {
+    secondPointer?: boolean;
+    release?: boolean;
+    down?: Partial<React.PointerEvent>;
+    move?: Partial<React.PointerEvent>;
+  } = {},
 ): void {
   act(() => {
-    view.api.handlePointerDown(pointer(view.scroll, 7, 0, FIRST_ROW_Y));
+    view.api.handlePointerDown(pointer(view.scroll, 7, 0, FIRST_ROW_Y, options.down));
     if (options.secondPointer) {
       view.api.handlePointerDown(pointer(view.scroll, 8, 500, FIRST_ROW_Y));
     }
-    view.api.handlePointerMove(pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y));
+    view.api.handlePointerMove(pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y, options.move));
     if (options.release) {
-      view.api.handlePointerUp(pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y));
+      view.api.handlePointerUp(pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y, options.move));
     }
   });
+}
+
+function selectIds(primary: string, ...others: string[]): void {
+  const store = usePlayerStore.getState();
+  store.setSelectedElementId(primary);
+  store.setSelectedElementIds(new Set([primary, ...others]));
 }
 
 function expectSelectedIds(...ids: string[]): void {
@@ -190,6 +202,89 @@ describe("useTimelineRangeSelection", () => {
     unmountHarness(view);
   });
 
+  it("replaces the selection with the covered clips when no modifier is held", () => {
+    selectIds("base");
+    const view = renderHarness();
+    dragMarquee(view, { release: true });
+
+    expectSelectedIds("first", "offscreen");
+    expect(view.api.marqueeRect).toBeNull();
+    unmountHarness(view);
+  });
+
+  it("adds the covered clips to the selection while Shift is held", () => {
+    selectIds("base");
+    const view = renderHarness();
+    dragMarquee(view, { move: { shiftKey: true } });
+
+    expect(view.api.marqueeRect?.mode).toBe("add");
+    expectSelectedIds("base", "first", "offscreen");
+    unmountHarness(view);
+  });
+
+  it("removes the covered clips from the selection while Alt is held", () => {
+    selectIds("first", "offscreen", "base");
+    const view = renderHarness();
+    dragMarquee(view, { down: { altKey: true }, move: { altKey: true }, release: true });
+
+    expectSelectedIds("base");
+    expect(usePlayerStore.getState().selectedElementId).toBe("base");
+    unmountHarness(view);
+  });
+
+  it("re-anchors on a survivor when Alt removes the primary", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+    dragMarquee(view, { move: { altKey: true } });
+
+    expect(view.api.marqueeRect?.mode).toBe("subtract");
+    expectSelectedIds("base");
+    expect(usePlayerStore.getState().selectedElementId).toBe("base");
+    unmountHarness(view);
+  });
+
+  it("Alt pressed mid-drag flips a Shift add into a subtract", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+    dragMarquee(view, { move: { shiftKey: true } });
+    expectSelectedIds("first", "base", "offscreen");
+
+    act(() => {
+      view.api.handlePointerMove(
+        pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y, { shiftKey: true, altKey: true }),
+      );
+    });
+
+    expect(view.api.marqueeRect?.mode).toBe("subtract");
+    expectSelectedIds("base");
+    unmountHarness(view);
+  });
+
+  it("the modifiers held at release decide: letting go of Alt turns the subtract into a replace", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+    dragMarquee(view, { down: { altKey: true }, move: { altKey: true } });
+    expectSelectedIds("base");
+
+    act(() => view.api.handlePointerUp(pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y)));
+
+    expectSelectedIds("first", "offscreen");
+    expect(usePlayerStore.getState().selectedElementId).toBe("offscreen");
+    unmountHarness(view);
+  });
+
+  it("restores the pre-drag selection when an Alt marquee is cancelled", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+    dragMarquee(view, { move: { altKey: true } });
+    expectSelectedIds("base");
+
+    act(() => view.api.handlePointerCancel(pointer(view.scroll, 7, 400, OFFSCREEN_ROW_Y)));
+    expectSelectedIds("first", "base");
+    expect(usePlayerStore.getState().selectedElementId).toBe("first");
+    unmountHarness(view);
+  });
+
   it("cancels a live marquee when the project session changes", () => {
     usePlayerStore.getState().setSelectedElementId("base");
     const view = renderHarness(1);
@@ -199,6 +294,35 @@ describe("useTimelineRangeSelection", () => {
 
     expect(usePlayerStore.getState().selectedElementId).toBe("base");
     expectSelectedIds("base");
+    unmountHarness(view);
+  });
+
+  it("clears the timeline selection on a no-press Escape from a sealed preview", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+
+    act(() => cancelFromSealedCanvas(document.createElement("iframe")));
+
+    expect(usePlayerStore.getState().selectedElementId).toBeNull();
+    expect(usePlayerStore.getState().selectedElementIds.size).toBe(0);
+    unmountHarness(view);
+  });
+
+  it("cancels an active marquee on a no-press Escape from a sealed preview without reaching host listeners", () => {
+    selectIds("base");
+    const hostCancel = vi.fn();
+    const stopHost = onSealedCanvasCancel(hostCancel);
+    const view = renderHarness();
+    dragMarquee(view);
+    expect(view.api.marqueeRect).not.toBeNull();
+
+    act(() => cancelFromSealedCanvas(document.createElement("iframe")));
+
+    expect(view.api.marqueeRect).toBeNull();
+    expect(hostCancel).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().selectedElementId).toBe("base");
+    expectSelectedIds("base");
+    stopHost();
     unmountHarness(view);
   });
 });

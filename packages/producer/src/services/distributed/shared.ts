@@ -13,6 +13,7 @@ import { type Fps, type RateSpec } from "@hyperframes/core";
 import {
   getFfmpegBinary,
   MIXED_AUDIO_FILENAME,
+  retrySpawnWhileLocked,
   type VideoElement,
   type VideoFrameFormat,
   type VideoMetadata,
@@ -395,11 +396,13 @@ export async function readFfmpegVersion(): Promise<string> {
   if (cached !== undefined) return cached;
   let stdout: string;
   try {
-    ({ stdout } = await execFile(binary, ["-version"], {
-      maxBuffer: 1024 * 1024,
-      // See runFfmpeg.ts: keeps a console window off the user's desktop on Windows.
-      windowsHide: true,
-    }));
+    ({ stdout } = await retrySpawnWhileLocked(binary, () =>
+      execFile(binary, ["-version"], {
+        maxBuffer: 1024 * 1024,
+        // See runFfmpeg.ts: keeps a console window off the user's desktop on Windows.
+        windowsHide: true,
+      }),
+    ));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     throw Object.assign(
@@ -444,6 +447,11 @@ export interface SyntheticRenderJobInput {
   producerConfig?: RenderConfig["producerConfig"];
   /** Render-time overrides consumed by the plan browser probe. */
   variables?: RenderConfig["variables"];
+  strictVariables?: RenderConfig["strictVariables"];
+  expectedOutputDimensions?: RenderConfig["expectedOutputDimensions"];
+  pageMotionBlur?: RenderConfig["pageMotionBlur"];
+  allowOutsideProjectAssets?: boolean;
+  includeOutsideScripts?: boolean;
 }
 
 /**
@@ -471,7 +479,11 @@ export function buildSyntheticRenderJob(input: SyntheticRenderJobInput): RenderJ
     strictness: input.strictness,
     producerConfig: input.producerConfig,
     variables: input.variables,
-    pageMotionBlur: "off",
+    strictVariables: input.strictVariables,
+    expectedOutputDimensions: input.expectedOutputDimensions,
+    pageMotionBlur: input.pageMotionBlur,
+    allowOutsideProjectAssets: input.allowOutsideProjectAssets,
+    includeOutsideScripts: input.includeOutsideScripts,
   };
   return createRenderJob(renderConfig);
 }

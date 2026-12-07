@@ -20,21 +20,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  CURRENT_PLAN_PROTOCOL,
+  CHUNK_RECORD_VERSION,
   PLAN_V2_INTEGRITY_UNRECOVERABLE,
-  PlanVideosMetadataError,
-  PlanV2IntegrityError,
-  PlanProtocolUnsupportedError,
   type AssembleResult,
   type ChunkResult,
-  type PlanResult,
   type PlanV2ArtifactPublisher,
   type PlanV2Manifest,
   publishPlanV2FromExecutionPlan,
 } from "@hyperframes/producer/distributed";
 import { recomputePlanHashFromPlanDir } from "../../producer/src/services/render/stages/freezePlan.js";
 import { asStorage, FakeGcs } from "./__fixtures__/fakeGcs.js";
-import type { AssembleEvent, CloudRunEvent, PlanEvent, RenderChunkEvent } from "./events.js";
+import type { CloudRunEvent, PlanEvent, RenderChunkEvent } from "./events.js";
 import { createApp, dispatch, type HandlerDeps, unwrapEvent } from "./server.js";
 import { tarDirectory } from "./gcsTransport.js";
 
@@ -56,15 +52,6 @@ async function seedProjectTar(gcs: FakeGcs, uri: string): Promise<void> {
   writeFileSync(join(src, "index.html"), "<html></html>");
   const tarPath = join(mkTmp("hf-proj-tar-"), "project.tar.gz");
   await tarDirectory(src, tarPath);
-  gcs.seedFromFile(uri, tarPath);
-}
-
-/** Build a real plan tarball containing plan.json, seed it, return its URI. */
-async function seedPlanTar(gcs: FakeGcs, uri: string, planHash: string): Promise<void> {
-  const planDir = mkTmp("hf-plan-");
-  writeFileSync(join(planDir, "plan.json"), JSON.stringify({ planHash }));
-  const tarPath = join(mkTmp("hf-plan-tar-"), "plan.tar.gz");
-  await tarDirectory(planDir, tarPath);
   gcs.seedFromFile(uri, tarPath);
 }
 
@@ -92,29 +79,27 @@ function makeMinimalV1PlanDir(dir: string, withAudio: boolean): void {
   writeFileSync(join(dir, "plan.json"), JSON.stringify(planJson));
 }
 
-const planResult: PlanResult = {
-  planDir: "(set at call time)",
-  planProtocol: CURRENT_PLAN_PROTOCOL,
-  planHash: PLAN_HASH,
-  chunkCount: 3,
-  totalFrames: 90,
-  fps: 30,
-  width: 1920,
-  height: 1080,
-  format: "mp4",
-  ffmpegVersion: "ffmpeg version 6.1.1",
-  producerVersion: "0.6.79",
-};
+function chunkResultFor(outputBase: string): ChunkResult {
+  return {
+    outputPath: outputBase,
+    outputKind: "file",
+    framesEncoded: 30,
+    sha256: "b".repeat(64),
+    captureMode: "beginframe",
+    durationMs: 0,
+    planHashMs: 0,
+    sessionBootMs: 0,
+    captureStageMs: 0,
+    encodeStageMs: 0,
+    workers: 1,
+    perfPath: `${outputBase}.perf.json`,
+  };
+}
 
 function depsWith(
   gcs: FakeGcs,
   overrides: Partial<NonNullable<HandlerDeps["primitives"]>> = {},
 ): HandlerDeps {
-  const plan = async (_projectDir: string, _config: unknown, planDir: string) => {
-    mkdirSync(planDir, { recursive: true });
-    writeFileSync(join(planDir, "plan.json"), JSON.stringify({ planHash: PLAN_HASH }));
-    return planResult;
-  };
   const renderChunk = async (_planDir: string, chunkIndex: number, outputBase: string) => {
     writeFileSync(outputBase, Buffer.from(`chunk-${chunkIndex}`));
     return {
@@ -144,11 +129,32 @@ function depsWith(
   return {
     storage: asStorage(gcs),
     skipChromeResolution: true,
-    primitives: { plan, renderChunk, assemble, ...overrides } as NonNullable<
-      HandlerDeps["primitives"]
-    >,
+    primitives: { renderChunk, assemble, ...overrides } as NonNullable<HandlerDeps["primitives"]>,
   };
 }
+
+describe("plan prefix length", () => {
+  it("plans with a prefix whose longest chunk name is GCS's 1,024 bytes, and refuses one byte more before reading anything", async () => {
+    const plan = async (nameBytes: number) => {
+      const gcs = new FakeGcs();
+      const outcome = await dispatch(
+        {
+          Action: "plan",
+          ProjectGcsUri: "gs://b/project.tar.gz",
+          PlanOutputGcsPrefix: `gs://b/${"p".repeat(nameBytes)}/`,
+          Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+        },
+        depsWith(gcs, {}),
+      ).catch((error: unknown) => error);
+      return { gcs, outcome };
+    };
+    // An mp4 chunk name adds "/chunks/0000-" + a 6-character attempt + ".mp4": 23 bytes.
+    expect((await plan(1024 - 23)).outcome).not.toMatchObject({ name: "GCS_NAME_TOO_LONG" });
+    const tooLong = await plan(1024 - 22);
+    expect(tooLong.outcome).toMatchObject({ name: "GCS_NAME_TOO_LONG" });
+    expect(tooLong.gcs.ops).toEqual([]);
+  });
+});
 
 describe("unwrapEvent", () => {
   const plan: PlanEvent = {
@@ -178,83 +184,22 @@ describe("unwrapEvent", () => {
 });
 
 describe("dispatch", () => {
-  it("preserves explicit v1 plan compatibility", async () => {
+  it("rejects explicit Plan v1 before touching GCS", async () => {
     const gcs = new FakeGcs();
-    await seedProjectTar(gcs, "gs://b/sites/x/project.tar.gz");
-    const event: PlanEvent = {
+    const event = {
       Action: "plan",
       PlanProtocol: "v1",
-      ProjectGcsUri: "gs://b/sites/x/project.tar.gz",
+      ProjectGcsUri: "gs://b/project.tar.gz",
       PlanOutputGcsPrefix: "gs://b/renders/r1/",
-      Config: { fps: 30, width: 1920, height: 1080, format: "mp4" } as PlanEvent["Config"],
-    };
-    const res = await dispatch(event, depsWith(gcs));
-    expect(res.Action).toBe("plan");
-    if (res.Action !== "plan") throw new Error("unreachable");
-    expect(res.PlanHash).toBe(PLAN_HASH);
-    expect(res.ChunkCount).toBe(3);
-    expect(res.PlanGcsUri).toBe("gs://b/renders/r1/plan.tar.gz");
-    expect(gcs.objects.has("gs://b/renders/r1/plan.tar.gz")).toBe(true);
+      Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+    } as unknown as PlanEvent;
+
+    await expect(
+      dispatch(event, { storage: asStorage(gcs), skipChromeResolution: true }),
+    ).rejects.toMatchObject({ name: "PLAN_PROTOCOL_UNSUPPORTED" });
+    expect(gcs.ops).toEqual([]);
   });
 
-  it("routes renderChunk and uploads the chunk", async () => {
-    const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-    const event: RenderChunkEvent = {
-      Action: "renderChunk",
-      PlanProtocol: "v1",
-      PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-      PlanHash: PLAN_HASH,
-      ChunkIndex: 2,
-      ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-      Format: "mp4",
-    };
-    const res = await dispatch(event, depsWith(gcs));
-    if (res.Action !== "renderChunk") throw new Error("unreachable");
-    expect(res.ChunkIndex).toBe(2);
-    expect(res.CaptureMode).toBe("beginframe");
-    expect(res.ChunkGcsUri).toBe("gs://b/renders/r1/chunks/0002.mp4");
-    expect(gcs.objects.has("gs://b/renders/r1/chunks/0002.mp4")).toBe(true);
-  });
-
-  it("throws PLAN_HASH_MISMATCH when the event hash disagrees", async () => {
-    const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-    const event: RenderChunkEvent = {
-      Action: "renderChunk",
-      PlanProtocol: "v1",
-      PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-      PlanHash: "WRONG_HASH",
-      ChunkIndex: 0,
-      ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-      Format: "mp4",
-    };
-    await expect(dispatch(event, depsWith(gcs))).rejects.toThrow(/PLAN_HASH_MISMATCH/);
-  });
-
-  it("routes assemble and uploads the final output", async () => {
-    const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-    gcs.seed("gs://b/renders/r1/chunks/0000.mp4", Buffer.from("c0"));
-    gcs.seed("gs://b/renders/r1/chunks/0001.mp4", Buffer.from("c1"));
-    const event: AssembleEvent = {
-      Action: "assemble",
-      PlanProtocol: "v1",
-      PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-      ChunkGcsUris: ["gs://b/renders/r1/chunks/0000.mp4", "gs://b/renders/r1/chunks/0001.mp4"],
-      AudioGcsUri: null,
-      OutputGcsUri: "gs://b/renders/r1/output.mp4",
-      Format: "mp4",
-    };
-    const res = await dispatch(event, depsWith(gcs));
-    if (res.Action !== "assemble") throw new Error("unreachable");
-    expect(res.FramesEncoded).toBe(90);
-    expect(gcs.objects.has("gs://b/renders/r1/output.mp4")).toBe(true);
-  });
-
-  // This end-to-end adapter contract is intentionally one narrative test: it
-  // verifies ordering and target isolation across all three handler roles.
-  // fallow-ignore-next-line complexity
   it("defaults omitted plan protocol to v2 across plan → chunk → assemble", async () => {
     const gcs = new FakeGcs();
     await seedProjectTar(gcs, "gs://b/sites/v2/project.tar.gz");
@@ -339,6 +284,7 @@ describe("dispatch", () => {
     if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
       throw new Error("expected v2 plan result");
     }
+    expect(planned).toMatchObject({ ChunkRecordVersion: CHUNK_RECORD_VERSION });
 
     const beforeChunk = gcs.ops.length;
     const chunk = await dispatch(
@@ -354,6 +300,7 @@ describe("dispatch", () => {
       deps,
     );
     if (chunk.Action !== "renderChunk") throw new Error("expected chunk result");
+    expect(chunk.ChunkRecordVersion).toBe(CHUNK_RECORD_VERSION);
     const audioDigest = createHash("sha256").update("AAC").digest("hex");
     const audioUri = `${planned.PlanV2ArtifactGcsPrefix}/${audioDigest.slice(0, 2)}/${audioDigest}`;
     expect(gcs.ops.slice(beforeChunk).some((operation) => operation.uri === audioUri)).toBe(false);
@@ -364,16 +311,126 @@ describe("dispatch", () => {
         PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
         PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
         PlanHash: planned.PlanHash,
-        ChunkGcsUris: [chunk.ChunkGcsUri],
+        ChunkResults: [
+          {
+            ChunkIndex: chunk.ChunkIndex,
+            Attempt: chunk.Attempt,
+            CaptureMode: chunk.CaptureMode,
+            ChunkRecordVersion: chunk.ChunkRecordVersion,
+          },
+        ],
+        ChunkOutputGcsPrefix: "gs://b/renders/v2/",
         AudioGcsUri: null,
         OutputGcsUri: "gs://b/renders/v2/output.mp4",
         Format: "mp4",
       },
       deps,
     );
-    expect(
-      gcs.ops.some((operation) => operation.kind === "download" && operation.uri === audioUri),
-    ).toBe(true);
+    const downloads = gcs.ops.filter((op) => op.kind === "download").map((op) => op.uri);
+    expect(downloads).toContain(audioUri);
+    expect(downloads).toContain(chunk.ChunkGcsUri);
+  });
+
+  it.each([
+    ["chunk records out of chunk order", { order: [1, 0] }],
+    [
+      "a chunk record from a worker on another chunk record version",
+      { version: CHUNK_RECORD_VERSION + 1 },
+    ],
+    ["a chunk record with no chunk record version", { version: undefined }],
+    [
+      "a capture mode list that disagrees with the records",
+      { modes: ["beginframe", "beginframe"] },
+    ],
+    ["a current chunk record with no capture mode", { noMode: true }],
+  ] as const)("refuses, before reading storage, %s", async (_label, change) => {
+    const gcs = new FakeGcs();
+    const order: readonly number[] = "order" in change ? change.order : [0, 1];
+    const records = order.map((ChunkIndex, index) => ({
+      ChunkIndex,
+      Attempt: "AbCdEf",
+      ...("noMode" in change && index === 1
+        ? {}
+        : { CaptureMode: "modes" in change && index === 1 ? "screenshot" : "beginframe" }),
+      ChunkRecordVersion:
+        index === 1 && "version" in change ? change.version : CHUNK_RECORD_VERSION,
+    }));
+    await expect(
+      dispatch(
+        {
+          Action: "assemble",
+          PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+          PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2",
+          PlanHash: "f".repeat(64),
+          ChunkResults: records,
+          ...("modes" in change ? { ChunkCaptureModes: [...change.modes] } : {}),
+          ChunkOutputGcsPrefix: "gs://b/renders/r1",
+          AudioGcsUri: null,
+          OutputGcsUri: "gs://b/renders/r1/output.mp4",
+          Format: "mp4",
+        },
+        depsWith(gcs),
+      ),
+    ).rejects.toMatchObject({ name: "CHUNK_RESULTS_MISMATCH" });
+    expect(gcs.ops).toEqual([]);
+  });
+
+  it("never lets a timed-out chunk attempt that finishes late replace the retry's reported chunk", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, "gs://b/sites/late/project.tar.gz");
+    const root = mkTmp("hf-late-attempt-");
+    let releaseFirst = () => {};
+    const firstHeld = new Promise<void>((release) => (releaseFirst = release));
+    let firstStarted = () => {};
+    const firstRendering = new Promise<void>((started) => (firstStarted = started));
+    let attempts = 0;
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (
+        _dir: string,
+        _config: unknown,
+        publisher: PlanV2ArtifactPublisher,
+      ) => {
+        makeMinimalV1PlanDir(join(root, "v1"), false);
+        return publishPlanV2FromExecutionPlan(join(root, "v1"), publisher);
+      },
+      renderChunk: async (_planDir: string, _index: number, outputBase: string) => {
+        const mode = ++attempts === 1 ? "screenshot" : "beginframe";
+        if (mode === "screenshot") {
+          firstStarted();
+          await firstHeld;
+        }
+        writeFileSync(outputBase, `${mode} bytes`);
+        return { ...chunkResultFor(outputBase), captureMode: mode };
+      },
+    } as Partial<NonNullable<HandlerDeps["primitives"]>>);
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/late/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/late/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
+      throw new Error("expected v2");
+    const chunkEvent = {
+      Action: "renderChunk" as const,
+      PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+      PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+      PlanHash: planned.PlanHash,
+      ChunkIndex: 0,
+      ChunkOutputGcsPrefix: "gs://b/renders/late/",
+      Format: "mp4" as const,
+    };
+    const stale = dispatch(chunkEvent, deps);
+    await firstRendering;
+    const retry = await dispatch(chunkEvent, deps);
+    releaseFirst();
+    await stale;
+    if (retry.Action !== "renderChunk") throw new Error("expected chunk result");
+    expect(retry.CaptureMode).toBe("beginframe");
+    expect(gcs.objects.get(retry.ChunkGcsUri)?.toString()).toBe("beginframe bytes");
   });
 
   it("rejects mixed v1/v2 locators at runtime", async () => {
@@ -409,8 +466,9 @@ describe("bucket allowlist guard", () => {
     try {
       const event: RenderChunkEvent = {
         Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://evil-bucket/plan.tar.gz",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://evil-bucket/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://allowed-bucket/v2/artifacts/sha256",
         PlanHash: PLAN_HASH,
         ChunkIndex: 0,
         ChunkOutputGcsPrefix: "gs://allowed-bucket/renders/r1/",
@@ -446,21 +504,26 @@ describe("bucket allowlist guard", () => {
 
   it('treats HYPERFRAMES_RENDER_BUCKET="*" as an explicit opt-out (off-bucket allowed)', async () => {
     const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://any-bucket/renders/r1/plan.tar.gz", PLAN_HASH);
+    await seedProjectTar(gcs, "gs://any-bucket/project.tar.gz");
     const prev = process.env.HYPERFRAMES_RENDER_BUCKET;
     process.env.HYPERFRAMES_RENDER_BUCKET = "*";
     try {
-      const event: RenderChunkEvent = {
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://any-bucket/renders/r1/plan.tar.gz",
-        PlanHash: PLAN_HASH,
-        ChunkIndex: 0,
-        ChunkOutputGcsPrefix: "gs://any-bucket/renders/r1/",
-        Format: "mp4",
+      const event: PlanEvent = {
+        Action: "plan",
+        ProjectGcsUri: "gs://any-bucket/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://any-bucket/renders/r1/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
       };
-      const res = await dispatch(event, depsWith(gcs));
-      expect(res.Action).toBe("renderChunk");
+      await expect(
+        dispatch(
+          event,
+          depsWith(gcs, {
+            planV2WithPublisher: async () => {
+              throw new Error("reached primitive");
+            },
+          }),
+        ),
+      ).rejects.toThrow("reached primitive");
     } finally {
       if (prev === undefined) delete process.env.HYPERFRAMES_RENDER_BUCKET;
       else process.env.HYPERFRAMES_RENDER_BUCKET = prev;
@@ -469,211 +532,364 @@ describe("bucket allowlist guard", () => {
 });
 
 describe("createApp HTTP mapping", () => {
-  it("returns 200 with the result body on success", async () => {
+  const planBody = {
+    Action: "plan",
+    ProjectGcsUri: "gs://b/project.tar.gz",
+    PlanOutputGcsPrefix: "gs://b/renders/r1/",
+    Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+  };
+
+  it("returns 200 with a Plan v2 result", async () => {
     const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-    const app = createApp(depsWith(gcs));
+    await seedProjectTar(gcs, planBody.ProjectGcsUri);
+    const manifest: PlanV2Manifest = {
+      protocol: {
+        schemaVersion: 2,
+        artifactLayout: "content-addressed-plan-v2",
+        hashSchema: "hyperframes-plan-manifest-hash-v2",
+      },
+      planHash: "a".repeat(64),
+      sourcePlanV1Hash: "b".repeat(64),
+      chunkCount: 1,
+      totalFrames: 30,
+      fps: 30,
+      width: 640,
+      height: 360,
+      format: "mp4",
+      ffmpegVersion: "6.0",
+      producerVersion: "test",
+      limitations: { videoDependencyMode: "source-extract" },
+      artifacts: [],
+    };
+    const app = createApp(depsWith(gcs, { planV2WithPublisher: async () => manifest }));
     const res = await app.request("/", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-        PlanHash: PLAN_HASH,
-        ChunkIndex: 0,
-        ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-        Format: "mp4",
-      }),
+      body: JSON.stringify(planBody),
     });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { Action: string };
-    expect(body.Action).toBe("renderChunk");
+    expect(await res.json()).toMatchObject({ Action: "plan", PlanProtocol: "v2" });
   });
 
-  it("returns 400 for a non-retryable error (plan-hash mismatch)", async () => {
-    const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-    const app = createApp(depsWith(gcs));
+  it("returns 400 for explicit Plan v1", async () => {
+    const app = createApp(depsWith(new FakeGcs()));
     const res = await app.request("/", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-        PlanHash: "WRONG",
-        ChunkIndex: 0,
-        ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-        Format: "mp4",
-      }),
+      body: JSON.stringify({ ...planBody, PlanProtocol: "v1" }),
     });
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("PLAN_HASH_MISMATCH");
+    expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
-  it("returns 400 for an unsupported plan protocol", async () => {
+  it("refuses, without retry or reading storage, an older workflow's request that names chunks by URI only", async () => {
     const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-    const app = createApp(
-      depsWith(gcs, {
-        renderChunk: async () => {
-          throw new PlanProtocolUnsupportedError("unsupported test protocol");
-        },
-      }),
-    );
-    const res = await app.request("/", {
+    const res = await createApp(depsWith(gcs)).request("/", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
+        Action: "assemble",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
         PlanHash: PLAN_HASH,
-        ChunkIndex: 0,
-        ChunkOutputGcsPrefix: "gs://b/renders/r1/",
+        ChunkGcsUris: ["gs://b/renders/r1/chunk-0.mp4", "gs://b/renders/r1/chunk-1.mp4"],
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
         Format: "mp4",
       }),
     });
-
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("PLAN_PROTOCOL_UNSUPPORTED");
+    expect(await res.json()).toMatchObject({ error: "WORKFLOW_OUTDATED" });
+    expect(gcs.ops).toEqual([]);
   });
 
-  it("returns 400 for plan v2 integrity error names and code aliases", async () => {
-    for (const error of [
-      new PlanV2IntegrityError("corrupt test artifact"),
-      Object.assign(new Error("corrupt test artifact"), {
-        name: PLAN_V2_INTEGRITY_UNRECOVERABLE,
+  const assembleRequest = (gcs: FakeGcs, fields: Record<string, unknown>) =>
+    createApp(depsWith(gcs)).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+        PlanHash: PLAN_HASH,
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+        ...fields,
       }),
-      Object.assign(new Error("corrupt test artifact"), {
-        code: PLAN_V2_INTEGRITY_UNRECOVERABLE,
-      }),
-    ]) {
-      const gcs = new FakeGcs();
-      await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
-      const app = createApp(
-        depsWith(gcs, {
-          renderChunk: async () => {
-            throw error;
-          },
-        }),
-      );
-      const res = await app.request("/", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          Action: "renderChunk",
-          PlanProtocol: "v1",
-          PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-          PlanHash: PLAN_HASH,
-          ChunkIndex: 0,
-          ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-          Format: "mp4",
-        }),
-      });
+    });
+  const receipt = (ChunkIndex: number, more: Record<string, unknown> = {}) => ({
+    ChunkIndex,
+    Attempt: "AbCdEf",
+    CaptureMode: "beginframe",
+    ChunkRecordVersion: CHUNK_RECORD_VERSION,
+    ...more,
+  });
 
-      expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
-      expect(body.error).toBe(PLAN_V2_INTEGRITY_UNRECOVERABLE);
-    }
+  it("assembles from the full receipts renderChunk returns, without a chunk prefix", async () => {
+    const gcs = new FakeGcs();
+    const ChunkResults = [0, 1].map((i) =>
+      receipt(i, { ChunkGcsUri: `gs://b/renders/r1/chunks/000${i}-AbCdEf.mp4` }),
+    );
+    const res = await assembleRequest(gcs, { ChunkResults });
+    expect(await res.json()).not.toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
   });
 
   it.each([
+    [
+      "two receipts naming one object",
+      {
+        ChunkResults: [0, 1].map((i) =>
+          receipt(i, { ChunkGcsUri: "gs://b/renders/r1/chunks/0000-AbCdEf.mp4" }),
+        ),
+      },
+    ],
+    ["a chunk URI list that is a string as long as the list", { ChunkGcsUris: "ab" }],
+    ["a numeric prefix", { ChunkOutputGcsPrefix: 7 }],
+    ["a capture mode list that is a string as long as the list", { ChunkCaptureModes: "ab" }],
+    ["a numeric attempt", { ChunkResults: [receipt(0, { Attempt: 123 }), receipt(1)] }],
+    [
+      "receipts in reverse that don't name their plan index",
+      {
+        ChunkOutputGcsPrefix: undefined,
+        ChunkResults: [1, 0].map((i) =>
+          receipt(i, {
+            ChunkIndex: undefined,
+            ChunkGcsUri: `gs://b/renders/r1/chunks/000${i}-AbCdEf.mp4`,
+          }),
+        ),
+      },
+    ],
+    [
+      "an object outside GCS",
+      {
+        ChunkOutputGcsPrefix: undefined,
+        ChunkResults: [0, 1].map((i) =>
+          receipt(i, { ChunkGcsUri: `https://b/renders/r1/chunks/000${i}-AbCdEf.mp4` }),
+        ),
+      },
+    ],
+    ["an empty prefix", { ChunkOutputGcsPrefix: "" }],
+  ])("refuses %s with a typed 400, never a crash", async (_label, fields) => {
+    const gcs = new FakeGcs();
+    const res = await assembleRequest(gcs, {
+      ChunkResults: [receipt(0), receipt(1)],
+      ChunkOutputGcsPrefix: "gs://b/renders/r1",
+      ...fields,
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+    expect(gcs.ops).toEqual([]);
+  });
+
+  it("refuses more receipts than the plan has chunks, before reading a chunk", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, planBody.ProjectGcsUri);
+    const root = mkTmp("hf-receipt-count-");
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (_projectDir, _config, publisher) => {
+        makeMinimalV1PlanDir(join(root, "v1"), false);
+        return publishPlanV2FromExecutionPlan(join(root, "v1"), publisher);
+      },
+    });
+    const planned = await dispatch(planBody, deps);
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
+      throw new Error("expected v2 plan result");
+    }
+    const ChunkResults = [0, 1].map((i) =>
+      receipt(i, { ChunkGcsUri: `gs://b/renders/r1/chunks/000${i}-AbCdEf.mp4` }),
+    );
+    for (const { ChunkGcsUri } of ChunkResults) gcs.objects.set(ChunkGcsUri, Buffer.from("CHUNK"));
+    const opsBefore = gcs.ops.length;
+    const res = await createApp(deps).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
+        ChunkResults,
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+    const chunkReads = gcs.ops
+      .slice(opsBefore)
+      .filter((op) => JSON.stringify(op).includes("/chunks/"));
+    expect(chunkReads).toEqual([]);
+  });
+
+  it("refuses a malformed chunk record collection with a typed 400, never a crash", async () => {
+    for (const ChunkResults of [[null], "chunks", {}]) {
+      const gcs = new FakeGcs();
+      const res = await createApp(depsWith(gcs)).request("/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          Action: "assemble",
+          PlanProtocol: "v2",
+          PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+          PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+          PlanHash: PLAN_HASH,
+          ChunkResults,
+          ChunkOutputGcsPrefix: "gs://b/renders/r1",
+          AudioGcsUri: null,
+          OutputGcsUri: "gs://b/renders/r1/out.mp4",
+          Format: "mp4",
+        }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "CHUNK_RESULTS_MISMATCH" });
+      expect(gcs.ops).toEqual([]);
+    }
+  });
+
+  it("answers a Plan v1 assemble request with the protocol error before reading its chunk records", async () => {
+    const res = await createApp(depsWith(new FakeGcs())).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
+        ChunkGcsUris: ["gs://b/renders/r1/chunk-0.mp4"],
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
+  });
+
+  it("refuses, without retry, to assemble chunks captured in different modes", async () => {
+    const gcs = new FakeGcs();
+    const res = await createApp(depsWith(gcs)).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "assemble",
+        PlanProtocol: "v2",
+        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
+        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
+        PlanHash: PLAN_HASH,
+        ChunkResults: (["beginframe", "screenshot"] as const).map((CaptureMode, ChunkIndex) => ({
+          ChunkIndex,
+          Attempt: "AbCdEf",
+          CaptureMode,
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+        })),
+        ChunkOutputGcsPrefix: "gs://b/renders/r1",
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "MixedCaptureModesError" });
+    expect(gcs.ops).toEqual([]);
+  });
+
+  it("does not retry a chunk whose frame shows an image that never arrived", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, planBody.ProjectGcsUri);
+    const root = mkTmp("hf-image-missing-");
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (_projectDir, _config, publisher) => {
+        const v1Dir = join(root, "v1");
+        makeMinimalV1PlanDir(v1Dir, false);
+        return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+      },
+      renderChunk: async () => {
+        throw Object.assign(new Error("test"), { name: "ImageMissingFromFrameError" });
+      },
+    });
+    const planned = await dispatch(planBody, deps);
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
+      throw new Error("expected v2 plan result");
+    }
+    const res = await createApp(deps).request("/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        Action: "renderChunk",
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
+        ChunkIndex: 0,
+        ChunkOutputGcsPrefix: "gs://b/renders/image-missing/",
+        Format: "mp4",
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "ImageMissingFromFrameError" });
+  });
+
+  it.each([
+    ["INVALID_VIDEO_METADATA", 400],
+    [PLAN_V2_INTEGRITY_UNRECOVERABLE, 400],
     ["VIDEO_SOURCE_UNRENDERABLE", 400],
     ["VIDEO_EXTRACTION_FAILED", 500],
     ["FONT_FETCH_FAILED", 400],
     ["FONT_FETCH_UNAVAILABLE", 500],
     ["CHUNK_EXCEEDS_WORKER_TIMEOUT", 400],
+    ["COMPOSITION_SETUP_REJECTED", 400],
+    ["RENDER_BLOCKED", 400],
+    ["COMPOSITION_SCRIPT_FAILED", 400],
+    ["UNKNOWN_RETRYABLE", 500],
   ] as const)("routes producer code %s with HTTP %s", async (code, expectedStatus) => {
     const gcs = new FakeGcs();
-    await seedPlanTar(gcs, "gs://b/renders/r1/plan.tar.gz", PLAN_HASH);
+    await seedProjectTar(gcs, planBody.ProjectGcsUri);
     const app = createApp(
       depsWith(gcs, {
-        renderChunk: async () => {
-          throw Object.assign(new Error(`test ${code}`), {
-            name: "ProducerError",
-            code,
-          });
+        planV2WithPublisher: async () => {
+          throw Object.assign(new Error(`test ${code}`), { name: "ProducerError", code });
         },
       }),
     );
     const res = await app.request("/", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://b/renders/r1/plan.tar.gz",
-        PlanHash: PLAN_HASH,
-        ChunkIndex: 0,
-        ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-        Format: "mp4",
-      }),
+      body: JSON.stringify(planBody),
     });
-
     expect(res.status).toBe(expectedStatus);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toBe(code);
-  });
-
-  it("routes the real plan metadata error as non-retryable", async () => {
-    const gcs = new FakeGcs();
-    await seedProjectTar(gcs, "gs://b/sites/invalid-video-metadata/project.tar.gz");
-    const app = createApp(
-      depsWith(gcs, {
-        plan: async () => {
-          throw new PlanVideosMetadataError("test invalid plan video metadata");
-        },
-      }),
-    );
-    const res = await app.request("/", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        Action: "plan",
-        PlanProtocol: "v1",
-        ProjectGcsUri: "gs://b/sites/invalid-video-metadata/project.tar.gz",
-        PlanOutputGcsPrefix: "gs://b/renders/invalid-video-metadata/",
-        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
-      }),
+    expect(await res.json()).toMatchObject({
+      error: code === "UNKNOWN_RETRYABLE" ? "ProducerError" : code,
     });
-
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("INVALID_VIDEO_METADATA");
-  });
-
-  it("returns 500 for a retryable/unknown error", async () => {
-    const gcs = new FakeGcs(); // plan tar NOT seeded → download fails (retryable)
-    const app = createApp(depsWith(gcs));
-    const res = await app.request("/", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        PlanGcsUri: "gs://b/renders/r1/missing.tar.gz",
-        PlanHash: PLAN_HASH,
-        ChunkIndex: 0,
-        ChunkOutputGcsPrefix: "gs://b/renders/r1/",
-        Format: "mp4",
-      }),
-    });
-    expect(res.status).toBe(500);
   });
 
   it("returns 400 when the body is not JSON", async () => {
-    const gcs = new FakeGcs();
-    const app = createApp(depsWith(gcs));
+    const app = createApp(depsWith(new FakeGcs()));
     const res = await app.request("/", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "not json{",
     });
     expect(res.status).toBe(400);
+  });
+
+  it("refuses a browser-sent request before dispatching it", async () => {
+    let planned = false;
+    const app = createApp(
+      depsWith(new FakeGcs(), {
+        planV2WithPublisher: async () => {
+          planned = true;
+          throw new Error("must not run");
+        },
+      }),
+    );
+    const res = await app.request("/", {
+      method: "POST",
+      headers: { "content-type": "text/plain", origin: "http://127.0.0.1:41234" },
+      body: JSON.stringify(planBody),
+    });
+    expect(res.status).toBe(403);
+    expect(planned).toBe(false);
   });
 
   it("healthz returns ok", async () => {

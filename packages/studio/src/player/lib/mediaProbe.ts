@@ -1,6 +1,11 @@
 import { authoredSrcPath, resolveMediaPreviewUrl } from "../components/thumbnailUtils";
 import { TIMELINE_VIEWPORT_BUDGETS } from "./timelineViewportBudgets";
-import { mediaUrlSourceOptions, reportMediaFetchFailure } from "./mediaFetch";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+} from "./mediaFetch";
 
 export interface MediaProbeResult {
   duration: number;
@@ -29,18 +34,10 @@ const probeQueue: Array<{
   resolve: (result: MediaProbeResult | null) => void;
 }> = [];
 
-let mediabunnyModule: typeof import("mediabunny") | null | false = null;
+let mediabunnyModule: Promise<typeof import("mediabunny") | null> | null = null;
 
-async function loadMediabunny() {
-  if (mediabunnyModule === false) return null;
-  if (mediabunnyModule) return mediabunnyModule;
-  try {
-    mediabunnyModule = await import("mediabunny");
-    return mediabunnyModule;
-  } catch {
-    mediabunnyModule = false;
-    return null;
-  }
+function loadMediabunny(): Promise<typeof import("mediabunny") | null> {
+  return (mediabunnyModule ??= import("mediabunny").catch(() => null));
 }
 
 function normalizeUrl(url: string): string {
@@ -51,13 +48,14 @@ function normalizeUrl(url: string): string {
   }
 }
 
-async function probeOne(url: string): Promise<MediaProbeResult | null> {
+async function probeOne(url: string, isLive: () => boolean): Promise<MediaProbeResult | null> {
   const mb = await loadMediabunny();
   if (!mb) return null;
 
+  configureMediabunnyLogging(mb);
   const input = new mb.Input({
     source: new mb.UrlSource(url, mediaUrlSourceOptions("probe")),
-    formats: mb.ALL_FORMATS,
+    formats: selfContainedFormats(mb),
   });
   try {
     const duration = await input.getDurationFromMetadata();
@@ -75,7 +73,7 @@ async function probeOne(url: string): Promise<MediaProbeResult | null> {
     };
     return result;
   } catch (error) {
-    reportMediaFetchFailure(error);
+    if (isLive()) reportMediaFetchFailure(error);
     return null;
   } finally {
     input.dispose();
@@ -128,34 +126,35 @@ export function applyCachedSourceDurations<
 
 /**
  * Probe (header-only, cheap) any media elements still missing sourceDuration
- * after the cache pass, applying each resolved duration via `apply(key, secs)`.
- * Skips already-cached srcs.
+ * after the cache pass. Each file is probed once and all its clips' durations go to one
+ * `apply(durations)`, so a file cut into many clips writes the store once. Skips already-cached srcs.
  */
 export async function probeMissingSourceDurations<
   T extends { src?: string; tag: string; sourceDuration?: number; key?: string; id: string },
 >(
   elements: T[],
   projectId: string | null,
-  apply: (key: string, durationSeconds: number) => void,
+  apply: (durations: ReadonlyMap<string, number>) => void,
 ): Promise<void> {
-  const needs = elements.flatMap((el) => {
+  const keysBySource = new Map<string, string[]>();
+  for (const el of elements) {
     if (
       !el.src ||
       el.sourceDuration != null ||
       !["video", "audio"].includes(el.tag.toLowerCase())
     ) {
-      return [];
+      continue;
     }
     const source = resolveProbeSource(el.src, projectId);
-    return !getCachedProbe(source) && !hasFreshFailure(normalizeUrl(source))
-      ? [{ el, source }]
-      : [];
-  });
-  if (needs.length === 0) return;
+    if (!source || getCachedProbe(source) || hasFreshFailure(normalizeUrl(source))) continue;
+    const keys = keysBySource.get(source);
+    if (keys) keys.push(el.key ?? el.id);
+    else keysBySource.set(source, [el.key ?? el.id]);
+  }
   await Promise.allSettled(
-    needs.map(async ({ el, source }) => {
+    [...keysBySource].map(async ([source, keys]) => {
       const result = await probeMediaUrl(source);
-      if (result) apply(el.key ?? el.id, result.duration);
+      if (result) apply(new Map(keys.map((key) => [key, result.duration])));
     }),
   );
 }
@@ -197,7 +196,7 @@ function pumpProbeQueue(): void {
       continue;
     }
     activeProbes++;
-    void probeOne(queued.key)
+    void probeOne(queued.key, () => queued.epoch === registryEpoch)
       .then((result) => {
         if (queued.epoch !== registryEpoch) return null;
         inflight.delete(queued.key);
@@ -208,7 +207,7 @@ function pumpProbeQueue(): void {
       })
       .then(queued.resolve)
       .finally(() => {
-        activeProbes--;
+        if (queued.epoch === registryEpoch) activeProbes--;
         pumpProbeQueue();
       });
   }
@@ -220,6 +219,7 @@ export function getMediaProbeDiagnostics() {
 
 export function resetMediaProbeRegistry(): void {
   registryEpoch++;
+  activeProbes = 0;
   for (const queued of probeQueue.splice(0)) queued.resolve(null);
   cache.clear();
   failed.clear();

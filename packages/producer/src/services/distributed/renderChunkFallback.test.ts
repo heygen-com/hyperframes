@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import {
+  CaptureFailure,
   type CaptureSession,
+  ImageMissingFromFrameError,
   createFrameLookupTable,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
@@ -10,11 +12,12 @@ import {
   createChunkVideoFrameInjectorFactory,
   createVerifiedDistributedCaptureSession,
   type ChunkResult,
-  MixedCaptureModesError,
   observedChunkCaptureMode,
   runCaptureWithScreenshotFallback,
   shouldRetryChunkCaptureWithScreenshot,
 } from "./renderChunk.js";
+import { CaptureStageError } from "../render/captureStageError.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 
 const originalProbeTimeout = process.env.PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS;
 
@@ -275,34 +278,83 @@ describe("beginFrameSessionNeedsScreenshotFallback", () => {
 });
 
 describe("a chunk whose workers launched in different capture modes", () => {
-  const mixed = [{ captureMode: "beginframe" }, { captureMode: "screenshot" }];
+  const mixed = ["beginframe", "screenshot"];
 
-  it("fails with a typed error instead of being retried or mixed into one output", async () => {
+  it("is never mixed into one output: the whole chunk is captured again in screenshot mode", async () => {
     expect(() => observedChunkCaptureMode(mixed)).toThrow(MixedCaptureModesError);
-    expect(
-      shouldRetryChunkCaptureWithScreenshot(
-        new MixedCaptureModesError(["beginframe", "screenshot"]),
-      ),
-    ).toBe(false);
-    let runs = 0;
+    const runs: boolean[] = [];
+    let resets = 0;
+    const mode = await runCaptureWithScreenshotFallback({
+      forceScreenshot: false,
+      run: async (forceScreenshot) => {
+        runs.push(forceScreenshot);
+        return observedChunkCaptureMode(forceScreenshot ? ["screenshot", "screenshot"] : mixed);
+      },
+      resetForScreenshotRetry: () => {
+        resets++;
+      },
+    });
+    expect([mode, runs, resets]).toEqual(["screenshot", [false, true], 1]);
+  });
+
+  it("is not retried when screenshot capture was already forced", async () => {
     await expect(
       runCaptureWithScreenshotFallback({
-        forceScreenshot: false,
-        run: async () => {
-          runs++;
-          return observedChunkCaptureMode(mixed);
-        },
+        forceScreenshot: true,
+        run: async () => observedChunkCaptureMode(mixed),
         resetForScreenshotRetry: () => {},
       }),
     ).rejects.toThrow(MixedCaptureModesError);
-    expect(runs).toBe(1);
   });
 
   it("accepts one mode and still rejects a chunk with no workers or an unknown mode", () => {
-    expect(
-      observedChunkCaptureMode([{ captureMode: "beginframe" }, { captureMode: "beginframe" }]),
-    ).toBe("beginframe");
+    expect(observedChunkCaptureMode(["beginframe", "beginframe"])).toBe("beginframe");
     expect(() => observedChunkCaptureMode([])).toThrow(/invalid mode/);
-    expect(() => observedChunkCaptureMode([{ captureMode: "gpu" }])).toThrow(/invalid mode/);
+    expect(() => observedChunkCaptureMode(["gpu"])).toThrow(/invalid mode/);
+  });
+});
+
+describe("a chunk whose frame shows an image that never arrived", () => {
+  const stopped = () => new ImageMissingFromFrameError(0, ["photo.png"], false);
+  const throughMultiWorkerCapture = () =>
+    new CaptureStageError({
+      cause: new CaptureFailure({
+        kind: "authoring",
+        message: "[Parallel] Capture failed: Worker 0",
+        cause: new CaptureFailure({ kind: "authoring", message: "worker", cause: stopped() }),
+      }),
+      browserConsole: [],
+    });
+  const run = (first: unknown, second?: unknown) =>
+    runCaptureWithScreenshotFallback({
+      forceScreenshot: false,
+      run: async (forceScreenshot) => {
+        throw forceScreenshot ? second : first;
+      },
+      resetForScreenshotRetry: () => {},
+    });
+
+  it("throws the image's own error from a multi-worker capture, so cloud retry lists see its name", async () => {
+    await expect(run(throughMultiWorkerCapture())).rejects.toMatchObject({
+      name: "ImageMissingFromFrameError",
+      sources: ["photo.png"],
+    });
+  });
+
+  it("throws it from a single-worker capture too", async () => {
+    const wrapped = new CaptureStageError({ cause: stopped(), browserConsole: [] });
+    await expect(run(wrapped)).rejects.toMatchObject({ name: "ImageMissingFromFrameError" });
+  });
+
+  it("throws it when it comes from the screenshot retry", async () => {
+    const beginFrameFailed = new Error("HeadlessExperimental.beginFrame timed out");
+    await expect(run(beginFrameFailed, throughMultiWorkerCapture())).rejects.toMatchObject({
+      name: "ImageMissingFromFrameError",
+    });
+  });
+
+  it("leaves any other capture failure as it was", async () => {
+    const other = new CaptureStageError({ cause: new Error("boom"), browserConsole: [] });
+    await expect(run(other)).rejects.toBe(other);
   });
 });

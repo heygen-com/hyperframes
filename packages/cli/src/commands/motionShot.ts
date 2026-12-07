@@ -1,4 +1,5 @@
 import { launchManagedBrowser, resolveManagedGpuMode } from "../browser/launch.js";
+import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // Onion-skin motion screenshot: seek the LIVE timeline at N equal-time steps and
 // project the REAL element at each step, so an agent can SELF-VERIFY motion (the
 // rendered result — every channel: position, rotation, scale, opacity, colour),
@@ -11,11 +12,15 @@ import { launchManagedBrowser, resolveManagedGpuMode } from "../browser/launch.j
 // exactly what it's editing. All geometry + SVG live in ./motionShotLayout.ts
 // (pure, tested); this file only drives the browser and SAMPLES.
 
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { makeOutputFolder } from "../utils/outputFolder.js";
 import { dirname, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
+import { screenshotOnBlankPage } from "../utils/blankPageShot.js";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
 import { waitForRuntimeReady } from "../capture/captureCompositionFrame.js";
 import {
   assertWebGpuAdapterAvailable,
@@ -59,7 +64,12 @@ export function ensureShotOutputDir(outPath: string, sourcePath?: string): void 
       `--shot output must not overwrite the composition source: ${sourcePath}. Choose a separate .png path.`,
     );
   }
-  mkdirSync(dirname(outPath), { recursive: true });
+  makeOutputFolder(dirname(outPath));
+}
+
+function saveShot(outPath: string, png: Uint8Array): void {
+  replaceFileAtomically(outPath, png);
+  rememberSavedFile(outPath);
 }
 
 /** Returned by the in-browser selector resolver: which animated selectors a
@@ -419,11 +429,17 @@ async function openCompositionPage(
   const resolvedGpuMode = await resolveManagedGpuMode(requestedGpuMode, executablePath);
   const requiresWebGpu = compositionRequiresWebGpu(html);
   const { gpuConfig, softwareWebGpu } = resolveLocalWebGpu(resolvedGpuMode, requiresWebGpu);
-  const browser = await launchManagedBrowser(puppeteer.default, {
-    headless: true,
-    executablePath,
-    args: buildChromeArgs({ ...size, captureMode: "screenshot", requiresWebGpu }, gpuConfig),
-  });
+  const browser = await launchWithPageNetwork(url, (network) =>
+    launchManagedBrowser(puppeteer.default, {
+      headless: true,
+      executablePath,
+      userDataDir: network.userDataDir,
+      args: [
+        ...buildChromeArgs({ ...size, captureMode: "screenshot", requiresWebGpu }, gpuConfig),
+        ...network.args,
+      ],
+    }),
+  );
   try {
     const page = await browser.newPage();
     await page.setViewport(size);
@@ -668,7 +684,7 @@ async function captureGhostOnionSkin(
   )) as string;
   const b64 = String(dataUrl).replace(/^data:image\/png;base64,/, "");
   if (!b64) throw new Error("ghost composite returned no data");
-  writeFileSync(outPath, Buffer.from(b64, "base64"));
+  saveShot(outPath, Buffer.from(b64, "base64"));
   return outPath;
 }
 
@@ -722,11 +738,9 @@ async function captureRenderedSvgStrip(
     height: size.height,
     label: `${cameraLabel(camera)}  ·  filmstrip  ·  ${times.length} frames${windowStr}`,
   });
-  await page.evaluate((svg: string) => document.body.insertAdjacentHTML("beforeend", svg), markup);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 60));
-  const output = await page.screenshot({ type: "png" });
+  const output = await screenshotOnBlankPage(page, (blank) => blank.setContent(markup));
   if (!output) throw new Error("screenshot returned no data");
-  writeFileSync(outPath, output as Uint8Array);
+  saveShot(outPath, Buffer.from(output, "base64"));
   return outPath;
 }
 
@@ -769,7 +783,7 @@ async function captureMarkerOnionSkin(
 
   const buf = await page.screenshot({ type: "png" });
   if (!buf) throw new Error("screenshot returned no data");
-  writeFileSync(outPath, buf as Uint8Array);
+  saveShot(outPath, buf as Uint8Array);
   return outPath;
 }
 

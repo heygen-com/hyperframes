@@ -11,6 +11,7 @@ import { findVariableDeclaration } from "./variableModel.js";
 import {
   ensureHfIds,
   isCompositionTemplate,
+  isNonContentElement,
   walkCompositionDescendants,
 } from "@hyperframes/core/hf-ids";
 
@@ -102,48 +103,69 @@ function isCanonicalScope(el: Element): boolean {
   return true;
 }
 
+function scopedIdInPrefix(el: Element, scopePrefix: string): string | null {
+  const hfId = el.getAttribute("data-hf-id");
+  if (!hfId) return null;
+  return scopePrefix ? `${scopePrefix}/${hfId}` : hfId;
+}
+
+/**
+ * Walk the document body (unwrapping composition `<template>`s like `document.ts`)
+ * to find the element whose canonical scopedId equals `id`.
+ */
+export function findByExactScopedId(document: Document, id: string): Element | null {
+  const body = (document as Document & { body?: Element | null }).body ?? null;
+  if (!body) return null;
+  const visit = (child: Element, scopePrefix: string): Element | null => {
+    if (child.tagName.toLowerCase() === "template") {
+      return isCompositionTemplate(child) ? walk(child, scopePrefix) : null;
+    }
+    const scopedId = scopedIdInPrefix(child, scopePrefix);
+    if (scopedId === id) return child;
+    return walk(child, scopedId && isNewHostBoundary(child) ? scopedId : scopePrefix);
+  };
+  const walk = (parent: Element, scopePrefix: string): Element | null => {
+    for (const child of Array.from(parent.children)) {
+      const hit = visit(child, scopePrefix);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(body, "");
+}
+
+function walkScopedFallback(document: Document, id: string): Element | null {
+  let context: Element | Document = document;
+  for (const part of id.split("/")) {
+    const escaped = escapeHfId(part);
+    const matches = querySelectorAllDeep(context, `[data-hf-id="${escaped}"]`);
+    const found: Element | null =
+      (context === document ? matches.find((el) => isCanonicalScope(el)) : undefined) ??
+      matches[0] ??
+      null;
+    if (!found) return null;
+    context = found;
+  }
+  return context as Element;
+}
+
 /**
  * Resolve a bare or scoped hf-id to its DOM element.
- *
- * Bare id ("hf-x"): top-level document search. When the bare id is ambiguous
- * (duplicated across a sub-composition and the top level), prefer the canonical
- * (top-level) instance — the one whose scopedId equals the bare id — falling
- * back to document order when no canonical match exists. This matches
- * getElement()'s resolution rule so removeElement / getElement agree on which
- * instance an ambiguous bare id targets.
- *
- * Scoped id ("hf-HOST/hf-LEAF", any depth): each segment narrows the search
- * into the subtree of the previous match. This unambiguously addresses an
- * element inside a sub-composition even when bare ids collide.
+ * Bare ids prefer the canonical top-level match (falling back to a sub-composition's
+ * data-composition-id when no hf-id matches); scoped ids match exact host-chain
+ * scopedId first, then fall back to legacy segment narrowing.
  */
 export function resolveScoped(document: Document, id: string): Element | null {
-  const parts = id.split("/");
-
-  // Bare id: prefer the canonical (top-level) match when one exists, so
-  // resolution agrees with getElement (scopedId === id wins over document order).
-  if (parts.length === 1) {
+  if (!id.includes("/")) {
     const escaped = escapeHfId(id);
     const matches = querySelectorAllDeep(document, `[data-hf-id="${escaped}"]`);
     if (matches.length > 0) {
       return matches.find((el) => isCanonicalScope(el)) ?? matches[0] ?? null;
     }
-    // Fall back to a sub-composition ROOT addressed by its composition id. A
-    // host element carries data-hf-id (its own leaf id) AND data-composition-id
-    // (the id studio passes when targeting the sub-comp root). data-hf-id takes
-    // precedence above; only when no hf-id matches do we treat the bare id as a
-    // composition id, making comp-ids first-class resolvable addresses.
     return querySelectorAllDeep(document, `[data-composition-id="${escaped}"]`)[0] ?? null;
   }
 
-  let context: Element | Document = document;
-  for (const part of parts) {
-    const escaped = escapeHfId(part);
-    const found: Element | null =
-      querySelectorAllDeep(context, `[data-hf-id="${escaped}"]`)[0] ?? null;
-    if (!found) return null;
-    context = found;
-  }
-  return context as Element;
+  return findByExactScopedId(document, id) ?? walkScopedFallback(document, id);
 }
 
 /**
@@ -160,6 +182,18 @@ export function bareId(scopedId: string): string {
   return parts[parts.length - 1] ?? scopedId;
 }
 
+export function scopedIdForElement(el: Element): string | null {
+  const leaf = el.getAttribute("data-hf-id");
+  if (!leaf) return null;
+  const segments = [leaf];
+  for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+    if (!isNewHostBoundary(cur)) continue;
+    const hostId = cur.getAttribute("data-hf-id");
+    if (hostId) segments.push(hostId);
+  }
+  return segments.reverse().join("/");
+}
+
 /**
  * Returns true when this element starts a new sub-composition scope — i.e. it
  * is a host element (has data-composition-file) and is NOT the outerHTML
@@ -170,6 +204,7 @@ export function bareId(scopedId: string): string {
  * A genuine nested host inside a sub-comp has a DIFFERENT dcf value.
  */
 export function isNewHostBoundary(el: Element): boolean {
+  if (el.tagName.toLowerCase() === "template") return false;
   const dcf = el.getAttribute("data-composition-file");
   if (!dcf) return false;
   const parentDcf = el.parentElement?.getAttribute("data-composition-file") ?? null;
@@ -371,7 +406,7 @@ function isTextOrBrLeaf(el: Element): boolean {
 function resolveSingleChildTextTarget(el: Element): Element | null {
   const inner = el.children.length === 1 ? el.firstElementChild : null;
   if (!inner || !isHTMLElementTarget(inner)) return null;
-  if (VOID_TEXT_TARGET_TAGS.has(inner.tagName)) return null;
+  if (VOID_TEXT_TARGET_TAGS.has(inner.tagName) || isNonContentElement(inner)) return null;
   return inner;
 }
 
@@ -388,12 +423,19 @@ export function getOwnText(el: Element): string {
   return text;
 }
 
-/** Replace the SDK text target without destroying multi-child element structure. */
-export function setOwnText(el: Element, text: string): void {
+/** The element, or its lone child, is a script, style or other non-content element. */
+function declinesText(el: Element): boolean {
+  const lone = el.children.length === 1 ? el.firstElementChild : null;
+  return isNonContentElement(el) || (lone !== null && isNonContentElement(lone));
+}
+
+/** Replace the SDK text target, keeping multi-child structure; false, writing nothing, on non-content. */
+export function setOwnText(el: Element, text: string): boolean {
+  if (declinesText(el)) return false;
   const singleChild = resolveSingleChildTextTarget(el);
   if (singleChild) {
     singleChild.textContent = text;
-    return;
+    return true;
   }
 
   const doc = el.ownerDocument;
@@ -411,7 +453,7 @@ export function setOwnText(el: Element, text: string): void {
       if (index > 0) el.appendChild(spareBrs.shift() ?? doc.createElement("br"));
       if (line) el.appendChild(doc.createTextNode(line));
     });
-    return;
+    return true;
   }
 
   const children = Array.from(el.childNodes);
@@ -432,6 +474,7 @@ export function setOwnText(el: Element, text: string): void {
     const ref = firstTextIdx >= 0 ? (current[firstTextIdx] ?? null) : null;
     el.insertBefore(doc.createTextNode(text), ref);
   }
+  return true;
 }
 
 // ─── CSS style helpers ────────────────────────────────────────────────────────

@@ -145,6 +145,52 @@ describe("checkOutputResolutionCompatibility", () => {
       },
     );
 
+    it.each([
+      [1280, 720, "landscape-1440p"],
+      [720, 1280, "portrait-1440p"],
+      [720, 720, "square-1440p"],
+      [2560, 1440, "landscape-1440p"],
+      [3840, 2160, "landscape-1440p"],
+      [2160, 3840, "portrait-1440p"],
+      [2160, 2160, "square-1440p"],
+    ] as const)(
+      "allows %i×%i to %s (an exact multiple or a smaller preset)",
+      (compositionWidth, compositionHeight, outputResolution) => {
+        expect(
+          checkOutputResolutionCompatibility({
+            compositionWidth,
+            compositionHeight,
+            outputResolution,
+          }),
+        ).toEqual({ ok: true });
+      },
+    );
+
+    it.each([
+      [1920, 1080, "landscape-1440p"],
+      [1080, 1920, "portrait-1440p"],
+      [1080, 1080, "square-1440p"],
+      [1280, 720, "landscape"],
+    ] as const)("accepts %i×%i to %s at a scale that is not a whole number", (w, h, preset) => {
+      expect(
+        checkOutputResolutionCompatibility({
+          compositionWidth: w,
+          compositionHeight: h,
+          outputResolution: preset,
+        }),
+      ).toEqual({ ok: true });
+    });
+
+    it("keeps the 1440p tier when suggesting a swap for the wrong orientation", () => {
+      const result = checkOutputResolutionCompatibility({
+        compositionWidth: 2560,
+        compositionHeight: 1440,
+        outputResolution: "portrait-1440p",
+      });
+      expect(result.kind).toBe("aspect-mismatch");
+      expect(result.suggestedResolution).toBe("landscape-1440p");
+    });
+
     it("keeps the 480p tier when suggesting a swap for the wrong orientation", () => {
       const result = checkOutputResolutionCompatibility({
         compositionWidth: 1920,
@@ -164,15 +210,14 @@ describe("checkOutputResolutionCompatibility", () => {
       expect(result.kind).toBe("aspect-mismatch");
     });
 
-    it("flags a non-integer scale factor for a same-aspect custom composition", () => {
+    it("accepts a same-aspect custom composition at any scale", () => {
       // 1000×1000 (square aspect) + square preset (1080×1080) → 1.08× DPR.
       const result = checkOutputResolutionCompatibility({
         compositionWidth: 1000,
         compositionHeight: 1000,
         outputResolution: "square",
       });
-      expect(result.ok).toBe(false);
-      expect(result.kind).toBe("non-integer-scale");
+      expect(result).toEqual({ ok: true });
     });
   });
 });

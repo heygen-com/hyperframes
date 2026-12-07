@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { parseMasterFxChain, type AudioElement, type VideoElement } from "@hyperframes/engine";
+import {
+  AudioFxRenderError,
+  parseMasterFxChain,
+  type AudioElement,
+  type VideoElement,
+} from "@hyperframes/engine";
 
 const { processCompositionAudioMock, constrainAacTruePeakMock } = vi.hoisted(() => ({
   processCompositionAudioMock: vi.fn(),
@@ -14,6 +19,11 @@ const { processCompositionAudioMock, constrainAacTruePeakMock } = vi.hoisted(() 
 }));
 
 vi.mock("../audioPadTrim.js", () => ({ constrainAacTruePeak: constrainAacTruePeakMock }));
+import type { limitDeliveryPeaks } from "../audioDeliveryLimit.js";
+const limitDeliveryPeaksMock = vi.hoisted(() =>
+  vi.fn<typeof limitDeliveryPeaks>(async () => ({ success: true })),
+);
+vi.mock("../audioDeliveryLimit.js", () => ({ limitDeliveryPeaks: limitDeliveryPeaksMock }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hyperframes/engine")>();
@@ -74,6 +84,36 @@ describe("runAudioStage", () => {
     },
   );
 
+  it("limits the mix's peaks before the whole-mix cut measures it", async () => {
+    processCompositionAudioMock.mockResolvedValueOnce({ success: true, tracksProcessed: 1 });
+    limitDeliveryPeaksMock.mockClear();
+    constrainAacTruePeakMock.mockClear();
+
+    await runAudioStage(makeInput());
+
+    expect(limitDeliveryPeaksMock.mock.invocationCallOrder[0]).toBeLessThan(
+      constrainAacTruePeakMock.mock.invocationCallOrder[0] as number,
+    );
+  });
+
+  it("forwards limitDeliveryPeaks measuredPeakDbfs to constrainAacTruePeak and marks audioPeakVerified", async () => {
+    processCompositionAudioMock.mockResolvedValueOnce({ success: true, tracksProcessed: 1 });
+    limitDeliveryPeaksMock.mockResolvedValueOnce({
+      success: true,
+      measuredPeakDbfs: -1.35,
+    });
+
+    const result = await runAudioStage(makeInput());
+
+    expect(constrainAacTruePeakMock).toHaveBeenCalledWith(
+      expect.objectContaining({ initialTruePeakDbfs: -1.35 }),
+    );
+    expect(result.audioPeakVerified).toBe(true);
+
+    const silent = await runAudioStage(makeInput({ audios: [] }));
+    expect(silent.audioPeakVerified).toBeUndefined();
+  });
+
   it("keeps PCM through the encoded peak check and removes it afterwards", async () => {
     const input = makeInput();
     const pcm = join(input.workDir, "audio-source.wav");
@@ -109,6 +149,56 @@ describe("runAudioStage", () => {
       error: "peak probe failed",
       loweredDb: undefined,
     });
+    await expect(runAudioStage(input)).rejects.toThrow("peak probe failed");
+    expect(existsSync(pcm)).toBe(false);
+  });
+
+  it("leaves the delivered PCM for assembly when asked to keep it", async () => {
+    const input = makeInput({ keepDeliverySource: true });
+    const pcm = join(input.workDir, "audio-source.wav");
+    processCompositionAudioMock.mockImplementationOnce(async () => {
+      writeFileSync(pcm, "retained mix");
+      return { success: true, tracksProcessed: 1 };
+    });
+
+    const result = await runAudioStage(input);
+
+    expect(result.deliverySourcePath).toBe(pcm);
+    expect(existsSync(pcm)).toBe(true);
+  });
+
+  it("does not hand assembly an uncut PCM whose rewrite failed and whose delete was refused", async () => {
+    const input = makeInput({ keepDeliverySource: true });
+    const pcm = join(input.workDir, "audio-source.wav");
+    processCompositionAudioMock.mockImplementationOnce(async () => {
+      writeFileSync(pcm, "uncut mix");
+      return { success: true, tracksProcessed: 1 };
+    });
+    constrainAacTruePeakMock.mockResolvedValueOnce({
+      success: true,
+      loweredDb: 2,
+      sourceStale: true,
+    });
+
+    const result = await runAudioStage(input);
+
+    expect(result.audioLoweredDb).toBe(2);
+    expect(result.deliverySourcePath).toBeUndefined();
+  });
+
+  it("removes a PCM it was asked to keep when the peak check fails", async () => {
+    const input = makeInput({ keepDeliverySource: true });
+    const pcm = join(input.workDir, "audio-source.wav");
+    processCompositionAudioMock.mockImplementationOnce(async () => {
+      writeFileSync(pcm, "retained mix");
+      return { success: true, tracksProcessed: 1 };
+    });
+    constrainAacTruePeakMock.mockResolvedValueOnce({
+      success: false,
+      error: "peak probe failed",
+      loweredDb: undefined,
+    });
+
     await expect(runAudioStage(input)).rejects.toThrow("peak probe failed");
     expect(existsSync(pcm)).toBe(false);
   });
@@ -150,6 +240,7 @@ describe("runAudioStage", () => {
         ffmpegProcessTimeout: 3_600_000,
         audioGain: 1,
         keepEncoderInputAt: expect.stringMatching(/audio-source\.wav$/),
+        assetRoots: expect.any(Array),
       },
       expect.any(String),
     );
@@ -204,6 +295,7 @@ describe("runAudioStage", () => {
         audioGain: 1,
         masterFxChain: chain,
         keepEncoderInputAt: expect.stringMatching(/audio-source\.wav$/),
+        assetRoots: expect.any(Array),
       },
       expect.any(String),
     );
@@ -324,10 +416,22 @@ describe("runAudioStage", () => {
         stage: "internal",
         reason: "internal",
         owner: "system",
-        retryable: false,
+        retryable: true,
         detail: "Audio FX failed for track bgm: browser launch failed",
       },
     ]);
+  });
+
+  it.each([
+    {
+      thrown: new AudioFxRenderError("Audio FX failed for track bgm: browser crashed"),
+      retryable: true,
+    },
+    { thrown: new AudioFxRenderError("Not a WAV file: bgm.wav", false), retryable: false },
+  ])("keeps an FX rejection's own retry class: $thrown.message", async ({ thrown, retryable }) => {
+    processCompositionAudioMock.mockRejectedValue(thrown);
+    const result = await runAudioStage(makeInput());
+    expect(result.audioFailures?.[0]?.retryable).toBe(retryable);
   });
 
   it("bounds the synthesised failure's detail", async () => {

@@ -14,7 +14,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join, relative, resolve } from "node:path";
 
 import type { Fps } from "@hyperframes/core";
-import type { ProresProfile } from "@hyperframes/engine";
+import {
+  REFERENCE_BACKGROUND_FIELD,
+  referenceBackgroundResult,
+  type CaptureOverrides,
+  type CapturePlan,
+  type ReferenceBackgroundResult,
+  type ProresProfile,
+} from "@hyperframes/engine";
 import type { RenderRequestOptions } from "../../../renderRequest.js";
 import { PLAN_PROTOCOL_V1 } from "../../distributed/planProtocol.js";
 import {
@@ -69,6 +76,12 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    * replay those with the historical distributed VP9 value.
    */
   vp9CpuUsed?: number;
+  windowsBeginFrame?: true;
+  setupChecked?: true;
+  /** Every capture setting as the controller resolved it; workers take it whole. */
+  capturePlan?: CapturePlan;
+  useDrawElement?: boolean;
+  captureOverrides?: CaptureOverrides;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
   closedGop: true;
@@ -105,7 +118,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   separateAudio?: true;
 }
 
-export interface CompositionMetadataJson {
+export interface CompositionMetadataJson extends Partial<ReferenceBackgroundResult> {
   durationSeconds: number;
   width: number;
   height: number;
@@ -414,6 +427,7 @@ export async function freezePlan(input: FreezePlanInput): Promise<FreezePlanResu
   });
 
   const planJson = {
+    ...referenceBackgroundResult(composition[REFERENCE_BACKGROUND_FIELD]),
     protocol: PLAN_PROTOCOL_V1,
     planHash,
     producerVersion,

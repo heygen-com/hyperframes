@@ -47,6 +47,12 @@ lints the file it is editing.
 
 **Fix:** Give every caption element the same `data-track-index`.
 
+### `multiple_scene_templates`
+
+**Warning.** A file has more than one `<template>` holding a composition root and no composition root outside them. Only the first one renders; the message names each template.
+
+**Fix:** Keep one composition root per file, or move the other scenes into their own files.
+
 ### `clip_ends_past_root_duration`
 
 **Warning.** A clip runs past the root composition's `data-duration`, so it is cut off in previews, posters and renders.
@@ -101,6 +107,18 @@ Source: `packages/lint/src/rules/composition.ts`.
 **Error.** The legacy `data-layer` attribute is used.
 
 **Fix:** Replace it with `data-track-index`, the canonical name the browser editor and the linter read.
+
+### `invalid_data_duration`
+
+**Error.** A `data-duration` value is not a valid number of seconds, so the clip gets a different duration than written.
+
+**Fix:** Use a plain number of seconds, e.g. `data-duration="2"`.
+
+### `invalid_data_track_index`
+
+**Error.** A `data-track-index` value is not a whole number, so the clip lands on track 0 instead of the track written.
+
+**Fix:** Use a whole number, e.g. `data-track-index="1"`.
 
 ### `duplicate_composition_id`
 
@@ -198,6 +216,29 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Move the rule into a `<style>` inside the `<template>`, or select a child element of the root in the linked file instead of the root itself.
 
+### `subcomposition_dimensions_mismatch`
+
+**Warning.** A sub-composition mount directly inside the root has explicit positive `data-width` and `data-height` with the same aspect ratio as the root, but a different canvas size. Mounted content does not automatically scale to fill the root. Nested mounts are not checked.
+
+**Fix:** To fill a 3840×2160 root with a 1920×1080 block, keep the mount at its native size and scale it from the top-left corner. Percentage width and height or `inset: 0` alone do not scale the block's canvas.
+
+```html index.html
+<div
+  id="title"
+  class="clip"
+  data-composition-id="lt-side-rule"
+  data-composition-src="compositions/lt-side-rule.html"
+  data-start="0"
+  data-duration="4.8"
+  data-track-index="1"
+  data-width="1920"
+  data-height="1080"
+  style="position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform: scale(2); transform-origin: 0 0"
+></div>
+```
+
+The rule conservatively skips custom positioning, fixed-size overrides, scales and recognised script layout writes. Script targets use literal selectors or direct DOM lookups; dynamically resolved targets are not inferred. Declarations that move nothing, such as a `* { margin: 0 }` reset or `animation: none`, do not count as positioning. To keep a smaller block at the origin on purpose, which would otherwise fail `check --strict`, write its scale out as `transform: scale(1)`. This finding is diagnostic only and does not change runtime scaling.
+
 ### `subcomposition_root_styled_by_class`
 
 **Error.** A sub-composition's root element is styled through class selectors, but at render every rule is scoped to `[data-composition-id=...]`, so the class-keyed styles stop applying.
@@ -218,6 +259,12 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 **Fix:** Use hardcoded string selectors instead of interpolated ones.
 
+### `three_d_layer_far_larger_than_stage`
+
+**Warning.** An element with a 3D transform (`rotateX`, `rotateY`, `translateZ`, `perspective()` and similar) is more than 4 times the stage area. A 3D-transformed layer is drawn nearly whole, not only the part on stage, so it holds GPU memory for pixels nobody sees, and in an editor's preview it can blank the editor's own panels.
+
+**Fix:** Size the element to what the camera can see, or use a repeating background on a stage-sized element.
+
 ### `timed_element_missing_clip_class`
 
 **Warning.** An element has timing attributes but no `class="clip"`. The runtime still times it, but the browser editor and the clip-ownership rules use `.clip` to recognise it, so it is harder to edit and to lint.
@@ -226,7 +273,7 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 ### `timeline_track_too_dense`
 
-**Warning.** One track in this file carries more than 3 timed elements (audio, video, caption cues and sub-composition mounts are not counted), which makes the timeline harder to read, iterate on, and diff.
+**Warning.** This file has more than 3 timed elements, whatever tracks they sit on (audio, video, caption cues and sub-composition mounts are not counted), which makes the timeline harder to read, iterate on, and diff.
 
 **Fix:** Split the elements into sub-compositions and mount them from the parent with `data-composition-src`.
 
@@ -273,6 +320,12 @@ The preview slows to a crawl.
 **Fix:** Let the runtime hide hidden clips; it already hides their contents.
 For a state of your own, toggle a class or data attribute from your script and select on that.
 
+### `html_read_unlike_browser`
+
+**Error.** The file holds markup that a browser reads differently from HyperFrames' HTML reader. One example is tags or comments in a `title`, `style`, `script`, `textarea` or `xmp` inside an `<svg>` or `<math>` element. Preview, render and edit all refuse the file. Lint reports this one error for the file and lints the rest of the project. The message names what was found.
+
+**Fix:** Keep only plain text in the element the message names, with no tags or comments.
+
 ### `invalid_inline_script_syntax`
 
 **Error.** An inline `<script>` is closed with malformed syntax.
@@ -284,6 +337,12 @@ For a state of your own, toggle a class or data attribute from your script and s
 **Error.** The composition registers no `window.__timelines` registry at all.
 
 **Fix:** Register each composition timeline on `window.__timelines[compositionId]`.
+
+### `linked_files_not_checked`
+
+**Warning.** The stylesheets and scripts a file links add up to more than one page may hold (64 MB), so lint stopped reading them. Each file is read once, under any of its names; the ones past the limit are not checked, and `missing_timeline_registry` is not reported when a skipped script could hold the registry.
+
+**Fix:** Link each file once, and keep large data out of linked stylesheets and scripts.
 
 ### `non_deterministic_code`
 
@@ -532,6 +591,12 @@ Or keep the element `visibility: hidden` until its draw tween starts.
 
 Source: `packages/lint/src/rules/media.ts`.
 
+### `audio_attribute_unreadable`
+
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
+
+**Fix:** Write it as `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute.
+
 ### `audio_carve_ungrouped_sources`
 
 **Warning.** A voiceover carve names its member clips directly instead of carving an `<hf-audio-group>`, so the list silently rots when clips change.
@@ -572,7 +637,7 @@ Source: `packages/lint/src/rules/media.ts`.
 
 **Warning.** An element has `data-volume` gain and a GSAP tween on `volume`; tween values are absolute and replace the gain rather than scale it.
 
-**Fix:** Write tween targets as absolute gains that already include the gain, or reset `data-volume` to 1 and let the tween carry the level.
+**Fix:** Keep the level you set. Use an absolute gain for each level the tween should reach: for `data-volume="0.3"`, use `volume: 0.3` where it should reach that level, and keep `volume: 0` at endpoints intended to be silent. If `data-volume="0"`, the clip is authored silent: drop the volume tween to keep it silent, or deliberately set `data-volume="1"` and let the tween carry the level. If the level is in doubt, measure the rendered file with `hyperframes audio render.mp4` (replace `render.mp4` with your output file) before changing it.
 
 ### `base64_media_prohibited`
 
@@ -771,7 +836,13 @@ Source: `packages/lint/src/rules/fonts.ts`.
 
 **Fix:** Declare each family with `@font-face` pointing at the captured `.woff2` files, or bundle the font under `capture/assets/fonts/`.
 
-The declaration may use a quoted or unquoted family name. If `font-family` is the last descriptor in the block, its final semicolon is optional.
+The declaration may use a quoted or unquoted family name. If `font-family` is the last descriptor in the block, its final semicolon is optional. Families named in a `font` shorthand (`font: 500 16px/1 "PingFang SC", sans-serif`) count the same as `font-family`.
+
+### `font_face_local_only`
+
+**Warning.** An `@font-face` names only `local()` sources. A local render draws the font installed on this machine; a cloud render, or another machine without it, falls back to a different font.
+
+**Fix:** Add a `url()` source pointing at a `.woff2` file inside the project, or use a Google Fonts family.
 
 ### `system_font_will_alias`
 
@@ -898,9 +969,9 @@ Source: the project lint pass in `packages/lint/src/project.ts`, `packages/lint/
 
 ### `duplicate_audio_track`
 
-**Warning.** Two audible elements overlap on the same track index, so their audio doubles up.
+**Warning.** Two audible clips overlap in time on the same `data-track-index`. Both play at once: the render mixes every audible clip whatever its track, and `data-track-index` only picks the Studio lane, so Studio draws the two over each other in that lane. An overlap like this is either an accidental duplicate or two sounds sharing one lane.
 
-**Fix:** Use non-overlapping time windows or different track indices.
+**Fix:** If both should sound (a whoosh into a hit), give one its own `data-track-index`; the mix does not change. If one is a leftover duplicate, remove it or move it so the windows do not overlap.
 
 ### `texture_mask_asset_not_found`
 
@@ -931,3 +1002,9 @@ Source: the project lint pass in `packages/lint/src/project.ts`, `packages/lint/
 **Warning.** A video's `data-media-start` sits at or past the source's playable duration, so the video holds its final frame for the whole slot.
 
 **Fix:** Trim `data-media-start` below the source duration if the final-frame hold is unintended.
+
+### `video_slot_outlasts_source`
+
+**Warning.** A video's `data-duration` is longer than the source it has left to play (from `data-media-start`, at its `data-playback-rate`), so the video holds its final frame for the rest of the slot. Holds of 0.1 s or less are not reported, nor are looping videos or videos with a rate lane.
+
+**Fix:** Shorten `data-duration` to what the source covers, add `loop`, or use a longer source if the final-frame hold is unintended.

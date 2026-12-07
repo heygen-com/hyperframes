@@ -1,4 +1,5 @@
 import { memo, useSyncExternalStore } from "react";
+import { heldHint, matchesKey } from "./studioShortcuts";
 import {
   deleteBeatAtCompositionTime,
   moveBeatCompositionTime,
@@ -13,6 +14,7 @@ import {
 } from "./timelineEditing";
 import { getTimelineElementIndexes } from "../lib/timelineElementIndexes";
 import { useTimelineReadOnlyPress } from "./timelineReadOnly";
+import { focusMovedIntoAFrameOnThePage } from "../../utils/focusMovedIntoAFrame";
 
 export const BEAT_BAND_H = 14; // dark band height at top of track
 const BEAT_HIT_W = 24; // grab width per beat (px) — ≥24px pointer target
@@ -69,7 +71,7 @@ function releaseBeatDragResources(actor: BeatDragActor): void {
   window.removeEventListener("pointercancel", handleBeatDragPointerCancel);
   window.removeEventListener("lostpointercapture", handleBeatDragPointerCancel);
   window.removeEventListener("keydown", handleBeatDragKeyDown);
-  window.removeEventListener("blur", cancelBeatDrag);
+  window.removeEventListener("blur", cancelBeatDragOnBlur);
   try {
     if (actor.scroll.hasPointerCapture?.(actor.pointerId)) {
       actor.scroll.releasePointerCapture(actor.pointerId);
@@ -87,6 +89,10 @@ function claimBeatDrag(pointerId?: number): BeatDragActor | null {
   publishBeatDrag(null);
   releaseBeatDragResources(actor);
   return actor;
+}
+
+function cancelBeatDragOnBlur(): void {
+  if (!focusMovedIntoAFrameOnThePage()) cancelBeatDrag();
 }
 
 export function cancelBeatDrag(): void {
@@ -184,7 +190,7 @@ function handleBeatDragPointerCancel(event: PointerEvent): void {
 }
 
 function handleBeatDragKeyDown(event: KeyboardEvent): void {
-  if (event.key !== "Escape" || !beatDragActor) return;
+  if (!matchesKey(event, "cancel") || !beatDragActor) return;
   event.preventDefault();
   cancelBeatDrag();
 }
@@ -233,7 +239,7 @@ function activateBeatDrag(actor: BeatDragActor): void {
   window.addEventListener("pointercancel", handleBeatDragPointerCancel);
   window.addEventListener("lostpointercapture", handleBeatDragPointerCancel);
   window.addEventListener("keydown", handleBeatDragKeyDown);
-  window.addEventListener("blur", cancelBeatDrag);
+  window.addEventListener("blur", cancelBeatDragOnBlur);
   unsubscribeBeatDragSession = usePlayerStore.subscribe((state, previous) => {
     // Unlike gestures that can validate only at pointerup, beat drag must stop
     // immediately when its music source disappears or changes mid-stream. This
@@ -415,7 +421,7 @@ export const BeatStrip = memo(function BeatStrip({
           <div
             key={`${t}-${i}`}
             className="absolute select-none"
-            title="Drag to move · ⌥-click to delete"
+            title={`Drag to move · ${heldHint({ alt: true }, "click", "-")} to delete`}
             draggable={false}
             style={{
               left: x - BEAT_HIT_W / 2,

@@ -23,6 +23,7 @@ function text(body, contentType = "text/plain") {
 
 const PROJECT_PATH = `/api/projects/${PROJECT_ID}`;
 const GET_RESPONSES = new Map([
+  ["/api/share/bootstrap", json({ csrf: "s".repeat(43) })],
   [
     "/api/projects",
     json({ projects: [{ id: PROJECT_ID, dir: "/tmp/smoke-test", title: "Smoke test" }] }),
@@ -38,10 +39,15 @@ const GET_RESPONSES = new Map([
     }),
   ],
   [`${PROJECT_PATH}/preview`, text(SMOKE_COMPOSITION_HTML, "text/html")],
+  // A sealed preview loads under its project's frame token: the server answers 43 URL-safe characters.
+  [`${PROJECT_PATH}/frame-token`, json({ token: "t".repeat(43) })],
+  // Each sealed preview write first asks for a one-use document ticket and its secret.
+  [`${PROJECT_PATH}/preview-ticket`, json({ ticket: "k".repeat(43), secret: "s".repeat(43) })],
   [`${PROJECT_PATH}/thumbnail/index.html`, text(SMOKE_THUMBNAIL_SVG, "image/svg+xml")],
   [`${PROJECT_PATH}/renders`, json({ renders: [] })],
   [`${PROJECT_PATH}/lint`, json({ findings: [] })],
   [`${PROJECT_PATH}/selection`, json({ selection: null, updatedAt: null })],
+  [`${PROJECT_PATH}/recovery-drafts/index.html`, json({ draft: null })],
   [`${PROJECT_PATH}/history`, json({ entries: [], back: null, forward: null })],
   ["/api/registry/blocks", json([])],
   ["/api/fonts", json({ fonts: [] })],
@@ -102,9 +108,13 @@ function studioSmokeApiPathResponse(method, pathname) {
     : (MUTATION_RESPONSES.get(pathname) ?? null);
 }
 
+// A sealed player loads the runtime from Studio's own dev server, which serves it, as in real use.
+const SERVED_BY_STUDIO = new Set(["/api/runtime.js"]);
+
 export function studioSmokeApiResponse(method, requestUrl) {
   const { pathname } = new URL(requestUrl);
-  return pathname.startsWith("/api/") ? studioSmokeApiPathResponse(method, pathname) : undefined;
+  if (!pathname.startsWith("/api/") || SERVED_BY_STUDIO.has(pathname)) return undefined;
+  return studioSmokeApiPathResponse(method, pathname);
 }
 
 // CI renders Studio's system font stack with Linux's fallback, which sets the default tab labels

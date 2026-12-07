@@ -2,19 +2,26 @@
 // A full-reload edit must never hide the live iframe until the shadow has painted.
 
 import React, { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHADOW_READY_BUDGETS, SHADOW_READY_TIMEOUT_MS } from "./useShadowPreviewReload";
-import { refusedPreviewMessage } from "@hyperframes/core/studio-preview-mark";
+import {
+  refusedPreviewMessage,
+  STUDIO_PREVIEW_ERROR_KINDS,
+  STUDIO_PREVIEW_PAGE_DEADLINE_MS,
+} from "@hyperframes/core/studio-preview-mark";
 import { usePlayerStore } from "../store/playerStore";
 import { isPreviewChanging } from "../previewReloading";
+import { studioWriteHeaders } from "../../utils/studioFileVersion";
 import { NLEProvider, useNLEContext, type NLEContextValue } from "../../components/nle/NLEContext";
 import {
   makeAdapterWindow,
   makeFakeIframe,
-  renderTimelinePlayerHarness,
+  renderTimelinePlayerHarness as mountHarness,
   resetPlayerStore,
 } from "./timelinePlayerTestHarness";
+import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
+import { watchPreviewFrame } from "../lib/bridgePlayback";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -25,12 +32,31 @@ vi.mock("../../utils/gsapSoftReload", async (importOriginal) => ({
   ensureMotionPathPluginLoaded: vi.fn(),
 }));
 
+const roots: Root[] = [];
+function renderTimelinePlayerHarness(...args: Parameters<typeof mountHarness>) {
+  const harness = mountHarness(...args);
+  roots.push(harness.root);
+  return harness;
+}
+
 afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
   resetPlayerStore();
 });
+
+/** A post from a sealed page, which arrives from an opaque origin. */
+function postFromSealed(frame: object, data: Record<string, unknown>) {
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      source: frame as Window,
+      origin: "null",
+      data: { source: "hf-preview", ...data },
+    }),
+  );
+}
 
 function makeLiveIframe(): HTMLIFrameElement {
   const iframe = makeFakeIframe(makeAdapterWindow().win);
@@ -226,6 +252,26 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  // The player turns pointer events back on for its frame, so a reload's frame would take the live one's clicks.
+  it("keeps a reload's player out of clicks and focus until it is promoted, then gives them back", () => {
+    const { getApi, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const player = document.createElement("hyperframes-player");
+    player.attachShadow({ mode: "open" }).append(shadow.iframe);
+    document.body.append(player);
+
+    act(() => getApi().setShadowIframeNode(shadow.iframe));
+    expect(player.hasAttribute("inert")).toBe(true);
+
+    act(() => {
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(player.hasAttribute("inert")).toBe(false);
+    unmount(root);
+  });
+
   it("keeps a playing film playing through a reload, from where the live frame had reached", () => {
     const { getApi, root } = renderTimelinePlayerHarness();
     const { adapter: liveAdapter, win } = makeAdapterWindow();
@@ -407,7 +453,8 @@ describe("shadow reload readiness and failure", () => {
 
   const loaded = { URL: "http://127.0.0.1/preview", readyState: "complete" };
   it.each([
-    ["no-page", {}, { ...loaded, URL: "about:blank" }],
+    ["blank", {}, { ...loaded, URL: "about:blank" }],
+    ["unreadable", {}, null],
     ["page-loading", {}, { ...loaded, readyState: "loading" }],
     ["startup-error", { __hfStartupError: "failed", __hyperframes: {} }, loaded],
     ["runtime-not-run", {}, loaded],
@@ -435,6 +482,81 @@ describe("shadow reload readiness and failure", () => {
     },
   );
 
+  it("says no frame was there when a shadow gives up before its frame is added", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { root } = beginReload({ onPreviewReloadFailed });
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    const [message] = onPreviewReloadFailed.mock.calls[0]!;
+    expect(message).toContain("Its page had got to: no-frame.");
+    expect(message).not.toContain("Its frame");
+    unmount(root);
+  });
+
+  it("says a blank shadow frame was never given a page address, and when it was added", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, root } = beginReload({ onPreviewReloadFailed });
+    act(() => void vi.advanceTimersByTime(1000));
+    const shadow = makeFakeIframe({});
+    Object.defineProperty(shadow, "contentDocument", {
+      value: { ...loaded, URL: "about:blank" },
+    });
+    act(() => getApi().setShadowIframeNode(shadow));
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    const [message] = onPreviewReloadFailed.mock.calls[0]!;
+    expect(message).toContain(
+      `Its page had got to: blank. Its frame was never given a page address and was added ${FULL_WAIT_MS - 1000} ms ago.`,
+    );
+    unmount(root);
+  });
+
+  it("waits while its frame waits on the server for the page, and spends its budget once the page arrives", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, root } = beginReload({ onPreviewReloadFailed });
+    const shadow = makeFakeIframe({});
+    shadow.setAttribute("src", "/api/projects/demo/preview");
+    const page = { ...loaded, URL: "about:blank" };
+    Object.defineProperty(shadow, "contentDocument", { get: () => page });
+    act(() => getApi().setShadowIframeNode(shadow));
+
+    act(() => void vi.advanceTimersByTime(61_000));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    page.URL = loaded.URL;
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
+      "Its page had got to: runtime-not-run.",
+    );
+    unmount(root);
+  });
+
+  it("gives up on a frame whose page never arrives once the server's own page deadline has passed", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, root } = beginReload({ onPreviewReloadFailed });
+    const shadow = makeFakeIframe({});
+    shadow.setAttribute("src", "/api/projects/demo/preview");
+    Object.defineProperty(shadow, "contentDocument", { value: { ...loaded, URL: "about:blank" } });
+    act(() => getApi().setShadowIframeNode(shadow));
+
+    act(() => void vi.advanceTimersByTime(STUDIO_PREVIEW_PAGE_DEADLINE_MS));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS + FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
+      "Its page had got to: blank. Its frame was given a page address",
+    );
+    unmount(root);
+  });
+
   it("names the timeline when a shadow's runtime runs but never reports a length", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -452,6 +574,105 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for its timeline to be ready"),
     );
+    unmount(root);
+  });
+
+  // fails without the fix: a sealed shadow's give-up named its step "sealed" and left out its first error.
+  it.each([
+    ["page-loading", false, []],
+    ["runtime-not-run", true, []],
+    ["scripts-waiting", false, [{ type: "page-step", step: "scripts-waiting" }]],
+    [
+      "no-player",
+      true,
+      [
+        { type: "page-step", step: "scripts-waiting" },
+        { type: "page-step", step: "no-player" },
+      ],
+    ],
+    [
+      "startup-error",
+      true,
+      [
+        { type: "page-step", step: "startup-error" },
+        { type: "page-step", step: "no-player" },
+        { type: "page-step", step: "<b>made up</b>" },
+      ],
+    ],
+  ])(
+    "names the step a sealed shadow's page posted, %s, when it fails to reload",
+    (step, loaded, posts) => {
+      vi.useFakeTimers();
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const onPreviewReloadFailed = vi.fn();
+      const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+      const { iframe: sealed, frame } = sealedPreviewFrame();
+      watchPreviewFrame(sealed);
+      act(() => {
+        getApi().setShadowIframeNode(sealed);
+        getApi().onShadowIframeLoad(gen);
+      });
+      for (const post of posts) postFromSealed(frame, post);
+      postFromSealed(frame, { type: "preview-error", message: "x", origin: "made up" });
+      postFromSealed(frame, { type: "preview-error", message: "x", origin: "project" });
+      postFromSealed(frame, { type: "preview-error", message: "y", origin: "runtime" });
+      if (loaded) sealed.dispatchEvent(new Event("load"));
+
+      act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+
+      const [message] = onPreviewReloadFailed.mock.calls[0]!;
+      // fails without the fix: a sealed page whose player never came up read as one waiting on its timeline.
+      expect(message).toContain("still waiting for the page and its runtime to load");
+      expect(message).toContain(`Its page had got to: ${step}.`);
+      expect(message).not.toContain("came from");
+      expect(consoleError.mock.calls[0]![0]).toMatch(/ Its first page error came from: project\.$/);
+      unmount(root);
+    },
+  );
+
+  // fails without the fix: a sealed shadow whose player was up but sent no timeline named a different wait.
+  it("names no step and the same timeline wait once a sealed shadow's player is up, as for a page Studio can read", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+    const { iframe: sealed, frame } = sealedPreviewFrame();
+    watchPreviewFrame(sealed);
+    act(() => {
+      getApi().setShadowIframeNode(sealed);
+      getApi().onShadowIframeLoad(gen);
+    });
+    postFromSealed(frame, { type: "page-step", step: "startup-error" });
+    postFromSealed(frame, { type: "ready" });
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("Its page had got to");
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
+      "still waiting for its timeline to be ready",
+    );
+    unmount(root);
+  });
+
+  // fails without the fix: a timeline accepted but not yet committed (restore seek painting) read as none.
+  it("names the restore seek when a shadow's timeline arrived but its seek never painted", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+    const shadow = makeShadowWithSpies();
+    Object.assign(shadow.iframe.contentWindow!, {
+      __hfWaitForSeekCompletion: () => new Promise<void>(() => {}),
+    });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+    });
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+
+    const [message] = onPreviewReloadFailed.mock.calls[0]!;
+    expect(message).toContain("still waiting for its restore seek to paint");
     unmount(root);
   });
 
@@ -529,6 +750,52 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    unmount(root);
+  });
+
+  it("keeps a reload whose frame left the page, and promotes it once a new frame mounts", () => {
+    vi.useFakeTimers();
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, live, root } = beginReload({ onPreviewReloadFailed });
+    const first = makeShadowWithSpies();
+    act(() => getApi().setShadowIframeNode(first.iframe));
+
+    // The pane holding the preview unmounts mid-reload: its Players remove their frames.
+    act(() => first.iframe.remove());
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS * 2));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    expect(getApi().iframeRef.current).toBe(live);
+
+    // The pane comes back: a new Player for the same slot mounts a new frame, which loads.
+    const again = makeShadowWithSpies();
+    act(() => {
+      getApi().setShadowIframeNode(again.iframe);
+      getApi().onShadowIframeLoad(gen);
+    });
+    act(() => getApi().onShadowReadyChange(gen, true));
+    expect(getApi().iframeRef.current).toBe(again.iframe);
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    unmount(root);
+  });
+
+  it("gives a frame that mounts again its full budgets, then drops it if it stays silent", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, live, root } = beginReload({ onPreviewReloadFailed });
+    const first = makeShadowWithSpies();
+    act(() => getApi().setShadowIframeNode(first.iframe));
+    act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS + 1000));
+    act(() => first.iframe.remove());
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    act(() => getApi().setShadowIframeNode(makeShadowWithSpies().iframe));
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
 
@@ -652,6 +919,42 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
     );
+    unmount(root);
+  });
+
+  // fails without the fix: a host's error tracker strips the error's text and kept only its class, so a reload
+  // broken by the project's own script could not be told from one broken by the runtime or Studio.
+  it("logs where the page's first error came from, and keeps it out of the message people see", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+    const thrown = makeFakeIframe({
+      [STUDIO_PREVIEW_ERROR_KINDS]: [
+        { name: "TypeError", origin: "project" },
+        { name: "TypeError", origin: "runtime" },
+      ],
+    });
+    act(() => getApi().setShadowIframeNode(thrown));
+
+    act(() => getApi().onShadowError(gen, "Uncaught TypeError: x is not a function"));
+
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[studio\] The preview did not reload \(Uncaught TypeError: x is not a function\)\..* Its first page error came from: project\.$/,
+      ),
+    );
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("came from");
+    unmount(root);
+  });
+
+  it("logs no error origin for a page that recorded none", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { getApi, gen, root } = beginReload();
+    act(() => getApi().setShadowIframeNode(makeFakeIframe({})));
+
+    act(() => getApi().onShadowError(gen, "Composition timeline not found after 8s"));
+
+    expect(consoleError.mock.calls[0]![0]).not.toContain("came from");
     unmount(root);
   });
 
@@ -779,7 +1082,7 @@ describe("shadow reload store ownership and readiness", () => {
   it("keeps a section the new document still hosts but its manifest misses, without dropping it once", () => {
     const { getApi, gen, liveIframe, shadowIframe, root } = setup();
     const film = `<div data-composition-id="main"><div id="benefit" data-composition-id="benefit"
-      data-composition-src="compositions/benefit.html" data-start="0" data-duration="3"></div><p id="a"></p></div>`;
+      data-composition-src="compositions/benefit.html" data-composition-file="compositions/benefit.html" data-start="0" data-duration="3"></div><p id="a"></p></div>`;
     liveIframe.contentDocument!.body.innerHTML = film;
     shadowIframe.contentDocument!.body.innerHTML = film;
     const a = { id: "a", domId: "a", tag: "p", start: 0, duration: 3, track: 0 };
@@ -939,6 +1242,32 @@ function stubVisibility(initial: DocumentVisibilityState) {
   };
 }
 
+describe("a shadow reload loading while a write lands", () => {
+  it("loads the file again instead of promoting the one it asked for", () => {
+    const { getApi, root } = renderTimelinePlayerHarness();
+    const liveIframe = makeLiveIframe();
+    act(() => {
+      getApi().iframeRef.current = liveIframe;
+      getApi().onIframeLoad();
+    });
+    act(() => getApi().refreshPlayer());
+    const asked = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    act(() => getApi().setShadowIframeNode(makeLiveIframe()));
+
+    // An undo writes while that shadow is still loading.
+    studioWriteHeaders();
+    act(() => {
+      getApi().onShadowIframeLoad(asked.gen);
+      getApi().onShadowReadyChange(asked.gen, true);
+    });
+
+    expect(getApi().iframeRef.current).toBe(liveIframe);
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+    unmount(root);
+  });
+});
+
 describe("useTimelinePlayer scene swap", () => {
   function liveFilm(swap?: (html: string) => Promise<void>) {
     const { adapter, win } = makeAdapterWindow();
@@ -983,6 +1312,46 @@ describe("useTimelinePlayer scene swap", () => {
     reply(new Response("<html>v2</html>"));
     await settle();
     expect(isPreviewChanging()).toBe(false);
+  });
+
+  it("swaps the composition as it is now when a write lands while the HTML is loading", async () => {
+    const swap = vi.fn(async () => {});
+    const replies: Array<(r: Response) => void> = [];
+    const bodies = ["<html>undone-once</html>", "<html>undone-twice</html>"];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise<Response>((resolve) => replies.push(resolve)),
+    );
+    const { getApi } = liveFilm(swap);
+
+    act(() => getApi().refreshPlayer());
+    // A second undo writes while the first one's preview HTML is still loading.
+    studioWriteHeaders();
+    replies[0]!(new Response(bodies[0]));
+    await settle();
+
+    expect(swap).not.toHaveBeenCalledWith(bodies[0], expect.anything());
+    expect(replies).toHaveLength(2);
+    replies[1]!(new Response(bodies[1]));
+    await settle();
+    expect(swap).toHaveBeenCalledWith(bodies[1], expect.anything());
+  });
+
+  it("gives up refetching and swaps what it has when writes never stop", async () => {
+    const swap = vi.fn(async () => {});
+    let fetches = 0;
+    // The project stops moving well past the bound, so a swap that never gave up still ends.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      fetches += 1;
+      if (fetches < 20) studioWriteHeaders();
+      return new Response("<html>vN</html>");
+    });
+    const { getApi } = liveFilm(swap);
+
+    act(() => getApi().refreshPlayer());
+    await settle();
+
+    expect(fetches).toBe(6);
+    expect(swap).toHaveBeenCalledWith("<html>vN</html>", expect.anything());
   });
 
   it("falls back to the full reload when the preview refuses the swap", async () => {

@@ -60,6 +60,7 @@ export const DROPPED_VAR_KEYS: ReadonlySet<string> = new Set([
 ]);
 /** Keys that go in `extras`: non-editable GSAP config that must survive round-trips. */
 export const EXTRAS_KEYS: ReadonlySet<string> = new Set([
+  "id",
   "stagger",
   "yoyo",
   "repeat",

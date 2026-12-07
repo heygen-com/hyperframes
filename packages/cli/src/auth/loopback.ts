@@ -10,19 +10,32 @@
  * redirect URI's port is just a placeholder — the actual port the
  * server lands on is what matters at runtime.
  *
- * Times out after 120s. Validates `state` matches the value we
- * generated. Renders a small "you can close this window" page back
- * to the browser before shutting down.
+ * Times out after 60 minutes. Only a request with our `state`, from the
+ * browser that opened our start page, ends the flow; others get a 400 and
+ * the server keeps waiting. Renders a small
+ * "you can close this window" page back to the browser before shutting down.
  */
 
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { AddressInfo } from "node:net";
+import { terminalText } from "@hyperframes/core";
+import { connectedPage, failurePage } from "./callbackPage.js";
+
+// Shown for a callback from another sign-in, such as an older tab; the terminal keeps waiting.
+const STALE_SIGN_IN =
+  "This page is from a different sign-in. Your terminal is still waiting: finish signing in from the newest sign-in tab.";
+
+// Shown when the callback comes from a browser that did not open the start page.
+const OTHER_BROWSER =
+  "This page did not come from the browser window this sign-in was started in. Your terminal is still waiting: finish signing in from that window. If your browser blocks cookies for 127.0.0.1, allow them and run the login again.";
+const SECOND_BROWSER =
+  "This sign-in was opened in a second browser, so it was stopped. Run the login again from your terminal and finish it in one browser.";
 
 export interface LoopbackOptions {
-  /** Expected `state` value — flow fails if it doesn't match. */
+  /** Expected `state` value — a callback without it is answered 400 and ignored. */
   state: string;
-  /** Timeout in ms (default 120s). */
+  /** Timeout in ms (default 60 minutes). */
   timeoutMs?: number;
   /** Override port for tests (default 0 = ephemeral). */
   port?: number;
@@ -40,15 +53,34 @@ export interface LoopbackHandle {
   result: Promise<LoopbackResult>;
   /** Redirect URI to pass to /v1/oauth/authorize. */
   redirectUri: string;
+  /**
+   * The page to open in the browser. It marks that browser as the one signing in and sends it on to
+   * `signInPage`; only a callback from the same browser ends the wait.
+   */
+  startUrl: (signInPage: string) => string;
+  timeoutLabel: string;
   /** Stop the server early (e.g. user cancels). */
   close: () => Promise<void>;
 }
 
 const CALLBACK_PATH = "/oauth/callback";
-const DEFAULT_TIMEOUT_MS = 300_000;
+const START_PATH = "/oauth/start";
+const START_KEY = "key";
+
+/** One sign-in: what the listener expects, and which browser it has marked. */
+interface SignIn {
+  state: string;
+  redirectUri: string;
+  signInPage: string;
+  startKey: string;
+  cookie: string;
+  started: boolean;
+}
+const SIGN_IN_WITH_CHECKOUT_TIMEOUT_MS = 60 * 60 * 1000;
 
 export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHandle> {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? SIGN_IN_WITH_CHECKOUT_TIMEOUT_MS;
+  const timeoutLabel = `${timeoutMs / 60_000} minutes`;
 
   let resolveResult!: (value: LoopbackResult) => void;
   let rejectResult!: (err: Error) => void;
@@ -62,15 +94,30 @@ export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHand
   // it, so we capture this string once and reuse it on both hops — never
   // reconstructing from req.socket.localAddress later (which can drift
   // on dual-stack hosts).
-  let redirectUri = "";
+  const signIn: SignIn = {
+    state: opts.state,
+    redirectUri: "",
+    signInPage: "",
+    startKey: randomBytes(32).toString("hex"),
+    cookie: "",
+    started: false,
+  };
 
   const server = createServer((req, res) =>
-    handleRequest(req, res, opts.state, redirectUri, resolveResult, rejectResult),
+    handleRequest(req, res, signIn, resolveResult, rejectResult),
   );
 
   await listen(server, opts.port ?? 0);
   const address = server.address() as AddressInfo;
-  redirectUri = `http://127.0.0.1:${address.port}${CALLBACK_PATH}`;
+  const origin = `http://127.0.0.1:${address.port}`;
+  const redirectUri = `${origin}${CALLBACK_PATH}`;
+  signIn.redirectUri = redirectUri;
+  // Cookies ignore the port, so the name carries it: two sign-ins at once keep separate marks.
+  signIn.cookie = `hf_sign_in_${address.port}=${randomBytes(32).toString("hex")}`;
+  const startUrl = (signInPage: string): string => {
+    signIn.signInPage = signInPage;
+    return `${origin}${START_PATH}?${START_KEY}=${signIn.startKey}`;
+  };
 
   let closed = false;
   const close = async (): Promise<void> => {
@@ -88,14 +135,14 @@ export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHand
   };
 
   const timer = setTimeout(() => {
-    rejectResult(new Error(`OAuth callback timed out after ${timeoutMs}ms`));
+    rejectResult(new Error(`OAuth callback timed out after ${timeoutLabel}`));
     void close();
   }, timeoutMs);
 
   // When result settles, drain the timer + shutdown.
   result.finally(close).catch(() => {});
 
-  return { result, redirectUri, close };
+  return { result, redirectUri, startUrl, timeoutLabel, close };
 }
 
 async function listen(server: Server, port: number): Promise<void> {
@@ -112,8 +159,7 @@ async function listen(server: Server, port: number): Promise<void> {
 function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  expectedState: string,
-  redirectUri: string,
+  signIn: SignIn,
   resolveResult: (value: LoopbackResult) => void,
   rejectResult: (err: Error) => void,
 ): void {
@@ -126,24 +172,34 @@ function handleRequest(
   }
 
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const startKey = url.pathname === START_PATH ? url.searchParams.get(START_KEY) : null;
+  const opensStartPage = !!startKey && stateMatches(startKey, signIn.startKey);
+  if (opensStartPage && signIn.signInPage) {
+    startSignIn(req, res, signIn, rejectResult);
+    return;
+  }
   if (url.pathname !== CALLBACK_PATH) {
     res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
     return;
   }
 
   const params = url.searchParams;
-  const error = params.get("error");
-  if (error) {
-    const desc = params.get("error_description") ?? "";
-    respond(res, 400, errorPage(error, desc));
-    rejectResult(new Error(`OAuth authorize returned error: ${error}${desc ? ` — ${desc}` : ""}`));
+  const state = params.get("state");
+  if (!state || !stateMatches(state, signIn.state)) {
+    respond(res, 400, failurePage("invalid_state", STALE_SIGN_IN));
+    return;
+  }
+  if (!fromSignInBrowser(req, signIn)) {
+    respond(res, 400, failurePage("other_browser", OTHER_BROWSER));
     return;
   }
 
-  const state = params.get("state");
-  if (!state || !stateMatches(state, expectedState)) {
-    respond(res, 400, errorPage("invalid_state", "State parameter did not match."));
-    rejectResult(new Error("OAuth state mismatch — possible CSRF, aborting."));
+  const error = params.get("error");
+  if (error) {
+    const desc = params.get("error_description") ?? "";
+    respond(res, 400, failurePage(error, desc));
+    const shown = `${terminalText(error)}${desc ? ` — ${terminalText(desc)}` : ""}`;
+    rejectResult(new Error(`OAuth authorize returned error: ${shown}`));
     return;
   }
 
@@ -152,14 +208,44 @@ function handleRequest(
     respond(
       res,
       400,
-      errorPage("missing_code", "Authorization code is missing from the redirect."),
+      failurePage("missing_code", "Authorization code is missing from the redirect."),
     );
     rejectResult(new Error("OAuth redirect did not include `code`."));
     return;
   }
 
-  respond(res, 200, successPage());
-  resolveResult({ code, redirectUri });
+  respond(res, 200, connectedPage());
+  resolveResult({ code, redirectUri: signIn.redirectUri });
+}
+
+/**
+ * Marks the first browser to open the start page and sends it on; a second one ends the sign-in.
+ */
+function startSignIn(
+  req: IncomingMessage,
+  res: ServerResponse,
+  signIn: SignIn,
+  rejectResult: (err: Error) => void,
+): void {
+  if (signIn.started && !fromSignInBrowser(req, signIn)) {
+    respond(res, 400, failurePage("second_browser", SECOND_BROWSER));
+    rejectResult(new Error(SECOND_BROWSER));
+    return;
+  }
+  signIn.started = true;
+  res
+    .writeHead(302, {
+      location: signIn.signInPage,
+      "set-cookie": `${signIn.cookie}; Path=/oauth; HttpOnly; SameSite=Lax`,
+      "cache-control": "no-store",
+      connection: "close",
+    })
+    .end();
+}
+
+function fromSignInBrowser(req: IncomingMessage, signIn: SignIn): boolean {
+  const sent = (req.headers.cookie ?? "").split(";").map((pair) => pair.trim());
+  return sent.some((pair) => stateMatches(pair, signIn.cookie));
 }
 
 /**
@@ -188,27 +274,4 @@ function respond(res: ServerResponse, status: number, body: string): void {
       connection: "close",
     })
     .end(body);
-}
-
-function successPage(): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Signed in to HyperFrames</title>
-<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#0b0f14;color:#e6e8eb}main{max-width:480px;text-align:center;padding:32px;border-radius:12px;background:#11161d;border:1px solid #1f2630}h1{font-weight:600;margin:0 0 8px;color:#3CE6AC}p{margin:0;color:#9aa3ad}</style>
-</head><body><main><h1>You're signed in.</h1><p>You can close this tab and return to your terminal.</p></main></body></html>`;
-}
-
-function errorPage(code: string, description: string): string {
-  const safeCode = escapeHtml(code);
-  const safeDesc = escapeHtml(description);
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Sign-in failed</title>
-<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#1a0b0b;color:#e6e8eb}main{max-width:480px;text-align:center;padding:32px;border-radius:12px;background:#1d1111;border:1px solid #301f1f}h1{font-weight:600;margin:0 0 8px;color:#ff7a7a}code{background:#2a1414;padding:2px 6px;border-radius:4px}p{margin:8px 0 0;color:#9aa3ad}</style>
-</head><body><main><h1>Sign-in failed</h1><p><code>${safeCode}</code></p><p>${safeDesc}</p></main></body></html>`;
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }

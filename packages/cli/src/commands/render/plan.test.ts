@@ -127,6 +127,12 @@ describe("createRenderPlan", () => {
     expect(plan.bestEffort).toBe(false);
   });
 
+  it("runs outside scripts only with --include-outside-files", () => {
+    expect(createRenderPlan({ dir: projectDir }).includeOutsideScripts).toBe(false);
+    const included = createRenderPlan({ dir: projectDir, "include-outside-files": true });
+    expect(included.includeOutsideScripts).toBe(true);
+  });
+
   it.each([undefined, "off"])("preserves page motion blur override %s", (value) => {
     expect(createRenderPlan({ dir: projectDir, "page-motion-blur": value }).pageMotionBlur).toBe(
       value,
@@ -246,6 +252,39 @@ describe("createRenderPlan", () => {
     expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain(flag);
   });
 
+  it("defaults chroma subsampling to 4:2:0 and accepts 4:4:4 for SDR mp4", () => {
+    expect(createRenderPlan({ dir: projectDir }).chromaSubsampling).toBe("420");
+    expect(
+      createRenderPlan({ dir: projectDir, "chroma-subsampling": "444" }).chromaSubsampling,
+    ).toBe("444");
+    expect(
+      createRenderPlan({ dir: projectDir, "chroma-subsampling": "444", sdr: true })
+        .chromaSubsampling,
+    ).toBe("444");
+  });
+
+  it("rejects an unknown chroma-subsampling value", () => {
+    expect(() => createRenderPlan({ dir: projectDir, "chroma-subsampling": "422" })).toThrow(
+      CliUsageError,
+    );
+    expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain("Must be 420 or 444");
+  });
+
+  it.each([
+    ["--format webm", { format: "webm" }],
+    ["--format mov", { format: "mov" }],
+    ["--format gif", { format: "gif" }],
+    ["--format png-sequence", { format: "png-sequence" }],
+    ["--format hls", { format: "hls" }],
+    ["--gpu", { gpu: true }],
+    ["--hdr", { hdr: true }],
+  ])("rejects --chroma-subsampling 444 with %s", (flag, conflicting) => {
+    expect(() =>
+      createRenderPlan({ dir: projectDir, "chroma-subsampling": "444", ...conflicting }),
+    ).toThrow(CliUsageError);
+    expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain(flag);
+  });
+
   it("keeps MP4 and WebM rate controls available", () => {
     expect(createRenderPlan({ dir: projectDir, format: "mp4", crf: "18" }).crf).toBe(18);
     expect(
@@ -266,7 +305,7 @@ describe("createRenderPlan", () => {
     }
   });
 
-  it("carries --start and --end into the plan, and refuses what a range cannot render", () => {
+  it("carries --start and --end into the plan for any format, frame rate and HDR, and refuses a bad span", () => {
     expect(createRenderPlan({ dir: projectDir, start: "2.5", end: "6" }).range).toEqual({
       startSeconds: 2.5,
       endSeconds: 6,
@@ -276,14 +315,16 @@ describe("createRenderPlan", () => {
       endSeconds: 4,
     });
     expect(createRenderPlan({ dir: projectDir }).range).toBeUndefined();
+    for (const flags of [{ format: "webm" }, { fps: "30000/1001" }, { fps: "50" }, { hdr: true }]) {
+      expect(createRenderPlan({ dir: projectDir, start: "1", ...flags }).range).toEqual({
+        startSeconds: 1,
+        endSeconds: undefined,
+      });
+    }
     const refused: Array<Record<string, string | boolean>> = [
       { start: "-1" },
       { start: "abc" },
       { start: "5", end: "5" },
-      { start: "1", format: "webm" },
-      { start: "1", fps: "29.97" },
-      { start: "1", fps: "50" },
-      { start: "1", hdr: true },
     ];
     for (const flags of refused) {
       expect(() => createRenderPlan({ dir: projectDir, ...flags })).toThrow(CliUsageError);

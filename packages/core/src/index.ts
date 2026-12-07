@@ -1,5 +1,13 @@
 // Types
-export type { RuntimeTimelineClipIdentity } from "./runtime/types.js";
+export type {
+  PlaybackHealthReport,
+  PlaybackHeldBy,
+  PlaybackMotionBlurReport,
+  PreviewFrameShape,
+  RuntimeSeekOptions,
+  RuntimeTimelineClipIdentity,
+} from "./runtime/types.js";
+export type { HfMediaElement, HfProtocol, HfTransitionMeta } from "./runtime/hfProtocol.js";
 export type {
   ExecutionMode,
   Orientation,
@@ -280,17 +288,32 @@ export { bakeHfColorGradingCube, type BakeHfColorGradingCubeOptions } from "./co
 export {
   firstFrameColourArgs,
   hdrToSdrToneMapFilter,
+  keyframeTransferArgs,
+  parseKeyframeTransfers,
+  readsKeyframeTransfers,
+  toneMapReferenceNits,
   parseFirstFrameColour,
+  type ToneMapFrameColour,
   type ToneMapSourceColour,
 } from "./hdrToneMap";
+export {
+  htmlHasStudioReappliedMark,
+  isStudioMotionMark,
+  STUDIO_REAPPLIED_MARKS,
+  STUDIO_SEEK_REAPPLY_STARTED,
+} from "./studioReappliedMarks";
 export {
   HEAVY_BITRATE,
   HEAVY_PIXEL_SHARE,
   PREVIEW_PROXY_BOX_PARAM,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
+  formatProxyPriorityHeader,
+  parseProxyPriorityHeader,
+  type ProxyPriorityHint,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
+  PREVIEW_PROXY_STILL_PARAM,
   PREVIEW_QUALITY_LEVELS,
   formatPreviewProxyBox,
   isHeavyForPreview,
@@ -302,6 +325,17 @@ export {
   type PreviewQuality,
   type PreviewSourceFacts,
 } from "./previewProxyBox";
+export {
+  naturalVideoSize,
+  parseSampleAspectRatio,
+  streamRotation,
+  type MediaDisplayFacts,
+} from "./mediaDisplaySize";
+export type {
+  PausedVideoFrameProvider,
+  PausedVideoFrameRequest,
+  PausedVideoFrame,
+} from "./runtime/pausedVideoFrames";
 
 // Inline scripts
 export {
@@ -344,7 +378,7 @@ export {
   realProjectRoot,
   resolveWithinProject,
 } from "./safePath";
-export { isHyperframesProject, PROJECT_MARKER_FILES } from "./projectRule";
+export { isCompositionFolder, isHyperframesProject, PROJECT_MARKER_FILES } from "./projectRule";
 export type {
   HyperframePickerApi,
   HyperframePickerBoundingBox,
@@ -391,7 +425,12 @@ export {
 // (verify:packed-manifests catches exactly that).
 export { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 // Also exposed via the ./runtime/clip-window subpath; re-exported here for the same dist-emit reason.
-export { hasClipStarted, isClipVisibleAt, isInClipWindow } from "./runtime/clipWindow.js";
+export {
+  hasClipStarted,
+  isClipOnScreenAt,
+  isClipVisibleAt,
+  isInClipWindow,
+} from "./runtime/clipWindow.js";
 export { MEDIA_ELEMENT_LEAD_SECONDS, mediaElementTime } from "./runtime/mediaClock.js";
 export {
   normalizePlaybackRate,
@@ -474,3 +513,9 @@ export {
   PAGE_MOTION_BLUR_OFF_GLOBAL,
   acceleratedCanvasTrackerSource,
 } from "./pageMotionBlur.js";
+export {
+  MOTION_BLUR_FINGERPRINT_FIELDS,
+  type MotionBlurFingerprint,
+  type MotionBlurFingerprintField,
+} from "./motionBlurFingerprint.js";
+export { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";

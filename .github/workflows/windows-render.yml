@@ -27,12 +27,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # Dispatch on the ref to render: the run then checks out that ref and writes only that ref's cache.
   workflow_dispatch:
-    inputs:
-      ref:
-        description: "Git ref to render (branch / tag / SHA)."
-        required: false
-        default: ""
 
 concurrency:
   group: windows-render-${{ github.ref }}
@@ -98,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: ./.github/actions/preflight
 
   render-windows:
@@ -117,15 +113,20 @@ jobs:
           echo "::error::changes=${{ needs.changes.result }} preflight=${{ needs.preflight.result }}; this required check cannot pass."
           exit 1
 
-      - name: Disable Windows Defender real-time monitoring
+      - name: Disable Windows Defender real-time monitoring and update its signatures now
         shell: pwsh
         continue-on-error: true
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
+        timeout-minutes: 3
+        # The image's signatures are days old, so Defender updates them on its own 5-10 min into the job and takes the
+        # CPU for ~20 s, stalling tests past their timeouts. Updating first (15-40 s) moves that work before the tests.
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          try { Update-MpSignature -ErrorAction Stop } catch { "::warning::Defender signatures were not updated before the tests: $_" }
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           lfs: true
 
       - name: Show platform info
@@ -437,29 +438,38 @@ jobs:
             studio_shard: 2/2
           - lane: core
             packages: --filter @hyperframes/core --filter @hyperframes/player --filter @hyperframes/shader-transitions
-          # Engine and CLI ran one after the other in a single lane (about 5 + 11 min), 16 min of a 16 min deadline;
-          # each half runs the same two packages with Vitest's --shard, so the lanes end together.
+          # Engine and CLI run the same two packages in thirds with Vitest's --shard: halves sat at 842-934 s of
+          # the 960 s step deadline, so a slow runner failed them.
           - lane: engine-cli-1
             packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 1/2
+            test_shard: 1/3
             process_tests: true
           - lane: engine-cli-2
             packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 2/2
+            test_shard: 2/3
             process_tests: true
             once_checks: true
             runtime_contract: true
+          - lane: engine-cli-3
+            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+            test_shard: 3/3
+            process_tests: true
 
     steps:
-      - name: Disable Windows Defender real-time monitoring
+      - name: Disable Windows Defender real-time monitoring and update its signatures now
         shell: pwsh
         continue-on-error: true
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
+        timeout-minutes: 3
+        # The image's signatures are days old, so Defender updates them on its own 5-10 min into the job and takes the
+        # CPU for ~20 s, stalling tests past their timeouts. Updating first (15-40 s) moves that work before the tests.
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          try { Update-MpSignature -ErrorAction Stop } catch { "::warning::Defender signatures were not updated before the tests: $_" }
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
           lfs: ${{ matrix.process_tests == true }}
 
@@ -508,6 +518,13 @@ jobs:
           bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
           bun run --cwd packages/core build
 
+      - if: contains(matrix.packages, '@hyperframes/cli')
+        uses: ./.github/actions/opencv-test-cache
+
+      - if: contains(matrix.packages, '@hyperframes/cli')
+        shell: pwsh
+        run: bun run --filter @hyperframes/inspector build
+
       - name: Prepare browser for process tests
         if: matrix.process_tests
         shell: pwsh
@@ -534,6 +551,16 @@ jobs:
         shell: pwsh
         run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
 
+      - name: Verify proxy verified input binding on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
+
+      - name: Verify media src resolution on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2
+
       - name: Verify producer lint entry reads on Windows
         if: matrix.once_checks
         shell: pwsh
@@ -549,12 +576,19 @@ jobs:
         shell: pwsh
         run: bunx vitest run scripts/catalog/catalog-payload-assets.file-race.test.ts scripts/catalog/catalog-payload-assets.cache-race.test.ts --maxWorkers=2
 
+      - name: Verify the deadline script's socket counts on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: node --test scripts/ci/run-with-deadline.test.mjs
+
       - name: Upload test step log
         if: always() && matrix.packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-step-log-${{ matrix.lane }}
-          path: ${{ runner.temp }}/deadline-step.log
+          path: |
+            ${{ runner.temp }}/deadline-step.log
+            ${{ runner.temp }}/deadline-memory.log
           if-no-files-found: ignore
           retention-days: 7
 

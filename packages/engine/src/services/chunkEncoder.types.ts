@@ -1,5 +1,6 @@
 import type { HdrTransfer } from "../utils/hdr.js";
 import type { Fps } from "@hyperframes/core";
+import type { VideoEncoderSettings } from "./videoEncoderSettings.js";
 
 export interface EncoderOptions {
   /** Frame rate as an exact rational; see `Fps` in @hyperframes/core. */
@@ -37,6 +38,8 @@ export interface EncoderOptions {
    * for compression and break concat-copy seams.
    */
   lockGopForChunkConcat?: boolean;
+  softwareEncoderThreads?: number;
+
   /**
    * Required when `lockGopForChunkConcat` is `true`. Number of frames per
    * GOP — set to `chunkSize` so every chunk starts on an IDR keyframe and
@@ -54,6 +57,7 @@ export interface EncodeResult {
   error?: string;
   /** Stable machine-readable cause for failures safe to retry on a fresh host. */
   failureReason?: "external_interruption";
+  encoder?: VideoEncoderSettings;
 }
 
 export interface MuxResult {

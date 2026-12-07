@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { apiBaseUrl } from "./client.js";
 import { refreshTokens } from "./oauth.js";
 import { AuthError, isAuthError } from "./errors.js";
-import { resolveCredential, tryResolveCredential } from "./resolver.js";
+import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
 import { writeStore } from "./store.js";
 
 // Avatar helpers can poll for five minutes after submitting paid work.
@@ -28,8 +28,11 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
     credential.refresh_token &&
     (credential.refreshable || expiresDuringHelper)
   ) {
-    await refreshTokens(credential.refresh_token);
-    credential = await resolveCredential();
+    const refreshToken = credential.refresh_token;
+    credential = await refreshTokens(refreshToken).then(
+      () => resolveCredential(),
+      (error: unknown) => afterRefreshFailure(error, refreshToken),
+    );
   }
 
   const dir = await fs.mkdtemp(join(tmpdir(), "hyperframes-media-auth-"));
@@ -60,6 +63,7 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
       );
     } else if (credential?.type === "api_key") {
       env.HEYGEN_API_KEY = credential.key;
+      delete env.HYPERFRAMES_API_KEY;
       delete env.HEYGEN_ACCESS_TOKEN;
     } else {
       delete env.HEYGEN_ACCESS_TOKEN;

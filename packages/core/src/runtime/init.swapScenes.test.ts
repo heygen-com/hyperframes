@@ -9,6 +9,7 @@ import { probeAndCacheElementVolume } from "./mediaVolumeEnvelope.js";
 import { wrapScopedCompositionScript } from "../compiler/compositionScoping";
 import { AFTER_FONTS_SCRIPT_TYPE } from "../compiler/scriptRuns";
 import { parkFarScenesAtBoot } from "./sceneWindow";
+import { PREVIEW_SEEK_HOLD_ATTR, STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
 vi.mock("./mediaVolumeEnvelope.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./mediaVolumeEnvelope.js")>();
@@ -32,6 +33,19 @@ type RealGsap = {
   ticker: { sleep: () => void };
   getProperty: (target: Element, property: string) => unknown;
 };
+function loadVendoredGsap(): RealGsap {
+  const exports: { gsap?: RealGsap } = {};
+  const before = new Set(Object.getOwnPropertyNames(window));
+  // Its ticker takes the frame callback as it loads, and this file's runs at once: give it one that never ticks.
+  const frame = window.requestAnimationFrame;
+  window.requestAnimationFrame = () => 0;
+  new Function("exports", "module", readFileSync(vendoredGsap(), "utf8"))(exports, { exports });
+  window.requestAnimationFrame = frame;
+  // It also puts itself, its eases and plugins on window; a test installs it with vi.stubGlobal, which teardown undoes.
+  for (const key of Object.getOwnPropertyNames(window))
+    if (!before.has(key)) delete (window as unknown as Record<string, unknown>)[key];
+  return exports.gsap!;
+}
 
 type Tl = RuntimeTimelineLike & { kill: ReturnType<typeof vi.fn>; label: string };
 
@@ -219,6 +233,25 @@ describe("__hfSwapScenes", () => {
     delete window.__hfSceneAnimations;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  // fails without the fix: no load said it, so a sealed Studio asked a swap of every one and waited for the refusal.
+  it("says in each timeline message whether this load can swap scenes", async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation((message: unknown) => {
+      if (typeof message === "object" && message !== null) posted.push(message as never);
+    });
+    const sceneSwap = () => posted.findLast((m) => m.type === "timeline")?.sceneSwap;
+    boot([A1, B], trackingRoot().root);
+    await tick();
+    expect(sceneSwap()).toBe(true);
+    window.__hfRuntimeTeardown?.();
+    posted.length = 0;
+    boot([A1, B], trackingRoot().root, (head) =>
+      head.replace(/<meta name="hf-scene-parts"[^>]*>/, ""),
+    );
+    await tick();
+    expect([sceneSwap(), typeof window.__hfSwapScenes]).toEqual([false, "undefined"]);
   });
 
   it("swaps only the edited scene: its DOM, style and timeline, keeping the time and the other scene", async () => {
@@ -1179,13 +1212,7 @@ describe("__hfSwapScenes", () => {
       asFresh,
     ],
   ])("a scene script with %s on %s", async (_, el, body, expected) => {
-    const exports: { gsap?: RealGsap } = {};
-    // Its ticker takes the frame callback as it loads, and this file's runs at once: give it one that never ticks.
-    const frame = window.requestAnimationFrame;
-    window.requestAnimationFrame = () => 0;
-    new Function("exports", "module", readFileSync(vendoredGsap(), "utf8"))(exports, { exports });
-    window.requestAnimationFrame = frame;
-    const gsap = exports.gsap!;
+    const gsap = loadVendoredGsap();
     vi.stubGlobal("gsap", gsap);
     quietMedia();
     const source = `const k = globalThis.document.querySelector(${JSON.stringify(el)});
@@ -1767,9 +1794,13 @@ describe("the preview's scene window", () => {
       el.getAttribute("data-hf-scene"),
     );
   // As the runtime's entry does: park before any scene script runs, then run the rest.
-  function bootWindowed(scenes: Scene[], root: Tl, withManifest = true) {
+  function bootWindowed(scenes: Scene[], root: Tl, withManifest = true, studioPreview = false) {
     const { head, body } = preview(scenes);
     document.head.innerHTML = withManifest ? head : head.replace(/<meta[^>]*>/, "");
+    if (studioPreview)
+      document.head.append(
+        Object.assign(document.createElement("meta"), { name: STUDIO_PREVIEW_MARK_META }),
+      );
     document.body.innerHTML = body;
     window.__timelines = { main: root };
     parkFarScenesAtBoot();
@@ -1810,6 +1841,7 @@ describe("the preview's scene window", () => {
     document.body.innerHTML = "";
     delete window.__hfSceneAnimations;
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("parks a scene away from the start, keeping its timing, and never runs its script", async () => {
@@ -1868,6 +1900,40 @@ describe("the preview's scene window", () => {
     expect(parked()).toEqual(["s2"]);
   });
 
+  it("holds a parked destination until its videos mount and decode without retiring the old picture", async () => {
+    const ready = new WeakSet<HTMLMediaElement>();
+    vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockImplementation(function () {
+      return ready.has(this) ? 4 : 1;
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockReturnValue(2);
+    vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(64);
+    vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(36);
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const { root } = trackingRoot();
+    bootWindowed(
+      [S0, S1, { ...S2, body: '<video src="/late.mp4" data-start="0" data-duration="2"></video>' }],
+      root,
+      true,
+      true,
+    );
+    await tick();
+    const landed = window.__player!.seek(5);
+    await vi.waitFor(() => {
+      expect(sceneHost("s2").querySelector("video")?.currentTime).toBeCloseTo(1, 3);
+    });
+    expect(root.time?.()).toBe(0);
+    expect(window.__player!.getTime()).toBe(5);
+    expect(parked()).not.toContain("s0");
+    expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+    const video = sceneHost("s2").querySelector("video")!;
+    ready.add(video);
+    video.dispatchEvent(new Event("seeked"));
+    await landed;
+    expect(root.time?.()).toBe(5);
+    expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  });
+
   it("waits for the scene a seek lands in while its mount as a neighbour is still running", async () => {
     bootWindowed([S0, S1, S2], trackingRoot().root);
     await tick();
@@ -1903,6 +1969,40 @@ describe("the preview's scene window", () => {
     await seekAndSettle(5);
     expect(sceneHost("s2").textContent).toBe("two");
     expect(sceneHost("s2").getAttribute("style")).not.toContain("display: none");
+  });
+
+  it("lays a parked scene out while its script runs, so a transform tween keeps the spaces between words", async () => {
+    const gsap = loadVendoredGsap();
+    vi.stubGlobal("gsap", gsap);
+    // As in a browser, nothing under display:none has an offset parent; jsdom gives none to anything.
+    vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(
+      function (this: HTMLElement) {
+        const undisplayed = (el: Element | null): boolean =>
+          el !== null && (getComputedStyle(el).display === "none" || undisplayed(el.parentElement));
+        return undisplayed(this) ? null : this.parentElement;
+      },
+    );
+    const row =
+      '<div class="row"><span class="w"><span>a</span> <span>b</span></span> <span class="w">c</span></div>';
+    const laidOut: boolean[] = [];
+    vi.stubGlobal("__laidOut", laidOut);
+    // Under display:none, gsap measures each target from <html> and puts it back before its next element.
+    const script =
+      "if (window.__made) { var r = document.querySelector('.row');" +
+      "window.__laidOut.push(r.offsetParent !== null);" +
+      "gsap.fromTo('.w', { y: 10 }, { y: 0, duration: 1 }); }";
+    const leaf: Scene = { ...S2, body: row, script, extraAttrs: ' style="position: static"' };
+    bootWindowed([S0, S1, leaf], trackingRoot().root);
+    await tick();
+    expect(parked()).toEqual(["s2"]);
+    await seekAndSettle(5);
+    const words = sceneHost("s2").querySelector(".row")!;
+    expect(
+      [...words.childNodes].map((n) => (n.nodeType === Node.TEXT_NODE ? n.textContent : "w")),
+    ).toEqual(["w", " ", "w"]);
+    expect(words.textContent).toBe("a b c");
+    expect(laidOut).toEqual([true]);
+    gsap.ticker.sleep();
   });
 
   it("keeps a scene mounted whose script published its timeline under another id as well", async () => {
@@ -1959,6 +2059,27 @@ describe("the preview's scene window", () => {
     expect(parked()).toContain("s2");
     await seekAndSettle(5);
     expect(sceneHost("s2").getAttribute("style")).not.toContain("display: none");
+  });
+
+  it("lays out a scene the visibility pass hid by display, unseen, while its script builds its timeline", async () => {
+    const seen =
+      `var h = document.querySelector('[data-hf-scene="s2"]:not(style):not(script)');` +
+      `document.body.setAttribute("data-s2-seen", [getComputedStyle(h).display, h.style.opacity, h.hasAttribute("inert")].join(" "));`;
+    const leaf: Scene = {
+      ...S2,
+      body: "<p>two</p>",
+      extraAttrs: ' style="position: static"',
+      script: seen,
+    };
+    bootWindowed([S0, S1, leaf], trackingRoot().root);
+    await tick();
+    // Paused in the middle scene, the last one mounts as next, hidden until it plays.
+    await seekAndSettle(2.5);
+    for (let i = 0; i < 5; i++) await tick();
+    expect(document.body.getAttribute("data-s2-seen")).toBe("block 0 true");
+    expect(sceneHost("s2").getAttribute("style")).toContain("display: none");
+    expect(sceneHost("s2").getAttribute("style")).not.toContain("opacity");
+    expect(sceneHost("s2").hasAttribute("inert")).toBe(false);
   });
 
   it("mounts a scene Studio holds for editing and keeps it until Studio lets go", async () => {
@@ -2105,7 +2226,7 @@ describe("the preview's scene window", () => {
   const audio = (src: string) => `<audio src="${src}" data-start="0.5" data-duration="1"></audio>`;
 
   it("lets a scene mounting ahead of a playing film join its mix, leaving what already plays alone", async () => {
-    vi.spyOn(WebAudioTransport.prototype, "init").mockResolvedValue(true);
+    vi.spyOn(WebAudioTransport.prototype, "open").mockReturnValue(true);
     const schedule = vi
       .spyOn(WebAudioTransport.prototype, "scheduleMediaElementPlayback")
       .mockResolvedValue(null);

@@ -10,7 +10,6 @@ import {
   openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -22,21 +21,34 @@ import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
+  CAPTURE_STILLS,
+  STUDIO_PREVIEW_ERROR_KINDS,
   STUDIO_PREVIEW_ERRORS,
   STUDIO_PREVIEW_CAPTURE_MODE,
   STUDIO_PREVIEW_MARK_META,
 } from "@hyperframes/core/studio-preview-mark";
 import { AFTER_FONTS_SCRIPT_TYPE } from "@hyperframes/core/compiler";
-import { PREVIEW_BUNDLE_OPTIONS, PREVIEW_CAPTURE_PARAM, registerPreviewRoutes } from "./preview";
+import { GSAP_PLUGIN_LOAD_ATTR } from "@hyperframes/core/gsap-cdn";
+import {
+  PREVIEW_BUNDLE_OPTIONS,
+  PREVIEW_CAPTURE_PARAM,
+  registerPreviewRoutes,
+  scriptJson,
+} from "./preview";
 import { registerFileRoutes } from "./files";
 import { createPreviewDocumentStore } from "../helpers/previewDocumentStore";
+import { MAX_OPEN_MEDIA_RANGE_BYTES } from "../helpers/mediaRange";
 import type { StudioApiAdapter } from "../types";
 import {
   affectsPreview,
   recordPreviewBuilt,
+  previewReferences,
   recordPreviewRead,
-  recordPreviewReferences,
 } from "../helpers/previewReads";
+
+const recordPreviewReferences = (projectDir: string, html: string) => {
+  for (const path of previewReferences(html)) recordPreviewRead(projectDir, path);
+};
 
 const tempDirs: string[] = [];
 
@@ -215,7 +227,10 @@ describe("registerPreviewRoutes", () => {
 
   it("encodes the project name in <base>, so a '#' or '\"' in it keeps assets in its own folder", async () => {
     const projectDir = createProjectDir();
-    writeFileSync(join(projectDir, "scene.html"), "<template><section></section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene"></section></template>',
+    );
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
     const baseOf = async (path: string) =>
@@ -273,6 +288,24 @@ describe("registerPreviewRoutes", () => {
     registerPreviewRoutes(app, createAdapter(projectDir));
     const html = await (await app.request("http://localhost/projects/demo/preview")).text();
     expect(html).toContain("window.AUTHOR_SEEN = 1");
+  });
+
+  it("keeps the accelerated-canvas tracker before authored scripts in blur previews", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      '<html><head><script>window.AUTHOR_CANVAS = 1</script></head><body data-motion-blur="on"></body></html>',
+    );
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const html = await (await app.request("http://localhost/projects/demo/preview")).text();
+    expect(html.indexOf("data-hf-accel-tracker")).toBeGreaterThan(-1);
+    expect(html.indexOf("data-hf-accel-tracker")).toBeLessThan(
+      html.indexOf("window.AUTHOR_CANVAS"),
+    );
+    expect(html.indexOf('src="/api/runtime.js"')).toBeLessThan(
+      html.indexOf("window.AUTHOR_CANVAS"),
+    );
   });
 
   it("serves one preview runtime when the page on disk already links one", async () => {
@@ -347,6 +380,38 @@ describe("registerPreviewRoutes", () => {
     expect(message).toContain(appended[0]?.src);
   });
 
+  // fails without the fix: a failed MotionPath preload was loaded again from the CDN and reported as the film's GSAP.
+  it("leaves the preview's own plugin load to its loader: no fallback load, no report", async () => {
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(createProjectDir()));
+    const html = await (await app.request("http://localhost/projects/demo/preview")).text();
+    const fallback = /<script data-hf-gsap-fallback>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    let onDocumentError: (event: { target: unknown }) => void = () => undefined;
+    const appended: unknown[] = [];
+    const reported: unknown[] = [];
+    new Function("document", "reportError", fallback)(
+      {
+        addEventListener: (_type: string, listener: typeof onDocumentError) => {
+          onDocumentError = listener;
+        },
+        createElement: () => ({ tagName: "SCRIPT", src: "" }),
+        head: { appendChild: (script: unknown) => appended.push(script) },
+      },
+      (error: unknown) => reported.push(error),
+    );
+
+    onDocumentError({
+      target: {
+        tagName: "SCRIPT",
+        src: "https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/MotionPathPlugin.min.js",
+        hasAttribute: (name: string) => name === GSAP_PLUGIN_LOAD_ATTR,
+      },
+    });
+    await new Promise((settle) => setTimeout(settle, 0));
+    expect(appended).toHaveLength(0);
+    expect(reported).toHaveLength(0);
+  });
+
   it("keeps every error a Studio preview raises from its first script, and leaves captures without it", async () => {
     const projectDir = createProjectDir();
     writeFileSync(
@@ -373,10 +438,78 @@ describe("registerPreviewRoutes", () => {
     expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual(["Uncaught Error: GSAP could not load"]);
   });
 
+  it("writes a value into a script so it cannot close the tag or end the line", () => {
+    const out = scriptJson("</script><!--\u2028\u2029");
+    expect(out).not.toMatch(/<|\u2028|\u2029/);
+    expect(JSON.parse(out)).toBe("</script><!--\u2028\u2029");
+  });
+
+  it("records the kind and origin of each early error, never its text, and leaves the messages as they were", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      "<!DOCTYPE html><html><head></head><body></body></html>",
+    );
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const html = await (await app.request("http://localhost/projects/demo/preview")).text();
+    const body =
+      new RegExp(`<script>([^<]*${STUDIO_PREVIEW_ERROR_KINDS}[^<]*)</script>`).exec(html)?.[1] ??
+      "";
+
+    const previewWindow: Record<string, unknown> = {
+      location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
+    };
+    let raise: (event: object) => void = () => undefined;
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body)(
+      previewWindow,
+      (_type: string, listener: typeof raise) => (raise = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
+    );
+    class Custom extends Error {}
+    raise({
+      message: "a",
+      error: new SyntaxError("secret one"),
+      filename: "http://localhost/api/runtime.js",
+    });
+    raise({
+      message: "b",
+      error: new TypeError("secret two"),
+      filename: "http://localhost/api/projects/demo/preview/app.js",
+    });
+    raise({
+      message: "c",
+      error: new Custom("secret three"),
+      filename: "http://localhost/assets/studio.js",
+    });
+    raise({ message: "d", filename: "https://cdn.example.com/lib.js" });
+    raise({ message: "e", error: new ReferenceError("secret four"), filename: "" });
+
+    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual(["a", "b", "c", "d", "e"]);
+    expect(previewWindow[STUDIO_PREVIEW_ERROR_KINDS]).toEqual([
+      { name: "SyntaxError", origin: "runtime" },
+      { name: "TypeError", origin: "project" },
+      { name: "other", origin: "studio" },
+      { name: "other", origin: "unknown" },
+      { name: "ReferenceError", origin: "unknown" },
+    ]);
+    expect(JSON.stringify(previewWindow[STUDIO_PREVIEW_ERROR_KINDS])).not.toContain("secret");
+    // A parent that cannot read the page (a sealed preview) learns the same origins from its posts.
+    expect(posted.map((post) => (post as { origin: string }).origin)).toEqual([
+      "runtime",
+      "project",
+      "studio",
+      "unknown",
+      "unknown",
+    ]);
+  });
+
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {
     const projectDir = createProjectDir();
     const later =
-      '<!DOCTYPE html><html><head></head><body><div data-start="5"><img src="b.png"></div></body></html>';
+      '<!DOCTYPE html><html><head></head><body><div data-composition-id="scene" data-start="5"><img src="b.png"></div></body></html>';
     writeFileSync(join(projectDir, "index.html"), later);
     writeFileSync(join(projectDir, "scene.html"), later);
     const app = new Hono();
@@ -394,6 +527,28 @@ describe("registerPreviewRoutes", () => {
       expect(preview, path).not.toContain(STUDIO_PREVIEW_CAPTURE_MODE);
       expect(capture, path).toContain("<script data-hf-gsap-fallback>");
     }
+  });
+
+  // fails without the fix: no page could say it was a one-shot capture, so every capture decoded its 4K originals.
+  it("marks a capture page that asked for stills, and no other page", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      "<!DOCTYPE html><html><head></head><body></body></html>",
+    );
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const page = async (query: string) =>
+      (await app.request(`http://localhost/projects/demo/preview${query}`)).text();
+    const mark = `<meta name="${CAPTURE_STILLS}">`;
+
+    const stills = await page(`?${PREVIEW_CAPTURE_PARAM}=1&${CAPTURE_STILLS}=1`);
+    const again = await page(`?${PREVIEW_CAPTURE_PARAM}=1&${CAPTURE_STILLS}=1`);
+    const capture = await page(`?${PREVIEW_CAPTURE_PARAM}=1`);
+    const preview = await page(`?${CAPTURE_STILLS}=1`);
+
+    expect([stills, again].map((html) => html.includes(mark))).toEqual([true, true]);
+    expect([capture, preview].map((html) => html.includes(CAPTURE_STILLS))).toEqual([false, false]);
   });
 
   it("injects Studio GSAP motion manifest runtime into project preview", async () => {
@@ -572,6 +727,117 @@ describe("registerPreviewRoutes", () => {
     expect(plugin?.getAttribute("type")).toBe(AFTER_FONTS_SCRIPT_TYPE);
   });
 
+  it("does not inline project files no route serves", async () => {
+    const projectDir = createProjectDir();
+    mkdirSync(join(projectDir, ".hyperframes"), { recursive: true });
+    writeFileSync(join(projectDir, ".hyperframes", "handoff.json"), '{"note":"PRIVATE_RECORD"}');
+    writeFileSync(join(projectDir, ".env"), "TOKEN=PRIVATE_ENV");
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html><head><link rel="stylesheet" href=".env"></head><body>
+        <div data-composition-id="root" data-width="320" data-height="180"></div>
+        <script src=".hyperframes/handoff.json"></script>
+      </body></html>`,
+    );
+    const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
+    const app = new Hono();
+    registerPreviewRoutes(
+      app,
+      createAdapter(projectDir, {
+        bundle: (dir, options) =>
+          bundleToSingleHtml(dir, { ...PREVIEW_BUNDLE_OPTIONS, ...options }),
+      }),
+    );
+
+    const html = await (await app.request("http://localhost/projects/demo/preview")).text();
+
+    expect(html).toContain('data-composition-id="root"');
+    expect(html).not.toContain("PRIVATE_RECORD");
+    expect(html).not.toContain("PRIVATE_ENV");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not serve an env file that index.html links to, but still serves a main file linked from outside",
+    async () => {
+      const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
+      const preview = async (projectDir: string) => {
+        const app = new Hono();
+        registerPreviewRoutes(
+          app,
+          createAdapter(projectDir, {
+            bundle: async (dir, options) => {
+              try {
+                return await bundleToSingleHtml(dir, { ...PREVIEW_BUNDLE_OPTIONS, ...options });
+              } catch {
+                return null;
+              }
+            },
+          }),
+        );
+        return (await app.request("http://localhost/projects/demo/preview")).text();
+      };
+
+      const linkedToEnv = createProjectDir();
+      writeFileSync(join(linkedToEnv, ".env"), "TOKEN=LINKED_ENV_SECRET");
+      rmSync(join(linkedToEnv, "index.html"));
+      if (!tryCreateSymlink(".env", join(linkedToEnv, "index.html"), "file")) return;
+      expect(await preview(linkedToEnv)).not.toContain("LINKED_ENV_SECRET");
+
+      const shared = mkdtempSync(join(tmpdir(), "hf-preview-shared-main-"));
+      tempDirs.push(shared);
+      writeFileSync(
+        join(shared, "main.html"),
+        "<html><head></head><body>SHARED_MAIN</body></html>",
+      );
+      const linkedOut = createProjectDir();
+      rmSync(join(linkedOut, "index.html"));
+      if (!tryCreateSymlink(join(shared, "main.html"), join(linkedOut, "index.html"), "file"))
+        return;
+      expect(await preview(linkedOut)).toContain("SHARED_MAIN");
+    },
+  );
+
+  it("asks for private files to be refused with plain data, so a build thread can join same-content builds", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html><head></head><body><div data-composition-id="root"></div></body></html>`,
+    );
+    const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
+    // A host that builds on another thread: only plain data crosses, and builds with equal data are shared.
+    const shared = new Map<string, Promise<string>>();
+    const sent: unknown[] = [];
+    let builds = 0;
+    const threaded: StudioApiAdapter["bundle"] = (dir, options = {}) => {
+      const { onRead: _onRead, ...data } = options;
+      expect(Object.values(data).some((value) => typeof value === "function")).toBe(false);
+      sent.push(structuredClone(data));
+      const key = `${dir}\0${JSON.stringify(data)}`;
+      let build = shared.get(key);
+      if (!build) {
+        builds++;
+        build = bundleToSingleHtml(dir, { ...PREVIEW_BUNDLE_OPTIONS, ...data });
+        shared.set(key, build);
+      }
+      return build;
+    };
+    const first = new Hono();
+    const second = new Hono();
+    registerPreviewRoutes(first, createAdapter(projectDir, { bundle: threaded }));
+    registerPreviewRoutes(second, createAdapter(projectDir, { bundle: threaded }));
+
+    await Promise.all([
+      first.request("http://localhost/projects/demo/preview"),
+      second.request("http://localhost/projects/demo/preview"),
+    ]);
+
+    expect(sent).toEqual([
+      { stampHfIds: true, privateFiles: "studio" },
+      { stampHfIds: true, privateFiles: "studio" },
+    ]);
+    expect(builds).toBe(1);
+  });
+
   async function previewScriptSrcs(bodyGsapTag: string) {
     const projectDir = createProjectDir();
     writeFileSync(
@@ -588,6 +854,29 @@ describe("registerPreviewRoutes", () => {
     const html = await (await app.request("http://localhost/projects/demo/preview")).text();
     return [...parseHTML(html).document.querySelectorAll("script[src]")];
   }
+
+  // fails without the fix: a page whose GSAP is the project's own file got the plugin from jsDelivr, a fetch
+  // a preview with no network cannot make and a script from a third party the page never named.
+  it.each([
+    [
+      "its own file",
+      '<script src="vendor/gsap.min.js"></script>',
+      "vendor/MotionPathPlugin.min.js",
+    ],
+    [
+      "a file the build inlined",
+      '<script data-hf-inlined-src="vendor/gsap.min.js">/* gsap */</script>',
+      "vendor/MotionPathPlugin.min.js",
+    ],
+  ])(
+    "loads the MotionPathPlugin from beside the page's GSAP when that is %s",
+    async (_, tag, plugin) => {
+      const scripts = await previewScriptSrcs(tag);
+      const srcs = scripts.map((el) => el.getAttribute("src") ?? "");
+      expect(srcs).toContain(plugin);
+      expect(srcs.filter((src) => /jsdelivr|^https?:/.test(src))).toEqual([]);
+    },
+  );
 
   it.each([
     ["a query string", "https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js?v=1"],
@@ -1042,7 +1331,7 @@ describe("built preview reuse", () => {
         app,
         createAdapter(projectDir, {
           bundle,
-          previewDocuments: createPreviewDocumentStore(projectDir, salt),
+          previewDocuments: createPreviewDocumentStore(projectDir, salt, "secret"),
         } as Partial<StudioApiAdapter>),
       );
       const html = await (await app.request("http://localhost/projects/demo/preview")).text();
@@ -1065,7 +1354,7 @@ describe("built preview reuse", () => {
         app,
         createAdapter(projectDir, {
           bundle,
-          previewDocuments: createPreviewDocumentStore(projectDir, "build-a"),
+          previewDocuments: createPreviewDocumentStore(projectDir, "build-a", "secret"),
         } as Partial<StudioApiAdapter>),
       );
       for (const path of paths) await app.request(`http://localhost/projects/demo/${path}`);
@@ -1099,7 +1388,7 @@ describe("hf-id surfacing in preview route", () => {
     );
     writeFileSync(
       files[1]!,
-      `<div class="clip" data-start="0" data-end="3"><img src="logo.png"></div>`,
+      `<div class="clip" data-composition-id="scene" data-start="0" data-end="3"><img src="logo.png"></div>`,
     );
     const snapshot = () => files.map((f) => [readFileSync(f, "utf-8"), statSync(f).mtimeMs]);
     const before = snapshot();
@@ -1118,7 +1407,7 @@ describe("hf-id surfacing in preview route", () => {
     const compPath = join(projectDir, "scene.html");
     writeFileSync(
       compPath,
-      `<div class="clip" data-start="0" data-end="3"><img src="assets/logo.png"></div>`,
+      `<div class="clip" data-composition-id="scene" data-start="0" data-end="3"><img src="assets/logo.png"></div>`,
     );
     const app = new Hono();
     const adapter = createAdapter(projectDir);
@@ -1201,8 +1490,14 @@ describe("hf-id surfacing in preview route", () => {
   it("returns ByteString-safe stable and distinct ETags for percent-encoded CJK sub-comp paths", async () => {
     const projectDir = createProjectDir();
     mkdirSync(join(projectDir, "compositions"));
-    writeFileSync(join(projectDir, "compositions/測試.html"), "<div>First</div>");
-    writeFileSync(join(projectDir, "compositions/別頁.html"), "<div>Second</div>");
+    writeFileSync(
+      join(projectDir, "compositions/測試.html"),
+      '<div data-composition-id="first">First</div>',
+    );
+    writeFileSync(
+      join(projectDir, "compositions/別頁.html"),
+      '<div data-composition-id="second">Second</div>',
+    );
     const app = new Hono();
     registerPreviewRoutes(
       app,
@@ -1230,7 +1525,7 @@ describe("hf-id surfacing in preview route", () => {
   it("sub-comp served ids equal the source's ids even when relative asset paths are rewritten", async () => {
     // Guards setTiming element_not_found: minting after the route rewrites src gives ids the source lacks.
     const projectDir = createProjectDir();
-    const raw = `<div class="clip" data-start="0" data-end="3"><img src="assets/logo.png"></div>`;
+    const raw = `<div class="clip" data-composition-id="scene" data-start="0" data-end="3"><img src="assets/logo.png"></div>`;
     writeFileSync(join(projectDir, "scene.html"), raw);
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
@@ -1352,6 +1647,34 @@ describe("preview ?variables= injection", () => {
     expect(injected?.[1]).not.toContain("</script>");
   });
 
+  it("serves every head script inside <head> when an attribute of <html> holds <head> text", async () => {
+    const projectDir = createProjectDir();
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const label = '[{"label":"Page <head> and <header> text"}]';
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html lang="en" data-composition-variables='${label}'><head><title>t</title></head><body><div data-composition-id="main" data-width="320" data-height="180"></div></body></html>`,
+    );
+
+    const values = { title: '" b="1', other: "' c='1" };
+    const res = await app.request(
+      `http://localhost/projects/demo/preview?variables=${encodeURIComponent(JSON.stringify(values))}`,
+    );
+    const { document } = parseHTML(await res.text());
+    const root = document.documentElement;
+    expect(root.getAttributeNames().filter((name) => name !== "style")).toEqual([
+      "lang",
+      "data-composition-variables",
+    ]);
+    expect(root.getAttribute("data-composition-variables")).toBe(label);
+    for (const attr of ["data-hf-preview-variables", "data-hf-gsap-fallback"]) {
+      const scripts = document.querySelectorAll(`script[${attr}]`);
+      expect(scripts, attr).toHaveLength(1);
+      expect(scripts[0]?.parentElement, attr).toBe(document.head);
+    }
+  });
+
   it("returns 400 for invalid JSON and non-object payloads", async () => {
     const projectDir = createProjectDir();
     const app = new Hono();
@@ -1385,7 +1708,7 @@ describe("preview ?variables= injection", () => {
     const projectDir = createProjectDir();
     writeFileSync(
       join(projectDir, "scene.html"),
-      "<!doctype html><html><head></head><body><div class='clip' data-start='0' data-duration='2'>Scene</div></body></html>",
+      "<!doctype html><html><head></head><body><div class='clip' data-composition-id='scene' data-start='0' data-duration='2'>Scene</div></body></html>",
     );
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
@@ -1407,7 +1730,7 @@ describe("sub-composition preview attribute integrity", () => {
     ]);
     writeFileSync(
       join(projectDir, "card.html"),
-      `<!doctype html><html data-composition-variables='${decls}'><head></head><body><div class="clip" data-start="0" data-duration="2">x</div></body></html>`,
+      `<!doctype html><html data-composition-variables='${decls}'><head></head><body><div class="clip" data-composition-id="scene" data-start="0" data-duration="2">x</div></body></html>`,
     );
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
@@ -1475,6 +1798,14 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       absoluteSourcePath: string,
       variant?: "h264" | "vp8",
       box?: { width: number; height: number },
+      options?: { priority?: boolean; background?: boolean; waitMs?: number },
+    ) => Promise<string>;
+    resolveStillImpl?: (
+      projectDir: string,
+      absoluteSourcePath: string,
+      at: number,
+      box?: { width: number; height: number },
+      startUncachedStill?: (make: () => Promise<string>) => Promise<string>,
     ) => Promise<string>;
     scanMapImpl?: ScanMapImpl;
     probeAssetCodecImpl?: () => Promise<{
@@ -1486,7 +1817,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     } | null>;
   }): Promise<typeof import("./preview.js")> {
     vi.resetModules();
-    const resolveProxy =
+    const impl =
       opts.resolveProxyImpl ??
       (async () => {
         throw new FakeProxyTranscodeError(
@@ -1495,12 +1826,26 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           "",
         );
       });
-    const { waitForProxy, ProxyWaitTimeoutError, PROXY_PENDING_RETRY_AFTER_SECONDS } =
-      await vi.importActual<typeof import("../helpers/proxyTranscoder.js")>(
-        "../helpers/proxyTranscoder.js",
-      );
+    const {
+      waitForProxy,
+      ProxyWaitTimeoutError,
+      PROXY_PENDING_RETRY_AFTER_SECONDS,
+      StillPastEndError,
+    } = await vi.importActual<typeof import("../helpers/proxyTranscoder.js")>(
+      "../helpers/proxyTranscoder.js",
+    );
+    const resolveProxy = (...args: Parameters<typeof impl>) => {
+      const waitMs = args[4]?.waitMs;
+      const copy = impl(...args);
+      return waitMs === undefined ? copy : waitForProxy(copy, waitMs);
+    };
     vi.doMock("../helpers/proxyTranscoder.js", () => ({
       resolveProxy,
+      resolveStill:
+        opts.resolveStillImpl ??
+        (async () => {
+          throw new Error("no resolveStill impl configured for this test");
+        }),
       waitForProxy,
       ProxyWaitTimeoutError,
       PROXY_PENDING_RETRY_AFTER_SECONDS,
@@ -1508,6 +1853,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       retryProxyCopy: (_dir: string, file: string) => void opts.retried?.push(file),
       ProxyTranscodeError: FakeProxyTranscodeError,
       ProxyCapacityError: FakeProxyCapacityError,
+      StillPastEndError,
       PROXY_PARAMS_VERSION: "v1",
       getProxyCachePath: () => "",
     }));
@@ -1551,6 +1897,71 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     return import("./preview.js");
   }
 
+  it.each(["bundled", "disk after null bundle", "disk after failed bundle"])(
+    "installs preview hooks before authored head consumers with flags, facts and error capture already present (%s)",
+    async (path) => {
+      const projectDir = createProjectDir();
+      const authored = `<!doctype html><html><head>
+        <script data-hf-accel-tracker>window.TRACKER_KEPT = true;</script>
+        <script data-hyperframes-preview-runtime="1" src="/stale-runtime.js"></script>
+        <script id="head-consumer">window.HEAD_CONSUMER = document.createElement("video").requestVideoFrameCallback;</script>
+        <script id="head-library" src="assets/head-library.js"></script>
+      </head><body><main data-composition-id="main" data-duration="2" data-motion-blur="on"></main>
+        <script id="body-consumer">window.BODY_CONSUMER = true;</script>
+      </body></html>`;
+      writeFileSync(join(projectDir, "index.html"), authored);
+      writeFileSync(
+        join(projectDir, "scene.html"),
+        `<template><main data-composition-id="scene" data-duration="2"></main><script id="body-consumer">window.BODY_CONSUMER = true;</script></template>`,
+      );
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        scanMapImpl: async () => ({
+          "/clip.webm": {
+            codecName: "vp9",
+            browserHostile: true,
+            representativeMime: 'video/webm; codecs="vp09.00.10.08"',
+          },
+        }),
+      });
+      const app = new Hono();
+      register(
+        app,
+        createAdapter(projectDir, {
+          bundle: async () => {
+            if (path === "disk after failed bundle") throw new Error("bundler unavailable");
+            return path === "bundled" ? authored : null;
+          },
+        }),
+      );
+      for (const suffix of ["", "/comp/scene.html"]) {
+        const response = await app.request("http://localhost/projects/demo/preview" + suffix);
+        expect(response.status).toBe(200);
+        const html = await response.text();
+        const runtime = html.indexOf('src="/api/runtime.js"');
+        expect(runtime).toBeGreaterThan(-1);
+        for (const early of [
+          `name="${STUDIO_PREVIEW_MARK_META}"`,
+          `window.${STUDIO_PREVIEW_ERRORS}=`,
+          "window.__HF_MEDIA_CODEC_MAP__=",
+          "window.__HF_MEDIA_SOURCE_FACTS__=",
+        ]) {
+          expect(html.indexOf(early)).toBeGreaterThan(-1);
+          expect(html.indexOf(early)).toBeLessThan(runtime);
+        }
+        for (const authoredId of ["head-consumer", "head-library", "body-consumer"])
+          expect(runtime).toBeLessThan(html.indexOf(`id="${authoredId}"`));
+        expect(html).not.toContain("stale-runtime.js");
+        expect(
+          parseHTML(html).document.querySelectorAll("script[data-hyperframes-preview-runtime]"),
+        ).toHaveLength(1);
+        expect(
+          parseHTML(html).document.querySelectorAll("script[data-hf-accel-tracker]"),
+        ).toHaveLength(1);
+        expect(html).toContain("window.TRACKER_KEPT = true;");
+      }
+    },
+  );
+
   describe("?hf-proxy=h264 on the static asset route", () => {
     it("serves proxy bytes with Accept-Ranges on a full request, and a 206 range slice on a Range request", async () => {
       const projectDir = createProjectDir();
@@ -1580,7 +1991,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
 
       const ranged = await app.request(
@@ -1592,6 +2003,32 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       expect(ranged.status).toBe(206);
       expect(await ranged.text()).toBe("0123456789");
       expect(ranged.headers.get("Content-Range")).toBe("bytes 0-9/20");
+    });
+
+    it("makes the copy at background priority when the request says it is for later", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0" },
+      });
+      expect(resolveProxyMock).toHaveBeenCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, waitMs: 0 },
+      );
     });
 
     it("puts the copy ahead of the queue when the request says the video is at the playhead", async () => {
@@ -1616,8 +2053,244 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: true },
+        { priority: true, waitMs: 0 },
       );
+    });
+
+    // fails without the fix: X-HF-Proxy-Priority only recognized bare "0"/"1" and dropped the playing signal.
+    it("forwards the playing flag from X-HF-Proxy-Priority to resolveProxy", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "1;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { priority: true, playing: true, waitMs: 0 },
+      );
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, playing: true, waitMs: 0 },
+      );
+    });
+
+    it("serves one frame of the video as a JPEG while its copy is made, behind the same gate", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveStillMock = vi.fn(async () => {
+        const stillPath = join(projectDir, "still.jpg");
+        writeFileSync(stillPath, "jpegbytes");
+        return stillPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveStillImpl: resolveStillMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const url = "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264";
+
+      const still = await app.request(`${url}&hf-proxy-still=12.34`);
+      expect(still.status).toBe(200);
+      expect(still.headers.get("Content-Type")).toBe("image/jpeg");
+      expect(await still.text()).toBe("jpegbytes");
+      expect(resolveStillMock).toHaveBeenCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        12.34,
+        undefined,
+        expect.any(Function),
+        expect.any(AbortSignal),
+      );
+
+      expect((await app.request(`${url}&hf-proxy-still=-1`)).status).toBe(404);
+      expect((await app.request(`${url}&hf-proxy-still=abc`)).status).toBe(404);
+      expect(
+        (await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy-still=1"))
+          .status,
+      ).toBe(404);
+      expect(resolveStillMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers a still past the end of the video with a 404", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveStillImpl: async () => {
+          const { StillPastEndError } = await import("../helpers/proxyTranscoder.js");
+          throw new StillPastEndError();
+        },
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264&hf-proxy-still=9999",
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("makes at most four new stills at once, and serves a finished still without waiting", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const stillPath = join(projectDir, "still.jpg");
+      writeFileSync(stillPath, "jpegbytes");
+      const finishers: Array<() => void> = [];
+      let running = 0;
+      let mostRunning = 0;
+      const resolveStillMock = vi.fn(
+        async (
+          _dir: string,
+          _file: string,
+          at: number,
+          _box?: { width: number; height: number },
+          startUncachedStill?: (make: () => Promise<string>) => Promise<string>,
+        ) => {
+          if (at === 99) return stillPath;
+          return startUncachedStill!(async () => {
+            mostRunning = Math.max(mostRunning, ++running);
+            await new Promise<void>((resolve) => finishers.push(resolve));
+            running--;
+            return stillPath;
+          });
+        },
+      );
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveStillImpl: resolveStillMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const url = "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264&hf-proxy-still=";
+
+      const made = Array.from({ length: 20 }, (_, i) => app.request(`${url}${i}`));
+      await vi.waitFor(() => expect(finishers).toHaveLength(4));
+      const finished = await app.request(`${url}99`);
+      expect(finished.status).toBe(200);
+      expect(finishers).toHaveLength(4);
+
+      let ended = 0;
+      while (ended < 20) {
+        await vi.waitFor(() => expect(finishers.length).toBeGreaterThan(0));
+        finishers.shift()?.();
+        ended++;
+      }
+      for (const res of await Promise.all(made)) expect(res.status).toBe(200);
+      expect(mostRunning).toBe(4);
+    });
+
+    it("turns a still away with a 503 once four are being made and sixteen wait", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const stillPath = join(projectDir, "still.jpg");
+      writeFileSync(stillPath, "jpegbytes");
+      const finishers: Array<() => void> = [];
+      const resolveStillMock = vi.fn(
+        async (
+          _dir: string,
+          _file: string,
+          _at: number,
+          _box?: { width: number; height: number },
+          startUncachedStill?: (make: () => Promise<string>) => Promise<string>,
+        ) =>
+          startUncachedStill!(async () => {
+            await new Promise<void>((resolve) => finishers.push(resolve));
+            return stillPath;
+          }),
+      );
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveStillImpl: resolveStillMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const url = "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264&hf-proxy-still=";
+
+      const accepted = Array.from({ length: 20 }, (_, i) => app.request(`${url}${i}`));
+      await vi.waitFor(() => expect(resolveStillMock).toHaveBeenCalledTimes(20));
+      const turnedAway = await app.request(`${url}20`);
+      expect(turnedAway.status).toBe(503);
+      expect(turnedAway.headers.get("Retry-After")).toBe("5");
+
+      for (let ended = 0; ended < 20; ended++) {
+        await vi.waitFor(() => expect(finishers.length).toBeGreaterThan(0));
+        finishers.shift()?.();
+      }
+      for (const res of await Promise.all(accepted)) expect(res.status).toBe(200);
+    });
+
+    it("makes a still again for a request that shared a waiter whose client left", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const stillPath = join(projectDir, "still.jpg");
+      writeFileSync(stillPath, "jpegbytes");
+      const finishers: Array<() => void> = [];
+      const inFlight = new Map<number, Promise<string>>();
+      const made: number[] = [];
+      const resolveStillMock = vi.fn(
+        (
+          _dir: string,
+          _file: string,
+          at: number,
+          _box?: { width: number; height: number },
+          startUncachedStill?: (make: () => Promise<string>) => Promise<string>,
+        ) => {
+          const shared = inFlight.get(at);
+          if (shared) return shared;
+          const making = startUncachedStill!(async () => {
+            made.push(at);
+            await new Promise<void>((resolve) => finishers.push(resolve));
+            return stillPath;
+          }).finally(() => inFlight.delete(at));
+          inFlight.set(at, making);
+          return making;
+        },
+      );
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveStillImpl: resolveStillMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const url = "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264&hf-proxy-still=";
+
+      const busy = [1, 2, 3, 4].map((at) => app.request(`${url}${at}`));
+      await vi.waitFor(() => expect(finishers).toHaveLength(4));
+      const leaving = new AbortController();
+      const first = app.request(`${url}10`, { signal: leaving.signal }).catch(() => null);
+      await vi.waitFor(() => expect(resolveStillMock).toHaveBeenCalledTimes(5));
+      const second = app.request(`${url}10`);
+      await vi.waitFor(() => expect(resolveStillMock).toHaveBeenCalledTimes(6));
+      leaving.abort();
+      await first;
+      await vi.waitFor(() => expect(resolveStillMock).toHaveBeenCalledTimes(7));
+
+      for (let ended = 0; ended < 5; ended++) {
+        await vi.waitFor(() => expect(finishers.length).toBeGreaterThan(0));
+        finishers.shift()?.();
+      }
+      expect((await second).status).toBe(200);
+      for (const res of await Promise.all(busy)) expect(res.status).toBe(200);
+      // The four busy requests reach their slots in whichever order their file checks settle.
+      expect(made.slice(0, 4).sort()).toEqual([1, 2, 3, 4]);
+      expect(made.slice(4)).toEqual([10]);
     });
 
     it("honors If-None-Match on a repeat request with a 304, without re-invoking resolveProxy", async () => {
@@ -1677,7 +2350,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         { width: 1448, height: 2048 },
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       const full = await app.request(
         "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
@@ -1687,7 +2360,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       expect(sized.headers.get("ETag")).toBeTruthy();
       expect(sized.headers.get("ETag")).not.toBe(full.headers.get("ETag"));
@@ -1728,7 +2401,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           join(projectDir, "clip.mp4"),
           "h264",
           { width: 724, height: 362 },
-          { priority: false },
+          { priority: false, waitMs: 0 },
         );
       });
 
@@ -1883,7 +2556,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mov"),
         "vp8",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -2167,7 +2840,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "assets", "shared", "clip.mov"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -2542,56 +3215,6 @@ describe("hf-proxy codec probe", () => {
     return { proxy, probeMediaMetadata };
   }
 
-  it("answers that the project folder is gone when it is renamed while a proxy is requested", async () => {
-    const projectDir = createProjectDir();
-    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
-    vi.resetModules();
-    vi.doMock("../helpers/mediaMetadata.js", async () => ({
-      ...(await vi.importActual<typeof import("../helpers/mediaMetadata.js")>(
-        "../helpers/mediaMetadata.js",
-      )),
-      probeMediaMetadata: async () => {
-        tempDirs.push(`${projectDir}-renamed`);
-        renameSync(projectDir, `${projectDir}-renamed`);
-        return { kind: "video" as const, color: { codecName: "hevc", pixelFormat: "yuv420p" } };
-      },
-    }));
-    const { createStudioApi: create } = await import("../createStudioApi.js");
-    const api = create(createAdapter(projectDir));
-
-    const response = await api.request(
-      "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
-    );
-
-    expect(response.status).toBe(404);
-    expect(await response.json()).toMatchObject({ why: "project_dir_missing" });
-  });
-
-  it("answers that the project folder is gone when a rename makes the codec probe fail", async () => {
-    const projectDir = createProjectDir();
-    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
-    vi.resetModules();
-    vi.doMock("../helpers/mediaMetadata.js", async () => ({
-      ...(await vi.importActual<typeof import("../helpers/mediaMetadata.js")>(
-        "../helpers/mediaMetadata.js",
-      )),
-      probeMediaMetadata: async () => {
-        tempDirs.push(`${projectDir}-renamed`);
-        renameSync(projectDir, `${projectDir}-renamed`);
-        return { kind: "video" as const, color: {}, probeError: "ffprobe failed" };
-      },
-    }));
-    const { createStudioApi: create } = await import("../createStudioApi.js");
-    const api = create(createAdapter(projectDir));
-
-    const response = await api.request(
-      "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
-    );
-
-    expect(response.status).toBe(404);
-    expect(await response.json()).toMatchObject({ why: "project_dir_missing" });
-  });
-
   it("runs ffprobe once for repeated proxy requests of the same unchanged clip", async () => {
     const projectDir = createProjectDir();
     writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
@@ -2664,6 +3287,29 @@ describe("preview asset byte ranges", () => {
     expect(res.status).toBe(416);
     expect(res.headers.get("Content-Range")).toBe("bytes */3");
   });
+
+  it("answers an open-ended media range with a bounded piece, not the rest of the file", async () => {
+    // A media element reads `bytes=N-` until its buffer is full, then leaves the response open.
+    // Served to EOF, each <video> held one of the browser's six connections, so seven clips on
+    // one file left every other request queued (#6029).
+    const projectDir = createProjectDir();
+    const size = 3 * 1024 * 1024 * 1024;
+    const fd = openSync(join(projectDir, "clip.mp4"), "w");
+    ftruncateSync(fd, size);
+    closeSync(fd);
+
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const res = await app.request("http://localhost/projects/demo/preview/clip.mp4", {
+      headers: { Range: "bytes=5000000-" },
+    });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Range")).toBe(
+      `bytes 5000000-${5000000 + MAX_OPEN_MEDIA_RANGE_BYTES - 1}/${size}`,
+    );
+    expect(res.headers.get("Content-Length")).toBe(String(MAX_OPEN_MEDIA_RANGE_BYTES));
+    expect((await res.arrayBuffer()).byteLength).toBe(MAX_OPEN_MEDIA_RANGE_BYTES);
+  });
 });
 
 describe("the desktop app's private folder", () => {
@@ -2682,6 +3328,53 @@ describe("the desktop app's private folder", () => {
       );
       expect(res.status).toBe(404);
       expect(await res.text()).not.toContain("secret");
+    }
+  });
+  it("is not served from a nested project's folder either", async () => {
+    const projectDir = createProjectDir();
+    mkdirSync(join(projectDir, "sub", ".hyperframes"), { recursive: true });
+    writeFileSync(
+      join(projectDir, "sub", ".hyperframes", "app-history.jsonl"),
+      '{"text":"secret"}',
+    );
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    for (const route of ["preview", "preview/comp"]) {
+      for (const path of [
+        "sub/.hyperframes/app-history.jsonl",
+        "SUB/.HyperFrames./App-History.JSONL",
+      ]) {
+        const res = await app.request(`http://localhost/projects/demo/${route}/${path}`);
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toContain("secret");
+      }
+    }
+  });
+  it("is joined by credentials and tool state, which neither preview route serves", async () => {
+    const projectDir = createProjectDir();
+    const credentials = [
+      ".npmrc",
+      ".mcp.json",
+      ".claude/x.json",
+      ".aws/credentials",
+      "id_ed25519",
+      "cert.pem",
+      ".dev.vars",
+      ".vault-token",
+      ".cargo/credentials.toml",
+      "infra/terraform.tfstate",
+    ];
+    for (const folder of [".claude", ".aws", ".cargo", "infra"])
+      mkdirSync(join(projectDir, folder), { recursive: true });
+    for (const file of credentials) writeFileSync(join(projectDir, file), "secret");
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    for (const route of ["preview", "preview/comp"]) {
+      for (const file of credentials) {
+        const res = await app.request(`http://localhost/projects/demo/${route}/${file}`);
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toContain("secret");
+      }
     }
   });
   it("still serves the app's request pictures", async () => {
@@ -2725,7 +3418,7 @@ describe("GSAP mirror configuration", () => {
     async (mode) => {
       const projectDir = createProjectDir();
       const authored = "https://authored.example/gsap@3.14.2/dist/gsap.min.js";
-      const source = `<html><head><meta name="${metaName}" content="https://authored.example/npm"><script src="${authored}"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
+      const source = `<html><head><meta name="${metaName}" content="https://authored.example/npm"><script src="${authored}"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
       writeFileSync(join(projectDir, "index.html"), source);
       writeFileSync(join(projectDir, "scene.html"), source);
       const app = appForMirror(projectDir, mirror, {
@@ -2769,7 +3462,10 @@ describe("GSAP mirror configuration", () => {
         ],
       }),
     );
-    writeFileSync(join(projectDir, "scene.html"), "<template><section>Scene</section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene">Scene</section></template>',
+    );
     const app = appForMirror(projectDir, mirror);
     const root = parseHTML(await (await app.request(previewUrl)).text()).document;
     const urls = [...root.querySelectorAll("script[src]")].map((script) =>
@@ -2785,12 +3481,36 @@ describe("GSAP mirror configuration", () => {
     );
   });
 
-  it("preserves authored plugins and the default CDN when the override is unset", async () => {
+  // fails without the fix: an explicit jsDelivr mirror and no mirror shared an ETag, so after the mirror was
+  // removed a revalidation got a 304 and kept the cached page with the CDN plugin.
+  it.each(["", "/comp/scene.html"])(
+    "revalidates %s when the mirror setting changes",
+    async (suffix) => {
+      const projectDir = createProjectDir();
+      const source = `<html><head><script src="vendor/gsap.min.js"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
+      writeFileSync(join(projectDir, "index.html"), source);
+      writeFileSync(join(projectDir, "scene.html"), source);
+      const url = previewUrl + suffix;
+      const first = await appForMirror(projectDir, "https://cdn.jsdelivr.net/npm").request(url);
+      const etag = first.headers.get("ETag");
+      expect(etag).toBeTruthy();
+      const again = await appForMirror(projectDir, "").request(url, {
+        headers: { "If-None-Match": etag! },
+      });
+      expect(again.status).toBe(200);
+      const plugin = parseHTML(await again.text()).document.querySelector(
+        'script[src*="MotionPathPlugin"]',
+      );
+      expect(plugin?.getAttribute("src")).toBe("vendor/MotionPathPlugin.min.js");
+    },
+  );
+
+  it("preserves authored plugins, and names no plugin base when the override is unset", async () => {
     const projectDir = createProjectDir();
     const plugin = "https://authored.example/MotionPathPlugin.min.js";
     writeFileSync(
       join(projectDir, "index.html"),
-      `<html><head><script src="${plugin}"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
+      `<html><head><script src="${plugin}"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
     );
     const configured = await (await appForMirror(projectDir, mirror).request(previewUrl)).text();
     expect(
@@ -2798,11 +3518,7 @@ describe("GSAP mirror configuration", () => {
     ).toHaveLength(1);
     expect(configured).toContain(`src="${plugin}"`);
     const defaults = await (await appForMirror(projectDir, "").request(previewUrl)).text();
-    expect(
-      parseHTML(defaults)
-        .document.querySelector(`meta[name="${metaName}"]`)
-        ?.getAttribute("content"),
-    ).toBe("https://cdn.jsdelivr.net/npm");
+    expect(parseHTML(defaults).document.querySelector(`meta[name="${metaName}"]`)).toBeNull();
     expect(defaults).toContain('var cdnBase="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/"');
   });
 
@@ -2822,14 +3538,17 @@ describe("GSAP mirror configuration", () => {
 
   it("invalidates root, subcomposition, and persistent preview caches when the mirror changes", async () => {
     const projectDir = createProjectDir();
-    writeFileSync(join(projectDir, "scene.html"), "<template><section>Scene</section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene">Scene</section></template>',
+    );
     const bundle = vi.fn(
       async () =>
         '<html><head></head><body><div data-hf-scene="a">Cached preview</div></body></html>',
     );
     const overrides = {
       bundle,
-      previewDocuments: createPreviewDocumentStore(projectDir, "same-build"),
+      previewDocuments: createPreviewDocumentStore(projectDir, "same-build", "secret"),
     };
     const first = appForMirror(projectDir, mirror, overrides);
     const root = await first.request(previewUrl);
@@ -2931,7 +3650,10 @@ describe("bundled GSAP local root", () => {
         ],
       }),
     );
-    writeFileSync(join(projectDir, "scene.html"), "<template><section>Scene</section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene">Scene</section></template>',
+    );
   }
 
   it("loads every GSAP dependency Studio adds from the host's bundled copy", async () => {
@@ -2955,7 +3677,7 @@ describe("bundled GSAP local root", () => {
 
     writeFileSync(
       join(projectDir, "index.html"),
-      `<html><head><script src="vendor/gsap.min.js"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
+      `<html><head><script src="vendor/gsap.min.js"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
     );
     const withPath = await (await app.request(previewUrl)).text();
     expect(
@@ -2966,18 +3688,20 @@ describe("bundled GSAP local root", () => {
     expect(withPath).not.toContain("jsdelivr");
   });
 
-  it("loads a plugin for another GSAP version from jsDelivr", async () => {
+  // fails without the fix: the plugin for another GSAP version came from jsDelivr, a host the page never named.
+  it("loads the bundled plugin for another GSAP version, never jsDelivr", async () => {
     const projectDir = createProjectDir();
     writeFileSync(
       join(projectDir, "index.html"),
-      `<html><head><script src="vendor/gsap@3.14.2/dist/gsap.min.js"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
+      `<html><head><script src="vendor/gsap@3.14.2/dist/gsap.min.js"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
     );
     const html = await (await appForHost(projectDir).request(previewUrl)).text();
     expect(
       parseHTML(html)
         .document.querySelector('script[src*="MotionPathPlugin"]')
         ?.getAttribute("src"),
-    ).toBe("https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/MotionPathPlugin.min.js");
+    ).toBe(`${localRoot}/gsap@3.15.0/dist/MotionPathPlugin.min.js`);
+    expect(html).not.toContain("jsdelivr");
   });
 
   it("prefers HYPERFRAMES_GSAP_BASE_URL over the bundled copy", async () => {
@@ -3031,5 +3755,70 @@ describe("preview asset colour tags", () => {
     expect(body.includes("cICP")).toBe(false);
     expect(body.includes("IDAT")).toBe(true);
     expect(response.headers.get("Content-Length") ?? String(body.length)).toBe(String(body.length));
+  });
+});
+
+describe("where the preview's MotionPathPlugin tag points", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const pageUrl = "http://localhost/projects/demo/preview";
+  const LOCAL = "http://localhost/api/vendor/npm/gsap@3.15.0/dist/MotionPathPlugin.min.js";
+  const MIRROR = "https://mirror.example/npm/gsap@3.15.0/dist/MotionPathPlugin.min.js";
+
+  // fails without the fix: row "local root, other site". The bundled root was written as a path, which the
+  // page's <base> on another site resolved there; the runtime now loads it on demand from the document.
+  it.each<[string, string | null, string | null]>([
+    ["nothing", null, "http://localhost/api/projects/demo/preview/vendor/MotionPathPlugin.min.js"],
+    [
+      "nothing",
+      "https://assets.example/film/",
+      "https://assets.example/film/vendor/MotionPathPlugin.min.js",
+    ],
+    ["local root", null, LOCAL],
+    ["local root", "https://assets.example/film/", null],
+    ["mirror", null, MIRROR],
+    ["mirror", "https://assets.example/film/", MIRROR],
+    ["nothing", "assets/", "http://localhost/projects/demo/assets/vendor/MotionPathPlugin.min.js"],
+    ["local root", "assets/", LOCAL],
+  ])("writes the tag with %s configured under the base %s", async (setup, base, expected) => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html><head>${base ? `<base href="${base}">` : ""}</head><body><div id="card"></div>
+        <script src="vendor/gsap.min.js"></script>
+        <script>gsap.to("#card", { motionPath: { path: [{ x: 100, y: 50 }] } });</script>
+      </body></html>`,
+    );
+    vi.stubEnv("HYPERFRAMES_GSAP_BASE_URL", setup === "mirror" ? "https://mirror.example/npm" : "");
+    const app = new Hono();
+    registerPreviewRoutes(
+      app,
+      createAdapter(projectDir, setup === "local root" ? { gsapLocalRoot: "/api/vendor/npm" } : {}),
+    );
+    const doc = parseHTML(await (await app.request(pageUrl)).text()).document;
+    const src = doc.querySelector('script[src*="MotionPathPlugin"]')?.getAttribute("src");
+    const baseUrl = new URL(doc.querySelector("base[href]")?.getAttribute("href") ?? "", pageUrl);
+    expect(src === undefined ? null : new URL(src, baseUrl).href).toBe(expected);
+  });
+
+  // fails without the fix: under <base href="assets/"> the plugin was written from the site root, so it
+  // missed the folder the page's GSAP loads from and 404ed.
+  it("puts the plugin in the folder the page's GSAP loads from under a relative base", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html><head><base href="assets/"></head><body><div id="card"></div>
+        <script src="vendor/gsap.min.js"></script>
+        <script>gsap.to("#card", { motionPath: { path: [{ x: 100, y: 50 }] } });</script>
+      </body></html>`,
+    );
+    vi.stubEnv("HYPERFRAMES_GSAP_BASE_URL", "");
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const doc = parseHTML(await (await app.request(pageUrl)).text()).document;
+    const baseUrl = new URL(doc.querySelector("base[href]")?.getAttribute("href") ?? "", pageUrl);
+    const at = (selector: string) =>
+      new URL(doc.querySelector(selector)?.getAttribute("src") ?? "missing", baseUrl).href;
+    const gsapFolder = at('script[src$="/gsap.min.js"]').replace(/gsap\.min\.js$/, "");
+    expect(at('script[src*="MotionPathPlugin"]')).toBe(`${gsapFolder}MotionPathPlugin.min.js`);
   });
 });

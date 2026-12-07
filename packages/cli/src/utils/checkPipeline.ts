@@ -1,7 +1,12 @@
+import { terminalLines } from "@hyperframes/core";
+import { DEFAULT_CONFIG } from "@hyperframes/engine";
 import { BrowserCleanupError, onStopSignal } from "../browser/launch.js";
 import type { CheckProgress } from "./checkProgress.js";
 import {
+  CheckBudgetError,
   CheckDeadline,
+  CheckCopiesUnfinishedError,
+  CheckChromeStartError,
   CheckDeadlineError,
   CheckStoppedError,
   idleWindow,
@@ -13,22 +18,26 @@ import {
   finishCheckSnapshots,
 } from "./checkSnapshotDirectory.js";
 import { findingAtRoot, findingElementKey, groupSampledFindings } from "./checkFindings.js";
+import { safeZoneEdgesCrossed, safeZoneLabel, safeZonesFor, type SafeZone } from "./safeZones.js";
 import {
+  MAX_CONTRAST_TIMES,
   MAX_FINDING_FRAME_TIMES,
   selectFindingFrames,
   withFindingFrameFields,
   findingFrameRequests,
 } from "./checkFindingFrames.js";
 export { selectFindingFrames } from "./checkFindingFrames.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import { join, relative } from "node:path";
+import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { trackCheckReport, trackCommandFailure } from "../telemetry/events.js";
 import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
 import type { ProjectDir } from "./project.js";
-import { lintProject, shouldBlockRender, type ProjectLintResult } from "./lintProject.js";
+import { lintProject, type ProjectLintResult } from "./lintProject.js";
+import { unmountedNotice } from "@hyperframes/lint";
 import {
   buildLayoutSampleTimes,
   buildTransitionSampleTimes,
@@ -36,6 +45,7 @@ import {
   CONTENT_OVERLAP_HELD_ERROR_MS,
   longestContiguousRunMs,
   dedupeLayoutIssues,
+  isGuidanceIssue,
   limitLayoutIssues,
   mergeSampleTimes,
   type LayoutIssue,
@@ -51,8 +61,9 @@ import {
   type MotionFrame,
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
-import { auditCraft } from "./craftAudit.js";
-import { inspectHdrAutoPromotion } from "./hdrPromotion.js";
+import type { StageProbe } from "./blankSpan.js";
+import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
+import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import {
@@ -61,9 +72,11 @@ import {
   suggestCompliantForegroundColor,
   type Rgb,
 } from "../commands/contrast-bg.js";
+import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
 import type {
   AnchoredLayoutIssue,
+  CheckAnchor,
   CheckAnnotationBox,
   CheckAuditDriver,
   CheckBbox,
@@ -79,16 +92,19 @@ import type {
   CheckReport,
   CheckScreenshot,
   CheckSection,
+  ComponentFinding,
   ContrastAuditEntry,
   CraftFinding,
   CraftFrame,
   CraftResult,
+  FaceCheck,
   GeometryCandidateRequest,
   MotionSpecResolution,
   OffPivotFrame,
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  TextOverVideoCandidate,
 } from "./checkTypes.js";
 
 export type {
@@ -110,6 +126,7 @@ export type {
 const MOTION_FPS = 20;
 const MOTION_MAX_SAMPLES = 300;
 const ZERO_BBOX: CheckBbox = { x: 0, y: 0, width: 0, height: 0 };
+const FILM_SELECTOR = "[data-composition-id]";
 // Ignore normal in/out slide travel; only substantive frame breaches are actionable.
 const FRAME_BREACH_FLOOR_PX = 120;
 const FRAME_BREACH_FLOOR_FRACTION = 0.06;
@@ -120,7 +137,7 @@ export const DEFAULT_CHECK_OPTIONS: CheckOptions = {
   maxIssues: 80,
   collapseStatic: true,
   tolerance: 2,
-  timeout: 10_000,
+  timeout: DEFAULT_CONFIG.playerReadyTimeout,
   contrast: true,
   strict: false,
   snapshots: false,
@@ -129,9 +146,9 @@ export const DEFAULT_CHECK_OPTIONS: CheckOptions = {
 
 /** Pick at most five evenly-strided points from the already-merged layout grid. */
 export function selectContrastTimes(grid: number[]): number[] {
-  if (grid.length <= 5) return [...grid];
-  return Array.from({ length: 5 }, (_, index) => {
-    const selected = Math.floor((index * (grid.length - 1)) / 4);
+  if (grid.length <= MAX_CONTRAST_TIMES) return [...grid];
+  return Array.from({ length: MAX_CONTRAST_TIMES }, (_, index) => {
+    const selected = Math.floor((index * (grid.length - 1)) / (MAX_CONTRAST_TIMES - 1));
     return grid[selected] ?? grid[0] ?? 0;
   });
 }
@@ -292,6 +309,7 @@ interface GridSamples {
   layoutIssues: AnchoredLayoutIssue[];
   motionFrames: MotionFrame[];
   contrastEntries: ContrastAuditEntry[];
+  contrastCandidates: CheckAnchor[];
   screenshots: CheckScreenshot[];
   contrastMs: number;
   gridMs: number;
@@ -306,6 +324,10 @@ interface GridSamples {
    * material-point geometry + dial hub per layout sample; flattened by selector
    * to detect off_pivot_rotation. */
   indicatorFrames: OffPivotFrame[];
+  /** Text painted in front of a video at each layout sample; faces are looked for after the run. */
+  textOverVideo: TextOverVideoCandidate[];
+  /** No page that sampled could report text over video. */
+  textOverVideoUnavailable: boolean;
   craftFrames: CraftFrame[];
 }
 
@@ -313,13 +335,15 @@ function geometryRequest(
   time: number,
   grid: SampleGrid,
   options: CheckOptions,
+  sets: SampleSets,
 ): GeometryCandidateRequest | null {
   const text = grid.captionSamples.includes(time);
   const media = grid.frameSamples.includes(time);
-  if (!text && !media) return null;
+  const blocks = sets.safeZones.length > 0 && sets.layout.has(time);
+  if (!text && !media && !blocks) return null;
   const configuredTolerance = options.frameCheck?.tol;
   const tolerance = typeof configuredTolerance === "number" ? configuredTolerance : 2;
-  return { text, media, tolerance };
+  return { text, media, blocks, tolerance };
 }
 
 function candidateIsSized(candidate: CheckGeometryCandidate, canvas: Canvas): boolean {
@@ -381,6 +405,35 @@ function captionFinding(
   };
 }
 
+function safeZoneFinding(
+  candidate: CheckGeometryCandidate,
+  zones: SafeZone[],
+  canvas: Canvas,
+  time: number,
+): AnchoredLayoutIssue | null {
+  if (candidate.kind !== "block" || candidate.rect.width < 4 || candidate.rect.height < 4) {
+    return null;
+  }
+  // Backstop for mocks/non-browser sources; the browser already drops opted-out text.
+  if ("data-layout-allow-safe-zone" in candidate.dataAttributes) return null;
+  const crossed = zones.flatMap((zone) => {
+    const edges = safeZoneEdgesCrossed(candidate.rect, canvas, zone);
+    if (edges.length === 0) return [];
+    return [`${safeZoneLabel(zone)} (${edges.join(" and ")} edge${edges.length > 1 ? "s" : ""})`];
+  });
+  if (crossed.length === 0) return null;
+  const text = candidate.text.slice(0, 48);
+  return {
+    ...geometryIssueAnchor(candidate, time),
+    code: "outside_safe_zone",
+    severity: "warning",
+    text,
+    message: `<${candidate.tag}> "${text}" is outside the safe area: ${crossed.join(", ")}.`,
+    fixHint:
+      "Move the text inside the safe area, or mark text meant to sit there with data-layout-allow-safe-zone.",
+  };
+}
+
 function maxOverflow(candidate: CheckGeometryCandidate): number {
   if (!candidate.overflow) return 0;
   return Math.max(
@@ -431,24 +484,20 @@ async function collectGeometryAt(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
+  sets: SampleSets,
   canvas: Canvas,
   time: number,
 ): Promise<AnchoredLayoutIssue[]> {
-  const request = geometryRequest(time, grid, options);
+  const request = geometryRequest(time, grid, options, sets);
   if (!request) return [];
   const candidates = await driver.collectGeometryCandidates(time, request);
-  const issues: AnchoredLayoutIssue[] = [];
-  for (const candidate of candidates) {
-    if (request.text) {
-      const finding = captionFinding(candidate, options, canvas, time);
-      if (finding) issues.push(finding);
-    }
-    if (request.media) {
-      const finding = frameFinding(candidate, options, canvas, time);
-      if (finding) issues.push(finding);
-    }
-  }
-  return issues;
+  return candidates
+    .flatMap((candidate) => [
+      request.blocks ? safeZoneFinding(candidate, sets.safeZones, canvas, time) : null,
+      request.text ? captionFinding(candidate, options, canvas, time) : null,
+      request.media ? frameFinding(candidate, options, canvas, time) : null,
+    ])
+    .filter((finding): finding is AnchoredLayoutIssue => finding !== null);
 }
 
 function emptyGridSamples(): GridSamples {
@@ -456,6 +505,7 @@ function emptyGridSamples(): GridSamples {
     layoutIssues: [],
     motionFrames: [],
     contrastEntries: [],
+    contrastCandidates: [],
     screenshots: [],
     contrastMs: 0,
     gridMs: 0,
@@ -464,6 +514,8 @@ function emptyGridSamples(): GridSamples {
     layoutStateSignatures: [],
     rotationSamples: [],
     indicatorFrames: [],
+    textOverVideo: [],
+    textOverVideoUnavailable: false,
     craftFrames: [],
   };
 }
@@ -472,12 +524,15 @@ function appendGridSamples(into: GridSamples, from: GridSamples): void {
   into.layoutIssues.push(...from.layoutIssues);
   into.motionFrames.push(...from.motionFrames);
   into.contrastEntries.push(...from.contrastEntries);
+  into.contrastCandidates.push(...from.contrastCandidates);
   into.screenshots.push(...from.screenshots);
   // Summed over pages, so with a helper it can exceed the wall time.
   into.contrastMs += from.contrastMs;
   into.layoutStateSignatures.push(...from.layoutStateSignatures);
   into.rotationSamples.push(...from.rotationSamples);
   into.indicatorFrames.push(...from.indicatorFrames);
+  into.textOverVideo.push(...from.textOverVideo);
+  into.textOverVideoUnavailable ||= from.textOverVideoUnavailable;
   into.craftFrames.push(...from.craftFrames);
 }
 
@@ -486,6 +541,8 @@ interface SampleSets {
   motion: Set<number>;
   contrast: Set<number>;
   canvas: Canvas | null;
+  /** Platforms to judge text against; empty unless the frame is 9:16. */
+  safeZones: SafeZone[];
 }
 
 async function collectSampleAt(
@@ -513,9 +570,12 @@ async function collectSampleAt(
     });
     collected.rotationSamples.push(...(await driver.collectRotationSample(time)));
     collected.indicatorFrames.push(await driver.collectOffPivotRotationSample(time));
+    if (driver.collectTextOverVideo) {
+      collected.textOverVideo.push(...(await driver.collectTextOverVideo(time)));
+    } else collected.textOverVideoUnavailable = true;
   }
   if (sets.canvas) {
-    const geometryIssues = await collectGeometryAt(driver, options, grid, sets.canvas, time);
+    const geometryIssues = await collectGeometryAt(driver, options, grid, sets, sets.canvas, time);
     collected.layoutIssues.push(...geometryIssues);
     issuesAtTime.push(...geometryIssues);
   }
@@ -527,6 +587,25 @@ async function collectSampleAt(
   if (sets.contrast.has(time))
     await collectContrastAt(driver, options, time, issuesAtTime, collected);
   return collected;
+}
+
+async function buildSampleSets(
+  driver: CheckAuditDriver,
+  options: CheckOptions,
+  grid: SampleGrid,
+  motion: MotionPlan,
+): Promise<SampleSets> {
+  const safeZones = options.safeZones ?? [];
+  const geometryEnabled =
+    grid.captionSamples.length > 0 || grid.frameSamples.length > 0 || safeZones.length > 0;
+  const canvas = geometryEnabled ? await driver.getCanvas() : null;
+  return {
+    layout: new Set(grid.layoutSamples),
+    motion: new Set(motion.times),
+    contrast: new Set(grid.contrastSamples),
+    canvas,
+    safeZones: canvas ? safeZonesFor(safeZones, canvas) : [],
+  };
 }
 
 // Frames are a function of time, so a helper page that is ready takes the next unclaimed sample
@@ -541,13 +620,7 @@ async function collectGridSamples(
   report: CheckProgress,
   keep: (read: () => Partial<CheckBrowserResult>) => void,
 ): Promise<GridSamples> {
-  const geometryEnabled = grid.captionSamples.length > 0 || grid.frameSamples.length > 0;
-  const sets: SampleSets = {
-    layout: new Set(grid.layoutSamples),
-    motion: new Set(motion.times),
-    contrast: new Set(grid.contrastSamples),
-    canvas: geometryEnabled ? await driver.getCanvas() : null,
-  };
+  const sets = await buildSampleSets(driver, options, grid, motion);
   const gridStart = performance.now();
   const times = mergeSampleTimes(grid.layoutSamples, motion.times);
   const pending = times.map((_, index) => index);
@@ -559,17 +632,29 @@ async function collectGridSamples(
     return {
       layoutIssues: so.layoutIssues,
       contrastFindings: contrast.findings,
+      contrastCandidates: so.contrastCandidates,
       contrastChecked: so.contrastEntries.length,
       contrastPassed: contrast.passed,
     };
   });
   let finished = 0;
+  let firstPageDone = false;
+  const onHelper = new Map<CheckAuditDriver, number>();
   const work = async (worker: CheckAuditDriver, taken: number[] = []) => {
-    for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
+    // A helper still sampling after the first page moved on no longer speaks for the check's progress.
+    const counts = () => worker === driver || !firstPageDone;
+    const next = () => (counts() ? pending.shift() : undefined);
+    for (let index = next(); index !== undefined; index = next()) {
       taken.push(index);
       const time = times[index] ?? 0;
-      enter("samples", `layout sample at ${time}s`);
-      perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+      if (worker !== driver) onHelper.set(worker, index);
+      if (counts()) enter("samples", `layout sample at ${time}s`);
+      try {
+        perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+      } finally {
+        onHelper.delete(worker);
+      }
+      if (!counts()) continue;
       enter("samples");
       report("samples", ++finished, times.length);
     }
@@ -582,21 +667,22 @@ async function collectGridSamples(
       await work(helper, taken);
       helper.markSamples?.("end");
     } catch {
+      // Once the first page has taken over, the samples this helper finished stand.
+      if (firstPageDone) return;
       helper.markSamples?.("drop");
       for (const index of taken) delete perTime[index];
       pending.push(...taken);
     }
   };
-  let firstPageDone = false;
-  const running: Promise<void>[] = [];
   void helpers.then((ready) => {
-    for (const helper of ready) if (!firstPageDone) running.push(helpWith(helper));
+    for (const helper of ready) if (!firstPageDone) void helpWith(helper);
   });
   driver.markSamples?.("start");
   await work(driver);
-  // A helper still opening is never waited for; one mid-sample may yet hand samples back.
+  // No helper is waited for: one still opening is dropped, and the first page takes the sample a helper is on,
+  // since a helper's seek can wait for good on a video request that never completes.
   firstPageDone = true;
-  await Promise.all(running);
+  pending.push(...onHelper.values());
   await work(driver);
   driver.markSamples?.("end");
   const collected = emptyGridSamples();
@@ -617,7 +703,9 @@ async function collectGridSamples(
 }
 
 function craftEnabled(driver: CheckAuditDriver, options: CheckOptions): boolean {
-  return !options.range && typeof driver.collectCraftFrame === "function";
+  return (
+    options.craft !== false && !options.range && typeof driver.collectCraftFrame === "function"
+  );
 }
 
 async function collectContrastAt(
@@ -636,7 +724,9 @@ async function collectContrastAt(
       : await driver.collectContrast(time);
   collected.contrastMs += Date.now() - contrastStart;
   collected.contrastEntries.push(...capture.entries);
-  if (capture.pngBase64) collected.screenshots.push({ time, pngBase64: capture.pngBase64 });
+  collected.contrastCandidates.push(...(capture.candidates ?? capture.entries));
+  const { pngBase64, plainBase64 } = capture;
+  if (pngBase64) collected.screenshots.push({ time, pngBase64, plainBase64 });
 }
 
 // Dense grid catches mid-motion text collisions the sparse layout grid seeks past; text-only overlap collection is cheap enough to afford it.
@@ -757,12 +847,18 @@ async function collectMotionOverlapSamples(
     const craftStart = performance.now();
     // The render's last frame lands before the duration, where the runtime has already unmounted clips.
     const craftTimes = buildCraftSampleTimes(grid.duration).filter((time) => time < grid.duration);
-    for (const [index, time] of craftTimes.entries()) {
+    const last = craftTimes.length - 1;
+    for (let index = 0, sampled = 1; index <= last; sampled += 1) {
+      const time = craftTimes[index]!;
       progress(`craft frame at ${time}s`);
       await driver.seekGeometry(time, { draws: true });
       collected.craftFrames.push(...(await collectCraftFrame(driver, time)));
       progress();
       report("craft", index + 1, craftTimes.length);
+      index =
+        index === last
+          ? last + 1
+          : Math.min(last, index + craftStride(craftStart, sampled, last - index));
     }
     collected.craftMs = Math.round(performance.now() - craftStart);
   }
@@ -784,6 +880,15 @@ async function collectMotionOverlapSamples(
 // Craft times how long a line shows, so it keeps 8 fps past the overlap pass's ceiling, up to ~75 s.
 const CRAFT_SAMPLE_FPS = 8;
 const CRAFT_MAX_SAMPLES = 600;
+const CRAFT_BUDGET_MS = 90_000;
+const CRAFT_MAX_STRIDE = 12;
+
+function craftStride(startedAt: number, sampled: number, remaining: number): number {
+  const spent = performance.now() - startedAt;
+  const left = CRAFT_BUDGET_MS - spent;
+  const wanted = left <= 0 ? remaining : Math.ceil(((spent / sampled) * remaining) / left);
+  return Math.min(CRAFT_MAX_STRIDE, Math.max(1, wanted));
+}
 
 function buildCraftSampleTimes(duration: number): number[] {
   if (!Number.isFinite(duration) || duration <= 0) return [];
@@ -818,21 +923,17 @@ const ZERO_LAYOUT_RECT: LayoutRect = {
  * same visible-state fingerprint (see motion-signature.browser.js), the seek
  * never actually advanced the composition's timeline — every other green
  * verdict from this run is meaningless, not just a missed defect. Skips
- * short (<3s) compositions, single-sample runs (nothing to compare), and
- * runs where a `motion_frozen` finding already reported the same underlying
- * symptom (no double-reporting the one thing that's wrong). A frame that never
+ * short (<3s) compositions and single-sample runs (nothing to compare). A frame that never
  * changes is an error only when an animation it can see is stuck and never finished.
  */
 function detectSweepStatic(
   duration: number,
   samples: { signature: string; clock: SeekClock[] }[],
-  motionIssues: AnchoredLayoutIssue[],
   hasNoTimelineDeclaration: boolean,
 ): AnchoredLayoutIssue[] {
   if (hasNoTimelineDeclaration) return [];
   if (duration < SWEEP_STATIC_MIN_DURATION_SEC) return [];
   if (samples.length < 2) return [];
-  if (motionIssues.some((issue) => issue.code === "motion_frozen")) return [];
   const signatures = samples.map((sample) => sample.signature);
   if (allSame(signatures))
     return [sweepStaticIssue(anAnimationIsStuck(samples) ? "error" : "still")];
@@ -841,15 +942,18 @@ function detectSweepStatic(
 }
 
 // The signature reads DOM channels, which miss paint such as SVG mask and clip contents, stroke dashes and
-// canvas or WebGL pixels. Before calling a sweep still, the rendered frames get the last word. A change counts
+// canvas or WebGL pixels, so frames get the last word, every one taken before any is compared. A change counts
 // only if the first time still renders its first frame: wall-clock paint (an unregistered rAF loop) is no seek.
 async function framesMoved(driver: CheckAuditDriver, times: number[]): Promise<boolean> {
   const [firstTime, ...rest] = times;
-  if (firstTime === undefined) return false;
+  if (firstTime === undefined || rest.length === 0) return false;
   const first = await frameAt(driver, firstTime);
-  for (const time of rest) {
-    if (!(await driver.framesDiffer(first, await frameAt(driver, time)))) continue;
-    return !(await driver.framesDiffer(first, await frameAt(driver, firstTime)));
+  const later: string[] = [];
+  for (const time of rest) later.push(await frameAt(driver, time));
+  const firstAgain = await frameAt(driver, firstTime);
+  for (const frame of later) {
+    if (await driver.framesDiffer(first, frame))
+      return !(await driver.framesDiffer(first, firstAgain));
   }
   return false;
 }
@@ -952,7 +1056,7 @@ function sweepStaticIssue(kind: keyof typeof SWEEP_STATIC_MESSAGES): AnchoredLay
     code: "sweep_static",
     severity: kind === "error" ? "error" : "warning",
     time: 0,
-    selector: "[data-composition-id]",
+    selector: FILM_SELECTOR,
     dataAttributes: {},
     sourceFile: "index.html",
     bbox: ZERO_BBOX,
@@ -1501,8 +1605,102 @@ function wholeCompositionKeepsMoving(assertions: MotionAssertion[]): boolean {
   );
 }
 
+async function craftFilmFacts(
+  driver: CheckAuditDriver,
+): Promise<Pick<CraftAuditInput, "soundSources" | "blankAllowed">> {
+  if (!driver.collectCraftFilm) return { soundSources: null, blankAllowed: true };
+  const { soundSources, blankAllowed } = await driver.collectCraftFilm();
+  return { soundSources, blankAllowed };
+}
+
+function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
+  const { stageIsEmpty } = driver;
+  if (!stageIsEmpty) return undefined;
+  return async (time) => {
+    await driver.seek(time, true);
+    return stageIsEmpty(() => driver.captureFrame());
+  };
+}
+
 function disabledCraft(): CraftResult {
   return { enabled: false, step: 0, samples: 0, findings: [] };
+}
+
+/** The analysis re-seeks and re-captures frames on its own; each call it makes restarts the idle window. */
+export function reportingProgress<T extends object>(
+  driver: T,
+  enter: (phase: CheckPhase, detail?: string) => void,
+): T {
+  return new Proxy(driver, {
+    get(target, name) {
+      const member = Reflect.get(target, name);
+      if (typeof member !== "function") return member;
+      return (...args: unknown[]) => {
+        enter("analysis", String(name));
+        return member.apply(target, args);
+      };
+    },
+  });
+}
+
+async function textOverFace(
+  collected: GridSamples,
+  onFile: () => void,
+  stop?: AbortSignal,
+): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  if (collected.textOverVideoUnavailable) {
+    return {
+      issues: [],
+      faceCheck: { ran: false, reason: "this check driver does not report text over video" },
+    };
+  }
+  if (collected.textOverVideo.length === 0) {
+    return { issues: [], faceCheck: { ran: true, candidates: 0, faces: 0 } };
+  }
+  const { findTextOverFace } = await import("./textOverFace.js");
+  return findTextOverFace(collected.textOverVideo, undefined, onFile, stop);
+}
+
+/** The anchored issue for each of `issues`, taken from `anchored`, which resolved the selectors of `sampled`. */
+function reanchored(
+  issues: LayoutIssue[],
+  sampled: LayoutIssue[],
+  anchored: AnchoredLayoutIssue[],
+): AnchoredLayoutIssue[] {
+  if (issues === sampled) return anchored;
+  const bySelector = new Map(sampled.map((issue, index) => [issue.selector, anchored[index]]));
+  return issues.flatMap((issue) => {
+    const anchor = bySelector.get(issue.selector);
+    if (!anchor) return [];
+    const { selector, dataAttributes, sourceFile } = anchor;
+    return [{ ...issue, selector, dataAttributes, sourceFile, bbox: rectToBbox(issue.rect) }];
+  });
+}
+
+function componentKey({ selector, containerSelector }: ComponentFinding): string {
+  return JSON.stringify([selector, containerSelector]);
+}
+
+/**
+ * Says of each of `anchors` whether it lies in a component. The page is asked about each distinct target of `sampled`,
+ * all known before any frame was judged, once; a film-wide one lies in every component, so it is not asked about it.
+ */
+async function matchToComponents(
+  driver: CheckAuditDriver,
+  components: string[],
+  sampled: ComponentFinding[],
+  anchors: CheckAnchor[],
+): Promise<void> {
+  if (!driver.matchComponents)
+    throw new Error("Component filtering unavailable in this check driver");
+  const targets = new Map<string, ComponentFinding>();
+  for (const { selector, containerSelector } of sampled) {
+    if (selector === FILM_SELECTOR) continue;
+    targets.set(componentKey({ selector, containerSelector }), { selector, containerSelector });
+  }
+  const matches = await driver.matchComponents(components, [...targets.values()]);
+  const matchOf = new Map([...targets.keys()].map((key, index) => [key, matches[index]]));
+  for (const anchor of anchors) anchor.componentMatch = matchOf.get(componentKey(anchor)) ?? true;
 }
 
 export async function runAuditGrid(
@@ -1513,6 +1711,7 @@ export async function runAuditGrid(
   enter: (phase: CheckPhase, detail?: string) => void = () => {},
   report: CheckProgress = () => {},
   keep: (read: () => Partial<CheckBrowserResult>) => void = () => {},
+  stop?: AbortSignal,
 ): Promise<CheckBrowserResult> {
   enter("samples");
   await driver.initialize(options.contrast);
@@ -1536,75 +1735,95 @@ export async function runAuditGrid(
   const seekLoopMs = Date.now() - seekLoopStart;
 
   report("analyze", 0, 3);
+  enter("analysis");
+  const analysing = reportingProgress(driver, enter);
   let motionIssues = plan.preflightIssues;
+  let sampledMotionIssues = motionIssues;
   if (motion.kind === "valid" && plan.assertions.length > 0 && collected.motionFrames.length > 0) {
-    const canvas = await driver.getCanvas();
-    let evaluated = evaluateMotion(collected.motionFrames, plan.assertions, canvas, grid.duration);
-    if (evaluated.some((issue) => issue.code === "motion_frozen")) {
-      const frames = await withFrameMotion(driver, collected.motionFrames, plan.assertions);
+    const canvas = await analysing.getCanvas();
+    const sampled = evaluateMotion(collected.motionFrames, plan.assertions, canvas, grid.duration);
+    let evaluated = sampled;
+    if (sampled.some((issue) => issue.code === "motion_frozen")) {
+      const frames = await withFrameMotion(analysing, collected.motionFrames, plan.assertions);
       evaluated = evaluateMotion(frames, plan.assertions, canvas, grid.duration);
     }
-    motionIssues = [...motionIssues, ...(await driver.anchorMotionIssues(evaluated))];
+    // Frames only take findings away from what the page sampled, so its anchors cover every one that is left.
+    const anchored = await analysing.anchorMotionIssues(sampled);
+    sampledMotionIssues = [...motionIssues, ...anchored];
+    motionIssues = [...motionIssues, ...reanchored(evaluated, sampled, anchored)];
   }
   report("analyze", 1, 3);
   const userPicked = new Set(grid.userPickedSamples);
-  const noTimeline = await driver.hasNoTimelineDeclaration();
+  const noTimeline = await analysing.hasNoTimelineDeclaration();
   const sweepSamples = collected.layoutStateSignatures.filter(
     (sample) => !userPicked.has(sample.time),
   );
   const sweepVerdict = options.range
     ? []
-    : detectSweepStatic(grid.duration, sweepSamples, motionIssues, noTimeline);
-  const sweepFindings =
+    : detectSweepStatic(grid.duration, sweepSamples, noTimeline);
+  const sweepMoved =
     sweepVerdict.length > 0 &&
     (await framesMoved(
-      driver,
+      analysing,
       sweepSamples.map((sample) => sample.time),
-    ))
-      ? []
-      : sweepVerdict;
+    ));
+  // motion_frozen already reports the same symptom.
+  const sweepFindings =
+    sweepMoved || motionIssues.some((issue) => issue.code === "motion_frozen") ? [] : sweepVerdict;
   const rotationFindings = detectRotationPivotDrift(
     collected.rotationSamples,
-    await driver.getCanvas(),
+    await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
+  const overFace = await textOverFace(collected, () => enter("analysis", "faces under text"), stop);
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
-  const craft = craftEnabled(driver, options)
+  const craft = craftEnabled(analysing, options)
     ? await auditCraft(
         {
           frames: collected.craftFrames,
           duration: grid.duration,
-          canvas: await driver.getCanvas(),
-          soundSources: driver.collectCraftFilm
-            ? (await driver.collectCraftFilm()).soundSources
-            : null,
+          canvas: await analysing.getCanvas(),
+          ...(await craftFilmFacts(analysing)),
           stillnessJudgedElsewhere:
             noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
         },
         async (time) => {
-          await driver.seekGeometry(time, { draws: true });
-          if (!driver.collectCraftFrame) throw new Error("craft sampling unavailable");
-          return driver.collectCraftFrame(time);
+          await analysing.seekGeometry(time, { draws: true });
+          if (!analysing.collectCraftFrame) throw new Error("craft sampling unavailable");
+          return analysing.collectCraftFrame(time);
         },
+        stageProbe(analysing),
       )
     : disabledCraft();
   if (options.components?.length) {
-    if (!driver.matchComponents)
-      throw new Error("Component filtering unavailable in this check driver");
-    const findings = [
-      ...collected.layoutIssues,
-      ...sweepFindings,
-      ...rotationFindings,
-      ...offPivotFindings,
-      ...motionIssues,
-      ...contrast.findings,
-      ...craft.findings,
-    ];
-    const matches = await driver.matchComponents(options.components, findings);
-    findings.forEach((finding, i) => {
-      finding.componentMatch = matches[i];
-    });
+    await matchToComponents(
+      driver,
+      options.components,
+      [
+        ...collected.layoutIssues,
+        ...rotationFindings,
+        ...offPivotFindings,
+        ...collected.textOverVideo.map(({ selector, video }) => ({
+          selector,
+          containerSelector: video.selector,
+        })),
+        ...sampledMotionIssues,
+        ...collected.contrastCandidates,
+        ...craft.findings,
+      ],
+      [
+        ...collected.layoutIssues,
+        ...sweepFindings,
+        ...rotationFindings,
+        ...offPivotFindings,
+        ...overFace.issues,
+        ...motionIssues,
+        ...contrast.findings,
+        ...collected.contrastCandidates,
+        ...craft.findings,
+      ],
+    );
   }
   return {
     duration: grid.duration,
@@ -1617,11 +1836,14 @@ export async function runAuditGrid(
       ...sweepFindings,
       ...rotationFindings,
       ...offPivotFindings,
+      ...overFace.issues,
     ],
+    faceCheck: overFace.faceCheck,
     motionIssues,
     motionSampleCount: collected.motionFrames.length,
     contrastSamples: grid.contrastSamples,
     contrastFindings: contrast.findings,
+    contrastCandidates: collected.contrastCandidates,
     contrastChecked: collected.contrastEntries.length,
     contrastPassed: contrast.passed,
     craft,
@@ -1639,6 +1861,12 @@ export async function runAuditGrid(
   };
 }
 
+export const leavesNothingToLoad = (finding: { code: string; severity: string }): boolean =>
+  finding.severity === "error" && finding.code === "root_missing_composition_id";
+
+const compositionCannotLoad = (lintResult: ProjectLintResult): boolean =>
+  lintResult.results[0]?.result.findings.some(leavesNothingToLoad) ?? false;
+
 export async function runCheckPipeline(
   project: ProjectDir,
   options: CheckOptions,
@@ -1650,7 +1878,11 @@ export async function runCheckPipeline(
     let lintResult: ProjectLintResult;
     const lintStartedAt = Date.now();
     try {
-      lintResult = await dependencies.lintProject(project.dir);
+      lintResult = await dependencies.lintProject(project.dir, {
+        includeUnmounted: options.includeUnmounted === true,
+      });
+      const unmounted = lintResult.unmountedCompositions?.length ?? 0;
+      if (unmounted > 0) console.error(`[hyperframes] check: ${unmountedNotice(unmounted)}`);
     } catch (error) {
       // The linter itself crashed (unreadable file, internal error) — distinct
       // from lint findings; a runtime-failure code would send the agent hunting
@@ -1665,7 +1897,7 @@ export async function runCheckPipeline(
 
     const lint = buildLintSection(lintResult);
     const { hdr, audio } = await inspectProjectMedia(project, dependencies);
-    if (shouldBlockRender(true, false, lintResult.totalErrors, lintResult.totalWarnings)) {
+    if (compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
         lint,
@@ -1673,8 +1905,7 @@ export async function runCheckPipeline(
         { kind: "none" },
         [],
         [],
-        hdr.autoPromotion,
-        hdr.inspection,
+        hdr,
         await audio,
       );
     }
@@ -1692,7 +1923,7 @@ export async function runCheckPipeline(
           ]
         : [];
 
-    const deadline = new CheckDeadline(idleWindow(options.timeout));
+    const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
     let outcome: { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
     try {
@@ -1704,7 +1935,8 @@ export async function runCheckPipeline(
         );
       } catch (error) {
         const found = deadline.partialResult();
-        browser = { ...emptyBrowserResult(), ...found, skipped: Object.keys(found).length === 0 };
+        const ran = Object.keys(found).filter((key) => key !== "mediaCopies");
+        browser = { ...emptyBrowserResult(), ...found, skipped: ran.length === 0 };
         browser.runtimeFindings = [...browser.runtimeFindings, runtimeFailure(error)];
       }
 
@@ -1718,8 +1950,7 @@ export async function runCheckPipeline(
         motion,
         specFindings,
         snapshotFiles,
-        hdr.autoPromotion,
-        hdr.inspection,
+        hdr,
         await audio,
       );
       outcome = {
@@ -1729,8 +1960,16 @@ export async function runCheckPipeline(
           project,
           options,
           options.snapshots
-            ? await withFindingCrops(dependencies, project, options, report, deadline)
+            ? await withFindingCrops(
+                dependencies,
+                project,
+                options,
+                report,
+                browser.screenshots,
+                deadline,
+              )
             : report,
+          browser.contrastCandidates.filter((anchor) => anchor.componentMatch !== false),
           deadline,
         ),
       };
@@ -1794,10 +2033,16 @@ async function withFindingCrops(
   project: ProjectDir,
   options: CheckOptions,
   report: CheckReport,
+  screenshots: CheckScreenshot[],
   deadline: CheckDeadline,
 ): Promise<CheckReport> {
-  const cropRequests = selectFindingCropRequests(report);
-  if (cropRequests.length === 0) return report;
+  const frames = new Map(screenshots.map((shot) => [shot.time, shot.plainBase64]));
+  const cropRequests = selectFindingCropRequests(report).flatMap((request) => {
+    if (!request.fromOverview) return [request];
+    const frame = frames.get(request.time);
+    return frame ? [{ ...request, frame }] : [];
+  });
+  if (cropRequests.length === 0 || deadline.signal.aborted) return report;
   try {
     deadline.enter("crops");
     const findingFiles = await deadline.run(() =>
@@ -1805,13 +2050,13 @@ async function withFindingCrops(
     );
     return { ...report, snapshots: { ...report.snapshots, findingFiles } };
   } catch (error) {
-    if (error instanceof CheckDeadlineError) {
+    if (isCheckExpiry(error)) {
       const finding = runtimeFailure(error);
       return { ...report, ok: false, runtime: section([...report.runtime.findings, finding]) };
     }
     // Still non-gating, but observable: rollouts need the crop-failure rate
     // (a second Chrome launch failing/timing out) without failing the run.
-    console.error("   finding crops skipped: " + normalizeErrorMessage(error));
+    console.error("   finding crops skipped: " + terminalLines(normalizeErrorMessage(error)));
     trackCommandFailure("check-finding-crops", error);
     return report;
   }
@@ -1822,10 +2067,11 @@ async function withOptionalFindingFrames(
   project: ProjectDir,
   options: CheckOptions,
   report: CheckReport,
+  contrastCandidates: CheckAnchor[],
   deadline: CheckDeadline,
 ): Promise<CheckReport> {
   if (!options.findingFrames || deadline.signal.aborted) return report;
-  const plan = selectFindingFrames(report);
+  const plan = selectFindingFrames(report, contrastCandidates);
   if (plan.requests.length === 0) return report;
   if (plan.skipped > 0) {
     console.error(
@@ -1835,32 +2081,39 @@ async function withOptionalFindingFrames(
   const capture = dependencies.captureFindingFrames ?? captureFindingFrames;
   try {
     deadline.enter("frames");
-    const requests = findingFrameRequests(report, plan, options.inspect);
+    const requests = findingFrameRequests(report, plan, options.inspect, contrastCandidates);
     const captured = await deadline.run(() => capture(project, options, requests, deadline));
     return withFindingFrameFields(report, plan, captured);
   } catch (error) {
-    if (error instanceof CheckDeadlineError || error instanceof CheckStoppedError) {
+    if (isCheckExpiry(error)) {
       const finding = runtimeFailure(error);
       return { ...report, ok: false, runtime: section([...report.runtime.findings, finding]) };
     }
-    console.error("   finding frames skipped: " + normalizeErrorMessage(error));
+    console.error("   finding frames skipped: " + terminalLines(normalizeErrorMessage(error)));
     trackCommandFailure("check-finding-frames", error);
     return report;
   }
 }
 
+const isCheckExpiry = (error: unknown): boolean =>
+  error instanceof CheckDeadlineError ||
+  error instanceof CheckStoppedError ||
+  error instanceof CheckBudgetError;
+
 const MAX_FINDING_CROPS = 12;
 
 /** Which error findings get a `finding-NN-<code>.png` crop for `check --snapshots`:
  * error severity, a real (non-zero) bbox, capped at 12. Pure and order-preserving
- * so it's directly unit-testable without a browser. */
+ * so it's directly unit-testable without a browser. Contrast comes last, so what
+ * its pixels showed never takes another finding's place under the cap. */
 export function selectFindingCropRequests(report: CheckReport): CheckFindingCropRequest[] {
   const candidates: CheckFinding[] = [
     ...report.layout.findings,
     ...report.motion.findings,
-    ...report.contrast.findings,
     ...report.runtime.findings,
+    ...report.contrast.findings,
   ];
+  const fromOverview = new Set<CheckFinding>(report.contrast.findings);
   const requests: CheckFindingCropRequest[] = [];
   for (const finding of candidates) {
     if (requests.length >= MAX_FINDING_CROPS) break;
@@ -1869,6 +2122,7 @@ export function selectFindingCropRequests(report: CheckReport): CheckFindingCrop
       filename: findingCropFilename(requests.length, finding.code),
       time: finding.time,
       bbox: finding.bbox,
+      ...(fromOverview.has(finding) ? { fromOverview: true } : {}),
     });
   }
   return requests;
@@ -1893,29 +2147,13 @@ export function checkExitCode(report: CheckReport): 0 | 1 {
 // shape), so it demotes to warning. A failure HELD at 2+ samples for the same
 // element is a real, gating defect. Single-sample sweeps can't distinguish,
 // so they keep full severity.
-function contrastFailureHeld(
-  entries: ContrastAuditEntry[],
-): (entry: ContrastAuditEntry) => boolean {
-  const sampledTimes = new Set(entries.map((entry) => entry.time)).size;
-  const failureSamples = new Map<string, Set<number>>();
-  for (const entry of entries) {
-    if (entry.wcagAA) continue;
-    const key = findingElementKey(entry);
-    const times = failureSamples.get(key) ?? new Set<number>();
-    times.add(entry.time);
-    failureSamples.set(key, times);
-  }
-  return (entry) =>
-    sampledTimes < 2 || (failureSamples.get(findingElementKey(entry))?.size ?? 0) >= 2;
-}
-
 function buildContrastResults(entries: ContrastAuditEntry[]): {
   findings: CheckContrastFinding[];
   passed: number;
 } {
   const findings: CheckContrastFinding[] = [];
   let passed = 0;
-  const isHeld = contrastFailureHeld(entries);
+  const isHeld = contrastFailureHeld(entries, findingElementKey);
   for (const entry of entries) {
     if (entry.wcagAA) {
       passed += 1;
@@ -1985,8 +2223,7 @@ function buildReport(
   motion: MotionSpecResolution,
   extraMotionFindings: CheckFinding[],
   snapshotFiles: string[],
-  hdrPromotion: CheckReport["hdr"]["autoPromotion"] = null,
-  hdrInspection: CheckReport["hdr"]["inspection"] = "available",
+  hdr: CheckReport["hdr"] = { autoPromotion: null, inspection: "available" },
   audioFindings: CheckFinding[] = [],
 ): CheckReport {
   const shaping = options.components?.length
@@ -2017,7 +2254,10 @@ function buildReport(
     contrastSection.errorCount +
     craftSection.errorCount;
   // Craft findings are judgment calls a film may break on purpose, so --strict gates defects only.
-  const strictWarningCount = warningCount - craftSection.warningCount;
+  const guidanceWarnings = layout.findings.filter(
+    (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
+  ).length;
+  const strictWarningCount = warningCount - craftSection.warningCount - guidanceWarnings;
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,
@@ -2045,7 +2285,7 @@ function buildReport(
       samples: browser.craft.samples,
     },
     audio: audioSection,
-    hdr: { autoPromotion: hdrPromotion, inspection: hdrInspection },
+    hdr,
     snapshots: {
       enabled: options.snapshots,
       files: snapshotFiles,
@@ -2082,6 +2322,10 @@ function buildReport(
     contrastPoints: browser.contrastChecked,
     ok: report.ok,
     exitCode: checkExitCode(report),
+    stopCode: browser.runtimeFindings
+      .map((finding) => finding.code)
+      .find((code): code is StopCode => (STOP_CODES as readonly string[]).includes(code)),
+    mediaCopies: browser.mediaCopies,
     runId: getRunId(),
   });
   return filterComponentReport(report, options);
@@ -2107,8 +2351,9 @@ function filterComponentReport(report: CheckReport, options: CheckOptions): Chec
       const before = group.findings.length;
       group.findings = group.findings.filter((f) => f.componentMatch !== false);
       report.scope.hiddenFindings += before - group.findings.length;
-      if (group !== report.contrast && group.findings.length > options.maxIssues) {
-        group.findings = group.findings.slice(0, options.maxIssues);
+      const shown = withinCap<CheckFinding>(group.findings, options.maxIssues);
+      if (group !== report.contrast && group.findings.length > shown.length) {
+        Object.assign(group, { findings: shown });
         report.scope.notes.push(
           "Selected findings exceed --max-issues; increase it to see the remainder.",
         );
@@ -2118,6 +2363,8 @@ function filterComponentReport(report: CheckReport, options: CheckOptions): Chec
   }
   return report;
 }
+
+const FACE_CHECK_NOT_REACHED = "the check stopped before looking for faces under text";
 
 function shapeLayoutSection(
   issues: AnchoredLayoutIssue[],
@@ -2134,6 +2381,7 @@ function shapeLayoutSection(
     tolerance: options.tolerance,
     totalIssueCount: shaped.totalIssueCount,
     truncated: shaped.truncated,
+    faceCheck: browser.faceCheck ?? { ran: false, reason: FACE_CHECK_NOT_REACHED },
   };
 }
 
@@ -2157,12 +2405,24 @@ function shapeLayoutFindings(
       heldMs: longestContiguousRunMs(finding.times),
     }));
   }
-  const limited = limitLayoutIssues(grouped, options.maxIssues);
+  const sorted = limitLayoutIssues(grouped, Number.POSITIVE_INFINITY).issues;
+  const shown = withinCap(sorted, Math.max(1, Math.floor(options.maxIssues)));
   return {
-    findings: limited.issues.map(ensureAnchoredLayoutIssue),
-    totalIssueCount: limited.totalIssueCount,
-    truncated: limited.truncated,
+    findings: shown.map(ensureAnchoredLayoutIssue),
+    totalIssueCount: sorted.length,
+    truncated: sorted.length > shown.length,
   };
+}
+
+const FRAME_JUDGED_CODES = new Set(["sweep_static", "motion_frozen"]);
+
+/** The first `max` findings the page reported and the first `max` judged from frames: neither takes the other's place. */
+function withinCap<T extends { code: string }>(findings: T[], max: number): T[] {
+  let reported = 0;
+  let judged = 0;
+  return findings.filter(({ code }) =>
+    FRAME_JUDGED_CODES.has(code) ? judged++ < max : reported++ < max,
+  );
 }
 
 function ensureAnchoredLayoutIssue(issue: LayoutIssue): AnchoredLayoutIssue {
@@ -2199,6 +2459,7 @@ function emptyBrowserResult(): CheckBrowserResult {
     motionSampleCount: 0,
     contrastSamples: [],
     contrastFindings: [],
+    contrastCandidates: [],
     contrastChecked: 0,
     contrastPassed: 0,
     craft: disabledCraft(),
@@ -2216,9 +2477,24 @@ function emptyBrowserResult(): CheckBrowserResult {
   };
 }
 
-function runtimeFailure(error: unknown, code = "check_runtime_failure"): CheckFinding {
+const STOP_CODES = [
+  "media_copies_unfinished",
+  "check_budget_reached",
+  "check_deadline",
+  "check_runtime_failure",
+] as const;
+export type StopCode = (typeof STOP_CODES)[number];
+
+function runtimeFailure(error: unknown, code?: string): CheckFinding {
   return findingAtRoot(
-    code,
+    code ??
+      (error instanceof CheckCopiesUnfinishedError
+        ? "media_copies_unfinished"
+        : error instanceof CheckBudgetError
+          ? "check_budget_reached"
+          : error instanceof CheckDeadlineError || error instanceof CheckChromeStartError
+            ? "check_deadline"
+            : "check_runtime_failure"),
     "error",
     normalizeErrorMessage(error),
     error instanceof CheckDeadlineError ? (error.sourceFile ?? "index.html") : "index.html",
@@ -2299,7 +2575,6 @@ async function writeSnapshot(
   pngBase64: string,
 ): Promise<string> {
   const snapshotDir = checkSnapshotDirectory(projectDir);
-  mkdirSync(snapshotDir, { recursive: true });
   const filename = `frame-${String(index).padStart(2, "0")}-at-${time.toFixed(1)}s.png`;
   const path = join(snapshotDir, filename);
   writeFileSync(path, Buffer.from(pngBase64, "base64"));
@@ -2328,18 +2603,31 @@ async function captureFindingCrops(
 }
 
 /** HDR promotion before the browser starts; audio findings later, overlapping the browser pass. */
-async function inspectProjectMedia(
+function inspectProjectMedia(
+  project: ProjectDir,
+  dependencies: CheckDependencies,
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+  return fromEmptyFolder(() => inspectProjectMediaIn(project, dependencies));
+}
+
+async function inspectProjectMediaIn(
   project: ProjectDir,
   dependencies: CheckDependencies,
 ): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
   const media = (dependencies.collectMedia ?? collectMedia)(project);
   let hdr: CheckReport["hdr"];
   try {
+    const found = await media;
     const promotion = (dependencies.inspectHdrAutoPromotion ?? inspectHdrAutoPromotion)(
       project,
-      await media,
+      found,
     );
-    hdr = { autoPromotion: await promotion, inspection: "available" };
+    const remote = remoteMediaNotInspected(found);
+    hdr = {
+      autoPromotion: await promotion,
+      inspection: "available",
+      ...(remote.length > 0 ? { remoteNotInspected: remote } : {}),
+    };
   } catch {
     hdr = { autoPromotion: null, inspection: "unavailable" };
   }
@@ -2370,7 +2658,7 @@ function audioCheckFailure(project: ProjectDir, error: unknown): CheckFinding[] 
 }
 
 const DEFAULT_DEPENDENCIES: CheckDependencies = {
-  lintProject,
+  lintProject: (projectDir, options) => lintProject(projectDir, undefined, {}, options),
   resolveMotionSpec,
   runBrowserCheck,
   prelaunchBrowser,

@@ -1,11 +1,53 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: async () => ({ "x-api-key": "k" }),
-  resolveCloudBaseUrl: () => "https://api.dev.heygen.com",
+  resolveCloudBaseUrl: () => "https://api.example.test",
+  refreshIfNeeded: async (credential: unknown) => credential,
 }));
+const signIn = vi.hoisted(() => ({
+  source: "file_json",
+  hints: [] as unknown[],
+  stored: [] as unknown[],
+  whileWaiting: undefined as (() => void) | undefined,
+  options: [] as string[],
+}));
+vi.mock("../auth/resolver.js", () => ({
+  resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
+  envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
+}));
+vi.mock("../auth/client.js", () => ({
+  AuthClient: class {
+    getCurrentUser = async () => ({ username: "me0123" });
+  },
+}));
+vi.mock("../auth/oauth.js", () => ({
+  startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
+    signIn.hints.push(opts.workspaceHint);
+    signIn.options = Object.keys(opts);
+    signIn.whileWaiting?.();
+    if (opts.persist !== false) signIn.stored.push("by the flow");
+    return { tokens: { access_token: "own" } };
+  },
+  persistFreshOAuth: async (tokens: unknown) => void signIn.stored.push(tokens),
+}));
+const returnRefused = vi.hoisted(() => vi.fn());
+vi.mock("../telemetry/events.js", () => ({ trackBillingCheckoutReturnRefused: returnRefused }));
 
-const { pageUrl, readPlan } = await import("./plan.js");
+const {
+  addonBlocks,
+  checkoutSkill,
+  cliCheckoutLink,
+  createCheckout,
+  pageUrl,
+  readOffer,
+  readPlan,
+  signInToOwnSpace,
+  stripeCheckoutUrl,
+} = await import("./plan.js");
 
 const asked: string[] = [];
 const answer = (data: unknown) =>
@@ -17,6 +59,7 @@ const answer = (data: unknown) =>
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  Object.assign(signIn, { source: "file_json", hints: [], stored: [], whileWaiting: undefined });
 });
 
 describe("readPlan", () => {
@@ -26,7 +69,7 @@ describe("readPlan", () => {
       usage: { remaining_units: 25000 },
     });
     expect(await readPlan()).toEqual({ plan: "pro", credits: 25000 });
-    expect(asked.at(-1)).toBe("https://api2.dev.heygen.com/v1/payment/hyperframes/subscription");
+    expect(asked.at(-1)).toBe("https://api2.example.test/v1/payment/hyperframes/subscription");
     answer({ subscription: null, usage: { remaining_units: 0 } });
     expect(await readPlan()).toEqual({ plan: "none", credits: 0 });
     answer({
@@ -37,20 +80,330 @@ describe("readPlan", () => {
   });
 });
 
+const SPACE = "abcdef0123456789abcdef0123456789";
+const signedInAs = (space: unknown) => answer({ space_info: { space_id: space } });
+const signedOut = () => vi.stubGlobal("fetch", async () => new Response("{}", { status: 401 }));
+
 describe("pageUrl", () => {
-  it("links the web app for HYPERFRAMES_ENV and tells the page the buyer came from the CLI", () => {
+  it("links the web app for HYPERFRAMES_ENV and tells the page the buyer came from the CLI", async () => {
+    signedOut();
     vi.stubEnv("HYPERFRAMES_PLANS_URL", "");
     vi.stubEnv("HYPERFRAMES_CREDITS_URL", "");
     vi.stubEnv("HYPERFRAMES_ENV", "prod");
-    expect(pageUrl("plans")).toBe("https://hyperframes.studio/pricing?from=cli");
-    expect(pageUrl("credits")).toBe("https://hyperframes.studio/pricing?from=cli");
-    expect(pageUrl("credits", { needed: 180, tool: "reverse" })).toBe(
-      "https://hyperframes.studio/pricing?from=cli&needed_credits=180&tool=reverse",
+    expect(await pageUrl("plans")).toBe(
+      "https://hyperframes.studio/pricing?from=cli&utm_source=cli",
+    );
+    expect(await pageUrl("credits")).toBe(
+      "https://hyperframes.studio/pricing?from=cli&utm_source=cli#packs",
+    );
+    expect(await pageUrl("plans", { feature: "reverse", rs: "rvs_x" })).toBe(
+      "https://hyperframes.studio/pricing?from=cli&utm_source=cli&feature=reverse&rs=rvs_x",
+    );
+    expect(await pageUrl("credits", { needed: 180, tool: "reverse" })).toBe(
+      "https://hyperframes.studio/pricing?from=cli&utm_source=cli&needed_credits=180&tool=reverse#packs",
     );
     vi.stubEnv("HYPERFRAMES_ENV", "dev");
-    const dev = new URL(pageUrl("credits"));
-    expect(dev.host).not.toBe("hyperframes.studio");
-    expect(`${dev.pathname}${dev.search}`).toBe("/pricing?from=cli");
-    expect(new URL(pageUrl("plans")).host).toBe(dev.host);
+    expect(await pageUrl("plans")).toBe(
+      "https://hyperframes.studio/pricing?from=cli&utm_source=cli",
+    );
+    vi.stubEnv("HYPERFRAMES_PLANS_URL", "https://example.test/plans");
+    expect(await pageUrl("plans")).toBe("https://example.test/plans?from=cli&utm_source=cli");
+  });
+
+  it("links the page that manages or cancels the plan, outside the app", async () => {
+    signedOut();
+    vi.stubEnv("HYPERFRAMES_BILLING_URL", "");
+    expect(await pageUrl("manage")).toBe(
+      "https://hyperframes.studio/billing?from=cli&utm_source=cli",
+    );
+    vi.stubEnv("HYPERFRAMES_BILLING_URL", "https://example.test/billing");
+    expect(await pageUrl("manage")).toBe("https://example.test/billing?from=cli&utm_source=cli");
+  });
+
+  it("carries the workspace the sign-in is bound to on every link, read from account.get", async () => {
+    signedInAs(SPACE);
+    vi.stubEnv("HYPERFRAMES_PLANS_URL", "");
+    vi.stubEnv("HYPERFRAMES_CREDITS_URL", "");
+    for (const kind of ["plans", "credits"] as const) {
+      const url = new URL(await pageUrl(kind, { needed: 5 }));
+      expect(url.searchParams.get("workspace_hint")).toBe(SPACE);
+      expect(url.searchParams.get("from")).toBe("cli");
+    }
+    expect(asked.at(-1)).toBe("https://api2.example.test/v1/pacific/account.get");
+  });
+
+  it("carries none when signed out, when the read fails, or when the id is not a workspace id", async () => {
+    signedOut();
+    expect(new URL(await pageUrl("plans")).searchParams.has("workspace_hint")).toBe(false);
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("offline");
+    });
+    expect(new URL(await pageUrl("plans")).searchParams.has("workspace_hint")).toBe(false);
+    for (const bad of ["a/../b", "", 7, "x".repeat(65)]) {
+      signedInAs(bad);
+      expect(new URL(await pageUrl("plans")).searchParams.has("workspace_hint")).toBe(false);
+    }
+  });
+});
+
+const PLANS = {
+  plans: [
+    { plan_name: "pro", period: "month", amount: 4200, currency: "usd", monthly_units: 42000 },
+  ],
+  addons_enabled: true,
+  addon: {
+    units_per_block: 1000,
+    unit_amount: 100,
+    currency: "usd",
+    min_quantity: 1,
+    max_quantity: 100,
+    recommended: 25,
+  },
+};
+
+describe("readOffer", () => {
+  it("reads Pro's price and the credit block offer", async () => {
+    answer(PLANS);
+    const offer = await readOffer();
+    expect(offer.pro).toEqual({ amount: 4200, currency: "usd" });
+    expect(offer.addon).toMatchObject({ unitsPerBlock: 1000, unitAmount: 100, recommended: 25 });
+    answer({ ...PLANS, addons_enabled: false });
+    expect((await readOffer()).addon).toBeUndefined();
+  });
+});
+
+describe("addonBlocks", () => {
+  it("rounds the missing credits up to blocks, within the offer's limits", async () => {
+    answer(PLANS);
+    const addon = (await readOffer()).addon!;
+    expect(addonBlocks(addon, 2500)).toBe(3);
+    expect(addonBlocks(addon, 5_000_000)).toBe(100);
+    expect(addonBlocks(addon)).toBe(25);
+  });
+});
+
+describe("stripeCheckoutUrl", () => {
+  it("opens only Stripe's own checkout page", () => {
+    expect(stripeCheckoutUrl("https://checkout.stripe.com/c/pay/cs_test_1")).toBe(
+      "https://checkout.stripe.com/c/pay/cs_test_1",
+    );
+    for (const bad of [
+      "http://checkout.stripe.com/c/pay/x",
+      "https://checkout.stripe.com.evil.test/c/pay/x",
+      "https://evil.test/?u=checkout.stripe.com",
+      "javascript:alert(1)",
+      42,
+    ])
+      expect(stripeCheckoutUrl(bad)).toBeUndefined();
+  });
+});
+
+describe("createCheckout", () => {
+  it("sends no checkout once the wait it belongs to has ended", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchImpl);
+    const stop = new AbortController();
+    stop.abort();
+    await expect(
+      createCheckout("plans", { pro: { amount: 2900, currency: "usd" } }, undefined, {
+        stop: stop.signal,
+      }),
+    ).rejects.toBeDefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("asks for Pro with the CLI's own token and returns Stripe's page", async () => {
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return new Response(
+        JSON.stringify({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_1" } }),
+      );
+    });
+    expect(await createCheckout("plans", {})).toBe("https://checkout.stripe.com/c/pay/cs_test_1");
+    expect(sent[0]!.url).toBe("https://api2.example.test/v1/payment/hyperframes/checkout");
+    expect(sent[0]!.body).toMatchObject({ plan_name: "pro", period: "month" });
+  });
+
+  it("asks for the credit blocks the offer showed, and refuses a page that is not Stripe's", async () => {
+    answer(PLANS);
+    const offer = await readOffer();
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ data: { url: "https://evil.test/pay" } }));
+    });
+    await expect(createCheckout("credits", offer, 2500)).rejects.toThrow(
+      /would not open a checkout/,
+    );
+    expect(sent[0]).toEqual({ quantity: 3, currency: "usd", unit_amount: 100 });
+  });
+});
+
+describe("a team member's checkout", () => {
+  // fails without the fix: the role refusal read as any other, so billing could not move to the person's own space.
+  it("tells HeyGen's refusal of a team member below admin apart from any other", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: 400573,
+            message: "Your current role (Member) does not have permission",
+          }),
+          { status: 403 },
+        ),
+    );
+    await expect(createCheckout("plans", {})).rejects.toMatchObject({
+      reason: "checkout_team_role",
+      message: expect.stringMatching(/hyperframes auth login/),
+    });
+  });
+
+  const stop = new AbortController().signal;
+
+  it("signs in again with the person's own space picked, and says whether it landed there", async () => {
+    signedInAs("me0123");
+    const switching = vi.fn();
+    expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
+    expect(signIn.hints).toEqual(["me0123"]);
+    expect(signIn.stored).toEqual([{ access_token: "own" }]);
+    expect(switching).toHaveBeenCalledOnce();
+    signedInAs("team-space");
+    expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
+  });
+
+  // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.
+  it("stores no login once billing stops it during the sign-in", async () => {
+    signedInAs("me0123");
+    const stopping = new AbortController();
+    signIn.whileWaiting = () => stopping.abort();
+    const switching = vi.fn();
+    await expect(signInToOwnSpace(60_000, stopping.signal, switching)).rejects.toThrow();
+    expect(signIn.stored).toEqual([]);
+    expect(switching).not.toHaveBeenCalled();
+  });
+
+  // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
+  it("gives its sign-in no way to accept a different account", async () => {
+    signedInAs("me0123");
+    await signInToOwnSpace(60_000, stop, vi.fn());
+    expect(signIn.options).not.toContain("confirmAccountSwitch");
+  });
+
+  it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
+    signIn.source = "env";
+    signedInAs("me0123");
+    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toBe(false);
+    expect(signIn.hints).toEqual([]);
+  });
+});
+
+describe("where a purchase came from", () => {
+  const project = (skill: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-plan-"));
+    writeFileSync(join(dir, "hyperframes.json"), JSON.stringify({ authoringSkill: skill }));
+    return dir;
+  };
+
+  it("names the skill passed in, else the project's own, never a non-slug", () => {
+    expect(checkoutSkill("style-sampling", project("hyperframes"))).toBe("style-sampling");
+    expect(checkoutSkill(undefined, project("hyperframes"))).toBe("hyperframes");
+    expect(checkoutSkill("not a slug", project("hyperframes"))).toBe("hyperframes");
+    expect(checkoutSkill(undefined, project("../etc"))).toBeUndefined();
+    expect(checkoutSkill(undefined, mkdtempSync(join(tmpdir(), "hf-plan-")))).toBeUndefined();
+  });
+
+  it("puts the skill on the plans page", async () => {
+    signedOut();
+    vi.stubEnv("HYPERFRAMES_PLANS_URL", "");
+    expect(await pageUrl("plans", { skill: "media-use" })).toBe(
+      "https://hyperframes.studio/pricing?from=cli&utm_source=cli&skill=media-use",
+    );
+  });
+
+  it("marks any HyperFrames pricing link as the CLI's, keeping what it already says", () => {
+    expect(cliCheckoutLink("https://hyperframes.studio/pricing?feature=reverse&rs=1", "x")).toBe(
+      "https://hyperframes.studio/pricing?feature=reverse&rs=1&from=cli&skill=x&utm_source=cli",
+    );
+    expect(
+      cliCheckoutLink("https://dev.hyperframes.studio/pricing?feature=reverse&rs=1", "x"),
+    ).toBe(
+      "https://dev.hyperframes.studio/pricing?feature=reverse&rs=1&from=cli&skill=x&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.dev/pricing?entry=local_studio_share", "")).toBe(
+      "https://hyperframes.dev/pricing?entry=local_studio_share&from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://dev.hyperframes.dev/pricing", "")).toBe(
+      "https://dev.hyperframes.dev/pricing?from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.heygen.com/pricing", "")).toBe(
+      "https://hyperframes.heygen.com/pricing?from=cli&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://hyperframes.studio/pricing?from=desktop&skill=y", "x")).toBe(
+      "https://hyperframes.studio/pricing?from=desktop&skill=y&utm_source=cli",
+    );
+    expect(cliCheckoutLink("https://pay.test/credits", "x")).toBe("https://pay.test/credits");
+    expect(cliCheckoutLink("https://evil-hyperframes.studio/pricing", "x")).toBe(
+      "https://evil-hyperframes.studio/pricing",
+    );
+    expect(cliCheckoutLink("https://hyperframes.dev.evil.test/pricing", "x")).toBe(
+      "https://hyperframes.dev.evil.test/pricing",
+    );
+    expect(cliCheckoutLink("http://hyperframes.studio/pricing", "x")).toBe(
+      "http://hyperframes.studio/pricing",
+    );
+  });
+
+  it("sends a terminal Pro checkout back to the plans page marked as the CLI's, with the skill", async () => {
+    vi.stubEnv("HYPERFRAMES_PLANS_URL", "");
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(
+        JSON.stringify({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_2" } }),
+      );
+    });
+    await createCheckout("plans", {}, undefined, { skill: "style-sampling", baseline: 120 });
+    expect(sent[0]!.return_url).toBe(
+      "https://hyperframes.studio/pricing?from=cli&skill=style-sampling&checkout=pro&from_credits=120",
+    );
+  });
+
+  it("still sells Pro, without the return page, when the server does not allow it", async () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as Record<string, unknown>;
+      sent.push(body);
+      return body.return_url
+        ? new Response(
+            JSON.stringify({ code: 400, message: "This return address is not allowed" }),
+            {
+              status: 400,
+            },
+          )
+        : new Response(
+            JSON.stringify({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_3" } }),
+          );
+    });
+    expect(await createCheckout("plans", {})).toBe("https://checkout.stripe.com/c/pay/cs_test_3");
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).not.toHaveProperty("return_url");
+    expect(sent[1]!.request_id).not.toBe(sent[0]!.request_id);
+    expect(returnRefused).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry any other refusal", async () => {
+    returnRefused.mockClear();
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ message: "HyperFrames purchases are unavailable" }), {
+        status: 400,
+      });
+    });
+    await expect(createCheckout("plans", {})).rejects.toThrow(/purchases are unavailable/);
+    expect(calls).toBe(1);
+    expect(returnRefused).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  REFERENCE_BACKGROUND_FIELD,
+  referenceBackgroundResult,
+  type ReferenceBackgroundResult,
+} from "@hyperframes/engine";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
@@ -6,8 +11,9 @@ import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { plan, type DistributedRenderConfig } from "./plan.js";
 import { renderChunk } from "./renderChunk.js";
 import { RenderCancelledError } from "../renderOrchestrator.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
-export interface RenderSpanResult {
+export interface RenderSpanResult extends ReferenceBackgroundResult {
   startFrame: number;
   endFrame: number;
   framesEncoded: number;
@@ -50,6 +56,7 @@ export async function renderSpan(
   config: DistributedRenderConfig,
   span: { startSeconds: number; endSeconds?: number },
   outputPath: string,
+  options: { allowOutsideProjectAssets?: boolean; includeOutsideScripts?: boolean } = {},
 ): Promise<RenderSpanResult> {
   if (config.format !== "mp4") {
     throw new RenderSpanUnsupportedError(
@@ -69,7 +76,11 @@ export async function renderSpan(
       projectDir,
       { ...config, rejectOnSystemFonts: false, failClosedFontFetch: false },
       planDir,
-      { chunksCarryAudio: true },
+      {
+        chunksCarryAudio: true,
+        allowOutsideProjectAssets: options.allowOutsideProjectAssets,
+        includeOutsideScripts: options.includeOutsideScripts,
+      },
     );
     const { startFrame, endFrame } = spanFrameRange(
       span.startSeconds,
@@ -93,9 +104,17 @@ export async function renderSpan(
       parts.push(part);
     }
     throwIfAborted(config.abortSignal);
-    await writeStitchedMp4(parts, outputPath);
-    return { startFrame, endFrame, framesEncoded: endFrame - startFrame };
+    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
+      throwIfAborted(config.abortSignal);
+      throw error;
+    });
+    return {
+      ...referenceBackgroundResult(planned[REFERENCE_BACKGROUND_FIELD]),
+      startFrame,
+      endFrame,
+      framesEncoded: endFrame - startFrame,
+    };
   } finally {
-    rmSync(workDir, { recursive: true, force: true });
+    removeWorkDir(workDir);
   }
 }

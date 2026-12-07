@@ -42,7 +42,7 @@ export interface HyperframesRenderStackProps {
   lambdaTimeoutSec?: number;
   /** Lambda reserved concurrency cap. `undefined` = unreserved (account default). */
   reservedConcurrency?: number;
-  /** Which Chrome runtime was bundled into the handler ZIP. Default `"sparticuz"`. */
+  /** Which Chrome runtime was bundled into the handler ZIP. Only `"sparticuz"`: a shell ZIP is over Lambda's limit. */
   chromeSource?: "sparticuz" | "chrome-headless-shell";
   /** Threshold for the runaway-invocations alarm. Default 1000 invocations/hour. */
   chunkInvocationAlarmThreshold?: number;
@@ -61,6 +61,20 @@ const DEFAULT_MEMORY_MB = 10240;
 const DEFAULT_TIMEOUT_SEC = 900;
 const DEFAULT_CHROME_SOURCE = "sparticuz";
 const DEFAULT_ALARM_THRESHOLD = 1000;
+// producer's CHUNK_RECORD_VERSION, pinned by a test: the stack never loads producer at runtime.
+const CHUNK_RECORD_VERSION_READ = 2;
+const VIDEO_WORKER_OUTDATED_CAUSE =
+  "A function this workflow calls runs an older build than the workflow: redeploy its video image or handler ZIP from this release.";
+
+function zipChromeSource(
+  source: NonNullable<HyperframesRenderStackProps["chromeSource"]>,
+): "sparticuz" {
+  if (source === "sparticuz") return source;
+  throw new Error(
+    "[HyperframesRenderStack] chromeSource chrome-headless-shell does not fit a Lambda ZIP function, so the " +
+      "handler ZIP ships @sparticuz/chromium. The arm64 video image runs chrome-headless-shell.",
+  );
+}
 
 export class HyperframesRenderStack extends Construct {
   /** S3 bucket for plan tarballs, chunk outputs, and final renders. */
@@ -76,7 +90,7 @@ export class HyperframesRenderStack extends Construct {
     const projectName = props.projectName ?? "hyperframes";
     const memorySize = props.lambdaMemoryMb ?? DEFAULT_MEMORY_MB;
     const timeoutSec = props.lambdaTimeoutSec ?? DEFAULT_TIMEOUT_SEC;
-    const chromeSource = props.chromeSource ?? DEFAULT_CHROME_SOURCE;
+    const chromeSource = zipChromeSource(props.chromeSource ?? DEFAULT_CHROME_SOURCE);
     const alarmThreshold = props.chunkInvocationAlarmThreshold ?? DEFAULT_ALARM_THRESHOLD;
     const handlerZipPath = props.handlerZipPath ?? defaultHandlerZipPath();
 
@@ -223,9 +237,10 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_HASH_MISMATCH",
       "S3_URI_NOT_ALLOWED",
       "BROWSER_GPU_NOT_SOFTWARE",
+      "COMPOSITION_SETUP_REJECTED",
+      "RENDER_BLOCKED",
+      "COMPOSITION_SCRIPT_FAILED",
       "FONT_FETCH_FAILED",
-      "PLAN_TOO_LARGE",
-      "PlanTooLargeError",
       "PLAN_PROTOCOL_UNSUPPORTED",
       "PlanProtocolUnsupportedError",
       "PLAN_V2_INTEGRITY_UNRECOVERABLE",
@@ -239,14 +254,16 @@ export class HyperframesRenderStack extends Construct {
       "CHUNK_EXCEEDS_WORKER_TIMEOUT",
       "ChromeBinaryUnavailableError",
       "SITE_MANIFEST_INVALID",
+      "S3_KEY_TOO_LONG",
     ];
     const NON_RETRYABLE_CHUNK = [
       "FFMPEG_VERSION_MISMATCH",
       "PLAN_HASH_MISMATCH",
       "S3_URI_NOT_ALLOWED",
       "BROWSER_GPU_NOT_SOFTWARE",
-      "PLAN_TOO_LARGE",
-      "PlanTooLargeError",
+      "COMPOSITION_SETUP_REJECTED",
+      "RENDER_BLOCKED",
+      "COMPOSITION_SCRIPT_FAILED",
       "PLAN_PROTOCOL_UNSUPPORTED",
       "PlanProtocolUnsupportedError",
       "PLAN_V2_INTEGRITY_UNRECOVERABLE",
@@ -254,6 +271,8 @@ export class HyperframesRenderStack extends Construct {
       "PlanV2IntegrityError",
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
       "ChromeBinaryUnavailableError",
+      "ImageMissingFromFrameError",
+      "CHUNK_RESULTS_MISMATCH",
     ];
     const NON_RETRYABLE_ASSEMBLE = [
       "FFMPEG_VERSION_MISMATCH",
@@ -264,9 +283,10 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_V2_INTEGRITY_UNRECOVERABLE",
       "PlanV2IntegrityError",
       "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED",
-      "PLAN_TOO_LARGE",
-      "PlanTooLargeError",
       "PLAN_ARTIFACT_DIGEST_MISMATCH",
+      "MixedCaptureModesError",
+      "CHUNK_RESULTS_MISMATCH",
+      "WORKFLOW_OUTDATED",
       "ChromeBinaryUnavailableError",
     ];
 
@@ -278,40 +298,6 @@ export class HyperframesRenderStack extends Construct {
       maxDelay: Duration.seconds(60),
       jitterStrategy: sfn.JitterType.FULL,
     };
-
-    const plan = new tasks.LambdaInvoke(this, "Plan", {
-      lambdaFunction: this.renderFunction,
-      payload: sfn.TaskInput.fromObject({
-        Action: "plan",
-        PlanProtocol: "v1",
-        "ProjectS3Uri.$": "$.ProjectS3Uri",
-        "PlanOutputS3Prefix.$": "$.PlanOutputS3Prefix",
-        "Config.$": "$.Config",
-      }),
-      resultSelector: {
-        PlanProtocol: "v1",
-        "PlanS3Uri.$": "$.Payload.PlanS3Uri",
-        "PlanHash.$": "$.Payload.PlanHash",
-        "ChunkCount.$": "$.Payload.ChunkCount",
-        "MaxChunkConcurrency.$": "$.Payload.MaxChunkConcurrency",
-        "Format.$": "$.Payload.Format",
-        "HasAudio.$": "$.Payload.HasAudio",
-        "AudioS3Uri.$": "$.Payload.AudioS3Uri",
-      },
-      resultPath: "$.Plan",
-    });
-    plan.addRetry({
-      errors: NON_RETRYABLE_PLAN,
-      maxAttempts: 0,
-    });
-    plan.addRetry(THROTTLED_RETRY);
-    plan.addRetry({
-      errors: ["States.ALL"],
-      interval: Duration.seconds(2),
-      maxAttempts: 4,
-      backoffRate: 2,
-      maxDelay: Duration.seconds(60),
-    });
 
     const planV2 = new tasks.LambdaInvoke(this, "PlanV2", {
       lambdaFunction: this.renderFunction,
@@ -353,89 +339,8 @@ export class HyperframesRenderStack extends Construct {
     });
 
     const planProducedZero = new sfn.Fail(this, "PlanProducedZeroChunks", {
-      error: "PLAN_TOO_LARGE",
+      error: "PLAN_EMPTY",
       cause: "Plan returned ChunkCount=0 — non-retryable producer-side invariant violation.",
-    });
-
-    const renderChunkTask = new tasks.LambdaInvoke(this, "RenderChunk", {
-      lambdaFunction: this.renderFunction,
-      payload: sfn.TaskInput.fromObject({
-        Action: "renderChunk",
-        PlanProtocol: "v1",
-        "ChunkIndex.$": "$.ChunkIndex",
-        "PlanS3Uri.$": "$.PlanS3Uri",
-        "PlanHash.$": "$.PlanHash",
-        "ChunkOutputS3Prefix.$": "$.ChunkOutputS3Prefix",
-        "Format.$": "$.Format",
-      }),
-      resultSelector: {
-        "ChunkS3Uri.$": "$.Payload.ChunkS3Uri",
-        "ChunkIndex.$": "$.Payload.ChunkIndex",
-        "Sha256.$": "$.Payload.Sha256",
-        "FramesEncoded.$": "$.Payload.FramesEncoded",
-        "DurationMs.$": "$.Payload.DurationMs",
-      },
-    });
-    renderChunkTask.addRetry({
-      errors: NON_RETRYABLE_CHUNK,
-      maxAttempts: 0,
-    });
-    renderChunkTask.addRetry(THROTTLED_RETRY);
-    renderChunkTask.addRetry({
-      errors: ["States.ALL"],
-      interval: Duration.seconds(2),
-      maxAttempts: 4,
-      backoffRate: 2,
-      maxDelay: Duration.seconds(60),
-    });
-
-    const renderChunks = new sfn.DistributedMap(this, "RenderChunks", {
-      label: "RenderChunks",
-      // Standard-type children: express ones stop at 5 minutes and a chunk may run the Lambda's full 15.
-      mapExecutionType: sfn.StateMachineType.STANDARD,
-      itemsPath: "$.Iterator.ChunkIndexes",
-      itemSelector: {
-        "ChunkIndex.$": "$$.Map.Item.Value",
-        "PlanS3Uri.$": "$.Plan.PlanS3Uri",
-        "PlanHash.$": "$.Plan.PlanHash",
-        "ChunkOutputS3Prefix.$": "$.PlanOutputS3Prefix",
-        "Format.$": "$.Plan.Format",
-      },
-      // Chunks past the plan's concurrency queue here instead of being throttled by Lambda.
-      maxConcurrencyPath: "$.Plan.MaxChunkConcurrency",
-      resultPath: "$.Chunks",
-    });
-    renderChunks.itemProcessor(renderChunkTask);
-
-    const assemble = new tasks.LambdaInvoke(this, "Assemble", {
-      lambdaFunction: this.renderFunction,
-      payload: sfn.TaskInput.fromObject({
-        Action: "assemble",
-        PlanProtocol: "v1",
-        "PlanS3Uri.$": "$.Plan.PlanS3Uri",
-        "ChunkS3Uris.$": "$.Chunks[*].ChunkS3Uri",
-        "AudioS3Uri.$": "$.Plan.AudioS3Uri",
-        "OutputS3Uri.$": "$.OutputS3Uri",
-        "Format.$": "$.Plan.Format",
-      }),
-      resultSelector: {
-        "OutputS3Uri.$": "$.Payload.OutputS3Uri",
-        "FramesEncoded.$": "$.Payload.FramesEncoded",
-        "FileSize.$": "$.Payload.FileSize",
-      },
-      resultPath: "$.Output",
-    });
-    assemble.addRetry({
-      errors: NON_RETRYABLE_ASSEMBLE,
-      maxAttempts: 0,
-    });
-    assemble.addRetry(THROTTLED_RETRY);
-    assemble.addRetry({
-      errors: ["States.ALL"],
-      interval: Duration.seconds(2),
-      maxAttempts: 4,
-      backoffRate: 2,
-      maxDelay: Duration.seconds(60),
     });
 
     const renderChunkV2Task = new tasks.LambdaInvoke(this, "RenderChunkV2", {
@@ -450,13 +355,7 @@ export class HyperframesRenderStack extends Construct {
         "ChunkOutputS3Prefix.$": "$.ChunkOutputS3Prefix",
         "Format.$": "$.Format",
       }),
-      resultSelector: {
-        "ChunkS3Uri.$": "$.Payload.ChunkS3Uri",
-        "ChunkIndex.$": "$.Payload.ChunkIndex",
-        "Sha256.$": "$.Payload.Sha256",
-        "FramesEncoded.$": "$.Payload.FramesEncoded",
-        "DurationMs.$": "$.Payload.DurationMs",
-      },
+      resultSelector: { "Payload.$": "$.Payload" },
     });
     renderChunkV2Task.addRetry({ errors: NON_RETRYABLE_CHUNK, maxAttempts: 0 });
     renderChunkV2Task.addRetry(THROTTLED_RETRY);
@@ -483,7 +382,39 @@ export class HyperframesRenderStack extends Construct {
       maxConcurrencyPath: "$.Plan.MaxChunkConcurrency",
       resultPath: "$.Chunks",
     });
-    renderChunksV2.itemProcessor(renderChunkV2Task);
+    // A rollback or a mid-run deploy can serve a chunk from another build than the one checked before the plan.
+    const recordIsCurrent = sfn.Condition.and(
+      sfn.Condition.isPresent("$.Payload.ChunkRecordVersion"),
+      sfn.Condition.numberEquals("$.Payload.ChunkRecordVersion", CHUNK_RECORD_VERSION_READ),
+    );
+    const chunkRecordCurrent = new sfn.Choice(this, "ChunkRecordCurrent")
+      .when(
+        sfn.Condition.and(recordIsCurrent, sfn.Condition.isPresent("$.Payload.CaptureMode")),
+        new sfn.Pass(this, "ChunkRecord", {
+          parameters: {
+            "ChunkIndex.$": "$.Payload.ChunkIndex",
+            "Attempt.$": "$.Payload.Attempt",
+            "CaptureMode.$": "$.Payload.CaptureMode",
+            "FramesEncoded.$": "$.Payload.FramesEncoded",
+            "DurationMs.$": "$.Payload.DurationMs",
+            "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
+          },
+        }),
+      )
+      .when(
+        recordIsCurrent,
+        new sfn.Fail(this, "ChunkRecordWithoutMode", {
+          error: "CHUNK_RESULTS_MISMATCH",
+          cause: "A current chunk record names no capture mode, so its chunk can't be joined.",
+        }),
+      )
+      .otherwise(
+        new sfn.Fail(this, "ChunkWorkerOutdated", {
+          error: "VIDEO_WORKER_OUTDATED",
+          cause: VIDEO_WORKER_OUTDATED_CAUSE,
+        }),
+      );
+    renderChunksV2.itemProcessor(renderChunkV2Task.next(chunkRecordCurrent));
 
     const assembleV2 = new tasks.LambdaInvoke(this, "AssembleV2", {
       lambdaFunction: this.renderFunction,
@@ -493,7 +424,8 @@ export class HyperframesRenderStack extends Construct {
         "PlanV2ManifestS3Uri.$": "$.Plan.PlanV2ManifestS3Uri",
         "PlanV2ArtifactS3Prefix.$": "$.Plan.PlanV2ArtifactS3Prefix",
         "PlanHash.$": "$.Plan.PlanHash",
-        "ChunkS3Uris.$": "$.Render.Chunks[*].ChunkS3Uri",
+        "ChunkResults.$": "$.Render.Chunks",
+        "ChunkOutputS3Prefix.$": "$.PlanOutputS3Prefix",
         "AudioS3Uri.$": "$.Render.Audio.AudioS3Uri",
         "OutputS3Uri.$": "$.OutputS3Uri",
         "Format.$": "$.Plan.Format",
@@ -554,26 +486,55 @@ export class HyperframesRenderStack extends Construct {
       .branch(renderChunksV2)
       .branch(audioNeeded);
 
-    const selectWorkerProtocol = new sfn.Choice(this, "SelectWorkerProtocol")
-      .when(sfn.Condition.stringEquals("$.Plan.PlanProtocol", "v2"), renderV2.next(assembleV2))
-      .otherwise(renderChunks.next(assemble));
     const assertChunkCount = new sfn.Choice(this, "AssertChunkCount")
-      .when(sfn.Condition.numberGreaterThan("$.Plan.ChunkCount", 0), selectWorkerProtocol)
+      .when(sfn.Condition.numberGreaterThan("$.Plan.ChunkCount", 0), renderV2.next(assembleV2))
       .otherwise(planProducedZero);
 
-    plan.next(buildChunkList);
     planV2.next(buildChunkList);
     buildChunkList.next(assertChunkCount);
-
     const unsupportedPlanProtocol = new sfn.Fail(this, "UnsupportedPlanProtocol", {
       error: "PLAN_PROTOCOL_UNSUPPORTED",
-      cause: 'PlanProtocol must be "v1", "v2", or absent (defaults to v2).',
+      cause: 'PlanProtocol must be "v2" or absent (defaults to v2).',
     });
+    // An older worker's chunk records fail the map after its uploads, so its version is checked first.
+    const checkVideoWorker = new tasks.LambdaInvoke(this, "CheckVideoWorker", {
+      lambdaFunction: this.renderFunction,
+      payload: sfn.TaskInput.fromObject({ Action: "warm" }),
+      resultSelector: { "Payload.$": "$.Payload" },
+      resultPath: "$.VideoWorker",
+    });
+    checkVideoWorker.addRetry({ errors: ["ChromeBinaryUnavailableError"], maxAttempts: 0 });
+    checkVideoWorker.addRetry(THROTTLED_RETRY);
+    checkVideoWorker.addRetry({
+      errors: ["States.ALL"],
+      interval: Duration.seconds(2),
+      maxAttempts: 4,
+    });
+    const videoWorkerOutdated = new sfn.Fail(this, "VideoWorkerOutdated", {
+      error: "VIDEO_WORKER_OUTDATED",
+      cause: VIDEO_WORKER_OUTDATED_CAUSE,
+    });
+    checkVideoWorker.next(
+      new sfn.Choice(this, "VideoWorkerCurrent")
+        .when(
+          sfn.Condition.and(
+            sfn.Condition.isPresent("$.VideoWorker.Payload.ChunkRecordVersion"),
+            sfn.Condition.numberEquals(
+              "$.VideoWorker.Payload.ChunkRecordVersion",
+              CHUNK_RECORD_VERSION_READ,
+            ),
+          ),
+          planV2,
+        )
+        .otherwise(videoWorkerOutdated),
+    );
+    // A comparison on a missing path is a States.Runtime error, not a non-match, so an omitted
+    // PlanProtocol has to be caught before the stringEquals rule.
     return new sfn.Choice(this, "SelectPlanProtocol")
-      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v2"), planV2)
-      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v1"), plan)
+      .when(sfn.Condition.isNotPresent("$.PlanProtocol"), checkVideoWorker)
+      .when(sfn.Condition.stringEquals("$.PlanProtocol", "v2"), checkVideoWorker)
       .when(sfn.Condition.isPresent("$.PlanProtocol"), unsupportedPlanProtocol)
-      .otherwise(planV2);
+      .otherwise(checkVideoWorker);
   }
 }
 

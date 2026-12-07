@@ -20,6 +20,8 @@ import {
   scanActiveServers,
   type ActiveServer,
 } from "../server/portUtils.js";
+import { terminalText } from "@hyperframes/core";
+import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
 import { windowsLocalAppData } from "../utils/windowsAppData.js";
 import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js";
@@ -88,7 +90,12 @@ interface LifecycleDependencies {
 }
 
 function defaultStateHome(): string {
-  return process.env.XDG_STATE_HOME || windowsLocalAppData() || join(homedir(), ".local", "state");
+  return (
+    namedCacheDir("state") ||
+    process.env.XDG_STATE_HOME ||
+    windowsLocalAppData() ||
+    join(homedir(), ".local", "state")
+  );
 }
 
 function normalized(path: string): string {
@@ -103,6 +110,53 @@ function sessionDirectory(stateHome = defaultStateHome()): string {
 export function previewSessionPath(projectDir: string, stateHome = defaultStateHome()): string {
   const key = createHash("sha256").update(normalized(projectDir)).digest("hex").slice(0, 16);
   return join(sessionDirectory(stateHome), `${key}.json`);
+}
+
+function previewPortHintPath(projectDir: string, stateHome = defaultStateHome()): string {
+  return previewSessionPath(projectDir, stateHome).replace(/\.json$/, ".port");
+}
+
+function validPort(value: unknown): number | null {
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+export function recordPreviewPort(
+  projectDir: string,
+  port: number,
+  stateHome = defaultStateHome(),
+): () => void {
+  const path = previewPortHintPath(projectDir, stateHome);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${port}\n`, { mode: 0o600 });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      if (readFileSync(path, "utf8").trim() === String(port)) rmSync(path, { force: true });
+    } catch {}
+  };
+}
+
+export function recordedPreviewPorts(projectDir: string, stateHome = defaultStateHome()): number[] {
+  const ports = new Set<number>();
+  try {
+    const session: unknown = JSON.parse(
+      readFileSync(previewSessionPath(projectDir, stateHome), "utf8"),
+    );
+    const port =
+      typeof session === "object" && session !== null && "port" in session
+        ? validPort(session.port)
+        : null;
+    if (port !== null) ports.add(port);
+  } catch {}
+  try {
+    const port = validPort(readFileSync(previewPortHintPath(projectDir, stateHome), "utf8").trim());
+    if (port !== null) ports.add(port);
+  } catch {}
+  return [...ports];
 }
 
 function previewLogPath(projectDir: string, stateHome = defaultStateHome()): string {
@@ -240,7 +294,7 @@ function openLog(logPath: string): number {
     return openSync(logPath, "a", 0o600);
   } catch (error) {
     console.warn(
-      `[hyperframes] background preview log not written: cannot open ${logPath} (${error})`,
+      `[hyperframes] background preview log not written: cannot open ${terminalText(logPath)} (${terminalText(String(error))})`,
     );
     return openSync(devNull, "a");
   }
@@ -325,7 +379,7 @@ function statusServer(
   saved: PreviewSession | null,
   preferredPort: number | undefined,
 ): ActiveServer | null {
-  const candidates = sameProjectServers(servers, projectDir);
+  const candidates = sameProjectServers(servers, projectDir).filter((server) => server.proven);
   return (
     candidates.find((server) => server.port === preferredPort) ??
     candidates.find((server) => server.port === saved?.port) ??
@@ -505,6 +559,22 @@ function ownedStopTargetPid(
   return isDescendant(liveServerPid, saved.pid) ? saved.pid : liveServerPid;
 }
 
+function provenStopTargetPid(
+  projectDir: string,
+  server: ActiveServer,
+  saved: PreviewSession | null,
+  liveServerPid: number,
+  dependencies: LifecycleDependencies,
+): number {
+  if (server.pidSource === "os" && server.proven)
+    return ownedStopTargetPid(saved, liveServerPid, dependencies);
+  if (saved && isCurrentPreviewWrapper(saved, dependencies)) return saved.pid;
+  throw new Error(
+    `preview ownership could not be proven for ${resolve(projectDir)}: the server on port ${server.port} is not a preview this user started, ` +
+      "or the system did not say which process it is. Stop that preview from the terminal it runs in.",
+  );
+}
+
 async function stopOwnedPreviewBeforeReplacement(
   owned: ActiveServer | null,
   projectDir: string,
@@ -574,7 +644,7 @@ function reuseExistingPreview(
   candidates: ActiveServer[],
   dependencies: LifecycleDependencies,
 ): Extract<BackgroundPreviewResult, { type: "reused" }> | null {
-  if (!reusableExisting || dependencies.forceNew) return null;
+  if (!reusableExisting?.proven || dependencies.forceNew) return null;
   const unmet = unmetPreferredPort(reusableExisting.port, dependencies.preferredPort);
   if (unmet !== undefined) {
     throw new PreviewServerPortMismatchError(
@@ -738,7 +808,7 @@ export async function stopBackgroundPreview(
   }
 
   const kill = dependencies.kill ?? stopProcess;
-  await kill(ownedStopTargetPid(saved, pid, dependencies));
+  await kill(provenStopTargetPid(projectDir, server, saved, pid, dependencies));
 
   if (!(await awaitServerGone(projectDir, server.port, dependencies))) {
     throw new Error(`background preview did not stop for ${resolve(projectDir)}`);

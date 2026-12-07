@@ -14,6 +14,7 @@ import {
 import { getFragSource, type ShaderName } from "./shaders/registry.js";
 import { initCapture, captureScene } from "./capture.js";
 import { installPageSideCompositor } from "./engineModePageComposite.js";
+import type { HfTransitionMeta } from "@hyperframes/core";
 
 declare const gsap: {
   timeline: (opts: Record<string, unknown>) => GsapTimeline;
@@ -224,6 +225,8 @@ function resolvePlayerCaptureScale(): number {
 }
 
 function resolvePlayerLoadingMode(): "internal" | "player" | "none" {
+  if ((window as { __HF_REPLAY_SKIPPED_FRAMES?: boolean }).__HF_REPLAY_SKIPPED_FRAMES)
+    return "none";
   const raw = readPlayerOption("__HF_SHADER_LOADING", PLAYER_LOADING_PARAM)?.trim().toLowerCase();
   if (raw === "player" || raw === "true" || raw === "1") return "player";
   if (raw === "none" || raw === "false" || raw === "0" || raw === "off") return "none";
@@ -326,8 +329,13 @@ function makeSnapshotKey(cacheKey: string, sampleIndex: number, side: "from" | "
 
 function openSnapshotDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  let request: IDBOpenDBRequest;
+  try {
+    request = indexedDB.open(SNAPSHOT_CACHE_DB, SNAPSHOT_CACHE_VERSION);
+  } catch {
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
-    const request = indexedDB.open(SNAPSHOT_CACHE_DB, SNAPSHOT_CACHE_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(SNAPSHOT_CACHE_STORE)) {
@@ -843,17 +851,6 @@ export function init(config: HyperShaderConfig): GsapTimeline {
     }
   }
 
-  // Locally redeclared (not imported) because @hyperframes/shader-transitions
-  // ships as a standalone CDN bundle and must not depend on @hyperframes/engine.
-  // Keep this in sync with HfTransitionMeta in packages/engine/src/types.ts.
-  interface HfTransitionMeta {
-    time: number;
-    duration: number;
-    shader?: string; // undefined = CSS crossfade (no WebGL required)
-    ease: string;
-    fromScene: string;
-    toScene: string;
-  }
   type HfWindowWrite = { __hf?: { transitions?: HfTransitionMeta[] } };
   if (typeof window !== "undefined") {
     const hfWin = window as unknown as HfWindowWrite;

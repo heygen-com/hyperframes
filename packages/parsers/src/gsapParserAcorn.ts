@@ -696,7 +696,9 @@ function propKeyName(prop: any): string | undefined {
 
 function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
-  for (const prop of varsArgNode.properties ?? []) {
+  const properties = varsArgNode.properties ?? [];
+  for (let index = properties.length - 1; index >= 0; index--) {
+    const prop = properties[index];
     if (!isObjectProperty(prop)) continue;
     if (propKeyName(prop) === key) return prop.value;
   }
@@ -755,14 +757,18 @@ interface TimelineDefaults {
   durationUnresolved?: boolean;
 }
 
+function varsMayHideKeys(varsNode: any): boolean {
+  if (!varsNode) return false;
+  if (varsNode.type !== "ObjectExpression") return true;
+  return (varsNode.properties ?? []).some((p: any) => p.type === "SpreadElement");
+}
+
 /** True when the vars argument may carry a duration that static evaluation could not read. */
 function hasUnknownDuration(varsNode: any, scope: ScopeBindings): boolean {
   if (!varsNode) return false;
-  if (varsNode.type !== "ObjectExpression") return true;
-  const props: any[] = varsNode.properties ?? [];
-  if (props.some((p) => p.type === "SpreadElement")) return true;
-  const prop = props.find((p) => isObjectProperty(p) && propKeyName(p) === "duration");
-  return prop !== undefined && typeof resolveNode(prop.value, scope) !== "number";
+  if (varsMayHideKeys(varsNode)) return true;
+  const duration = findPropertyNode(varsNode, "duration");
+  return duration !== undefined && typeof resolveNode(duration, scope) !== "number";
 }
 
 // How the timeline is referred to in source. `identifier` is the canonical
@@ -778,6 +784,7 @@ interface TimelineDetection {
   ref: TimelineRef | null;
   timelineCount: number;
   defaults?: TimelineDefaults;
+  declaration?: Pick<acorn.Node, "start" | "end">;
 }
 
 /** The static string key of a member access (`window.__timelines["scene"]` -> "scene"), else null. */
@@ -847,6 +854,7 @@ function findTimelineVar(ast: any, scope?: ScopeBindings): TimelineDetection {
   let ref: TimelineRef | null = null;
   let timelineCount = 0;
   let defaults: TimelineDefaults | undefined;
+  let declaration: TimelineDetection["declaration"];
   const emptyScope: ScopeBindings = scope ?? new Map();
 
   acornWalk.simple(ast, {
@@ -857,6 +865,7 @@ function findTimelineVar(ast: any, scope?: ScopeBindings): TimelineDetection {
           timelineVar = node.id.name;
           ref = { kind: "identifier", name: node.id.name };
           defaults = extractTimelineDefaults(node.init, emptyScope);
+          declaration = { start: node.start, end: node.end };
         }
       }
     },
@@ -874,12 +883,13 @@ function findTimelineVar(ast: any, scope?: ScopeBindings): TimelineDetection {
             ref = { kind: "member", node: left };
             defaults = extractTimelineDefaults(node.right, emptyScope);
           }
+          if (ref) declaration = { start: node.start, end: node.end };
         }
       }
     },
   });
 
-  return { timelineVar, ref, timelineCount, defaults };
+  return { timelineVar, ref, timelineCount, defaults, declaration };
 }
 
 // ── Tween call collection ─────────────────────────────────────────────────────
@@ -1319,7 +1329,9 @@ function tweenCallToAnimation(
 
     if (EXTRAS_KEYS.has(key)) {
       const rawSource = extractRawPropertySource(call.varsArg, key, source);
-      if (rawSource !== undefined) {
+      if (provenance && (typeof val === "string" || typeof val === "number")) {
+        extras[key] = val;
+      } else if (rawSource !== undefined) {
         extras[key] = `__raw:${rawSource}`;
       } else if (val !== undefined) {
         extras[key] = val;
@@ -1447,6 +1459,7 @@ function tweenCallToAnimation(
   if (keyframesData) anim.keyframes = keyframesData;
   if (motionPathResult) anim.arcPath = motionPathResult.arcPath;
   if (hasUnresolvedKeyframes) anim.hasUnresolvedKeyframes = true;
+  if (varsMayHideKeys(call.varsArg)) anim.hasUnresolvedVars = true;
   if (durationUnresolved) anim.durationUnresolved = true;
   if (selector === "__unresolved__") anim.hasUnresolvedSelector = true;
   if (call.selectorPartial) anim.hasPartialSelector = true;
@@ -1935,6 +1948,7 @@ export interface ParsedGsapAcornForWrite {
   ast: any;
   timelineVar: string;
   hasTimeline: boolean;
+  timelineDeclaration?: TimelineDetection["declaration"];
   located: Array<{ id: string; call: TweenCallInfo; animation: GsapAnimation }>;
 }
 
@@ -1968,7 +1982,13 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
       call,
       animation: animations[i]!,
     }));
-    return { ast, timelineVar, hasTimeline: detection.ref !== null, located };
+    return {
+      ast,
+      timelineVar,
+      hasTimeline: detection.ref !== null,
+      timelineDeclaration: detection.declaration,
+      located,
+    };
   } catch {
     return null;
   }
@@ -2025,21 +2045,12 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     }
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
-    const calls = findAllTweenCalls(ast, ref, scope, targetBindings);
-    sortBySourcePosition(calls);
-    const rawAnims = calls.map((call) =>
-      tweenCallToAnimation(call, scope, script, identifierBindings),
+    const rawAnims = readTimelineAnimations(
+      { ast, script, scope, identifierBindings, targetBindings },
+      ref,
+      detection.defaults,
+      true,
     );
-    applyTimelineDefaults(rawAnims, detection.defaults);
-    // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
-    // enrichment; the write path keeps source untouched for round-trip parity).
-    seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
-    const labelDefs = collectAddLabelDefs(ast, ref, scope, calls);
-    resolveTimelinePositions(rawAnims, labelDefs);
-    // Honesty pass (read path only): make staggered collection tweens read as
-    // real per-element motion instead of a flat no-op. Done after positions so
-    // duration is settled; before ids so the annotation is part of the id.
-    annotateStaggeredCollections(rawAnims);
     const animations = assignStableIds(rawAnims);
 
     const declPattern =
@@ -2071,6 +2082,41 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   } catch {
     return { animations: [], timelineVar: "tl", preamble: "", postamble: "" };
   }
+}
+
+export interface ReadContext {
+  ast: acorn.Program;
+  script: string;
+  scope: ScopeBindings;
+  identifierBindings: IdentifierBindingIndex;
+  targetBindings: TargetBindings;
+}
+
+/** The read-path tweens of one timeline, positioned on that timeline; base `gsap.set` holds only when asked. */
+export function readTimelineAnimations(
+  context: ReadContext,
+  ref: TimelineRef,
+  defaults: TimelineDefaults | undefined,
+  withGlobalSets: boolean,
+): Omit<GsapAnimation, "id">[] {
+  const { ast, script, scope, identifierBindings, targetBindings } = context;
+  const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
+    (call) => withGlobalSets || !call.global,
+  );
+  sortBySourcePosition(calls);
+  const rawAnims = calls.map((call) =>
+    tweenCallToAnimation(call, scope, script, identifierBindings),
+  );
+  applyTimelineDefaults(rawAnims, defaults);
+  // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
+  // enrichment; the write path keeps source untouched for round-trip parity).
+  seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
+  resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
+  // Honesty pass (read path only): make staggered collection tweens read as
+  // real per-element motion instead of a flat no-op. Done after positions so
+  // duration is settled; before ids so the annotation is part of the id.
+  annotateStaggeredCollections(rawAnims);
+  return rawAnims;
 }
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */
@@ -2217,3 +2263,20 @@ export function extractGsapLabels(script: string): GsapLabelEntry[] {
     return [];
   }
 }
+
+/** @internal For gsapTimelinesAcorn.ts, kept in its own module so the edit path's bundles skip it. */
+export const timelineReadInternals = {
+  parseProgram,
+  collectScopeBindings,
+  collectIdentifierBindingIndex,
+  collectTargetBindings,
+  assignStableIds,
+  timelineRootSource,
+  extractTimelineDefaults,
+  isGsapTimelineCall,
+  isStaticMemberRef,
+  sameMemberAccess,
+  isTimelineRootedCall,
+  resolveNode,
+};
+export type { ScopeBindings, TimelineDefaults, TimelineRef };
