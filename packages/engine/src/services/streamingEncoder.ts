@@ -321,7 +321,6 @@ export function buildStreamingArgs(
   // Otherwise, Chrome captures sRGB — tag as bt709.
   const hdrFrames = (codec === "h264" || codec === "h265") && options.rawInputFormat;
   args.push(...streamColourTagArgs(hdrFrames ? options.hdr : undefined));
-  // A chunk of raw frames joins chunks encoded from JPEG frames, which carry these two tags.
   if (hdrFrames && options.lockGopForChunkConcat) {
     args.push("-sar", "1", "-chroma_sample_location", "center");
   }
