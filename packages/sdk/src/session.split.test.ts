@@ -81,6 +81,34 @@ window.__timelines = { stage: tl };</script>
     comp.dispose();
   });
 
+  it("refuses a wrapper holding linked clips, unless it is a composition that scopes them", async () => {
+    const wrapped = (attrs: string) =>
+      openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<div id="w" data-hf-id="hf-w" ${attrs} data-start="0" data-duration="4" data-track-index="0">
+<video id="v" data-hf-id="hf-v" src="a.mp4" data-start="0" data-duration="4" data-link="L1"></video>
+<audio id="a" data-hf-id="hf-a" src="a.mp4" data-start="0" data-duration="4" data-link="L1"></audio>
+</div></div>`);
+    const plain = await wrapped("");
+    const before = plain.serialize();
+    const can = plain.can({ type: "splitElement", target: "hf-w", at: 2 });
+    expect(can.ok ? "" : can.message).toMatch(/linked/);
+    expect(plain.splitElement("hf-w", 2)).toBeNull();
+    expect(plain.serialize()).toBe(before);
+    plain.dispose();
+    const scene = await wrapped('data-composition-id="scene"');
+    expect(scene.can({ type: "splitElement", target: "hf-w", at: 2 }).ok).toBe(true);
+    scene.dispose();
+  });
+
+  it("splits a clip whose link is empty, which links it to nothing", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<video id="v" data-hf-id="hf-v" src="a.mp4" data-start="0" data-duration="4" data-track-index="0" data-link=""></video>
+</div>`);
+    expect(comp.can({ type: "splitElement", target: "hf-v", at: 2 }).ok).toBe(true);
+    comp.dispose();
+  });
+
   it("gives the copy of an inline sub-composition its own composition id", async () => {
     const comp =
       await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
