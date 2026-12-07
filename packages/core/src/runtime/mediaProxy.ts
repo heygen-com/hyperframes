@@ -1,5 +1,6 @@
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
+import { mediaElementTime } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -113,7 +114,8 @@ let deferredDraining = false;
 let deferredDrainGen = 0;
 const backgroundLightJobs = new WeakSet<HTMLMediaElement>();
 
-/** Wires the preview playback clock into proxy polling so the server caps concurrency while playing. */
+/** Wires whether the preview plays (or waits on a clip to load) into proxy polling, so the server caps concurrency
+ * while playing, and into swaps, which wait until it stops. */
 export function setProxyPlayingReader(read: () => boolean): void {
   isPreviewPlaying = read;
 }
@@ -280,6 +282,45 @@ function requestBox(
 
 /** Puts a video that only got a lighter copy back on its original. */
 function restoreOriginal(el: HTMLMediaElement): void {
+  if (!swapWhenStill(el, () => restoreOriginalNow(el))) restoreOriginalNow(el);
+}
+
+// A swap that landed while the film played, by element: the newest wins, and it runs once the film stops.
+const heldSwaps = new WeakMap<HTMLMediaElement, { run: () => void; src: string | null }>();
+const HELD_SWAP_CHECK_MS = 250;
+
+/** While the film plays (or waits on a clip to load), a video keeps the file it plays: swapping it mid-play reloads
+ * it from its start, out of step and silent until it catches up. True when the swap was put off until the film stops;
+ * it then keeps the video's time, mute and volume. A swap for a file the video no longer has, or a video gone from the
+ * page, is dropped. */
+function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
+  if (!isPreviewPlaying() || !el.isConnected) return false;
+  const waiting = heldSwaps.has(el);
+  heldSwaps.set(el, { run: swap, src: el.getAttribute("src") });
+  if (waiting) return true;
+  const check = () => {
+    if (isPreviewPlaying() && el.isConnected) return void wallSetTimeout(check, HELD_SWAP_CHECK_MS);
+    const held = heldSwaps.get(el);
+    heldSwaps.delete(el);
+    if (!held || !el.isConnected || el.getAttribute("src") !== held.src) return;
+    const { currentTime, muted, volume } = el;
+    held.run();
+    el.muted = muted;
+    el.volume = volume;
+    if (currentTime > 0)
+      el.addEventListener(
+        "loadedmetadata",
+        () => {
+          if (el.currentTime < 0.05) el.currentTime = mediaElementTime(currentTime);
+        },
+        { once: true },
+      );
+  };
+  wallSetTimeout(check, HELD_SWAP_CHECK_MS);
+  return true;
+}
+
+function restoreOriginalNow(el: HTMLMediaElement): void {
   const original = swappedElements.get(el) ?? null;
   for (const state of [
     boxedElements,
@@ -359,6 +400,18 @@ function loadProxy(
   variant: string,
   box: PreviewProxyBox | null,
   light = false,
+): void {
+  if (swapWhenStill(el, () => loadProxyNow(el, href, originalSrc, variant, box, light))) return;
+  loadProxyNow(el, href, originalSrc, variant, box, light);
+}
+
+function loadProxyNow(
+  el: HTMLMediaElement,
+  href: string,
+  originalSrc: string,
+  variant: string,
+  box: PreviewProxyBox | null,
+  light: boolean,
 ): void {
   if (box) boxedElements.set(el, { originalSrc, variant, href, box, light });
   else boxedElements.delete(el);
@@ -724,6 +777,9 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     box &&
     isOversizedForPreview(lightFacts, box) &&
     el !== playingItsFile &&
+    // While the film plays, a clip that carries sound (no authored mute) keeps its file: emptied, it would be silent
+    // until its copy is served.
+    (!isPreviewPlaying() || el.defaultMuted) &&
     holdForCopy(el);
   const proxiedSrc = appendProxyParam(
     originalSrc,

@@ -1573,6 +1573,58 @@ describe("preview quality: lighter copies of heavy files", () => {
     }
     const making = () => new Response(null, { status: 202, headers: { "Retry-After": "2" } });
 
+    // fails without the fix: a copy served while the film played swapped in at once, reloading the clip from its
+    // start, out of step and silent until it caught up.
+    it("swaps in a copy served while the film plays only once it stops, at the clip's own time", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("x", { status: 206 })),
+      );
+      const staged = await stage({ "/video.mp4": HEAVY });
+      let playing = true;
+      staged.setProxyPlayingReader(() => playing);
+      const el = staged.video();
+      let time = 4;
+      Object.defineProperty(el, "currentTime", {
+        configurable: true,
+        get: () => time,
+        set: (value: number) => void (time = value),
+      });
+      staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(el.getAttribute("src")).toBe("/video.mp4");
+
+      playing = false;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(params(el).get("hf-proxy-light")).toBe("1");
+      // A new file starts at 0; once its metadata is in, the clip goes back to where it stopped.
+      time = 0;
+      el.dispatchEvent(new Event("loadedmetadata"));
+      expect(time).toBeCloseTo(4, 4);
+      staged.setProxyPlayingReader(() => false);
+    });
+
+    // fails without the fix: the clip carrying the film's sound was emptied while its copy was made, silent until
+    // the copy was served.
+    it("keeps a clip with sound on its file while the film plays and its copy is made; a muted clip is still held", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => making()),
+      );
+      const staged = await stage({ "/voice.mp4": HEAVY, "/quiet.mp4": HEAVY });
+      staged.setProxyPlayingReader(() => true);
+      const voice = staged.video("/voice.mp4");
+      const quiet = staged.video("/quiet.mp4");
+      quiet.setAttribute("muted", "");
+      staged.maybeProxyProactively(voice);
+      staged.maybeProxyProactively(quiet);
+      await vi.advanceTimersByTimeAsync(0);
+      expect([voice.getAttribute("src"), quiet.getAttribute("src")]).toEqual(["/voice.mp4", null]);
+      staged.setProxyPlayingReader(() => false);
+    });
+
     for (const origin of ["null", "http://localhost:3000"]) {
       // A held clip whose newer copy started with no src gets its file back, not an empty src, so its file's first
       // frame drops the still.
