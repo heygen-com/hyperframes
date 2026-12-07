@@ -253,12 +253,16 @@ function localAssetEntry(
   };
 }
 
+function isSkippableAssetUrl(trimmed: string): boolean {
+  return !trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed);
+}
+
 function referencedAssetEntry(
   input: ReferencedAssetHashInput,
   url: string,
 ): { key: string; sha256: string; resolved?: string } | null {
   const trimmed = url.trim();
-  if (!trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed)) {
+  if (isSkippableAssetUrl(trimmed)) {
     return null;
   }
   const found = externalAssetEntry(input, trimmed) ?? localAssetEntry(input, trimmed);
@@ -276,6 +280,24 @@ function referencedAssetEntry(
  * that resolves to no file contributes nothing: the stylesheet's own hash
  * already pins the reference, and the file's hash joins when it appears.
  */
+function addStylesheetAssetEntry(
+  input: ReferencedAssetHashInput,
+  stylesheetKey: string,
+  url: string,
+  entries: Map<string, string>,
+  visited: Set<string>,
+): void {
+  const trimmed = url.trim();
+  if (isSkippableAssetUrl(trimmed)) return;
+  const resolved = resolveAuthoredAssetFile(input.projectDir, stylesheetKey, trimmed);
+  if (!resolved) return;
+  const key = assetKey(relative(input.projectDir, resolved));
+  if (!entries.has(key)) entries.set(key, sha256File(resolved));
+  if (/\.css$/i.test(resolved)) {
+    collectStylesheetAssetEntries(input, resolved, key, entries, visited);
+  }
+}
+
 function collectStylesheetAssetEntries(
   input: ReferencedAssetHashInput,
   stylesheetPath: string,
@@ -294,17 +316,21 @@ function collectStylesheetAssetEntries(
   const urls = new Set<string>();
   collectCssAssetUrls(text, urls);
   for (const url of urls) {
-    const trimmed = url.trim();
-    if (!trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed)) {
-      continue;
-    }
-    const resolved = resolveAuthoredAssetFile(input.projectDir, stylesheetKey, trimmed);
-    if (!resolved) continue;
-    const key = assetKey(relative(input.projectDir, resolved));
-    if (!entries.has(key)) entries.set(key, sha256File(resolved));
-    if (/\.css$/i.test(resolved)) {
-      collectStylesheetAssetEntries(input, resolved, key, entries, visited);
-    }
+    addStylesheetAssetEntry(input, stylesheetKey, url, entries, visited);
+  }
+}
+
+function addReferencedAssetEntry(
+  input: ReferencedAssetHashInput,
+  url: string,
+  entries: Map<string, string>,
+  visitedStylesheets: Set<string>,
+): void {
+  const entry = referencedAssetEntry(input, url);
+  if (!entry) return;
+  if (!entries.has(entry.key)) entries.set(entry.key, entry.sha256);
+  if (entry.resolved && /\.css$/i.test(entry.resolved)) {
+    collectStylesheetAssetEntries(input, entry.resolved, entry.key, entries, visitedStylesheets);
   }
 }
 
@@ -323,11 +349,7 @@ export function hashReferencedAssets(input: ReferencedAssetHashInput): string {
   }
   const visitedStylesheets = new Set<string>();
   for (const url of urls) {
-    const entry = referencedAssetEntry(input, url);
-    if (entry && !entries.has(entry.key)) entries.set(entry.key, entry.sha256);
-    if (entry?.resolved && /\.css$/i.test(entry.resolved)) {
-      collectStylesheetAssetEntries(input, entry.resolved, entry.key, entries, visitedStylesheets);
-    }
+    addReferencedAssetEntry(input, url, entries, visitedStylesheets);
   }
   const hash = createHash("sha256");
   hash.update("hyperframes-referenced-assets-v1\0", "utf8");
