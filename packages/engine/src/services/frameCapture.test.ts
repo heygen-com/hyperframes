@@ -244,7 +244,13 @@ describe("classifyPageError", () => {
       status: () => status,
       statusText: () => "",
       url: () => `${server}/words.json`,
-      request: () => ({ resourceType: () => resourceType, method: () => "GET" }),
+      request: () => ({
+        resourceType: () => resourceType,
+        method: () => "GET",
+        url: () => `${server}/words.json`,
+        initiator: () => ({ type: "script" }),
+        isNavigationRequest: () => false,
+      }),
     });
     expect(session.dataRequestFailed).toBe(marked);
   });

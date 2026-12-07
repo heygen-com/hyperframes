@@ -15,7 +15,7 @@ import { saveProjectFilesWithHistory } from "../utils/studioFileHistory";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
 import { findElementForSelection } from "../components/editor/domEditingElement";
 import { findTimelineElementInDocument, readFileContent } from "./timelineEditingHelpers";
-import { previewDocumentCopy, previewFrameOpaque } from "../player/lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../player/lib/previewChannel";
 import { buildTimelineElementKey } from "../player/lib/timelineElementHelpers";
 import { timeRangesOverlap } from "../player/components/timelineCollision";
 import {
@@ -96,7 +96,7 @@ function inPreviewDocument<T>(
   iframe: HTMLIFrameElement | null,
   find: (doc: Document | null) => T,
 ): T | Promise<T> {
-  if (iframe && previewFrameOpaque(iframe)) return previewDocumentCopy(iframe).then(find);
+  if (iframe && previewFrameOpaque(iframe)) return readPreviewDocumentCopy(iframe, find);
   let doc: Document | null = null;
   try {
     doc = iframe?.contentDocument ?? null;

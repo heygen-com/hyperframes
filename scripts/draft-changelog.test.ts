@@ -310,4 +310,39 @@ describe("drafting from a checkout that is behind", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("ignores a local tag from an abandoned cut that never reached main", () => {
+    const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
+    try {
+      const repo = join(dir, "repo");
+      git(dir, "init", "-b", "main", repo);
+      land(repo, "chore: start");
+      git(repo, "tag", "v0.0.1");
+      land(repo, "feat: merged before the cut");
+      git(repo, "switch", "-c", "release/v0.0.2");
+      land(repo, "chore: release v0.0.2");
+      git(repo, "tag", "v0.0.2");
+      git(repo, "switch", "main");
+      land(repo, "fix: merged after the cut was dropped");
+      cpSync(join(import.meta.dirname, "."), join(repo, "scripts"), { recursive: true });
+      writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+
+      const run = execFileSync(
+        process.execPath,
+        [
+          "--import",
+          import.meta.resolve("tsx"),
+          "scripts/draft-changelog.ts",
+          "0.0.3",
+          "--to",
+          "HEAD",
+        ],
+        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      assert.match(run, /merged before the cut/i);
+      assert.match(run, /merged after the cut was dropped/i);
+      assert.match(run, /compare\/v0\.0\.1\.\.\.v0\.0\.3/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

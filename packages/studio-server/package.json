@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/studio-server",
-  "version": "0.10.15",
+  "version": "0.10.17",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -135,80 +135,99 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./package.json": "./package.json",
       "./screenshot-clip": {
         "import": "./dist/helpers/screenshotClip.js",
-        "types": "./dist/helpers/screenshotClip.d.ts"
+        "types": "./dist/helpers/screenshotClip.d.ts",
+        "default": "./dist/helpers/screenshotClip.js"
       },
       "./safe-path": {
         "import": "./dist/helpers/safePath.js",
-        "types": "./dist/helpers/safePath.d.ts"
+        "types": "./dist/helpers/safePath.d.ts",
+        "default": "./dist/helpers/safePath.js"
       },
       "./request-identity": {
         "import": "./dist/helpers/requestIdentity.js",
-        "types": "./dist/helpers/requestIdentity.d.ts"
+        "types": "./dist/helpers/requestIdentity.d.ts",
+        "default": "./dist/helpers/requestIdentity.js"
       },
       "./hf-ids": {
         "import": "./dist/helpers/hfIdPersist.js",
-        "types": "./dist/helpers/hfIdPersist.d.ts"
+        "types": "./dist/helpers/hfIdPersist.d.ts",
+        "default": "./dist/helpers/hfIdPersist.js"
       },
       "./history": {
         "import": "./dist/history/index.js",
-        "types": "./dist/history/index.d.ts"
+        "types": "./dist/history/index.d.ts",
+        "default": "./dist/history/index.js"
       },
       "./manual-edits-render-script": {
         "import": "./dist/helpers/manualEditsRenderScript.js",
-        "types": "./dist/helpers/manualEditsRenderScript.d.ts"
+        "types": "./dist/helpers/manualEditsRenderScript.d.ts",
+        "default": "./dist/helpers/manualEditsRenderScript.js"
       },
       "./studio-motion-render-script": {
         "import": "./dist/helpers/studioMotionRenderScript.js",
-        "types": "./dist/helpers/studioMotionRenderScript.d.ts"
+        "types": "./dist/helpers/studioMotionRenderScript.d.ts",
+        "default": "./dist/helpers/studioMotionRenderScript.js"
       },
       "./draft-markers": {
         "import": "./dist/helpers/draftMarkers.js",
-        "types": "./dist/helpers/draftMarkers.d.ts"
+        "types": "./dist/helpers/draftMarkers.d.ts",
+        "default": "./dist/helpers/draftMarkers.js"
       },
       "./finite-mutation": {
         "import": "./dist/helpers/finiteMutation.js",
-        "types": "./dist/helpers/finiteMutation.d.ts"
+        "types": "./dist/helpers/finiteMutation.d.ts",
+        "default": "./dist/helpers/finiteMutation.js"
       },
       "./source-mutation": {
         "import": "./dist/helpers/sourceMutation.js",
-        "types": "./dist/helpers/sourceMutation.d.ts"
+        "types": "./dist/helpers/sourceMutation.d.ts",
+        "default": "./dist/helpers/sourceMutation.js"
       },
       "./media-codec-map": {
         "import": "./dist/helpers/mediaCodecMap.js",
-        "types": "./dist/helpers/mediaCodecMap.d.ts"
+        "types": "./dist/helpers/mediaCodecMap.d.ts",
+        "default": "./dist/helpers/mediaCodecMap.js"
       },
       "./proxy-transcoder": {
         "import": "./dist/helpers/proxyTranscoder.js",
-        "types": "./dist/helpers/proxyTranscoder.d.ts"
+        "types": "./dist/helpers/proxyTranscoder.d.ts",
+        "default": "./dist/helpers/proxyTranscoder.js"
       },
       "./loudness": {
         "import": "./dist/helpers/loudness.js",
-        "types": "./dist/helpers/loudness.d.ts"
+        "types": "./dist/helpers/loudness.d.ts",
+        "default": "./dist/helpers/loudness.js"
       },
       "./media-proxy-preview": {
         "import": "./dist/helpers/mediaProxyPreview.js",
-        "types": "./dist/helpers/mediaProxyPreview.d.ts"
+        "types": "./dist/helpers/mediaProxyPreview.d.ts",
+        "default": "./dist/helpers/mediaProxyPreview.js"
       },
       "./encoder-options": {
         "import": "./dist/helpers/encoderOptions.js",
-        "types": "./dist/helpers/encoderOptions.d.ts"
+        "types": "./dist/helpers/encoderOptions.d.ts",
+        "default": "./dist/helpers/encoderOptions.js"
       },
       "./mime": {
         "import": "./dist/helpers/mime.js",
-        "types": "./dist/helpers/mime.d.ts"
+        "types": "./dist/helpers/mime.d.ts",
+        "default": "./dist/helpers/mime.js"
       },
       "./outside-file": {
         "import": "./dist/helpers/outsideFile.js",
-        "types": "./dist/helpers/outsideFile.d.ts"
+        "types": "./dist/helpers/outsideFile.d.ts",
+        "default": "./dist/helpers/outsideFile.js"
       },
       "./media-range": {
         "import": "./dist/helpers/mediaRange.js",
-        "types": "./dist/helpers/mediaRange.d.ts"
+        "types": "./dist/helpers/mediaRange.d.ts",
+        "default": "./dist/helpers/mediaRange.js"
       }
     },
     "main": "./dist/index.js",

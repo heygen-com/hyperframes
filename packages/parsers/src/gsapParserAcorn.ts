@@ -696,7 +696,9 @@ function propKeyName(prop: any): string | undefined {
 
 function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
-  for (const prop of varsArgNode.properties ?? []) {
+  const properties = varsArgNode.properties ?? [];
+  for (let index = properties.length - 1; index >= 0; index--) {
+    const prop = properties[index];
     if (!isObjectProperty(prop)) continue;
     if (propKeyName(prop) === key) return prop.value;
   }
@@ -765,9 +767,8 @@ function varsMayHideKeys(varsNode: any): boolean {
 function hasUnknownDuration(varsNode: any, scope: ScopeBindings): boolean {
   if (!varsNode) return false;
   if (varsMayHideKeys(varsNode)) return true;
-  const props: any[] = varsNode.properties ?? [];
-  const prop = props.find((p) => isObjectProperty(p) && propKeyName(p) === "duration");
-  return prop !== undefined && typeof resolveNode(prop.value, scope) !== "number";
+  const duration = findPropertyNode(varsNode, "duration");
+  return duration !== undefined && typeof resolveNode(duration, scope) !== "number";
 }
 
 // How the timeline is referred to in source. `identifier` is the canonical
@@ -1328,7 +1329,9 @@ function tweenCallToAnimation(
 
     if (EXTRAS_KEYS.has(key)) {
       const rawSource = extractRawPropertySource(call.varsArg, key, source);
-      if (rawSource !== undefined) {
+      if (provenance && (typeof val === "string" || typeof val === "number")) {
+        extras[key] = val;
+      } else if (rawSource !== undefined) {
         extras[key] = `__raw:${rawSource}`;
       } else if (val !== undefined) {
         extras[key] = val;
