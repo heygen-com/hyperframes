@@ -18,6 +18,7 @@ const TRANSCODER_TEMP_NAME =
   /^\.tmp-[0-9a-f-]{36}-(?:\.part-[0-9a-f]{64}-(?:[0-9a-f]{32}-)?\d+|[0-9a-f]{64})\.\w+$/;
 const TRANSCODER_PIECE_NAME = /^\.part-([0-9a-f]{64})-([0-9a-f]{32}-)?\d+(\.\w+)$/;
 const STAGED_INPUT_NAME = /^\.in-([1-9]\d*)-[0-9a-f-]{36}-[0-9a-f]{64}(?:\..*)?$/;
+const EVICT_TEMP_NAME = /^\.evict-([1-9]\d*)-[0-9a-f-]{36}$/;
 const STALE_PIECE_MS = 60 * 60 * 1000;
 
 export interface ProxyCacheCleanupOptions {
@@ -77,8 +78,8 @@ function shouldSkipSweep(cacheDir: string, now: number, minSweepIntervalMs: numb
 }
 
 function isLeftoverName(name: string): boolean {
-  return [TRANSCODER_TEMP_NAME, TRANSCODER_PIECE_NAME, STAGED_INPUT_NAME].some((leftover) =>
-    leftover.test(name),
+  return [TRANSCODER_TEMP_NAME, TRANSCODER_PIECE_NAME, STAGED_INPUT_NAME, EVICT_TEMP_NAME].some(
+    (leftover) => leftover.test(name),
   );
 }
 
@@ -102,6 +103,11 @@ function stagedIsDead(
 function leftoverIsDead(entry: CacheEntry, ownership: Ownership): boolean {
   const { protectedPaths, now, staleTempMs } = ownership;
   if (protectedPaths.has(entry.path)) return false;
+  const evict = EVICT_TEMP_NAME.exec(entry.name);
+  if (evict) {
+    const owner = Number(evict[1]);
+    return owner === process.pid || !processIsAlive(owner);
+  }
   const staged = STAGED_INPUT_NAME.exec(entry.name);
   if (staged && now - entry.modifiedAt >= staleTempMs)
     return stagedIsDead(Number(staged[1]), entry, ownership);
@@ -177,7 +183,7 @@ async function restoreWithoutOverwrite(stagedPath: string, targetPath: string): 
     await link(stagedPath, targetPath);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (code !== "EEXIST" && code !== "ENOENT") throw error;
+    if (code !== "EEXIST") return;
   }
   await unlink(stagedPath).catch(missingAsUndefined);
 }
