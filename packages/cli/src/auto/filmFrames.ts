@@ -10,7 +10,7 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { exec } from "./clip.js";
+import { exec, pictureInput } from "./clip.js";
 import { round } from "./json.js";
 import { makeFile } from "./output.js";
 
@@ -179,7 +179,7 @@ async function lightOf(
   const high = GREY_HIGH;
   const wide = Math.max(2, Math.round((high * frame.width) / frame.height));
   const { stdout } = await exec("ffmpeg", [
-    ...["-v", "error", "-i", file, "-frames:v", "1"],
+    ...["-v", "error", ...pictureInput(file), "-frames:v", "1"],
     ...["-vf", `scale=${wide}:${high},format=gray`, "-f", "rawvideo", "-"],
   ]);
   if (stdout.length < wide * high) return { light: 0, grounds: boxes.map(() => 0) };
@@ -204,7 +204,7 @@ async function lightOf(
 const smaller = (from: string, file: string) =>
   makeFile(file, (fresh) =>
     exec("ffmpeg", [
-      ...["-v", "error", "-y", "-i", from],
+      ...["-v", "error", "-y", ...pictureInput(from)],
       ...["-vf", `scale=w='trunc(min(1,${LONGEST}/max(iw,ih))*iw/2)*2':h=-2`],
       ...["-frames:v", "1", "-q:v", "5", fresh],
     ]),

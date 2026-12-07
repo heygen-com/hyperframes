@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   copyFile,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -56,6 +57,22 @@ export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] 
   const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
   if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
   return mediaInputArgs(tool, path, { playlists: true });
+}
+
+const localOnly = (formats: string) => ["-protocol_whitelist", "file", "-format_whitelist", formats];
+export const PICTURE_READ = localOnly("image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe");
+export const WEBM_READ = localOnly("matroska");
+export const pictureInput = (file: string) => [...PICTURE_READ, "-i", file];
+export const webmInput = (file: string) => [...WEBM_READ, "-i", file];
+
+export async function keptCutout(file: string): Promise<boolean> {
+  const seen = await lstat(file).catch(() => null);
+  if (!seen?.isFile() || seen.nlink !== 1) return false;
+  const told = await exec("ffprobe", [
+    ...["-v", "error", ...WEBM_READ, "-show_entries", "format=format_name", "-of", "csv=p=0"],
+    ...["--", file],
+  ]).catch(() => null);
+  return /matroska|webm/.test(told?.stdout.toString() ?? "");
 }
 
 export interface Clip {
@@ -253,7 +270,7 @@ async function tiledNow(files: string[], file: string, columns: number): Promise
   );
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
-      ...["-v", "error", "-y", ...files.flatMap((each) => ["-i", each])],
+      ...["-v", "error", "-y", ...files.flatMap(pictureInput)],
       ...(files.length > 1
         ? [
             "-filter_complex",
@@ -536,7 +553,7 @@ export const cutPart = (
 ) =>
   exec("ffmpeg", [
     ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
-    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
+    ...["-ss", String(round(start - fileStart, 3)), ...webmInput(file)],
     ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
     ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
   ]);
@@ -555,14 +572,8 @@ export async function ownStills(folder: string, clip: Clip): Promise<void> {
       const file = join(folder, "assets", name);
       const size = (
         await exec("ffprobe", [
-          "-v",
-          "error",
-          "-show_entries",
-          "stream=width,height",
-          "-of",
-          "csv=p=0:s=x",
-          "--",
-          file,
+          ...["-v", "error", ...PICTURE_READ, "-show_entries", "stream=width,height"],
+          ...["-of", "csv=p=0:s=x", "--", file],
         ])
       ).stdout
         .toString()

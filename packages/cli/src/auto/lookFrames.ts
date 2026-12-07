@@ -9,7 +9,7 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { exec } from "./clip.js";
+import { exec, pictureInput } from "./clip.js";
 import { round } from "./json.js";
 import { shownInPage } from "./layoutShown.js";
 import { makeFile } from "./output.js";
@@ -90,7 +90,7 @@ function momentsShown(times: number[], shown: string[][], most = MOST_FRAMES): n
 const smaller = (from: string, file: string) =>
   makeFile(file, (fresh) =>
     exec("ffmpeg", [
-      ...["-v", "error", "-y", "-i", from],
+      ...["-v", "error", "-y", ...pictureInput(from)],
       ...["-vf", `scale=w='trunc(min(1,${LONGEST}/max(iw,ih))*iw/2)*2':h=-2`],
       ...["-frames:v", "1", "-q:v", "4", fresh],
     ]),
