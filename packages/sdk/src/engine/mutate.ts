@@ -21,6 +21,7 @@ import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
 import {
   holdsCompositionRoot,
+  mountsComposition,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
@@ -84,6 +85,7 @@ import {
   materializeKeyframesFromScript,
   splitIntoPropertyGroupsFromScript,
   splitAnimationsInScript,
+  syncPositionHoldsBeforeKeyframes,
   updateKeyframeInScript,
   addLabelToScript,
   removeLabelFromScript,
@@ -950,6 +952,15 @@ function handleAddElement(
   };
 }
 
+/** Why `el` is never split by itself: a linked clip's partners would stay whole, and a relative start has no cut. */
+function splitRefusal(id: HfId, el: Element): string | null {
+  if (el.hasAttribute(MEDIA_LINK_ATTR))
+    return `"${id}" is linked to other clips; unlink it before splitting it alone.`;
+  if (readClipTiming(el).startExpression?.kind === "reference")
+    return `"${id}" starts relative to another element; give it a start in seconds to split it.`;
+  return null;
+}
+
 /** The element to cut and its window, or why `at` can't split it. */
 function planSplit(
   document: Document,
@@ -958,6 +969,8 @@ function planSplit(
 ): { el: Element; start: number; duration: number } | string {
   const el = resolveEditable(document, id);
   if (!el?.parentElement) return `Element not found: "${id}".`;
+  const refusal = splitRefusal(id, el);
+  if (refusal) return refusal;
   const { start, duration } = readClipTiming(el);
   if (start === null || duration === null || !(duration > 0))
     return `"${id}" has no timing to split.`;
@@ -1012,6 +1025,20 @@ function uniqueDomId(document: Document, base: string): string {
   return id;
 }
 
+/** An inline sub-composition's copy defines a composition of its own; a mount of another one keeps its id. */
+function renameCopiedComposition(document: Document, el: Element, clone: Element): void {
+  const compositionId = el.getAttribute("data-composition-id");
+  if (!compositionId || mountsComposition(document, el, compositionId)) return;
+  const taken = new Set(
+    Array.from(document.querySelectorAll("[data-composition-id]"), (node) =>
+      node.getAttribute("data-composition-id"),
+    ),
+  );
+  let next = `${compositionId}-split`;
+  for (let n = 2; taken.has(next); n++) next = `${compositionId}-split-${n}`;
+  clone.setAttribute("data-composition-id", next);
+}
+
 /**
  * The left half keeps the element; a clone after it becomes the right half, starting at `at` and as far into its
  * media as the left half plays (rate included). Rules styling the element by id are copied to the clone's new id.
@@ -1020,14 +1047,17 @@ function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): Mutat
   const plan = planSplit(parsed.document, id, at);
   if (typeof plan === "string") return EMPTY;
   const { el, start, duration } = plan;
-  const left = at - start;
+  const roundMs = (seconds: number) => Math.round(seconds * 1000) / 1000;
+  const cut = roundMs(at);
+  const left = roundMs(cut - start);
   const clone = el.cloneNode(true) as Element;
   for (const node of [clone, ...clone.querySelectorAll("[data-hf-id]")])
     node.removeAttribute("data-hf-id");
   const domId = el.getAttribute("id");
   const cloneDomId = domId ? uniqueDomId(parsed.document, `${domId}-split`) : null;
   if (cloneDomId) clone.setAttribute("id", cloneDomId);
-  writeClipTiming(clone, { start: at, duration: duration - left });
+  renameCopiedComposition(parsed.document, el, clone);
+  writeClipTiming(clone, { start: cut, duration: roundMs(duration - left) });
   let result = startRightHalfLater(parsed, id, el, clone, left);
   const parent = el.parentElement!;
   const index = Array.from(parent.children).indexOf(el) + 1;
@@ -1044,7 +1074,7 @@ function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): Mutat
         type: "splitAnimations",
         originalId: domId,
         newId: cloneDomId,
-        splitTime: at,
+        splitTime: cut,
         elementStart: start,
         elementDuration: duration,
       }),
@@ -1670,8 +1700,10 @@ function handleSplitAnimations(
     elementDuration: op.elementDuration,
   });
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  // As Studio's split route does: a keyframed move handed to the copy needs its own hold before it starts.
+  const held = syncPositionHoldsBeforeKeyframes(newScript, script);
+  setGsapScript(parsed.document, held);
+  return gsapScriptChange(script, held);
 }
 
 function handleArcPathScript(
