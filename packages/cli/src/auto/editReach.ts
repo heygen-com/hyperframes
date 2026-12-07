@@ -124,10 +124,12 @@ function markupReach(el: Element, into: Reach): void {
     for (const one of textAddresses(el.textContent ?? "")) offsiteInto(one, into);
 }
 
+const valueOf = (token: Token): unknown => (token as Token & { value?: unknown }).value;
+
 const lookedUp = (before: Token | undefined) =>
   !!before &&
   EXPRESSION_END.has(before.type.label) &&
-  !(before.type.label === "name" && NOT_AN_OBJECT.has(String(before.value)));
+  !(before.type.label === "name" && NOT_AN_OBJECT.has(String(valueOf(before))));
 
 const isKey = (tokens: Token[], k: number) =>
   tokens[k + 1]?.type.label === ":" && ["{", ","].includes(tokens[k - 1]?.type.label ?? "");
@@ -144,7 +146,7 @@ function scriptReach(code: string, into: Reach): void {
     const label = token.type.label;
     if (label === "[" && lookedUp(tokens[k - 1])) into.computed += 1;
     const name =
-      token.type.keyword ?? (label === "name" || label === "privateId" ? token.value : null);
+      token.type.keyword ?? (label === "name" || label === "privateId" ? valueOf(token) : null);
     if (typeof name === "string" && !isKey(tokens, k)) bump(into.names, name);
   });
 }
