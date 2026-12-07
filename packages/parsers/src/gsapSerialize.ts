@@ -240,8 +240,7 @@ export interface SplitAnimationsOptions {
   splitTime: number;
   elementStart: number;
   elementDuration: number;
-  /** A tween's selector on the right half, or null when the tween isn't on the clip; default: exactly `#originalId`. */
-  retarget?: (selector: string) => string | null;
+  rightHalfSelector?: (tweenSelector: string) => string | null;
 }
 
 export interface SplitAnimationsResult {

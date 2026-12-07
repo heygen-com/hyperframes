@@ -2883,7 +2883,7 @@ export function splitAnimationsInScript(
   if (!parsed) return { script, skippedSelectors: [] };
   const originalSelector = `#${opts.originalId}`;
   const retarget =
-    opts.retarget ??
+    opts.rightHalfSelector ??
     ((selector: string) => (selector === originalSelector ? `#${opts.newId}` : null));
 
   const skippedSelectors: string[] = [];
@@ -2892,7 +2892,8 @@ export function splitAnimationsInScript(
     const selector = animation.targetSelector;
     const next = retarget(selector);
     if (next !== null) groups.set(selector, next);
-    else if (!opts.retarget && selector.includes(opts.originalId)) skippedSelectors.push(selector);
+    else if (!opts.rightHalfSelector && selector.includes(opts.originalId))
+      skippedSelectors.push(selector);
   }
 
   let result = script;
