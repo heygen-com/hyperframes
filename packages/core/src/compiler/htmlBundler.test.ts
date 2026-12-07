@@ -106,9 +106,9 @@ describe("bundleToSingleHtml", () => {
   });
 
   // Fails without the fix: check saw only the data URL, so a script setting the same GIF again looked like a new one.
-  it("keeps the HTML path of a GIF image it inlines, for the runtime to compare against", async () => {
+  it("keeps the HTML src of every GIF image, inlined or not, for the runtime to compare against", async () => {
     const dir = makeTempProject({
-      "index.html": `<html><body><main data-composition-id="root" data-width="320" data-height="180"><img id="gif" src="bar.gif"><img id="png" src="still.png"></main></body></html>`,
+      "index.html": `<html><body><main data-composition-id="root" data-width="320" data-height="180"><img id="gif" src="bar.gif"><img id="remote" src="https://elsewhere.test/a.gif"><img id="png" src="still.png"></main></body></html>`,
       "bar.gif": "GIF89a",
       "still.png": "png",
     });
@@ -117,6 +117,9 @@ describe("bundleToSingleHtml", () => {
       const gif = document.getElementById("gif")!;
       expect(gif.getAttribute("src")).toMatch(/^data:image\/gif;base64,/);
       expect(gif.getAttribute("data-hf-gif-src")).toBe("bar.gif");
+      expect(document.getElementById("remote")!.getAttribute("data-hf-gif-src")).toBe(
+        "https://elsewhere.test/a.gif",
+      );
       expect(document.getElementById("png")!.hasAttribute("data-hf-gif-src")).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });

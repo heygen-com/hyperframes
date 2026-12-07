@@ -1,5 +1,5 @@
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
-import { GIF_SOURCE_ATTR, isGifSrc } from "../runtime/runtimeGif";
+import { markAuthoredGifs } from "../runtime/runtimeGif";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -1582,6 +1582,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   // Inline textual assets
   const inlineAssets = options?.inlineAssets !== false;
   const inlineAsset = createAssetInliner(resolveProjectPath, inlineAssets);
+  markAuthoredGifs(document);
   for (const el of [...document.querySelectorAll("[src], [href], [poster], [xlink\\:href]")]) {
     for (const attr of ["src", "href", "poster", "xlink:href"] as const) {
       const value = el.getAttribute(attr);
@@ -1592,11 +1593,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       // Keep the project-relative URL; render/check servers already expose it.
       if (isExternalSvgFragmentUse(el, attr, value)) continue;
       const inlined = inlineAsset(value);
-      if (!inlined) continue;
-      if (attr === "src" && el.tagName.toLowerCase() === "img" && isGifSrc(value)) {
-        el.setAttribute(GIF_SOURCE_ATTR, value);
-      }
-      el.setAttribute(attr, inlined);
+      if (inlined) el.setAttribute(attr, inlined);
     }
   }
   for (const el of [...document.querySelectorAll("[srcset]")]) {

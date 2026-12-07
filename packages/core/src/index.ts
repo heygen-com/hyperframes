@@ -67,9 +67,9 @@ export type {
 } from "./runtime/authoredTiming.js";
 export { resolveAuthoredTimingWindow } from "./runtime/authoredTiming.js";
 export {
-  GIF_SOURCE_ATTR,
   GIF_VIDEO_ATTR,
   RUNTIME_GIF_UNREADABLE_PREFIX,
+  markAuthoredGifs,
   runtimeGifCheckMessage,
 } from "./runtime/runtimeGif.js";
 export type { RuntimeGifFinding } from "./runtime/runtimeGif.js";

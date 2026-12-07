@@ -7,9 +7,10 @@ import {
   RUNTIME_GIF_RENDER_MESSAGE,
   RUNTIME_GIF_STALLED_MESSAGE,
   keepPreparedGifs,
+  markAuthoredGifs,
   runtimeGif,
   runtimeGifRenderError,
-  unpreparedRuntimeGifs,
+  scriptSetGifs,
 } from "./runtimeGif";
 
 const frame = [0x21, 0xf9, 0x04, 0, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 1, 0];
@@ -50,7 +51,7 @@ describe("a prepared GIF the page sets again", () => {
     keepPreparedGifs(document);
 
     expect(pic.getAttribute("src")).toBe("_animated_gif/bar.webm");
-    expect(runtimeGif(pic)).toEqual({ src: "bar.gif", prepared: true });
+    expect(runtimeGif(pic)).toEqual({ src: "bar.gif", authored: true });
   });
 
   // Fails without the fix: the variable binding wrote the GIF over the prepared video.
@@ -76,7 +77,7 @@ describe("a prepared GIF the page sets again", () => {
     expect(pic.getAttribute("src")).toBe("bar.gif");
   });
 
-  it("keeps a different GIF the page sets, and reports it as not prepared", () => {
+  it("keeps a different GIF the page sets, and reports it as not the one the HTML names", () => {
     document.body.innerHTML = prepared;
     const pic = document.getElementById("pic")!;
     pic.setAttribute("src", "other.gif");
@@ -84,7 +85,7 @@ describe("a prepared GIF the page sets again", () => {
     keepPreparedGifs(document);
 
     expect(pic.getAttribute("src")).toBe("other.gif");
-    expect(runtimeGif(pic)).toEqual({ src: "other.gif", prepared: false });
+    expect(runtimeGif(pic)).toEqual({ src: "other.gif", authored: false });
   });
 
   it("treats an image the bundler inlined as the GIF its HTML names", () => {
@@ -92,7 +93,31 @@ describe("a prepared GIF the page sets again", () => {
     const pic = document.getElementById("pic")!;
     expect(runtimeGif(pic)).toBeNull();
     pic.setAttribute("src", "bar.gif");
-    expect(runtimeGif(pic)).toEqual({ src: "bar.gif", prepared: true });
+    expect(runtimeGif(pic)).toEqual({ src: "bar.gif", authored: true });
+  });
+});
+
+describe("a GIF the HTML names that compile didn't prepare", () => {
+  // Fails without the fix: a remote GIF in the HTML was read as set by a script, and the render refused it.
+  it("is the HTML's own, is never read, and keeps its src", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    document.body.innerHTML = `<img id="pic" src="https://elsewhere.test/a.gif"><img id="still" src="b.png">`;
+
+    markAuthoredGifs(document);
+    keepPreparedGifs(document);
+
+    const pic = document.getElementById("pic")!;
+    expect(runtimeGif(pic)).toEqual({ src: "https://elsewhere.test/a.gif", authored: true });
+    expect(pic.getAttribute("src")).toBe("https://elsewhere.test/a.gif");
+    expect(document.getElementById("still")!.hasAttribute("data-hf-gif-src")).toBe(false);
+    expect(await scriptSetGifs(document)).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the src a bundler or the swap already recorded", () => {
+    document.body.innerHTML = `<img id="pic" data-hf-gif-src="bar.gif" src="data:image/gif;base64,R0lGOD">`;
+    markAuthoredGifs(document);
+    expect(document.getElementById("pic")!.getAttribute("data-hf-gif-src")).toBe("bar.gif");
   });
 });
 
@@ -107,7 +132,7 @@ describe("GIFs set after compile", () => {
     const fetch = respond(gif(2));
     document.body.innerHTML = `${prepared}<img src="still.png"><img data-hf-gif-src="a.gif" src="a.gif">`;
 
-    expect(await unpreparedRuntimeGifs(document)).toEqual([]);
+    expect(await scriptSetGifs(document)).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -117,20 +142,20 @@ describe("GIFs set after compile", () => {
     document.getElementById("pic")!.setAttribute("src", "bar.gif");
 
     respond(gif(2));
-    const animated = await unpreparedRuntimeGifs(document);
+    const animated = await scriptSetGifs(document);
     expect(animated).toEqual([{ selector: "#pic", src: "bar.gif", read: "animated" }]);
     expect(runtimeGifRenderError(animated)).toBe(RUNTIME_GIF_RENDER_MESSAGE);
 
     vi.restoreAllMocks();
     respond(gif(1));
-    expect(await unpreparedRuntimeGifs(document)).toEqual([]);
+    expect(await scriptSetGifs(document)).toEqual([]);
   });
 
   it("names a GIF it cannot read, and does not fail a render for it", async () => {
     document.body.innerHTML = `<img id="pic" src="https://elsewhere.test/a.gif">`;
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
 
-    const found = await unpreparedRuntimeGifs(document);
+    const found = await scriptSetGifs(document);
 
     expect(found).toEqual([
       { selector: "#pic", src: "https://elsewhere.test/a.gif", read: "unreadable" },
@@ -144,7 +169,7 @@ describe("GIFs set after compile", () => {
       .spyOn(globalThis, "fetch")
       .mockRejectedValue(new DOMException("signal timed out", "TimeoutError"));
 
-    const found = await unpreparedRuntimeGifs(document);
+    const found = await scriptSetGifs(document);
 
     expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(found[0]?.read).toBe("stalled");

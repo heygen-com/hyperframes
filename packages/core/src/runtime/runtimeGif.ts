@@ -3,7 +3,7 @@ import { parseAnimatedGifMetadata } from "../media/gif";
 import { unproxiedSrc } from "./proxySrc";
 
 /** Set on a `<video>` the compiler made from an animated GIF: the GIF it came from, and the video made of it. */
-export const GIF_SOURCE_ATTR = "data-hf-gif-src";
+const GIF_SOURCE_ATTR = "data-hf-gif-src";
 export const GIF_VIDEO_ATTR = "data-hf-gif-video";
 
 export const RUNTIME_GIF_RENDER_MESSAGE =
@@ -22,14 +22,14 @@ export const RUNTIME_GIF_UNREADABLE_PREFIX = "[hyperframes] unreadable GIF:";
 const unreadableWarning = (src: string) =>
   `${RUNTIME_GIF_UNREADABLE_PREFIX} ${src}, a GIF set by a script or a variable that this page cannot read; if it animates it will not follow the timeline: put it in the src attribute of the <img> in the HTML.`;
 
-export type RuntimeGif = { src: string; prepared: boolean };
+export type RuntimeGif = { src: string; authored: boolean };
 export type RuntimeGifElement = { selector: string; src: string };
 type GifRead = "animated" | "still" | "unreadable" | "stalled";
 export type RuntimeGifFinding = RuntimeGifElement & { read: Exclude<GifRead, "still"> };
 const READ_DEADLINE_MS = 15_000;
 
 const withoutQueryAndHash = (src: string) => src.trim().replace(/[?#][\s\S]*$/, "");
-export const isGifSrc = (src: string) => withoutQueryAndHash(src).toLowerCase().endsWith(".gif");
+const isGifSrc = (src: string) => withoutQueryAndHash(src).toLowerCase().endsWith(".gif");
 const sameUrl = (a: string, b: string, base: string) => {
   try {
     return new URL(a, base).href === new URL(b, base).href;
@@ -39,26 +39,41 @@ const sameUrl = (a: string, b: string, base: string) => {
 };
 
 /**
- * The GIF an element shows once the page's scripts and variables have set its src, and whether the
- * compiler prepared it to follow the timeline. Null when the element shows no GIF.
+ * The GIF an element shows once the page's scripts and variables have set its src, and whether it is
+ * the one its HTML names. Null when the element shows no GIF.
  */
 export function runtimeGif(el: Element): RuntimeGif | null {
   const src = unproxiedSrc(el) ?? "";
-  const preparedFrom = el.getAttribute(GIF_SOURCE_ATTR);
-  if (preparedFrom !== null) {
+  const authoredSrc = el.getAttribute(GIF_SOURCE_ATTR);
+  if (authoredSrc !== null) {
     const base = el.ownerDocument.baseURI;
-    if (src === el.getAttribute(GIF_VIDEO_ATTR) || sameUrl(src, preparedFrom, base)) {
-      return { src: preparedFrom, prepared: true };
+    if (src === el.getAttribute(GIF_VIDEO_ATTR) || sameUrl(src, authoredSrc, base)) {
+      return { src: authoredSrc, authored: true };
     }
   }
-  return isGifSrc(src) ? { src, prepared: false } : null;
+  return isGifSrc(src) ? { src, authored: false } : null;
+}
+
+/**
+ * Records the src the HTML gives each GIF image, so a src a script or variable sets later is told
+ * apart. True when it marked one.
+ */
+export function markAuthoredGifs(doc: ParentNode): boolean {
+  let marked = false;
+  for (const img of doc.querySelectorAll("img[src]")) {
+    const src = img.getAttribute("src")!;
+    if (!isGifSrc(src.trim()) || img.hasAttribute(GIF_SOURCE_ATTR)) continue;
+    img.setAttribute(GIF_SOURCE_ATTR, src);
+    marked = true;
+  }
+  return marked;
 }
 
 /** A prepared GIF the page set to the same GIF again gets the video made of it back. */
 export function keepPreparedGifs(doc: Document): void {
-  for (const el of doc.querySelectorAll(`[${GIF_SOURCE_ATTR}]`)) {
+  for (const el of doc.querySelectorAll(`video[${GIF_SOURCE_ATTR}]`)) {
     const video = el.getAttribute(GIF_VIDEO_ATTR);
-    if (video && isSafeMediaUrl(video) && runtimeGif(el)?.prepared && unproxiedSrc(el) !== video) {
+    if (video && isSafeMediaUrl(video) && runtimeGif(el)?.authored && unproxiedSrc(el) !== video) {
       el.setAttribute("src", video);
     }
   }
@@ -78,12 +93,12 @@ async function readGif(src: string, base: string): Promise<GifRead> {
   }
 }
 
-/** Every image or video showing a GIF the compiler did not prepare that is animated, or can't be read to tell. */
-export async function unpreparedRuntimeGifs(doc: Document): Promise<RuntimeGifFinding[]> {
+/** Every image or video showing a GIF its HTML doesn't name that is animated, or can't be read to tell. */
+export async function scriptSetGifs(doc: Document): Promise<RuntimeGifFinding[]> {
   const found: RuntimeGifElement[] = [];
   for (const el of doc.querySelectorAll("img, video")) {
     const gif = runtimeGif(el);
-    if (!gif || gif.prepared) continue;
+    if (!gif || gif.authored) continue;
     found.push({ selector: el.id ? `#${el.id}` : `<${el.tagName.toLowerCase()}>`, src: gif.src });
   }
   const reads = await Promise.all(found.map(({ src }) => readGif(src, doc.baseURI)));

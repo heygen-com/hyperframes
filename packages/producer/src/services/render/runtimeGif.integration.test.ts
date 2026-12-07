@@ -85,6 +85,8 @@ beforeAll(() => {
     "split[a][b];[a]palettegen[p];[b][p]paletteuse";
   ffmpeg(["-filter_complex", bar, "-loop", "0", join(root, "bar.gif")]);
   ffmpeg(["-i", join(root, "bar.gif"), "-frames:v", "1", join(root, "still.png")]);
+  mkdirSync(join(root, "shared"));
+  writeFileSync(join(root, "shared", "bar.gif"), readFileSync(join(root, "bar.gif")));
   gifFrames = grey(join(root, "bar.gif")).map(barX);
 });
 afterAll(() => {
@@ -147,6 +149,17 @@ describe.skipIf(!CAN_RUN)("an animated GIF whose src the page sets after load", 
     expect(Buffer.concat(await render(html)).equals(Buffer.concat(first))).toBe(true);
   }, 240_000);
 
+  // Fails without the fix: a GIF the HTML names outside the project was reported as set by a script.
+  it("renders as before, with no warning, when the HTML names a GIF outside the project", async () => {
+    const printed = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await render(film(`src="../shared/bar.gif"`, ""))).toHaveLength(60);
+      expect(printed.mock.calls.filter(([line]) => String(line).includes("GIF"))).toEqual([]);
+    } finally {
+      printed.mockRestore();
+    }
+  }, 120_000);
+
   // Fails without the fix: the render finished with the GIF on the browser's clock, different each time.
   it("is refused when a script sets it on a still image", async () => {
     const html = film(`src="still.png"`, `document.getElementById("pic").src = "bar.gif";`);
@@ -170,7 +183,8 @@ describe.skipIf(!CAN_RUN)("a GIF set after load from a server the page cannot re
         stalled = true;
         return;
       }
-      response.writeHead(200, { "content-type": "image/gif" });
+      const shared = request.url === "/cors.gif" ? { "access-control-allow-origin": "*" } : {};
+      response.writeHead(200, { "content-type": "image/gif", ...shared });
       response.end(readFileSync(join(root, "bar.gif")));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -181,6 +195,11 @@ describe.skipIf(!CAN_RUN)("a GIF set after load from a server the page cannot re
     server.closeAllConnections();
     server.close();
   });
+
+  // Fails without the fix: the render stopped, saying a script had set the GIF the HTML names.
+  it("renders as before when the HTML itself names a GIF from another server", async () => {
+    expect(await render(film(`src="${origin}/cors.gif"`, ""))).toHaveLength(60);
+  }, 120_000);
 
   // Fails without the fix: the render finished with no word that the GIF could follow its own clock.
   it("renders as it did before, warning once, when the page can't read the GIF's bytes", async () => {
