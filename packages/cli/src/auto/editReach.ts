@@ -61,13 +61,13 @@ const STYLE_ADDRESS = words(
     "webkitMaskImage cursor content style",
 );
 const TIMERS = new Set(["setTimeout", "setInterval"]);
-const LOADS_CODE = new Set([
+const LOADS_CODE = [
   "ImportExpression",
   "ImportDeclaration",
   "ExportAllDeclaration",
   "ExportNamedDeclaration",
   "WithStatement",
-]);
+];
 
 interface Reach {
   loaders: Map<string, number>;
@@ -204,74 +204,97 @@ function calledName(callee: unknown): string | null {
   return callee.type === "MemberExpression" && !callee.computed ? nameOf(callee.property) : null;
 }
 
-function madeTag(node: Ast, called: string | null): boolean {
+function madeTag(node: Ast, called: string): boolean {
   if (called !== "createElement" && called !== "createElementNS") return true;
   const tag = (node.arguments as unknown[])[called === "createElement" ? 0 : 1];
   const value = isAst(tag) && tag.type === "Literal" ? tag.value : null;
   return typeof value === "string" && !LOADERS.has(value.toLowerCase());
 }
 
-/** Which fields of `node` hold code to walk, after counting what the node itself adds. */
-function counted(node: Ast, declared: Set<string>, into: Reach): string[] | null {
-  const keyed = node.type === "MemberExpression" ? "property" : "key";
-  switch (node.type) {
-    case "Identifier": {
-      const name = String(node.name);
-      if (!declared.has(name) || DANGER.has(name)) bump(into.names, name);
-      return null;
-    }
-    case "Literal":
-      if (typeof node.value === "string")
-        for (const one of textAddresses(node.value)) offsiteInto(one, into);
-      return null;
-    case "TemplateElement":
-      for (const one of textAddresses(String((node.value as { cooked?: unknown }).cooked ?? "")))
-        offsiteInto(one, into);
-      return null;
-    case "MetaProperty":
-      return null;
-    case "LabeledStatement":
-    case "BreakStatement":
-    case "ContinueStatement":
-      return ["label"];
-    case "AssignmentExpression": {
-      const left = node.left;
-      if (isAst(left) && left.type === "MemberExpression" && !left.computed && !isPlain(node.right))
-        if (STYLE_ADDRESS.has(nameOf(left.property) ?? ""))
-          bump(into.forms, "a style value built in code");
+/** Counts what `node` adds, and names the fields not to walk into, or null to walk none of them. */
+type Handler = (node: Ast, into: Reach, declared: Set<string>) => string[] | null;
+
+const STYLE_BUILT = "a style value built in code";
+
+const addressesIn = (text: string, into: Reach) => {
+  for (const one of textAddresses(text)) offsiteInto(one, into);
+};
+
+const onIdentifier: Handler = (node, into, declared) => {
+  const name = String(node.name);
+  if (!declared.has(name) || DANGER.has(name)) bump(into.names, name);
+  return null;
+};
+
+const onLiteral: Handler = (node, into) => {
+  if (typeof node.value === "string") addressesIn(node.value, into);
+  return null;
+};
+
+const onTemplate: Handler = (node, into) => {
+  addressesIn(String((node.value as { cooked?: unknown }).cooked ?? ""), into);
+  return null;
+};
+
+const onAssignment: Handler = (node, into) => {
+  const left = node.left;
+  const named =
+    isAst(left) && left.type === "MemberExpression" && !left.computed
+      ? nameOf(left.property)
+      : null;
+  if (STYLE_ADDRESS.has(named ?? "") && !isPlain(node.right)) bump(into.forms, STYLE_BUILT);
+  return [];
+};
+
+const onKeyed =
+  (field: "property" | "key"): Handler =>
+  (node, into) => {
+    if (node.computed) {
+      bump(into.forms, "a computed lookup ([...])");
       return [];
     }
-    case "MemberExpression":
-    case "Property":
-    case "PropertyDefinition":
-    case "MethodDefinition": {
-      if (node.computed) {
-        bump(into.forms, "a computed lookup ([...])");
-        return [];
-      }
-      const name = nameOf(node[keyed]) ?? "";
-      bump(into.members, name);
-      if (node.type === "Property" && STYLE_ADDRESS.has(name) && !isPlain(node.value))
-        bump(into.forms, "a style value built in code");
-      return [keyed];
-    }
-    case "CallExpression": {
-      const called = calledName(node.callee);
-      if (!madeTag(node, called))
-        bump(into.forms, "an element made from a loading or computed tag");
-      if (!TIMERS.has(called ?? "") || !isFunction((node.arguments as unknown[])[0])) return [];
-      const callee = node.callee as Ast;
-      if (callee.type !== "Identifier") scriptWalk(callee.object as Ast, declared, into);
-      return ["callee"];
-    }
-    default:
-      if (LOADS_CODE.has(node.type)) bump(into.forms, `an ${node.type}`);
-      return [];
-  }
-}
+    const name = nameOf(node[field]) ?? "";
+    bump(into.members, name);
+    if (node.type === "Property" && STYLE_ADDRESS.has(name) && !isPlain(node.value))
+      bump(into.forms, STYLE_BUILT);
+    return [field];
+  };
+
+const onCall: Handler = (node, into, declared) => {
+  const called = calledName(node.callee) ?? "";
+  if (!madeTag(node, called)) bump(into.forms, "an element made from a loading or computed tag");
+  if (!TIMERS.has(called) || !isFunction((node.arguments as unknown[])[0])) return [];
+  const callee = node.callee as Ast;
+  if (callee.type !== "Identifier") scriptWalk(callee.object as Ast, declared, into);
+  return ["callee"];
+};
+
+const onLoadsCode: Handler = (node, into) => {
+  bump(into.forms, `an ${node.type}`);
+  return [];
+};
+
+const walkAll: Handler = () => [];
+
+const HANDLERS: Record<string, Handler> = {
+  Identifier: onIdentifier,
+  Literal: onLiteral,
+  TemplateElement: onTemplate,
+  MetaProperty: () => null,
+  LabeledStatement: () => ["label"],
+  BreakStatement: () => ["label"],
+  ContinueStatement: () => ["label"],
+  AssignmentExpression: onAssignment,
+  MemberExpression: onKeyed("property"),
+  Property: onKeyed("key"),
+  PropertyDefinition: onKeyed("key"),
+  MethodDefinition: onKeyed("key"),
+  CallExpression: onCall,
+  ...Object.fromEntries(LOADS_CODE.map((type) => [type, onLoadsCode])),
+};
 
 function scriptWalk(node: Ast, declared: Set<string>, into: Reach): void {
-  const except = counted(node, declared, into);
+  const except = (HANDLERS[node.type] ?? walkAll)(node, into, declared);
   if (except) for (const child of childrenOf(node, except)) scriptWalk(child, declared, into);
 }
 
