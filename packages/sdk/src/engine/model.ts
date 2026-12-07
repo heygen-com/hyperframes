@@ -6,7 +6,11 @@
  */
 
 import { isFullHtmlDocument, parseHTMLContent } from "@hyperframes/core/compiler/html-document";
-import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
+import {
+  findTimelineScript,
+  parseGsapScriptAcornForWrite,
+} from "@hyperframes/core/gsap-parser-acorn";
+import { gsapScriptPath } from "./patches.js";
 import { findVariableDeclaration } from "./variableModel.js";
 import {
   ensureHfIds,
@@ -524,35 +528,78 @@ export function getGsapScripts(document: Document): string[] {
     .filter(isGsapScriptText);
 }
 
-export function findGsapScriptElement(document: Document): Element | null {
-  const scripts = findScriptElementsDeep(document);
-  return (
+/** The sub-composition whose timeline drives `el`, or null for the top level (the root counts as the top level). */
+function compositionScopeOf(document: Document, el: Element): Element | null {
+  const host = el.parentElement?.closest("[data-composition-id]") ?? null;
+  return host === null || host === findRoot(document) ? null : host;
+}
+
+/** One composition's GSAP script: its text, the patch path that names it, and a writer ("" removes it). */
+export interface GsapScriptSlot {
+  readonly element: Element | null;
+  readonly text: string | null;
+  readonly path: string;
+  write(next: string): void;
+}
+
+function slotFor(document: Document, scope: Element | null): GsapScriptSlot {
+  const scripts = findScriptElementsDeep(document).filter(
+    (s) => compositionScopeOf(document, s) === scope,
+  );
+  const element =
     findTimelineScript(scripts) ??
     scripts.find((s) => isGsapScriptText(s.textContent ?? "")) ??
-    null
+    null;
+  return {
+    element,
+    text: element ? (element.textContent ?? "") : null,
+    path: gsapScriptPath(scope?.getAttribute("data-composition-id") ?? null),
+    write(next) {
+      if (!next) return element?.remove();
+      const target = element ?? document.createElement("script");
+      if (!element) {
+        const parent =
+          scope ??
+          (document.querySelector("head") as unknown as Element | null) ??
+          (document.body as unknown as Element);
+        parent.appendChild(target);
+      }
+      target.textContent = next;
+    },
+  };
+}
+
+/** The script of the composition whose timeline drives `el`; null means the top level. */
+export function gsapScriptFor(document: Document, el: Element | null): GsapScriptSlot {
+  return slotFor(document, el ? compositionScopeOf(document, el) : null);
+}
+
+/** The script of the composition named in a script patch path's id; null means the top level. */
+export function gsapScriptOfComposition(
+  document: Document,
+  compositionId: string | null,
+): GsapScriptSlot {
+  if (compositionId === null) return slotFor(document, null);
+  const host =
+    querySelectorAllDeep(document, `[data-composition-id="${escapeHfId(compositionId)}"]`)[0] ??
+    null;
+  return slotFor(document, host === findRoot(document) ? null : host);
+}
+
+/** The script holding the animation `animationId`, else the top level's. */
+export function gsapScriptHolding(document: Document, animationId: string): GsapScriptSlot {
+  const scopes = new Set(
+    findScriptElementsDeep(document).map((s) => compositionScopeOf(document, s)),
   );
-}
-
-export function getGsapScript(document: Document): string | null {
-  const el = findGsapScriptElement(document);
-  return el ? (el.textContent ?? "") : null;
-}
-
-export function setGsapScript(document: Document, newScript: string): void {
-  const existing = findGsapScriptElement(document);
-  if (!newScript) {
-    existing?.remove();
-    return;
+  for (const scope of scopes) {
+    const slot = slotFor(document, scope);
+    if (
+      slot.text &&
+      parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
+    )
+      return slot;
   }
-  let el = existing;
-  if (!el) {
-    el = document.createElement("script") as unknown as Element;
-    const head =
-      (document.querySelector("head") as unknown as Element | null) ??
-      (document.body as unknown as Element);
-    (head as any).appendChild(el);
-  }
-  el.textContent = newScript;
+  return slotFor(document, null);
 }
 
 // ─── Sibling index ────────────────────────────────────────────────────────────

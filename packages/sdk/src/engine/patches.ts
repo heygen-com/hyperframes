@@ -11,7 +11,7 @@
  *   /variables/{variableId}                 ← declaration's default value
  *   /variableDeclarations/{variableId}      ← whole declaration object
  *   /metadata/{width|height|duration}
- *   /script/gsap                            ← GSAP inline script textContent
+ *   /script/gsap[/{compositionId}]          ← a composition's GSAP script textContent (no id: top level)
  *   /style/css                              ← <style> element textContent
  *
  * Override-set key mapping:
@@ -86,8 +86,8 @@ export function metaPath(field: "width" | "height" | "duration"): string {
   return `/metadata/${field}`;
 }
 
-export function gsapScriptPath(): string {
-  return "/script/gsap";
+export function gsapScriptPath(compositionId: string | null = null): string {
+  return compositionId === null ? "/script/gsap" : `/script/gsap/${compositionId}`;
 }
 
 export function styleSheetPath(): string {
@@ -139,8 +139,10 @@ export function pathToKey(path: string): string | null {
   const metaMatch = /^\/metadata\/(.+)$/.exec(path);
   if (metaMatch) return `meta.${metaMatch[1]}`;
 
-  // /script/gsap → "script.gsap"
+  // /script/gsap → "script.gsap", /script/gsap/{id} → "script.gsap.{id}"
   if (path === "/script/gsap") return "script.gsap";
+  const scriptMatch = /^\/script\/gsap\/(.+)$/.exec(path);
+  if (scriptMatch) return `script.gsap.${scriptMatch[1]}`;
 
   // /style/css → "style.css"
   if (path === "/style/css") return "style.css";
