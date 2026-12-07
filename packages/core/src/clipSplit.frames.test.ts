@@ -94,3 +94,39 @@ describe("a cut half looks like the uncut clip at every moment", () => {
     );
   });
 });
+
+describe("moving a clip moves each of its tweens by the same time", () => {
+  /** Each tween on `#a`: its start in GSAP. */
+  function startsOf(script: string): number[] {
+    document.body.innerHTML = `<div id="a"></div><div id="b"></div>`;
+    const win: { __timelines?: Record<string, gsap.core.Timeline> } = {};
+    new Function("gsap", "window", `${script}\nwindow.__timelines = { m: tl };`)(gsap, win);
+    const tl = win.__timelines!.m!;
+    return tl
+      .getChildren(false, true, false)
+      .filter((tween) => (tween as gsap.core.Tween).targets()[0] === document.querySelector("#a"))
+      .map((tween) => tween.startTime());
+  }
+
+  it.each([
+    [
+      "a label set at a number",
+      `tl.addLabel("end", 5);\ntl.to("#a", { x: 1, duration: 1 }, "end");`,
+    ],
+    [
+      "a label added after the clip's tweens",
+      `tl.to("#a", { x: 1, duration: 1 }, 0);\ntl.addLabel("L");\ntl.to("#a", { y: 1, duration: 1 }, "L");`,
+    ],
+    [
+      "a label added relative to the timeline's end",
+      `tl.to("#a", { x: 1, duration: 1 }, 0);\ntl.addLabel("L", "+=0.5");\ntl.to("#a", { y: 1, duration: 1 }, "L");`,
+    ],
+  ])("%s", async (_case, tweens) => {
+    const { retimeClipTweensInScript } = await import("@hyperframes/parsers/gsap-writer-acorn");
+    const script = `const tl = gsap.timeline({ paused: true });\n${tweens}`;
+    const moved = retimeClipTweensInScript(script, [
+      { kind: "shift", targetSelector: "#a", delta: 2 },
+    ]);
+    expect(startsOf(moved.script)).toEqual(startsOf(script).map((start) => start + 2));
+  });
+});

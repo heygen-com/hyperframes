@@ -43,6 +43,9 @@ tl.to("#t", { y: 20, duration: 1 }, "+=0.2");`);
     expect(script).not.toContain('"#t-split", { y: 20');
     expect(skippedSelectors).toEqual(["#t (a tween that could not be copied)"]);
   });
+  const SCRIPT_WITH_CALLBACK = `var tl = gsap.timeline({ paused: true });
+tl.to("#t", { x: 100, duration: 1, onComplete: done }, 3);`;
+
   it("copies a tween without its callbacks, so each runs once", () => {
     const { script } = split(`var tl = gsap.timeline({ paused: true });
 tl.to("#t", { x: 100, duration: 1, onComplete: done, onStartParams: [1], ease: "none" }, 3);`);
@@ -50,5 +53,15 @@ tl.to("#t", { x: 100, duration: 1, onComplete: done, onStartParams: [1], ease: "
       'tl.to("#t", { x: 100, duration: 1, onComplete: done, onStartParams: [1], ease: "none" }, 3)',
     );
     expect(script).toContain('tl.to("#t-split", { x: 100, duration: 1, ease: "none" }, 3)');
+    expect(split(SCRIPT_WITH_CALLBACK).skippedSelectors).toEqual([
+      "#t (a copy leaves out its callbacks)",
+    ]);
+  });
+  it("reports a tween at a label the script defines later, which a copy would place elsewhere", () => {
+    const { script, skippedSelectors } = split(`var tl = gsap.timeline({ paused: true });
+tl.to("#t", { x: 100, duration: 1 }, "L");
+tl.addLabel("L", 3);`);
+    expect(script).not.toContain('"#t-split"');
+    expect(skippedSelectors).toEqual(["#t (a tween that could not be copied)"]);
   });
 });

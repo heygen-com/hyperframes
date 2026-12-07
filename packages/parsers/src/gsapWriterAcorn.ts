@@ -512,11 +512,12 @@ const isLiveRetime = (r: ClipTweenRetime) =>
 function applyRetime(
   animation: GsapAnimation,
   retime: ClipTweenRetime,
+  labels: ReadonlyMap<string, { atNumber: boolean }>,
 ): { position: boolean; duration: boolean } {
   if (retime.kind === "shift") {
     const shifted = hasExplicitTime(animation)
       ? shiftedPosition(animation.position, retime.delta)
-      : shiftedLabelPosition(animation.position, retime.delta);
+      : shiftedLabelPosition(animation.position, retime.delta, labels);
     if (shifted === null) return { position: false, duration: false };
     animation.position = shifted;
     return { position: true, duration: false };
@@ -548,6 +549,7 @@ export function retimeClipTweensInScript(
   const changed = retimes.map(() => false);
   const parsed = retimes.some(isLiveRetime) ? parseGsapScriptAcornForWrite(script) : null;
   if (!parsed) return { script, changed };
+  const labels = labelDefinitions(parsed.ast);
   // Matchers share one query cache: each selector is looked up in the DOM once, not once per clip.
   const queries = new Map<string, Element[]>();
   const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries));
@@ -560,7 +562,7 @@ export function retimeClipTweensInScript(
     retimes.forEach((retime, i) => {
       if (!matchers[i]!(animation)) return;
       const before = [animation.position, animation.duration];
-      const touched = applyRetime(animation, retime);
+      const touched = applyRetime(animation, retime, labels);
       position ||= touched.position;
       duration ||= touched.duration;
       if (before[0] !== animation.position || before[1] !== animation.duration) changed[i] = true;
@@ -583,6 +585,7 @@ export function copyAnimationsInScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
+  const labels = labelDefinitions(parsed.ast);
   const block = timelineBlock(parsed);
   const target = scriptJson(toSelector);
   const ms = new MagicString(script);
@@ -597,7 +600,7 @@ export function copyAnimationsInScript(
         `\n${indentAt(script, statement.start)}gsap.set(${args.join(", ")});`,
       );
     } else if (block.body.includes(statement)) {
-      const position = copiedPosition(call, script, delta);
+      const position = copiedPosition(call, script, delta, labels);
       if (position !== null)
         tweens.push(`${parsed.timelineVar}.${call.method}(${[...args, position].join(", ")});`);
     }
@@ -635,11 +638,11 @@ function argumentText(call: TweenCallInfo, script: string, callbacks = true): st
 
 const CALLBACK_KEY = /^(on[A-Z]\w*|callbackScope)$/;
 
+const isCallback = (prop: Node) =>
+  prop.type === "Property" && CALLBACK_KEY.test(prop.key?.name ?? prop.key?.value ?? "");
+
 function varsWithoutCallbacks(vars: Node, script: string): string {
-  const kept = vars.properties.filter(
-    (prop: Node) =>
-      prop.type !== "Property" || !CALLBACK_KEY.test(prop.key?.name ?? prop.key?.value ?? ""),
-  );
+  const kept = vars.properties.filter((prop: Node) => !isCallback(prop));
   if (kept.length === vars.properties.length) return script.slice(vars.start, vars.end);
   return `{ ${kept.map((prop: Node) => script.slice(prop.start, prop.end)).join(", ")} }`;
 }
@@ -665,21 +668,52 @@ function appendAtBlockEnd(
 
 /** A number shifted by `delta`; a label, as written, when the copy stays at the same time. A position relative to the
  *  tween before it ("+=1", "<") would move once appended, so it is not copied. */
-function copiedPosition(call: TweenCallInfo, script: string, delta: number): string | null {
+function copiedPosition(
+  call: TweenCallInfo,
+  script: string,
+  delta: number,
+  labels: ReadonlyMap<string, { starts: number[] }>,
+): string | null {
   const value = call.positionArg?.value;
   if (typeof value === "number") return valueToCode(shiftedPosition(value, delta));
   if (delta !== 0 || typeof value !== "string" || /^\s*([<>]|[+-]=)/.test(value)) return null;
+  // A label defined later in the source resolves elsewhere for a copy appended after that definition.
+  const label = labelOf(value);
+  if (label && labels.get(label)?.starts.some((start) => start > call.node.start)) return null;
   return script.slice(call.positionArg!.start, call.positionArg!.end);
 }
 
-/** A position at a label ("end", "end-=1") moved by `delta` as a new offset from the same label. One relative to the
- *  tween before it ("+=1", "<") is not the clip's own time, so it stays. */
-function shiftedLabelPosition(position: unknown, delta: number): string | null {
-  const match =
-    typeof position === "string"
-      ? /^([^<>+\-=\s][^+=]*?)(?:([+-])=([\d.]+))?$/.exec(position)
-      : null;
-  if (!match) return null;
+/** Where the script defines each label with addLabel: the source offset of each definition, and whether its only
+ *  definition is at a plain number. */
+function labelDefinitions(ast: Node): Map<string, { starts: number[]; atNumber: boolean }> {
+  const defs = new Map<string, { starts: number[]; atNumber: boolean }>();
+  acornWalk.simple(ast, {
+    CallExpression(node: Node) {
+      const [nameArg, positionArg] = node.arguments ?? [];
+      if (node.callee?.property?.name !== "addLabel" || typeof nameArg?.value !== "string") return;
+      const def = defs.get(nameArg.value);
+      const atNumber = positionArg?.type === "Literal" && typeof positionArg.value === "number";
+      if (!def) return void defs.set(nameArg.value, { starts: [node.start], atNumber });
+      def.starts.push(node.start);
+      def.atNumber = false;
+    },
+  });
+  return defs;
+}
+
+const LABEL_POSITION = /^([^<>+\-=\s][^+=]*?)(?:([+-])=([\d.]+))?$/;
+const labelOf = (position: unknown) =>
+  typeof position === "string" ? LABEL_POSITION.exec(position)?.[1] : undefined;
+
+/** A position at a label ("end", "end-=1") moved by `delta` as a new offset from the same label, when the label sits at
+ *  a number the clip does not move. A label set relative to the timeline already follows it, so its tween stays. */
+function shiftedLabelPosition(
+  position: unknown,
+  delta: number,
+  labels: ReadonlyMap<string, { atNumber: boolean }>,
+): string | null {
+  const match = typeof position === "string" ? LABEL_POSITION.exec(position) : null;
+  if (!match || !labels.get(match[1]!)?.atNumber) return null;
   const [, label, sign, amount] = match;
   const offset = Math.round(((sign === "-" ? -1 : 1) * Number(amount ?? 0) + delta) * 1000) / 1000;
   if (offset === 0) return label!;
@@ -2793,8 +2827,11 @@ function splitSelectorTweens(
   const result = copyAnimationsInScript(script, originalSelector, newSelector, 0, {
     callbacks: false,
   });
-  if (tweensOn(result, newSelector).length - before < tweensOn(script, originalSelector).length)
+  const tweens = tweensOn(script, originalSelector);
+  if (tweensOn(result, newSelector).length - before < tweens.length)
     skippedSelectors.push(`${originalSelector} (a tween that could not be copied)`);
+  if (tweens.some(({ call }) => call.varsArg?.properties?.some(isCallback)))
+    skippedSelectors.push(`${originalSelector} (a copy leaves out its callbacks)`);
   return result;
 }
 
