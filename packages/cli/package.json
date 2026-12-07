@@ -37,7 +37,8 @@
   "exports": {
     "./api": {
       "import": "./dist/api.js",
-      "types": "./dist/api.d.ts"
+      "types": "./dist/api.d.ts",
+      "default": "./dist/api.js"
     },
     "./package.json": "./package.json"
   },

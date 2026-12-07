@@ -34,11 +34,13 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./browser": {
         "import": "./dist/browser.js",
-        "types": "./dist/browser.d.ts"
+        "types": "./dist/browser.d.ts",
+        "default": "./dist/browser.js"
       },
       "./package.json": "./package.json"
     },
