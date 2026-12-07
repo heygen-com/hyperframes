@@ -19,6 +19,7 @@ import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
 import { spillsInPage } from "./layoutSpill.js";
 import { type Heard, shownInPage, shownWrong } from "./layoutShown.js";
 import { recordCanvasText, wordsInPage, type WordsShown } from "./layoutWords.js";
+import { writeOver } from "./output.js";
 import { onOwnPage } from "./ownPage.js";
 
 const HELD_AT = 0.6;
@@ -153,7 +154,10 @@ async function lookAt(
   );
   if (picture) await pictured(page, one.id, shots);
   if (held)
-    await page.screenshot({ path: join(shots, `${one.id}.held.jpg`), type: "jpeg", quality: 70 });
+    await writeOver(
+      join(shots, `${one.id}.held.jpg`),
+      await page.screenshot({ type: "jpeg", quality: 70 }),
+    );
   if (held) {
     const framed = await page.evaluate(framesInPage, `[data-composition-id="auto-${one.id}"]`);
     if (framed.length) frames.push({ id: one.id, at, start: one.start, framed });
@@ -376,8 +380,8 @@ const BARE = "hf-layout-bare";
 
 /** The frame as shown, and as it would be without the effect's graphics: its footage and cut-out stay. */
 async function pictured(page: Page, id: string, shots: string): Promise<void> {
-  const shot = (name: string) =>
-    page.screenshot({ path: join(shots, name), type: "jpeg", quality: 80 });
+  const shot = async (name: string) =>
+    writeOver(join(shots, name), await page.screenshot({ type: "jpeg", quality: 80 }));
   await shot(`${id}.now.jpg`);
   await page.evaluate(
     (root: string, mark: string) => {

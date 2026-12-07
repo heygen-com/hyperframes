@@ -3,6 +3,7 @@
 // the words on screen and where, their colour and how see-through they are, the pictures shown, and how light the frame
 // and the ground under each line are. Code only measures; what the frames mean is the model's to judge.
 import { join } from "node:path";
+import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import {
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
@@ -219,7 +220,7 @@ export async function filmFrames(
           `[data-composition-id="auto-captions"]`,
         );
         const raw = join(dir, `${s.id}.${k}.raw.jpg`);
-        await page.screenshot({ path: raw, type: "jpeg", quality: 85 });
+        replaceFile(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
         const file = join(dir, `${s.id}.${k}.jpg`);
         await smaller(raw, file);
         const inFrame = t >= s.start && t < s.end;

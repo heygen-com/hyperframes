@@ -16,12 +16,11 @@ interface Passed {
   seen: string[];
 }
 
-const passedFile = (id: string) => `passed-${id}.json`;
 const hashOf = (page: string) => createHash("sha256").update(page).digest("hex");
 
 async function passedOf(work: Work, id: string): Promise<Passed | null> {
-  if (!work.has(passedFile(id))) return null;
-  const kept = await work.json(passedFile(id));
+  if (!work.has(`passed-${id}.json`)) return null;
+  const kept = await work.json(`passed-${id}.json`);
   if (!isObject(kept) || typeof kept.last !== "string" || !Array.isArray(kept.seen)) return null;
   return {
     last: kept.last,
@@ -34,7 +33,7 @@ export async function passedNow(work: Work, p: Placed): Promise<void> {
   const page = await editedPage(work, p);
   const seen = new Set((await passedOf(work, p.id))?.seen);
   seen.add(hashOf(page));
-  await work.write(passedFile(p.id), { last: page, seen: [...seen] });
+  await work.write(`passed-${p.id}.json`, { last: page, seen: [...seen] });
 }
 
 interface Live {

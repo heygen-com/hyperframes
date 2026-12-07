@@ -1,6 +1,7 @@
 // The frames the look round sends: each effect as the film shows it, captions over, at up to three moments its words show.
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
+import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import {
   AUDIT_SEEK_OPTIONS,
   type PrelaunchedBrowser,
@@ -100,7 +101,7 @@ async function framedIn(page: Page, one: LookAt, dir: string): Promise<Framed> {
   for (const [k, t] of at.entries()) {
     const raw = join(dir, `${one.id}.${k}.raw.jpg`);
     await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
-    await page.screenshot({ path: raw, type: "jpeg", quality: 85 });
+    replaceFile(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
     const file = join(dir, `${one.id}.${k}.jpg`);
     await smaller(raw, file);
     files.push(file);
