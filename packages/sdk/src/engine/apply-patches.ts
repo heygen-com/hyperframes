@@ -17,7 +17,7 @@ import {
   declarationElement,
   setElementStyles,
   setOwnText,
-  gsapScriptOfComposition,
+  gsapScriptOfHost,
   setStyleSheet,
 } from "./model.js";
 import { keyToPath, stylePath } from "./patches.js";
@@ -56,7 +56,7 @@ interface ParsedPath {
   id?: string;
   prop?: string;
   field?: string;
-  composition?: string | null;
+  scriptHost?: string | null;
 }
 
 // fallow-ignore-next-line complexity
@@ -93,9 +93,9 @@ function parsePath(path: string): ParsedPath | null {
   const metaM = /^\/metadata\/(.+)$/.exec(path);
   if (metaM) return { type: "metadata", field: metaM[1] };
 
-  if (path === "/script/gsap") return { type: "script", composition: null };
+  if (path === "/script/gsap") return { type: "script", scriptHost: null };
   const scriptM = /^\/script\/gsap\/(.+)$/.exec(path);
-  if (scriptM) return { type: "script", composition: scriptM[1]! };
+  if (scriptM) return { type: "script", scriptHost: scriptM[1]! };
   if (path === "/style/css") return { type: "stylesheet" };
 
   return null;
@@ -366,7 +366,7 @@ function applyOne(
     }
 
     case "script": {
-      gsapScriptOfComposition(parsed.document, p.composition ?? null).write(
+      gsapScriptOfHost(parsed.document, p.scriptHost ?? null).write(
         patch.op === "remove" ? "" : String(patch.value ?? ""),
       );
       break;

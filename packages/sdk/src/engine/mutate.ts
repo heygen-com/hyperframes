@@ -1783,8 +1783,9 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * no-op'd at apply — the caller believed the edit would land.
  */
 function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanResult | null {
-  if (scriptHolding(parsed, animationId).text === null) return null; // reported by gsapScriptMissing
-  return locateGsapAnimation(parsed, animationId)
+  const slot = scriptHolding(parsed, animationId);
+  if (slot.text === null) return gsapScriptMissing(slot);
+  return parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
     ? null
     : canErr(
         "E_TARGET_NOT_FOUND",
@@ -1991,17 +1992,9 @@ export function validateOp(
     case "splitIntoPropertyGroups":
     case "setArcPath":
     case "removeArcPath":
-      return (
-        gsapScriptMissing(scriptHolding(parsed, op.animationId)) ??
-        gsapAnimationMissing(parsed, op.animationId) ??
-        CAN_OK
-      );
+      return gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
     case "updateArcSegment":
-      return (
-        gsapScriptMissing(scriptHolding(parsed, op.animationId)) ??
-        gsapAnimationMissing(parsed, op.animationId) ??
-        validateArcSegment(parsed, op)
-      );
+      return gsapAnimationMissing(parsed, op.animationId) ?? validateArcSegment(parsed, op);
     case "splitAnimations":
       return gsapScriptMissing(scriptOfElement(parsed, op.originalId)) ?? CAN_OK;
     case "deleteAllForSelector":
@@ -2021,7 +2014,6 @@ export function validateOp(
       );
     case "replaceWithKeyframes":
       return (
-        gsapScriptMissing(scriptHolding(parsed, op.animationId)) ??
         gsapAnimationMissing(parsed, op.animationId) ??
         (op.keyframes.length === 0
           ? canErr(
@@ -2033,7 +2025,6 @@ export function validateOp(
       );
     case "unrollDynamicAnimations":
       return (
-        gsapScriptMissing(scriptHolding(parsed, op.animationId)) ??
         gsapAnimationMissing(parsed, op.animationId) ??
         (op.elements.length === 0
           ? canErr(
@@ -2045,7 +2036,6 @@ export function validateOp(
       );
     case "materializeKeyframes":
       return (
-        gsapScriptMissing(scriptHolding(parsed, op.animationId)) ??
         gsapAnimationMissing(parsed, op.animationId) ??
         (op.keyframes.length === 0
           ? canErr(

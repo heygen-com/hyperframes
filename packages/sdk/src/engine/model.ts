@@ -525,11 +525,14 @@ export function getGsapScripts(document: Document): string[] {
     .filter(isGsapScriptText);
 }
 
-/** The sub-composition whose timeline drives `el`, or null for the top level (the root counts as the top level). */
-function compositionScopeOf(document: Document, el: Element): Element | null {
-  const host = el.parentElement?.closest("[data-composition-id]") ?? null;
-  return host === null || host === findRoot(document) ? null : host;
+/** `host` as a sub-composition scope, or null for the top level: the root and any composition holding it. */
+function asScope(document: Document, host: Element | null): Element | null {
+  const root = findRoot(document);
+  return host === null || (root !== null && (host === root || host.contains(root))) ? null : host;
 }
+
+const compositionScopeOf = (document: Document, el: Element) =>
+  asScope(document, el.parentElement?.closest("[data-composition-id]") ?? null);
 
 /** One composition's GSAP script: its text, the patch path that names it, and a writer ("" removes it). */
 export interface GsapScriptSlot {
@@ -550,7 +553,7 @@ function slotFor(document: Document, scope: Element | null): GsapScriptSlot {
   return {
     element,
     text: element ? (element.textContent ?? "") : null,
-    path: gsapScriptPath(scope?.getAttribute("data-composition-id") ?? null),
+    path: gsapScriptPath(scope ? (scope.getAttribute("data-hf-id") ?? "") : null),
     write(next) {
       if (!next) return element?.remove();
       const target = element ?? document.createElement("script");
@@ -566,21 +569,21 @@ function slotFor(document: Document, scope: Element | null): GsapScriptSlot {
   };
 }
 
-/** The script of the composition whose timeline drives `el`; null means the top level. */
+/** The script of the nearest composition around `el` that has one: the timeline that drives it. */
 export function gsapScriptFor(document: Document, el: Element | null): GsapScriptSlot {
-  return slotFor(document, el ? compositionScopeOf(document, el) : null);
+  let scope = el ? compositionScopeOf(document, el) : null;
+  for (let slot = slotFor(document, scope); scope; slot = slotFor(document, scope)) {
+    if (slot.element) return slot;
+    scope = compositionScopeOf(document, scope);
+  }
+  return slotFor(document, null);
 }
 
-/** The script of the composition named in a script patch path's id; null means the top level. */
-export function gsapScriptOfComposition(
-  document: Document,
-  compositionId: string | null,
-): GsapScriptSlot {
-  if (compositionId === null) return slotFor(document, null);
-  const host =
-    querySelectorAllDeep(document, `[data-composition-id="${escapeHfId(compositionId)}"]`)[0] ??
-    null;
-  return slotFor(document, host === findRoot(document) ? null : host);
+/** The script of the sub-composition hosted by the element `hostHfId` names; null means the top level. */
+export function gsapScriptOfHost(document: Document, hostHfId: string | null): GsapScriptSlot {
+  if (hostHfId === null) return slotFor(document, null);
+  const host = querySelectorAllDeep(document, `[data-hf-id="${escapeHfId(hostHfId)}"]`)[0] ?? null;
+  return slotFor(document, asScope(document, host));
 }
 
 /** The first composition's script that `holds` accepts, else the top level's. */

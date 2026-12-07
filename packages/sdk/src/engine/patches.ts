@@ -11,7 +11,7 @@
  *   /variables/{variableId}                 ← declaration's default value
  *   /variableDeclarations/{variableId}      ← whole declaration object
  *   /metadata/{width|height|duration}
- *   /script/gsap[/{compositionId}]          ← a composition's GSAP script textContent (no id: top level)
+ *   /script/gsap[/{hostHfId}]               ← a composition's GSAP script textContent (no id: top level)
  *   /style/css                              ← <style> element textContent
  *
  * Override-set key mapping:
@@ -196,6 +196,8 @@ export function keyToPath(key: string): string | null {
   if (meta) return metaPath(meta[1] as "width" | "height" | "duration");
 
   if (key === "script.gsap") return gsapScriptPath();
+  const script = /^script\.gsap\.(.+)$/.exec(key);
+  if (script) return gsapScriptPath(script[1]);
   if (key === "style.css") return styleSheetPath();
 
   // Existing namespaces keep precedence over the dotted-ID fallback.
