@@ -1118,6 +1118,18 @@ function runDoctor() {
     detail: bundledSfx.detail,
     fix: bundledSfx.fix,
   });
+  // Signed in, music and sound effects search HeyGen directly; the heygen CLI is then only for images and icons.
+  const method = heygenAuthMethod();
+  const signedIn = method !== null;
+  checks.push({
+    name: "HeyGen sound search",
+    ok: signedIn,
+    detail: signedIn
+      ? `music and sound effects search with your ${method === "oauth" ? "HyperFrames sign-in" : "HeyGen API key"}`
+      : "no HyperFrames sign-in: music and sound effects search goes through the heygen CLI",
+    fix: signedIn ? "" : HEYGEN_AUTH_COMMAND,
+  });
+  const cliChecksFrom = checks.length;
   const heygenVersionProbe = runCommand("heygen", ["--version"]);
   const heygenOnPath = heygenVersionProbe.status === 0;
   const heygenVersionText = commandText(heygenVersionProbe);
@@ -1185,6 +1197,8 @@ function runDoctor() {
 
     checks.push(heygenAuthCheck());
   }
+
+  if (signedIn) for (const check of checks.slice(cliChecksFrom)) check.optional = true;
 
   checks.push(ffDoctorCheck("ffmpeg", ffmpegBinary), ffDoctorCheck("ffprobe", ffprobeBinary));
 
@@ -1258,10 +1272,11 @@ function onPath(bin) {
 
 function printDoctor(checks) {
   const heygenChecks = new Set(["heygen on PATH", "heygen version", "heygen authenticated"]);
+  const signedIn = checks.find((check) => check.name === "HeyGen sound search")?.ok;
   for (const check of checks) {
     const prefix = check.ok ? "✓" : check.optional ? "-" : "✗";
     const freePath = heygenChecks.has(check.name)
-      ? " — HeyGen catalog search: music, sound effects, images, icons"
+      ? ` — HeyGen catalog search: ${signedIn ? "" : "music, sound effects, "}images, icons`
       : "";
     // Repairing a skill is the person's step, so that fix is addressed to them, not to the agent.
     const fix =

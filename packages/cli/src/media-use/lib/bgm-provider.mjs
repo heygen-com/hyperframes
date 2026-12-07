@@ -1,8 +1,8 @@
-import { heygenSearch } from "./heygen-search.mjs";
+import { heygenSounds } from "./heygen-search.mjs";
 
 export const bgmProvider = {
   async search(intent) {
-    const results = heygenSearch("audio sounds list", intent, { type: "music" });
+    const results = await heygenSounds(intent, { type: "music" });
     if (!results) return null;
     const best = results[0];
     return {

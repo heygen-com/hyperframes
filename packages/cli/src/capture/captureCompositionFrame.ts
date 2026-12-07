@@ -8,7 +8,7 @@ import {
 } from "../browser/launch.js";
 import { spawn } from "node:child_process";
 import { terminalText } from "@hyperframes/core/terminal-text";
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, HTTPRequest, Page } from "puppeteer-core";
 import type { InProcessRequest, InProcessResponse } from "../utils/staticProjectServer.js";
 import { c } from "../ui/colors.js";
 import {
@@ -133,6 +133,7 @@ export interface OpenSettledCompositionPageOptions {
   onLoaded?: (page: Page) => void | Promise<void>;
   // Started before the project was bundled; used only if it was launched with the same arguments.
   prelaunched?: PrelaunchedBrowser;
+  requestAllowed?: (request: HTTPRequest) => boolean;
 }
 
 interface LaunchedBrowser {
@@ -352,6 +353,7 @@ export async function openSettledCompositionPage(
     await page.evaluateOnNewDocument(forcePreservedDrawingBuffer);
     await page.evaluateOnNewDocument("window.__HF_REPLAY_SKIPPED_FRAMES = true");
     await page.setViewport(viewport);
+    if (options.requestAllowed) await guardRequests(page, options.requestAllowed, !answer);
     if (answer) await answerPageInProcess(page, url, answer);
     await options.beforeNavigate?.(page);
     await gotoWhenSent(page, url, pageNavigationTimeoutMs(options.navigationTimeoutMs));
@@ -900,6 +902,20 @@ export async function runFfmpegOnce(
       clearTimeout(timer);
       resolvePromise({ code: null, stderr: "ffmpeg spawn failed", timedOut });
     });
+  });
+}
+
+/** A request `allowed` refuses is aborted before it leaves Chrome; with `goOn`, the rest go on as usual. */
+export async function guardRequests(
+  page: Page,
+  allowed: (request: HTTPRequest) => boolean,
+  goOn: boolean,
+): Promise<void> {
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    if (request.isInterceptResolutionHandled()) return;
+    if (!allowed(request)) return void request.abort("blockedbyclient").catch(() => {});
+    if (goOn) void request.continue().catch(() => {});
   });
 }
 

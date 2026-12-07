@@ -12,7 +12,10 @@ const ring = vi.hoisted(() => ({
 }));
 vi.mock("../desktop-card/auroraRing", async (load) => ({
   ...(await load<typeof import("../desktop-card/auroraRing")>()),
-  buildAuroraRing: () => ring,
+  buildAuroraRing: (host: HTMLElement) => {
+    host.classList.add("hf-aurora");
+    return ring;
+  },
 }));
 const { AuroraPill } = await import("./AuroraPill");
 
@@ -60,5 +63,15 @@ it("a pill disabled under the pointer ends its hover, its redraw timer cleared, 
   vi.spyOn(button, "matches").mockImplementation((selector) => selector === ":hover");
   act(() => root.render(<AuroraPill>Export</AuroraPill>));
   expect(set.mock.calls.length).toBe(before + 1);
+  host.remove();
+});
+
+it("a pill whose class changes keeps the ring's class, so its canvas stays behind the face", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = trackedRoot(host);
+  act(() => root.render(<AuroraPill className="ml-1">Update</AuroraPill>));
+  act(() => root.render(<AuroraPill className="ml-1 text-danger">Update</AuroraPill>));
+  expect(host.querySelector("button")!.classList).toContain("hf-aurora");
   host.remove();
 });

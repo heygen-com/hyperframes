@@ -24,6 +24,7 @@ import {
 import { parseAudioFxChain, type HfAudioFxChain } from "@hyperframes/core/audio-fx";
 import { isAudioOrVideoTimelineElement } from "../../utils/timelineInspector";
 import type { TimelineElement } from "../store/playerStore";
+import { rowsAcrossTrack } from "./trackRows";
 
 const EMPTY: HfAutomation = { version: 1, lanes: [] };
 
@@ -250,28 +251,21 @@ export interface AutomationLaneGroup {
  * and its drawn lanes have to count the same clips.
  */
 export function groupAutomationLanes(elements: readonly TimelineElement[]): AutomationLaneGroup[] {
-  const groups = new Map<string, AutomationLaneGroup>();
-  for (const element of elements) {
-    if (!isAudioOrVideoTimelineElement(element)) continue;
+  const rows = rowsAcrossTrack(elements.filter(isAudioOrVideoTimelineElement), (element) => {
     const chain = elementFxChain(element);
-    for (const lane of elementAutomationLanes(element)) {
+    return elementAutomationLanes(element).flatMap((lane) => {
       const key = laneGroupKey(lane.target, chain);
       const parts = automationLaneLabelParts(lane.target, chain);
       // Null on both together: an unresolvable target draws no lane either.
-      if (!key || !parts) continue;
-      const group = groups.get(key);
-      if (group) group.entries.push({ element, lane });
-      else {
-        groups.set(key, {
-          key,
-          name: parts.name,
-          param: parts.param,
-          entries: [{ element, lane }],
-        });
-      }
-    }
-  }
-  return [...groups.values()];
+      return key && parts ? [[key, { lane, parts }] as const] : [];
+    });
+  });
+  return [...rows].map(([key, entries]) => ({
+    key,
+    name: entries[0]!.lane.parts.name,
+    param: entries[0]!.lane.parts.param,
+    entries: entries.map(({ element, lane }) => ({ element, lane: lane.lane })),
+  }));
 }
 
 /** The whole label on one line, for a tooltip or an accessible name. */
