@@ -542,10 +542,10 @@ describe("splitAnimationsInScript hands the right half an exact copy of its time
     expect(script).toContain('tl.to("#hero-2", { x: 100, duration: 1 }, 0)');
   });
 
-  it("moves a tween that starts after the cut", () => {
+  it("copies a tween that starts after the cut, keeping the original", () => {
     const { script } = splitAnimsAcorn(after!.script, after!.opts);
+    expect(script).toContain('tl.to("#hero", { opacity: 0, duration: 0.5 }, 3)');
     expect(script).toContain('tl.to("#hero-2", { opacity: 0, duration: 0.5 }, 3)');
-    expect(script).not.toContain('"#hero"');
   });
 
   it("copies a tween across the cut with its own timing, never cut in two", () => {
@@ -2228,6 +2228,33 @@ tl.to("#el", { y: 50, duration: 1 }, "+=0.5");`;
 
   it("no-op when newDuration <= 0", () => {
     expect(scaleAcorn(POSITIONS_MULTI, "#hero", 0, 1, 2, 0)).toBe(POSITIONS_MULTI);
+  });
+});
+
+describe("retimeClipTweensInScript moves a tween placed at a label with its clip", () => {
+  it.each([
+    ['"end"', '"end+=2"'],
+    ['"end-=1"', '"end+=1"'],
+    ['"end-=2"', '"end"'],
+  ])("shifts %s by 2 s to %s", (from, to) => {
+    const script = `const tl = gsap.timeline({ paused: true });
+tl.addLabel("end", 5);
+tl.to("#v", { opacity: 0, duration: 1 }, ${from});`;
+    const { script: out } = retimeClipTweensInScript(script, [
+      { kind: "shift", targetSelector: "#v", delta: 2 },
+    ]);
+    expect(out).toContain(`tl.to("#v", { opacity: 0, duration: 1 }, ${to})`);
+  });
+
+  it("leaves a position relative to the tween before it", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+tl.to("#v", { x: 1, duration: 1 }, 1);
+tl.to("#v", { opacity: 0, duration: 1 }, "+=1");`;
+    const { script: out } = retimeClipTweensInScript(script, [
+      { kind: "shift", targetSelector: "#v", delta: 2 },
+    ]);
+    expect(out).toContain('tl.to("#v", { opacity: 0, duration: 1 }, "+=1")');
+    expect(out).toContain('tl.to("#v", { x: 1, duration: 1 }, 3)');
   });
 });
 

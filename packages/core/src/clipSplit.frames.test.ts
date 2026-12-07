@@ -72,6 +72,21 @@ describe("a cut half looks like the uncut clip at every moment", () => {
       `tl.from("#t .w", { opacity: 0, y: 20, duration: 1, stagger: 0.2 }, 1);`,
       { selector: ".w", props: ["opacity", "y"] },
     ],
+    [
+      "a from tween that starts after the cut, which hides the left half from frame 0",
+      `tl.from("#t", { opacity: 0, duration: 1 }, 3);`,
+      { selector: "", props: ["opacity"] },
+    ],
+    [
+      "a from tween on the children that starts after the cut",
+      `tl.from("#t .w", { opacity: 0, y: 20, duration: 1 }, 2.5);`,
+      { selector: ".w", props: ["opacity", "y"] },
+    ],
+    [
+      "a fromTo tween that starts after the cut",
+      `tl.fromTo("#t", { x: 50 }, { x: 100, duration: 1 }, 3);`,
+      { selector: "", props: ["x"] },
+    ],
   ] as const)("%s", (_case, tweens, probe) => {
     const { uncut, cut } = compare(CLIP, tweens, probe);
     cut.forEach((frame, i) =>
