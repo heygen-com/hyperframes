@@ -25,17 +25,6 @@ export function addsRetry(patch) {
   return RETRY_ADDED.test(patch);
 }
 
-const PRODUCER = "packages/producer/";
-
-// Only the producer's integration lane can run these (Docker, BeginFrame Chrome); here they test the host.
-export function integrationOnly(file, manifest = producerIntegrationFiles()) {
-  return file.startsWith(PRODUCER) && manifest.includes(file.slice(PRODUCER.length));
-}
-
-function producerIntegrationFiles() {
-  return JSON.parse(readFileSync(`${PRODUCER}scripts/integration-tests.json`, "utf8"));
-}
-
 export function runnerFor(source) {
   if (/\bfrom\s+["']bun:test["']/.test(source)) return "bun";
   return /\bfrom\s+["']node:test["']/.test(source) ? "node" : "vitest";
@@ -122,10 +111,6 @@ const CONFIG_AND_TESTS = [
 ];
 
 function runFile(file, runs) {
-  if (integrationOnly(file)) {
-    console.log(`skipped: ${file}: the producer's integration lane runs it`);
-    return [];
-  }
   const spec = command(file);
   if (spec.vitest && !isCollected(file)) {
     console.log(`skipped: ${file}: not collected by the package's vitest config`);
