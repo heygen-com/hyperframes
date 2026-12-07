@@ -36,6 +36,8 @@ const slow = vi.hoisted(() => ({
   } | null,
   /** The stat of this path fails as an unreadable disk does. */
   unreadable: null as string | null,
+  /** Runs once right after `rename` moves `path` to its temporary eviction name. */
+  afterRename: null as { path: string; run: () => void } | null,
   blocking: [] as string[],
 }));
 
@@ -105,7 +107,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     if (from === slow.unremovable)
       throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
     if (from === slow.goneAtUnlink) await actual.rm(from, { force: true });
-    return actual.rename(...args);
+    const result = await actual.rename(...args);
+    if (slow.afterRename && from === slow.afterRename.path) {
+      const hook = slow.afterRename;
+      slow.afterRename = null;
+      hook.run();
+    }
+    return result;
   }) as typeof actual.rename;
   const unlink = (async (...args: Parameters<typeof actual.unlink>) => {
     const path = String(args[0]);
@@ -188,6 +196,7 @@ afterEach(() => {
   slow.firedAt = -1;
   slow.unreadable = null;
   slow.afterLastLook = null;
+  slow.afterRename = null;
   vi.restoreAllMocks();
   slow.blocking = [];
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -221,6 +230,7 @@ describe("cleanupProxyCache on a slow disk", () => {
     release();
 
     expect((await sweep).removed).not.toContain(old);
+    expect(existsSync(old)).toBe(true);
   });
 
   it("keeps a piece whose copy is claimed after the sweep read the folder", async () => {
@@ -253,6 +263,7 @@ describe("cleanupProxyCache on a slow disk", () => {
     release();
 
     expect((await sweep).removed).not.toContain(old);
+    expect(existsSync(old)).toBe(true);
   });
 
   // fails without the fix: a missing file at removal ended the sweep before the next file.
@@ -273,7 +284,7 @@ describe("cleanupProxyCache on a slow disk", () => {
   });
 
   // fails without the fix: the copy-lock check and the link check read the disk with blocking calls.
-  it("walks the folder and reads its locks with no blocking call; only each removal's last check is synchronous", async () => {
+  it("walks the folder and reads its locks with no blocking call", async () => {
     const { cache } = cacheWithOldProxy();
     const staged = oldFile(
       cache,
@@ -468,5 +479,49 @@ describe("cleanupProxyCache on a slow disk", () => {
     const result = await sweep;
     expect(result.removed).toEqual([]);
     expect(existsSync(join(`${cache}-renamed`, basename(old)))).toBe(true);
+  });
+
+  it("reclaims leftover .evict- files from a dead process", async () => {
+    const { cache } = cacheWithOldProxy();
+    const stray = oldFile(cache, `.evict-${DEAD_PID}-${randomUUID()}`, 90 * DAY);
+
+    const swept = await cleanupProxyCache(cache, idleSweep);
+
+    expect(swept.removed).toContain(stray);
+    expect(existsSync(stray)).toBe(false);
+  });
+
+  it("restores the file via link if the path is claimed after rename", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const claimed = new Set<string>();
+    slow.afterRename = { path: old, run: () => claimed.add(old) };
+
+    const swept = await cleanupProxyCache(cache, {
+      now: NOW,
+      maxIdleMs: 1,
+      minSweepIntervalMs: 0,
+      protectedPaths: claimed,
+    });
+
+    expect(swept.removed).not.toContain(old);
+    expect(existsSync(old)).toBe(true);
+  });
+
+  it("stops and leaves the replacement folder untouched if the folder swaps after rename", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const other = `${cache}-other`;
+    mkdirSync(other);
+    oldFile(other, basename(old));
+    slow.afterRename = {
+      path: old,
+      run: () => {
+        renameSync(cache, `${cache}-checked`);
+        renameSync(other, cache);
+      },
+    };
+
+    await cleanupProxyCache(cache, idleSweep);
+
+    expect(existsSync(join(cache, basename(old)))).toBe(true);
   });
 });
