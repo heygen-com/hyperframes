@@ -5,9 +5,8 @@ import {
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
+  waitForServedCopy,
 } from "../previewProxyBox";
-
-const MAX_FAILED_ASKS = 3;
 
 function withoutRetryFlag(href: string): string {
   const url = new URL(href, document.baseURI);
@@ -22,7 +21,7 @@ function askHeaders(
   onAsk?: () => void,
 ): Record<string, string> {
   onAsk?.();
-  const headers: Record<string, string> = { Range: "bytes=0-0" };
+  const headers: Record<string, string> = {};
   const urgency = formatProxyPriorityHeader({
     priority: atPlayhead,
     background: !atPlayhead && background,
@@ -39,8 +38,8 @@ function reportProgress(res: Response | null, onProgress?: (fraction: number) =>
   }
 }
 
-/** Asks for one byte of a `?hf-proxy=` URL until it is served, after each Retry-After: while the
- * server answers 202 (copy being made) or 503 (queue full), after up to 3 failed asks; a throw is not served. */
+/** Waits for a `?hf-proxy=` URL to be served (`waitForServedCopy`), on the browser's clock and for as long as the
+ * element is `live`; a throw is not served. */
 export async function waitForServedProxy(
   href: string,
   live: () => boolean,
@@ -50,29 +49,23 @@ export async function waitForServedProxy(
   onAsk?: () => void,
   playing: () => boolean = () => false,
 ): Promise<boolean> {
-  let failed = 0;
-  let ask = href;
   const onUnwatchedCapturePage = capturePageIn(document);
   try {
-    while (live()) {
-      const headers = askHeaders(
-        !onUnwatchedCapturePage && atPlayhead(),
-        background || onUnwatchedCapturePage,
-        !onUnwatchedCapturePage && playing(),
-        onAsk,
-      );
-      const res = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
-      ask = withoutRetryFlag(href);
-      void res?.body?.cancel().catch(() => {});
-      const pending = res?.status === 202 || res?.status === 503;
-      reportProgress(res, onProgress);
-      if (!pending && res?.ok) return true;
-      if (!pending && ++failed > MAX_FAILED_ASKS) return false;
-      const seconds = Math.min(Number(res?.headers.get("Retry-After")) || 2, 30);
-      await new Promise((resolveWait) => wallSetTimeout(resolveWait, seconds * 1000));
-    }
+    return await waitForServedCopy(href, {
+      live,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      sleep: (ms) => new Promise((resolveWait) => wallSetTimeout(resolveWait, ms)),
+      headers: () =>
+        askHeaders(
+          !onUnwatchedCapturePage && atPlayhead(),
+          background || onUnwatchedCapturePage,
+          !onUnwatchedCapturePage && playing(),
+          onAsk,
+        ),
+      onAnswer: (answer) => reportProgress(answer, onProgress),
+      addressAfterFirstAsk: withoutRetryFlag,
+    });
   } catch {
     return false;
   }
-  return false;
 }

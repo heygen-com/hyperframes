@@ -53,7 +53,8 @@ import {
 import { extractAudioMetadata } from "../utils/ffprobe.js";
 import { type Fps, fpsToFfmpegArg, fpsToNumber } from "@hyperframes/core";
 import type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.types.js";
-import { appendVp9CpuUsedArg } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
@@ -463,7 +464,7 @@ export function buildEncoderArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
+    args.push("-deadline", vp9Deadline(preset));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
@@ -651,6 +652,7 @@ export async function encodeFramesFromDir(
     durationMs: Date.now() - startTime,
     framesEncoded: frameCount,
     fileSize,
+    encoder: describeVideoEncoderArgs(args),
   };
 }
 
@@ -750,6 +752,7 @@ export async function encodeFramesChunkedConcat(
   // cleanup/debug policy, but never reuse another invocation's chunk files.
   const chunkDir = createStagingDir(dirname(outputPath), "chunk-encode-");
   const chunkPaths: string[] = [];
+  let encoder: VideoEncoderSettings | undefined;
 
   for (let i = 0; i < chunkCount; i++) {
     if (signal?.aborted) {
@@ -785,6 +788,7 @@ export async function encodeFramesChunkedConcat(
     if (options.useGpu) gpuEncoder = await getCachedGpuEncoder();
     const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
     const args = buildEncoderArgs(options, inputArgs, chunkPath, gpuEncoder, nvencPresets);
+    encoder ??= describeVideoEncoderArgs(args);
     const encodeTimeout = config?.ffmpegEncodeTimeout ?? DEFAULT_CONFIG.ffmpegEncodeTimeout;
     let framesRead = 0;
     const processResult = await runFfmpeg(args, {
@@ -847,6 +851,7 @@ export async function encodeFramesChunkedConcat(
     durationMs: Date.now() - start,
     framesEncoded: files.length,
     fileSize,
+    encoder,
   };
 }
 

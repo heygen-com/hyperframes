@@ -15,6 +15,7 @@ export default defineConfig({
     slideshow: "src/slideshow/index.ts",
     assets: "src/assets.ts",
     cssUrlScans: "src/cssUrlScans.ts",
+    urlPath: "src/utils/urlPath.ts",
     composition: "src/composition.ts",
     compositionContract: "src/compositionContract.ts",
     compositionDuration: "src/compositionDuration.ts",

@@ -50,10 +50,16 @@ const baseInput = {
   hdrDiagnostics: { videoExtractionFailures: 0, imageDecodeFailures: 0 },
   peakRssBytes: 0,
   peakHeapUsedBytes: 0,
+  encoder: { codec: "h264", preset: "medium", crf: 18, bitrate: null },
   dedupPerfs: [],
 };
 
 describe("buildRenderPerfSummary host telemetry", () => {
+  it("carries the settings the video encoder was given, so encode time can be split by them", () => {
+    const encoder = { codec: "h264", preset: "fast", crf: 23, bitrate: null };
+    expect(buildRenderPerfSummary({ ...baseInput, encoder }).encoder).toEqual(encoder);
+  });
+
   it("captures host facts and threads gpuDisabled through", () => {
     const summary = buildRenderPerfSummary({ ...baseInput, gpuDisabled: true });
     expect(summary.host).toBeDefined();
@@ -81,6 +87,35 @@ describe("buildRenderPerfSummary drawElement gate reason", () => {
       drawElement: { probeGateReason: "css_effect:filter", selfVerifyFallback: false },
     } as Parameters<typeof buildRenderPerfSummary>[0]);
     expect(summary.drawElement?.gateReason).toBe("css_effect:filter");
+  });
+});
+
+describe("observedCaptureMode with launch modes", () => {
+  it("labels drawElement frames with the mode their browser launched in", () => {
+    expect(observedCaptureMode([], "beginframe", ["drawelement"], ["screenshot"])).toBe(
+      "screenshot",
+    );
+  });
+});
+
+describe("buildRenderPerfSummary drawElement mode", () => {
+  it("labels the mode from the frames the output kept, not from the sessions that ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [{ captureMode: "beginframe" }],
+      capturedModes: new Set(["screenshot"]),
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement?.mode).toBe("screenshot");
+  });
+
+  it("reports the resumed segments' mode when every segment was resumed and no session ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [],
+      capturedModes: new Set(["drawelement"]),
+      drawElement: { selfVerifyFallback: false },
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement).toMatchObject({ mode: "drawelement", workerEncode: false });
   });
 });
 

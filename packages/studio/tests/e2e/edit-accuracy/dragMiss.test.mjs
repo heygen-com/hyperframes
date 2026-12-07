@@ -44,6 +44,162 @@ describe("dragMiss", () => {
     ]);
   });
 
+  // fails without the fix: a miss kept script events by name only, so it could not say whose work delayed a draft.
+  it("names each kept script event's file, function and frame, without the script's path", () => {
+    const events = [
+      {
+        name: "FunctionCall",
+        ts: 8_895_000,
+        dur: 800,
+        pid: 7,
+        tid: 1,
+        args: {
+          data: {
+            url:
+              "http://localhost:5800/api/projects/case/preview/~" +
+              "t".repeat(43) +
+              "/runtime.js?v=2",
+            functionName: "drawFrame",
+            frame: "F2",
+          },
+        },
+      },
+      {
+        name: "FireAnimationFrame",
+        ts: 8_896_000,
+        dur: 100,
+        pid: 7,
+        tid: 1,
+        args: { data: { id: 3, frame: "F1" } },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      {
+        n: "FunctionCall",
+        t: 65,
+        d: 0.8,
+        pid: 7,
+        tid: 1,
+        src: "runtime.js",
+        fn: "drawFrame",
+        frame: "F2",
+      },
+      { n: "FireAnimationFrame", t: 66, d: 0.1, pid: 7, tid: 1, frame: "F1" },
+    ]);
+    expect(JSON.stringify(miss)).not.toContain("t".repeat(43));
+  });
+
+  // fails without the fix: an inline callback has its document URL, so a sealed path's token became a "file".
+  it("keeps no file for a script event whose URL is a document's, only its function and frame", () => {
+    const token = "k".repeat(43);
+    const events = [
+      {
+        name: "FunctionCall",
+        ts: 8_895_000,
+        dur: 800,
+        pid: 7,
+        tid: 1,
+        args: {
+          data: {
+            url: `http://localhost:5800/api/projects/case/preview/~${token}?hf-doc=d#x`,
+            functionName: "onTick",
+            frame: "F2",
+          },
+        },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      { n: "FunctionCall", t: 65, d: 0.8, pid: 7, tid: 1, fn: "onTick", frame: "F2" },
+    ]);
+    expect(JSON.stringify(miss)).not.toContain(token);
+  });
+
+  // fails without the fix: a layout or style recalc inside a slow call was dropped, so its time read as script work.
+  it("keeps each layout and style recalc in the window, with its frame", () => {
+    const events = [
+      {
+        name: "UpdateLayoutTree",
+        ts: 8_895_000,
+        dur: 300,
+        pid: 7,
+        tid: 1,
+        args: { beginData: { frame: "F2" }, elementCount: 4 },
+      },
+      {
+        name: "Layout",
+        ts: 8_895_300,
+        dur: 2500,
+        pid: 7,
+        tid: 1,
+        args: { beginData: { frame: "F2", dirtyObjects: 9, totalObjects: 40 }, endData: {} },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      { n: "UpdateLayoutTree", t: 65, d: 0.3, pid: 7, tid: 1, frame: "F2" },
+      { n: "Layout", t: 65.3, d: 2.5, pid: 7, tid: 1, frame: "F2" },
+    ]);
+  });
+
+  // fails without the fix: two callbacks named alike in one frame and thread read as the same work.
+  it("tells apart two script events with one name by their line and column", () => {
+    const call = (ts, lineNumber, columnNumber) => ({
+      name: "FunctionCall",
+      ts,
+      dur: 800,
+      pid: 7,
+      tid: 1,
+      args: {
+        data: { url: "", functionName: "loop", frame: "F1", lineNumber, columnNumber },
+      },
+    });
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec([call(8_895_000, 2, 14), call(8_896_000, 4, 30)]),
+    });
+    expect(miss.events).toEqual([
+      { n: "FunctionCall", t: 65, d: 0.8, pid: 7, tid: 1, fn: "loop", frame: "F1", loc: "2:14" },
+      { n: "FunctionCall", t: 66, d: 0.8, pid: 7, tid: 1, fn: "loop", frame: "F1", loc: "4:30" },
+    ]);
+  });
+
+  // fails without the fix: Chrome leaves the URL empty for the bench's own loops, and their function name was dropped.
+  it("keeps the function and frame of a script event with no URL", () => {
+    const events = [
+      {
+        name: "FunctionCall",
+        ts: 8_895_000,
+        dur: 800,
+        pid: 7,
+        tid: 1,
+        args: { data: { url: "", functionName: "sampleFrame", frame: "F1" } },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      { n: "FunctionCall", t: 65, d: 0.8, pid: 7, tid: 1, fn: "sampleFrame", frame: "F1" },
+    ]);
+  });
+
   // fails without the fix: an isolated preview's events and marks were dropped with every process but the page's.
   it("keeps the preview renderer's events and this page's marks from every process, with their pid", () => {
     const events = [

@@ -41,6 +41,7 @@ import {
 } from "../utils/runFfmpeg.js";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } from "../utils/hdr.js";
+import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
   SDR_CAPTURE_TO_BT709_FILTER,
@@ -50,7 +51,8 @@ import {
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
-import { appendVp9CpuUsedArg } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
@@ -202,6 +204,7 @@ export interface StreamingEncoderResult {
   failureReason?: "external_interruption";
   /** Total time `writeFrame` waited for FFmpeg to drain its stdin pipe. */
   drainWaitMs?: number;
+  encoder?: VideoEncoderSettings;
 }
 
 export interface StreamingEncoder {
@@ -418,7 +421,7 @@ export function buildStreamingArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
+    args.push("-deadline", vp9Deadline(preset));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
@@ -494,7 +497,18 @@ export function buildStreamingArgs(
 /**
  * Spawn a streaming FFmpeg encoder that accepts frame buffers on stdin.
  */
-export async function spawnStreamingEncoder(
+export function spawnStreamingEncoder(
+  outputPath: string,
+  options: StreamingEncoderOptions,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
+): Promise<StreamingEncoder> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () =>
+    spawnStreamingEncoderOnce(outputPath, options, signal, config),
+  );
+}
+
+async function spawnStreamingEncoderOnce(
   outputPath: string,
   options: StreamingEncoderOptions,
   signal?: AbortSignal,
@@ -750,7 +764,13 @@ export function spawnFfmpegStream(
 
       const fileSize = existsSync(outputPath) ? statSync(outputPath).size : 0;
 
-      return { success: true, durationMs, fileSize, drainWaitMs };
+      return {
+        success: true,
+        durationMs,
+        fileSize,
+        drainWaitMs,
+        encoder: describeVideoEncoderArgs(args),
+      };
     },
 
     getExitStatus: () => exitStatus,
