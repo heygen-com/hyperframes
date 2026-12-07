@@ -173,6 +173,46 @@ describe("applyFreezeFrameToHtml", () => {
     expect(at(graded?.html ?? "", "talk-freeze")?.getAttribute("data-color-group")).toBe("cam-a");
   });
 
+  it("moves the tweens of every clip it pushes along by the hold", () => {
+    const frozen = applyFreezeFrameToHtml(
+      `<div data-composition-id="main" data-start="0" data-duration="8">
+<video id="v" src="v.mp4" data-start="0" data-duration="6" data-track-index="0"></video>
+<div id="after" data-start="6" data-duration="2" data-track-index="0"><b class="w">x</b></div>
+<script>
+const tl = gsap.timeline({ paused: true });
+tl.to("#v", { opacity: 0, duration: 1 }, 5);
+tl.from("#after .w", { y: 20, duration: 1 }, 6.5);
+window.__timelines = { main: tl };
+</script>
+</div>`,
+      { target: { id: "v" }, playhead: 2, imageSrc: "assets/freeze/v-2000.png" },
+    );
+    const script = frozen?.html ?? "";
+    expect(script).toContain('tl.to("#v-split", { opacity: 0, duration: 1 }, 7)');
+    expect(script).toContain('tl.from("#after .w", { y: 20, duration: 1 }, 8.5)');
+  });
+
+  it("moves a tween placed at a label, and one on a clip with no id, along with its clip", () => {
+    const frozen = applyFreezeFrameToHtml(
+      `<div data-composition-id="main" data-start="0" data-duration="8">
+<video id="v" src="v.mp4" data-start="0" data-duration="6" data-track-index="0"></video>
+<div data-hf-id="hf-after" data-start="6" data-duration="2" data-track-index="0">x</div>
+<script>
+const tl = gsap.timeline({ paused: true });
+tl.addLabel("end", 5);
+tl.to("#v", { opacity: 0, duration: 1 }, "end");
+tl.to('[data-hf-id="hf-after"]', { y: 20, duration: 1 }, 6.5);
+window.__timelines = { main: tl };
+</script>
+</div>`,
+      { target: { id: "v" }, playhead: 2, imageSrc: "assets/freeze/v-2000.png" },
+    );
+    const html = frozen?.html ?? "";
+    expect(html).toContain('tl.to("#v-split", { opacity: 0, duration: 1 }, "end+=2")');
+    expect(html).toContain('tl.to("#v", { opacity: 0, duration: 1 }, "end")');
+    expect(html).toContain("{ y: 20, duration: 1 }, 8.5)");
+  });
+
   it("returns null when the playhead is not inside the video", () => {
     expect(
       applyFreezeFrameToHtml(project, { target: { id: "talk" }, playhead: 9, imageSrc: "x.png" }),

@@ -1,7 +1,7 @@
 // Steps parts, place and cutout: the plan checked and cut into the parts each fit takes; a fit checked and its effects put
 // live on the timeline; a cut-out put in place under its effect.
 import { readFile } from "node:fs/promises";
-import { copyOver } from "./output.js";
+import { copyOver, copyOwn } from "./output.js";
 import { type Clip, cutOf } from "./clip.js";
 import { Refused } from "./refused.js";
 import {
@@ -371,7 +371,11 @@ export async function cutoutStep(work: Work, id: string, file: string): Promise<
     (one) => one.id === id,
   );
   if (!p) throw new Refused(`${id} has not been fitted: run place for part ${k + 1} first.`);
-  await copyOver(file, cutoutAt(work, p));
+  await copyOwn(
+    file,
+    cutoutAt(work, p),
+    `--file ${file} is a link or shares its data with another file: give the cut-out as a plain file.`,
+  );
   const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
   try {
     out.placed.push(await madeLive(p, work));
