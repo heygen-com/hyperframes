@@ -11,7 +11,7 @@ import { Refused } from "./refused.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root),
  * never between `base` and `dir`. */
-function refuseLinksBelow(base: string, dir: string): void {
+export function refuseLinksBelow(base: string, dir: string): void {
   for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
     if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
       throw new Refused(
