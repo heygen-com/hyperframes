@@ -1657,6 +1657,20 @@ describe("openProjectHistory", () => {
     );
   });
 
+  // fails without the fix: removing a dead evictor's lock did not count as progress, so the open checked its deadline
+  // before trying again and called the project busy, naming an owner that no longer ran.
+  it("takes over from a dead owner whose evictor died too, with no time to wait", async () => {
+    const { history, projectDir, historyRoot } = await project({ "index.html": "v1" });
+    await history.close();
+    const lock = join(historyRoot, history.projectId, "owner.pid");
+    const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"]);
+    writeFileSync(lock, dead.stdout);
+    writeFileSync(`${lock}.evict`, dead.stdout);
+    expect((await open(projectDir, historyRoot, { ownerWaitMs: 0 })).projectId).toBe(
+      history.projectId,
+    );
+  });
+
   it("fails an open whose lock cannot be read, instead of retrying it forever", async () => {
     const { history, projectDir, historyRoot } = await project({ "index.html": "v1" });
     await history.close();
