@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { type Answer, answerOf, AskError, type Asker, type AskRequest } from "./ask.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
-import { folderIn, writeOver } from "./output.js";
+import { copyOwn, folderIn, writeOver } from "./output.js";
 
 export type NeedKind = "ask" | "cutout" | "render";
 export const ANSWER_EVERY_MS = 200;
@@ -56,6 +56,10 @@ export class Mailbox {
 
   inProject(path: string): string {
     return relative(this.project, path);
+  }
+
+  takeMade(made: string, into: string): Promise<void> {
+    return copyOwn(made, into);
   }
 
   /** The need's answer once written; else, in a round that stays, the answer when it comes, and in one that does not,

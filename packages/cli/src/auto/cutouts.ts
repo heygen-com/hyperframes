@@ -5,7 +5,7 @@ import { type ChildProcess, execFile } from "node:child_process";
 import { rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
-import { copyOwn, folderIn, writeOver } from "./output.js";
+import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
 
@@ -245,7 +245,7 @@ export class Cutouts {
     const failed = failureIn(answer);
     if (failed) throw failed;
     await writeOver(join(at, "job.json"), JSON.stringify(answer));
-    await copyOwn(made, kept);
+    await this.mailbox!.takeMade(made, kept);
     return kept;
   }
 }

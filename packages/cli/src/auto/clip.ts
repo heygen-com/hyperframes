@@ -1,7 +1,16 @@
 // The person's clip as the project has it: its size and length, its words, its shots, and stills of it.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { assertLiteralMediaInput, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
@@ -13,7 +22,7 @@ import {
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
-import { copyOver, folderIn, freshFolder, isOwnFile, makeFile, writeOver } from "./output.js";
+import { copyOver, folderIn, freshFolder, isOwnFile, makeFile } from "./output.js";
 import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
@@ -204,7 +213,7 @@ async function framed(key: string, file: string, make: () => Promise<void>): Pro
   if (isOwnFile(kept)) return copyOver(kept, file);
   await make();
   folderIn(dirname(frameCache), frameCache);
-  await copyOver(file, kept);
+  await makeFile(kept, (fresh) => copyFile(file, fresh));
 }
 
 export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Promise<T> {
@@ -213,7 +222,7 @@ export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Pro
   if (isOwnFile(kept)) return JSON.parse(await readFile(kept, "utf8")) as T;
   const made = await make();
   folderIn(dirname(frameCache), frameCache);
-  await writeOver(kept, JSON.stringify(made));
+  await makeFile(kept, (fresh) => writeFile(fresh, JSON.stringify(made)));
   return made;
 }
 
