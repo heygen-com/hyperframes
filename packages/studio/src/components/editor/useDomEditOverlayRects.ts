@@ -69,7 +69,11 @@ interface ShownSet {
   hover: DomEditSelection | null;
 }
 
-const samePick = (a: ShownSet, b: ShownSet) => a.sel === b.sel && a.group === b.group;
+// By members, not array: a parent may pass a fresh array with the same picks on every render.
+const samePick = (a: ShownSet, b: ShownSet) =>
+  a.sel === b.sel &&
+  a.group.length === b.group.length &&
+  a.group.every((member, i) => member === b.group[i]);
 
 const sameShownSet = (a: ShownSet, b: ShownSet) => samePick(a, b) && a.hover === b.hover;
 

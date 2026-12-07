@@ -113,6 +113,26 @@ describe("useDomEditOverlayRects over a sealed preview's channel", () => {
     expect(reads).toHaveLength(3);
   });
 
+  it("asks nothing more when re-renders pass a fresh group array with the same members", async () => {
+    hoverRef.current = pick("hover");
+    show({ selection: null, group: [] });
+    frame();
+    const [title, subtitle] = [pick("title"), pick("subtitle")];
+    show({ selection: title, group: [title, subtitle] });
+    expect(reads).toHaveLength(2);
+
+    // ConnectedDomEditOverlay passes a new `[]` when bounds are hidden; a parent may rebuild the array too.
+    for (let i = 0; i < 3; i++) {
+      show({ selection: title, group: [title, subtitle] });
+      frame();
+    }
+    expect(reads).toHaveLength(2);
+    await act(async () =>
+      reads[1]!.reply(answer({ selection: rect(1), group: [rect(1), rect(2)] })),
+    );
+    expect(shown.groupOverlayItems.map((item) => item.rect.left)).toEqual([1, 2]);
+  });
+
   it("keeps a hover change waiting for the read in flight, so a hover sweep stacks no reads", async () => {
     show({ selection: pick("title"), group: [] });
     frame();
