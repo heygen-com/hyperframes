@@ -61,14 +61,22 @@ function projectOfPreview(src: string): string | undefined {
 export const documentTicketMissing = (src: string, ticket: DocumentTicket | null) =>
   ticket === null && projectOfPreview(src) !== undefined;
 
+/** Well inside the minute the server keeps a ticket (previewDocumentTickets.ts): a primed one is still good. */
+export const PRIMED_TICKET_MS = 30_000;
+
+let primedTicket: { project: string; ticket: DocumentTicket; until: number } | null = null;
+
+/** The host's primed ticket for this preview, taken once; else the page asks the server for one. */
 export async function fetchDocumentTicket(
   src: string,
   signal?: AbortSignal,
 ): Promise<DocumentTicket | null> {
   const project = projectOfPreview(src);
-  return project
-    ? readUntilDeadline(`${project}/preview-ticket`, pickDocumentTicket, signal)
-    : null;
+  const held = primedTicket;
+  primedTicket = null;
+  const given = held && held.project === project && Date.now() < held.until ? held.ticket : null;
+  if (!project) return null;
+  return given ?? readUntilDeadline(`${project}/preview-ticket`, pickDocumentTicket, signal);
 }
 
 export function underDocumentTicket(src: string, ticket: DocumentTicket | null): string {
@@ -88,8 +96,20 @@ export function previewWithoutFrameToken(href: string): string {
 
 let primed: { projectId: string; token: string } | null = null;
 
-export function primeFrameToken(next: { projectId: string; token: string } | null): void {
+/** What the host handed over as a project opened: its frame token and, if it has one, a page ticket. */
+export function primeFrameToken(
+  next: { projectId: string; token: string; ticket?: DocumentTicket } | null,
+): void {
   primed = next;
+  const ticket = next?.ticket ? pickDocumentTicket(next.ticket) : null;
+  primedTicket =
+    next && ticket
+      ? {
+          project: buildProjectApiPath(next.projectId),
+          ticket,
+          until: Date.now() + PRIMED_TICKET_MS,
+        }
+      : null;
 }
 
 function underToken(src: string, path: string, token: string | null): string | null {

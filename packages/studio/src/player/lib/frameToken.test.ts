@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
-import { fetchDocumentTicket, previewUnderFrameToken, primeFrameToken } from "./frameToken";
+import {
+  PRIMED_TICKET_MS,
+  fetchDocumentTicket,
+  previewUnderFrameToken,
+  primeFrameToken,
+} from "./frameToken";
 
 const LOOKUP_DEADLINE_MS = loadLimitMs();
 
@@ -155,4 +160,36 @@ it("never loads under a primed token outside the server's form", async () => {
   await expect(previewUnderFrameToken("/api/projects/demo/preview")).resolves.toBe(
     `/api/projects/demo/preview/~${CURRENT}`,
   );
+});
+
+const TICKET = { ticket: "K".repeat(43), secret: "S".repeat(43) };
+
+// fails without the fix: a sealed preview always waited for the ticket endpoint, which never answers here.
+it("takes the ticket a host primed beside the token once, without asking the ticket endpoint", async () => {
+  const fetch = answer("pending");
+  primeFrameToken({ projectId: "my film", token: PRIMED, ticket: TICKET });
+  await expect(fetchDocumentTicket("/api/projects/my%20film/preview")).resolves.toEqual(TICKET);
+  expect(fetch).not.toHaveBeenCalled();
+
+  void fetchDocumentTicket("/api/projects/my%20film/preview");
+  expect(fetch).toHaveBeenCalledWith("/api/projects/my%20film/preview-ticket", expect.anything());
+});
+
+it("asks for a fresh ticket in place of one primed for another project, misshapen, or held too long", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = answer("pending");
+    const asks = () =>
+      fetch.mock.calls.filter(([url]) => String(url).endsWith("/preview-ticket")).length;
+    primeFrameToken({ projectId: "old", token: PRIMED, ticket: TICKET });
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    primeFrameToken({ projectId: "demo", token: PRIMED, ticket: { ticket: "t", secret: "s" } });
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    primeFrameToken({ projectId: "demo", token: PRIMED, ticket: TICKET });
+    vi.advanceTimersByTime(PRIMED_TICKET_MS);
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    expect(asks()).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });
