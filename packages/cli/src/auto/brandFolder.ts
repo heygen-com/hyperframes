@@ -2,7 +2,7 @@
 // the lines Desktop puts in the note, so the run reads a server's kit exactly as it reads Desktop's.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { fileBelow, isBelow } from "./fileBelow.js";
+import { fileBelow, realBelow } from "./fileBelow.js";
 import { isObject, type Json, listOf } from "./json.js";
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -24,7 +24,7 @@ const isFile = (file: string): boolean => {
 function fileIn(project: string, dir: string, given: Json | undefined): string | null {
   const name = textOf(given);
   const file = fileBelow(dir, name);
-  if (!file || !isBelow(project, file) || !isFile(file)) return null;
+  if (!file || !realBelow(project, file) || !isFile(file)) return null;
   const inProject = relative(resolve(project), file);
   return /[,;()\n]/.test(inProject) ? null : inProject;
 }

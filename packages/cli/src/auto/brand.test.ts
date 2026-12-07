@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -119,6 +119,52 @@ describe("brandOf", () => {
     rmSync(elsewhere, { recursive: true, force: true });
     expect(brand.logo).toBeNull();
     expect(brand.fonts).toEqual([]);
+  });
+
+  describe("links in the project", () => {
+    let elsewhere = "";
+    beforeEach(() => {
+      elsewhere = mkdtempSync(join(tmpdir(), "hf-brand-elsewhere-"));
+      writeFileSync(join(elsewhere, "far.woff2"), "x");
+      writeFileSync(join(elsewhere, "far.png"), "x");
+    });
+    afterEach(() => rmSync(elsewhere, { recursive: true, force: true }));
+
+    const linkedKit = (logo: string, font: string) =>
+      [
+        "Brand kit for this message, picked in Desktop: Acme. Use its look unless the person asks otherwise.",
+        "Colors: Pink #E0245E (primary)",
+        `Logos (paths from this project's folder): ${logo} (main logo)`,
+        `Font files (paths from this project's folder): Acme Sans 700: ${font}`,
+      ].join("\n");
+
+    it.skipIf(process.platform === "win32")(
+      "takes no file that is a link out of the project",
+      () => {
+        mkdirSync(join(project, "assets"), { recursive: true });
+        symlinkSync(join(elsewhere, "far.png"), join(project, "assets", "linked.png"));
+        symlinkSync(join(elsewhere, "far.woff2"), join(project, "assets", "linked.woff2"));
+        const brand = brandOf(project, linkedKit("assets/linked.png", "assets/linked.woff2"));
+        expect(brand.logo).toBeNull();
+        expect(brand.fonts).toEqual([]);
+      },
+    );
+
+    it("takes no file reached through a folder that is a link out of the project", () => {
+      symlinkSync(elsewhere, join(project, "out"), "junction");
+      const brand = brandOf(project, linkedKit("out/far.png", "out/far.woff2"));
+      expect(brand.logo).toBeNull();
+      expect(brand.fonts).toEqual([]);
+    });
+
+    it("still takes the project's own files when the project itself is reached through a link", () => {
+      files("fonts/acme.woff2", "assets/logo.png");
+      const through = join(elsewhere, "project-link");
+      symlinkSync(project, through, "junction");
+      const brand = brandOf(through, linkedKit("assets/logo.png", "fonts/acme.woff2"));
+      expect(brand.logo).toBe(join(through, "assets/logo.png"));
+      expect(brand.fonts.map((face) => face.file)).toEqual([join(through, "fonts/acme.woff2")]);
+    });
   });
 });
 
