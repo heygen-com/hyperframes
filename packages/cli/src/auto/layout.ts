@@ -26,6 +26,7 @@ import {
 } from "./captions.js";
 import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
 import { type ComposeClip, compose } from "./compose.js";
+import { HtmlReadUnlikeBrowserError } from "@hyperframes/parsers/linkedom";
 import { reachAdded } from "./editReach.js";
 import { Refused } from "./refused.js";
 import { defaultsOf } from "./defaults.js";
@@ -149,9 +150,8 @@ export function savedPage(
     try {
       return finish(html);
     } catch (err) {
-      throw new Refused(
-        `the saved page cannot be written as a browser reads it: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (!(err instanceof HtmlReadUnlikeBrowserError)) throw err;
+      throw new Refused(`the saved page cannot be written as a browser reads it: ${err.message}`);
     }
   };
   const page = write(made);
