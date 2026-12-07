@@ -45,4 +45,17 @@ describe("freezeFrame", () => {
     expect(comp.freezeFrame("hf-a", 5, "x.jpg", 1)).toBeNull();
     comp.dispose();
   });
+
+  it("refuses a linked clip through the split's own refusal", async () => {
+    const comp = await openComposition(HTML.replace('id="a" ', 'id="a" data-link="L1" '));
+    const can = comp.can({
+      type: "freezeFrame",
+      target: "hf-a",
+      at: 2,
+      imageSrc: "x.jpg",
+      hold: 1,
+    });
+    expect(can.ok ? "" : can.message).toMatch(/linked/);
+    comp.dispose();
+  });
 });

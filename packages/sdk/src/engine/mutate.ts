@@ -1089,10 +1089,7 @@ function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): Mutat
 function freezeRefusal(document: Document, id: HfId, at: number, hold: number): string | null {
   const plan = planSplit(document, id, at);
   if (typeof plan === "string") return plan;
-  if (!(hold > 0)) return "The hold must be longer than 0 s.";
-  return plan.el.hasAttribute(MEDIA_LINK_ATTR)
-    ? `"${id}" is linked to another clip; unlink it first.`
-    : null;
+  return hold > 0 ? null : "The hold must be longer than 0 s.";
 }
 
 const trackOf = (el: Element) => Number(el.getAttribute("data-track-index") ?? 0);
