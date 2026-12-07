@@ -650,6 +650,67 @@ describe("renderLocal browser GPU config", () => {
     }
   });
 
+  it("does not suggest --docker when the render was cancelled", async () => {
+    let markExecutionStarted!: () => void;
+    const executionStarted = new Promise<void>((resolve) => {
+      markExecutionStarted = resolve;
+    });
+    producerState.executeImpl = async (_job, abortSignal) => {
+      markExecutionStarted();
+      await new Promise<void>((_resolve, reject) => {
+        abortSignal?.addEventListener("abort", () => reject(new Error("render_cancelled")), {
+          once: true,
+        });
+      });
+    };
+    const priorListeners = new Set(process.listeners("SIGTERM"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const render = renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: true,
+      });
+      await executionStarted;
+      process.listeners("SIGTERM").find((listener) => !priorListeners.has(listener))?.("SIGTERM");
+
+      await expect(render).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("render_cancelled");
+      expect(output).not.toContain("--docker");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("still suggests --docker when a render fails on its own", async () => {
+    producerState.executeImpl = async () => {
+      throw new Error("Chrome crashed during capture");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+          fps: { num: 30, den: 1 },
+          quality: "standard",
+          format: "mp4",
+          gpu: false,
+          browserGpuMode: "software",
+          hdrMode: "auto",
+          quiet: true,
+        }),
+      ).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("Try --docker for containerized rendering");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it.each([
     { kind: "solid", rgb: [10, 46, 138] },
     { kind: "none" },
@@ -993,6 +1054,40 @@ describe("renderLocal browser GPU config", () => {
 
       expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
       expect(human).toContain("/tmp/video\\x1b]0;x\\x07.mp4");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("reports the length of a --start/--end window, not the whole film", async () => {
+    // A 24 s film rendered from 11 s to 12 s at 30 fps writes 30 frames.
+    producerState.executeImpl = async (job) => {
+      job.perfSummary = {
+        compositionDurationSeconds: 24,
+        totalFrames: 30,
+        fps: 30,
+        resolution: { width: 1080, height: 1920 },
+        stages: {},
+      };
+    };
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const result = await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: false,
+        skipFeedback: true,
+        range: { startSeconds: 11, endSeconds: 12 },
+      });
+      const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+      expect(human).toContain("1.0s video");
+      expect(human).not.toContain("24.0s video");
+      expect(result.durationMs).toBe(1000);
     } finally {
       log.mockRestore();
     }

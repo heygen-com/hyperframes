@@ -1257,12 +1257,17 @@
 .hf-trim:hover {
   text-shadow: var(--hf-dc-trim-hover-glow);
 }
+/* A face of an icon and words lines up as one row; the shine sits over the words, at the row's end. */
 .hf-trim-label {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .hf-trim-shine {
   position: absolute;
   inset: 0;
+  text-align: end;
   color: transparent;
   text-shadow: none;
   pointer-events: none;
@@ -1298,6 +1303,13 @@
 }
 .hf-trim:hover .hf-trim-heat {
   opacity: 1;
+}
+/* A pill that cannot be pressed shows no hover: no glow, no shine sweep, no rim heat. */
+.hf-trim:is(:disabled, [aria-disabled="true"]):hover {
+  text-shadow: none;
+}
+.hf-trim:is(:disabled, [aria-disabled="true"]) :is(.hf-trim-shine, .hf-trim-heat, .hf-trim-wisps) {
+  display: none;
 }
 .hf-trim-wisps {
   position: absolute;

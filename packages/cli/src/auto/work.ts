@@ -3,14 +3,23 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { BodyReader } from "./body.js";
 import { busyWith } from "./mailbox.js";
-import { selfCommand } from "./cutouts.js";
+import { selfCommand, useProjectFolders } from "./cutouts.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
 import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
-import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
+import {
+  appendTo,
+  folderIn,
+  isOwnFile,
+  ownOrMissing,
+  refuseLinksBelow,
+  workFolder,
+  writeOver,
+} from "./output.js";
 import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
@@ -50,7 +59,9 @@ export class Work {
     readonly dir: string,
     readonly state: State,
     readonly onStatus: (message: string) => void = () => {},
-  ) {}
+  ) {
+    useProjectFolders(state.project, dir);
+  }
 
   static async create(
     dir: string,
@@ -68,6 +79,7 @@ export class Work {
     dir: string,
     onStatus?: (message: string) => void,
     project?: string,
+    library?: string,
   ): Promise<Work> {
     // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
     const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
@@ -76,15 +88,17 @@ export class Work {
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
-    workFolder(project ?? String(state.project), at);
+    const root = project === undefined ? keptProject(at, state.project) : resolve(project);
+    workFolder(root, at);
+    const style = typeof state.style === "string" ? keptStyle(state.style) : undefined;
     return new Work(
       at,
       {
-        project: project ?? String(state.project),
-        library: String(state.library),
+        project: root,
+        library: library === undefined ? keptLibrary(root, state.library) : resolve(library),
         clip: String(state.clip),
         run_id: String(state.run_id ?? ""),
-        ...(typeof state.style === "string" ? { style: state.style } : {}),
+        ...(style ? { style } : {}),
         library_version: typeof state.library_version === "string" ? state.library_version : null,
         library_serial: typeof state.library_serial === "number" ? state.library_serial : null,
       },
@@ -276,7 +290,7 @@ export class Work {
     const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
     if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));
     const now = Date.now();
-    await mkdir(this.file(CLOCKS), { recursive: true });
+    folderIn(this.dir, this.file(CLOCKS));
     await writeOver(this.file(name), String(now));
     return now;
   }
@@ -284,6 +298,34 @@ export class Work {
   async noted(line: JsonObject): Promise<void> {
     await appendTo(this.file("notes.jsonl"), `${JSON.stringify(line)}\n`);
   }
+}
+
+function keptProject(dir: string, named: Json | undefined): string {
+  if (
+    typeof named !== "string" ||
+    !isAbsolute(named) ||
+    resolve(dir) !== join(resolve(named), ".hyperframes", "auto")
+  )
+    throw new Error(
+      `${dir} is not the .hyperframes/auto folder of the project its state.json names; give the project with --project`,
+    );
+  return resolve(named);
+}
+
+function keptLibrary(project: string, named: Json | undefined): string {
+  if (typeof named !== "string" || !isWithinProjectRoot(project, resolve(project, named)))
+    throw new Error(
+      `the library in the work folder's state.json is not inside ${project}; give the library with --library`,
+    );
+  const library = resolve(project, named);
+  refuseLinksBelow(project, library);
+  return library;
+}
+
+function keptStyle(named: string): string {
+  if (!/^[\w][\w.-]*$/.test(named) || named.includes(".."))
+    throw new Error(`the style in the work folder's state.json is not a preset's name: ${named}`);
+  return named;
 }
 
 const execFileAsync = promisify(execFile);

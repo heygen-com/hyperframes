@@ -3,15 +3,15 @@
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
 import { type BigIntStats, constants, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { appendFile, copyFile, cp, rename, rm } from "node:fs/promises";
+import { appendFile, copyFile, cp, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
-import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
+import { renameRidingWindowsHolds, replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root),
  * never between `base` and `dir`. */
-function refuseLinksBelow(base: string, dir: string): void {
+export function refuseLinksBelow(base: string, dir: string): void {
   for (let at = resolve(dir); at !== resolve(base) && dirname(at) !== at; at = dirname(at))
     if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
       throw new Refused(
@@ -69,7 +69,7 @@ export async function makeFile(
   const fresh = join(dirname(file), `.hf${randomBytes(6).toString("hex")}.${basename(file)}`);
   try {
     await make(fresh);
-    await rename(fresh, file);
+    renameRidingWindowsHolds(fresh, file);
   } catch (error) {
     await rm(fresh, { force: true });
     throw error;
@@ -79,11 +79,20 @@ export async function makeFile(
 /** A new folder in `dir` under a name nothing else has, for one step's own output; only that step removes it. */
 export const freshFolder = (dir: string): string => createStagingDir(dir, ".hf");
 
-export const writeOver = async (file: string, text: string): Promise<void> =>
+export const writeOver = async (file: string, text: string | Uint8Array): Promise<void> =>
   replaceFile(file, text);
 
 export const copyOver = (from: string, file: string): Promise<void> =>
   makeFile(file, (fresh) => copyFile(from, fresh, constants.COPYFILE_EXCL));
+
+export const copyOwn = async (
+  from: string,
+  file: string,
+  refusal = `${from} is a link or shares its data with another file; Auto copies only its own files.`,
+): Promise<void> => {
+  if (lstatSync(from, { throwIfNoEntry: false }) && !isOwnFile(from)) throw new Refused(refusal);
+  return copyOver(from, file);
+};
 
 export async function appendTo(file: string, text: string): Promise<void> {
   await appendFile(ownOrMissing(file), text);
