@@ -1,5 +1,6 @@
 import type { GsapAnimation, PropertyGroupName } from "@hyperframes/core/gsap-parser";
 import type { TimelineElement } from "../store/playerStore";
+import { clipTimingStart } from "../../hooks/gsapShared";
 import {
   getTimelinePropertyLanes,
   lanesOnTrackRows,
@@ -146,7 +147,11 @@ function resolveActiveTrackClip(
   const lanes = activeClip
     ? lanesOnTrackRows(
         trackPropertyGroups(elements, animationsOf),
-        getTimelinePropertyLanes(animationsOf(activeClip), activeClip.start, activeClip.duration),
+        getTimelinePropertyLanes(
+          animationsOf(activeClip),
+          clipTimingStart(activeClip),
+          activeClip.duration,
+        ),
         animationsOf(activeClip),
       )
     : [];

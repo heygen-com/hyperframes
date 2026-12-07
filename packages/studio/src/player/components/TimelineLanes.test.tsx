@@ -541,6 +541,26 @@ describe("TimelineLanes property rows on a shared track", () => {
     expect(top(clipLane(view.host, "b", "scale"))).toBe(top(headerRow(view.host, "scale")));
     act(() => view.root.unmount());
   });
+
+  it("keeps the diamonds on the bar of a clip with no tween to draw in the track's rows", () => {
+    const keyframeCache = new Map([
+      [
+        "a",
+        { format: "percentage" as const, keyframes: [{ percentage: 50, properties: { x: 10 } }] },
+      ],
+    ]);
+    const view = renderLanes({
+      elements: ELEMENTS,
+      animations: new Map([["b", [scaleTween("b")]]]),
+      keyframeCache,
+      expandedClipIds: ["b"],
+    });
+    const onBar = [...view.host.querySelectorAll('button[aria-label*="keyframe at"]')].filter(
+      (diamond) => !diamond.closest("[data-timeline-property-lane]"),
+    );
+    expect(onBar.length).toBeGreaterThan(0);
+    act(() => view.root.unmount());
+  });
 });
 
 describe("TimelineLanes selection", () => {

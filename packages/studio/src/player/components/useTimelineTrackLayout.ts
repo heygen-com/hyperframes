@@ -186,8 +186,7 @@ function useTimelineRowHeights(
       const clipId = active.key ?? active.id;
       // `trackHeights` gates the reserved lanes on this id being expanded, and the
       // row is expanded when ANY of its clips is — so hand it whichever clip holds
-      // the row open, while the lane counts stay the active clip's (keyframes) and
-      // the track's (automation, shared across the row).
+      // the row open; both lane counts are the whole track's.
       const holdingOpen = elements.find((element) =>
         expandedClipIds.has(element.key ?? element.id),
       );

@@ -4,6 +4,7 @@ import { TimelineLaneClip, type TimelineLaneClipActions } from "./TimelineLaneCl
 import { TimelineCompactDiamonds } from "./TimelineCompactDiamonds";
 import {
   TimelinePropertyLanes,
+  animationContributesLane,
   propertyLaneHandlers,
   propertyLanesIdFor,
 } from "./TimelinePropertyLanes";
@@ -26,6 +27,7 @@ import { clipTimingStart } from "../../hooks/gsapShared";
 import { useTimelineClipCapabilities } from "./timelineReadOnly";
 import { CLIP_Y, TRACK_H } from "./timelineLayout";
 import { usePlayerStore } from "../store/playerStore";
+import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import { isMultiDragPassenger, multiDragPassengerOffsetPx } from "./timelineMultiDragPreview";
 import { useTimelineMultiDragActorWindows } from "./useTimelineMultiDragActorWindows";
 import type { TimelineLanesProps } from "./timelineLaneProps";
@@ -49,6 +51,10 @@ function passengerStyleAt(offsetPx: number): CSSProperties {
     pointerEvents: "none",
   };
 }
+
+/** A clip with no tween to draw keeps its diamonds on its bar. */
+const drawsLanes = (rowExpanded: boolean, animations: readonly GsapAnimation[] = []) =>
+  rowExpanded && animations.some(animationContributesLane);
 
 export function TimelineLanes({
   pps,
@@ -414,8 +420,8 @@ export function TimelineLanes({
                     renderElements.map((el) => {
                       const clipStyle = getTrackStyle(el.tag);
                       const elementKey = getTimelineElementIdentity(el);
-                      // Every clip on an expanded track draws its lanes on the track's rows.
-                      const showsLanes = rowExpanded;
+                      // On an expanded track, each clip with tweens draws them on the track's rows.
+                      const showsLanes = drawsLanes(rowExpanded, gsapAnimations.get(elementKey));
                       const capabilities = getClipCapabilities(el);
                       const isSelected =
                         selectedElementId === elementKey || selectedElementIds.has(elementKey);
