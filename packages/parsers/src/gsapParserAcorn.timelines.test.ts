@@ -110,6 +110,79 @@ describe("parseGsapTimelinesAcorn", () => {
     expect(only!.animations).toEqual(parseGsapScriptAcorn(script).animations);
   });
 
+  it("inlines many helper-built timelines within one clone budget for the whole script", () => {
+    // Each helper unrolls to 500 tweens of 110 nodes (one tween and one 100-element array per
+    // iteration): one budget holds 4 of them, a budget per timeline would inline all 40.
+    const count = 40;
+    const filler = `[${"1,".repeat(100)}];`;
+    const script = Array.from(
+      { length: count },
+      (_, n) => `const t${n} = gsap.timeline();
+        function build${n}() {
+          for (let i = 0; i < 500; i++) { t${n}.to("#x", {}, i); ${filler} }
+        }
+        build${n}();`,
+    ).join("\n");
+    const groups = parseGsapTimelinesAcorn(script);
+    expect(groups).toHaveLength(count);
+    const inlined = groups.filter((group) => group.animations.length > 1);
+    expect(inlined.length).toBeGreaterThan(0);
+    expect(inlined.length).toBeLessThanOrEqual(Math.floor(250_000 / (500 * 110)));
+  }, 60_000);
+
+  it("reads a bounded number of timelines and lists the rest as unread", () => {
+    const count = 2_000;
+    const script = Array.from(
+      { length: count },
+      (_, n) => `const t${n} = gsap.timeline(); t${n}.to("#x", { x: 1 }, 0);`,
+    ).join("\n");
+    const groups = parseGsapTimelinesAcorn(script);
+    expect(groups).toHaveLength(count);
+    expect(groups.map((group) => group.name)).toEqual(
+      Array.from({ length: count }, (_, n) => `t${n}`),
+    );
+    const read = groups.filter((group) => !group.unread);
+    expect(read.length).toBeGreaterThan(0);
+    expect(read.length).toBeLessThanOrEqual(64);
+    expect(groups.slice(0, read.length)).toEqual(read);
+    for (const group of read) expect(group.animations).toHaveLength(1);
+    for (const group of groups.slice(read.length))
+      expect(group).toEqual({ name: group.name, offset: null, animations: [], unread: true });
+  }, 60_000);
+
+  it("places a read timeline added into a timeline past the read limit", () => {
+    const count = 70;
+    const script = [
+      ...Array.from(
+        { length: count },
+        (_, n) => `const t${n} = gsap.timeline(); t${n}.to("#x", { x: ${n} }, 0);`,
+      ),
+      "t69.add(t1, 5);",
+    ].join("\n");
+    const groups = parseGsapTimelinesAcorn(script);
+    const child = groups.find((group) => group.name === "t1");
+    expect(child).toMatchObject({ offset: 5, parent: "t69" });
+    expect(child!.animations.map((anim) => anim.resolvedStart)).toEqual([5]);
+    expect(groups.find((group) => group.name === "t69")?.unread).toBe(true);
+  });
+
+  it("marks the timeline that overran the clone budget and every later one as partial", () => {
+    const helper = (name: string, size: number) => `const ${name} = gsap.timeline();
+      function build_${name}() {
+        for (let i = 0; i < ${size}; i++) { for (let j = 0; j < ${size}; j++) { ${name}.to("#x", { x: i }, j); } }
+      }
+      build_${name}();`;
+    // 200 x 200 tweens of over 10 nodes each is past the 250,000-node budget.
+    const script = [helper("small", 2), helper("huge", 200), helper("after", 3)].join("\n");
+    const groups = parseGsapTimelinesAcorn(script);
+    expect(groups.map((group) => [group.name, group.partial ?? false])).toEqual([
+      ["small", false],
+      ["huge", true],
+      ["after", true],
+    ]);
+    expect(groups[0]!.animations).toHaveLength(4);
+  }, 60_000);
+
   it("returns nothing for a script that does not parse", () => {
     expect(parseGsapTimelinesAcorn("const = ;")).toEqual([]);
   });

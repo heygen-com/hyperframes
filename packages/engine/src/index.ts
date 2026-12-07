@@ -221,6 +221,10 @@ export {
 } from "./services/screenshotService.js";
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
+export {
+  describeVideoEncoderArgs,
+  type VideoEncoderSettings,
+} from "./services/videoEncoderSettings.js";
 export { concatListInputArgs, concatListText } from "@hyperframes/parsers/ff-binaries";
 export {
   buildEncoderArgs,
@@ -516,6 +520,7 @@ export {
 } from "./utils/processTracker.js";
 export { renameWithRetry, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 export { removeScratch, collectScratchLeftovers } from "@hyperframes/core/remove-scratch";
+export { retrySpawnWhileLocked } from "./utils/spawnLockRetry.js";
 
 // drawElement self-verify comparison — shared by the streaming drain
 // (producer) and the parallel disk-path verify (parallelCoordinator).

@@ -14,7 +14,7 @@ import {
   handFrameToRef,
   hideWhileLoading,
   type PreviewFailure,
-  playerModuleFailure,
+  failureFrom,
   previewPath,
   READY_TIMED_OUT,
   timeoutAtLoadLimit,
@@ -32,6 +32,7 @@ import {
 } from "../lib/frameToken";
 import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
+import { getShaderTransitionLoading, isRecord, previewReadiness } from "./previewReadiness";
 import { afterRegistration } from "./playerModule";
 if (typeof window !== "undefined") installAcceleratedCanvasTracker();
 
@@ -41,6 +42,7 @@ interface PlayerProps {
   onLoad: () => void;
   /** Fires once the loaded document is painted and every loader (shader, assets) has cleared. */
   onReadyToShowChange?: (ready: boolean) => void;
+  readyWhileShaderWarms?: boolean;
   onPreviewError?: (message: string) => void;
   onCompositionLoadingChange?: (loading: boolean) => void;
   onPainted?: (details: { iframe: HTMLIFrameElement; startedAt: number; loadId: number }) => void;
@@ -61,19 +63,6 @@ interface HyperframesPlayerElement extends HTMLElement {
   iframeElement: HTMLIFrameElement;
   ready?: boolean;
   painted?: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function getShaderTransitionLoading(event: Event): boolean | null {
-  if (!(event instanceof CustomEvent)) return null;
-  const detail: unknown = event.detail;
-  if (!isRecord(detail)) return null;
-  const state = detail.state;
-  if (!isRecord(state)) return null;
-  return state.loading === true && state.ready !== true;
 }
 
 const COMPOSITION_LOADING_OVERLAY_DELAY_MS = 400;
@@ -120,6 +109,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       directUrl,
       onLoad,
       onReadyToShowChange,
+      readyWhileShaderWarms,
       onPreviewError,
       onCompositionLoadingChange,
       onPainted,
@@ -138,7 +128,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const retryPreviewRef = useRef<(() => void) | null>(null);
     const loadIdRef = useRef(0);
     const retryCountRef = useRef(0);
-    const committed = useCommitted({ onLoad, onReadyToShowChange, onPreviewError, ref });
+    const committed = useCommitted({
+      onLoad,
+      onReadyToShowChange,
+      onPreviewError,
+      onPainted,
+      ref,
+    });
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
     const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
@@ -206,7 +202,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         if (read === null || (opaque && documentTicketMissing(read, ticket)))
           return fail(attempt, READY_TIMED_OUT);
         knownSrc = prefer(read);
-        mount(attempt, bust(knownSrc), ticket);
+        const src = bust(knownSrc);
+        afterRegistration(
+          () => {
+            if (isCurrent(attempt)) mount(attempt, src, ticket);
+          },
+          (err: unknown) => fail(attempt, failureFrom(err)),
+        );
       };
       const begin = (
         role: Attempt["role"],
@@ -217,13 +219,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         current.reads.abort();
         current = attempt;
         retireCandidate();
-        const read = afterRegistration(readFor(attempt.reads.signal));
+        const read = readFor(attempt.reads.signal);
         if (typeof read === "string" && !opaque) settle(attempt, read, null, pick);
         else {
           const ticket = opaque ? fetchDocumentTicket(plainSrc, attempt.reads.signal) : null;
           void Promise.all([read, ticket]).then(
             ([src, t]) => settle(attempt, src, t, pick),
-            (err: unknown) => fail(attempt, playerModuleFailure(err)),
+            (err: unknown) => fail(attempt, failureFrom(err)),
           );
         }
         return attempt;
@@ -287,7 +289,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           if (!isShown() && isCurrent(attempt)) promote();
           if (!isShown()) return;
           setPainted(true);
-          onPainted?.({ iframe, startedAt, loadId });
+          committed.current.onPainted?.({ iframe, startedAt, loadId });
         };
         const drop = (failure: PreviewFailure) => {
           if (candidate === unmount) candidate = null;
@@ -311,7 +313,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           loadedDocument = doc;
           loadCountRef.current++;
           setLoaded(true);
-          setPreviewError(null);
           setShaderTransitionLoading(false);
           setCompositionLoading(!player.ready);
           setPainted(Boolean(player.painted));
@@ -474,9 +475,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       setAssetsLoading(false);
     };
 
-    const firstFrameShown =
-      loaded && painted && !compositionLoading && !shaderTransitionLoading && !previewError;
-    const readyToShow = firstFrameShown && !assetsLoading;
+    const { firstFrameShown, readyToShow } = previewReadiness({
+      loaded,
+      painted,
+      compositionLoading,
+      shaderTransitionLoading,
+      previewError,
+      assetsLoading,
+      readyWhileShaderWarms,
+    });
     // Work waiting on the boot starts at the first frame, while media still buffers.
     useEffect(() => {
       if (firstFrameShown) usePlayerStore.getState().markPreviewBooted();

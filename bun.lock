@@ -328,6 +328,7 @@
       },
       "devDependencies": {
         "@types/node": "^25.0.10",
+        "esbuild": "^0.28.2",
         "happy-dom": "^21.0.4",
         "typescript": "^5.0.0",
         "vitest": "^4.1.12",

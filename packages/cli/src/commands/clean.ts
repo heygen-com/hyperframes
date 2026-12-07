@@ -124,9 +124,9 @@ function drop(sweep: Sweep, what: string, path: string, scope: CleanScope): void
   }
 }
 
-function sweepProxies(sweep: Sweep, project: string, scope: CleanScope): void {
+async function sweepProxies(sweep: Sweep, project: string, scope: CleanScope): Promise<void> {
   const proxies = join(project, PROXY_CACHE_DIR_NAME);
-  const swept = cleanupProxyCache(proxies, {
+  const swept = await cleanupProxyCache(proxies, {
     maxBytes: Number.POSITIVE_INFINITY,
     maxIdleMs: PROXY_IDLE_MS,
     minSweepIntervalMs: 0,
