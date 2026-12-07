@@ -483,7 +483,7 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 ### `gsap_negative_position`
 
-**Error.** A tween, `set` or `fromTo` starts before 0 on a timeline: placed at a negative position such as `tl.to(el, vars, -0.5)`, or at a relative one that lands before 0, such as `"-=0.5"` or `"<-1"` on a timeline's first tween. GSAP then moves every other child of that timeline later by the same amount so nothing starts before 0, so every authored time in the composition shifts.
+**Error.** A tween, `set` or `fromTo` starts before 0 on a timeline: placed at a negative position such as `tl.to(el, vars, -0.5)`, or at a relative one that lands before 0, such as `"-=0.5"` or `"<-1"` on a timeline's first tween. So that nothing starts before 0, GSAP can move other children of that timeline later than authored by the same amount. A relative position is reported only when its start is certain: not when it depends on a stagger, repeat, delay, percentage, helper function, or a child added with `add()` or `call()`.
 
 **Fix:** Start it at 0 or later: raise its position, or shorten a relative offset. To offset a looping tween's phase, change its from-value or duration, or call `.progress()` on the tween, instead of starting it before 0.
 
