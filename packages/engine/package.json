@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/engine",
-  "version": "0.10.15",
+  "version": "0.10.17",
   "description": "Seekable web page to video rendering engine (Puppeteer + FFmpeg)",
   "repository": {
     "type": "git",
@@ -69,40 +69,49 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./alpha-blit": {
         "import": "./dist/utils/alphaBlit.js",
-        "types": "./dist/utils/alphaBlit.d.ts"
+        "types": "./dist/utils/alphaBlit.d.ts",
+        "default": "./dist/utils/alphaBlit.js"
       },
       "./chrome-host-ceiling": {
         "import": "./dist/services/chromeHostCeiling.js",
-        "types": "./dist/services/chromeHostCeiling.d.ts"
+        "types": "./dist/services/chromeHostCeiling.d.ts",
+        "default": "./dist/services/chromeHostCeiling.js"
       },
       "./chrome-startup": {
         "import": "./dist/services/chromeStartup.js",
-        "types": "./dist/services/chromeStartup.d.ts"
+        "types": "./dist/services/chromeStartup.d.ts",
+        "default": "./dist/services/chromeStartup.js"
       },
       "./system-memory": {
         "import": "./dist/services/systemMemory.js",
-        "types": "./dist/services/systemMemory.d.ts"
+        "types": "./dist/services/systemMemory.d.ts",
+        "default": "./dist/services/systemMemory.js"
       },
       "./wsl-host": {
         "import": "./dist/services/wslHost.js",
-        "types": "./dist/services/wslHost.d.ts"
+        "types": "./dist/services/wslHost.d.ts",
+        "default": "./dist/services/wslHost.js"
       },
       "./shader-transitions": {
         "import": "./dist/utils/shaderTransitions.js",
-        "types": "./dist/utils/shaderTransitions.d.ts"
+        "types": "./dist/utils/shaderTransitions.d.ts",
+        "default": "./dist/utils/shaderTransitions.js"
       },
       "./package.json": "./package.json",
       "./network-policy": {
         "import": "./dist/utils/networkPolicy.js",
-        "types": "./dist/utils/networkPolicy.d.ts"
+        "types": "./dist/utils/networkPolicy.d.ts",
+        "default": "./dist/utils/networkPolicy.js"
       },
       "./public-network": {
         "import": "./dist/services/publicNetwork/index.js",
-        "types": "./dist/services/publicNetwork/index.d.ts"
+        "types": "./dist/services/publicNetwork/index.d.ts",
+        "default": "./dist/services/publicNetwork/index.js"
       }
     },
     "main": "./dist/index.js",

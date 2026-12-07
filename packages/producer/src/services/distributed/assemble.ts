@@ -65,7 +65,9 @@ import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { validatePlanV2MaterializedTarget } from "./planV2.js";
 import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { assertChunkCount } from "./chunkObjectKeys.js";
 
 /**
  * Result of {@link assemble}. `fileSize` reflects the final file on disk
@@ -149,12 +151,13 @@ export async function assemble(
      * stream-copy paths don't exhibit the same avg-frame-rate drift.
      */
     cfr?: boolean;
+    chunkCaptureModes?: readonly (string | null | undefined)[];
   },
 ): Promise<AssembleResult> {
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
-  options?.abortSignal?.throwIfAborted();
+  assertAssembleMayStart(options);
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();
@@ -235,6 +238,22 @@ export async function assemble(
   };
 }
 
+/** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
+export function assertAssembleMayStart(options?: {
+  abortSignal?: AbortSignal;
+  chunkCaptureModes?: readonly (string | null | undefined)[];
+}): void {
+  options?.abortSignal?.throwIfAborted();
+  assertChunksShareCaptureMode(options?.chunkCaptureModes);
+}
+
+export function assertChunksShareCaptureMode(
+  modes: readonly (string | null | undefined)[] = [],
+): void {
+  const reported = new Set(modes.filter((mode) => typeof mode === "string"));
+  if (reported.size > 1) throw new MixedCaptureModesError([...reported]);
+}
+
 function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {
   // ── 1. Validate planDir manifest matches chunkPaths shape ──────────────
   const planJsonPath = join(planDir, "plan.json");
@@ -249,13 +268,7 @@ function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): Plan
     throw new Error(`[assemble] planDir missing meta/chunks.json: ${chunksJsonPath}`);
   }
   const chunks = JSON.parse(readFileSync(chunksJsonPath, "utf-8")) as ChunkSliceJson[];
-  if (chunkPaths.length !== chunks.length) {
-    throw new Error(
-      `[assemble] chunkPaths length (${chunkPaths.length}) does not match ` +
-        `chunks.json length (${chunks.length}). Adapters must pass one path ` +
-        `per chunk, ordered by index.`,
-    );
-  }
+  assertChunkCount(chunkPaths.length, chunks.length);
   for (const [index, entry] of chunkPaths.entries()) {
     if (typeof entry !== "string" && entry.length === 0) {
       throw new Error(`[assemble] chunk ${index} has an empty list of parts`);

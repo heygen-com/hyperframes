@@ -71,7 +71,10 @@ async function session(page?: Page): Promise<CaptureSession> {
     dir,
     { width: 1920, height: 1080, fps: { num: 30, den: 1 }, format: "jpeg" },
     null,
-    { forceScreenshot: true },
+    {
+      forceScreenshot: true,
+      captureOverrides: { forceDrawElement: true, boundaryScreenshots: false },
+    },
   );
   s.isInitialized = true;
   s.captureMode = "drawelement";
@@ -96,13 +99,10 @@ function expectOnlyTheSanitizedWarning(s: CaptureSession): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
-  vi.stubEnv("HF_FAST_CAPTURE_BOUNDARY_SS", "false");
   vi.useFakeTimers();
 });
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllEnvs();
   const root = globalThis as Record<string, unknown>;
   for (const key of [
     "__hf_css_background_decoded",
