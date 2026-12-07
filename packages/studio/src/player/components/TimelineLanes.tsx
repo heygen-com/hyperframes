@@ -2,7 +2,11 @@ import { Fragment, useId, useMemo, useRef, type CSSProperties } from "react";
 import { BeatStrip, BeatBackgroundLines } from "./BeatStrip";
 import { TimelineLaneClip, type TimelineLaneClipActions } from "./TimelineLaneClip";
 import { TimelineCompactDiamonds } from "./TimelineCompactDiamonds";
-import { TimelinePropertyLanes, propertyLaneHandlers } from "./TimelinePropertyLanes";
+import {
+  TimelinePropertyLanes,
+  propertyLaneHandlers,
+  propertyLanesIdFor,
+} from "./TimelinePropertyLanes";
 import { TimelineAutomationLaneSlot } from "./TimelineAutomationLaneSlot";
 import { useAutomationLanes } from "./useAutomationLanes";
 import { useAutomationSelectionKeyboard } from "../../hooks/useAutomationSelectionKeyboard";
@@ -126,8 +130,8 @@ export function TimelineLanes({
   // synthetic lane element spans the whole composition rather than a clip.
   const compositionDuration = usePlayerStore((s) => s.duration);
   useAutomationSelectionKeyboard({ lanes: automationLanes });
-  const rowIndexes = useTimelineLaneRowIndexes(logicalRows, groups);
-  const { logicalRowsByTrack, groupByAnchor, groupMemberTracks } = rowIndexes;
+  const rowIndexes = useTimelineLaneRowIndexes(logicalRows, groups, tracks, gsapAnimations);
+  const { logicalRowsByTrack, groupByAnchor, groupMemberTracks, propertyRowsByTrack } = rowIndexes;
   const {
     toggleRowExpanded: toggleRowExpandedTracked,
     toggleClipExpanded: toggleClipExpandedTracked,
@@ -274,6 +278,7 @@ export function TimelineLanes({
           );
           const keyframeClipKey = keyframeClip?.key ?? keyframeClip?.id;
           const rowExpanded = isTrackRowExpanded(els, expandedClipIds);
+          const propertyRows = propertyRowsByTrack.get(trackNum);
           // How tall a clip BAR is drawn. An expanded row is mostly lanes, and a
           // clip left to fill it painted its waveform straight over them — so the
           // bar is capped for every clip on the row, not just the one whose
@@ -344,6 +349,7 @@ export function TimelineLanes({
                 clipCount={els.length}
                 isExpanded={rowExpanded}
                 animations={keyframeClipKey ? (gsapAnimations.get(keyframeClipKey) ?? []) : []}
+                propertyRows={propertyRows}
                 currentTime={currentTime}
                 isTrackHidden={isTrackHidden}
                 isAudioTrack={isAudioTrack}
@@ -408,11 +414,8 @@ export function TimelineLanes({
                     renderElements.map((el) => {
                       const clipStyle = getTrackStyle(el.tag);
                       const elementKey = getTimelineElementIdentity(el);
-                      // Only the track's active keyframe clip shows expanded lanes;
-                      // other clips (incl. siblings on a shared track) show compact
-                      // diamonds on their own bar instead.
-                      const isTrackKeyframeClip = elementKey === keyframeClipKey;
-                      const showsLanes = isTrackKeyframeClip && rowExpanded;
+                      // Every clip on an expanded track draws its lanes on the track's rows.
+                      const showsLanes = rowExpanded;
                       const capabilities = getClipCapabilities(el);
                       const isSelected =
                         selectedElementId === elementKey || selectedElementIds.has(elementKey);
@@ -489,10 +492,11 @@ export function TimelineLanes({
                       );
                       // Keep this shell mounted while collapsed so aria-controls stays valid
                       // and multi-drag cannot remount the subtree mid-gesture.
-                      const propertyLanes = isTrackKeyframeClip && (
+                      const propertyLanes = (
                         <TimelinePropertyLanes
                           key={`${clipKey}-property-lanes`}
-                          id={lanesId}
+                          id={propertyLanesIdFor(lanesId, elementKey, keyframeClipKey)}
+                          rows={propertyRows}
                           animations={showsLanes ? (gsapAnimations.get(elementKey) ?? []) : []}
                           // clipTimingStart, not the raw start: an expanded sub-comp
                           // child's start is host-absolute while its tweens are

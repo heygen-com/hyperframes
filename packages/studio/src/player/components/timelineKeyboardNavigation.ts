@@ -1,6 +1,10 @@
 import type { GsapAnimation, PropertyGroupName } from "@hyperframes/core/gsap-parser";
 import type { TimelineElement } from "../store/playerStore";
-import { getTimelinePropertyLanes } from "./TimelinePropertyLanes";
+import {
+  getTimelinePropertyLanes,
+  lanesOnTrackRows,
+  trackPropertyGroups,
+} from "./TimelinePropertyLanes";
 import { groupAutomationLanes } from "./automationLaneData";
 import {
   timelineKeyframeSelectionKey,
@@ -138,11 +142,12 @@ function resolveActiveTrackClip(
     selectedElementIds,
   );
   const activeId = activeClip ? elementId(activeClip) : null;
+  const animationsOf = (element: TimelineElement) => gsapAnimations.get(elementId(element)) ?? [];
   const lanes = activeClip
-    ? getTimelinePropertyLanes(
-        gsapAnimations.get(elementId(activeClip)) ?? [],
-        activeClip.start,
-        activeClip.duration,
+    ? lanesOnTrackRows(
+        trackPropertyGroups(elements, animationsOf),
+        getTimelinePropertyLanes(animationsOf(activeClip), activeClip.start, activeClip.duration),
+        animationsOf(activeClip),
       )
     : [];
   return { activeClip, activeId, lanes };
