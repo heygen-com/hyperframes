@@ -1328,7 +1328,7 @@ describe("GSAP rules", () => {
   });
 
   describe("a tween placed at a negative position", () => {
-    const lintTimeline = (body: string) =>
+    const lintTimeline = (body: string, timeline = "const tl = gsap.timeline({ paused: true });") =>
       lintHyperframeHtml(`
 <html><body>
   <div data-composition-id="main" data-width="1920" data-height="1080">
@@ -1336,7 +1336,7 @@ describe("GSAP rules", () => {
   </div>
   <script>
     window.__timelines = window.__timelines || {};
-    const tl = gsap.timeline({ paused: true });
+    ${timeline}
     ${body}
     window.__timelines["main"] = tl;
   </script>
@@ -1344,7 +1344,7 @@ describe("GSAP rules", () => {
     const negativePosition = (result: Awaited<ReturnType<typeof lintHyperframeHtml>>) =>
       result.findings.filter((f) => f.code === "gsap_negative_position");
 
-    it("errors on a negative position, which shifts every other tween later", async () => {
+    it("errors on a negative position, which can move other tweens later", async () => {
       const result = await lintTimeline(`
     tl.set("#word", { opacity: 1 }, 1);
     tl.fromTo("#dot", { y: -3 }, { y: 3, duration: 1.3, yoyo: true, repeat: 1 }, -0.6);`);
@@ -1399,6 +1399,80 @@ describe("GSAP rules", () => {
     tl.to("#dot", { y: 3, duration: 1 }, 0);
     tl.to("#word", { opacity: 1, duration: 0.5 }, "-=0.5");`);
       expect(negativePosition(result)).toHaveLength(0);
+    });
+
+    it("adds a numeric delay to the start", async () => {
+      const result = await lintTimeline(`tl.to("#dot", { y: 3, delay: 0.2 }, -0.5);`);
+      expect(negativePosition(result)[0]?.message).toContain("starts at -0.3s");
+    });
+
+    it("still errors when only a later tween is staggered", async () => {
+      const result = await lintTimeline(`
+    tl.to("#dot", { y: 3, duration: 1 }, "-=0.5");
+    tl.to(".item", { y: 3, stagger: 0.1 });`);
+      expect(negativePosition(result)).toHaveLength(1);
+    });
+
+    it("reports only the first of several relative starts before 0", async () => {
+      const result = await lintTimeline(`
+    tl.to("#a", { y: 3, duration: 0.2 }, 0);
+    tl.to("#dot", { y: 3, duration: 0.5 }, "-=1");
+    tl.to("#word", { opacity: 1 }, "-=0.9");`);
+      expect(negativePosition(result)).toMatchObject([{ selector: "#dot" }]);
+    });
+
+    // GSAP places the last tween of each timeline at or after 0.
+    it.each([
+      ["a stagger", `tl.from(".item", { y: 3, duration: 0.3, stagger: 0.1 });`, `"-=0.5"`],
+      ["a repeat", `tl.to("#dot", { y: 3, duration: 0.2, repeat: 3 });`, `"-=0.5"`],
+      ["spread vars", `tl.to("#dot", { ...base, y: 3, duration: 0.2 });`, `"-=0.5"`],
+      [
+        "keyframes",
+        `tl.to("#dot", { keyframes: [{ y: 3, duration: 0.2, delay: 1 }] });`,
+        `"-=0.5"`,
+      ],
+      ["a call()", `tl.call(fn, null, 1);`, `"-=0.5"`],
+      ["an add()", `tl.add(child);`, `"-=0.5"`],
+      ["an addPause()", `tl.addPause(2);`, `"-=0.5"`],
+      ["a percentage of the previous tween", `tl.to("#dot", { y: 3, duration: 1 }, 1);`, `"<-25%"`],
+      ["a percentage of itself", `tl.to("#dot", { y: 3, duration: 2 });`, `"-=50%"`],
+      ["a chained label", `tl.to("#dot", { y: 3 }).addLabel("mid", 3);`, `"mid-=1"`],
+      ["a relative label", `tl.addLabel("mid", "+=2");`, `"mid-=1"`],
+      ["a helper given the timeline", `intro(tl);`, `"-=0.5"`],
+      ["a loop it can't read", `els.forEach((el) => { tl.to(el, { y: 3 }); });`, `"-=0.6"`],
+      ["a running time variable", `let t = 0; t += 1;`, `t - 0.3`],
+      ["a value from a running time", `let t = 0; t += 1; const out = t - 0.3;`, `out`],
+    ])("does not flag a start that depends on %s", async (_, before, position) => {
+      const result = await lintTimeline(`
+    ${before}
+    tl.to("#word", { opacity: 1, duration: 1 }, ${position});`);
+      expect(negativePosition(result)).toEqual([]);
+    });
+
+    it.each([
+      ["a delay that brings it back to 0", `tl.to("#word", { opacity: 1, delay: 1 }, -0.5);`],
+      [
+        "an arrow helper called after other tweens",
+        `const outro = () => tl.to("#word", { opacity: 1 }, "-=0.5");
+    tl.to("#dot", { y: 3, duration: 2 });
+    outro();`,
+      ],
+      [
+        "timeline defaults",
+        `const tl = gsap.timeline({ defaults: { stagger: 0.1, duration: 0.3 } });
+    tl.from(".item", { y: 3 });
+    tl.to("#word", { opacity: 1 }, "-=0.5");`,
+        "",
+      ],
+      [
+        "gsap.defaults()",
+        `gsap.defaults({ duration: 2 });
+    tl.to("#dot", { y: 3 });
+    tl.to("#word", { opacity: 1 }, "-=1");`,
+      ],
+    ])("does not flag a tween with %s", async (_, body, timeline?: string) => {
+      const result = await lintTimeline(body, timeline);
+      expect(negativePosition(result)).toEqual([]);
     });
 
     it("does not flag an off-timeline gsap.set", async () => {
