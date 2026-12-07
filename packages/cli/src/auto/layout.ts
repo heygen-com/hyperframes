@@ -21,6 +21,8 @@ import {
   captionY,
   facesIn,
   looksOf,
+  STYLE_FONTS,
+  styleFaces,
 } from "./captions.js";
 import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
@@ -214,6 +216,17 @@ async function composed(
   return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
 }
 
+async function styleFacesIn(at: string, work: Work): Promise<string> {
+  const style = await work.style();
+  if (!style) return "";
+  const brand = new Set(work.brand?.fonts.map((face) => face.family));
+  const { css, files } = styleFaces(style, await work.styles(), brand);
+  const from = join(work.state.library, "styles", "captions", "fonts");
+  for (const file of files)
+    await copyOver(join(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
+  return css;
+}
+
 export interface Live {
   p: Placed;
   live: boolean;
@@ -226,6 +239,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
   const edited = await editedPage(work, p);
   const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at, edited));
+  const ownFaces = await styleFacesIn(at, work);
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
@@ -233,7 +247,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
     withRules(
       withBrandFaces(
         await readFile(join(at, "index.html"), "utf8"),
-        work.brand ? brandFaces(work.brand) : "",
+        [work.brand ? brandFaces(work.brand) : "", ownFaces].filter(Boolean).join("\n"),
       ),
       keptLayout(work).styled[p.id] ?? [],
     ),

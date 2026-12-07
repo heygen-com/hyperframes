@@ -67,7 +67,6 @@ import {
   type MediaProbeCacheEntry,
   type VideoMetadata,
 } from "../utils/ffprobe.js";
-import { inputAlphaOpaqueWarning, probeInputAlphaPlane } from "../utils/alphaPlaneProbe.js";
 import {
   redactUrlQueriesInError,
   selfContainedFormatArgs,
@@ -2106,7 +2105,8 @@ export function resolveVideoExtractionDuration(
 
 /** Codecs whose bitstream can carry alpha: decoded with the alpha-aware decoder whether or not a tag says so. */
 const ALPHA_CAPABLE_CODECS = new Set(["vp9", "vp8", "prores"]);
-/** Alpha can hide from ffprobe: PNG unless a decoded frame had no alpha; ProRes alpha shows in pix_fmt. */
+/** Their alpha tag is not the pixels (Chrome tags every recording): PNG unless a decoded frame had no alpha plane.
+ * ProRes alpha shows in pix_fmt. */
 const SIDECAR_ALPHA_CODECS = new Set(["vp9", "vp8"]);
 
 export function codecMayHaveAlpha(codec: string | undefined): boolean {
@@ -2122,7 +2122,7 @@ export function resolveFrameFormat(
   requested?: VideoFrameFormat,
 ): CacheFrameFormat {
   const sidecar = SIDECAR_ALPHA_CODECS.has((metadata.videoCodec ?? "").toLowerCase());
-  if (metadata.hasAlpha || (sidecar && metadata.alphaPlaneDecoded !== false)) return "png";
+  if (sidecar ? metadata.alphaPlaneDecoded !== false : metadata.hasAlpha) return "png";
   if (requested === "png" || requested === "jpg") return requested;
   return "jpg";
 }
@@ -2537,23 +2537,6 @@ export async function extractAllVideoFrames(
   // field exists to fix).
   const sdrToHdrTransfers: Array<HdrTransfer | undefined> = resolvedVideos.map(() => undefined);
   breakdown.hdrProbeMs = Date.now() - phase2ProbeStart;
-
-  // Warning only: an opaque video used as a full-frame background is legitimate.
-  const alphaWarnedSrcs = new Set<string>();
-  if (resolvedVideos.length > 0) {
-    await Promise.all(
-      resolvedVideos.map(async ({ video, videoPath }, index) => {
-        if (signal?.aborted) return;
-        const metadata = videoMetadata[index];
-        if (!metadata?.hasAlpha || !codecMayHaveAlpha(metadata.videoCodec)) return;
-        if (alphaWarnedSrcs.has(video.src)) return;
-        alphaWarnedSrcs.add(video.src);
-        const decoder = decoderForCodec(metadata.videoCodec);
-        if ((await probeInputAlphaPlane(videoPath, decoder, signal)) !== true) return;
-        process.stderr.write(inputAlphaOpaqueWarning(video.src));
-      }),
-    );
-  }
 
   const hdrPreflightStart = Date.now();
   const hdrInfo = analyzeCompositionHdr(videoColorSpaces);
