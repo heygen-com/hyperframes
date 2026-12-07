@@ -1329,7 +1329,9 @@ function tweenCallToAnimation(
 
     if (EXTRAS_KEYS.has(key)) {
       const rawSource = extractRawPropertySource(call.varsArg, key, source);
-      if (rawSource !== undefined) {
+      if (provenance && (typeof val === "string" || typeof val === "number")) {
+        extras[key] = val;
+      } else if (rawSource !== undefined) {
         extras[key] = `__raw:${rawSource}`;
       } else if (val !== undefined) {
         extras[key] = val;

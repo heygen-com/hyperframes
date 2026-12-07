@@ -175,6 +175,24 @@ describe("a film past its load limit", () => {
     expect(readies.map((ready) => ready.readyMs)).toEqual([1_200, 500]);
   });
 
+  // fails without the fix: a navigation whose document never loaded was timed from the navigation but never reported.
+  it("fails a navigation that never loads at the limit, unless the host owns the deadline", () => {
+    const { player } = navigatedPlayer();
+    const errors: string[] = [];
+    player.addEventListener("error", (event) =>
+      errors.push((event as CustomEvent<{ message: string }>).detail.message),
+    );
+    vi.advanceTimersByTime(LINUX - 1);
+    expect(errors).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(errors).toEqual(["Composition timeline not found after 30s"]);
+
+    player.setAttribute("no-load-timeout", "");
+    player.setAttribute("src", "film-2.html");
+    vi.advanceTimersByTime(LINUX * 2);
+    expect(errors).toHaveLength(1);
+  });
+
   it("times the film a removed srcdoc falls back to from that removal", () => {
     const { player, readies, postTimeline } = navigatedPlayer();
     player.setAttribute("srcdoc", "<p>draft</p>");

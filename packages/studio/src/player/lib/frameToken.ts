@@ -1,10 +1,9 @@
+import { loadLimitMs } from "@hyperframes/player/load-limit";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { studioApiFetch } from "../../utils/studioApiFetch";
 import { retryStudioSave } from "../../utils/studioSaveDiagnostics";
 
 export const PREVIEW_PATH = /^(\/api\/projects\/[^/?#]+)\/preview(?:\/~[\w-]{43})?(?=[/?#]|$)/;
-
-export const FRAME_TOKEN_DEADLINE_MS = 5_000;
 
 const minted = (value: unknown): value is string =>
   typeof value === "string" && /^[\w-]{43}$/.test(value);
@@ -16,7 +15,7 @@ function readUntilDeadline<T>(
 ): Promise<T | null> {
   const abort = new AbortController();
   const stop = () => abort.abort();
-  const deadline = setTimeout(stop, FRAME_TOKEN_DEADLINE_MS);
+  const deadline = setTimeout(stop, loadLimitMs());
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
   const expired = new Promise<null>((done) =>

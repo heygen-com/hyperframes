@@ -691,6 +691,116 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     expect((await auditCodes(stage(text + cover))).includes("text_occluded")).toBe(occluded);
   });
 
+  describe("occlusion probes skipped where nothing could cover the text", () => {
+    async function occlusions(body: string) {
+      const page = await browser.newPage();
+      try {
+        await page.setViewport({ width: 1920, height: 1080 });
+        await page.setContent(`<body style="margin:0">${body}</body>`);
+        await page.addScriptTag({ content: script });
+        return await page.evaluate(() => {
+          const hitTest = document.elementsFromPoint.bind(document);
+          let hitTests = 0;
+          document.elementsFromPoint = (x, y) => {
+            hitTests += 1;
+            return hitTest(x, y);
+          };
+          const found = window
+            .__hyperframesLayoutAudit({ time: 1, tolerance: 2 })
+            .flatMap((issue) =>
+              issue.code === "text_occluded" && "text" in issue && "coveredFraction" in issue
+                ? [{ text: issue.text, coveredFraction: issue.coveredFraction }]
+                : [],
+            );
+          return { found, hitTests };
+        });
+      } finally {
+        await page.close();
+      }
+    }
+
+    const caption = heading(300, "Caption");
+    const cover = (style: string) =>
+      `<div style="position:absolute;background:#123;${style}"></div>`;
+
+    it.each([
+      {
+        name: "an opaque sibling",
+        body: stage(caption + cover("left:300px;top:250px;width:600px;height:300px")),
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a sibling moved over it by a transform",
+        body: stage(
+          caption +
+            cover("left:1300px;top:250px;width:600px;height:300px;transform:translateX(-1000px)"),
+        ),
+        coveredFraction: 0.56,
+      },
+      {
+        name: "an overlay outside the composition root",
+        body:
+          stage(caption) +
+          '<div style="position:fixed;left:300px;top:250px;width:600px;height:300px;background:#123"></div>',
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a shadow host whose shadow content reaches past its box",
+        body:
+          stage(
+            caption +
+              cover("left:1500px;top:900px;width:10px;height:10px").replace(
+                "<div",
+                '<div class="host"',
+              ),
+          ) +
+          `<script>document.querySelector(".host").attachShadow({ mode: "open" }).innerHTML = '<div style="position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123"></div>';</script>`,
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a generated box painted past its owner",
+        body:
+          "<style>.owner::after{content:'';position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123}</style>" +
+          stage(
+            caption +
+              cover("left:1500px;top:900px;width:10px;height:10px").replace(
+                "<div",
+                '<div class="owner"',
+              ),
+          ),
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a custom element whose closed shadow content reaches past its box",
+        body:
+          stage(
+            caption +
+              '<x-cover style="position:absolute;display:block;left:1500px;top:900px;width:10px;height:10px;background:#123"></x-cover>',
+          ) +
+          `<script>document.querySelector("x-cover").attachShadow({ mode: "closed" }).innerHTML = '<div style="position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123"></div>';</script>`,
+        coveredFraction: 0.56,
+      },
+    ])("reports text under $name", async ({ body, coveredFraction }) => {
+      expect((await occlusions(body)).found).toEqual([{ text: "Caption", coveredFraction }]);
+    });
+
+    it("does not report text slotted inside a shadow host that paints over it", async () => {
+      const host = `<div class="host" style="position:absolute;left:100px;top:300px;background:#123">${heading(0, "Caption", "position:static")}</div>`;
+      const shadow = `<script>document.querySelector(".host").attachShadow({ mode: "open" }).innerHTML = '<slot></slot><div style="position:absolute;inset:0;background:#123"></div>';</script>`;
+      expect((await occlusions(stage(host) + shadow)).found).toEqual([]);
+    });
+
+    it("hit-tests nothing on a page of labels that do not touch", async () => {
+      let labels = "";
+      for (let row = 0; row < 12; row++) {
+        for (let col = 0; col < 12; col++) {
+          labels += `<span style="position:absolute;left:${col * 160}px;top:${row * 90}px;font:28px Arial">w${row}x${col}</span>`;
+        }
+      }
+      expect(await occlusions(stage(labels))).toEqual({ found: [], hitTests: 0 });
+    });
+  });
+
   it.each([
     { name: "below", color: "oklch(1 0 0 / .34)", overlap: false },
     { name: "at", color: "color(display-p3 1 1 1 / .35)", overlap: true },

@@ -481,6 +481,23 @@ const compositionLoaded = async () =>
   Boolean(window.__editBench?.has("studio_look")) &&
   (await window.__editBench.call("studio_look", {})).duration > 0;
 
+/** What the page shows of its preview: the failure, if any, and each player's state (token and ticket hidden). */
+const previewShown = (page) =>
+  page
+    .evaluate(() => ({
+      failure:
+        document.querySelector('[data-testid="composition-preview-error"]')?.innerText ?? null,
+      players: [...document.querySelectorAll("hyperframes-player")].map((player) => ({
+        src: (player.getAttribute("src") ?? "")
+          .replace(/~[\w-]{43}/, "~<token>")
+          .replace(/hf-doc=[\w-]+/, "hf-doc=<ticket>"),
+        ready: player.ready,
+        painted: player.painted,
+        visibility: getComputedStyle(player).visibility,
+      })),
+    }))
+    .catch((error) => String(error));
+
 /** Ready once Studio reports the composition loaded and its own seek tool lands the playhead. */
 export async function openStudio(ctx) {
   ctx.handles = null;
@@ -489,7 +506,8 @@ export async function openStudio(ctx) {
     .waitForFunction(compositionLoaded, { timeout: 90_000, polling: 100 })
     .catch(async (error) => {
       const look = JSON.stringify(lookSummary(await callTool(ctx.page, "studio_look", {})));
-      const message = `studio never reported the composition loaded: last ${look}`;
+      const shown = JSON.stringify(await previewShown(ctx.page));
+      const message = `studio never reported the composition loaded: last ${look}; shown ${shown}`;
       throw new Error(message, { cause: error });
     });
   await seekBound(ctx);

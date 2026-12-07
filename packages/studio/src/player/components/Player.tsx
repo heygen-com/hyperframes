@@ -14,7 +14,7 @@ import {
   handFrameToRef,
   hideWhileLoading,
   type PreviewFailure,
-  playerModuleFailure,
+  failureFrom,
   previewPath,
   READY_TIMED_OUT,
   timeoutAtLoadLimit,
@@ -138,7 +138,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const retryPreviewRef = useRef<(() => void) | null>(null);
     const loadIdRef = useRef(0);
     const retryCountRef = useRef(0);
-    const committed = useCommitted({ onLoad, onReadyToShowChange, onPreviewError, ref });
+    const committed = useCommitted({
+      onLoad,
+      onReadyToShowChange,
+      onPreviewError,
+      onPainted,
+      ref,
+    });
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
     const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
@@ -206,7 +212,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         if (read === null || (opaque && documentTicketMissing(read, ticket)))
           return fail(attempt, READY_TIMED_OUT);
         knownSrc = prefer(read);
-        mount(attempt, bust(knownSrc), ticket);
+        const src = bust(knownSrc);
+        afterRegistration(
+          () => {
+            if (isCurrent(attempt)) mount(attempt, src, ticket);
+          },
+          (err: unknown) => fail(attempt, failureFrom(err)),
+        );
       };
       const begin = (
         role: Attempt["role"],
@@ -217,13 +229,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         current.reads.abort();
         current = attempt;
         retireCandidate();
-        const read = afterRegistration(readFor(attempt.reads.signal));
+        const read = readFor(attempt.reads.signal);
         if (typeof read === "string" && !opaque) settle(attempt, read, null, pick);
         else {
           const ticket = opaque ? fetchDocumentTicket(plainSrc, attempt.reads.signal) : null;
           void Promise.all([read, ticket]).then(
             ([src, t]) => settle(attempt, src, t, pick),
-            (err: unknown) => fail(attempt, playerModuleFailure(err)),
+            (err: unknown) => fail(attempt, failureFrom(err)),
           );
         }
         return attempt;
@@ -287,7 +299,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           if (!isShown() && isCurrent(attempt)) promote();
           if (!isShown()) return;
           setPainted(true);
-          onPainted?.({ iframe, startedAt, loadId });
+          committed.current.onPainted?.({ iframe, startedAt, loadId });
         };
         const drop = (failure: PreviewFailure) => {
           if (candidate === unmount) candidate = null;
@@ -311,7 +323,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           loadedDocument = doc;
           loadCountRef.current++;
           setLoaded(true);
-          setPreviewError(null);
           setShaderTransitionLoading(false);
           setCompositionLoading(!player.ready);
           setPainted(Boolean(player.painted));
