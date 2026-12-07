@@ -292,17 +292,17 @@ describe("a project's first history copy", () => {
   });
 
   it("keeps a queued first copy waiting past its deadline while the copies ahead keep finishing", async () => {
-    // Thirteen reads of 150 ms through four slots: the last starts at 450 ms, queued past its 400 ms deadline.
-    const projectDir = projectOf(12, "progress");
+    // 45 reads of 100 ms through four slots: the last starts at 1,100 ms, queued past its 1,000 ms deadline.
+    const projectDir = projectOf(44, "progress");
     vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
       if (String(args[0]).startsWith(projectDir))
-        await new Promise((later) => setTimeout(later, 150));
+        await new Promise((later) => setTimeout(later, 100));
       return realOpen(...args);
     });
     const historyRoot = tempDir("hf-first-copy-root-");
-    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 400 });
+    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 1000 });
     closes.push(() => history.close());
-    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(12).sort());
+    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(44).sort());
     expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
   });
 
