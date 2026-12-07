@@ -392,7 +392,9 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(lookOf({ folder, id: "glow" } as Effect)).toBeNull();
     rmSync(join(dir, "library", "looks", "glow.jpg"));
     writeFileSync(join(dir, "library", "looks", "glow.jpg"), "jpeg");
-    expect(lookOf({ folder, id: "glow" } as Effect)).toBe(join(dir, "library", "looks", "glow.jpg"));
+    expect(lookOf({ folder, id: "glow" } as Effect)).toBe(
+      join(dir, "library", "looks", "glow.jpg"),
+    );
   });
 
   it("a project file replaces a link at its name and is refused under a linked folder", async () => {
