@@ -1,9 +1,4 @@
-import {
-  useMemo,
-  type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-  type RefObject,
-} from "react";
+import { useMemo, type CSSProperties } from "react";
 import {
   classifyPropertyGroup,
   type GsapAnimation,
@@ -12,8 +7,10 @@ import {
 import { toClipKeyframes } from "../../hooks/gsapShared";
 import { synthesizeFlatTweenKeyframes } from "../../hooks/gsapTweenSynth";
 import { TimelineDiamondLane, type TimelineDiamondKeyframe } from "./TimelineClipDiamonds";
+import type { TimelineDiamondLaneProps } from "./timelineDiamondTypes";
+import type { TimelineLanesProps } from "./timelineLaneProps";
+import type { TimelineElement } from "../store/playerStore";
 import { LANE_H, getTimelineLaneTop } from "./timelineLayout";
-import type { TimelineKeyframeTarget } from "./timelineKeyframeIdentity";
 import { timelineLogicalRowCellId, timelinePropertyRowId } from "./timelineNavigationIdentity";
 
 export interface TimelinePropertyLanesProps {
@@ -35,12 +32,32 @@ export interface TimelinePropertyLanesProps {
   elementId: string;
   selectedKeyframes: ReadonlySet<string>;
   rovingTargetId?: string | null;
-  onSelectSegment?: (target: TimelineKeyframeTarget) => void;
-  onClickKeyframe?: (target: TimelineKeyframeTarget) => void;
-  onShiftClickKeyframe?: (target: TimelineKeyframeTarget) => void;
-  onContextMenuKeyframe?: (e: ReactMouseEvent, target: TimelineKeyframeTarget) => void;
-  onMoveKeyframe?: (target: TimelineKeyframeTarget, toClipPercentage: number) => Promise<boolean>;
-  suppressClickRef?: RefObject<boolean>;
+  handlers: TimelineKeyframeHandlers;
+}
+
+type KeyframeHandlerName =
+  | "onSelectSegment"
+  | "onClickKeyframe"
+  | "onShiftClickKeyframe"
+  | "onContextMenuKeyframe"
+  | "onMoveKeyframe"
+  | "suppressClickRef";
+export type TimelineKeyframeHandlers = Pick<TimelineDiamondLaneProps, KeyframeHandlerName>;
+
+export function propertyLaneHandlers(
+  element: TimelineElement,
+  elementKey: string,
+  from: Pick<TimelineLanesProps, KeyframeHandlerName>,
+): TimelineKeyframeHandlers {
+  return {
+    onSelectSegment: (target) => from.onSelectSegment?.(elementKey, target),
+    onClickKeyframe: (target) => from.onClickKeyframe?.(element, target),
+    onShiftClickKeyframe: (target) => from.onShiftClickKeyframe?.(elementKey, target),
+    onContextMenuKeyframe: (e, target) => from.onContextMenuKeyframe?.(e, elementKey, target),
+    onMoveKeyframe: (target, toClipPercentage) =>
+      from.onMoveKeyframe?.(elementKey, target, toClipPercentage) ?? Promise.resolve(false),
+    suppressClickRef: from.suppressClickRef,
+  };
 }
 
 /**
@@ -198,12 +215,7 @@ export function TimelinePropertyLanes({
   elementId,
   selectedKeyframes,
   rovingTargetId = null,
-  onSelectSegment,
-  onClickKeyframe,
-  onShiftClickKeyframe,
-  onContextMenuKeyframe,
-  onMoveKeyframe,
-  suppressClickRef,
+  handlers,
 }: TimelinePropertyLanesProps) {
   // Memoized: TimelineDiamondLane is React.memo'd, and rebuilding the lanes (and
   // a fresh keyframesData literal per lane) on every render would re-render every
@@ -262,12 +274,7 @@ export function TimelinePropertyLanes({
             clipDuration={clipDuration}
             selectedKeyframes={selectedKeyframes}
             rovingTargetId={rovingTargetId}
-            onSelectSegment={onSelectSegment}
-            onClickKeyframe={onClickKeyframe}
-            onShiftClickKeyframe={onShiftClickKeyframe}
-            onContextMenuKeyframe={onContextMenuKeyframe}
-            onMoveKeyframe={onMoveKeyframe}
-            suppressClickRef={suppressClickRef}
+            {...handlers}
             groupAware
           />
         </div>

@@ -2,7 +2,7 @@ import { Fragment, useId, useMemo, useRef, type CSSProperties } from "react";
 import { BeatStrip, BeatBackgroundLines } from "./BeatStrip";
 import { TimelineLaneClip, type TimelineLaneClipActions } from "./TimelineLaneClip";
 import { TimelineCompactDiamonds } from "./TimelineCompactDiamonds";
-import { TimelinePropertyLanes } from "./TimelinePropertyLanes";
+import { TimelinePropertyLanes, propertyLaneHandlers } from "./TimelinePropertyLanes";
 import { TimelineAutomationLaneSlot } from "./TimelineAutomationLaneSlot";
 import { useAutomationLanes } from "./useAutomationLanes";
 import { useAutomationSelectionKeyboard } from "../../hooks/useAutomationSelectionKeyboard";
@@ -146,6 +146,14 @@ export function TimelineLanes({
     onDrillDown,
   });
   const clipActions = useRef<TimelineLaneClipActions>(null!);
+  const keyframeHandlers = {
+    onSelectSegment,
+    onClickKeyframe,
+    onShiftClickKeyframe,
+    onContextMenuKeyframe,
+    onMoveKeyframe,
+    suppressClickRef,
+  };
   const rows = timelineRows(tracks);
   clipActions.current = {
     gestures: {
@@ -505,19 +513,11 @@ export function TimelineLanes({
                           elementId={elementKey}
                           selectedKeyframes={selectedKeyframes}
                           rovingTargetId={keyboard.rovingTargetId}
-                          onSelectSegment={(target) => onSelectSegment?.(elementKey, target)}
-                          onClickKeyframe={(target) => onClickKeyframe?.(previewElement, target)}
-                          onShiftClickKeyframe={(target) =>
-                            onShiftClickKeyframe?.(elementKey, target)
-                          }
-                          onContextMenuKeyframe={(e, target) =>
-                            onContextMenuKeyframe?.(e, elementKey, target)
-                          }
-                          onMoveKeyframe={(target, toClipPercentage) =>
-                            onMoveKeyframe?.(elementKey, target, toClipPercentage) ??
-                            Promise.resolve(false)
-                          }
-                          suppressClickRef={suppressClickRef}
+                          handlers={propertyLaneHandlers(
+                            previewElement,
+                            elementKey,
+                            keyframeHandlers,
+                          )}
                         />
                       );
 
