@@ -1,6 +1,6 @@
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
+import { jsonArg, libraryArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   ["Check each placed effect's layout", "hyperframes auto layout --work .hyperframes/auto"],
@@ -19,6 +19,7 @@ export default defineCommand({
   args: {
     work: workArg,
     project: projectArg,
+    library: libraryArg,
     recheck: {
       type: "boolean",
       description:

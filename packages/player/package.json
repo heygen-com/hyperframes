@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/player",
-  "version": "0.10.15",
+  "version": "0.10.18",
   "description": "Embeddable web component for HyperFrames compositions",
   "repository": {
     "type": "git",
@@ -28,7 +28,8 @@
     },
     "./load-limit": {
       "types": "./dist/load-limit.d.ts",
-      "import": "./dist/load-limit.js"
+      "import": "./dist/load-limit.js",
+      "default": "./dist/load-limit.js"
     }
   },
   "scripts": {
