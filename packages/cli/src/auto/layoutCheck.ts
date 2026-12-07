@@ -3,25 +3,23 @@ import type { Page } from "puppeteer-core";
 import { join } from "node:path";
 import {
   AUDIT_SEEK_OPTIONS,
-  openSettledCompositionPage,
   SCREENSHOT_SEEK_OPTIONS,
   type PrelaunchedBrowser,
   prelaunchCompositionBrowser,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
-import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { createPageDriver } from "../utils/checkBrowser.js";
 
 type PageDriver = ReturnType<typeof createPageDriver>;
 import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
-import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { round } from "./json.js";
 import { type FramedAt, framesInPage } from "./layoutFrame.js";
 import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
 import { spillsInPage } from "./layoutSpill.js";
 import { type Heard, shownInPage, shownWrong } from "./layoutShown.js";
 import { recordCanvasText, wordsInPage, type WordsShown } from "./layoutWords.js";
+import { onOwnPage } from "./ownPage.js";
 
 const HELD_AT = 0.6;
 const TOLERANCE = 2;
@@ -47,7 +45,6 @@ const LAYERED = new Set([
   "serif-overlap-stack",
   "two-side-typed-notes",
 ]);
-const READY_MS = 45_000;
 const OUT_OF_PLACE = new Set(["outside_safe_zone", "canvas_overflow", "container_overflow"]);
 const QUICK_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFontsMs: 0 };
 // An effect whose words show at fewer of its moments than this is looked for every STEP seconds.
@@ -409,73 +406,66 @@ export async function checkLayout(
   prelaunched?: PrelaunchedBrowser,
 ): Promise<Checked> {
   const started = Date.now();
-  const html = await bundleWithLocalizedFonts(project);
-  const bundled = Date.now();
-  const server = await serveStaticProjectHtml(project, html, "Failed to bind the layout check");
-  let browser: Awaited<ReturnType<typeof openSettledCompositionPage>>["browser"] | undefined;
-  try {
-    const session = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: READY_MS,
-      renderReadyWarningSuffix: "",
+  return onOwnPage(
+    project,
+    {
+      bind: "the layout check",
+      ready: "to check",
+      prelaunched,
       beforeNavigate: async (page) => {
         await page.evaluateOnNewDocument(recordCanvasText);
       },
-      ...(prelaunched ? { prelaunched } : {}),
-    });
-    browser = session.browser;
-    if (session.renderReadyTimedOut) throw new Error("the page never became ready to check");
-    const opened = Date.now();
-    const driver = createPageDriver(session.page, undefined, undefined, project);
-    await driver.initialize(false);
-    const found: Finding[] = [];
-    let frames: FramedAt[] = [];
-    const painted = new Set<string>();
-    const words: Words = new Map();
-    const look = async (looks: Look[]) => {
-      for (const one of looks.sort((x, y) => x.at - y.at))
-        found.push(...(await lookAt(session.page, driver, one, shots, frames, painted, words)));
-    };
-    await look(
-      moments.flatMap((one) => momentsOf(one).map((at) => ({ one, at, held: heldAt(one) }))),
-    );
-    // Words that come in late or leave early can miss the usual moments: looked at again where they show.
-    const again: Look[] = [];
-    const held: { [id: string]: number } = {};
-    for (const one of moments) {
-      const seen = words.get(one.id);
-      if (!seen?.has || seen.shown.length >= Math.min(SHOWN_AT, seen.looked.length)) continue;
-      const shown = await whenShown(session.page, one, words);
-      if (!shown.length) continue;
-      const picked = shownMoments(shown);
-      held[one.id] = picked.held;
-      again.push(...picked.at.map((at) => ({ one, at, held: picked.held })));
-    }
-    frames = frames.filter((one) => !(one.id in held));
-    await look(again);
-    const looked = Object.fromEntries(
-      [...words].map(([id, seen]) => [
-        id,
-        {
-          at: [...new Set(seen.looked)].sort(byTime),
-          words: [...new Set(seen.shown)].sort(byTime),
-        },
-      ]),
-    );
-    const unseen = [...words]
-      .filter(([, seen]) => seen.has && !seen.shown.length)
-      .map(([id]) => id);
-    const counts = new Map(Object.entries(looked).map(([id, one]) => [id, one.at.length]));
-    return {
-      found: [...worstOf(lasting(found, moments, counts)), ...blanks(moments, painted)],
-      frames,
-      looked,
-      ...(Object.keys(held).length ? { held } : {}),
-      ...(unseen.length ? { unseen } : {}),
-      ms: { bundle: bundled - started, open: opened - bundled, look: Date.now() - opened },
-    };
-  } finally {
-    await browser?.close().catch(() => undefined);
-    await server.close().catch(() => undefined);
-    await prelaunched?.discard();
-  }
+    },
+    async (page, bundledAt) => {
+      const opened = Date.now();
+      const driver = createPageDriver(page, undefined, undefined, project);
+      await driver.initialize(false);
+      const found: Finding[] = [];
+      let frames: FramedAt[] = [];
+      const painted = new Set<string>();
+      const words: Words = new Map();
+      const look = async (looks: Look[]) => {
+        for (const one of looks.sort((x, y) => x.at - y.at))
+          found.push(...(await lookAt(page, driver, one, shots, frames, painted, words)));
+      };
+      await look(
+        moments.flatMap((one) => momentsOf(one).map((at) => ({ one, at, held: heldAt(one) }))),
+      );
+      // Words that come in late or leave early can miss the usual moments: looked at again where they show.
+      const again: Look[] = [];
+      const held: { [id: string]: number } = {};
+      for (const one of moments) {
+        const seen = words.get(one.id);
+        if (!seen?.has || seen.shown.length >= Math.min(SHOWN_AT, seen.looked.length)) continue;
+        const shown = await whenShown(page, one, words);
+        if (!shown.length) continue;
+        const picked = shownMoments(shown);
+        held[one.id] = picked.held;
+        again.push(...picked.at.map((at) => ({ one, at, held: picked.held })));
+      }
+      frames = frames.filter((one) => !(one.id in held));
+      await look(again);
+      const looked = Object.fromEntries(
+        [...words].map(([id, seen]) => [
+          id,
+          {
+            at: [...new Set(seen.looked)].sort(byTime),
+            words: [...new Set(seen.shown)].sort(byTime),
+          },
+        ]),
+      );
+      const unseen = [...words]
+        .filter(([, seen]) => seen.has && !seen.shown.length)
+        .map(([id]) => id);
+      const counts = new Map(Object.entries(looked).map(([id, one]) => [id, one.at.length]));
+      return {
+        found: [...worstOf(lasting(found, moments, counts)), ...blanks(moments, painted)],
+        frames,
+        looked,
+        ...(Object.keys(held).length ? { held } : {}),
+        ...(unseen.length ? { unseen } : {}),
+        ms: { bundle: bundledAt - started, open: opened - bundledAt, look: Date.now() - opened },
+      };
+    },
+  );
 }

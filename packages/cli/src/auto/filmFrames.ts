@@ -4,21 +4,18 @@
 // and the ground under each line are. Code only measures; what the frames mean is the model's to judge.
 import { join } from "node:path";
 import {
-  openSettledCompositionPage,
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
-import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
-import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { exec } from "./clip.js";
 import { round } from "./json.js";
 import { makeFile } from "./output.js";
+import { onOwnPage } from "./ownPage.js";
 
 export const EVERY = 0.5;
 /** Frames of one stretch at most: a longer effect is looked at a little less often. */
 export const MOST_FRAMES = 16;
 const AROUND = 0.5;
-const READY_MS = 45_000;
 /** The longest side of a frame sent: words a viewer can read stay readable. */
 const LONGEST = 768;
 /** The size the frame is read at for light. */
@@ -219,17 +216,7 @@ export async function filmFrames(
 ): Promise<Map<string, Seen[]>> {
   const out = new Map<string, Seen[]>();
   if (!stretches.length) return out;
-  const html = await bundleWithLocalizedFonts(project);
-  const server = await serveStaticProjectHtml(project, html, "Failed to bind the look");
-  let browser: Awaited<ReturnType<typeof openSettledCompositionPage>>["browser"] | undefined;
-  try {
-    const session = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: READY_MS,
-      renderReadyWarningSuffix: "",
-    });
-    browser = session.browser;
-    if (session.renderReadyTimedOut) throw new Error("the page never became ready to look at");
-    const page = session.page;
+  return onOwnPage(project, { bind: "the look", ready: "to look at" }, async (page) => {
     for (const s of stretches) {
       const seen: Seen[] = [];
       for (const [k, t] of timesOf(s, seconds).entries()) {
@@ -261,10 +248,7 @@ export async function filmFrames(
       out.set(s.id, seen);
     }
     return out;
-  } finally {
-    await browser?.close().catch(() => undefined);
-    await server.close().catch(() => undefined);
-  }
+  });
 }
 
 /** The stretches read in a few browsers at once. */

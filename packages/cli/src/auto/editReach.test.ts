@@ -80,6 +80,11 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     ],
     ["a timer given a function", "setTimeout", "setTimeout(() => tl.play(), 100);\n  setTimeout"],
     [
+      "a tween with an attribute and a callback",
+      "setTimeout",
+      "tl.to('.sub', { attr: { cx: 10 }, onComplete: () => tl.pause() });\n  setTimeout",
+    ],
+    [
       "an inline SVG icon",
       '<p class="sub">Sample line</p>',
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="url(#g)"/></svg>',
@@ -170,6 +175,47 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     ],
     ["a name the page never had", "setTimeout", "go();\n  setTimeout"],
     [
+      "an upper-case src under attr",
+      "setTimeout",
+      'gsap.set(".pic", { attr: { SRC: "/" + "/host/a.png" } });\n  setTimeout',
+    ],
+    [
+      "a handler under attr, in any case",
+      "setTimeout",
+      'gsap.set(".pic", { attr: { onError: "go()", SRC: "missing.png" } });\n  setTimeout',
+    ],
+    [
+      "an attribute node's value",
+      "setTimeout",
+      'document.querySelector(".pic").attributes.getNamedItem("src").value = "/" + "/host/a.png";\n  setTimeout',
+    ],
+    [
+      "a global behind a parameter of the same name",
+      "setTimeout",
+      'function z(Object) {}\n  Object.assign(root, Object.fromEntries([["sr" + "c", "/" + "/host/a.png"]]));\n  setTimeout',
+    ],
+    [
+      "a mask built in code",
+      "setTimeout",
+      'root.style.webkitMask = "url(/" + "/host/a.png)";\n  setTimeout',
+    ],
+    [
+      "a shape built in code",
+      "setTimeout",
+      'gsap.set(root, { shapeOutside: "url(/" + "/host/a.png)" });\n  setTimeout',
+    ],
+    [
+      "a block's name used outside it",
+      "setTimeout",
+      "{\n    const inner = 1;\n  }\n  tl.to('.sub', { x: inner });\n  setTimeout",
+    ],
+    ["console", "setTimeout", "console.log(1);\n  setTimeout"],
+    [
+      "a member the page does not use",
+      "setTimeout",
+      'root.attachShadow({ mode: "open" });\n  setTimeout',
+    ],
+    [
       "a lookup in place of a dot",
       'document.getElementById("root")',
       'document["getElementById"]("root")',
@@ -183,6 +229,22 @@ describe("an edit changes what the page shows and nothing it can load or run", (
         PAGE.replace(old, () => now),
       ),
     ).not.toBeNull();
+  });
+
+  it("a handler member is refused even where the page sets one", () => {
+    const page = PAGE.replace(
+      "setTimeout(() => {}, 0);",
+      "root.onclick = null;\n  setTimeout(() => {}, 0);",
+    );
+    const more = page.replace(
+      "root.onclick = null;",
+      "root.onclick = null;\n  document.body.onclick = tl.play;",
+    );
+    expect(reachAdded(page, more)).toMatch(/onclick/);
+  });
+
+  it("a page the parser reads unlike a browser is refused", () => {
+    expect(edit("</div>", "<svg><style><img src=x></style></svg></div>")).toThrow(Refused);
   });
 
   it("what the page had already may be kept and moved", () => {

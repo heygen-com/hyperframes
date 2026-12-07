@@ -37,6 +37,7 @@ import { folderIn } from "./output.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
+import { OffOrigin } from "./sameOrigin.js";
 import { editContextOf, layHere } from "./steps.js";
 import type { Work } from "./work.js";
 
@@ -182,7 +183,12 @@ export interface LookDone {
 }
 
 /** The answer's edits made to the effect's page and the effect made live again; a page they do not apply to stays. */
-async function editedBy(work: Work, p: Placed, edits: Edit[]): Promise<string | null> {
+async function editedBy(
+  work: Work,
+  p: Placed,
+  edits: Edit[],
+  befores: Map<string, string>,
+): Promise<string | null> {
   const before = await editedPage(work, p);
   let page: string;
   try {
@@ -193,12 +199,28 @@ async function editedBy(work: Work, p: Placed, edits: Edit[]): Promise<string | 
     return reasonOf(err);
   }
   await work.write(editFile(p.id), page);
+  befores.set(p.id, before);
   try {
     await madeLive(p, work);
     return null;
   } catch (err) {
     await work.write(editFile(p.id), before);
     return reasonOf(err);
+  }
+}
+
+async function putBack(
+  work: Work,
+  placed: Placed[],
+  befores: Map<string, string>,
+  effects: JsonObject,
+  why: string,
+): Promise<void> {
+  for (const [id, page] of befores) {
+    await work.write(editFile(id), page);
+    const p = placed.find((one) => one.id === id);
+    if (p) await madeLive(p, work).catch(() => undefined);
+    objectOf(effects[id]).not_made = why;
   }
 }
 
@@ -247,6 +269,7 @@ export async function lookFixStep(
   if (given) await work.write(LOOK_FILE, given);
   const placed = await placedNow(work);
   const changed: string[] = [];
+  const befores = new Map<string, string>();
   for (const [id, was] of Object.entries(effects)) {
     const p = placed.find((one) => one.id === id);
     const record = { ...objectOf(was) };
@@ -270,7 +293,7 @@ export async function lookFixStep(
       continue;
     }
     record.answer = `${read.length} edit${read.length === 1 ? "" : "s"}`;
-    const failed = await editedBy(work, p, read);
+    const failed = await editedBy(work, p, read, befores);
     if (failed) record.not_made = failed;
     else changed.push(id);
   }
@@ -281,7 +304,8 @@ export async function lookFixStep(
   if (check && kept && again.length) {
     const still = await work
       .timed("look check", () => checkedAgain(work, kept, again))
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        if (err instanceof OffOrigin) await putBack(work, placed, befores, effects, err.message);
         kept.not_checked = [
           ...(kept.not_checked ?? []),
           ...again.map((id) => ({ id, why: reasonOf(err) })),
