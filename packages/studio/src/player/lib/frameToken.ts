@@ -100,7 +100,7 @@ let primed: { projectId: string; token: string } | null = null;
 export function primeFrameToken(
   next: { projectId: string; token: string; ticket?: DocumentTicket } | null,
 ): void {
-  primed = next;
+  primed = next && { projectId: next.projectId, token: next.token };
   const ticket = next?.ticket ? pickDocumentTicket(next.ticket) : null;
   primedTicket =
     next && ticket
