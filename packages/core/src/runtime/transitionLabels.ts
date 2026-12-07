@@ -17,20 +17,18 @@ function findTimedElementWithin(
   scope: Element | null,
   markerId: string,
 ): Element | null {
-  const own = (element: Element) =>
-    element.hasAttribute("data-start") &&
-    (!scope || element.parentElement?.closest("[data-composition-id]") === scope);
-  for (const candidate of [markerId, `el-${markerId}`]) {
-    const byId = doc.getElementById(candidate);
-    if (byId && own(byId)) return byId;
-  }
+  const timed = Array.from((scope ?? doc).querySelectorAll("[data-start]")).filter(
+    (element) => !scope || element.parentElement?.closest("[data-composition-id]") === scope,
+  );
   return (
-    Array.from((scope ?? doc).querySelectorAll("[data-start]")).find(
+    timed.find((element) => element.id === markerId) ??
+    timed.find((element) => element.id === `el-${markerId}`) ??
+    timed.find(
       (element) =>
-        own(element) &&
-        (element.getAttribute("data-hf-id") === markerId ||
-          element.getAttribute("data-composition-id") === markerId),
-    ) ?? null
+        element.getAttribute("data-hf-id") === markerId ||
+        element.getAttribute("data-composition-id") === markerId,
+    ) ??
+    null
   );
 }
 
