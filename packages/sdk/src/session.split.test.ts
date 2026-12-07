@@ -65,4 +65,89 @@ window.__timelines = { stage: tl };</script>
     expect(comp.serialize()).toBe(before);
     comp.dispose();
   });
+
+  it("refuses a linked clip, whose partner would stay whole", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<video id="v" data-hf-id="hf-v" src="a.mp4" data-start="0" data-duration="4" data-track-index="0" data-link="L1"></video>
+<audio id="v-audio" data-hf-id="hf-v-audio" src="a.mp4" data-start="0" data-duration="4" data-track-index="1" data-link="L1"></audio>
+</div>`);
+    const before = comp.serialize();
+    const can = comp.can({ type: "splitElement", target: "hf-v", at: 2 });
+    expect(can.ok).toBe(false);
+    expect(can.ok ? "" : can.message).toMatch(/linked/);
+    expect(comp.splitElement("hf-v", 2)).toBeNull();
+    expect(comp.serialize()).toBe(before);
+    comp.dispose();
+  });
+
+  it("gives the copy of an inline sub-composition its own composition id", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<div id="s" data-hf-id="hf-s" data-composition-id="scene" data-start="0" data-duration="4" data-track-index="0"><p>Hi</p></div>
+</div>`);
+    comp.splitElement("hf-s", 2);
+    const ids = [...comp.serialize().matchAll(/data-composition-id="([^"]*)"/g)].map((m) => m[1]);
+    expect(ids).toEqual(["scene", "scene-split"]);
+    comp.dispose();
+  });
+
+  it("copies only the id's own rules, past an @keyframes block and out of a selector list", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<style>@keyframes spin { from { opacity: 0; } to { opacity: 1; } }
+#a, #b { color: red; }
+#b { color: blue; }</style>
+<div id="a" data-hf-id="hf-a" data-start="0" data-duration="4" data-track-index="0">A</div>
+<div id="b" data-hf-id="hf-b" data-start="0" data-duration="4" data-track-index="1">B</div>
+</div>`);
+    comp.splitElement("hf-a", 2);
+    const css = comp.serialize().match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
+    expect(css).toBe(`@keyframes spin { from { opacity: 0; } to { opacity: 1; } }
+#a, #b { color: red; }
+#b { color: blue; }
+#a-split { color: red; }
+`);
+    comp.dispose();
+  });
+
+  it("writes both halves' lengths to the millisecond, still adding up to the whole", async () => {
+    const comp = await openComposition(HTML);
+    // 2.3 - 1 is 1.2999999999999998 in floating point, and 4 minus that is 2.7000000000000002.
+    const right = comp.splitElement("hf-a", 2.3);
+    const html = comp.serialize();
+    const timing = (hfId: string) => {
+      const tag = html.match(new RegExp(`<video[^>]*data-hf-id="${hfId}"[^>]*>`))?.[0] ?? "";
+      return [tag.match(/data-start="([^"]*)"/)?.[1], tag.match(/data-duration="([^"]*)"/)?.[1]];
+    };
+    expect([timing("hf-a"), timing(right!)]).toEqual([
+      ["1", "1.3"],
+      ["2.3", "2.7"],
+    ]);
+    comp.dispose();
+  });
+
+  it("holds a keyframed move handed to the right half at its first keyframe, as Studio's split does", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<div id="t" data-hf-id="hf-t" data-start="0" data-duration="4" data-track-index="0">Hi</div>
+<script>var tl = gsap.timeline({ paused: true });
+tl.to("#t", { keyframes: { "0%": { x: 20 }, "100%": { x: 100 } }, duration: 0.5 }, 3);
+window.__timelines = { stage: tl };</script>
+</div>`);
+    comp.splitElement("hf-t", 2);
+    expect(comp.serialize()).toMatch(/tl\.set\("#t-split", \{ x: 20, data: "hf-hold" \}, 0\);/);
+    comp.dispose();
+  });
+
+  it("says why a clip with a start relative to another one is refused", async () => {
+    const comp =
+      await openComposition(`<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="6">
+<div id="a" data-hf-id="hf-a" data-start="0" data-duration="2" data-track-index="0">A</div>
+<div id="r" data-hf-id="hf-r" data-start="a + 1" data-duration="2" data-track-index="0">R</div>
+</div>`);
+    const can = comp.can({ type: "splitElement", target: "hf-r", at: 3.5 });
+    expect(can.ok ? "" : can.message).toMatch(/starts relative to another element/);
+    comp.dispose();
+  });
 });
