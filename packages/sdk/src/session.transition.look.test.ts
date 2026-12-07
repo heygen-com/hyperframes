@@ -14,8 +14,9 @@ window.__timelines = { t: tl };</script>
 
 /** Runs the written script on a live copy of the page and reads each clip's look at `times`. */
 function looksAt(html: string, times: number[]) {
+  // innerHTML parses the script element without running it; the test runs its text below.
   document.body.innerHTML = html;
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
+  const script = document.body.querySelector("script")?.textContent ?? "";
   const win = { __timelines: {} as Record<string, gsap.core.Timeline> };
   new Function("gsap", "window", script)(gsap, win);
   const timeline = win.__timelines.t!;
