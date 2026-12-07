@@ -27,7 +27,6 @@ const PLATFORM_NAMES: Record<string, string> = {
   darwin: "Macintosh",
 };
 
-/** How long a thumbnail's preview page may take to load: the player's own limit, for the OS the capture runs on. */
 export function thumbnailLoadLimitMs(platform: string = process.platform): number {
   return loadLimitMs({ userAgent: PLATFORM_NAMES[platform] ?? platform });
 }
