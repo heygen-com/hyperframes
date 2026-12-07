@@ -164,6 +164,33 @@ export const facesIn = (template: string, style: Style): string =>
       .join("\n    "),
   );
 
+/** Where an effect's folder keeps the style's font files. */
+export const STYLE_FONTS = "style-fonts";
+
+/** The style's heading and body fonts as an effect page's own: every face the styles ship for each family, its file
+ * in STYLE_FONTS. The plan sets these fonts on every effect, and a template ships only its own. */
+export function styleFaces(
+  style: Style,
+  styles: Style[],
+  brandFamilies: Set<string>,
+): { css: string; files: string[] } {
+  const faces = new Map(
+    styles
+      .flatMap((one) => one.faces)
+      .filter(([family]) => style.fonts.includes(family) && !brandFamilies.has(family))
+      .map((face) => [face[3], face] as const),
+  );
+  return {
+    css: [...faces.values()]
+      .map(
+        ([family, weight, kind, file]) =>
+          `@font-face { font-family: "${family}"; font-style: ${kind}; font-weight: ${weight}; src: url("${STYLE_FONTS}/${file}") format("${fontFormat(file)}"); font-display: block; }`,
+      )
+      .join("\n"),
+    files: [...faces.keys()],
+  };
+}
+
 export const looksOf = (style: Style): JsonObject =>
   Object.fromEntries(
     Object.entries(style.captions).map(([name, look]) => [

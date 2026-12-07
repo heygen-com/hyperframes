@@ -135,11 +135,14 @@ function closest(brand: Brand, styles: Style[]): Style | null {
 function lookOf(given: Json, base: JsonObject, brand: Brand): JsonObject {
   const look = objectOf(given);
   const out: JsonObject = { ...base };
-  for (const key of ["weight", "size", "wide", "track"]) {
+  const font = families(brand).has(text(look.font)) ? text(look.font) : null;
+  // A look kept in the base style's font keeps its weight too: the base ships one file per weight it uses, and a
+  // weight with no file leaves the family undeclared.
+  for (const key of font ? ["weight", "size", "wide", "track"] : ["size", "wide", "track"]) {
     const value = look[key];
     if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
   }
-  if (families(brand).has(text(look.font))) out.font = text(look.font);
+  if (font) out.font = font;
   if (typeof look.colour === "string" && COLOURS.includes(look.colour)) out.colour = look.colour;
   return out;
 }
