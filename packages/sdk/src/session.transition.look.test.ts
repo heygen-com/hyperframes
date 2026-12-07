@@ -34,7 +34,28 @@ function looksAt(html: string, times: number[]) {
   });
 }
 
+// The incoming clip's look set by the timeline itself, before the seam, instead of inline.
+const SET_HTML = `
+<div data-hf-id="hf-stage" data-hf-root data-width="540" data-height="960" data-duration="7">
+  <div data-hf-id="hf-a" style="${LOOK}" data-start="0" data-duration="3" data-track-index="0"></div>
+  <div data-hf-id="hf-b" data-start="3" data-duration="4" data-track-index="0"></div>
+  <script>var tl = gsap.timeline({ paused: true });
+tl.set('[data-hf-id="hf-b"]', { opacity: 0.6, filter: "grayscale(1)" }, 0);
+window.__timelines = { t: tl };</script>
+</div>`.trim();
+
 describe("a transition preset changes the clips only around the seam", () => {
+  it.each(TRANSITION_PRESETS)(
+    "%s keeps a look the timeline set on the incoming clip after the seam",
+    async (preset) => {
+      const comp = await openComposition(SET_HTML);
+      comp.setTransition("hf-a", "hf-b", preset);
+      const [after] = looksAt(comp.serialize(), [5]);
+      expect(after!.b).toEqual({ opacity: "0.6", filter: "grayscale(1)", scale: false });
+      comp.dispose();
+    },
+  );
+
   it.each(TRANSITION_PRESETS)(
     "%s keeps each clip's own look before and after the seam",
     async (preset) => {

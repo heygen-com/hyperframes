@@ -84,7 +84,11 @@ export function scriptWithTransition(
     position,
     duration: half,
     properties: PRESETS[preset],
-    extras: { id: `__raw:${JSON.stringify(label)}` },
+    // A `from` would read its end values when the script is built, before earlier tweens set the clip's look.
+    extras: {
+      id: `__raw:${JSON.stringify(label)}`,
+      ...(method === "from" && { immediateRender: "__raw:false" }),
+    },
   });
   let next = scriptWithoutTransition(script, ends.from, ends.to);
   next = addLabelToScript(next, label, seam.at);
