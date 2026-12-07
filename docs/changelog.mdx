@@ -11,9 +11,9 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 <Update
   label="HyperFrames v0.10.19"
   description="Released - 2026-12-07"
-  tags={["Release", "Studio", "Core", "Engine"]}
+  tags={["Release", "CLI", "Parsers", "Studio"]}
 >
-Apps can now give their own buttons Studio's glowing aurora pill with the new `AuroraPill` export. Sealed previews load sooner and show a picked element's box sooner, and a transition label marks the right clips when sub-compositions reuse an id.
+Apps can now give their own buttons Studio's glowing aurora pill with the new `AuroraPill` export. Sealed previews load sooner and show a picked element's box sooner, and a transition label marks the right clips when sub-compositions reuse an id. Scripts with many timelines and large components no longer stall the CLI.
 
 ## Features
 
@@ -21,6 +21,9 @@ Apps can now give their own buttons Studio's glowing aurora pill with the new `A
 
 ## Fixes
 
+- **CLI:** `hyperframes add` and Studio's catalog install read a component's timeline note in one pass, so a large component installs quickly ([7f22321c6b](https://github.com/heygen-com/hyperframes/commit/7f22321c6b61470e62affe95c1b7d2b3bea9eb1f), [#9585](https://github.com/heygen-com/hyperframes/pull/9585)).
+- **Parsers:** A script that builds many timelines from helpers no longer makes `hyperframes keyframes` run out of memory ([51050152e0](https://github.com/heygen-com/hyperframes/commit/51050152e0836d4bf882fc2ff8112d2085ca5d0f), [#9321](https://github.com/heygen-com/hyperframes/pull/9321)).
+- **CLI:** `hyperframes auto`'s later steps start HyperFrames only from an absolute path outside the project, and open only work folders you named ([084fe51d94](https://github.com/heygen-com/hyperframes/commit/084fe51d946a48256bc1f8796fbf581487009525), [#9322](https://github.com/heygen-com/hyperframes/pull/9322)).
 - **Studio:** The aurora pill lines up an icon with its words, and its shine sits on the words ([e9abd548d6](https://github.com/heygen-com/hyperframes/commit/e9abd548d6f84c771233596649472f7b9f262118), [#9591](https://github.com/heygen-com/hyperframes/pull/9591)).
 - **Core:** A transition label marks the right clips when two sub-compositions reuse an element id ([39a0140869](https://github.com/heygen-com/hyperframes/commit/39a01408690902d04e353166a3e6972179d85614), [#9579](https://github.com/heygen-com/hyperframes/pull/9579)).
 - **Studio Server:** A preview proxy encode runs at lower priority even when the host learns its process id late ([9566f1ee02](https://github.com/heygen-com/hyperframes/commit/9566f1ee0222a9ccea80289658a419f6ef385b46), [#9577](https://github.com/heygen-com/hyperframes/pull/9577)).
