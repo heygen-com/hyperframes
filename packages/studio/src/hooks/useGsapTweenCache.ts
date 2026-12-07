@@ -21,6 +21,7 @@ import {
 import { fetchParsedAnimations, populateKeyframeCacheFromAst } from "./keyframeCacheAstLoad";
 import { getAnimationsForElement } from "./gsapElementMatch";
 import { frameDocument, useGsapSnapshotVersion } from "./gsapFrameSnapshot";
+import { keepIfUnchanged } from "../utils/keepIfUnchanged";
 
 // Re-exported so callers keep importing the GSAP cache surface from one module.
 export { resolveClipTimingBasis } from "./gsapShared";
@@ -30,9 +31,6 @@ export { getAnimationsForElement } from "./gsapElementMatch";
 /** The frame's document, or a sealed frame's tween targets as one a selector can query. */
 const previewDocument = (iframe: HTMLIFrameElement | null | undefined) =>
   iframe?.contentDocument ?? frameDocument(iframe ?? null);
-
-const keepIfUnchanged = (prev: GsapAnimation[], next: GsapAnimation[]) =>
-  JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
 
 export function useGsapAnimationsForElement(
   projectId: string | null,
