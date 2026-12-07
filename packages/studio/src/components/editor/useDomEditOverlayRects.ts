@@ -63,14 +63,12 @@ function childRectsEqual(a: OverlayRect[], b: OverlayRect[]): boolean {
   return true;
 }
 
-/** What the overlay draws at one moment; a channel read answers for one of these. */
 interface ShownSet {
   sel: DomEditSelection | null;
   group: DomEditSelection[];
   hover: DomEditSelection | null;
 }
 
-/** The same pick: a hover change alone is not a new one. */
 const samePick = (a: ShownSet, b: ShownSet) => a.sel === b.sel && a.group === b.group;
 
 const sameShownSet = (a: ShownSet, b: ShownSet) => samePick(a, b) && a.hover === b.hover;
@@ -185,7 +183,6 @@ export function useDomEditOverlayRects({
     return { sel, group, hover: hoverShown(sel, group) };
   };
 
-  /** The opaque frame's rects for `asked`; a stale answer is dropped. */
   const updateOverChannel = (
     iframe: HTMLIFrameElement,
     overlayEl: HTMLDivElement,
