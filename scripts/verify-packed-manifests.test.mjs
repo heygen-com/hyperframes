@@ -210,6 +210,20 @@ describe("packed manifest verifier", () => {
     );
   });
 
+  // fails without the fix: ./server shipped without types, so a TypeScript consumer of it got TS2305
+  it("typechecks every export of the published producer, the server included", () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../packages/producer/package.json", import.meta.url), "utf8"),
+    );
+    const contracts = listPackedExportContracts([
+      { packedPackage: { name: pkg.name, exports: pkg.publishConfig.exports } },
+    ]);
+    assert.deepEqual(
+      contracts.filter((contract) => !contract.typechecked).map((contract) => contract.specifier),
+      [],
+    );
+  });
+
   it("uses descriptor environments to separate Node and browser promises", () => {
     assert.deepEqual(
       listPackedExportContracts([
