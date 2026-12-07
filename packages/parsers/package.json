@@ -275,7 +275,8 @@
       },
       "./url-path": {
         "import": "./dist/urlPath.js",
-        "types": "./dist/urlPath.d.ts"
+        "types": "./dist/urlPath.d.ts",
+        "default": "./dist/urlPath.js"
       },
       "./css-url-scans": {
         "import": "./dist/cssUrlScans.js",
