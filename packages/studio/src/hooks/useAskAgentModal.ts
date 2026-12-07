@@ -1,6 +1,6 @@
 import { formatTimelineBlock } from "../player/lib/describeClips";
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useEffectEvent } from "react";
 import { copyTextToClipboard } from "../utils/clipboard";
 import { readTagSnippetByTarget } from "../utils/sourcePatcher";
 import { toProjectAbsolutePath, type AgentModalAnchorPoint } from "../utils/studioHelpers";
@@ -128,13 +128,19 @@ export function useAskAgentModal({
 
   // ── Effects ──
 
+  // Setting a state to the value it already holds still renders the owner once more,
+  // so only clear what is set.
+  const clearAgentPromptState = useEffectEvent(() => {
+    if (agentPromptTagSnippet !== undefined) setAgentPromptTagSnippet(undefined);
+    if (agentPromptSelectionContext !== undefined) setAgentPromptSelectionContext(undefined);
+    if (agentModalAnchorPoint !== null) setAgentModalAnchorPoint(null);
+    if (copiedAgentPrompt) setCopiedAgentPrompt(false);
+  });
+
   // Clear agent-prompt state when selection changes
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
-    setAgentPromptTagSnippet(undefined);
-    setAgentPromptSelectionContext(undefined);
-    setAgentModalAnchorPoint(null);
-    setCopiedAgentPrompt(false);
+    clearAgentPromptState();
   }, [domEditSelection]);
 
   // Cleanup copiedAgentTimerRef
