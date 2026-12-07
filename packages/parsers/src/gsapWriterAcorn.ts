@@ -211,7 +211,7 @@ function overwriteVarsArg(ms: MagicString, call: TweenCallInfo, objCode: string)
 const appendedEmptyObjects = new WeakMap<MagicString, WeakSet<Node>>();
 
 function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
-  if (prop.shorthand) {
+  if (prop.shorthand || isMethodLike(prop)) {
     const key = propKeyName(prop);
     if (typeof key === "string") {
       ms.overwrite(prop.start, prop.end, `${safeKey(key)}: ${code}`);

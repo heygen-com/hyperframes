@@ -360,4 +360,14 @@ tl.to(".a", { ...more, x: 100, duration: 1 }, 0);`;
     expect(out).toContain("x: 200");
     expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
   });
+
+  it("keeps a method-form ease valid on an ease-only edit", () => {
+    const EASE_METHOD = `var tl = gsap.timeline({ paused: true });
+tl.to(".a", { x: 100, duration: 1, ease(t) { return t; } }, 0);`;
+    const id = parseGsapScriptAcornForWrite(EASE_METHOD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(EASE_METHOD, id, { ease: "power2.out" });
+    expect(out).toContain('ease: "power2.out"');
+    expect(out).not.toContain('ease"power2.out"');
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
 });
