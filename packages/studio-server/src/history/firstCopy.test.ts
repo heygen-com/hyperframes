@@ -291,6 +291,34 @@ describe("a project's first history copy", () => {
     expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
   });
 
+  it("keeps a queued first copy waiting past its deadline while the copies ahead keep finishing", async () => {
+    // Thirteen reads of 150 ms through four slots: the last starts at 450 ms, queued past its 400 ms deadline.
+    const projectDir = projectOf(12, "progress");
+    vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      if (String(args[0]).startsWith(projectDir))
+        await new Promise((later) => setTimeout(later, 150));
+      return realOpen(...args);
+    });
+    const historyRoot = tempDir("hf-first-copy-root-");
+    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 400 });
+    closes.push(() => history.close());
+    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(12).sort());
+    expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
+  });
+
+  // fails without the fix: each finished first copy re-armed every queued copy's deadline, n * n timers for n files.
+  it("sets a few timers per file, not per pair of files, when a project of many files opens", async () => {
+    const projectDir = projectOf(1000, "many");
+    const armed = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    onTestFinished(() => {
+      armed.mockRestore();
+      cleared.mockRestore();
+    });
+    await open(projectDir, tempDir("hf-first-copy-root-"));
+    expect(armed.mock.calls.length + cleared.mock.calls.length).toBeLessThan(5 * 1001);
+  });
+
   it("arms no deadline for a read already owed when its slot comes", async () => {
     const projectDir = projectOf(4, "owed-queued");
     const releases: (() => void)[] = [];
