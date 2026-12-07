@@ -1,0 +1,36 @@
+{
+  "$schema": "https://hyperframes.heygen.com/schema/timeline-import.json",
+  "schema": "hyperframes-timeline/1",
+  "fps": {
+    "num": 24,
+    "den": 1
+  },
+  "width": 640,
+  "height": 360,
+  "duration": 2.041667,
+  "mediaRoot": null,
+  "clips": [
+    {
+      "id": "c1-picture",
+      "label": "picture",
+      "kind": "video",
+      "start": 0.0,
+      "duration": 2.0,
+      "end": 2.0,
+      "trackIndex": 0,
+      "src": "media/a.mp4",
+      "mediaStart": 0.0,
+      "mediaOrigin": 0.0,
+      "volume": null,
+      "playbackRate": null,
+      "freeze": false,
+      "sequence": null,
+      "hasAudio": true
+    }
+  ],
+  "transitions": [],
+  "warnings": [
+    "clip \"offline\" (2.0-2.0 s): its media is \"offline\", a nested timeline or compound clip the editor did not export as a file (skipped)",
+    "the timeline is 2.042 s long but the last clip imported ends at 2.000 s, so the final 0.042 s is empty; skipped there: \"offline\" (2.0-2.0 s: its media is \"offline\", a nested timeline or compound clip the editor did not export as a file)"
+  ]
+}
