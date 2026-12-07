@@ -2,7 +2,7 @@ import { replaceBlockComments } from "../linearScans";
 import postcss from "postcss";
 import { styleRoot } from "../styleRoots";
 import { gsapCallOffset, containingCallOffset, gsapRunsWhenScriptRuns } from "../scriptPositions";
-import { networkTimelineRegistrationOffsets } from "../networkTimeline";
+import { networkTimelineRegistrations } from "../networkTimeline";
 interface LintParsedGsap {
   animations: Array<{
     targetSelector: string;
@@ -1862,17 +1862,15 @@ export const gsapRules: LintRule<LintContext>[] = [
   },
 
   ({ scripts, locate }) =>
-    scripts.flatMap((script) =>
-      networkTimelineRegistrationOffsets(script).map((offset) => ({
-        ...locate(script, offset),
-        code: "gsap_timeline_registered_behind_network_fetch",
-        severity: "error",
-        message:
-          "GSAP timeline registration waits for a network request. Preview and render can miss the timeline if the request stalls or fails.",
-        fixHint:
-          "Prepare the data before rendering and build and register the paused timeline synchronously.",
-      })),
-    ),
+    networkTimelineRegistrations(scripts).map(({ script, offset }) => ({
+      ...locate(script, offset),
+      code: "gsap_timeline_registered_behind_network_fetch",
+      severity: "warning",
+      message:
+        "GSAP timeline registration waits for a network request. Preview and render can miss the timeline if the request stalls or fails.",
+      fixHint:
+        "Prepare the data before rendering and build and register the paused timeline synchronously.",
+    })),
 
   // CSS/GSAP-hidden reveal safety. A fromTo() whose from-vars make an element
   // visible but whose destination omits opacity works during sequential seeks,

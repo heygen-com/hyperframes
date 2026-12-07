@@ -4,16 +4,20 @@ import { lintHyperframeHtml } from "../hyperframeLinter.js";
 
 describe("GSAP rules", () => {
   describe("network-dependent timeline registration", () => {
-    async function findingsFor(script: string, type = "") {
+    async function networkFindings(scripts: string) {
       const result = await lintHyperframeHtml(`<html><body>
   <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
-  <script ${type}>
-    ${script}
-  </script>
+  ${scripts}
 </body></html>`);
       return result.findings.filter(
         (finding) => finding.code === "gsap_timeline_registered_behind_network_fetch",
       );
+    }
+
+    function findingsFor(script: string, type = "") {
+      return networkFindings(`<script ${type}>
+    ${script}
+  </script>`);
     }
 
     it.each([
@@ -41,9 +45,12 @@ describe("GSAP rules", () => {
        function buildTimeline() {
          window.__timelines.c1 = gsap.timeline({ paused: true });
        }`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines[introId] = tl;
+       fetch("/map.json").then(() => { window.__timelines[outroId] = tl; });`,
     ])("reports a registration deferred by a network request", async (script) => {
       expect(await findingsFor(script)).toEqual([
-        expect.objectContaining({ severity: "error", line: expect.any(Number) }),
+        expect.objectContaining({ severity: "warning", line: expect.any(Number) }),
       ]);
     });
 
@@ -69,6 +76,12 @@ describe("GSAP rules", () => {
       `const tl = gsap.timeline({ paused: true });
        window.__timelines = { c1: tl };
        fetch("/map.json").then(() => { window.__timelines["c1"] = tl; });`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines[compositionId] = tl;
+       fetch("/map.json").then(() => { window.__timelines[compositionId] = tl; });`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines = { ["c" + n]: tl };
+       fetch("/map.json").then(() => { window.__timelines["c" + n] = tl; });`,
       `(async () => {
         const load = () => fetch("/map.json");
         await document.fonts.ready;
@@ -92,6 +105,25 @@ describe("GSAP rules", () => {
   window.__timelines.c1 = gsap.timeline({ paused: true });
 });`),
       ).toEqual([expect.objectContaining({ line: 5, column: 3 })]);
+    });
+
+    it("matches registrations across the scripts of one document", async () => {
+      const upFront = `<script>
+    const tl = gsap.timeline({ paused: true });
+    window.__timelines.c1 = tl;
+  </script>`;
+      expect(
+        await networkFindings(`${upFront}
+  <script>
+    fetch("/map.json").then(() => { window.__timelines.c1 = tl; });
+  </script>`),
+      ).toEqual([]);
+      expect(
+        await networkFindings(`${upFront}
+  <script>
+    fetch("/map.json").then(() => { window.__timelines.c2 = tl; });
+  </script>`),
+      ).toEqual([expect.objectContaining({ line: 8 })]);
     });
   });
 

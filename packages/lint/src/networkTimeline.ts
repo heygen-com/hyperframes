@@ -56,17 +56,24 @@ function isTimelineRegistry(node: AnyNode): node is MemberExpression {
   );
 }
 
-function registrationKeys({
-  left,
-  right,
-  operator,
-}: AssignmentExpression): Array<string | undefined> {
+// A computed key without a literal value is compared by its source text, so
+// `[compositionId]` up front matches `[compositionId]` after the request.
+function registrationKey(node: AnyNode, computed: boolean, source: string): string | undefined {
+  const key = propertyKey(node, computed);
+  return key ?? (computed ? `[${source.slice(node.start, node.end)}]` : undefined);
+}
+
+function registrationKeys(
+  { left, right, operator }: AssignmentExpression,
+  source: string,
+): Array<string | undefined> {
   if (operator !== "=" || left.type !== "MemberExpression") return [];
-  if (isTimelineRegistry(left.object)) return [memberKey(left)];
+  if (isTimelineRegistry(left.object))
+    return [registrationKey(left.property, left.computed, source)];
   if (!isTimelineRegistry(left) || right.type !== "ObjectExpression") return [];
   return right.properties
     .filter((property) => property.type === "Property")
-    .map((property) => propertyKey(property.key, property.computed));
+    .map((property) => registrationKey(property.key, property.computed, source));
 }
 
 function promiseReceiver({ callee }: CallExpression): AnyNode | undefined {
@@ -208,9 +215,9 @@ function networkHelperRegistrations(
     .flatMap((helper) => helper.registrations);
 }
 
-export function networkTimelineRegistrationOffsets(script: ExtractedBlock): number[] {
-  if (!script.content.includes("__timelines") || !/\b(?:fetch|d3)\b/.test(script.content))
-    return [];
+type ScriptRegistrations = { deferred: Registration[]; immediateKeys: Set<string> };
+
+function scriptRegistrations(script: ExtractedBlock): ScriptRegistrations | undefined {
   let ast: ReturnType<typeof parse>;
   try {
     const type = readDecodedAttr(`<script ${script.attrs}>`, "type")?.toLowerCase();
@@ -219,7 +226,7 @@ export function networkTimelineRegistrationOffsets(script: ExtractedBlock): numb
       sourceType: type === "module" ? "module" : "script",
     });
   } catch {
-    return []; // Syntax errors are handled by the syntax rules.
+    return; // Syntax errors are handled by the syntax rules.
   }
 
   const waits = new WeakMap<AnyNode, number>();
@@ -233,7 +240,7 @@ export function networkTimelineRegistrationOffsets(script: ExtractedBlock): numb
       if (wait && !waits.has(wait.block)) waits.set(wait.block, wait.end);
     },
     AssignmentExpression(node, _state, ancestors) {
-      const keys = registrationKeys(node);
+      const keys = registrationKeys(node, script.content);
       if (!keys.length) return;
       const timing = registrationTiming(node.start, ancestors, waits);
       if (timing === "network") deferred.push({ offset: node.start, keys });
@@ -243,8 +250,26 @@ export function networkTimelineRegistrationOffsets(script: ExtractedBlock): numb
       if (typeof timing === "object") trackHelper(helpers, timing, { offset: node.start, keys });
     },
   });
-  return [...deferred, ...networkHelperRegistrations(ast, helpers, waits)]
-    .filter(({ keys }) => keys.some((key) => key === undefined || !immediateKeys.has(key)))
-    .map(({ offset }) => offset)
-    .sort((a, b) => a - b);
+  return {
+    deferred: [...deferred, ...networkHelperRegistrations(ast, helpers, waits)],
+    immediateKeys,
+  };
+}
+
+export function networkTimelineRegistrations(
+  scripts: ExtractedBlock[],
+): Array<{ script: ExtractedBlock; offset: number }> {
+  const registering = scripts.filter((script) => script.content.includes("__timelines"));
+  if (!registering.some((script) => /\b(?:fetch|d3)\b/.test(script.content))) return [];
+  const results = registering.map((script) => ({ script, found: scriptRegistrations(script) }));
+  // The scripts share one window, so a key registered synchronously in any of
+  // them covers a re-registration after a request in another.
+  const immediateKeys = new Set(results.flatMap(({ found }) => [...(found?.immediateKeys ?? [])]));
+  return results.flatMap(({ script, found }) =>
+    (found?.deferred ?? [])
+      .filter(({ keys }) => keys.some((key) => key === undefined || !immediateKeys.has(key)))
+      .map(({ offset }) => offset)
+      .sort((a, b) => a - b)
+      .map((offset) => ({ script, offset })),
+  );
 }
