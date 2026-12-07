@@ -7,8 +7,6 @@
  * gsapParser.test.ts as ground truth.  T6b (gsapParser.acorn.test.ts) carries
  * the real behavioral parity contract; this file widens coverage to the full
  * corpus without duplicating the contract commentary.
- * motionPath parity tests live in the Phase 3b commit (PR #1379) because that
- * commit adds the acorn motionPath parser itself.
  */
 import { describe, it, expect } from "vitest";
 import { gsapScriptUsesMotionPath, parseGsapScriptAcorn } from "./gsapParserAcorn.js";

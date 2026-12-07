@@ -1,5 +1,5 @@
 /**
- * Correctness regressions for the SDK-cutover review (PR #1539).
+ * Correctness regressions for the GSAP write ops.
  *
  * Each test asserts the REAL-WORLD-CORRECT result of a write op — NOT mere
  * agreement between the two writers. Several of these scenarios were cases where
