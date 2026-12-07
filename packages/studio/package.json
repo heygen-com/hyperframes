@@ -40,6 +40,11 @@
       "import": "./src/timelineModel.ts",
       "types": "./src/timelineModel.ts"
     },
+    "./captions-model": {
+      "bun": "./src/captionsModel.ts",
+      "import": "./src/captionsModel.ts",
+      "types": "./src/captionsModel.ts"
+    },
     "./keys": {
       "bun": "./src/keys.ts",
       "import": "./src/keys.ts",
@@ -77,6 +82,11 @@
         "import": "./dist/timeline-model.js",
         "types": "./dist/timeline-model.d.ts",
         "default": "./dist/timeline-model.js"
+      },
+      "./captions-model": {
+        "import": "./dist/captions-model.js",
+        "types": "./dist/captions-model.d.ts",
+        "default": "./dist/captions-model.js"
       },
       "./keys": {
         "import": "./dist/keys.js",
