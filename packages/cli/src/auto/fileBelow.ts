@@ -1,4 +1,6 @@
-import path, { type PlatformPath } from "node:path";
+import path from "node:path";
+
+type PlatformPath = typeof path;
 
 const ROOTED_OR_DRIVE = /^[\\/]|:/;
 const PARENT_FIRST = /^\.\.(?:[\\/]|$)/;
