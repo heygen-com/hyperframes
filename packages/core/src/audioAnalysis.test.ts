@@ -112,6 +112,21 @@ describe("onsets", () => {
     expect(onsets(signal(0.5, () => 0)).events).toEqual([]);
   });
 
+  it("ignores edge splatter in the final truncated FFT frame and handles empty signals", () => {
+    const empty: AudioSignal = { sampleRate: RATE, channels: [new Float32Array(0)] };
+    expect(onsets(empty).events).toEqual([]);
+    expect(onsets({ sampleRate: RATE, channels: [] }).events).toEqual([]);
+
+    const samples = new Float32Array(signal(1, impact(0.2, 0.003, 0.05)).channels[0]!);
+    for (let i = RATE - 100; i < RATE; i++) samples[i] = 0.8;
+    const events = onsets(
+      { sampleRate: RATE, channels: [samples] },
+      { method: "spectral-flux" },
+    ).events;
+    expect(events).toHaveLength(1);
+    expect(Math.abs(events[0]!.t - 0.2)).toBeLessThan(0.015);
+  });
+
   it("finds an onset in a recording with 200k frames without overflowing the stack", () => {
     const sampleRate = 1_000;
     const samples = new Float32Array(1_000_000);
@@ -137,6 +152,20 @@ describe("envelope", () => {
     const outOfBand = envelope(tone, { band: [4000, 8000], hopMs: 10 }).values[25]!;
     expect(inBand).toBeCloseTo(20 * Math.log10(0.5 / Math.SQRT2), 0);
     expect(outOfBand).toBeLessThan(inBand - 40);
+  });
+
+  it("keeps opposite-polarity stereo energy in band envelopes and handles empty signals", () => {
+    const tone = signal(0.5, (t) => 0.5 * Math.sin(2 * Math.PI * 440 * t));
+    const stereo: AudioSignal = {
+      sampleRate: RATE,
+      channels: [tone.channels[0]!, Float32Array.from(tone.channels[0]!, (s) => -s)],
+    };
+    const monoVal = envelope(tone, { band: [300, 600], hopMs: 10 }).values[25]!;
+    const stereoVal = envelope(stereo, { band: [300, 600], hopMs: 10 }).values[25]!;
+    expect(stereoVal).toBeCloseTo(monoVal, 6);
+    expect(
+      envelope({ sampleRate: RATE, channels: [new Float32Array(0)] }, { band: [300, 600] }).values,
+    ).toEqual([]);
   });
 });
 

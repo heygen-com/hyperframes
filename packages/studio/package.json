@@ -60,15 +60,18 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./ui": {
         "import": "./dist/ui.js",
-        "types": "./dist/ui.d.ts"
+        "types": "./dist/ui.d.ts",
+        "default": "./dist/ui.js"
       },
       "./player": {
         "import": "./dist/player.js",
-        "types": "./dist/player.d.ts"
+        "types": "./dist/player.d.ts",
+        "default": "./dist/player.js"
       },
       "./timeline-model": {
         "import": "./dist/timeline-model.js",
@@ -76,11 +79,13 @@
       },
       "./keys": {
         "import": "./dist/keys.js",
-        "types": "./dist/keys.d.ts"
+        "types": "./dist/keys.d.ts",
+        "default": "./dist/keys.js"
       },
       "./tailwind-preset": {
         "import": "./dist/styles/tailwind-preset.js",
-        "types": "./dist/styles/tailwind-preset.d.ts"
+        "types": "./dist/styles/tailwind-preset.d.ts",
+        "default": "./dist/styles/tailwind-preset.js"
       },
       "./theme.css": "./src/styles/theme.css",
       "./components.css": "./src/styles/components.css",
