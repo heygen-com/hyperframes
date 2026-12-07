@@ -143,6 +143,7 @@ packages/studio/data/
 !.agents/skills/captions-overlay
 !.agents/skills/oversized-cursor
 skills-lock.json
+pnpm-lock.yaml
 
 # Skills from other PRs (not managed here)
 skills/hyperframes-animation-map/

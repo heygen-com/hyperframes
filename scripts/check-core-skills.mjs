@@ -3,7 +3,7 @@
 // `npx hyperframes <command>` against the commands packages/cli/src/cli.ts registers, and every
 // path in backticks against the skill folder it is relative to.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,32 @@ export const CORE_SKILLS = {
   "reverse-any-video": 5536,
   "style-sampling": 5536,
 };
+
+// The repo-internal skills under .agents/skills (byte mirrors of .claude/skills), entry size only.
+export const INTERNAL_SKILLS = {
+  "captions-overlay": 6144,
+  "changelog-video": 13824,
+  "cut-the-curve": 19456,
+  "motion-doctrine": 12288,
+  "oversized-cursor": 6912,
+  "seam-craft": 5120,
+};
+
+/** Internal skills over their budget, or with none. @param {string} root */
+export function internalSkillProblems(root = REPO_ROOT, budgets = INTERNAL_SKILLS) {
+  const dir = join(root, ".agents", "skills");
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap(({ name }) => {
+      const maxBytes = budgets[name];
+      if (maxBytes === undefined)
+        return [`.agents/skills/${name} has no budget in INTERNAL_SKILLS`];
+      const bytes = statSync(join(dir, name, "SKILL.md")).size;
+      return bytes > maxBytes
+        ? [`.agents/skills/${name}/SKILL.md is ${bytes} B, over its ${maxBytes} B budget`]
+        : [];
+    });
+}
 
 /** @param {string} skill */
 const skillFile = (skill, root = REPO_ROOT) => join(root, "skills", skill, "SKILL.md");
@@ -116,7 +142,7 @@ export function launcherProblems(skill, content) {
 /** @param {string} root */
 export function checkCoreSkills(root = REPO_ROOT) {
   const commands = registeredCommands(readFileSync(join(root, "packages/cli/src/cli.ts"), "utf8"));
-  return Object.entries(CORE_SKILLS).flatMap(([skill, maxBytes]) => {
+  const core = Object.entries(CORE_SKILLS).flatMap(([skill, maxBytes]) => {
     const file = skillFile(skill, root);
     const content = readFileSync(file, "utf8");
     const names = maxBytes === null ? [] : nameProblems(skill, content, dirname(file), commands);
@@ -127,11 +153,12 @@ export function checkCoreSkills(root = REPO_ROOT) {
       ...launcherProblems(skill, content),
     ];
   });
+  return [...core, ...internalSkillProblems(root)];
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const problems = checkCoreSkills();
   for (const problem of problems) console.error(`✗ ${problem}`);
   if (problems.length > 0) process.exit(1);
-  console.log(`✓ core skills within budget; commands and paths resolve`);
+  console.log(`✓ core and internal skills within budget; commands and paths resolve`);
 }

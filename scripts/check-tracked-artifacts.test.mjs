@@ -14,6 +14,12 @@ describe("tracked artifact check", () => {
     assert.equal(isForbiddenTrackedPath("packages/producer/tests/.DS_Store"), true);
   });
 
+  it("rejects a pnpm lockfile at any depth", () => {
+    assert.equal(isForbiddenTrackedPath("pnpm-lock.yaml"), true);
+    assert.equal(isForbiddenTrackedPath("packages/cli/pnpm-lock.yaml"), true);
+    assert.equal(isForbiddenTrackedPath("bun.lock"), false);
+  });
+
   it("does not reject similarly named source paths", () => {
     assert.equal(isForbiddenTrackedPath("docs/node_modules-policy.md"), false);
     assert.equal(isForbiddenTrackedPath("packages/producer/src/DS_Store.ts"), false);

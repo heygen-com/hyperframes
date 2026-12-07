@@ -152,6 +152,7 @@ jobs:
               - "scripts/**"
               - "package.json"
               - "bun.lock"
+              - "**/pnpm-lock.yaml"
               - "tsconfig*.json"
               - "Dockerfile*"
               - ".github/workflows/**"
@@ -972,6 +973,8 @@ jobs:
         run: bun scripts/lint-skills.ts
       - name: Verify .claude/skills/ and .agents/skills/ are byte-identical
         run: node scripts/check-skill-mirror.mjs
+      - name: Hold core and internal skills to their byte budgets
+        run: node scripts/check-core-skills.mjs
 
   codex-plugin-package:
     name: "Codex plugin package"

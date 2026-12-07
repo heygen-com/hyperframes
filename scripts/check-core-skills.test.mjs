@@ -9,6 +9,7 @@ import {
   LAUNCHER_LINE,
   checkCoreSkills,
   descriptionOf,
+  internalSkillProblems,
   missingPaths,
   registeredCommands,
   unknownCommands,
@@ -163,6 +164,18 @@ test("the launcher docs name the launcher's current floor", () => {
   ]) {
     assert.ok(read(path).replace(/\s+/g, " ").includes(`floor (currently ${floor})`), path);
   }
+});
+
+test("flags an internal skill over its budget or without one", () => {
+  const root = mkdtempSync(join(tmpdir(), "internal-skills-"));
+  for (const name of ["small", "big", "new"]) {
+    mkdirSync(join(root, ".agents", "skills", name), { recursive: true });
+    writeFileSync(join(root, ".agents", "skills", name, "SKILL.md"), "x".repeat(10));
+  }
+  assert.deepEqual(internalSkillProblems(root, { small: 10, big: 9 }).sort(), [
+    ".agents/skills/big/SKILL.md is 10 B, over its 9 B budget",
+    ".agents/skills/new has no budget in INTERNAL_SKILLS",
+  ]);
 });
 
 test("reads the registered commands, quoted or not", () => {

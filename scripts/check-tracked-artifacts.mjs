@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const FORBIDDEN_BASENAMES = new Set([".DS_Store"]);
+// The repo installs with bun (bun.lock); a pnpm lockfile means someone ran the wrong installer.
+const FORBIDDEN_BASENAMES = new Set([".DS_Store", "pnpm-lock.yaml"]);
 
 export function isForbiddenTrackedPath(filePath) {
   const normalized = filePath.replaceAll("\\", "/");
