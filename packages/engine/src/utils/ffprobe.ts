@@ -285,7 +285,7 @@ export interface VideoMetadata {
   hasAudio: boolean;
   /** True when r_frame_rate and avg_frame_rate differ significantly (>10%), indicating variable frame rate. */
   isVFR: boolean;
-  /** True when the stream carries an alpha channel. */
+  /** True when ffprobe reports alpha: an alpha pix_fmt, or VP8/VP9's alpha_mode tag, which is not proof of alpha. */
   hasAlpha: boolean;
   /** VP8/VP9: whether a frame decoded with the alpha-aware decoder had an alpha plane, whatever the tag says.
    * Absent when not probed or the probe failed. */
