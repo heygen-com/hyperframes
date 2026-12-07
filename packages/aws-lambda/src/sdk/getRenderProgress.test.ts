@@ -305,6 +305,32 @@ describe("getRenderProgress", () => {
     );
   });
 
+  it("bills each worker check at its duration, memory size and architecture", async () => {
+    const sfn = new FakeSFN();
+    sfn.historyPages = [
+      [
+        stateEntered("WarmRender"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 30_000 }),
+        stateEntered("CheckVideoWorker"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 50_000 }),
+      ],
+    ];
+    const progress = await getRenderProgress({
+      executionArn: "arn",
+      defaultMemorySizeMb: 4_096,
+      videoArchitecture: "arm64",
+      sfn: sfn as unknown as SFNClient,
+    });
+    const billed = { memorySizeMb: 4_096, estimated: false };
+    const expected = [
+      { ...billed, billedDurationMs: 30_000 },
+      { ...billed, billedDurationMs: 50_000, architecture: "arm64" as const },
+    ];
+    expect(progress.costs.breakdown.lambdaUsd).toBe(
+      computeRenderCost(expected, 0).breakdown.lambdaUsd,
+    );
+  });
+
   it("captures Lambda failures with the enclosing state name", async () => {
     const sfn = new FakeSFN();
     const failed: HistoryEvent = {
