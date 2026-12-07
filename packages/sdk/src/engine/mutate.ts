@@ -953,9 +953,14 @@ function handleAddElement(
 }
 
 /** Why `el` is never split by itself: a linked clip's partners would stay whole, and a relative start has no cut. */
+const isLinked = (node: Element) => Boolean(node.getAttribute(MEDIA_LINK_ATTR));
+
 function splitRefusal(id: HfId, el: Element): string | null {
-  if (el.hasAttribute(MEDIA_LINK_ATTR))
-    return `"${id}" is linked to other clips; unlink it before splitting it alone.`;
+  if (isLinked(el)) return `"${id}" is linked to other clips; unlink it before splitting it alone.`;
+  // A composition scopes its children's links, so each half keeps its own group; any other wrapper's halves share one.
+  const holdsLinked = Array.from(el.querySelectorAll(`[${MEDIA_LINK_ATTR}]`)).some(isLinked);
+  if (holdsLinked && !el.hasAttribute("data-composition-id"))
+    return `"${id}" holds linked clips; unlink them before splitting it.`;
   if (readClipTiming(el).startExpression?.kind === "reference")
     return `"${id}" starts relative to another element; give it a start in seconds to split it.`;
   return null;

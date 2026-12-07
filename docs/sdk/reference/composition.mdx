@@ -89,9 +89,9 @@ comp.removeElement("hf-old-badge");
 splitElement(id: HfId, at: number): HfId | null
 ```
 
-Cut a timed element at `at` (composition seconds, to the millisecond). The element keeps the left half; a copy after it becomes the right half, starting at `at` and as far into its media as the left half played, playback rate included. CSS rules that style the element by its `id` are copied to the right half's new `id`. The element's GSAP tweens are split too: each keeps its own time, and the ones after the cut move to the right half. An inline sub-composition's copy gets its own `data-composition-id`. Returns the right half's id, or `null` when `can()` refuses the split: `at` is not inside the element, the element starts relative to another one, or it is linked. One `undo()` restores both halves.
+Cut a timed element at `at` (composition seconds, to the millisecond). The element keeps the left half; a copy after it becomes the right half, starting at `at` and as far into its media as the left half played, playback rate included. CSS rules that style the element by its `id` are copied to the right half's new `id`. The element's GSAP tweens are split too: each keeps its own time, and the ones after the cut move to the right half. An inline sub-composition's copy gets its own `data-composition-id`. Returns the right half's id, or `null` when `can()` refuses the split: `at` is not inside the element, the element starts relative to another one, or it is linked or holds linked clips. One `undo()` restores both halves.
 
-Not covered: a linked clip (`data-link`) is refused, since its partners would stay whole; unlink it first. The `id` attributes of elements inside the copy are copied as they are.
+Not covered: a linked clip (`data-link`) is refused, since its partners would stay whole; unlink it first. So is a wrapper holding linked clips, since both halves would share one link group; an inline sub-composition is split, because it keeps each half's links in its own scope. The `id` attributes of elements inside the copy are copied as they are.
 
 ```typescript
 const right = comp.splitElement("hf-intro", 2.5);
