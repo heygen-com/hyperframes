@@ -19,7 +19,11 @@ describe.runIf(executablePath)("a page in Chrome asking for another host", () =>
   const other: string[] = [];
   const page = (host: string) => `<!doctype html><html><body>
 <img src="${host}/written.png">
+<style>.box { width: 10px; height: 10px; }</style>
+<div class="box"></div>
 <script>new Image().src = "${host.replace("//", '/" + "/')}" + "/built.png";</script>
+<script>document.querySelector("style").textContent +=
+  ".box { background: url(${host.replace("//", '/" + "/')}" + "/styled.png); }";</script>
 </body></html>`;
   let otherServer: Server;
   let pageServer: Server;
@@ -55,5 +59,27 @@ describe.runIf(executablePath)("a page in Chrome asking for another host", () =>
     }
     expect(other).toEqual(["/written.png"]);
     expect(guard.check).toThrow(OffOrigin);
+  });
+
+  it("refuses a picture a script writes into the page's own style", async () => {
+    const guard = originGuard(page(otherHost), `${pageHost}/`);
+    const tab = await browser.newPage();
+    const asked: string[] = [];
+    try {
+      await guardRequests(
+        tab,
+        (request) => {
+          const ok = guard.allowed(request);
+          if (!ok) asked.push(new URL(request.url()).pathname);
+          return ok;
+        },
+        true,
+      );
+      await tab.goto(`${pageHost}/`, { waitUntil: "networkidle0" });
+    } finally {
+      await tab.close();
+    }
+    expect(asked).toContain("/styled.png");
+    expect(other).not.toContain("/styled.png");
   });
 });

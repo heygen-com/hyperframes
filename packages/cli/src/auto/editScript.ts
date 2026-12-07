@@ -12,9 +12,12 @@ import {
 } from "./editAddress.js";
 
 const words = (text: string) => new Set(text.split(" "));
+const CHANNELS =
+  "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
 const DANGER = words(
   "fetch eval Function importScripts XMLHttpRequest WebSocket EventSource navigator location open postMessage " +
-    "setTimeout setInterval Reflect Proxy globalThis self Worker SharedWorker",
+    "setTimeout setInterval Reflect Proxy globalThis self Worker SharedWorker " +
+    CHANNELS,
 );
 const SAFE_GLOBALS = words(
   "Math Number String Boolean Array JSON Date parseFloat parseInt isNaN isFinite undefined NaN Infinity " +
@@ -26,7 +29,8 @@ const MEMBER_DENY = words(
     "domain navigator XMLHttpRequest WebSocket EventSource Worker SharedWorker serviceWorker postMessage " +
     "createContextualFragment DOMParser parseFromString setHTMLUnsafe Reflect Proxy getOwnPropertyDescriptor " +
     "defineProperty opener cssText setProperty attributeStyleMap insertRule attributes getNamedItem " +
-    "adoptedStyleSheets submit requestSubmit click setTimeout setInterval",
+    "adoptedStyleSheets submit requestSubmit click setTimeout setInterval " +
+    CHANNELS,
 );
 for (const name of [...ADDRESS_ATTRS, ...LIST_ATTRS]) if (name !== "data") MEMBER_DENY.add(name);
 const ATTR_DENY = new Set([...MEMBER_DENY].map((name) => name.toLowerCase()));
@@ -53,6 +57,10 @@ const ATTR_WORDS = words(
   "x y x1 y1 x2 y2 cx cy r rx ry d points width height viewbox fill stroke stroke-width stroke-dasharray " +
     "stroke-dashoffset stroke-linecap stroke-linejoin opacity fill-opacity stroke-opacity transform offset " +
     "stop-color stop-opacity class id font-size text-anchor dx dy rotate textlength startoffset pathlength",
+);
+const WINDOWS = words("window self globalThis top parent frames opener");
+const WINDOW_MEMBERS = words(
+  "window self globalThis parent frames opener defaultView contentWindow",
 );
 const STYLE_ADDRESS =
   /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle)|^(content|style)$/i;
@@ -207,13 +215,27 @@ const onAssignment: Handler = (node, into) => {
   return [];
 };
 
-const onMember: Handler = (node, into) => {
+const isWindow = (node: unknown, scopes: Set<string>[]): boolean => {
+  if (!isAst(node)) return false;
+  if (node.type === "Identifier")
+    return WINDOWS.has(String(node.name)) && !scopes.some((one) => one.has(String(node.name)));
+  return (
+    node.type === "MemberExpression" &&
+    !node.computed &&
+    WINDOW_MEMBERS.has(nameOf(node.property) ?? "")
+  );
+};
+
+const onMember: Handler = (node, into, scopes) => {
   if (node.computed) {
     bump(into.forms, COMPUTED);
     return [];
   }
   const property = node.property as Ast;
-  if (property.type !== "PrivateIdentifier") bump(into.members, nameOf(property) ?? "");
+  if (property.type === "PrivateIdentifier") return ["property"];
+  const name = nameOf(property) ?? "";
+  bump(into.members, name);
+  if (isWindow(node.object, scopes)) bump(into.globals, name);
   return ["property"];
 };
 
@@ -311,10 +333,11 @@ const handlerName = (name: string) => /^on[a-z]/.test(name);
 function memberAdded(was: Reach, now: Reach): string | null {
   const denied = grown(was.members, now.members, (m) => MEMBER_DENY.has(m) || handlerName(m));
   if (denied) return `".${denied}" in a script, used more often than the page did`;
-  const known = (m: string) =>
-    MEMBER_WORDS.has(m) || was.members.has(m) || was.keys.has(m) || now.keys.has(m);
+  const known = (m: string) => MEMBER_WORDS.has(m) || was.members.has(m) || was.keys.has(m);
   const fresh = grown(was.members, now.members, (m) => !known(m));
   if (fresh) return `".${fresh}" in a script, a member the page's scripts do not use`;
+  const global = grown(was.globals, now.globals, (m) => !was.globals.has(m));
+  if (global) return `".${global}" read off the window, which the page's scripts do not read there`;
   const key = grown(was.keys, now.keys, (k) => MEMBER_DENY.has(k) || handlerName(k));
   if (key) return `the key "${key}" in a script, used more often than the page did`;
   const attr = grown(was.attrs, now.attrs, (a) => ATTR_DENY.has(a) || a.startsWith("on"));

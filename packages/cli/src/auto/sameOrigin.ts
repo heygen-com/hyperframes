@@ -40,12 +40,14 @@ export function originGuard(html: string, pageUrl: string): OriginGuard {
     if (!from.length || !from.every((url) => URL.canParse(url))) return false;
     return from.every((url) => written.has(keyOf(url)) || ownStylesheet(new URL(url)));
   };
+  /** A library the page writes (GSAP from a CDN, a font sheet) loads its own parts; those count as written too. */
+  const writtenByLibrary = (href: string) => written.add(keyOf(href)).size > 0;
   const first = (request: Asked) => request.redirectChain()[0]?.url() ?? request.url();
   const allowed = (request: Asked) => {
     const url = new URL(request.url());
     if (url.origin === origin || ["data:", "about:"].includes(url.protocol)) return true;
     if (written.has(keyOf(url.href)) || written.has(keyOf(first(request)))) return true;
-    if (loadedByWritten(request)) return Boolean(written.add(keyOf(url.href)));
+    if (loadedByWritten(request)) return writtenByLibrary(url.href);
     asked.push(url.href);
     return false;
   };

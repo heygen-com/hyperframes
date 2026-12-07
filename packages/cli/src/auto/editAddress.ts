@@ -40,6 +40,7 @@ export interface Reach {
   offsite: Set<string>;
   names: Map<string, number>;
   members: Map<string, number>;
+  globals: Map<string, number>;
   keys: Map<string, number>;
   attrs: Map<string, number>;
   forms: Map<string, number>;
@@ -51,6 +52,7 @@ export const emptyReach = (): Reach => ({
   offsite: new Set(),
   names: new Map(),
   members: new Map(),
+  globals: new Map(),
   keys: new Map(),
   attrs: new Map(),
   forms: new Map(),
@@ -80,7 +82,8 @@ const decodedCss = (css: string) =>
 const FROM_TEXT = [
   /url\(\s*([^)'"]*?)\s*\)/gi,
   /"([^"]*)"|'([^']*)'/g,
-  /(?:\b(?:https?|wss?|ftp|file|data|blob|javascript|vbscript|filesystem|about):|[/\\]{2})[^\s'"()]*/gi,
+  /(?:\b(?:https?|wss?|ftp|file|data|blob|javascript|vbscript|filesystem|about|stuns?|turns?):|[/\\]{2})[^\s'"()]*/gi,
+  /\b[a-z][a-z0-9+.-]{0,31}:(?:\[[0-9a-f:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*)[^\s'"()]*/gi,
 ];
 
 /** Every piece of CSS or attribute text a browser could read as an address, read loosely. */

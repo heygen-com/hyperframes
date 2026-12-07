@@ -37,6 +37,7 @@ import { type Ask, imagePart } from "./read.js";
 import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
 import { OffOrigin } from "./sameOrigin.js";
+import { passedNow } from "./passedPages.js";
 
 const LOOP_MS = 60_000;
 /** A round is not begun with less time than this left. */
@@ -245,6 +246,7 @@ export async function loopOn(
     pictures = seen.files;
     latest = seen.facts;
     faults = seen.faults;
+    if (Number.isFinite(faults)) await passedNow(work, p);
     if (kept && faults < (best?.faults ?? Number.POSITIVE_INFINITY))
       best = { faults, back: await kept() };
     return `${why} (what it showed is below, with the frames)`;

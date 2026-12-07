@@ -89,6 +89,12 @@ describe("an edit changes what the page shows and nothing it can load or run", (
       '<p class="sub">Sample line</p>',
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="url(#g)"/></svg>',
     ],
+    ["a colon in the words", "Sample title</h1>", "Revenue: 5.2M, up 3.5x at 10:30</h1>"],
+    [
+      "a member the page reads off the window",
+      "window.__timelines.card = tl;",
+      "window.__timelines.card = tl;\n  window.__timelines.card.play();",
+    ],
   ])("%s is made", (_, old, now) => {
     expect(edit(old, now)()).toContain(now);
   });
@@ -219,6 +225,46 @@ describe("an edit changes what the page shows and nothing it can load or run", (
       "a lookup in place of a dot",
       'document.getElementById("root")',
       'document["getElementById"]("root")',
+    ],
+    [
+      "a member only the edit's own keys name",
+      "setTimeout",
+      "const k = { fooBar: 0 };\n  window.fooBar();\n  setTimeout",
+    ],
+    [
+      "a peer connection to a STUN host",
+      "setTimeout",
+      'const k = { RTCPeerConnection: 0, createDataChannel: 0, createOffer: 0, setLocalDescription: 0, iceServers: 0, urls: 0 };\n  const pc = new window.RTCPeerConnection({ iceServers: [{ urls: "stun:" + "127.0.0.2:3478" }] });\n  pc.createDataChannel("x");\n  pc.createOffer().then((o) => pc.setLocalDescription(o));\n  setTimeout',
+    ],
+    [
+      "a peer connection with no address",
+      "setTimeout",
+      "const pc = new window.RTCPeerConnection();\n  setTimeout",
+    ],
+    [
+      "a STUN address alone",
+      'title: "Sample title"',
+      'title: "Sample title", ice: "stun:" + "127.0.0.2:3478"',
+    ],
+    [
+      "a TURN address in the script's text",
+      'title: "Sample title"',
+      'title: "turn:relay.example.net"',
+    ],
+    [
+      "a WebTransport session",
+      "setTimeout",
+      'const k = { WebTransport: 0 };\n  new window.WebTransport("htt" + "ps:/" + "/127.0.0.2:4433/x");\n  setTimeout',
+    ],
+    [
+      "a word the page uses, read off the window",
+      "setTimeout",
+      "window.getComputedStyle(root);\n  setTimeout",
+    ],
+    [
+      "a member read off the window by another name",
+      "setTimeout",
+      "parent.getComputedStyle(root);\n  setTimeout",
     ],
   ])("%s is refused, and the page is left as it was", (_, old, now) => {
     expect(PAGE.split(old)).toHaveLength(2);
