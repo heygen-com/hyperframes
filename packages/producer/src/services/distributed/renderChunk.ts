@@ -95,7 +95,7 @@ import {
   type LockedRenderConfig,
   recomputePlanHashFromPlanDir,
 } from "../render/stages/freezePlan.js";
-import { sha256Hex } from "../render/stages/planHash.js";
+import { sha256File, sha256Hex } from "../render/stages/planHash.js";
 import { applyRuntimeEnvSnapshot } from "../render/runtimeEnvSnapshot.js";
 import {
   VIRTUAL_TIME_SHIM,
@@ -575,17 +575,15 @@ export { readWebGlVendorInfoFromCanvas } from "@hyperframes/engine";
  * The fingerprint flows into the `ChunkResult.sha256` which adapters
  * compare across retries to enforce the byte-identical-retry contract.
  */
-function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"): string {
-  if (kind === "file") return sha256Hex(readFileSync(outputPath));
+export function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"): string {
+  if (kind === "file") return sha256File(outputPath);
   const entries = readdirSync(outputPath)
     .filter((name) => /\.(png|jpg|jpeg)$/i.test(name))
     .sort();
   // Hash the sorted (name, perFileSha) list. Encoded as null-separated
   // utf-8 to keep concatenation unambiguous if a frame name ever contains
   // an unusual character.
-  const lines = entries.map(
-    (name) => `${name}\0${sha256Hex(readFileSync(join(outputPath, name)))}`,
-  );
+  const lines = entries.map((name) => `${name}\0${sha256File(join(outputPath, name))}`);
   return sha256Hex(lines.join("\0"));
 }
 
