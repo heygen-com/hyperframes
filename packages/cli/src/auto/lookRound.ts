@@ -12,6 +12,7 @@ import {
   editedPage,
   editFile,
   editsOf,
+  SAID_LINE,
   SKIP,
 } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
@@ -75,7 +76,7 @@ function lookText(
       ? `The check on screen also found these, to put right in the same edits: ${foundText(p, found)}.`
       : null,
     `If it is right, reply only ${OK}. If not, reply only a JSON list of edits to the file, [{"old": "...", "new": "..."}], applied in order: each "old" copied exactly from the file and found there once. Change only what must change; do not rewrite the file.`,
-    `What is said (seconds from the effect's start):\n${context.words}`,
+    `${SAID_LINE}\n${context.words}`,
     `The frame is ${context.frame.width}x${context.frame.height} px. ${context.face}`,
     context.style,
     `The file:\n${page}`,
