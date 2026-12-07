@@ -488,10 +488,9 @@ export function getStyleSheet(document: Document): string {
   return findStyleElement(document)?.textContent ?? "";
 }
 
-/** Writes the stylesheet; `index` names a later <style> element, which is written in place. */
-export function setStyleSheet(document: Document, css: string, index = 0): void {
-  if (index > 0) {
-    const nth = document.querySelectorAll("style")[index];
+export function setStyleSheet(document: Document, css: string, styleElementIndex = 0): void {
+  if (styleElementIndex > 0) {
+    const nth = document.querySelectorAll("style")[styleElementIndex];
     if (nth) nth.textContent = css;
     return;
   }
@@ -551,7 +550,6 @@ export interface GsapScriptSlot {
 const scopePath = (scope: Element | null) =>
   gsapScriptPath(scope ? (scope.getAttribute("data-hf-id") ?? "") : null);
 
-/** The patch path naming the script element `script`. */
 export const gsapScriptPathOf = (document: Document, script: Element) =>
   scopePath(compositionScopeOf(document, script));
 
