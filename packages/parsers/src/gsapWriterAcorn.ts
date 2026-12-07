@@ -512,10 +512,12 @@ const isLiveRetime = (r: ClipTweenRetime) =>
 function applyRetime(
   animation: GsapAnimation,
   retime: ClipTweenRetime,
+  label: { fixed: boolean } | null,
 ): { position: boolean; duration: boolean } {
   if (retime.kind === "shift") {
-    if (!hasExplicitTime(animation)) return { position: false, duration: false };
-    animation.position = shiftedPosition(animation.position, retime.delta);
+    const shifted = shiftedTweenPosition(animation, retime.delta, label);
+    if (shifted === null) return { position: false, duration: false };
+    animation.position = shifted;
     return { position: true, duration: false };
   }
   const touched = { position: false, duration: false };
@@ -545,6 +547,7 @@ export function retimeClipTweensInScript(
   const changed = retimes.map(() => false);
   const parsed = retimes.some(isLiveRetime) ? parseGsapScriptAcornForWrite(script) : null;
   if (!parsed) return { script, changed };
+  const labels = labelDefinitions(parsed.ast);
   // Matchers share one query cache: each selector is looked up in the DOM once, not once per clip.
   const queries = new Map<string, Element[]>();
   const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries));
@@ -557,12 +560,16 @@ export function retimeClipTweensInScript(
     retimes.forEach((retime, i) => {
       if (!matchers[i]!(animation)) return;
       const before = [animation.position, animation.duration];
-      const touched = applyRetime(animation, retime);
+      const touched = applyRetime(
+        animation,
+        retime,
+        labelAtCall(labels, animation.position, entry.call.node.start),
+      );
       position ||= touched.position;
       duration ||= touched.duration;
       if (before[0] !== animation.position || before[1] !== animation.duration) changed[i] = true;
     });
-    if (position) overwritePosition(ms, entry.call, animation.position as number);
+    if (position) overwritePosition(ms, entry.call, animation.position as number | string);
     if (duration) upsertProp(ms, entry.call.varsArg, "duration", animation.duration);
     wrote ||= position || duration;
   }
@@ -576,25 +583,28 @@ export function copyAnimationsInScript(
   fromSelector: string,
   toSelector: string,
   delta: number,
+  { callbacks = true }: { callbacks?: boolean } = {},
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
+  const labels = labelDefinitions(parsed.ast);
   const block = timelineBlock(parsed);
   const target = scriptJson(toSelector);
   const ms = new MagicString(script);
   const tweens: string[] = [];
   for (const { animation, call } of parsed.located) {
     if (animation.targetSelector !== fromSelector || !copyable(call)) continue;
-    const args = [target, ...argumentText(call, script)];
+    const args = [target, ...argumentText(call, script, callbacks)];
     const statement = findEnclosingExpressionStatement(call.ancestors);
     if (call.global && statement && inBlock(call, statement)) {
       ms.appendLeft(
         statement.end,
         `\n${indentAt(script, statement.start)}gsap.set(${args.join(", ")});`,
       );
-    } else if (block.body.includes(statement) && typeof call.positionArg?.value === "number") {
-      const position = valueToCode(shiftedPosition(call.positionArg.value, delta));
-      tweens.push(`${parsed.timelineVar}.${call.method}(${[...args, position].join(", ")});`);
+    } else if (block.body.includes(statement)) {
+      const position = copiedPosition(call, script, delta, labels);
+      if (position !== null)
+        tweens.push(`${parsed.timelineVar}.${call.method}(${[...args, position].join(", ")});`);
     }
   }
   appendAtBlockEnd(ms, script, block, tweens);
@@ -616,12 +626,27 @@ function inBlock(call: TweenCallInfo, statement: Node): boolean {
   return Array.isArray(call.ancestors[call.ancestors.indexOf(statement) - 1]?.body);
 }
 
-/** The call's own text for every argument but its target and position. */
-function argumentText(call: TweenCallInfo, script: string): string[] {
+/** The call's own text for every argument but its target and position; without `callbacks`, its vars drop them. */
+function argumentText(call: TweenCallInfo, script: string, callbacks = true): string[] {
   return call.node.arguments
     .slice(1)
     .filter((arg: Node) => arg !== call.positionArg)
-    .map((arg: Node) => script.slice(arg.start, arg.end));
+    .map((arg: Node) =>
+      callbacks || arg.type !== "ObjectExpression"
+        ? script.slice(arg.start, arg.end)
+        : varsWithoutCallbacks(arg, script),
+    );
+}
+
+const CALLBACK_KEY = /^(on[A-Z]\w*|callbackScope)$/;
+
+const isCallback = (prop: Node) =>
+  prop.type === "Property" && CALLBACK_KEY.test(prop.key?.name ?? prop.key?.value ?? "");
+
+function varsWithoutCallbacks(vars: Node, script: string): string {
+  const kept = vars.properties.filter((prop: Node) => !isCallback(prop));
+  if (kept.length === vars.properties.length) return script.slice(vars.start, vars.end);
+  return `{ ${kept.map((prop: Node) => script.slice(prop.start, prop.end)).join(", ")} }`;
 }
 
 function indentAt(script: string, at: number): string {
@@ -641,6 +666,87 @@ function appendAtBlockEnd(
   const code = lines.map((line) => `${indent}${line}`).join("\n");
   if (last?.type === "ReturnStatement") ms.appendLeft(last.start, `${code.trimStart()}\n${indent}`);
   else ms.appendLeft(last?.end ?? block.end, `\n${code}`);
+}
+
+/** A number shifted by `delta`; a label, as written, when the copy stays at the same time. A position relative to the
+ *  tween before it ("+=1", "<") would move once appended, so it is not copied. */
+function copiedPosition(
+  call: TweenCallInfo,
+  script: string,
+  delta: number,
+  labels: ReadonlyMap<string, readonly LabelDefinition[]>,
+): string | null {
+  const value = call.positionArg?.value;
+  if (typeof value === "number") return valueToCode(shiftedPosition(value, delta));
+  if (delta !== 0 || typeof value !== "string" || /^\s*([<>]|[+-]=)/.test(value)) return null;
+  if (labelAtCall(labels, value, call.node.start)?.redefinedLater) return null;
+  return script.slice(call.positionArg!.start, call.positionArg!.end);
+}
+
+type LabelDefinition = { start: number; atNumber: boolean };
+
+/** The label a call `addLabel(name, at)` or `add(name, at)` defines. */
+function labelDefinedBy(node: Node): string | null {
+  const method = node.callee?.property?.name;
+  const name = node.arguments?.[0]?.value;
+  return (method === "addLabel" || method === "add") && typeof name === "string" ? name : null;
+}
+
+const atNumberArg = (node: Node) =>
+  node.arguments?.[1]?.type === "Literal" && typeof node.arguments[1].value === "number";
+
+/** Each label's definitions, by `addLabel(name, at)` or `add(name, at)`, in source order. */
+function labelDefinitions(ast: Node): Map<string, LabelDefinition[]> {
+  const defs = new Map<string, LabelDefinition[]>();
+  acornWalk.simple(ast, {
+    CallExpression(node: Node) {
+      const name = labelDefinedBy(node);
+      if (!name) return;
+      defs.set(name, [
+        ...(defs.get(name) ?? []),
+        { start: node.start, atNumber: atNumberArg(node) },
+      ]);
+    },
+  });
+  for (const list of defs.values()) list.sort((x, y) => x.start - y.start);
+  return defs;
+}
+
+const LABEL_POSITION = /^([^<>+\-=\s][^+=]*?)(?:([+-])=([\d.]+))?$/;
+
+/** GSAP reads a tween's label when its call runs: `fixed` when the latest definition before the call is a plain number,
+ *  `redefinedLater` when a copy appended after a later definition would land elsewhere. Null for no label. */
+function labelAtCall(
+  labels: ReadonlyMap<string, readonly LabelDefinition[]>,
+  position: unknown,
+  callStart: number,
+): { fixed: boolean; redefinedLater: boolean } | null {
+  const label = typeof position === "string" ? LABEL_POSITION.exec(position)?.[1] : undefined;
+  if (!label) return null;
+  const defs = labels.get(label) ?? [];
+  const before = defs.filter((def) => def.start < callStart);
+  return {
+    fixed: before.at(-1)?.atNumber === true,
+    redefinedLater: defs.length > before.length,
+  };
+}
+
+/** A tween's position moved by `delta`: a number, or a fixed label as a new offset from it; null when it stays. */
+function shiftedTweenPosition(
+  animation: GsapAnimation,
+  delta: number,
+  label: { fixed: boolean } | null,
+): number | string | null {
+  if (hasExplicitTime(animation)) return shiftedPosition(animation.position, delta);
+  return label?.fixed ? shiftedLabelPosition(animation.position as string, delta) : null;
+}
+
+/** A position at a fixed label ("end", "end-=1") moved by `delta` as a new offset from the same label. */
+function shiftedLabelPosition(position: string, delta: number): string {
+  const [, label, sign, amount] = LABEL_POSITION.exec(position)!;
+  const offset = Math.round(((sign === "-" ? -1 : 1) * Number(amount ?? 0) + delta) * 1000) / 1000;
+  if (offset === 0) return label!;
+  return offset > 0 ? `${label}+=${offset}` : `${label}-=${-offset}`;
 }
 
 function shiftedPosition(position: number, delta: number): number {
@@ -2560,23 +2666,6 @@ export function removeArcPathFromScript(script: string, animationId: string): st
 
 // ── splitAnimationsInScript helpers ──────────────────────────────────────────
 
-/** Overwrite the selector (first arg) of a tween call. */
-function updateAnimationSelectorInScript(
-  script: string,
-  animationId: string,
-  newSelector: string,
-): string {
-  const parsed = parseGsapScriptAcornForWrite(script);
-  if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
-  if (!target) return script;
-  const selectorArg = target.call.node.arguments?.[0];
-  if (!selectorArg) return script;
-  const ms = new MagicString(script);
-  ms.overwrite(selectorArg.start, selectorArg.end, scriptJson(newSelector));
-  return ms.toString();
-}
-
 /**
  * Insert a `tl.set()` call immediately after the timeline declaration
  * (before existing tweens) to establish inherited state on a new element.
@@ -2722,214 +2811,57 @@ export function trimTrailingKeyframeSpans(previous: string, script: string): str
   return result;
 }
 
-/**
- * Compute, in forward (timeline) order, the inherited-props baseline available
- * BEFORE each matching tween, plus the final cumulative state at the split point.
- * A tween contributes to later baselines when it ends at/before the split (full
- * props or last keyframe), spans the split via keyframes (kfs at/before split),
- * or spans the split as a flat tween (its interpolated midpoint). Decoupled from
- * the reverse write loop so the spanning-tween midpoint reads earlier tweens.
- */
-// fallow-ignore-next-line complexity
-function computeForwardBaselines(
-  matching: GsapAnimation[],
-  splitTime: number,
-): { before: Array<Record<string, number | string>>; final: Record<string, number | string> } {
-  const before: Array<Record<string, number | string>> = [];
-  const acc: Record<string, number | string> = {};
-  for (const anim of matching) {
-    before.push({ ...acc });
-    const pos = typeof anim.position === "number" ? anim.position : 0;
-    const dur = anim.duration ?? 0;
-    const animEnd = pos + dur;
-
-    if (authorsKeyframes(anim)) {
-      const kfs = anim.keyframes?.keyframes ?? [];
-      if (pos >= splitTime) {
-        // Moves wholly to the new element — contributes nothing to the baseline.
-      } else if (animEnd > splitTime) {
-        for (const kf of kfs) {
-          const kfTime = pos + (kf.percentage / 100) * dur;
-          if (kfTime <= splitTime) {
-            for (const [k, v] of Object.entries(kf.properties)) acc[k] = v;
-          }
-        }
-      } else {
-        const lastKf = kfs[kfs.length - 1];
-        if (lastKf) {
-          for (const [k, v] of Object.entries(lastKf.properties)) acc[k] = v;
-        }
-      }
-      continue;
-    }
-
-    if (animEnd <= splitTime) {
-      for (const [k, v] of Object.entries(anim.properties)) acc[k] = v;
-      continue;
-    }
-
-    if (pos >= splitTime) continue;
-
-    // Flat tween spanning the split — its midpoint becomes the inherited value.
-    const progress = dur > 0 ? (splitTime - pos) / dur : 0;
-    const fromSource = anim.fromProperties ?? acc;
-    for (const [k, v] of Object.entries(anim.properties)) {
-      if (typeof v !== "number") {
-        acc[k] = v;
-        continue;
-      }
-      const fromVal = typeof fromSource[k] === "number" ? (fromSource[k] as number) : 0;
-      acc[k] = fromVal + (v - fromVal) * progress;
-    }
-  }
-  return { before, final: { ...acc } };
-}
-
-// Split one tween that straddles the split point: trim the original to the
-// first half (interpolated midpoint as its new end) and add a fromTo for the
-// second half on the new element. `fromSource` is the forward baseline.
-function buildSpanningSplit(
-  result: string,
-  anim: GsapAnimation,
-  pos: number,
-  dur: number,
-  fromSource: Record<string, number | string>,
-  ctx: { splitTime: number; newSelector: string; newElementStart: number },
-): string {
-  const progress = dur > 0 ? (ctx.splitTime - pos) / dur : 0;
-  const midProps: Record<string, number | string> = {};
-  for (const [k, v] of Object.entries(anim.properties)) {
-    if (typeof v !== "number") {
-      midProps[k] = v;
-      continue;
-    }
-    const fromVal = typeof fromSource[k] === "number" ? (fromSource[k] as number) : 0;
-    midProps[k] = fromVal + (v - fromVal) * progress;
-  }
-  const trimmed = updateAnimationInScript(result, anim.id, {
-    duration: ctx.splitTime - pos,
-    properties: midProps,
-  });
-  return addAnimationToScript(trimmed, {
-    targetSelector: ctx.newSelector,
-    method: "fromTo",
-    position: ctx.newElementStart,
-    duration: pos + dur - ctx.splitTime,
-    properties: { ...anim.properties },
-    fromProperties: { ...midProps },
-    ease: anim.ease,
-    extras: anim.extras,
-  }).script;
-}
-
-type SplitCtx = {
-  splitTime: number;
-  originalSelector: string;
-  newSelector: string;
-  newElementStart: number;
-};
-
-function applyKeyframedTweenSplit(
-  result: string,
-  anim: GsapAnimation,
-  pos: number,
-  animEnd: number,
-  ctx: SplitCtx,
-  skippedSelectors: string[],
-): string {
-  if (pos >= ctx.splitTime)
-    return updateAnimationSelectorInScript(result, anim.id, ctx.newSelector);
-  if (animEnd > ctx.splitTime) {
-    skippedSelectors.push(`${ctx.originalSelector} (keyframes spanning split)`);
-  } else if (anim.hasUnresolvedKeyframes) {
-    skippedSelectors.push(`${ctx.originalSelector} (unreadable keyframes before split)`);
-  }
-  return result;
-}
-
-// Decide what one matching tween does at the split point: move to the new
-// element (wholly after), stay (wholly before / keyframes before), get skipped
-// (keyframes spanning), or get interpolated in half (spanning). Returns the
-// updated script; pushes any skip reason into `skippedSelectors`.
-function applyTweenSplit(
-  result: string,
-  anim: GsapAnimation,
-  baselineBefore: Record<string, number | string>,
-  ctx: SplitCtx,
-  skippedSelectors: string[],
-): string {
-  const pos = typeof anim.position === "number" ? anim.position : 0;
-  const dur = anim.duration ?? 0;
-  const animEnd = pos + dur;
-
-  if (authorsKeyframes(anim)) {
-    return applyKeyframedTweenSplit(result, anim, pos, animEnd, ctx, skippedSelectors);
-  }
-  // Wholly before the split — kept on the original element.
-  if (animEnd <= ctx.splitTime) return result;
-  // Wholly after — move to the new element.
-  if (pos >= ctx.splitTime)
-    return updateAnimationSelectorInScript(result, anim.id, ctx.newSelector);
-  // Spans the split — interpolate the midpoint from the FORWARD baseline.
-  const fromSource = anim.fromProperties ?? baselineBefore;
-  return buildSpanningSplit(result, anim, pos, dur, fromSource, ctx);
-}
-
 export function splitAnimationsInScript(
   script: string,
   opts: SplitAnimationsOptions,
 ): SplitAnimationsResult {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, skippedSelectors: [] };
-
   const originalSelector = `#${opts.originalId}`;
-  const newSelector = `#${opts.newId}`;
+  const retarget =
+    opts.rightHalfSelector ??
+    ((selector: string) => (selector === originalSelector ? `#${opts.newId}` : null));
 
-  const animations = parsed.located.map((l) => l.animation);
   const skippedSelectors: string[] = [];
-
-  for (const a of animations) {
-    if (a.targetSelector !== originalSelector && a.targetSelector.includes(opts.originalId)) {
-      skippedSelectors.push(a.targetSelector);
-    }
+  const groups = new Map<string, string>();
+  for (const { animation } of parsed.located) {
+    const selector = animation.targetSelector;
+    const next = retarget(selector);
+    if (next !== null) groups.set(selector, next);
+    else if (!opts.rightHalfSelector && selector.includes(opts.originalId))
+      skippedSelectors.push(selector);
   }
-
-  const matching = animations.filter((a) => a.targetSelector === originalSelector);
-  if (matching.length === 0) return { script, skippedSelectors };
 
   let result = script;
-  const newElementStart = opts.splitTime;
+  for (const [selector, next] of groups) {
+    result = splitSelectorTweens(result, selector, next, skippedSelectors);
+  }
+  return { script: result, skippedSelectors };
+}
 
-  // Forward pre-pass: compute the inherited-props baseline available BEFORE each
-  // matching tween, in source/timeline order. The write loop below runs in
-  // REVERSE (so updateAnimationSelectorInScript's selector edits can't shift the
-  // count-based IDs of not-yet-processed tweens), but the spanning-tween midpoint
-  // interpolation needs the baseline from EARLIER tweens — which a reverse
-  // accumulator hasn't seen yet. Decoupling the two fixes the wrong midpoint.
-  const { before: baselineBefore, final: finalInheritedProps } = computeForwardBaselines(
-    matching,
-    opts.splitTime,
+const tweensOn = (script: string, selector: string) =>
+  (parseGsapScriptAcornForWrite(script)?.located ?? []).filter(
+    (l) => l.animation.targetSelector === selector,
   );
 
-  // Reverse iteration: updateAnimationSelectorInScript mutates selectors which
-  // can shift count-based ID suffixes for later animations.
-  const ctx = { splitTime: opts.splitTime, originalSelector, newSelector, newElementStart };
-  for (let i = matching.length - 1; i >= 0; i--) {
-    const anim = matching[i];
-    if (!anim) continue;
-    result = applyTweenSplit(result, anim, baselineBefore[i] ?? {}, ctx, skippedSelectors);
-  }
-
-  if (Object.keys(finalInheritedProps).length > 0) {
-    result = insertInheritedStateSetInScript(
-      result,
-      newSelector,
-      newElementStart,
-      finalInheritedProps,
-    );
-  }
-
-  return { script: result, skippedSelectors };
+/** The right half replays its clip's timeline exactly: every tween is copied to it with the same timing, which plays
+ *  hidden outside its window, and the left half keeps its own. A copy runs no callbacks, so each runs once. */
+function splitSelectorTweens(
+  script: string,
+  originalSelector: string,
+  newSelector: string,
+  skippedSelectors: string[],
+): string {
+  const before = tweensOn(script, newSelector).length;
+  const result = copyAnimationsInScript(script, originalSelector, newSelector, 0, {
+    callbacks: false,
+  });
+  const tweens = tweensOn(script, originalSelector);
+  if (tweensOn(result, newSelector).length - before < tweens.length)
+    skippedSelectors.push(`${originalSelector} (a tween that could not be copied)`);
+  if (tweens.some(({ call }) => call.varsArg?.properties?.some(isCallback)))
+    skippedSelectors.push(`${originalSelector} (a copy leaves out its callbacks)`);
+  return result;
 }
 
 // ── Unroll dynamic animations ────────────────────────────────────────────────

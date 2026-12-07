@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * Browser-binary resolution tests for `findBrowser()`.
  *
@@ -7,10 +6,9 @@
  * suite guards against:
  *
  *   1. `chrome-headless-shell` is installed in the puppeteer cache (the
- *      directory the engine itself reads), but the CLI used to only scan its
- *      own `~/.cache/hyperframes/chrome` cache — leaving the engine without a
- *      headless-shell binary and silently disabling the BeginFrame capture
- *      path.
+ *      directory the engine itself reads), and the CLI must find it there, not
+ *      only in its own `~/.cache/hyperframes/chrome`, or the BeginFrame capture
+ *      path is silently disabled.
  *   2. The CLI falls back to system Chrome (`/usr/bin/google-chrome`) on
  *      Linux, which still launches successfully but has dropped
  *      `HeadlessExperimental.enable` — again disabling the BeginFrame path

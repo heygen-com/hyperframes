@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "@hyperframes/engine";
 import { encodePng } from "@hyperframes/engine/alpha-blit";

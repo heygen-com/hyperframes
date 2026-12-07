@@ -1,6 +1,6 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
@@ -8,6 +8,7 @@ import {
   copyOver,
   copyRealTree,
   folderIn,
+  isOwnFile,
   makeFile,
   writeOver,
   writeProjectFile,
@@ -20,6 +21,8 @@ import {
   captionY,
   facesIn,
   looksOf,
+  STYLE_FONTS,
+  styleFaces,
 } from "./captions.js";
 import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
@@ -184,7 +187,7 @@ async function composed(
       effect.meta,
       params,
       join(folder, MATTE),
-      existsSync(cutoutAt(work, p)),
+      hasCutout(work, p),
       round(p.end - p.start),
       clip.height / clip.width,
     );
@@ -213,6 +216,17 @@ async function composed(
   return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
 }
 
+async function styleFacesIn(at: string, work: Work): Promise<string> {
+  const style = await work.style();
+  if (!style) return "";
+  const brand = new Set(work.brand?.fonts.map((face) => face.family));
+  const { css, files } = styleFaces(style, await work.styles(), brand);
+  const from = join(work.state.library, "styles", "captions", "fonts");
+  for (const file of files)
+    await copyOver(join(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
+  return css;
+}
+
 export interface Live {
   p: Placed;
   live: boolean;
@@ -225,6 +239,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
   const edited = await editedPage(work, p);
   const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at, edited));
+  const ownFaces = await styleFacesIn(at, work);
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
@@ -232,7 +247,7 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
     withRules(
       withBrandFaces(
         await readFile(join(at, "index.html"), "utf8"),
-        work.brand ? brandFaces(work.brand) : "",
+        [work.brand ? brandFaces(work.brand) : "", ownFaces].filter(Boolean).join("\n"),
       ),
       keptLayout(work).styled[p.id] ?? [],
     ),
@@ -533,4 +548,4 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
   );
 }
 
-export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));
+export const hasCutout = (work: Work, p: Placed): boolean => isOwnFile(cutoutAt(work, p));

@@ -37,6 +37,7 @@ import {
   placeStep,
   planned,
 } from "./steps.js";
+import { originKept } from "./passedPages.js";
 import type { Work } from "./work.js";
 
 const PASSED = "its fit passed on it";
@@ -339,7 +340,7 @@ async function runSteps(
         message: "Final check: nothing off the frame or over the face",
       });
       await work
-        .timed("gate", () => lastGate(work))
+        .timed("gate", () => originKept(work, () => lastGate(work)))
         .catch(async (err: unknown) => {
           unlessFatal(err);
           await work.noted({ job: "no gate", fault: reasonOf(err) });

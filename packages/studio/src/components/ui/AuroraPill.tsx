@@ -307,7 +307,7 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
   }, [disabled]);
 
   return (
-    <button ref={setRef} type={type} className={cn("hf-trim", className)} {...rest}>
+    <button ref={setRef} type={type} className={cn("hf-trim hf-aurora", className)} {...rest}>
       <span className="hf-trim-label">
         {children}
         {shine && (

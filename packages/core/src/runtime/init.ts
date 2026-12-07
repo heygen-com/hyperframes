@@ -6892,7 +6892,7 @@ export function initSandboxRuntimeModular(): void {
   // a not-yet-initialized helper (the 'before initialization' TDZ this fixes).
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
-  setProxyPlayingReader(() => clock.isPlaying());
+  setProxyPlayingReader(playingOrHeldForData);
   registerRuntimeCleanup(() => setProxyPlayingReader(() => false));
   state.controlBridgeHandler = installRuntimeControlBridge({
     onPlay: (playSeq) => {

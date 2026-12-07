@@ -947,8 +947,24 @@ describe("resolveProxy on a source that changes", () => {
   });
 
   // fails without the fix: a job's claim lasted until a caller took its path, so with no taker it lasted forever.
+  // The 0 ms wait runs out only once the twin's job is held at its index write, so the job is always mid-way.
+  const held = { armed: false, reached: () => {}, release: () => {}, timers: { mockRestore() {} } };
+  const waitOnlyOnceHeld = () => {
+    held.armed = true;
+    const reached = new Promise<void>((done) => (held.reached = done));
+    const real = setTimeout;
+    held.timers = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn, ms, ...args) =>
+        real(
+          ms === 0 ? () => void reached.then(() => fn(...args)) : fn,
+          ms,
+          ...args,
+        )) as typeof setTimeout);
+    return { waitMs: 0 };
+  };
   for (const [ending, setUp] of [
-    ["its caller stopped waiting", async () => ({ waitMs: 0 })],
+    ["its caller stopped waiting", async () => waitOnlyOnceHeld()],
     [
       "it failed after finding the copy",
       async (fastIndex: string) => (mkdirSync(join(fastIndex, "x"), { recursive: true }), {}),
@@ -956,7 +972,16 @@ describe("resolveProxy on a source that changes", () => {
   ] as const) {
     it(`a job's claims end with the job when ${ending}`, async () => {
       try {
-        const env = await loadSweeping(() => ({}));
+        const env = await loadSweeping((real) => ({
+          chmod: async (path, mode) => {
+            if (held.armed && String(path).includes(".fast-")) {
+              const released = new Promise<void>((done) => (held.release = done));
+              held.reached();
+              await released;
+            }
+            return real.chmod(path, mode);
+          },
+        }));
         const projectDir = tmpProject();
         const [made, twin] = [join(projectDir, "made.mov"), join(projectDir, "twin.mov")];
         writeFileSync(made, "same-bytes");
@@ -976,6 +1001,8 @@ describe("resolveProxy on a source that changes", () => {
           () => "served",
           () => "failed",
         );
+        held.armed = false;
+        held.release();
         await vi.waitFor(() => expect(existsSync(fastIndex) || settled === "failed").toBe(true));
         await flush();
         pastHandOutHolds();
@@ -985,6 +1012,7 @@ describe("resolveProxy on a source that changes", () => {
         expect(settled).toBe("failed");
         expect(existsSync(copy)).toBe(false);
       } finally {
+        held.timers.mockRestore();
         unmockSweeping();
       }
     });
