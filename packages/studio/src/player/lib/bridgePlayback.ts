@@ -3,6 +3,8 @@
 // because a runtime posts its first `timeline` while it boots.
 import type { PlaybackAdapter } from "./playbackTypes";
 import { inspectStudioRuntimeMessage, postRuntimeControlMessage } from "./runtimeProtocol";
+import { previewFrameOpaque } from "./previewChannel";
+import { STUDIO_PREVIEW_ERROR_MESSAGE } from "@hyperframes/core/studio-preview-mark";
 
 interface PlaybackMirror {
   iframe: HTMLIFrameElement;
@@ -14,7 +16,19 @@ interface PlaybackMirror {
   seekUntil: number;
   /** The composition's declared size from the runtime's `stage-size` post. */
   stageSize: { width: number; height: number } | null;
+  /** The paused time the runtime last said it shows. */
+  shown: number | null;
+  playSeq: number;
+  stopping: boolean;
+  timelinePosted: boolean;
+  loaded: boolean;
+  furthestStep: number;
+  firstErrorFrom: string | null;
 }
+
+// The words Studio reads from the flags of a page it can open (`shadowPagePhase`); "player" ends start-up.
+const PAGE_STEPS = ["scripts-waiting", "no-player", "startup-error", "player"] as const;
+const ERROR_ORIGINS = new Set(["runtime", "project", "studio", "unknown"]);
 
 const SEEK_CONFIRM_MS = 500;
 // A post without fps metadata is matched within half a frame of the lowest frame rate a film may use.
@@ -36,6 +50,13 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       seekTo: null,
       seekUntil: 0,
       stageSize: null,
+      shown: null,
+      playSeq: 0,
+      stopping: false,
+      timelinePosted: false,
+      loaded: false,
+      furthestStep: -1,
+      firstErrorFrom: null,
     };
     mirrors.set(frame, mirror);
   }
@@ -45,7 +66,8 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
 
 /** Starts mirroring a preview frame Studio built; call it before the frame loads. */
 export function watchPreviewFrame(iframe: HTMLIFrameElement): void {
-  mirrorOf(iframe);
+  const mirror = mirrorOf(iframe);
+  if (mirror) iframe.addEventListener("load", () => void (mirror.loaded = true), { once: true });
 }
 
 /** The composition size a registered frame's runtime last posted. */
@@ -56,10 +78,55 @@ export function previewStageSize(
   return (frame && mirrors.get(frame)?.stageSize) ?? null;
 }
 
-/** The origins a post from this frame can carry, given its sandbox and what it loads. */
+/** Null once its player is up. */
+export function previewPageStep(
+  iframe: HTMLIFrameElement,
+): Exclude<(typeof PAGE_STEPS)[number], "player"> | "runtime-not-run" | "page-loading" | null {
+  const frame = iframe.contentWindow;
+  const mirror = frame ? mirrors.get(frame) : undefined;
+  if (!mirror || mirror.furthestStep < 0)
+    return mirror?.loaded ? "runtime-not-run" : "page-loading";
+  const step = PAGE_STEPS[mirror.furthestStep]!;
+  return step === "player" ? null : step;
+}
+
+export function previewFirstErrorFrom(iframe: HTMLIFrameElement): string | null {
+  const frame = iframe.contentWindow;
+  return (frame && mirrors.get(frame)?.firstErrorFrom) ?? null;
+}
+
+function reachStep(mirror: PlaybackMirror, step: (typeof PAGE_STEPS)[number]) {
+  mirror.furthestStep = Math.max(mirror.furthestStep, PAGE_STEPS.indexOf(step));
+}
+
+/** The runtime answered with its timeline but never a size: its root measures 0x0 or isn't laid out. */
+export function previewRootHasNoSize(iframe: HTMLIFrameElement): boolean {
+  const frame = iframe.contentWindow;
+  const mirror = frame ? mirrors.get(frame) : undefined;
+  return !!mirror?.timelinePosted && !mirror.stageSize;
+}
+
+/** Resolves once the frame's runtime has posted its size, or after `maxMs` without one. */
+export function whenPreviewStageSized(iframe: HTMLIFrameElement, maxMs: number): Promise<void> {
+  const until = performance.now() + maxMs;
+  return new Promise((resolve) => {
+    const check = () => {
+      if (previewStageSize(iframe) || performance.now() >= until) resolve();
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+}
+
+/** The origins a post from this frame can carry; a page its server sandboxed posts as `null` without the attribute. */
 export function frameOrigins(iframe: HTMLIFrameElement): string[] {
   const sandbox = iframe.getAttribute("sandbox")?.toLowerCase().split(/\s+/);
   if (sandbox && !sandbox.includes("allow-same-origin")) return ["null"];
+  const loaded = loadedOrigins(iframe);
+  return previewFrameOpaque(iframe) && !loaded.includes("null") ? [...loaded, "null"] : loaded;
+}
+
+function loadedOrigins(iframe: HTMLIFrameElement): string[] {
   const src = iframe.getAttribute("src");
   if (iframe.hasAttribute("srcdoc") || !src) return [window.location.origin];
   try {
@@ -93,12 +160,26 @@ function runtimePost(
   return { message, fps: inspection.status === "supported" ? inspection.fps : null };
 }
 
+function tellStopped(mirror: PlaybackMirror) {
+  if (!mirror.stopping) return;
+  mirror.stopping = false;
+  for (const listener of stoppedListeners) listener(mirror.iframe);
+}
+
+const NO_PLAY_SINCE_LOAD = 0;
+
+function fromAnEarlierPlay(mirror: PlaybackMirror, playSeq: unknown): boolean {
+  return typeof playSeq === "number" && playSeq !== NO_PLAY_SINCE_LOAD && playSeq < mirror.playSeq;
+}
+
 function mirrorState(
   mirror: PlaybackMirror,
   currentTime: number,
   playing: boolean,
   fps: number | null,
+  playSeq?: unknown,
 ) {
+  if (fromAnEarlierPlay(mirror, playSeq)) return;
   // A state posted before the runtime handled our seek would put the playhead back.
   const { seekTo } = mirror;
   const waiting = seekTo !== null && performance.now() < mirror.seekUntil;
@@ -106,23 +187,62 @@ function mirrorState(
   mirror.seekTo = null;
   mirror.time = currentTime;
   mirror.playing = playing;
+  if (playing) return;
+  tellStopped(mirror);
+  if (mirror.shown === currentTime) return;
+  mirror.shown = currentTime;
+  for (const listener of shownListeners) listener(mirror.iframe);
+}
+
+const shownListeners = new Set<(iframe: HTMLIFrameElement) => void>();
+const stoppedListeners = new Set<(iframe: HTMLIFrameElement) => void>();
+
+export function onFrameStopped(listener: (iframe: HTMLIFrameElement) => void): () => void {
+  stoppedListeners.add(listener);
+  return () => void stoppedListeners.delete(listener);
+}
+
+/** Calls `listener` with a registered frame each time its runtime says it shows a new paused time: a seek applied. */
+export function onFrameShowsTime(listener: (iframe: HTMLIFrameElement) => void): () => void {
+  shownListeners.add(listener);
+  return () => void shownListeners.delete(listener);
 }
 
 function mirrorPost(mirror: PlaybackMirror, message: Record<string, unknown>, fps: number | null) {
   if (message.type === "timeline" && finiteAtLeastZero(message.durationSeconds)) {
     mirror.duration = message.durationSeconds;
+    mirror.timelinePosted = true;
   } else if (message.type === "state" && finiteAtLeastZero(message.currentTime)) {
-    mirrorState(mirror, message.currentTime, message.isPlaying === true, fps);
+    mirrorState(mirror, message.currentTime, message.isPlaying === true, fps, message.playSeq);
   } else if (message.type === "stage-size") {
-    const { width, height } = message;
+    const measured = message.measuredSize as Record<string, unknown> | undefined;
+    const { width, height } = measured ?? message;
     if (finitePositive(width) && finitePositive(height)) mirror.stageSize = { width, height };
-  }
+  } else mirrorStartup(mirror, message);
 }
 
-function mirrorRuntimePlayback(event: MessageEvent): void {
-  // Only a frame Studio built, posting from an origin that frame can have.
+function mirrorStartup(mirror: PlaybackMirror, message: Record<string, unknown>) {
+  if (message.type === "page-step") reachStep(mirror, message.step as (typeof PAGE_STEPS)[number]);
+  else if (message.type === "ready") reachStep(mirror, "player");
+  else if (
+    message.type === STUDIO_PREVIEW_ERROR_MESSAGE &&
+    ERROR_ORIGINS.has(message.origin as string)
+  )
+    mirror.firstErrorFrom ??= message.origin as string;
+}
+
+function studioPreviewMirror(event: MessageEvent): PlaybackMirror | undefined {
   const mirror = event.source ? mirrors.get(event.source) : undefined;
-  if (!mirror || !frameOrigins(mirror.iframe).includes(event.origin)) return;
+  return mirror && frameOrigins(mirror.iframe).includes(event.origin) ? mirror : undefined;
+}
+
+/** Whether `event` came from a preview frame Studio built, a sealed one's opaque origin included. */
+export const fromStudioPreview = (event: MessageEvent): boolean =>
+  studioPreviewMirror(event) !== undefined;
+
+function mirrorRuntimePlayback(event: MessageEvent): void {
+  const mirror = studioPreviewMirror(event);
+  if (!mirror) return;
   const post = runtimePost(event.data);
   if (post) mirrorPost(mirror, post.message, post.fps);
 }
@@ -137,17 +257,19 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
     postRuntimeControlMessage(frame, action, payload);
   return {
     play: () => {
-      send("play");
-      mirror.playing = true;
+      send("play", { playSeq: ++mirror.playSeq });
+      Object.assign(mirror, { playing: true, stopping: false });
     },
     pause: () => {
       send("pause");
-      mirror.playing = false;
+      Object.assign(mirror, { playing: false, stopping: mirror.stopping || mirror.playing });
     },
-    // The bridge's seek takes no keepPlaying or settled option yet.
-    seek: (time) => {
-      send("seek", { timeSeconds: time });
-      Object.assign(mirror, { time, seekTo: time, seekUntil: performance.now() + SEEK_CONFIRM_MS });
+    seek: (time, options) => {
+      const seekMode =
+        options?.settled === false ? "drag" : options?.settled === true ? "commit" : undefined;
+      send("seek", seekMode ? { timeSeconds: time, seekMode } : { timeSeconds: time });
+      const seekUntil = performance.now() + SEEK_CONFIRM_MS;
+      Object.assign(mirror, { time, seekTo: time, seekUntil, stopping: false });
     },
     getTime: () => mirror.time,
     getDuration: () => mirror.duration,

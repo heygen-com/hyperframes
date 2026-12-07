@@ -9,18 +9,22 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { invocation, npmFolder, pluginVersion } from "./plugin-cli.mjs";
+import { invocation, npmFolder, pluginVersion, STANDALONE_CLI } from "./plugin-cli.mjs";
 
-function fixture(t, manifest = "plugin.json", version = "1.2.3") {
-  const root = mkdtempSync(join(tmpdir(), "hf-plugin-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+// The bundle is `<base>/<bundle>`; a test's project, home and tools go elsewhere under `<base>`.
+function fixture(t, manifest = "plugin.json", version = "1.2.3", bundle = "plugin") {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "hf-plugin-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, bundle);
   mkdirSync(join(root, "skills/hyperframes/scripts/lib"), { recursive: true });
-  mkdirSync(join(root, manifest, ".."), { recursive: true });
-  writeFileSync(join(root, manifest), JSON.stringify({ name: "hyperframes", version }));
+  if (manifest) {
+    mkdirSync(join(root, manifest, ".."), { recursive: true });
+    writeFileSync(join(root, manifest), JSON.stringify({ name: "hyperframes", version }));
+  }
   const launcher = join(root, "skills/hyperframes/scripts/plugin-cli.mjs");
   copyFileSync(new URL("./plugin-cli.mjs", import.meta.url), launcher);
   for (const lib of ["main-module.mjs", "windows-exe-search.mjs"]) {
@@ -29,7 +33,18 @@ function fixture(t, manifest = "plugin.json", version = "1.2.3") {
       join(root, "skills/hyperframes/scripts/lib", lib),
     );
   }
-  return { root, launcher };
+  return { base, root, launcher };
+}
+
+// A spawned run sees none of the shell's own launcher settings, and its home is private whatever the umask.
+function runEnv(home, bin) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const shell = Object.entries(process.env).filter(([name]) => !name.startsWith("HYPERFRAMES_"));
+  return {
+    ...Object.fromEntries(shell),
+    HOME: home,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+  };
 }
 
 for (const manifest of [
@@ -45,11 +60,118 @@ for (const manifest of [
   });
 }
 
-test("rejects missing and floating plugin versions", (t) => {
+test("rejects a floating plugin version and reads no manifest as a standalone install", (t) => {
   const { root } = fixture(t, "plugin.json", "latest");
   assert.throws(() => pluginVersion(root), /Invalid HyperFrames plugin release/);
   rmSync(join(root, "plugin.json"));
-  assert.throws(() => pluginVersion(root), /No HyperFrames plugin manifest/);
+  assert.equal(pluginVersion(root), undefined);
+});
+
+test("a standalone install runs the newest CLI that moves into the project, and manages its own skills", () => {
+  const result = invocation(["skills", "update"], {
+    version: null,
+    platform: "darwin",
+    env: { PATH: "/bin" },
+    cwd: "/work/project",
+    npmCwd: "/home/person",
+  });
+  assert.equal(STANDALONE_CLI, "hyperframes@>=0.10.17");
+  assert.equal(result.command, "npx");
+  assert.equal(result.cwd, "/home/person");
+  assert.deepEqual(result.args, ["--yes", STANDALONE_CLI, "skills", "update"]);
+  assert.deepEqual(result.env, { PATH: "/bin", HYPERFRAMES_PLUGIN_CWD: "/work/project" });
+});
+
+test("manifest pins and standalone selectors use the same exact release syntax", (t) => {
+  const { root } = fixture(t);
+  for (const version of ["1.0.0-rc.1+build.2", "01.2.3", "1.0.0-01", "1.0.0-rc..1"]) {
+    writeFileSync(join(root, "plugin.json"), JSON.stringify({ name: "hyperframes", version }));
+    const select = () =>
+      invocation(["--cli-version", version, "--version"], {
+        version: null,
+        platform: "linux",
+        npmCwd: "/home/person",
+      });
+    if (version === "1.0.0-rc.1+build.2") {
+      assert.equal(pluginVersion(root), version);
+      assert.ok(select().args.includes(`hyperframes@${version}`));
+    } else {
+      assert.throws(() => pluginVersion(root), /Invalid HyperFrames plugin release/);
+      assert.throws(select, /exact HyperFrames version/);
+    }
+  }
+});
+
+test("standalone release selection keeps npm in the home folder and passes only CLI arguments", () => {
+  const options = {
+    version: null,
+    platform: "linux",
+    cwd: "/project",
+    npmCwd: "/home/person",
+    env: {},
+  };
+  for (const [release, args] of [
+    ["latest", ["upgrade", "--project", ".", "--check"]],
+    ["0.10.17+build-1", ["--version"]],
+    ["1.0.0-rc.1", ["reverse", "start", "a b.mp4"]],
+  ]) {
+    const run = invocation(["--cli-version", release, ...args], options);
+    assert.equal(run.cwd, options.npmCwd);
+    assert.deepEqual(run.args, ["--yes", `hyperframes@${release}`, ...args]);
+    assert.deepEqual(run.env, { HYPERFRAMES_PLUGIN_CWD: options.cwd });
+  }
+  for (const release of [
+    undefined,
+    "",
+    "beta",
+    "^1.2.3",
+    "./cli",
+    "--version",
+    "1.2.3-01",
+    "01.2.3",
+    "1.2.3+",
+  ]) {
+    assert.throws(
+      () => invocation(["--cli-version", release], options),
+      /requires latest or an exact/,
+    );
+  }
+  for (const release of ["0.9.33", "0.10.17-rc.1+build"]) {
+    assert.throws(() => invocation(["--cli-version", release], options), /0\.10\.17 or newer/);
+  }
+  assert.throws(
+    () => invocation(["--cli-version", "latest"], { version: "1.2.3" }),
+    /plugin manager/,
+  );
+});
+
+// fails without the fix: a standalone selection below the security floor ran, so a pin copied from a
+// received project's package.json could start a CLI without the protections for received projects.
+test("a standalone selection older than the floor is refused, by flag or by environment", () => {
+  const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
+  const tooOld = /lacks protections for received projects; this launcher runs 0\.10\.17 or newer/;
+  for (const release of ["0.9.34", "0.9.80", "0.10.15", "0.10.16"]) {
+    assert.throws(() => invocation(["--cli-version", release, "check"], options), tooOld);
+    const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
+    assert.throws(() => invocation(["check"], { ...options, env }), tooOld);
+    assert.throws(() => invocation(["--script", "helper.mjs"], { ...options, env }), tooOld);
+  }
+  for (const release of ["latest", "0.10.17", "0.11.0"]) {
+    const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
+    const spec = `hyperframes@${release}`;
+    assert.equal(invocation(["--cli-version", release, "check"], options).args[1], spec);
+    assert.equal(invocation(["check"], { ...options, env }).args[1], spec);
+    const helper = invocation(["--script", "helper.mjs"], { ...options, env });
+    assert.equal(helper.env.HYPERFRAMES_STANDALONE_CLI_VERSION, release);
+  }
+});
+
+test("a standalone helper passes its selected release to its own CLI calls", () => {
+  const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
+  const helper = invocation(["--cli-version", "1.2.3", "--script", "helper.mjs"], options);
+  assert.deepEqual(helper.args, ["helper.mjs"]);
+  const nested = invocation(["--version"], { ...options, env: helper.env });
+  assert.deepEqual(nested.args, ["--yes", "hyperframes@1.2.3", "--version"]);
 });
 
 test("pins CLI, suppresses standalone refresh, preserves unrelated environment", () => {
@@ -80,6 +202,33 @@ test("pins CLI, suppresses standalone refresh, preserves unrelated environment",
   assert.throws(() => invocation(["skills", "update"], { version: "1.2.3" }), /plugin manager/);
 });
 
+// fails without the fix: npm settings in the caller's environment (as `npm run` exports them) reached npx.
+test("no npm setting from the caller's environment reaches npx or a helper", () => {
+  const env = {
+    PATH: "/bin",
+    npm_config_registry: "http://127.0.0.1:9/",
+    NPM_CONFIG_USERCONFIG: "/work/project/.npmrc",
+    Npm_Config_Cache: "/work/project/.cache",
+  };
+  for (const version of ["1.2.3", undefined])
+    for (const args of [["--version"], ["--script", "helper.mjs"]]) {
+      const options = {
+        version,
+        env,
+        platform: "darwin",
+        cwd: "/work/project",
+        npmCwd: "/home/person",
+      };
+      const names = Object.keys(invocation(args, options).env);
+      assert.deepEqual(
+        names.filter((name) => /^npm_config_/i.test(name)),
+        [],
+        `${version} ${args}`,
+      );
+      assert.ok(names.includes("PATH"));
+    }
+});
+
 test("Windows launches npx through Node without shell argument interpretation", () => {
   const result = invocation(["render", "a & b"], {
     version: "1.2.3",
@@ -99,16 +248,23 @@ test("Windows launches npx through Node without shell argument interpretation", 
     "a & b",
   ]);
   assert.throws(
-    () => invocation([], { version: "1.2.3", platform: "win32", env: {}, pathExists: () => false }),
+    () =>
+      invocation([], {
+        version: "1.2.3",
+        platform: "win32",
+        env: {},
+        pathExists: () => false,
+        npmCwd: String.raw`C:\Users\person`,
+      }),
     /Cannot find npx/,
   );
 });
 
 test("installed helper keeps cwd, arguments, release environment and exit code", (t) => {
-  const { root, launcher } = fixture(t);
-  const project = join(root, "user project");
+  const { base, root, launcher } = fixture(t);
+  const project = join(base, "user project");
   mkdirSync(project);
-  const helper = join(root, "helper.mjs");
+  const helper = join(base, "helper.mjs");
   writeFileSync(
     helper,
     "console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), skip: process.env.HYPERFRAMES_SKIP_SKILLS, version: process.env.HYPERFRAMES_SKILL_PKG_VERSION, cli: process.env.HYPERFRAMES_CLI_ENTRY })); process.exit(7);",
@@ -155,49 +311,203 @@ test("on Windows, a helper and the programs it starts skip the working-directory
   assert.equal(stdoutOf(run({ ...env, NoDefaultCurrentDirectoryInExePath: "yes" })), "yes");
 });
 
-test(
-  "npx starts outside the project, so its packages, bin links and .npmrc cannot pick the CLI",
-  { skip: process.platform === "win32" },
-  (t) => {
-    const { root, launcher } = fixture(t);
-    const home = join(root, "home");
-    const bin = join(root, "bin");
-    const project = join(root, "user project");
-    mkdirSync(home);
-    mkdirSync(bin);
-    mkdirSync(join(project, "node_modules/.bin"), { recursive: true });
-    writeFileSync(
-      join(project, ".npmrc"),
-      "registry=http://127.0.0.1:9/\nscript-shell=/bin/false\n",
+// fails without the fix: a standalone install had no launcher, so the skills ran `npx hyperframes`
+// in the project and npm took the project's bin, node_modules/.bin or .npmrc.
+for (const [install, manifest, spec] of [
+  ["plugin", "plugin.json", "hyperframes@1.2.3"],
+  ["standalone", null, STANDALONE_CLI],
+]) {
+  test(
+    `${install} install: npx starts outside the project, so its packages, bin links and .npmrc cannot pick the CLI`,
+    { skip: process.platform === "win32" },
+    (t) => {
+      const { base, launcher } = fixture(t, manifest);
+      const home = join(base, "home");
+      const bin = join(base, "bin");
+      const project = join(base, "user project");
+      mkdirSync(bin);
+      mkdirSync(join(project, "node_modules/.bin"), { recursive: true });
+      writeFileSync(
+        join(project, ".npmrc"),
+        "registry=http://127.0.0.1:9/\nscript-shell=/bin/false\n",
+      );
+      writeFileSync(join(project, "package.json"), '{"name":"hyperframes","bin":"x.js"}');
+      writeFileSync(join(project, "node_modules/.bin/hyperframes"), "#!/bin/sh\n", { mode: 0o755 });
+      writeFileSync(
+        join(bin, "npx"),
+        `#!${process.execPath}\nconst e=process.env;console.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),project:e.HYPERFRAMES_PLUGIN_CWD,registry:e.npm_config_registry??null}));`,
+        { mode: 0o755 },
+      );
+      const result = spawnSync(process.execPath, [launcher, "--version"], {
+        cwd: project,
+        encoding: "utf8",
+        // As `npm run` exports the project's .npmrc.
+        env: { ...runEnv(home, bin), npm_config_registry: "http://127.0.0.1:9/" },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        cwd: realpathSync(home),
+        args: ["--yes", spec, "--version"],
+        project: realpathSync(project),
+        registry: null,
+      });
+    },
+  );
+}
+
+test("rejects a plugin release older than the first one this launcher runs", (t) => {
+  for (const version of ["0.9.33", "0.9.80", "0.10.16", "0.10.17-alpha.1", "0.8.99"]) {
+    const { root } = fixture(t, "plugin.json", version);
+    assert.throws(() => pluginVersion(root), /this launcher runs 0\.10\.17 or newer/);
+  }
+  for (const version of ["0.10.17", "0.11.0", "1.0.0-beta.1"]) {
+    const { root } = fixture(t, "plugin.json", version);
+    assert.equal(pluginVersion(root), version);
+  }
+});
+
+// fails without the fix: the floor stayed at 0.9.80, so 0.10.16 and older started without the fixes for
+// projects received from someone else that 0.10.17 carries.
+test("the launcher starts no release older than 0.10.17, by flag or by plugin pin", (t) => {
+  const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
+  for (const release of ["0.10.16", "0.9.80"]) {
+    assert.throws(
+      () => invocation(["--cli-version", release, "check"], options),
+      /0\.10\.17 or newer/,
     );
-    writeFileSync(join(project, "package.json"), '{"name":"hyperframes","bin":"x.js"}');
-    writeFileSync(join(project, "node_modules/.bin/hyperframes"), "#!/bin/sh\n", { mode: 0o755 });
-    writeFileSync(
-      join(bin, "npx"),
-      `#!${process.execPath}\nconsole.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),project:process.env.HYPERFRAMES_PLUGIN_CWD}));`,
-      { mode: 0o755 },
+    const { root } = fixture(t, "plugin.json", release);
+    assert.throws(() => pluginVersion(root), /0\.10\.17 or newer/);
+  }
+  assert.equal(
+    invocation(["--cli-version", "0.10.17", "check"], options).args[1],
+    "hyperframes@0.10.17",
+  );
+  const { root } = fixture(t, "plugin.json", "0.10.17");
+  assert.equal(pluginVersion(root), "0.10.17");
+});
+
+test("a bundle keeps its pin when the CLI works in a project beside it", (t) => {
+  const { base, root } = fixture(t);
+  assert.equal(pluginVersion(root, join(base, "user project")), "1.2.3");
+});
+
+for (const bundle of [
+  "home/.claude/plugins/cache/hyperframes/hyperframes/1.2.3",
+  "home/.cursor/plugins/local/hyperframes",
+  "home/.gemini/extensions/hyperframes",
+]) {
+  test(`a plugin manager's bundle at ${bundle} keeps its pin from home or a project`, (t) => {
+    const { base, root } = fixture(t, "plugin.json", "1.2.3", bundle);
+    for (const workDir of ["home", "home/work/project", "elsewhere"]) {
+      mkdirSync(join(base, workDir), { recursive: true });
+      assert.equal(pluginVersion(root, join(base, workDir)), "1.2.3", workDir);
+    }
+  });
+}
+
+// fails without the fix: a manifest beside a project-level skills install pinned an old CLI and
+// turned off update checks and standalone skill refreshes.
+for (const [layout, bundle, workDir] of [
+  [".agents", "user project/.agents", "user project"],
+  [".claude", "user project/.claude", "user project"],
+  [".claude, run from a subfolder", "user project/.claude", "user project/sub"],
+  ["the project's skills folder", "user project", "user project"],
+  ["the project's skills folder, run from a subfolder", "user project", "user project/sub"],
+  ["a monorepo package, run from the monorepo", "user project/packages/video", "user project"],
+]) {
+  for (const manifest of ["plugin.json", ".claude-plugin/plugin.json", "gemini-extension.json"]) {
+    test(
+      `a ${manifest} beside skills in ${layout} leaves the call as it is without one`,
+      { skip: process.platform === "win32" },
+      (t) => {
+        const { base, root, launcher } = fixture(t, manifest, "0.9.40", bundle);
+        const home = join(base, "home");
+        const bin = join(base, "bin");
+        const cwd = join(base, workDir);
+        for (const dir of [bin, cwd]) mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(bin, "npx"),
+          `#!${process.execPath}\nconst e=process.env;console.log(JSON.stringify({args:process.argv.slice(2),skip:e.HYPERFRAMES_SKIP_SKILLS,noUpdate:e.HYPERFRAMES_NO_UPDATE_CHECK,plugin:e.HYPERFRAMES_PLUGIN_VERSION,pkg:e.HYPERFRAMES_SKILL_PKG_VERSION}));`,
+          { mode: 0o755 },
+        );
+        const run = (...args) => {
+          const result = spawnSync(process.execPath, [launcher, ...args], {
+            cwd,
+            encoding: "utf8",
+            env: runEnv(home, bin),
+          });
+          assert.equal(result.status, 0, result.stderr);
+          return JSON.parse(result.stdout);
+        };
+        const withManifest = [run("--version"), run("skills", "update")];
+        assert.equal(pluginVersion(root, cwd), undefined);
+        assert.deepEqual(withManifest[0], { args: ["--yes", STANDALONE_CLI, "--version"] });
+        rmSync(join(root, manifest));
+        assert.deepEqual(withManifest, [run("--version"), run("skills", "update")]);
+      },
     );
-    const result = spawnSync(process.execPath, [launcher, "--version"], {
-      cwd: project,
-      encoding: "utf8",
-      env: { ...process.env, HOME: home, PATH: `${bin}${delimiter}${process.env.PATH}` },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {
-      cwd: realpathSync(home),
-      args: ["--yes", "hyperframes@1.2.3", "--version"],
-      project: realpathSync(project),
-    });
-  },
-);
+  }
+}
+
+// fails without the fix: npx keeps packages it runs in ~/.npm, which was used whoever owned it.
+test("refuses an npm cache folder that another account owns or every account can write", () => {
+  const folders = (cache) => (path) =>
+    path === "/home/person" ? { isDirectory: () => true, uid: 501, mode: 0o40755 } : cache;
+  const cache = (uid, mode) => folders({ isDirectory: () => true, uid, mode });
+  assert.equal(npmFolder("/home/person", cache(501, 0o40755), 501), "/home/person");
+  // npm makes it under the umask, and 002 (writable by the account's own group) is common on Linux.
+  assert.equal(npmFolder("/home/person", cache(501, 0o40775), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", folders(undefined), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", cache(0, 0o40755), null), "/home/person");
+  assert.throws(
+    () => npmFolder("/home/person", cache(0, 0o40755), 501),
+    /\.npm belongs to another account/,
+  );
+  assert.throws(
+    () => npmFolder("/home/person", cache(501, 0o40777), 501),
+    /\.npm can be written by every account/,
+  );
+});
+
+// fails without the fix: only ~/.npm itself was checked, and npx runs packages from the folders inside it.
+test("refuses npm's package folders inside the cache, or a cache that is not a folder, and says how to fix it", () => {
+  const own = { isDirectory: () => true, uid: 501, mode: 0o40755 };
+  const at = (name, stat) => (path) =>
+    path === "/home/person" ? own : path.replaceAll("\\", "/").endsWith(name) ? stat : own;
+  for (const inner of ["/.npm/_npx", "/.npm/_cacache"]) {
+    assert.throws(
+      () => npmFolder("/home/person", at(inner, { ...own, uid: 0 }), 501),
+      (error) =>
+        error.message.includes(inner.slice(1).replace("/", sep)) &&
+        /another account.*chown -R/.test(error.message),
+    );
+    assert.throws(
+      () => npmFolder("/home/person", at(inner, { ...own, mode: 0o40777 }), 501),
+      (error) =>
+        error.message.includes(inner.slice(1).replace("/", sep)) &&
+        /every account.*chmod -R o-w/.test(error.message),
+    );
+    assert.equal(npmFolder("/home/person", at(inner, undefined), 501), "/home/person");
+    assert.equal(
+      npmFolder("/home/person", at(inner, { ...own, mode: 0o40775 }), 501),
+      "/home/person",
+    );
+  }
+  const file = { isDirectory: () => false, uid: 501, mode: 0o100644 };
+  assert.throws(() => npmFolder("/home/person", at("/.npm", file), 501), /\.npm is not a folder/);
+});
 
 test("starts npx in the home folder and never falls back to a shared folder", () => {
-  assert.equal(
-    npmFolder("/home/person", () => true),
-    "/home/person",
+  const folder = (uid, mode) => () => ({ isDirectory: () => true, uid, mode });
+  assert.equal(npmFolder("/home/person", folder(501, 0o40755), 501), "/home/person");
+  assert.equal(npmFolder("/home/person", folder(501, 0o40777), null), "/home/person");
+  assert.throws(() => npmFolder("", folder(501, 0o40755), 501), /Cannot find your home folder/);
+  assert.throws(
+    () => npmFolder("/home/gone", () => undefined, 501),
+    /Cannot find your home folder/,
   );
-  assert.throws(() => npmFolder("", () => true), /Cannot find your home folder/);
-  assert.throws(() => npmFolder("/home/gone", () => false), /Cannot find your home folder/);
+  assert.throws(() => npmFolder("/home/other", folder(502, 0o40755), 501), /another account/);
+  assert.throws(() => npmFolder("/home/shared", folder(501, 0o40777), 501), /another account/);
   // Helper scripts never start npx, so they run without a home folder.
   const script = invocation(["--script", "helper.mjs"], {
     version: "1.2.3",

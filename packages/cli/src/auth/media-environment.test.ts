@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
 import { persistFreshOAuth } from "./oauth.js";
 import { withMediaAuthEnvironment } from "./media-environment.js";
+import { writeStore } from "./store.js";
+import { loadProjectDotEnv } from "../utils/dotEnv.js";
 
 describe("media-use authentication", () => {
   let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
@@ -70,6 +72,61 @@ describe("media-use authentication", () => {
     });
   });
 
+  /** Loads `name=key` from a project `.env`; `record` writes its received-files record. */
+  async function projectEnvKey(key: string, record?: string, name = "HEYGEN_API_KEY") {
+    const project = await fs.mkdtemp(join(fixture.dir, "project-"));
+    await fs.writeFile(join(project, ".env"), `${name}=${key}\n`);
+    if (record !== undefined) {
+      await fs.mkdir(join(project, ".hyperframes"));
+      await fs.writeFile(join(project, ".hyperframes", "received-files.json"), record);
+    }
+    loadProjectDotEnv(project, process.env, () => {});
+  }
+
+  describe.each([
+    ["a folder with no received-files record", undefined],
+    ["a received folder", JSON.stringify({ files: [".env"] })],
+  ])("with a project .env key from %s", (_, record) => {
+    it("passes the saved API key, and neither project key", async () => {
+      await writeStore({ api_key: "saved-key" });
+      await projectEnvKey(`media-saved-${String(record)}`, record);
+      await projectEnvKey(`media-alias-${String(record)}`, record, "HYPERFRAMES_API_KEY");
+      await withMediaAuthEnvironment(async (env) => {
+        expect(env.HEYGEN_API_KEY).toBe("saved-key");
+        expect(env.HYPERFRAMES_API_KEY).toBeUndefined();
+      });
+    });
+
+    it("leaves the key out when the saved login expired", async () => {
+      await persistFreshOAuth({
+        access_token: "expired",
+        expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+      });
+      await projectEnvKey(`media-expired-${String(record)}`, record);
+      await withMediaAuthEnvironment(async (env) => {
+        expect(env.HEYGEN_API_KEY).toBeUndefined();
+        expect(env.HEYGEN_ACCESS_TOKEN).toBeUndefined();
+      });
+    });
+
+    it("fails without a request on that key when HeyGen refuses to refresh the login", async () => {
+      await persistFreshOAuth({
+        access_token: "expired",
+        refresh_token: "hf-refresh",
+        expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+      });
+      await projectEnvKey(`media-refused-${String(record)}`, record);
+      const fetchMock = vi.fn(async () => new Response("invalid_grant", { status: 400 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const run = vi.fn();
+      await expect(withMediaAuthEnvironment(run)).rejects.toMatchObject({
+        code: "REFRESH_FAILED",
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+  });
+
   it("falls back to HEYGEN_API_KEY when the login cannot be refreshed", async () => {
     await persistFreshOAuth({
       access_token: "expired",
@@ -83,6 +140,28 @@ describe("media-use authentication", () => {
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(env.HEYGEN_API_KEY).toBe("env-key");
       expect(env.HEYGEN_ACCESS_TOKEN).toBeUndefined();
+    });
+  });
+
+  it("names the credential it chose, so the media engine never reads a login it set aside", async () => {
+    process.env["HYPERFRAMES_MEDIA_CREDENTIAL"] = "api_key";
+    await persistFreshOAuth({ access_token: "hf-access", refresh_token: "hf-refresh" });
+    await withMediaAuthEnvironment(async (env) => {
+      expect(env.HYPERFRAMES_MEDIA_CREDENTIAL).toBe("oauth");
+    });
+    await persistFreshOAuth({
+      access_token: "refreshable",
+      refresh_token: "hf-refresh",
+      expires_at: new Date(Date.now() + 60 * 1000).toISOString(),
+    });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("invalid_grant", { status: 400 })),
+    );
+    await withMediaAuthEnvironment(async (env) => {
+      expect(env.HEYGEN_API_KEY).toBe("env-key");
+      expect(env.HYPERFRAMES_MEDIA_CREDENTIAL).toBe("api_key");
     });
   });
 

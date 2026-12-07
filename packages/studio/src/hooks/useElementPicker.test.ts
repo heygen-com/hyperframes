@@ -5,13 +5,17 @@ import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useElementPicker } from "./useElementPicker";
-import { serveEditingRequests } from "../player/hooks/timelinePlayerTestHarness";
+import {
+  detachedFakeIframe,
+  serveEditingRequests,
+} from "../player/hooks/timelinePlayerTestHarness";
 
 // As the host leaves it on disk: hf-ids pinned, no element ids.
-const SAVED = ensureHfIds(`<!doctype html><html><body>
+const UNSTAMPED = `<!doctype html><html><body>
 <div data-composition-id="main" data-start="0" data-duration="10">
 <h1 class="clip" data-start="2" data-duration="3" data-track-index="0">Title</h1>
-</div></body></html>`);
+</div></body></html>`;
+const SAVED = ensureHfIds(UNSTAMPED);
 
 let root: Root | null = null;
 afterEach(() => {
@@ -354,6 +358,12 @@ describe("an edit to a picked element without an id", () => {
     );
   });
 
+  it("writes the edit into a file nothing has stamped yet, by the id the preview served", () => {
+    const { picker, synced } = mountPicker({ "index.html": UNSTAMPED });
+    act(() => picker().setStyle("color", "red"));
+    expect(synced[0]?.["index.html"]).toMatch(/<h1 [^>]*style="color: red"[^>]*>Title<\/h1>/);
+  });
+
   it("writes nothing when no saved file holds the element", () => {
     const { picker, synced } = mountPicker({ "index.html": "<div>other</div>" });
     act(() => picker().setStyle("color", "red"));
@@ -509,9 +519,8 @@ describe("a pick in a frame Studio cannot read", () => {
         throw new DOMException("blocked", "SecurityError");
       },
     });
-    const iframe = document.createElement("iframe");
+    const iframe = detachedFakeIframe(frame);
     iframe.setAttribute("sandbox", "allow-scripts");
-    Object.defineProperty(iframe, "contentWindow", { value: frame });
     Object.defineProperty(iframe, "contentDocument", { value: null });
     const close = serveEditingRequests(frame, answer);
     let api: ReturnType<typeof useElementPicker> | null = null;

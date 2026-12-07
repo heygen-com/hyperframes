@@ -23,7 +23,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -74,6 +73,7 @@ import {
   type PlanVideosJson,
 } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 const PLAN_V2_HASH_PREFIX = "hyperframes-plan-manifest-hash-v2\x00";
 // The engine's content-addressed extraction cache keeps this ownership marker
@@ -160,7 +160,10 @@ export interface PlanV2WithPublisherOptions {
   readonly remoteFiles?: BuildLocalExecutionPlanOptions["remoteFiles"];
   readonly chunksCarryAudio?: boolean;
   readonly deferAudio?: boolean;
-  readonly onPlanned?: (summary: { readonly strictVariablesChecked?: boolean }) => void;
+  readonly onPlanned?: (summary: {
+    readonly strictVariablesChecked?: boolean;
+    readonly outputDimensionsChecked?: boolean;
+  }) => void;
 }
 
 export interface PlanV2MaterializationResult {
@@ -520,7 +523,7 @@ function writeBlob(sourcePath: string, destinationPath: string): void {
     copyFileSync(sourcePath, temporaryPath);
     renameWithRetry(temporaryPath, destinationPath);
   } finally {
-    rmSync(temporaryDir, { recursive: true, force: true });
+    removeWorkDir(temporaryDir);
   }
 }
 
@@ -692,7 +695,7 @@ export function createPlanV2FromExecutionPlan(
     renameWithRetry(tempDir, planV2Dir);
     return resultFromManifest(planV2Dir, publication.manifest);
   } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true });
+    removeWorkDir(tempDir);
     throw error;
   }
 }
@@ -790,7 +793,10 @@ export async function planV2WithPublisher(
       sliceChunkAudio: true,
       deferAudio: options.deferAudio,
     });
-    options.onPlanned?.({ strictVariablesChecked: planned.strictVariablesChecked });
+    options.onPlanned?.({
+      strictVariablesChecked: planned.strictVariablesChecked,
+      outputDimensionsChecked: planned.outputDimensionsChecked,
+    });
     return await publishExecutionPlan(stagingRoot, publisher, { digests, log: config.logger });
   } catch (error) {
     try {
@@ -800,7 +806,7 @@ export async function planV2WithPublisher(
     }
     throw error;
   } finally {
-    rmSync(stagingRoot, { recursive: true, force: true });
+    removeWorkDir(stagingRoot, config.logger);
   }
 }
 
@@ -1097,7 +1103,7 @@ export function materializePlanV2Target(
     );
     renameWithRetry(tempDir, destinationDir);
   } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true });
+    removeWorkDir(tempDir);
     throw error;
   }
   return {

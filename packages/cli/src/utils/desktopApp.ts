@@ -2,12 +2,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, win32 } from "node:path";
-import { isHyperframesProject } from "@hyperframes/core";
-import { addCatchUpNote, markSeen, readSeen, seenPath } from "./appHistory.js";
+import { isHyperframesProject, terminalText } from "@hyperframes/core";
+import { addCatchUpNote, noteHandoff, seenPath } from "./appHistory.js";
 import { createProjectConfig } from "./projectConfig.js";
 import { isCI } from "./attendedTerminal.js";
 import { isAgentDriven } from "../telemetry/agent_runtime.js";
 import { readRecord, removeRecord, writeRecord } from "./projectRecords.js";
+import { shellArg } from "./shellArg.js";
+import { projectEnvDir } from "./dotEnv.js";
+import { detectLinuxDistro } from "../browser/linuxDeps.js";
 
 // The HyperFrames desktop app, then builds named in HYPERFRAMES_DESKTOP_BUNDLE_IDS / _APP_NAMES (comma-separated).
 const list = (name: string): string[] =>
@@ -24,9 +27,10 @@ const DEFAULT_APP = "the HyperFrames desktop app";
 const STUDIO_PAGE = "https://hyperframes.studio/studio";
 const DOWNLOADS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: `${STUDIO_PAGE}/download`,
-  linux: `${STUDIO_PAGE}/download?os=linux`,
   win32: `${STUDIO_PAGE}/download?os=windows`,
 };
+const debOnDebianFamilyElseAppImage = () =>
+  `${STUDIO_PAGE}/download?os=${detectLinuxDistro().family === "debian" ? "deb" : "linux"}`;
 
 export type DownloadSource = "cli" | "browser-editor";
 
@@ -38,7 +42,7 @@ export const desktopDownloadUrl = (
   platform = process.platform,
   src: DownloadSource = "cli",
 ): string | null => {
-  const url = DOWNLOADS[platform];
+  const url = platform === "linux" ? debOnDebianFamilyElseAppImage() : DOWNLOADS[platform];
   return url ? tagged(url, src) : null;
 };
 
@@ -77,10 +81,19 @@ export type DesktopOpenResult =
 const openWithBundle = (bundleId: string, dir: string): boolean =>
   spawnSync("open", ["-b", bundleId, dir], { stdio: "ignore" }).status === 0;
 
-/** Single-instance app: a running copy is forwarded the folder. Only a refused spawn counts as failed. */
+const withoutProjectEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !projectEnvDir(name)));
+
+/** Starts in home, not the caller's folder; a running copy gets the folder. Only a refused spawn counts as failed. */
 function launchApp(executable: string, dir: string): boolean {
   try {
-    const child = spawn(executable, [dir], { detached: true, stdio: "ignore", windowsHide: false });
+    const child = spawn(executable, [dir], {
+      cwd: homedir(),
+      env: withoutProjectEnv(),
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
     child.on("error", () => {});
     child.unref();
     return true;
@@ -148,10 +161,9 @@ function desktopApps({
 /** The app reads the hand-off at its first chat send, so a project it cannot be written to just opens without it. */
 function leaveHandoff(dir: string, session: AgentSession | null): AgentSession | null {
   if (!session || !writeRecord(dir, "agent-handoff.json", JSON.stringify(session))) return null;
-  const now = Date.now();
-  if (!readSeen(dir).at && !markSeen(dir, { at: now, checked: now }))
+  if (!noteHandoff(dir))
     console.warn(
-      `◇  Couldn't note the hand-off in ${seenPath(dir)}, so \`catch-up\` won't see it.`,
+      `◇  Couldn't note the hand-off in ${terminalText(seenPath(dir))}, so \`catch-up\` won't see it.`,
     );
   addCatchUpNote(dir);
   return session;
@@ -163,7 +175,7 @@ function markBareIndexAsProject(dir: string): void {
       createProjectConfig(dir);
   } catch (error) {
     console.warn(
-      `◇  Couldn't add hyperframes.json to ${dir}, so the app may not open it: ${error}`,
+      `◇  Couldn't add hyperframes.json to ${terminalText(dir)}, so the app may not open it: ${terminalText(String(error))}`,
     );
   }
 }
@@ -246,18 +258,28 @@ function leaveIntent(dir: string, cta?: string, doc?: "storyboard"): () => void 
   };
 }
 
-function shownDir(dir: string, cwd: string): string {
-  const shown = relative(cwd, dir) || ".";
-  return /\s/.test(shown) ? JSON.stringify(shown) : shown;
+function shownDir(dir: string, cwd: string, platform: NodeJS.Platform): string | null {
+  return shellArg(relative(cwd, dir) || ".", platform);
 }
 
 /** The `hyperframes open` line for a project, relative to where the person is. */
-export function openCommandFor(dir: string, cwd = process.cwd()): string {
-  return `hyperframes open ${shownDir(dir, cwd)}`;
+export function openCommandFor(
+  dir: string,
+  cwd = process.cwd(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const shown = shownDir(dir, cwd, platform);
+  return shown === null ? "hyperframes open from the project folder" : `hyperframes open ${shown}`;
 }
 
-export function previewStopCommandFor(dir: string, port: number, cwd = process.cwd()): string {
-  return `hyperframes preview ${shownDir(dir, cwd)} --stop --port ${port}`;
+export function previewStopCommandFor(
+  dir: string,
+  port: number,
+  cwd = process.cwd(),
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const shown = shownDir(dir, cwd, platform);
+  return shown === null ? null : `hyperframes preview ${shown} --stop --port ${port}`;
 }
 
 /** Spotlight's copies of an app with this bundle id; an updater's hidden leftover (`.X.app.installing-…`) is none. */
@@ -309,7 +331,7 @@ export function desktopHint(
 ): string | null {
   if (insideHostApp(env) || !someoneToTell(env, tty)) return null;
   if (ready && (installed ?? desktopInstalled({ platform, env }))) {
-    const open = openCommandFor(dir);
+    const open = openCommandFor(dir, process.cwd(), platform);
     const how =
       preview === "background"
         ? `${open} (this stops the background preview)`

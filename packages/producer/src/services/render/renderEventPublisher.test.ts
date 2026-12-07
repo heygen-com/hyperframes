@@ -9,6 +9,7 @@ import {
   surfaceScriptFailure,
   withScriptFailureStop,
 } from "../renderOrchestrator.js";
+import { extractSafeRenderErrorCode } from "../safeRenderErrorCode.js";
 import { updateJobStatus } from "./shared.js";
 import { OrderedRenderEventPublisher, publishRenderFailure } from "./renderEventPublisher.js";
 
@@ -157,6 +158,76 @@ describe("RenderQualityError", () => {
     expect(error.message).toContain("https://cdn.example.com/track.wav?…");
     expect(error.message).not.toContain("secret");
   });
+
+  it("carries a fixed code when a composition script failed, whatever else was warned", () => {
+    const error = new RenderQualityError([
+      { code: "audio_processing_failed", message: "bgm failed", stage: "capture-readiness" },
+      {
+        code: "sub_timeline_script_failure",
+        message: "TypeError: words.forEach is not a function",
+        stage: "capture-readiness",
+        details: { scriptThrew: true },
+      },
+    ]);
+
+    expect(error.code).toBe("COMPOSITION_SCRIPT_FAILED");
+    expect(extractSafeRenderErrorCode(error)).toBe("COMPOSITION_SCRIPT_FAILED");
+  });
+
+  it("carries no code when any failed script did not load, even beside one that threw", () => {
+    const error = new RenderQualityError([
+      {
+        code: "sub_timeline_script_failure",
+        message: "TypeError: words.forEach is not a function",
+        stage: "capture-readiness",
+        details: { scriptThrew: true },
+      },
+      {
+        code: "sub_timeline_script_failure",
+        message: "A sub-composition timeline script failed to load [script_load: remote/http_5xx]",
+        stage: "capture-readiness",
+        details: { scriptThrew: false },
+      },
+    ]);
+
+    expect(error.code).toBeUndefined();
+    expect(extractSafeRenderErrorCode(error)).toBeUndefined();
+  });
+
+  it.each(["audio_processing_failed", "vfx_failure", "sub_timeline_readiness_timeout"] as const)(
+    "carries no code for a %s warning, which another render may not repeat",
+    (code) => {
+      const error = new RenderQualityError([{ code, message: "x", stage: "capture-readiness" }]);
+
+      expect(error.code).toBeUndefined();
+      expect(extractSafeRenderErrorCode(error)).toBeUndefined();
+    },
+  );
+
+  const audioFailure = (retryable?: boolean) => ({
+    code: "audio_processing_failed" as const,
+    message: "No space left on device",
+    stage: "capture-readiness",
+    details: retryable === undefined ? {} : { retryable },
+  });
+
+  it("carries no code without a warning", () => {
+    expect(new RenderQualityError([]).code).toBeUndefined();
+  });
+
+  it("carries a fixed code when every warning says another try fails the same way", () => {
+    const error = new RenderQualityError([audioFailure(false), audioFailure(false)]);
+
+    expect(error.code).toBe("RENDER_BLOCKED");
+    expect(extractSafeRenderErrorCode(error)).toBe("RENDER_BLOCKED");
+  });
+
+  it.each([[[audioFailure(false), audioFailure(true)]], [[audioFailure(false), audioFailure()]]])(
+    "carries no code when any warning may pass on another try",
+    (warnings) => {
+      expect(new RenderQualityError(warnings).code).toBeUndefined();
+    },
+  );
 });
 
 describe("updateJobStatus", () => {

@@ -1392,6 +1392,66 @@ describe("core rules", () => {
     });
   });
 
+  describe("non_deterministic_code and requestanimationframe_in_composition — inlined Three.js library", () => {
+    // Head, banner and internals excerpted from three@0.160.0 build/three.min.js and build/three.js.
+    const banner =
+      "/**\n * @license\n * Copyright 2010-2023 Three.js Authors\n * SPDX-License-Identifier: MIT\n */";
+    const warn = `console.warn('Scripts "build/three.js" and "build/three.min.js" are deprecated with r150+.')`;
+    const internals =
+      'const e="160";function se(){const t=4294967295*Math.random()|0;return t}' +
+      "function _r(){let t=null,i=null;function r(){i=t.requestAnimationFrame(r)}return{start:function(){i=t.requestAnimationFrame(r)}}}";
+    const minified =
+      `${warn},\n${banner}\n` +
+      'function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"function"==typeof define&&define.amd?define(["exports"],e):e((t="undefined"!=typeof globalThis?globalThis:t||self).THREE={})}' +
+      `(this,(function(t){"use strict";${internals}t.REVISION=e}));`;
+    const unminified = `${warn};\n${banner}\n(function (global, factory) {
+  typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports) :
+  typeof define === 'function' && define.amd ? define(['exports'], factory) :
+  (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory(global.THREE = {}));
+})(this, (function (exports) { 'use strict';
+  ${internals}
+  exports.REVISION = e;
+}));`;
+    const comp = (script: string) => `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="5"></div>
+  <script>${script}</script>
+</body></html>`;
+    const codes = async (html: string) =>
+      (await lintHyperframeHtml(html)).findings
+        .map((f) => f.code)
+        .filter(
+          (code) =>
+            code === "non_deterministic_code" || code === "requestanimationframe_in_composition",
+        );
+
+    it.each([
+      ["minified", minified],
+      ["unminified", unminified],
+    ])(
+      "does not flag Three.js's own internals when its %s build is pasted",
+      async (_build, library) => {
+        expect(await codes(comp(library))).toEqual([]);
+      },
+    );
+
+    it("still flags the author's Math.random() and requestAnimationFrame right after the bundle", async () => {
+      const author = "\nwindow.seed = Math.random();\nrequestAnimationFrame(() => {});";
+      expect((await codes(comp(minified + author))).sort()).toEqual([
+        "non_deterministic_code",
+        "requestanimationframe_in_composition",
+      ]);
+    });
+
+    it("still flags a script that only carries the banner, as an ES module build does", async () => {
+      const moduleBuild = `${banner}\nconst REVISION = "187";\n${internals}`;
+      expect((await codes(comp(moduleBuild))).sort()).toEqual([
+        "non_deterministic_code",
+        "requestanimationframe_in_composition",
+      ]);
+    });
+  });
+
   describe("timeline_id_mismatch — only top-level registry keys are composition ids", () => {
     const comp = (script: string) => `
 <html><body>
