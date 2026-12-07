@@ -178,6 +178,11 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
 ) {
   const innerRef = useRef<HTMLButtonElement | null>(null);
   const uid = `hf-trim-${useId().replace(/:/g, "")}`;
+  // A pill that cannot be pressed holds still: no drift, no crackle (the CSS drops its shine and glow).
+  const off =
+    Boolean(rest.disabled) || rest["aria-disabled"] === true || rest["aria-disabled"] === "true";
+  const ringRef = useRef<ReturnType<typeof buildAuroraRing> | null>(null);
+  const wasOff = useRef(false);
 
   const setRef = (node: HTMLButtonElement | null) => {
     innerRef.current = node;
@@ -189,6 +194,7 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
     const btn = innerRef.current;
     if (!btn) return;
     const aurora = buildAuroraRing(btn);
+    ringRef.current = aurora;
     let size: PillSize | null = null;
     let timer = 0;
     let live = true;
@@ -247,7 +253,7 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
     };
 
     const onEnter = () => {
-      if (still()) return;
+      if (still() || btn.disabled || btn.getAttribute("aria-disabled") === "true") return;
       window.clearInterval(timer);
       if (!size) buildChrome();
       const start = performance.now();
@@ -281,8 +287,15 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
       btn.removeEventListener("mouseleave", onLeave);
       btn.querySelectorAll(".hf-trim-edge, .hf-trim-wisps").forEach((el) => el.remove());
       aurora.destroy();
+      ringRef.current = null;
     };
   }, [uid]);
+
+  useEffect(() => {
+    if (off) ringRef.current?.seek(0);
+    else if (ringRef.current && wasOff.current) ringRef.current.play();
+    wasOff.current = off;
+  }, [off]);
 
   return (
     <button ref={setRef} type={type} className={cn("hf-trim", className)} {...rest}>
