@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addsRetry, runnerFor, runsFor, selectTestFiles, verdictFor } from "./flake-gate.mjs";
+import {
+  addsRetry,
+  integrationOnly,
+  runnerFor,
+  runsFor,
+  selectTestFiles,
+  verdictFor,
+} from "./flake-gate.mjs";
 
 test("selects added, modified and renamed package tests, not deleted or non-test files", () => {
   const out = [
@@ -38,4 +45,26 @@ test("names a file that fails every run differently from a partial failure", () 
   assert.equal(verdictFor(0, 10), "ok");
   assert.equal(verdictFor(3, 10), "flaky");
   assert.equal(verdictFor(10, 10), "fails in the gate");
+});
+
+test("leaves the producer's integration-lane files to that lane", () => {
+  const manifest = ["src/services/distributed/crossWorkerIdempotency.test.ts"];
+  assert.equal(
+    integrationOnly(
+      "packages/producer/src/services/distributed/crossWorkerIdempotency.test.ts",
+      manifest,
+    ),
+    true,
+  );
+  assert.equal(
+    integrationOnly("packages/producer/src/services/htmlCompiler.test.ts", manifest),
+    false,
+  );
+  assert.equal(
+    integrationOnly(
+      "packages/core/src/services/distributed/crossWorkerIdempotency.test.ts",
+      manifest,
+    ),
+    false,
+  );
 });
