@@ -23,7 +23,7 @@ it("any button wears the aurora pill from the ui entry, with its own face, props
     </AuroraPill>,
   );
   const button = host.querySelector("button")!;
-  expect(button.className.split(" ")).toEqual(["hf-trim", "extra"]);
+  expect(button.className.split(" ")).toEqual(["hf-trim", "hf-aurora", "extra"]);
   expect(button.type).toBe("button");
   expect(button.getAttribute("aria-label")).toBe("Export the video");
   expect(button.dataset.testid).toBe("export");

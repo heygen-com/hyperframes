@@ -789,6 +789,9 @@ jobs:
           chrome: "true"
           engine: "true"
           headless-shell: "true"
+      # A producer file reruns in its own lane, which starts the engine's pinned shell (flake-gate.mjs inProducerLane).
+      - if: steps.plan.outputs.any == 'true'
+        run: bash scripts/ci/install-pinned-headless-shell.sh
       - if: steps.plan.outputs.any == 'true'
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
