@@ -595,13 +595,7 @@ function longestRun(runs: [number, number][]): [number, number] {
   return runs.reduce((best, run) => (run[1] - run[0] > best[1] - best[0] ? run : best), [0, -1]);
 }
 
-/**
- * One finding per rendered size, across files: elements at the same rounded
- * size share one style fix, however many scene files carry them. The craft
- * layer sees no class list or font family, so the rounded size is the style
- * key. Groups come out smallest first; entries inside a group stay sorted by
- * size, then time, so the smallest element anchors the finding.
- */
+/** One finding per rendered size, across files, anchored on its smallest text. */
 function groupByStyle(small: SmallText[]): SmallText[][] {
   const groups = new Map<number, SmallText[]>();
   for (const entry of small) {
