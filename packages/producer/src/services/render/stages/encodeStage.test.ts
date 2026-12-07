@@ -157,6 +157,8 @@ describe("gif encode args", () => {
       "/tmp/hf/gif-palette.png",
       "-lavfi",
       "fps=15 [x]; [x][1:v] paletteuse=dither=sierra2_4a",
+      "-c:v",
+      "gif",
       "-loop",
       "3",
       "/tmp/hf/demo.gif",

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -259,7 +260,10 @@ function saveOver(t, mode) {
   const dir = mkdtempSync(join(tmpdir(), "bgm-save-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const out = join(dir, "track.wav");
-  if (mode !== undefined) writeFileSync(out, "old", { mode });
+  if (mode !== undefined) {
+    writeFileSync(out, "old");
+    chmodSync(out, mode); // the umask never trims a chmod
+  }
   const seen = `import os
 os.umask(0o027)
 real = os.fchmod

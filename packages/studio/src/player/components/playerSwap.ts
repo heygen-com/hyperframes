@@ -11,7 +11,7 @@ export const READY_TIMED_OUT: PreviewFailure = {
   cause: READY_TIMEOUT_CAUSE,
 };
 
-export const playerModuleFailure = (err: unknown): PreviewFailure => ({
+export const failureFrom = (err: unknown): PreviewFailure => ({
   message: DEFAULT_PREVIEW_ERROR,
   cause: String(err),
 });

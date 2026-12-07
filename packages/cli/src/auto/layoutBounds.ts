@@ -292,7 +292,12 @@ export async function fixedBounds(
     browser = session.browser;
     if (session.renderReadyTimedOut) throw new Error("the page never became ready to measure");
     const page = session.page;
-    const frame = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    const frame = await page.evaluate(() => {
+      const box = document.getElementById("auto-canvas");
+      const boxScale = box ? box.getBoundingClientRect().width / box.offsetWidth || 1 : 1;
+      return { width: innerWidth, height: innerHeight, boxScale };
+    });
+    const inBox = (px: number) => px / (frame.boxScale || 1);
     const at = async (id: string, t: number) => {
       await seekCompositionTimeline(page, t, QUICK_SEEK);
       return page.evaluate(boundsInPage, `[data-composition-id="auto-${id}"]`);
@@ -378,7 +383,7 @@ export async function fixedBounds(
       const fonted = css.length;
       for (const [block, [scale, dx, dy]] of moves)
         css.push(
-          `${block} { translate: ${g(dx)}px ${g(dy)}px !important;${scale < 1 ? ` scale: ${g(scale)} !important; transform-box: fill-box; transform-origin: center;` : ""} }`,
+          `${block} { translate: ${g(inBox(dx))}px ${g(inBox(dy))}px !important;${scale < 1 ? ` scale: ${g(scale)} !important; transform-box: fill-box; transform-origin: center;` : ""} }`,
         );
       if (css.length) await inPage(one.id, css);
       // c) measured again with the rules in. A move that put words over other words, its own or another effect's on

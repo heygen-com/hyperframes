@@ -15,10 +15,10 @@ import type { Word } from "./words.js";
 const KEY_WORDS = 3;
 const KEY_SHARE = 0.3;
 const PAUSE = 0.5;
-export const EMPTY_SECONDS = 10;
-const EMPTY_MOST = 15;
+export const EMPTY_SECONDS = 5;
+const EMPTY_MOST = 8;
 const OPENS_BY = 1.5;
-export const AGAIN_SECONDS = 60;
+export const AGAIN_SECONDS = 30;
 export const TAKEOVER_SHARE = 0.35;
 
 export interface Style {
@@ -279,7 +279,7 @@ export function mixed(
       made.slice(0, k),
       (one) => one.effect === each.effect && !(each.series && one.series === each.series),
     );
-    if (same && each.start - same.end < AGAIN_SECONDS)
+    if (same && each.start - same.end < AGAIN_SECONDS - 1e-3)
       wrong.push(`${each.effect.id} twice within ${AGAIN_SECONDS} s`);
   });
   const takeovers = made.filter((p) => isKind(p.effect.id, TAKEOVERS));
