@@ -3,6 +3,7 @@ import {
   buildLayoutSampleTimes,
   buildTransitionSampleTimes,
   computeOverflow,
+  MAX_TRANSITION_SAMPLES,
   overflowValueClips,
   collapseStaticLayoutIssues,
   limitLayoutIssues,
@@ -41,7 +42,7 @@ describe("buildTransitionSampleTimes (#1380)", () => {
     });
   });
 
-  it("samples every collected boundary when no cap is given", () => {
+  it("samples every boundary of an ordinary film when no cap is given", () => {
     const boundaries = Array.from({ length: 200 }, (_, i) => i * 0.05);
     const result = buildTransitionSampleTimes({ duration: 10, boundaries });
     // 200 boundaries + 199 segment midpoints, all distinct after rounding.
@@ -49,7 +50,18 @@ describe("buildTransitionSampleTimes (#1380)", () => {
     expect(result.dropped).toBe(0);
   });
 
-  it("caps only on explicit request, reporting the omitted count and keeping the extremes", () => {
+  it("keeps at most 1000 samples when no cap is given, and more only when asked", () => {
+    const boundaries = Array.from({ length: 5000 }, (_, i) => i * 0.002);
+    const { times, dropped } = buildTransitionSampleTimes({ duration: 10, boundaries });
+    expect(MAX_TRANSITION_SAMPLES).toBe(1000);
+    expect(times).toHaveLength(1000);
+    expect(dropped).toBe(9999 - 1000);
+    expect([times[0], times.at(-1)]).toEqual([0, 9.998]);
+    const asked = buildTransitionSampleTimes({ duration: 10, boundaries, cap: 2000 });
+    expect(asked.times).toHaveLength(2000);
+  });
+
+  it("caps on explicit request, reporting the omitted count and keeping the extremes", () => {
     const boundaries = Array.from({ length: 200 }, (_, i) => i * 0.05);
     const result = buildTransitionSampleTimes({ duration: 10, boundaries, cap: 40 });
     expect(result.times.length).toBeLessThanOrEqual(40);
@@ -162,6 +174,32 @@ describe("layoutAudit helpers", () => {
     expect(formatted).toContain("inside .bubble");
     expect(formatted).toContain("right 18px, bottom 7px");
     expect(formatted).toContain("Fix: Increase container padding");
+  });
+
+  it("shows control characters in composition text as visible escapes", () => {
+    const formatted = formatLayoutIssue({
+      ...issue("text_box_overflow", "error"),
+      selector: "#h\u001b]0;t\u0007",
+      containerSelector: ".b\u009b2J",
+      text: "Plan\u001b[2K",
+      message: "clipped\u001b[1A",
+      fixHint: "pad \u001b]52;c;Y2xpcA==\u0007",
+    });
+
+    for (const control of ["\u0007", "\u001b", "\u009b"]) expect(formatted).not.toContain(control);
+    expect(formatted).toContain("#h\\x1b]0;t\\x07 inside .b\\x9b2J");
+    expect(formatted).toContain('"Plan\\x1b[2K" — clipped\\x1b[1A');
+    expect(formatted).toContain("\n    Fix: pad \\x1b]52;c;Y2xpcA==\\x07");
+  });
+
+  it("shows control characters in an issue code from the page as visible escapes", () => {
+    const formatted = formatLayoutIssue({
+      ...issue("text_box_overflow", "error"),
+      code: "text_box_overflow\u001b]52;c;Y2xpcA==\u0007" as LayoutIssue["code"],
+    });
+
+    expect(formatted).not.toContain("\u001b");
+    expect(formatted).toContain("text_box_overflow\\x1b]52;c;Y2xpcA==\\x07");
   });
 
   it("formats collapsed issue time ranges", () => {

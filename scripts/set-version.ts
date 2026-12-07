@@ -169,12 +169,12 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function tagReachableFromHead(tag: string): boolean {
-  // `merge-base --is-ancestor` exits 0 when v<tag> is an ancestor of HEAD, 1
+export function tagReachableFrom(tag: string, ref = "HEAD"): boolean {
+  // `merge-base --is-ancestor` exits 0 when v<tag> is an ancestor of `ref`, 1
   // otherwise. Orphan tags (abandoned release attempts on dead branches) are
   // NOT ancestors, so they return false and are ignored by the guard below.
   try {
-    execFileSync("git", ["merge-base", "--is-ancestor", `v${tag}`, "HEAD"], {
+    execFileSync("git", ["merge-base", "--is-ancestor", `v${tag}`, ref], {
       cwd: ROOT,
       stdio: "ignore",
     });
@@ -218,7 +218,7 @@ function assertTagMonotonicity(version: string) {
     .filter((t) => t && !t.includes("-"))
     .map((t) => t.replace(/^v/, ""));
 
-  const blocking = findBlockingTags(stableVersions, version, tagReachableFromHead);
+  const blocking = findBlockingTags(stableVersions, version, (tag) => tagReachableFrom(tag));
   if (blocking.length === 0) return;
 
   const existing = blocking[0];

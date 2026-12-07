@@ -19,15 +19,20 @@
 
 import {
   createReadStream,
+  copyFileSync,
   createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
+  renameSync,
   type ReadStream,
   rmSync,
   statSync,
+  constants as fsConstants,
 } from "node:fs";
-import { createHash, type Hash } from "node:crypto";
-import { dirname } from "node:path";
+import { createHash, type Hash, randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
   AbortMultipartUploadCommand,
@@ -57,6 +62,14 @@ import {
 export const MAX_SINGLE_PUT_BYTES = 5 * 1024 ** 3;
 const MAX_PARTS = 10_000;
 const MIN_FILE_PART_BYTES = 64 * 1024 * 1024;
+const S3_LIMITS = { singlePut: MAX_SINGLE_PUT_BYTES, minPart: MIN_FILE_PART_BYTES };
+let limits = S3_LIMITS;
+
+export function _setUploadLimitsForTests(
+  test: { singlePut: number; minPart: number } | null,
+): void {
+  limits = test ?? S3_LIMITS;
+}
 const FILE_PARTS_IN_FLIGHT = 8;
 const UPLOAD_ATTEMPTS = 3;
 
@@ -161,7 +174,7 @@ export async function presignVerifiedS3GetUrl(
 function isDigestCheckedMultipart(head: HeadObjectCommandOutput, expectedSha256: string): boolean {
   return (
     head.ChecksumType === "COMPOSITE" &&
-    (head.ContentLength ?? 0) > MAX_SINGLE_PUT_BYTES &&
+    (head.ContentLength ?? 0) > limits.singlePut &&
     head.Metadata?.sha256 === expectedSha256
   );
 }
@@ -178,7 +191,7 @@ export async function uploadFileToS3(
   }
   const { bucket, key } = parseS3Uri(uri);
   const size = statSync(localPath).size;
-  if (size > MAX_SINGLE_PUT_BYTES) {
+  if (size > limits.singlePut) {
     await uploadFileInParts(client, localPath, size, {
       Bucket: bucket,
       Key: key,
@@ -236,7 +249,7 @@ async function putImmutableFile(
   // concurrent planner. Conditional create (IfNoneMatch) makes immutable CAS and fixed-key
   // manifest publication race-safe.
   try {
-    if (size > MAX_SINGLE_PUT_BYTES) {
+    if (size > limits.singlePut) {
       const create = { Bucket: bucket, Key: key, ContentType: contentType };
       await uploadFileInParts(client, localPath, size, create, expectedSha256);
     } else {
@@ -325,7 +338,7 @@ async function uploadFileInParts(
   create: CreateMultipartUploadCommandInput & { Bucket: string; Key: string },
   expectedSha256?: string,
 ): Promise<void> {
-  const partBytes = Math.max(MIN_FILE_PART_BYTES, Math.ceil(size / MAX_PARTS));
+  const partBytes = Math.max(limits.minPart, Math.ceil(size / MAX_PARTS));
   const sendParts = async (target: MultipartTarget): Promise<CompletedPart[]> => {
     const whole = createHash("sha256");
     const parts: Promise<CompletedPart>[] = [];
@@ -519,7 +532,7 @@ export async function putAudioSidecar(
   const size = statSync(localPath).size;
   const own = await sha256File(localPath);
   try {
-    if (size > MAX_SINGLE_PUT_BYTES) {
+    if (size > limits.singlePut) {
       await uploadFileInParts(client, localPath, size, { Bucket: bucket, Key: key }, own);
     } else {
       await putImmutableBody(client, localPath, bucket, key, size, own, "audio/mp4");
@@ -577,7 +590,7 @@ async function refreshAgingObject(
   const { bucket, key } = parseS3Uri(uri);
   const ageMs = Date.now() - lastModified.getTime();
   if (ageMs < CONTENT_STORE_REFRESH_AFTER_DAYS * 86_400_000) return;
-  if (size > MAX_SINGLE_PUT_BYTES) {
+  if (size > limits.singlePut) {
     const create = {
       Bucket: bucket,
       Key: key,
@@ -587,8 +600,8 @@ async function refreshAgingObject(
     await multipartUpload(client, create, async (target) => {
       // ponytail: serial copies (a 6 GB object is two parts); parallel if refresh time matters.
       const parts: CompletedPart[] = [];
-      for (let start = 0; start < size; start += MAX_SINGLE_PUT_BYTES) {
-        const end = Math.min(start + MAX_SINGLE_PUT_BYTES, size);
+      for (let start = 0; start < size; start += limits.singlePut) {
+        const end = Math.min(start + limits.singlePut, size);
         const PartNumber = parts.length + 1;
         const { CopyPartResult } = await client.send(
           new UploadPartCopyCommand({
@@ -692,6 +705,42 @@ export async function tarDirectory(
   );
 }
 
+// Symbolic links could point anywhere on this machine; hard links are unpacked, then made copies.
+const UNPACKED_ENTRY_TYPES: ReadonlySet<string> = new Set([
+  "File",
+  "OldFile",
+  "ContiguousFile",
+  "Directory",
+  "Link",
+]);
+
+function hardLinkedFiles(dir: string, found: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) hardLinkedFiles(path, found);
+    else if (entry.isFile() && lstatSync(path).nlink > 1) found.push(path);
+  }
+  return found;
+}
+
+function copyHardLinkedFiles(destDir: string): void {
+  for (const path of hardLinkedFiles(destDir)) {
+    if (lstatSync(path).nlink === 1) continue;
+    const copy = join(dirname(path), `.unlink-${randomUUID()}`);
+    try {
+      copyFileSync(path, copy, fsConstants.COPYFILE_EXCL);
+      renameSync(copy, path);
+    } catch (err) {
+      try {
+        rmSync(copy, { force: true });
+      } catch {
+        // Report the copy failure, not a failed cleanup.
+      }
+      throw err;
+    }
+  }
+}
+
 /**
  * Extract a `.tar.gz` produced by {@link tarDirectory} into `destDir`.
  * The directory is created (or cleared) before extraction so a retried
@@ -709,7 +758,17 @@ export async function untarDirectory(tarballPath: string, destDir: string): Prom
     rmSync(destDir, { recursive: true, force: true });
   }
   mkdirSync(destDir, { recursive: true });
-  await tar.extract({ file: tarballPath, cwd: destDir });
+  let sawHardLink = false;
+  await tar.extract({
+    file: tarballPath,
+    cwd: destDir,
+    filter: (_path, entry) => {
+      if (!("type" in entry) || !UNPACKED_ENTRY_TYPES.has(entry.type)) return false;
+      sawHardLink ||= entry.type === "Link";
+      return true;
+    },
+  });
+  if (sawHardLink) copyHardLinkedFiles(destDir);
 }
 
 export async function putProbeFacts(

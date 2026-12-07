@@ -26,6 +26,7 @@ function baseInput(
     hdrDiagnostics: { videoExtractionFailures: 0, imageDecodeFailures: 0 },
     peakRssBytes: 0,
     peakHeapUsedBytes: 0,
+    encoder: { codec: "h264", preset: "medium", crf: 18, bitrate: null },
     dedupPerfs,
     ...overrides,
   };
@@ -165,6 +166,20 @@ describe("buildRenderPerfSummary static-dedup aggregation", () => {
     ).staticDedup;
     expect(s?.armed).toBe(false);
     expect(s?.skipReason).toBe("capture_mode|ineligible"); // sorted, deduped
+  });
+
+  it("joins distinct ineligible causes across unarmed workers", () => {
+    const unarmed = (cause: string) =>
+      perf({
+        staticDedupEnabled: true,
+        staticDedupArmed: false,
+        staticDedupSkipReason: "ineligible",
+        staticDedupIneligibleCause: cause,
+      });
+    const s = buildRenderPerfSummary(
+      baseInput([unarmed("no_static_frames"), unarmed("canvas"), unarmed("canvas")]),
+    ).staticDedup;
+    expect(s?.ineligibleCause).toBe("canvas|no_static_frames");
   });
 
   it("carries enabled=false through (opt-out renders)", () => {

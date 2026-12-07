@@ -1,5 +1,7 @@
 import { END_CARD_HOLD_SEC, type Canvas } from "./motionAudit.js";
+import { detectBlankSpans, type StageProbe } from "./blankSpan.js";
 import type { CheckBbox, CraftFinding, CraftFrame, CraftResult } from "./checkTypes.js";
+import { filmFinding, ZERO_BBOX } from "./craftFinding.js";
 
 /**
  * Craft thresholds. Line holds follow the skills' target of 0.5 s + 0.3 s a word and warn
@@ -28,8 +30,10 @@ const CRAFT_THRESHOLDS = {
 } as const;
 
 const T = CRAFT_THRESHOLDS;
-const ZERO_BBOX: CheckBbox = { x: 0, y: 0, width: 0, height: 0 };
-const WORD_RUNS = /[\p{L}\p{M}\p{N}%$]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+const WORD_CHARS = "[\\p{L}\\p{M}\\p{N}%$]+";
+const CONTRACTION_TAIL = "['’][\\p{L}\\p{M}\\p{N}]+";
+const DIGIT_SEPARATOR_TAIL = `(?<=\\p{N})[.,](?=\\p{N})${WORD_CHARS}`;
+const WORD_RUNS = new RegExp(`${WORD_CHARS}(?:${CONTRACTION_TAIL}|${DIGIT_SEPARATOR_TAIL})*`, "gu");
 // Chinese and Japanese have no spaces; a dictionary segmenter counts their words like an English line's.
 const WORD_SEGMENTER = new Intl.Segmenter("ja", { granularity: "word" });
 const UNSPACED_SCRIPT =
@@ -64,6 +68,7 @@ export interface CraftAuditInput {
   duration: number;
   canvas: Canvas;
   soundSources: number | null;
+  blankAllowed: boolean;
   /** sweep_static fired, a whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
 }
@@ -71,7 +76,11 @@ export interface CraftAuditInput {
 /** Seeks to `time` and samples it again, for re-measuring a line's edges between grid samples. */
 export type CraftProbe = (time: number) => Promise<CraftFrame>;
 
-export async function auditCraft(input: CraftAuditInput, probe?: CraftProbe): Promise<CraftResult> {
+export async function auditCraft(
+  input: CraftAuditInput,
+  probe?: CraftProbe,
+  stageIsEmpty?: StageProbe,
+): Promise<CraftResult> {
   const frames = [...input.frames].sort((a, b) => a.time - b.time);
   const step = sampleStep(frames);
   const findings: CraftFinding[] = [
@@ -80,6 +89,9 @@ export async function auditCraft(input: CraftAuditInput, probe?: CraftProbe): Pr
     ...(input.stillnessJudgedElsewhere ? [] : detectDeadStretches(frames, input.duration)),
     ...detectTextBelowFloor(frames, input.duration, input.canvas),
     ...detectFilmSilent(input.duration, input.soundSources),
+    ...(probe && stageIsEmpty && !input.blankAllowed
+      ? await detectBlankSpans(frames, probe, stageIsEmpty)
+      : []),
   ].sort((a, b) => a.time - b.time);
   return { enabled: true, step, samples: frames.length, findings };
 }
@@ -95,25 +107,6 @@ function sampleStep(frames: CraftFrame[]): number {
 
 function seconds(value: number): string {
   return `${value.toFixed(2)} s`;
-}
-
-function filmFinding(
-  code: CraftFinding["code"],
-  time: number,
-  message: string,
-  extra: Partial<CraftFinding> = {},
-): CraftFinding {
-  return {
-    code,
-    severity: "warning",
-    message,
-    selector: "[data-composition-id]",
-    dataAttributes: {},
-    sourceFile: "index.html",
-    bbox: ZERO_BBOX,
-    time,
-    ...extra,
-  };
 }
 
 // ---------- first_frame_empty ----------
@@ -210,7 +203,8 @@ interface CraftRect {
   bottom: number;
 }
 
-interface BlockTrack {
+export interface BlockTrack {
+  order: number;
   blockKeys: Set<number>;
   selector: string;
   sourceFile: string;
@@ -257,14 +251,17 @@ interface Anchor {
   sourceFile: string;
 }
 
-function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
+export function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
   const tracks: BlockTrack[] = [];
   const byKey = new Map<number, BlockTrack>();
+  const seenAt = new Map<number, BlockTrack[]>();
   frames.forEach((frame, index) => {
+    seenAt.delete(index - 2);
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      let track = byKey.get(key) ?? trackContinuedBy(tracks, index, block);
+      let track = byKey.get(key) ?? trackContinuedBy(seenAt, index, block);
       if (!track) {
         track = {
+          order: tracks.length,
           blockKeys: new Set(),
           selector: block.selector,
           sourceFile: block.sourceFile,
@@ -274,21 +271,41 @@ function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
       }
       track.blockKeys.add(key);
       byKey.set(key, track);
+      if (!track.seen.has(index)) {
+        let bucket = seenAt.get(index);
+        if (!bucket) {
+          bucket = [];
+          seenAt.set(index, bucket);
+        }
+        bucket.push(track);
+      }
       track.seen.set(index, { text: block.text, rect: block.rect });
     }
   });
   return tracks;
 }
 
+function matchesContinuation(track: BlockTrack, index: number, block: BlockFrame): boolean {
+  const last = track.seen.get(index) ?? track.seen.get(index - 1);
+  return !!last && last.text === block.text && sameBox(last.rect, block.rect);
+}
+
 function trackContinuedBy(
-  tracks: BlockTrack[],
+  seenAt: Map<number, BlockTrack[]>,
   index: number,
   block: BlockFrame,
 ): BlockTrack | undefined {
-  return tracks.find((track) => {
-    const last = track.seen.get(index) ?? track.seen.get(index - 1);
-    return !!last && last.text === block.text && sameBox(last.rect, block.rect);
-  });
+  let best: BlockTrack | undefined;
+  const check = (candidates: BlockTrack[] | undefined) => {
+    if (!candidates) return;
+    for (const track of candidates) {
+      if (best && track.order >= best.order) continue;
+      if (matchesContinuation(track, index, block)) best = track;
+    }
+  };
+  check(seenAt.get(index));
+  check(seenAt.get(index - 1));
+  return best;
 }
 
 const SAME_BOX_OVERLAP = 0.9;

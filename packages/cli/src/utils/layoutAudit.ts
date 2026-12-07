@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core";
 import { formatFindingTimes } from "./checkFindings.js";
 export interface LayoutRect {
   left: number;
@@ -18,6 +19,7 @@ export type LayoutIssueCode =
   | "content_overlap"
   | "visibility_escapes_segment"
   | "text_occluded"
+  | "text_over_face"
   | "canvas_covered"
   | "video_alpha_unread"
   | "text_not_painted"
@@ -65,9 +67,10 @@ export interface LayoutIssue {
   rect: LayoutRect;
   containerRect?: LayoutRect;
   overflow?: LayoutOverflow;
-  /** `text_occluded` only (0-1): probe-grid share hit by an opaque occluder, or behind a
-   * transparent video the most covered word's share under its alpha (layout-audit.browser.js). */
+  /** 0-1. `text_occluded`: probe-grid share hit by an opaque occluder, or behind a transparent video
+   * the most covered word's share under its alpha. `text_over_face`: the share of `faceRect` covered. */
   coveredFraction?: number;
+  faceRect?: { x: number; y: number; width: number; height: number };
   /** `text_occluded` only: the global window the element's own clip is on screen. */
   lifetime?: { start: number; end: number };
   fixHint?: string;
@@ -157,15 +160,15 @@ export function formatLayoutIssue(issue: LayoutIssue): string {
   }
   const parts = [
     timeLabel,
-    issue.code,
-    issue.selector,
-    issue.containerSelector ? `inside ${issue.containerSelector}` : "",
+    terminalText(issue.code),
+    terminalText(issue.selector),
+    issue.containerSelector ? `inside ${terminalText(issue.containerSelector)}` : "",
     issue.overflow ? `overflowed ${formatOverflow(issue.overflow)}` : "",
-    issue.text ? quoteText(issue.text) : "",
+    issue.text ? terminalText(quoteText(issue.text)) : "",
   ].filter(Boolean);
 
-  const line = `${parts.join(" ")} — ${issue.message}`;
-  return issue.fixHint ? `${line}\n    Fix: ${issue.fixHint}` : line;
+  const line = `${parts.join(" ")} — ${terminalText(issue.message)}`;
+  return issue.fixHint ? `${line}\n    Fix: ${terminalText(issue.fixHint)}` : line;
 }
 
 export function dedupeLayoutIssues(issues: LayoutIssue[]): LayoutIssue[] {
@@ -455,16 +458,18 @@ function uniqueSortedTimes(times: number[]): number[] {
   return [...new Set(rounded)].sort((a, b) => a - b);
 }
 
+export const MAX_TRANSITION_SAMPLES = 1000;
+
 export interface TransitionSampleOptions {
   duration: number;
   boundaries: number[];
-  /** Optional hard limit on the returned sample count. No limit when absent. */
+  /** Hard limit on the returned sample count, MAX_TRANSITION_SAMPLES when absent. */
   cap?: number;
 }
 
 export interface TransitionSamples {
   times: number[];
-  /** Sample times omitted because of `cap`. Always 0 when no cap is given. */
+  /** Sample times omitted because of `cap`. */
   dropped: number;
 }
 
@@ -474,14 +479,13 @@ export interface TransitionSamples {
  * boundaries. Boundary frames are where transient overlaps live (#1380), but
  * sampling exactly at a boundary can land on an element at opacity 0 — the
  * segment midpoints catch the window where both sides of a transition are
- * partially visible. Every collected boundary is sampled unless the caller
- * passes an explicit `cap`, in which case the result is an evenly-strided
- * subset and `dropped` reports how many sample times were omitted.
+ * partially visible. Past `cap` the result is an evenly-strided subset and
+ * `dropped` reports how many sample times were omitted.
  */
 export function buildTransitionSampleTimes({
   duration,
   boundaries,
-  cap,
+  cap = MAX_TRANSITION_SAMPLES,
 }: TransitionSampleOptions): TransitionSamples {
   if (!Number.isFinite(duration) || duration <= 0) return { times: [], dropped: 0 };
   const inRange = uniqueSortedTimes(
@@ -495,7 +499,7 @@ export function buildTransitionSampleTimes({
     withMidpoints.push(roundTime((current + next) / 2));
   }
   const merged = uniqueSortedTimes(withMidpoints);
-  if (cap === undefined || merged.length <= Math.max(2, cap)) {
+  if (merged.length <= Math.max(2, cap)) {
     return { times: merged, dropped: 0 };
   }
   const limit = Math.max(2, cap);

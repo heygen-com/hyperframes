@@ -14,6 +14,11 @@ import type {
 import { validateCompositionGsap } from "./gsapSerialize";
 import { parseCompositionVariables } from "./compositionVariables.js";
 import { walkCompositionDescendants } from "./hfIds.js";
+import {
+  firstTemplateContent,
+  holdsCompositionRoot,
+  type HoldsCompositionRootOptions,
+} from "./subCompositionValidity.js";
 import { assignHfIds } from "./hfIdAssignment.js";
 import { queryByAttr } from "./utils/cssSelector.js";
 import { removeAnimationsForSelectors } from "./gsapWriterAcorn.js";
@@ -758,7 +763,11 @@ export function removeElementWithGsapCascade(doc: Document, element: Element): v
   }
 }
 
-export function removeElementFromHtml(html: string, elementId: string): string {
+export function removeElementFromHtml(
+  html: string,
+  elementId: string,
+  options?: HoldsCompositionRootOptions,
+): string {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, "text/html");
   if (!doc.documentElement) {
@@ -767,7 +776,9 @@ export function removeElementFromHtml(html: string, elementId: string): string {
     );
   }
   const element = doc.getElementById(elementId);
-  if (element) removeElementWithGsapCascade(doc, element);
+  if (element && !holdsCompositionRoot(doc, element, options)) {
+    removeElementWithGsapCascade(doc, element);
+  }
   return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
 }
 
@@ -793,9 +804,7 @@ export function extractCompositionMetadata(html: string): CompositionMetadata {
 
   // Declarations live on <html> or on the composition root (inside its <template> when
   // templated); like the runtime, read both and let the root's win on a shared id.
-  const root = (doc.querySelector("template")?.content ?? doc).querySelector(
-    "[data-composition-id]",
-  );
+  const root = (firstTemplateContent(doc) ?? doc).querySelector("[data-composition-id]");
   const variables = [
     ...new Map(
       [

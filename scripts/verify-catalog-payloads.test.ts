@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +11,12 @@ import {
   declaresWebgpu,
   itemsFromDiff,
   withoutAbortedMedia,
+  withoutMissingCaptionOverrides,
   parsePayload,
   remainingFailures,
   withoutWebgpuAbsence,
 } from "./verify-catalog-payloads.ts";
+import { checkPageLoads } from "../packages/producer/src/verifyStaticPage.ts";
 
 describe("itemsFromDiff", () => {
   it("names the items whose block or component payload changed and ignores everything else", () => {
@@ -94,6 +98,26 @@ describe("withoutAbortedMedia", () => {
   });
 });
 
+describe("withoutMissingCaptionOverrides", () => {
+  it("drops the runtime's missing caption-overrides.json and keeps every other failure", () => {
+    const url = "http://localhost:4000/caption-overrides.json";
+    const miss = [
+      `404 GET ${url}`,
+      `console.error: Failed to load resource: the server responded with a status of 404 (Not Found) (${url})`,
+      `request failed: ${url} (net::ERR_ABORTED)`,
+    ];
+    const kept = [
+      `500 GET ${url}`,
+      `request failed: ${url} (net::ERR_NAME_NOT_RESOLVED)`,
+      "404 GET http://localhost:4000/public/catalog/caption-overrides.json.png",
+      "404 GET http://localhost:4000/assets/caption-overrides.json",
+      "console.error: Failed to load resource: the server responded with a status of 404 (Not Found) (http://localhost:4000/x.png)",
+      "console.error: [HyperFrames] Invalid caption-overrides.json: expected an array",
+    ];
+    assert.deepEqual(withoutMissingCaptionOverrides([...miss, ...kept]), kept);
+  });
+});
+
 it("browser selection includes regenerated edits and new untracked payloads", (t) => {
   const root = mkdtempSync(join(tmpdir(), "catalog-selection-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -117,4 +141,83 @@ it("browser selection includes regenerated edits and new untracked payloads", (t
   writeFileSync(old, '{"html":"updated"}');
   writeFileSync(join(root, "docs/public/catalog/blocks/new.json"), "{}");
   assert.deepEqual([...changedItems("HEAD", root)].sort(), ["new", "old"]);
+});
+
+describe("checkPageLoads with outside hosts unreachable", () => {
+  // Port 9 refuses, as a host that drops the connection does in CI.
+  const unreachable = ["fonts.googleapis.com", "fonts.gstatic.com", "cdn.unreachable.test"];
+
+  async function failuresOf(html: string): Promise<string[]> {
+    const puppeteer = createRequire(new URL("../packages/producer/package.json", import.meta.url))(
+      "puppeteer",
+    );
+    const browser = await puppeteer.launch({
+      headless: true,
+      executablePath: process.env.HYPERFRAMES_BROWSER_PATH || undefined,
+      args: [
+        "--no-sandbox",
+        `--host-resolver-rules=${unreachable.map((host) => `MAP ${host} 127.0.0.1:9`).join(", ")}`,
+      ],
+    });
+    const server = createServer((_req, res) => res.end("<!doctype html>"));
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      return (await checkPageLoads(browser, `http://localhost:${port}/`, html, 500)).failures;
+    } finally {
+      await browser.close();
+      server.close();
+    }
+  }
+
+  it("passes a payload's Google Fonts", async () => {
+    const failures = await failuresOf(`<!doctype html><html><head>
+      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@700&display=swap">
+      <style>
+        @import url("https://fonts.googleapis.com/css2?family=Lato:wght@400&display=block");
+        @font-face { font-family: Gabarito; src: url("https://fonts.gstatic.com/s/gabarito/v9/x.woff2") format("woff2"); }
+        p { font-family: Gabarito, Inter, Lato, sans-serif; }
+      </style></head><body><p>Hello</p></body></html>`);
+    assert.deepEqual(failures, []);
+  });
+
+  it("still fails an image on Google's font host", async () => {
+    const failures = await failuresOf(
+      `<!doctype html><html><body><img src="https://fonts.gstatic.com/missing.png"></body></html>`,
+    );
+    assert.ok(
+      failures.some((failure) =>
+        failure.startsWith("request failed: https://fonts.gstatic.com/missing.png"),
+      ),
+      failures.join("\n"),
+    );
+  });
+
+  it("closes the page when answering the font hosts cannot be set up", async () => {
+    let closed = false;
+    const page = {
+      on: () => {},
+      createCDPSession: () => Promise.reject(new Error("no session")),
+      close: async () => void (closed = true),
+    };
+    const browser = { newPage: async () => page } as unknown as Parameters<
+      typeof checkPageLoads
+    >[0];
+    await assert.rejects(checkPageLoads(browser, "http://localhost/", "", 0), /no session/);
+    assert.equal(closed, true);
+  });
+
+  it("still fails a script whose host is unreachable", async () => {
+    const failures = await failuresOf(
+      `<!doctype html><html><head><script src="https://cdn.unreachable.test/gsap.min.js"></script></head><body></body></html>`,
+    );
+    assert.ok(
+      failures.some((failure) =>
+        failure.startsWith("request failed: https://cdn.unreachable.test/"),
+      ),
+      failures.join("\n"),
+    );
+  });
 });

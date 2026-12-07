@@ -1,58 +1,38 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
+import { stat } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import { servesProjectPath } from "../helpers/outsideFile.js";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
-import { isWaveformCacheDirectory, writeWaveformCache } from "../helpers/waveform.js";
+import { readCachedPeaks, writeWaveformCache } from "../helpers/waveform.js";
 import { buildPeakMapCacheKey, decodePeakMap, PEAK_BIN_SECONDS } from "../helpers/peakMap.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-
-type DecodePeaks = (mediaPath: string) => Promise<number[]>;
-
-const decodesInFlight = new Map<string, Promise<number[]>>();
-
-function decodeOnce(cachePath: string, mediaPath: string, decode: DecodePeaks): Promise<number[]> {
-  const pending = decodesInFlight.get(cachePath);
-  if (pending) return pending;
-  const started = decode(mediaPath).finally(() => decodesInFlight.delete(cachePath));
-  decodesInFlight.set(cachePath, started);
-  return started;
-}
-
-function readCachedBins(cacheDir: string, cachePath: string): number[] | null {
-  try {
-    if (!isWaveformCacheDirectory(cacheDir) || !existsSync(cachePath)) return null;
-    const parsed: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
-    return Array.isArray(parsed) && parsed.every((n) => typeof n === "number") ? parsed : null;
-  } catch {
-    return null;
-  }
-}
+import { decodeShared, type DecodeAudio } from "../helpers/audioDecodes.js";
 
 /** Absolute per-bin sample peaks for one media file, so the timeline can mark where a clip redlines. */
 export function registerPeakRoutes(
   api: Hono,
   adapter: StudioApiAdapter,
-  decode: DecodePeaks = decodePeakMap,
+  decode: DecodeAudio = decodePeakMap,
 ): void {
   api.get("/projects/:id/peaks/*", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
     const assetPath = requestSubPath(c.req.url, "projects/:id/peaks");
+    if (assetPath === null) return c.json({ error: "file not found" }, 404);
     const mediaPath = resolve(project.dir, assetPath);
-    if (!isWithinProjectRoot(project.dir, mediaPath))
+    if (!(await servesProjectPath(adapter, project.dir, mediaPath)))
       return c.json({ error: "file not found" }, 404);
-    const stats = statSync(mediaPath, { throwIfNoEntry: false });
+    const stats = await stat(mediaPath).catch(() => undefined);
     if (!stats?.isFile()) return c.json({ error: "file not found" }, 404);
 
     const cacheDir = join(project.dir, ".waveform-cache");
-    const cachePath = join(cacheDir, buildPeakMapCacheKey(assetPath, stats));
-    const cached = readCachedBins(cacheDir, cachePath);
+    const cachePath = join(cacheDir, buildPeakMapCacheKey(relative(project.dir, mediaPath), stats));
+    const cached = await readCachedPeaks(project.dir, cachePath);
     if (cached) return c.json({ binSeconds: PEAK_BIN_SECONDS, bins: cached });
 
     let bins: number[];
     try {
-      bins = await decodeOnce(cachePath, mediaPath, decode);
+      bins = await decodeShared(cachePath, mediaPath, decode, c.req.raw.signal);
     } catch {
       return c.json({ error: "failed to decode audio" }, 500);
     }

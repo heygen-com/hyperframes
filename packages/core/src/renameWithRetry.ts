@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { copyFileSync, renameSync } from "node:fs";
+import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
+import { setTimeout as wait } from "node:timers/promises";
 import { removeScratch } from "./removeScratch.js";
 
-// Windows reports EPERM/EACCES/EBUSY while antivirus or a just-exited process still holds the
-// file; the hold clears within milliseconds. Total wait before giving up: about 1.3 s.
+// Windows reports EPERM/EACCES/EBUSY while antivirus or a just-exited process holds the file (clears in ms; ~1.3 s of
+// waits in all). EPERM onto a folder with files in it never clears; an empty one may be a removed folder still held.
 const RETRYABLE = new Set(["EPERM", "EACCES", "EBUSY"]);
 const BACKOFF_MS = [10, 20, 40, 80, 160, 320, 640];
 
@@ -46,10 +47,44 @@ function handOverHold(error: unknown): void {
 }
 
 /** What a refused rename does next: wait and try again, fall back to a copy, or give up with the error. */
-function nextStep(error: unknown, attempt: number, options: Options, platform: NodeJS.Platform) {
-  if (!isWindowsHold(error, platform)) return "throw";
+function nextStep(
+  error: unknown,
+  attempt: number,
+  options: Options,
+  platform: NodeJS.Platform,
+  to: string,
+) {
+  if (
+    !isWindowsHold(error, platform) ||
+    isFilledFolder(to) ||
+    isFileItsPermissionListForbidsWriting(to)
+  )
+    return "throw";
   if (attempt < BACKOFF_MS.length) return "wait";
   return options.copyFallback ? "copy" : "throw";
+}
+
+function isFilledFolder(path: string): boolean {
+  try {
+    return readdirSync(path).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isFileItsPermissionListForbidsWriting(path: string): boolean {
+  try {
+    closeSync(openSync(path, "r+", 0o600));
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") return false;
+  }
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function sleepSync(ms: number): void {
@@ -73,7 +108,7 @@ export function renameWithRetry(
       doRename(from, to);
       return;
     } catch (error) {
-      const step = nextStep(error, attempt, options, platform);
+      const step = nextStep(error, attempt, options, platform, to);
       if (step === "throw") throw error;
       handOverHold(error);
       if (step === "wait") {
@@ -87,6 +122,25 @@ export function renameWithRetry(
       }
       removeScratch(from);
       return;
+    }
+  }
+}
+
+export async function publishUnlessCancelled(
+  from: string,
+  to: string,
+  options: { signal?: AbortSignal; platform?: NodeJS.Platform; rename?: typeof renameSync } = {},
+): Promise<void> {
+  const doRename = options.rename ?? renameSync;
+  const platform = options.platform ?? process.platform;
+  for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
+    try {
+      doRename(from, to);
+      return;
+    } catch (error) {
+      if (nextStep(error, attempt, {}, platform, to) !== "wait") throw error;
+      await wait(BACKOFF_MS[attempt], undefined, { signal: options.signal }).catch(() => {});
     }
   }
 }
@@ -108,7 +162,7 @@ export async function renameWithRetryAsync(
       await doRename(from, to);
       return;
     } catch (error) {
-      const step = nextStep(error, attempt, options, platform);
+      const step = nextStep(error, attempt, options, platform, to);
       if (step === "throw") throw error;
       if (step === "wait") {
         await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS[attempt]));

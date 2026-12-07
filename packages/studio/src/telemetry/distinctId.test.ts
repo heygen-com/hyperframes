@@ -12,6 +12,7 @@ import {
 function clearCliId(): void {
   delete window.__HF_CLI_DISTINCT_ID;
 }
+afterEach(clearCliId);
 
 describe("resolveStudioDistinctId", () => {
   beforeEach(() => {
@@ -21,7 +22,6 @@ describe("resolveStudioDistinctId", () => {
   });
 
   afterEach(() => {
-    clearCliId();
     __resetStudioDistinctIdForTests();
   });
 

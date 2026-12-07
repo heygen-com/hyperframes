@@ -2,7 +2,7 @@ import type { HistoryTarget } from "@hyperframes/studio-server";
 import { buildProjectApiPath } from "./projectRouting";
 import type { MutableRefObject } from "react";
 import { serializeStudioFileMutations } from "./studioFileMutationCoordinator";
-import { createStudioSaveHttpError } from "./studioSaveDiagnostics";
+import { createStudioSaveHttpError, type StudioToastFailure } from "./studioSaveDiagnostics";
 import { studioApiFetch } from "./studioApiFetch";
 import type { PatchTarget } from "./sourcePatcher";
 
@@ -33,7 +33,7 @@ export interface RecordEditInput {
 
 export interface DomEditCommitBaseParams {
   activeCompPath: string | null;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: ProjectFileWriter;
   editHistory: { recordEdit: (entry: RecordEditInput) => Promise<void> };
   projectIdRef: MutableRefObject<string | null>;

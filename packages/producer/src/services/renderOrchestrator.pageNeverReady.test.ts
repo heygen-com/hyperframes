@@ -2,14 +2,19 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureOptions, resolveConfig } from "@hyperframes/engine";
+import { type CaptureOptions, PageNotReadyError, resolveConfig } from "@hyperframes/engine";
 import { CaptureStageError } from "./render/captureStageError.js";
 import { extractSafeRenderErrorMetadata } from "../server.js";
 import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 
 // Entry: executeRenderJob on the streaming route; calibration and the streaming stage are scripted.
 const { state } = vi.hoisted(() => ({
-  state: { calibrationEvaluateTimedOut: false, framesBeforeFailure: 0, effectScanRan: false },
+  state: {
+    calibrationEvaluateTimedOut: false,
+    framesBeforeFailure: 0,
+    effectScanRan: false,
+    captureCause: undefined as Error | undefined,
+  },
 }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -100,7 +105,10 @@ vi.mock("./render/stages/captureStreamingStage.js", async (importOriginal) => ({
       options.onEffectScanProgress?.(240, 240);
       options.onEffectScanEnd?.();
     }
-    throw new CaptureStageError({ cause: new Error(EVALUATE_TIMEOUT), browserConsole: [] });
+    throw new CaptureStageError({
+      cause: state.captureCause ?? new Error(EVALUATE_TIMEOUT),
+      browserConsole: [],
+    });
   },
 }));
 
@@ -111,6 +119,7 @@ beforeEach(() => {
   state.calibrationEvaluateTimedOut = false;
   state.framesBeforeFailure = 0;
   state.effectScanRan = false;
+  state.captureCause = undefined;
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "false");
 });
 afterEach(() => {
@@ -177,4 +186,18 @@ it("keeps the original error once a frame was captured", async () => {
   state.calibrationEvaluateTimedOut = true;
   state.framesBeforeFailure = 3;
   await expect(render()).rejects.toThrow(EVALUATE_TIMEOUT);
+});
+
+it("sends a font that did not settle in a capture worker under its own code, as worth another try", async () => {
+  state.captureCause = new PageNotReadyError("font", "a.woff2");
+  const error = await render().then(
+    () => undefined,
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(CaptureStageError);
+  expect(extractSafeRenderErrorMetadata(error)).toEqual({
+    errorCode: "PAGE_ASSET_NOT_READY",
+    errorOwner: undefined,
+    retryable: true,
+  });
 });
