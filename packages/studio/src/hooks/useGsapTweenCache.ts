@@ -31,6 +31,10 @@ export { getAnimationsForElement } from "./gsapElementMatch";
 const previewDocument = (iframe: HTMLIFrameElement | null | undefined) =>
   iframe?.contentDocument ?? frameDocument(iframe ?? null);
 
+/** Each fetch parses to fresh objects; equal contents keep the old list so readers stay stable. */
+const keepIfUnchanged = (prev: GsapAnimation[], next: GsapAnimation[]) =>
+  JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+
 export function useGsapAnimationsForElement(
   projectId: string | null,
   sourceFile: string,
@@ -59,7 +63,7 @@ export function useGsapAnimationsForElement(
     lastFetchKeyRef.current = fetchKey;
 
     if (!projectId) {
-      setAllAnimations([]);
+      setAllAnimations((prev) => keepIfUnchanged(prev, []));
       setMultipleTimelines(false);
       setUnsupportedTimelinePattern(false);
       return;
@@ -71,12 +75,12 @@ export function useGsapAnimationsForElement(
         return;
       }
       if (!parsed) {
-        setAllAnimations([]);
+        setAllAnimations((prev) => keepIfUnchanged(prev, []));
         setMultipleTimelines(false);
         setUnsupportedTimelinePattern(false);
         return;
       }
-      setAllAnimations(parsed.animations);
+      setAllAnimations((prev) => keepIfUnchanged(prev, parsed.animations));
       setMultipleTimelines(parsed.multipleTimelines === true);
       setUnsupportedTimelinePattern(parsed.unsupportedTimelinePattern === true);
     });
