@@ -66,6 +66,16 @@ describe("a prepared GIF the page sets again", () => {
     expect(document.getElementById("pic")!.getAttribute("src")).toBe("_animated_gif/bar.webm");
   });
 
+  it("never writes a prepared video address that is not a media URL", () => {
+    document.body.innerHTML = prepared.replaceAll("_animated_gif/bar.webm", "javascript:alert(1)");
+    const pic = document.getElementById("pic")!;
+    pic.setAttribute("src", "bar.gif");
+
+    keepPreparedGifs(document);
+
+    expect(pic.getAttribute("src")).toBe("bar.gif");
+  });
+
   it("keeps a different GIF the page sets, and reports it as not prepared", () => {
     document.body.innerHTML = prepared;
     const pic = document.getElementById("pic")!;

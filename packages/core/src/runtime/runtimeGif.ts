@@ -1,3 +1,4 @@
+import { isSafeMediaUrl } from "@hyperframes/parsers/composition";
 import { parseAnimatedGifMetadata } from "../media/gif";
 import { unproxiedSrc } from "./proxySrc";
 
@@ -57,7 +58,7 @@ export function runtimeGif(el: Element): RuntimeGif | null {
 export function keepPreparedGifs(doc: Document): void {
   for (const el of doc.querySelectorAll(`[${GIF_SOURCE_ATTR}]`)) {
     const video = el.getAttribute(GIF_VIDEO_ATTR);
-    if (video && runtimeGif(el)?.prepared && unproxiedSrc(el) !== video) {
+    if (video && isSafeMediaUrl(video) && runtimeGif(el)?.prepared && unproxiedSrc(el) !== video) {
       el.setAttribute("src", video);
     }
   }
