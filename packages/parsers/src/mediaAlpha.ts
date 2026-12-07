@@ -26,10 +26,7 @@ export function alphaDecoderFor(codecName: string | undefined): "libvpx-vp9" | "
   return null;
 }
 
-/**
- * ffmpeg arguments that decode the first frame with the alpha-aware `decoder` into a NUT file at `framePath`,
- * which keeps the frame's pix_fmt: ffprobe cannot pick a decoder. `inputArgs` are the caller's input options.
- */
+/** ffmpeg decodes the first frame with the alpha-aware decoder (ffprobe cannot pick one); NUT keeps its pix_fmt. */
 export function decodeFirstFrameArgs(
   filePath: string,
   decoder: string,
@@ -42,12 +39,10 @@ export function decodeFirstFrameArgs(
   ];
 }
 
-/** ffprobe arguments, the frame's path to follow, that print a decoded frame's pix_fmt. */
 export const DECODED_PIX_FMT_ARGS: readonly string[] = [
   ...["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "json"],
 ];
 
-/** Whether that frame has an alpha plane, from the ffprobe JSON; undefined when it names no pix_fmt. */
 export function decodedFrameHasAlpha(probeJson: string): boolean | undefined {
   try {
     const pixFmt = (JSON.parse(probeJson) as { streams?: FfprobeAlphaFields[] }).streams?.[0]
@@ -58,10 +53,7 @@ export function decodedFrameHasAlpha(probeJson: string): boolean | undefined {
   }
 }
 
-/**
- * Whether a video has alpha. For VP8/VP9 the decoded first frame decides, not the tag: Chrome tags every recording
- * alpha_mode=1, and a remux can drop the tag but keep the plane. A frame that could not be read counts as alpha.
- */
+/** VP8/VP9: the decoded first frame decides, not the tag (Chrome tags every recording); unreadable counts as alpha. */
 export function videoHasAlpha(
   codecName: string | undefined,
   declaresAlpha: boolean,
