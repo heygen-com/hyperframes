@@ -641,7 +641,7 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `base64_media_prohibited`
 
-**Error.** Inline base64 audio or video is present. Base64 media bloats file size and breaks rendering.
+**Error.** Inline base64 audio or video is present. Base64 media bloats file size and breaks rendering. The rule also catches MIME parameters such as `data:audio/webm;codecs=opus;base64,...` and base64 payloads wrapped across lines.
 
 **Fix:** Use a relative path or HTTPS URL for the `src` — never embed media as base64.
 
@@ -1002,3 +1002,9 @@ Source: the project lint pass in `packages/lint/src/project.ts`, `packages/lint/
 **Warning.** A video's `data-media-start` sits at or past the source's playable duration, so the video holds its final frame for the whole slot.
 
 **Fix:** Trim `data-media-start` below the source duration if the final-frame hold is unintended.
+
+### `video_slot_outlasts_source`
+
+**Warning.** A video's `data-duration` is longer than the source it has left to play (from `data-media-start`, at its `data-playback-rate`), so the video holds its final frame for the rest of the slot. Holds of 0.1 s or less are not reported, nor are looping videos or videos with a rate lane.
+
+**Fix:** Shorten `data-duration` to what the source covers, add `loop`, or use a longer source if the final-frame hold is unintended.

@@ -47,6 +47,7 @@ import {
   unwrapEvent,
   useBundledBinaries,
 } from "./handler.js";
+import { _setSparticuzChromiumForTests } from "./chromium.js";
 import { S3PlanV2ArtifactPublisher } from "./s3PlanV2Publisher.js";
 import { resolveRestrictPageNetwork } from "../../engine/src/config.js";
 
@@ -284,6 +285,51 @@ describe("render page address rules", () => {
   });
 });
 
+describe("warm check", () => {
+  const CHROME_ENV = ["PRODUCER_HEADLESS_SHELL_PATH", "HYPERFRAMES_LAMBDA_CHROME_SOURCE"] as const;
+  const saved = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    for (const name of CHROME_ENV) {
+      saved.set(name, process.env[name]);
+      delete process.env[name];
+    }
+  });
+
+  afterEach(() => {
+    _setSparticuzChromiumForTests(null);
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it("reports the time spent getting Chrome ready", async () => {
+    let now = 1_000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    _setSparticuzChromiumForTests({
+      args: [],
+      executablePath: async () => {
+        now += 4_200;
+        return process.execPath;
+      },
+    });
+    try {
+      expect(await handleEvent({ Action: "warm" })).toMatchObject({ DurationMs: 4_200 });
+      expect(await handleEvent({ Action: "warm" })).toMatchObject({ DurationMs: 1 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("fails with the error name the workflow treats as terminal when Chrome is missing", async () => {
+    _setSparticuzChromiumForTests({ args: [], executablePath: async () => "" });
+    await expect(handleEvent({ Action: "warm" })).rejects.toMatchObject({
+      name: "ChromeBinaryUnavailableError",
+    });
+  });
+});
+
 describe("useBundledBinaries", () => {
   function taskRoot(...binaries: string[]): string {
     const root = mkdtempSync(join(tmpdir(), "hf-lambda-task-"));
@@ -340,6 +386,7 @@ describe("handler dispatch", () => {
     ).toEqual({
       Action: "warm",
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
+      DurationMs: expect.any(Number),
     });
     expect(s3.ops).toEqual([]);
   });

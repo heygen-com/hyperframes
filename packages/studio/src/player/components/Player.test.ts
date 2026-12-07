@@ -409,6 +409,24 @@ describe("a host's sandbox origin", () => {
     vi.restoreAllMocks();
   });
 
+  // fails without the fix: the sealed frame got its address only after the page's own ticket read answered.
+  it("sets a primed sealed preview's address in the turn it mounts, with no token or ticket read first", async () => {
+    let answer!: (response: Response) => void;
+    const lookups = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)));
+    primeFrameToken({ projectId: "demo", token, ticket: TICKET });
+    await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+    );
+    expect(lookups.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/projects/demo/frame-token",
+    ]);
+    answer({ ok: true, json: async () => ({ token }) } as Response);
+  });
+
   // fails without the fix: a read that rejected left the attempt open, with no player, failure or Retry.
   it("fails with Retry preview when reading the preview's path throws", async () => {
     stubFrameToken({ token });
@@ -1610,6 +1628,21 @@ describe("ready to show", () => {
 
     shaderState(el, true);
     expect(onReadyToShowChange).toHaveBeenLastCalledWith(false);
+  });
+
+  // fails without the fix: a reload waited for every transition to warm, which outlasts its budget on slow machines.
+  it("lets a reload's player show while its shader transitions warm, under the player's own card", async () => {
+    const onReadyToShowChange = vi.fn();
+    const { player } = await mountPlayer({ onReadyToShowChange, readyWhileShaderWarms: true });
+    const el = player as TestHyperframesPlayer;
+
+    loadAndReady(el);
+    await twoFrames();
+    expect(onReadyToShowChange).not.toHaveBeenCalledWith(true);
+
+    shaderState(el, true);
+    await twoFrames();
+    expect(onReadyToShowChange).toHaveBeenLastCalledWith(true);
   });
 
   it("does not fire for a document that failed to load", async () => {

@@ -61,7 +61,7 @@ export {
   frameStyleValue,
   previewAuthoredStyles,
   previewComputedStylesOfEvery,
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewEditingClient,
   previewFontFaces,
   previewFrameOpaque,

@@ -9,12 +9,14 @@
  */
 
 import { parseHTMLContent } from "@hyperframes/core/compiler/html-document";
+import { readClipTiming } from "@hyperframes/core/composition-contract";
 import { EXCLUDED_TAGS, ensureHfIds, isCompositionTemplate } from "@hyperframes/parsers/hf-ids";
 import { parseGsapScriptAcornForWrite } from "@hyperframes/core/gsap-parser-acorn";
 import {
   findRoot,
   getElementStyles,
   getGsapScripts,
+  gsapScriptFor,
   getOwnText,
   isNewHostBoundary,
   querySelectorAllDeep,
@@ -171,12 +173,10 @@ function buildElement(
   }
 
   const startAttr = el.getAttribute("data-start");
-  const endAttr = el.getAttribute("data-end");
   const trackAttr = el.getAttribute("data-track-index");
 
   const start = startAttr !== null ? parseFloat(startAttr) : null;
-  const duration =
-    start !== null && endAttr !== null ? Math.max(0, parseFloat(endAttr) - start) : null;
+  const duration = start !== null ? readClipTiming(el).duration : null;
   const trackIndex = trackAttr !== null ? parseInt(trackAttr, 10) : null;
 
   const children = buildChildren(el, childPrefix, animationIdsByHfId);
@@ -199,7 +199,7 @@ function buildElement(
 
 // fallow-ignore-next-line complexity
 function extractGsapScript(doc: Document): string | null {
-  return getGsapScripts(doc)[0] ?? null;
+  return gsapScriptFor(doc, null).text;
 }
 
 function extractStyles(doc: Document): string | null {

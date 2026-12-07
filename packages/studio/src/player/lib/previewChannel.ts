@@ -275,8 +275,24 @@ export type ReadPriority = "now" | "behind-drafts";
 const gestureHolds = new Set<() => boolean>();
 const heldReads = new Map<EditingPortClient, Array<() => void>>();
 
+const gestureListeners = new Set<(held: boolean) => void>();
+let gestureHeard = false;
+
+function tellGesture(held: boolean): void {
+  if (held === gestureHeard) return;
+  gestureHeard = held;
+  for (const hear of gestureListeners) hear(held);
+}
+
 export function holdRefreshReadsWhile(held: () => boolean): void {
   gestureHolds.add(held);
+  tellGesture(true);
+}
+
+export function onPreviewGestureHeld(hear: (held: boolean) => void): () => void {
+  gestureListeners.add(hear);
+  if (gestureHeard) hear(true);
+  return () => void gestureListeners.delete(hear);
 }
 
 function gestureHeld(): boolean {
@@ -284,6 +300,7 @@ function gestureHeld(): boolean {
     if (held()) return true;
     gestureHolds.delete(held);
   }
+  tellGesture(false);
   return false;
 }
 
@@ -482,12 +499,25 @@ export async function previewDocumentMarkup(iframe: HTMLIFrameElement): Promise<
   return (await documentMarkup(iframe))?.html ?? null;
 }
 
-export async function previewDocumentCopy(iframe: HTMLIFrameElement): Promise<Document | null> {
-  const markup = await documentMarkup(iframe);
-  if (!markup) return null;
-  const doc = new DOMParser().parseFromString(markup.html, "text/html");
+function parsedCopy({ html, baseURI }: { html: string; baseURI: string }): Document {
+  const doc = new DOMParser().parseFromString(html, "text/html");
   const base = doc.createElement("base");
-  base.setAttribute("href", markup.baseURI);
+  base.setAttribute("href", baseURI);
   doc.head.prepend(base);
   return doc;
+}
+
+const releaseMediaHeldCopy = (doc: Document | null) => doc?.documentElement?.remove();
+
+export async function readPreviewDocumentCopy<T>(
+  iframe: HTMLIFrameElement,
+  read: (doc: Document | null) => T | Promise<T>,
+): Promise<T> {
+  const markup = await documentMarkup(iframe);
+  const doc = markup && parsedCopy(markup);
+  try {
+    return await read(doc);
+  } finally {
+    releaseMediaHeldCopy(doc);
+  }
 }
