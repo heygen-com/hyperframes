@@ -377,7 +377,7 @@ export async function runCoreExtraction(input: CoreExtractionInput): Promise<Cor
       progress("design", `${catalogedAssets.length} assets cataloged`);
       if (catalogedAssets.length === 0) {
         warnings.push(
-          "Asset catalog is empty — no images will be downloaded. The page may use non-standard image loading.",
+          "Found no images on the page to download; it may load them in a non-standard way. Icons and fonts are still fetched.",
         );
       }
     } catch (err) {

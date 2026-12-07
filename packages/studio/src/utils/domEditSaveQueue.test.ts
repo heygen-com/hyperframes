@@ -65,7 +65,7 @@ describe("dom edit save queue", () => {
       onReset,
     });
 
-    let rejectFirst: ((error: Error) => void) | null = null;
+    let rejectFirst: ((error: Error) => void) | undefined;
     let resolveFirstStarted: (() => void) | null = null;
     const firstStarted = new Promise<void>((resolve) => {
       resolveFirstStarted = resolve;

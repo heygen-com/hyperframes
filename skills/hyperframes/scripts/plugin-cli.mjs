@@ -3,7 +3,7 @@
 // release in its manifest; a standalone skill install takes the newest release from npm.
 import "./lib/windows-exe-search.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ const manifests = [
 // or above the oldest release the HyperFrames Desktop app accepts, which has every protection for
 // projects received from someone else, so a pin copied from a project never runs a CLI without them.
 // Desktop's release checks read this line from the published package, so it stays a string literal.
-const CLI_FLOOR = "0.9.80";
+const CLI_FLOOR = "0.10.17";
 export const STANDALONE_CLI = `hyperframes@>=${CLI_FLOOR}`;
 
 const realOrResolved = (path) => {
@@ -101,13 +101,49 @@ export function pluginVersion(pluginRoot = root, workDir = process.cwd()) {
   return undefined;
 }
 
+const statIfPresent = (path) => statSync(path, { throwIfNoEntry: false });
+
 // npm takes the package, bin links and .npmrc from the folder it starts in, so npx starts
 // in the home folder and the CLI moves into the project before it runs a command. A shared
-// folder such as the temp folder is no substitute, so there is no fallback.
-export function npmFolder(home = homedir(), pathExists = existsSync) {
-  if (home && pathExists(home)) return home;
-  throw new Error("Cannot find your home folder. Set HOME (USERPROFILE on Windows) and retry.");
+// folder such as the temp folder is no substitute, so there is no fallback, and a home
+// folder that another account owns or can write is refused.
+export function npmFolder(
+  home = homedir(),
+  statFolder = statIfPresent,
+  euid = process.geteuid?.(),
+) {
+  const stat = home && isAbsolute(home) ? statFolder(home) : undefined;
+  if (!stat?.isDirectory())
+    throw new Error("Cannot find your home folder. Set HOME (USERPROFILE on Windows) and retry.");
+  if (euid != null && (stat.uid !== euid || (stat.mode & 0o022) !== 0))
+    throw new Error(
+      `${home} belongs to another account or other accounts can write it, so npm will not start there. Run as the owner of a private home folder.`,
+    );
+  if (euid == null) return home;
+  // npx runs packages from these. npm makes them under the umask, so the account's group may write them: that trusts
+  // the group to be the account's own, as it is where umask 002 is the default.
+  const cache = join(home, ".npm");
+  for (const folder of [cache, join(cache, "_npx"), join(cache, "_cacache")]) {
+    const found = statFolder(folder);
+    if (!found) continue;
+    if (!found.isDirectory())
+      throw new Error(`${folder} is not a folder, so npm will not start. Move it aside and retry.`);
+    if (found.uid !== euid)
+      throw new Error(
+        `${folder} belongs to another account, so npm will not start. Make it yours with: sudo chown -R "$(id -un)" "${cache}"`,
+      );
+    if ((found.mode & 0o002) !== 0)
+      throw new Error(
+        `${folder} can be written by every account, so npm will not start. Close it with: chmod -R o-w "${cache}"`,
+      );
+  }
+  return home;
 }
+
+// npm takes settings from npm_config_* (any case) over the folder it starts in, and `npm run` exports a
+// project's .npmrc that way, so none reach the child.
+const withoutNpmConfig = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_/i.test(name)));
 
 export function invocation(
   args,
@@ -136,13 +172,13 @@ export function invocation(
     );
   const childEnv = version
     ? {
-        ...env,
+        ...withoutNpmConfig(env),
         HYPERFRAMES_SKIP_SKILLS: "1",
         HYPERFRAMES_SKILL_PKG_VERSION: version,
         HYPERFRAMES_PLUGIN_VERSION: version,
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       }
-    : { ...env };
+    : withoutNpmConfig(env);
   if (args[0] === "--script") {
     if (!args[1]) throw new Error("--script requires a Node script path.");
     // Helpers that call the CLI run it through this launcher, never a `hyperframes` from the project.

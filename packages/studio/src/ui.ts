@@ -30,3 +30,5 @@ export { Slider } from "./components/ui/Slider";
 export type { SliderProps } from "./components/ui/Slider";
 export { Toggle } from "./components/ui/Toggle";
 export type { ToggleProps } from "./components/ui/Toggle";
+export { AuroraPill } from "./components/ui/AuroraPill";
+export type { AuroraPillProps } from "./components/ui/AuroraPill";

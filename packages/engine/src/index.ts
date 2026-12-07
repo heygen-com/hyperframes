@@ -58,10 +58,23 @@ export type {
 
 // ── Configuration ──────────────────────────────────────────────────────────────
 export {
+  capturePlanOf,
+  ENGINE_CONFIG_ROLES,
+  isKeyedSetting,
+  withCapturePlan,
+  type CapturePlan,
+  type ConfigRole,
+} from "./configRoles.js";
+export {
   resolveConfig,
+  resolveCaptureOverrides,
+  withCaptureDefaults,
+  readCaptureOverrides,
+  CAPTURE_OVERRIDE_DEFAULTS,
   resolvePageNavigationTimeout,
   resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,
+  parseEngineConfigSnapshot,
   DEFAULT_CONFIG,
   scaleProtocolTimeoutForComposition,
   shouldClampToScreenshotForConcreteGpu,
@@ -70,6 +83,7 @@ export {
   resolveExtractCacheDir,
   defaultExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
+  type CaptureOverrides,
   type EngineConfig,
   type ExtractCacheDirResolution,
 } from "./config.js";
@@ -77,6 +91,7 @@ export {
   SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
 } from "./utils/sdrCaptureColor.js";
+export { beginFrameRunsOn } from "./services/beginFramePlatform.js";
 export {
   DEFAULT_VP9_CPU_USED,
   MAX_VP9_CPU_USED,
@@ -96,6 +111,7 @@ export {
 // ── Browser management ─────────────────────────────────────────────────────────
 export { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 export {
+  absorbBrowserPipeErrors,
   acquireBrowser,
   setHostHandlesSigint,
   releaseBrowser,
@@ -105,6 +121,7 @@ export {
   resolveBrowserGpuMode,
   probedHardwareGpu,
   buildChromeArgs,
+  DISABLE_FRAME_RATE_LIMIT_FLAG,
   compositionRequiresWebGpu,
   assertWebGpuAdapterAvailable,
   usesSoftwareWebGpu,
@@ -139,6 +156,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
@@ -162,15 +180,18 @@ export {
   type StaticVerificationOutcome,
   VfxFailureError,
   ImageMissingFromFrameError,
+  PageNotReadyError,
   waitForImagesReady,
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
   applyVideoMetadataHints,
+  readChromeCpuSeconds,
 } from "./services/frameCapture.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
@@ -200,6 +221,10 @@ export {
 } from "./services/screenshotService.js";
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
+export {
+  describeVideoEncoderArgs,
+  type VideoEncoderSettings,
+} from "./services/videoEncoderSettings.js";
 export { concatListInputArgs, concatListText } from "@hyperframes/parsers/ff-binaries";
 export {
   buildEncoderArgs,
@@ -306,10 +331,13 @@ export {
 export { qualifyVideoLayer } from "./services/videoLayerPassthrough.js";
 export { isSelfOrAncestorHidden } from "./services/mediaHidden.js";
 export {
+  createCacheLease,
   directorySizeBytes,
   gcExtractionCache,
   privateCacheRoot,
+  type CacheLease,
 } from "./services/extractionCache.js";
+export { ownerRecordState, processOwnerRecord, type OwnerRecord } from "./utils/processOwner.js";
 
 export {
   resolveReferencedStart,
@@ -329,7 +357,7 @@ export {
 } from "./services/audioMixer.js";
 export { audioFailureDiagnostics } from "./services/audioFailureDiagnostic.js";
 export { cloneCaptureWarning, cloneCaptureWarnings } from "./services/captureWarning.js";
-export { retainCapturePerf } from "./services/pageTextBounds.js";
+export { boundedPageText, retainCapturePerf } from "./services/pageTextBounds.js";
 export type {
   AudioElement,
   AudioFailureReason,
@@ -344,6 +372,7 @@ export type {
 
 // ── Parallel rendering ─────────────────────────────────────────────────────────
 export {
+  captureMemoryRetryWorkers,
   calculateOptimalWorkers,
   computeWorkerSizing,
   selectVerifySampleIndicesForTask,
@@ -360,6 +389,7 @@ export {
   type WorkerSizingBound,
   type WorkerSizingConfig,
   type LandedFrame,
+  type ParallelCaptureHooks,
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
 } from "./services/parallelCoordinator.js";
@@ -468,7 +498,7 @@ export {
   type RunFfmpegResult,
 } from "./utils/runFfmpeg.js";
 export { aacSegmentCount, encodeAac } from "./services/aacEncode.js";
-export { applyAudioFxChain } from "./services/audioFxRender.js";
+export { applyAudioFxChain, AudioFxRenderError } from "./services/audioFxRender.js";
 export {
   ManagedChildProcess,
   type ManagedChildProcessOptions,
@@ -490,6 +520,7 @@ export {
 } from "./utils/processTracker.js";
 export { renameWithRetry, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 export { removeScratch, collectScratchLeftovers } from "@hyperframes/core/remove-scratch";
+export { retrySpawnWhileLocked } from "./utils/spawnLockRetry.js";
 
 // drawElement self-verify comparison — shared by the streaming drain
 // (producer) and the parallel disk-path verify (parallelCoordinator).
@@ -549,6 +580,9 @@ export {
   queryElementStacking,
   measureVideoShownBoxes,
   measureVideoShownBoxRanges,
+  measureVideoShownBoxPart,
+  mergeVideoShownBoxParts,
+  type ShownBoxPart,
   type ShownBox,
   type ShownBoxRange,
   type VideoElementBounds,

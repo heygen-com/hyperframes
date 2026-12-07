@@ -8,9 +8,17 @@
  * all relative URLs (compositions, CSS, JS, assets) resolving correctly.
  */
 
+import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
-import { answerOwnLoopbackHostOnly, settleOnBrowserSafePort } from "@hyperframes/engine";
+import {
+  answerOwnLoopbackHostOnly,
+  boundedPageText,
+  CAPTURE_OVERRIDE_DEFAULTS,
+  settleOnBrowserSafePort,
+  withCaptureDefaults,
+  type CaptureOverrides,
+} from "@hyperframes/engine";
 import type { IncomingMessage } from "node:http";
 import {
   existsSync,
@@ -28,11 +36,8 @@ import { promisify } from "node:util";
 import { Readable } from "node:stream";
 import { join, extname, resolve, sep } from "node:path";
 import { injectScriptsAtHeadStart, injectScriptsIntoHtml } from "@hyperframes/core/compiler";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
-import {
-  PREVIEW_FOR_ANOTHER_SITE_META,
-  serviceWorkerScriptFetch,
-} from "@hyperframes/core/studio-preview-mark";
+import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
+import { serviceWorkerScriptFetch } from "@hyperframes/core/studio-preview-mark";
 import { fpsToNumber, type Fps, terminalText } from "@hyperframes/core";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
@@ -435,19 +440,7 @@ const VIRTUAL_TIME_SHIM = String.raw`(function() {
  * Render mode extension -- adds renderSeek() for frame-accurate seeking
  * without media sync (videos are replaced with frame images during render).
  */
-const RENDER_SEEK_MODE =
-  process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE === "strict-boundary"
-    ? "strict-boundary"
-    : "preview-phase";
 const RENDER_SEEK_DIAGNOSTICS = process.env.PRODUCER_DEBUG_SEEK_DIAGNOSTICS === "true";
-const RENDER_SEEK_STEP = Math.max(
-  1 / 600,
-  Number(process.env.PRODUCER_RENDER_SEEK_STEP || 1 / 120),
-);
-const RENDER_SEEK_OFFSET_FRACTION = Math.max(
-  0,
-  Math.min(0.95, Number(process.env.PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION || 0.5)),
-);
 
 export function resolveRenderFpsConfig(fps: Fps | undefined): {
   value: number;
@@ -462,17 +455,23 @@ export function resolveRenderFpsConfig(fps: Fps | undefined): {
   return { value, source: "render-options" };
 }
 
-function buildRenderModeScript(fps: Fps | undefined): string {
+function buildRenderModeScript(fps: Fps | undefined, overrides: CaptureOverrides): string {
   const renderFps = resolveRenderFpsConfig(fps);
+  const seekMode = overrides.strictBoundarySeek === true ? "strict-boundary" : "preview-phase";
+  const seekStep = Math.max(1 / 600, overrides.seekStep ?? CAPTURE_OVERRIDE_DEFAULTS.seekStep);
+  const seekOffsetFraction = Math.max(
+    0,
+    Math.min(0.95, overrides.seekOffsetFraction ?? CAPTURE_OVERRIDE_DEFAULTS.seekOffsetFraction),
+  );
   return `(function() {
   var __realSetTimeout =
     window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalSetTimeout === "function"
       ? window.__HF_VIRTUAL_TIME__.originalSetTimeout
       : window.setTimeout.bind(window);
-  var __seekMode = ${JSON.stringify(RENDER_SEEK_MODE)};
+  var __seekMode = ${JSON.stringify(seekMode)};
   var __seekDiagnostics = ${RENDER_SEEK_DIAGNOSTICS ? "true" : "false"};
-  var __seekStep = ${RENDER_SEEK_STEP};
-  var __seekOffsetFraction = ${RENDER_SEEK_OFFSET_FRACTION};
+  var __seekStep = ${seekStep};
+  var __seekOffsetFraction = ${seekOffsetFraction};
   var __renderFps = ${renderFps.value};
   var __renderFpsSource = ${JSON.stringify(renderFps.source)};
   var __renderFpsFallbackReason = ${JSON.stringify(renderFps.fallbackReason ?? null)};
@@ -723,6 +722,7 @@ export interface FileServerOptions {
   bodyScripts?: string[];
   /** Actual render fps so page-side runtime quantization matches the output container. */
   fps?: Fps;
+  captureOverrides?: CaptureOverrides;
   /** Strip embedded runtime scripts from HTML before injection. Default: true. */
   stripEmbeddedRuntime?: boolean;
   /** Serve project symlinks that lead outside projectDir, as local preview does. Default: false. */
@@ -736,8 +736,6 @@ export interface FileServerHandle {
   close: () => void;
   addPreHeadScript: (script: string) => void;
 }
-
-const OFFER_NO_FRAMING_SITE_AN_EDITING_PORT = `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`;
 
 /**
  * Set before the Hyperframes runtime executes so render/probe pages can avoid
@@ -771,17 +769,15 @@ export function closeFileServerSafely(
   }
 }
 
+const NO_FILE_AT_NAME = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG"]);
+
 function openRegularFile(filePath: string) {
   let fd: number;
   try {
     // Reject FIFOs with fstat without waiting for a writer to connect.
     fd = openSync(filePath, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    )
+    if (error instanceof Error && "code" in error && NO_FILE_AT_NAME.has(String(error.code)))
       return null;
     // A failed open of a directory/socket has platform-specific errors.
     // Classifying it here never authorizes a later pathname read.
@@ -822,7 +818,10 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
   // Default scripts: Hyperframe runtime in <head>, render mode in </body>
   const headScripts = options.headScripts ?? [getVerifiedHyperframeRuntimeSource()];
-  const bodyScripts = options.bodyScripts ?? [buildRenderModeScript(options.fps), HF_BRIDGE_SCRIPT];
+  const bodyScripts = options.bodyScripts ?? [
+    buildRenderModeScript(options.fps, withCaptureDefaults(options.captureOverrides)),
+    HF_BRIDGE_SCRIPT,
+  ];
 
   const app = new Hono();
   const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
@@ -863,8 +862,10 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     }
 
     if (!file) {
+      const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
+      if (font) return font;
       if (!/favicon\.ico$/i.test(requestPath)) {
-        console.warn(`[FileServer] 404 Not Found: ${terminalText(requestPath)}`);
+        console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(requestPath))}`);
       }
       return c.text("Not found", 404);
     }
@@ -890,7 +891,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
         html = isIndex
           ? injectScriptsIntoHtml(html, headScripts, bodyScripts, stripEmbeddedRuntime)
           : html;
-        html = injectTagsAtHeadStart(html, OFFER_NO_FRAMING_SITE_AN_EDITING_PORT);
+        html = markForAnotherSite(html);
         return c.text(html, 200, { "Content-Type": contentType });
       }
 

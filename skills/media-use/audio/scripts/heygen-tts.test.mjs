@@ -103,11 +103,16 @@ test("text after a lone -- is spoken as written, even when it starts with dashes
       assert.equal(said.stdout, "");
     }
     // Flags before the -- still apply, and a flag with no value before it does not take the text.
-    assert.match(run("-o", out, "--voice", "v", "--words", "--", "Hi").stderr, /asked: Hi\n/);
-    // Without the --, a first word that starts with dashes is still a flag, and the hint says so.
+    assert.match(run("-o", out, "--voice", "v", "--", "Hi").stderr, /asked: Hi\n/);
+    const cut = run("-o", out, "--voice", "v", "--words", "--", "Hi");
+    assert.equal(cut.status, 1);
+    assert.match(cut.stderr, /--words needs a path after it/);
+    assert.doesNotMatch(cut.stderr, /asked:/);
+    // Without the --, a first word that starts with dashes is an unknown flag, and the hint says so.
     const bare = run("--and then it stopped.", "--voice", "v", "-o", out);
     assert.equal(bare.status, 1);
-    assert.match(bare.stderr, /no text given\..* goes after a lone --\./);
+    assert.match(bare.stderr, /unknown flag --and then it stopped\..* goes after a lone --\./);
+    assert.doesNotMatch(bare.stderr, /asked:/);
     assert.match(run("--voice", "v", "-o", out, "--").stderr, /no text given\./);
     assert.match(run("Hi", "--voice", "v", "-o", out, "--").stderr, /asked: Hi\n/);
     // Nothing given is dropped without a word: flags after the text, a second text, a flag
@@ -130,6 +135,51 @@ test("text after a lone -- is spoken as written, even when it starts with dashes
       run("--voice", "v", "-o", out, "--", "--notes.txt").stderr,
       /asked: text of the file\n/,
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--help and -h print usage and exit 0 without a request; unknown flags and empty text are refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+  // Any request at all fails the test: help and refusals must not reach HeyGen.
+  const noNetwork = `data:text/javascript,globalThis.fetch = async () => { process.stderr.write("asked: network\\n"); process.exit(9); };`;
+  const run = (...args) =>
+    spawnSync(process.execPath, ["--import", noNetwork, script, ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HEYGEN_API_KEY: "",
+        HYPERFRAMES_API_KEY: "",
+        HEYGEN_ACCESS_TOKEN: "t",
+      },
+    });
+  try {
+    for (const args of [["-h"], ["--help"], ["help"], ["Hello", "-o", "x.wav", "-h"]]) {
+      const help = run(...args);
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /^Usage: node heygen-tts\.mjs/);
+      assert.doesNotMatch(help.stderr, /asked:/);
+    }
+    const refused = [
+      [["Hello", "-x"], /unknown flag -x\./],
+      [["Hello", "--vocie", "v"], /unknown flag --vocie\./],
+      [["Hello", "world", "--voice", "v"], /two texts given/],
+      [["   ", "--voice", "v"], /input text is empty/],
+      [["--voice", "v"], /no text given/],
+      [["Hello", "--voice", "v", "--speed", "fast"], /--speed must be a number above 0/],
+      [["Hello", "--voice", "v", "--speed", "0x10"], /at most 3/],
+      [["-", "--voice", "v"], /unknown flag -\./],
+      [["scirpt.txt", "--voice", "v"], /no file at scirpt\.txt/],
+    ];
+    for (const [args, message] of refused) {
+      const stopped = run(...args);
+      assert.equal(stopped.status, 1, `${args.join(" ")}: ${stopped.stderr}`);
+      assert.match(stopped.stderr, message);
+      assert.doesNotMatch(stopped.stderr, /asked:/);
+    }
+    assert.equal(existsSync(join(dir, "narration.wav")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

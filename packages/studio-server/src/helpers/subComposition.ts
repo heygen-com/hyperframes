@@ -11,7 +11,6 @@ import {
 import {
   deferScriptsUntilFonts,
   dropAuthoredCompositionFiles,
-  RUNTIME_BOOTSTRAP_ATTR,
   stripEmbeddedRuntimeScripts,
 } from "@hyperframes/core/compiler";
 import { findStartTags, isFullHtmlDocument } from "@hyperframes/core/compiler/html-document";
@@ -23,6 +22,7 @@ import {
 } from "@hyperframes/core/compiler/composition-size-limit";
 import { TIMELINE_REGISTRY_SCRIPT } from "./authoredCode.js";
 import { htmlHasGsapCore, insertGsapCoreBeforeHeadPlugin } from "./gsapCoreScript.js";
+import { previewRuntimeTag } from "./previewErrorPage.js";
 import { withRootPathsRelative } from "./rootPaths.js";
 import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
 
@@ -331,11 +331,12 @@ export function buildSubCompositionHtml(
   const compFile = resolveWithinProject(projectDir, compPath);
   if (!compFile || !existsSync(compFile)) return null;
 
-  // rawOverride lets the preview route thread the hf-id-stamped content in
-  // directly, so the build uses ids minted from the raw file, which is never
-  // written by serving.
-  const rawComp = rawOverride ?? readFileSync(compFile, "utf-8");
-  if (!isCompositionSource(rawComp)) return null;
+  // rawOverride is the preview route's hf-id-stamped content, so the build uses ids minted from the
+  // raw file, which serving never writes. Stamping parses and rewrites the page, so the file's own
+  // text decides whether it is a composition.
+  const fileText = readFileSync(compFile, "utf-8");
+  if (!isCompositionSource(fileText)) return null;
+  const rawComp = rawOverride ?? fileText;
 
   let compHeadContent = "";
   let rewrittenContent: string;
@@ -415,7 +416,7 @@ export function buildSubCompositionHtml(
   // injected tag (added next) is never removed.
   headContent = stripEmbeddedRuntimeScripts(headContent);
 
-  headContent += `\n<script ${RUNTIME_BOOTSTRAP_ATTR}="1" src="${runtimeUrl}"></script>`;
+  headContent += `\n${previewRuntimeTag(runtimeUrl)}`;
 
   // Fallback: if no index.html head was found, add minimal deps
   if (!htmlHasGsapCore(headContent)) {

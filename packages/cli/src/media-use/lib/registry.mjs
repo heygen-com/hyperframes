@@ -3,13 +3,16 @@
 // Each media type maps to an ORDERED list of provider entries. Providers are
 // tried in order; the first to return a non-null result wins, which keeps
 // resolution deterministic (same request -> same provider -> same file ->
-// reproducible renders). heygen-CLI is always first for the types it serves.
+// reproducible renders). HeyGen is first for the types it serves.
 //
 // An entry exposes any of three capability methods — search / generate /
 // process — plus { name }. media-use holds no keys; each external tool owns its
 // own auth. Providers, by type:
-//   - heygen CLI: catalog + TTS, first for every type it serves (OAuth free
-//     allowance first, then the user's HeyGen billing path)
+//   - heygen CLI: catalog search for music, sound effects, images and icons
+//     (free; the heygen CLI owns that sign-in)
+//   - HeyGen voice and avatar video: made by the HyperFrames CLI's own
+//     `media-use generate` (HyperFrames sign-in, pricing, credit limit and job
+//     log), so a resolve and a direct generate cost and bill the same way
 //   - Openverse: free, keyless sound effects (CC0 / CC BY), with the bundled
 //     library as the offline fallback
 //   - mflux: local FLUX-class image gen, spec-selected to the machine's RAM
@@ -28,23 +31,21 @@ import { bundledSfxProvider } from "./bundled-sfx-provider.mjs";
 import { imageProvider, iconProvider } from "./image-provider.mjs";
 import { brandProvider } from "./brand-provider.mjs";
 import { thesvgSearch, githubAvatarSearch, faviconSearch } from "./logo-provider.mjs";
-import { heygenTtsGenerate } from "./voice-provider.mjs";
-import { heygenVideoGenerate } from "./heygen-video-provider.mjs";
+import { heygenTtsGenerate, heygenVideoGenerate } from "./heygen-generate.mjs";
 import { ltxVideoGenerate } from "./ltx-video-provider.mjs";
 import { localTtsGenerate } from "./tts-local-provider.mjs";
 import { codexImageGenerate } from "./codex-provider.mjs";
 import { mfluxImageGenerate } from "./mflux-provider.mjs";
 
 // Provider markers: `network` = hits a remote service (skipped by --local-only).
-// `paid` = may cost wallet credits after any OAuth/web-plan free allowance
-// (documentation for the agent's cost judgment, X4: agent-initiated paid should
-// confirm). HeyGen catalog SEARCH is free; HeyGen TTS is free for eligible
-// OAuth CLI users up to the monthly allowance, then follows the user's billing.
+// `paid` = may cost HyperFrames credits (documentation for the agent's cost
+// judgment, X4: agent-initiated paid should confirm). HeyGen catalog SEARCH is
+// free; HeyGen voice and avatar video are priced and billed by `media-use generate`.
 const A = (name, caps) => ({ name, ...caps }); // local, free
 const N = (name, caps) => ({ name, network: true, ...caps }); // remote, free
 const P = (name, caps) => ({ name, network: true, paid: true, ...caps }); // remote, paid
 
-// heygen-CLI first. All remote providers are skipped by --local-only.
+// HeyGen first. All remote providers are skipped by --local-only.
 const REGISTRY = {
   bgm: [N("heygen.audio.sounds", { search: bgmProvider.search })],
   sfx: [
@@ -72,19 +73,17 @@ const REGISTRY = {
     N("favicon.ddg", { search: faviconSearch }),
   ],
   voice: [
-    // HeyGen TTS first when credentialed so CLI/OAuth users consume the free
-    // web-plan allowance (10 min/month) before any paid path. --local-only skips
-    // it and keeps Kokoro as the private/offline fallback.
-    // Deliberately kept `paid` (X4 confirm-before-call) even though the first
-    // 10 min/month are free: the client can't know the remaining allowance, so
-    // confirming is safer than risking a silent charge once it's spent. (A
-    // tri-state "quota-first, paid after" would need backend quota state.)
+    // HeyGen TTS first, through `media-use generate`: it spends HyperFrames
+    // credits, so it stays `paid` (X4 confirm-before-call). --local-only skips
+    // it and keeps Kokoro as the private/offline fallback; a refusal or a
+    // missing sign-in also falls through to Kokoro.
     P("heygen.tts", { generate: heygenTtsGenerate }),
     A("kokoro.local", { generate: localTtsGenerate }),
   ],
   video: [
-    // HeyGen avatar video first when credentialed; --local-only skips it and
-    // keeps LTX as the local fallback.
+    // HeyGen avatar video first, through `media-use generate` on Avatar 6 with
+    // the person's own look (--avatar-id); without one it makes nothing and LTX
+    // is the local fallback. --local-only skips it.
     P("heygen.video", { generate: heygenVideoGenerate }),
     A("ltx.local", { generate: ltxVideoGenerate }),
   ],

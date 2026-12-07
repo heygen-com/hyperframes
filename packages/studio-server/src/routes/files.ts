@@ -20,6 +20,7 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
@@ -42,6 +43,7 @@ import {
   resolveWithinProject,
   resolveWritableWithinProject,
   walkDir,
+  walkDirAsync,
 } from "../helpers/safePath.js";
 import { backupPathForResponse, snapshotBeforeWrite } from "../helpers/backupJournal.js";
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
@@ -108,6 +110,10 @@ import {
 } from "../helpers/sourceMutation.js";
 import { ensureStudioFontFaceCss, isStudioFontFaceCss } from "../helpers/studioFontFace.js";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import {
+  collectExternalCompositionReferences,
+  type HoldsCompositionRootOptions,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
   CompositionInsertionError,
@@ -115,6 +121,7 @@ import {
 } from "../helpers/compositionInsertion.js";
 import { resolveGsapWriter } from "./gsapMutationCapabilities.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
+import { savesUnderItsOwnName, uploadedFileName } from "../helpers/uploadedFileName.js";
 import { canNameFiles, referenceRewriter, referenceSyntax } from "../helpers/fileReferences.js";
 import {
   hasCompositionOutsideTemplates,
@@ -205,7 +212,7 @@ async function resolveProjectPath(
   c: RouteContext,
   adapter: StudioApiAdapter,
   route: string,
-  opts?: { mustExist?: boolean; pin?: boolean; write?: WriteTarget },
+  opts?: { mustExist?: boolean; pin?: boolean; write?: WriteTarget; markup?: boolean },
 ) {
   const id = c.req.param("id");
   const project = await adapter.resolveProject(id);
@@ -242,6 +249,9 @@ async function resolveProjectPath(
   if (opts?.write && !writableAs(project.dir, absPath, opts.write)) {
     return { error: c.json({ error: "forbidden", why: "protected_path" }, 403) } as const;
   }
+  if (opts?.markup && !isMarkupFile(absPath)) {
+    return { error: c.json({ error: "forbidden", why: "not_html" }, 403) } as const;
+  }
 
   if (opts?.mustExist && !existsSync(absPath)) {
     return { error: c.json({ error: "not found" }, 404) } as const;
@@ -258,6 +268,13 @@ type WriteTarget = "file" | "file-or-folder";
 const writableAs = (projectDir: string, absPath: string, target: WriteTarget) =>
   isWritableProjectFile(projectDir, absPath, target === "file" ? "file" : undefined);
 
+const isMarkupFile = (path: string) => /\.html?$/i.test(path);
+
+const pinMarkupFile = (projectDir: string, path: string) => {
+  const absPath = pinWritableWithinProject(projectDir, path);
+  return absPath && isMarkupFile(absPath) ? absPath : null;
+};
+
 function resolveProjectFile(
   c: RouteContext,
   adapter: StudioApiAdapter,
@@ -270,6 +287,7 @@ function resolveFileMutationContext(c: RouteContext, adapter: StudioApiAdapter, 
   return resolveProjectPath(c, adapter, `file-mutations/${operation}`, {
     pin: true,
     write: "file",
+    markup: true,
   });
 }
 
@@ -468,7 +486,7 @@ function foldAndCommitElementPatchBatches(
   }> = [];
 
   for (const batch of batches) {
-    const absPath = pinWritableWithinProject(projectDir, batch.sourceFile);
+    const absPath = pinMarkupFile(projectDir, batch.sourceFile);
     if (!absPath) return { error: "forbidden", sourceFile: batch.sourceFile };
     if (resolvedPaths.has(absPath)) return { error: "duplicate", sourceFile: batch.sourceFile };
     resolvedPaths.add(absPath);
@@ -572,7 +590,11 @@ function writeMutationResult(
   original: string,
 ): { backupPath: string | null; version: string } | Response {
   const backup = snapshotBeforeWrite(projectDir, absPath);
-  if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+  if (backup.error) {
+    return (
+      heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+    );
+  }
   if (readFileSync(absPath, "utf-8") !== original) {
     return c.json({ error: "file changed", conflict: true, path: filePath }, 409);
   }
@@ -1931,7 +1953,6 @@ async function executeGsapMutationRecast(
     addMotionPathToScript,
     removeArcPathFromScript,
     addAnimationWithKeyframesToScript,
-    splitAnimationsInScript,
     splitIntoPropertyGroups,
     dedupePositionWritesInScript,
   } = parser;
@@ -2287,19 +2308,16 @@ const CUT_REFUSALS: Record<SplitRefusal, string> = {
   "outside-clip": "Cut point was outside the clip's start and end",
 };
 
-async function foldAtomicCutFile(
+function foldAtomicCutFile(
   c: RouteContext,
   file: AtomicCutFileRequest,
   absPath: string,
   before: string,
-  writer: "recast" | "acorn",
-): Promise<FoldedAtomicCutFile | Response> {
+): FoldedAtomicCutFile | Response {
   let after = before;
   let splitCount = 0;
   const skippedSelectors = new Set<string>();
   const rightHalfIds: string[] = [];
-  const respond = (data: unknown, status?: number) =>
-    status ? c.json(data, status) : c.json(data);
 
   const orderedTargets = file.targets
     .map((cut, index) => ({ cut, index }))
@@ -2338,35 +2356,7 @@ async function foldAtomicCutFile(
     after = split.html;
     splitCount++;
     rightHalfIds.push(split.newId);
-
-    if (!split.originalId) continue;
-    const block = extractGsapScriptBlock(after);
-    if (!block) continue;
-    const result = await executeGsapMutation(
-      {
-        type: "split-animations",
-        originalId: split.originalId,
-        newId: split.newId,
-        splitTime: cut.splitTime,
-        elementStart: cut.elementStart,
-        elementDuration: cut.elementDuration,
-      },
-      block,
-      respond,
-      writer,
-    );
-    if (result instanceof Response) return result;
-    let script = typeof result === "string" ? result : result.script;
-    if (typeof result !== "string") {
-      for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
-    }
-    if (script !== block.scriptText) {
-      script =
-        writer === "acorn"
-          ? syncPositionHoldsBeforeKeyframes(script, block.scriptText)
-          : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(script, block.scriptText);
-      after = block.replaceScript(script);
-    }
+    for (const selector of split.skippedSelectors ?? []) skippedSelectors.add(selector);
   }
 
   after = relinkSplitHalvesInHtml(after, rightHalfIds);
@@ -2419,9 +2409,12 @@ async function processUploadedFiles(
   for (const [, value] of entries) {
     if (typeof value === "string") continue;
 
-    // Strip path separators — browsers may include directory components
-    const name = value.name.split("/").pop()?.split("\\").pop() ?? "";
-    if (!name || name.includes("\0") || name.includes("..")) continue;
+    const name = uploadedFileName(value.name);
+    if (!name) continue;
+    if (!savesUnderItsOwnName(name)) {
+      skipped.push(name);
+      continue;
+    }
 
     // Reject individual files that exceed the size limit
     if (value.size > MAX_UPLOAD_BYTES) {
@@ -2536,11 +2529,14 @@ async function sendAgainOnceFree(api: Hono, replay: () => Request): Promise<Resp
   return null;
 }
 
-function heldFileAnswer(c: RouteContext, error: unknown) {
+const heldToTheEnd = new WeakSet<object>();
+
+function heldFileAnswer(c: RouteContext, error: unknown, more: Record<string, unknown> = {}) {
   const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code === "EBUSY") return c.json({ error: "file in use", why: "busy" }, 423);
+  if (code === "EBUSY" || heldToTheEnd.has(error as object))
+    return c.json({ error: "file in use", why: "busy", ...more }, 423);
   if (code === "EPERM" || code === "EACCES") {
-    return c.json({ error: "permission denied", why: "permission" }, 403);
+    return c.json({ error: "permission denied", why: "permission", ...more }, 403);
   }
   return null;
 }
@@ -2570,7 +2566,10 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const again = await waiting.finally(() => {
       if (heldEdits.get(project) === waiting) heldEdits.delete(project);
     });
-    if (!again) throw held;
+    if (!again) {
+      if (held instanceof Object) heldToTheEnd.add(held);
+      throw held;
+    }
     c.res = again;
   });
 
@@ -2725,7 +2724,12 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
           );
         }
         backup = snapshotBeforeWrite(res.project.dir, res.absPath);
-        if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+        if (backup.error) {
+          return (
+            heldFileAnswer(c, backup.cause) ??
+            c.json({ error: `backup failed: ${backup.error}` }, 500)
+          );
+        }
         const mode = fstatSync(fd).mode;
         closeSync(fd);
         fd = null;
@@ -2780,7 +2784,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       return c.json({ error: "forbidden", why: "protected_path" }, 403);
     }
     const backup = snapshotBeforeWrite(res.project.dir, res.absPath);
-    if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+    if (backup.error) {
+      return (
+        heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+      );
+    }
     if (stat.isDirectory()) {
       rmSync(res.absPath, { recursive: true });
     } else {
@@ -2848,7 +2856,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     }
 
     const backup = snapshotBeforeWrite(ctx.project.dir, ctx.absPath);
-    if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+    if (backup.error) {
+      return (
+        heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+      );
+    }
     const current = readFileSync(ctx.absPath, "utf-8");
     if (current !== before) {
       const currentVersion = fileContentVersion(current);
@@ -2875,6 +2887,27 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     });
   });
 
+  async function readExternalCompositionReferences(
+    projectDir: string,
+    targetFilePath: string,
+  ): Promise<HoldsCompositionRootOptions> {
+    const siblings = new Map<string, string>();
+    const files = await walkDirAsync(projectDir);
+    for (const rel of files) {
+      if (!/\.html?$/i.test(rel)) continue;
+      try {
+        siblings.set(rel, await readFile(join(projectDir, rel), "utf-8"));
+      } catch {
+        // Skip unreadable or vanished sibling files during scan.
+      }
+    }
+    return collectExternalCompositionReferences(
+      targetFilePath,
+      siblings,
+      (html) => parseHTML(html).document,
+    );
+  }
+
   api.post("/projects/:id/file-mutations/remove-element/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "remove-element");
     if ("error" in ctx) return ctx.error;
@@ -2887,13 +2920,14 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if ("error" in parsed) return parsed.error;
 
     const originalContent = readFileSync(ctx.absPath, "utf-8");
+    const externalRefs = await readExternalCompositionReferences(ctx.project.dir, ctx.filePath);
     return writeIfChanged(
       c,
       ctx.project.dir,
       ctx.filePath,
       ctx.absPath,
       originalContent,
-      removeElementFromHtml(originalContent, parsed.target),
+      removeElementFromHtml(originalContent, parsed.target, externalRefs),
     );
   });
 
@@ -2917,6 +2951,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     }
 
     const originalContent = readFileSync(ctx.absPath, "utf-8");
+    const externalRefs = await readExternalCompositionReferences(ctx.project.dir, ctx.filePath);
     // The response says whether the file changed, not how many of the targets landed, so a
     // caller can tell a no-op from a write, but not a partial pass from a complete one.
     return writeIfChanged(
@@ -2925,7 +2960,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       ctx.filePath,
       ctx.absPath,
       originalContent,
-      removeElementsFromHtml(originalContent, targets),
+      removeElementsFromHtml(originalContent, targets, externalRefs),
     );
   });
 
@@ -2944,20 +2979,12 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const files = body.files as AtomicCutFileRequest[];
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
-    let writer: "recast" | "acorn";
-    try {
-      writer = resolveGsapWriter({
-        HYPERFRAMES_GSAP_WRITER: process.env["HYPERFRAMES_GSAP_WRITER"],
-      });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
 
     return serializeAtomicCut(async () => {
       const seen = new Set<string>();
       const prepared: FoldedAtomicCutFile[] = [];
       for (const file of files) {
-        const absPath = pinWritableWithinProject(project.dir, file.path);
+        const absPath = pinMarkupFile(project.dir, file.path);
         if (!absPath) return c.json({ error: `forbidden path: ${file.path}` }, 403);
         if (seen.has(absPath)) return c.json({ error: `duplicate path: ${file.path}` }, 400);
         seen.add(absPath);
@@ -2965,8 +2992,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         let before: string;
         try {
           before = readFileSync(absPath, "utf-8");
-        } catch {
-          return c.json({ error: `not found: ${file.path}` }, 404);
+        } catch (error) {
+          return (
+            heldFileAnswer(c, error, { path: file.path }) ??
+            c.json({ error: `not found: ${file.path}` }, 404)
+          );
         }
         const currentVersion = fileContentVersion(before);
         if (currentVersion !== file.expectedVersion) {
@@ -2982,7 +3012,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         }
         let folded: FoldedAtomicCutFile | Response;
         try {
-          folded = await foldAtomicCutFile(c, file, absPath, before, writer);
+          folded = foldAtomicCutFile(c, file, absPath, before);
         } catch (error) {
           const message = error instanceof Error ? error.message : "Cut transform failed";
           return c.json({ error: message }, 400);
@@ -3011,9 +3041,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       for (const file of prepared) {
         const backup = snapshotBeforeWrite(project.dir, file.absPath);
         if (backup.error) {
-          return c.json(
-            { error: `Failed to create backup for ${file.path}: ${backup.error}` },
-            500,
+          return (
+            heldFileAnswer(c, backup.cause, { path: file.path }) ??
+            c.json({ error: `Failed to create backup for ${file.path}: ${backup.error}` }, 500)
           );
         }
         backups.set(file.path, backupPathForResponse(project.dir, backup.backupPath));
@@ -3037,6 +3067,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
           });
         }
       } catch (error) {
+        const failed = prepared[written.length];
         const conflicts: string[] = [];
         for (const file of written.reverse()) {
           try {
@@ -3055,10 +3086,15 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
             conflicts.push(file.path);
           }
         }
+        const outcome = conflicts.length ? "aborted-with-conflicts" : "aborted-restored";
+        const refused = conflicts.length
+          ? null
+          : heldFileAnswer(c, error, { outcome, conflicts, path: failed?.path });
+        if (refused) return refused;
         return c.json(
           {
             error: error instanceof Error ? error.message : "Cut write failed",
-            outcome: conflicts.length ? "aborted-with-conflicts" : "aborted-restored",
+            outcome,
             conflicts,
           },
           conflicts.length ? 409 : 500,
@@ -3103,8 +3139,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = splitElementInHtml(
       originalContent,
@@ -3326,8 +3362,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = wrapElementsInHtml(
       originalContent,
@@ -3391,8 +3427,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = unwrapElementsFromHtml(originalContent, parsed.target, childTracks);
     if (!result.unwrapped) {
@@ -3608,6 +3644,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       mustExist: true,
       pin: true,
       write: "file",
+      markup: true,
     });
     if ("error" in res) return res.error;
 
@@ -3623,6 +3660,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       mustExist: true,
       pin: true,
       write: "file",
+      markup: true,
     });
     if ("error" in res) return res.error;
 
@@ -3647,6 +3685,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       mustExist: true,
       pin: true,
       write: "file",
+      markup: true,
     });
     if ("error" in res) return res.error;
 
