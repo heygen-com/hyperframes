@@ -138,9 +138,8 @@ function allCompositionIds(document: Document): Set<string | null> {
   return ids;
 }
 
-/** The scripts of the composition whose timeline drives `el`. */
-function compositionScripts(document: Document, el: Element): Element[] {
-  const owner = el.parentElement?.closest("[data-composition-id]") ?? null;
+/** The scripts directly in the composition `owner` (null: outside every composition). */
+function scriptsOf(document: Document, owner: Element | null): Element[] {
   const scripts: Element[] = [];
   walkCompositionDescendants(document, (node) => {
     if (node.tagName.toLowerCase() !== "script") return;
@@ -150,9 +149,13 @@ function compositionScripts(document: Document, el: Element): Element[] {
   return scripts;
 }
 
-/** The timeline script of the composition whose timeline drives `el`. */
+/** The timeline script that drives `el`: its composition's, else the nearest composition around it with one. */
 export function compositionScriptOf(document: Document, el: Element): Element | null {
-  return findTimelineScript(compositionScripts(document, el));
+  for (let owner = el.parentElement?.closest("[data-composition-id]") ?? null; ; ) {
+    const script = findTimelineScript(scriptsOf(document, owner));
+    if (script || owner === null) return script;
+    owner = owner.parentElement?.closest("[data-composition-id]") ?? null;
+  }
 }
 
 type AstNode = { type: string; start: number; end: number; [key: string]: unknown };

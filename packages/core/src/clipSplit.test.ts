@@ -103,4 +103,17 @@ window.__timelines["scene"] = stl;</script>
       refusal: "outside-clip",
     });
   });
+  it("splits a tween in the timeline around a sub-composition that has no script of its own", () => {
+    const html = split(
+      stage(`<div data-composition-id="group" data-start="0" data-duration="4">
+  <div id="in" data-hf-id="hf-in" data-start="0" data-duration="4"></div>
+</div>
+<script>var tl = gsap.timeline({ paused: true });
+tl.to("#in", { x: 100, duration: 0.5 }, 3);
+window.__timelines = { stage: tl };</script>`),
+      "hf-in",
+      2,
+    );
+    expect(html).toContain('"#in-split"');
+  });
 });
