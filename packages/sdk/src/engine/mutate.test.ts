@@ -610,6 +610,65 @@ describe("removeElement", () => {
     expect(restored?.getAttribute("style")).toBe("opacity: 0.5");
     expect(restored?.textContent).toBe("sub text");
   });
+
+  // fails without the fix: removeElement let callers strip a composition's [data-composition-id] root.
+  it("refuses to remove the composition root after the last clip is deleted", () => {
+    const sub = parseMutable(`<!doctype html><html><body>
+      <div data-hf-id="hf-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-only" data-start="0" data-duration="4">Only</div>
+      </div>
+    </body></html>`);
+    applyOp(sub, { type: "removeElement", target: "hf-only" });
+    expect(sub.document.querySelector('[data-hf-id="hf-only"]')).toBeNull();
+    expect(sub.document.querySelector('[data-composition-id="scene-1"]')).not.toBeNull();
+
+    for (const target of ["hf-root", "scene-1"]) {
+      const check = validateOp(sub, { type: "removeElement", target });
+      expect(check.ok).toBe(false);
+      if (!check.ok) expect(check.code).toBe("E_INVALID_ARGS");
+      const res = applyOp(sub, { type: "removeElement", target });
+      expect(res.forward).toEqual([]);
+      expect(sub.document.querySelector('[data-composition-id="scene-1"]')).not.toBeNull();
+    }
+  });
+
+  it("refuses to remove the root inside a template carrying data-composition-id", () => {
+    const sub = parseMutable(`<!doctype html><html><body>
+      <template data-composition-id="scene-1">
+        <div data-hf-id="hf-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+          <div data-hf-id="hf-only" data-start="0" data-duration="4">Only</div>
+        </div>
+      </template>
+    </body></html>`);
+    applyOp(sub, { type: "removeElement", target: "hf-only" });
+    const check = validateOp(sub, { type: "removeElement", target: "hf-root" });
+    expect(check.ok).toBe(false);
+    if (!check.ok) expect(check.code).toBe("E_INVALID_ARGS");
+    const res = applyOp(sub, { type: "removeElement", target: "hf-root" });
+    expect(res.forward).toEqual([]);
+    expect(serializeDocument(sub)).toContain('data-hf-id="hf-root"');
+    expect(serializeDocument(sub)).toContain('data-composition-id="scene-1"');
+  });
+
+  // fails without the fix: SDK deleted the template root under a composition-marked shell.
+  it("refuses to remove a referenced template root under a composition-marked shell", () => {
+    const sub = parseMutable(`<!doctype html><html><body>
+      <div data-hf-id="hf-shell" data-composition-id="shell">
+        <template id="scene-template">
+          <div data-hf-id="hf-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+            <div data-hf-id="hf-only" data-start="0" data-duration="4">Only</div>
+          </div>
+        </template>
+      </div>
+    </body></html>`);
+    applyOp(sub, { type: "removeElement", target: "hf-only" });
+    const check = validateOp(sub, { type: "removeElement", target: "hf-root" });
+    expect(check.ok).toBe(false);
+    if (!check.ok) expect(check.code).toBe("E_INVALID_ARGS");
+    const res = applyOp(sub, { type: "removeElement", target: "hf-root" });
+    expect(res.forward).toEqual([]);
+    expect(serializeDocument(sub)).toContain('data-hf-id="hf-root"');
+  });
 });
 
 // ─── addElement ───────────────────────────────────────────────────────────────

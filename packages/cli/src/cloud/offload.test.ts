@@ -186,6 +186,44 @@ describe("offloadHeavyMedia", () => {
     expect(second.get("index.html")!.toString()).toContain("https://assets.example/1/clip.mp4");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "never reuses a cached asset from a cache folder another account can write",
+    async () => {
+      const dir = project({
+        "index.html": html(`<video src="clip.mp4"></video>`),
+        "clip.mp4": HEAVY,
+      });
+      const planted = cachePath();
+      const opts = {
+        apiBaseUrl: "https://api.example",
+        fetchImpl: fakeHead(200, HEAVY.byteLength),
+      };
+      await offloadHeavyMedia(dir, buildPublishFileMap(dir), {
+        ...opts,
+        upload: fakeUpload(),
+        cachePath: planted,
+      });
+      const shared = mkdtempSync(join(tmpdir(), "hf-offload-shared-"));
+      dirs.push(shared);
+      writeFileSync(join(shared, "cloud-assets.json"), readFileSync(planted));
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", shared);
+      try {
+        chmodSync(shared, 0o700);
+        const ownUpload = fakeUpload();
+        await offloadHeavyMedia(dir, buildPublishFileMap(dir), { ...opts, upload: ownUpload });
+        expect(ownUpload).not.toHaveBeenCalled();
+
+        chmodSync(shared, 0o777);
+        const upload = fakeUpload();
+        await offloadHeavyMedia(dir, buildPublishFileMap(dir), { ...opts, upload });
+        expect(upload).toHaveBeenCalledOnce();
+      } finally {
+        chmodSync(shared, 0o700);
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("with no zip budget, uploads every media file a page uses whatever its size, and leaves unused media out", async () => {
     // A film cut from many short clips: each clip is far under the old 5 MB floor, together over the upload limit.
     const small = (name: string) => honest(name).subarray(0, 64 * 1024);

@@ -14,7 +14,7 @@ import type { ViteDevServer } from "vite";
 import {
   type ResolvedProject,
   type RenderJobState,
-  type StudioApiAdapter,
+  type PreviewApiAdapter,
   type BackgroundRemovalRender,
   createBackgroundRemovalJob,
   createProjectSignature,
@@ -24,7 +24,6 @@ import {
   openProjectHistory,
   historyCache,
   originForListeningAddress,
-  RANGE_NOT_RENDERED,
 } from "@hyperframes/studio-server";
 import { encoderJobOptions } from "@hyperframes/studio-server/encoder-options";
 import type { RegistryItem } from "@hyperframes/core/registry";
@@ -121,7 +120,7 @@ export function createViteAdapter(
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
   } = {},
-): StudioApiAdapter {
+) {
   const histories = historyCache((projectDir) =>
     openHistory({ projectDir, historyRoot }).catch((error: unknown) => {
       console.warn(`[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`);
@@ -134,24 +133,7 @@ export function createViteAdapter(
   // Commits any open edit when the dev server stops, so it keeps its label.
   server.httpServer?.on("close", () => void histories.closeAll());
   let _bundler: ((dir: string, options?: BundleOptions) => Promise<string>) | null = null;
-  let _producerModuleLoader:
-    | (() => Promise<{
-        createRenderJob: (config: {
-          fps: 24 | 30 | 60;
-          quality: "draft" | "standard" | "high";
-          format: string;
-          renderBodyScripts?: string[];
-          outputResolution?: "landscape" | "portrait" | "landscape-4k" | "portrait-4k";
-          variables?: Record<string, unknown>;
-        }) => unknown;
-        executeRenderJob: (
-          job: unknown,
-          projectDir: string,
-          outputPath: string,
-          onProgress?: (job: { progress: number; currentStage?: string }) => void,
-        ) => Promise<void>;
-      }>)
-    | null = null;
+  let _producerModuleLoader: (() => Promise<typeof import("@hyperframes/producer")>) | null = null;
 
   const getBundler = async () => {
     if (!_bundler) {
@@ -330,15 +312,6 @@ export function createViteAdapter(
     rendersDir: () => resolve(dataDir, "../renders"),
 
     startRender(opts): RenderJobState {
-      if (opts.range) {
-        return {
-          id: opts.jobId,
-          status: "failed",
-          progress: 0,
-          outputPath: opts.outputPath,
-          error: RANGE_NOT_RENDERED,
-        };
-      }
       const abortController = new AbortController();
       const state: RenderJobState = {
         id: opts.jobId,
@@ -386,6 +359,7 @@ export function createViteAdapter(
             outputResolution: opts.outputResolution,
             ...(opts.composition ? { entryFile: opts.composition } : {}),
             ...(opts.variables ? { variables: opts.variables } : {}),
+            ...(opts.range ? { range: opts.range } : {}),
             ...encoderJobOptions(opts),
             ...(opts.useGpu ? { useGpu: true } : {}),
             ...(opts.pageMotionBlur ? { pageMotionBlur: opts.pageMotionBlur } : {}),
@@ -488,5 +462,5 @@ export function createViteAdapter(
       }
       return items;
     },
-  };
+  } satisfies PreviewApiAdapter;
 }

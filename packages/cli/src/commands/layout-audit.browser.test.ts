@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const script = readFileSync(join(__dirname, "layout-audit.browser.js"), "utf-8");
@@ -2623,12 +2624,10 @@ describe("contrast-audit.browser clip-path visibility", () => {
     delete (
       window as unknown as {
         __contrastAuditPrepare?: unknown;
-        __contrastAuditFinish?: unknown;
         __contrastAuditRestoreIfPending?: unknown;
         __contrastAuditRestores?: unknown;
       }
     ).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
@@ -2813,23 +2812,12 @@ describe("contrast-audit.browser background sampling", () => {
     document.body.innerHTML = "";
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
     delete (window as unknown as { __contrastAuditPrepare?: unknown }).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
   });
 
-  // Locks in the "already correct" finding from investigating the
-  // solid-fill-pill/button false-positive report: a rounded pill/button
-  // with its own solid background, sitting on a busy/bright page
-  // background, must NOT be flagged even though the two-phase
-  // prepare()/finish() path (hide text, sample the real pixels directly
-  // inside the element's own bbox) replaced the ring+own-background-walk
-  // heuristic this used to rely on. The pixel buffer here is real per-pixel
-  // data (not the flat-white default), with a dark region standing in for
-  // the pill sitting inside a bright page background, so this exercises the
-  // actual bbox-sampling logic in __contrastAuditFinish rather than a fixed
-  // stub value.
+  // A dark pill with its own solid fill on a bright, busy page: only the pixels inside the text's box count.
   it("does not flag a solid-fill pill/button with adequate contrast", async () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="640" data-height="360">
@@ -2955,6 +2943,55 @@ describe("contrast-audit.browser background sampling", () => {
       selector: "#caption",
       fg: "rgb(0,0,0)",
       bg: "rgb(255,255,255)",
+      wcagAA: true,
+    });
+  });
+
+  it("keeps the stroke a keyword inherits from its outlined caption", async () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <div id="caption">Its own <em id="keyword">nukes?</em></div>
+      </div>
+    `;
+    const caption = document.getElementById("caption")!;
+    const keyword = document.getElementById("keyword")!;
+    // happy-dom drops -webkit-text-stroke-color, so watch the caption's hide; the keyword inherits it.
+    const captionStyle = vi.spyOn(caption.style, "setProperty");
+    const strokeColorOf = () =>
+      captionStyle.mock.calls.some(([name]) => name === "-webkit-text-stroke-color")
+        ? "rgba(0, 0, 0, 0)"
+        : "rgb(0, 0, 0)";
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element) =>
+        ({
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          color: element === keyword ? "rgb(255, 210, 31)" : "rgb(255, 255, 255)",
+          webkitTextStrokeWidth: "12px",
+          webkitTextStrokeColor: strokeColorOf(),
+          fontSize: "88px",
+          fontWeight: "700",
+          clipPath: "none",
+        }) as unknown as CSSStyleDeclaration,
+    );
+    vi.spyOn(caption, "getBoundingClientRect").mockReturnValue(
+      rect({ left: 40, top: 100, width: 560, height: 90 }),
+    );
+    vi.spyOn(keyword, "getBoundingClientRect").mockReturnValue(
+      rect({ left: 330, top: 100, width: 270, height: 90 }),
+    );
+    (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () =>
+      null;
+
+    installContrastScript(
+      pixelsWithRegion({ left: 0, top: 0, width: 640, height: 360 }, [235, 194, 40], [0, 0, 0]),
+    );
+
+    const result = await runContrastAudit();
+    expect(result.find((entry) => entry.selector === "#keyword")).toMatchObject({
+      fg: "rgb(0,0,0)",
+      bg: "rgb(235,194,40)",
       wcagAA: true,
     });
   });
@@ -4023,6 +4060,57 @@ function installConnectorGeometry(translate: CtmTranslate, root: ParentNode = do
   }
 }
 
+describe("layout-audit.browser craft sampling", () => {
+  function craftParts(): Array<{ text: string; blockText: string }> {
+    const sample = (
+      window as unknown as {
+        __hyperframesCraftSample: () => { parts: Array<{ text: string; blockText: string }> };
+      }
+    ).__hyperframesCraftSample;
+    return sample().parts.map(({ text, blockText }) => ({ text, blockText }));
+  }
+
+  // fails without the fix: the outer line read "설계자 코드는 코덱스", so the nested line was reported twice.
+  it("keeps a nested line's words out of the line around it", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <div id="card">설계자 <div id="sub">코드는 코덱스</div></div>
+      </div>`;
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+      card: rect({ left: 40, top: 40, width: 400, height: 160 }),
+      sub: rect({ left: 40, top: 120, width: 400, height: 80 }),
+      text: rect({ left: 40, top: 40, width: 300, height: 72 }),
+    });
+    installAuditScript();
+
+    expect(craftParts()).toEqual([
+      { text: "설계자", blockText: "설계자" },
+      { text: "코드는 코덱스", blockText: "코드는 코덱스" },
+    ]);
+  });
+
+  it("still reads inline word spans as one line", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <p id="cap"><span id="w1">만오천 원</span> <span id="w2">정도</span> 받은 것 같아요</p>
+      </div>`;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+        cap: rect({ left: 40, top: 200, width: 500, height: 120 }),
+        text: rect({ left: 40, top: 200, width: 400, height: 60 }),
+      },
+      { w1: { display: "inline" }, w2: { display: "inline" } },
+    );
+    installAuditScript();
+
+    expect(new Set(craftParts().map((part) => part.blockText))).toEqual(
+      new Set(["만오천 원 정도 받은 것 같아요"]),
+    );
+  });
+});
+
 function installAuditScript(): void {
   window.eval(script);
 }
@@ -4032,27 +4120,7 @@ function installAuditScript(): void {
 // position (e.g. a solid-fill pill sitting on a busy page background) so the
 // two-phase prepare/finish sampling has something real to distinguish.
 function installContrastScript(pixels?: Uint8ClampedArray): void {
-  class MockImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    naturalWidth = 640;
-    naturalHeight = 360;
-
-    set src(_value: string) {
-      this.onload?.();
-    }
-  }
-
-  vi.stubGlobal("Image", MockImage);
-  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
-    mockReturnValue(value: CanvasRenderingContext2D): void;
-  };
-  getContextSpy.mockReturnValue({
-    drawImage() {},
-    getImageData() {
-      return { data: pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255) };
-    },
-  } as unknown as CanvasRenderingContext2D);
+  contrastPixels = pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255);
   window.eval(contrastScript);
 }
 
@@ -4087,17 +4155,16 @@ function pixelsWithRegion(
   return data;
 }
 
+let contrastPixels: Uint8ClampedArray = new Uint8ClampedArray();
+
 async function runContrastAudit(): Promise<Array<Record<string, unknown>>> {
-  const w = window as unknown as {
-    __contrastAuditPrepare: () => Array<Record<string, unknown>>;
-    __contrastAuditFinish: (
-      imgBase64: string,
-      time: number,
-      candidates: Array<Record<string, unknown>>,
-    ) => Promise<Array<Record<string, unknown>>>;
-  };
-  const candidates = w.__contrastAuditPrepare();
-  return w.__contrastAuditFinish("stub", 0, candidates);
+  const candidates: unknown[] = Reflect.get(window, "__contrastAuditPrepare")();
+  const pixels = { width: 640, height: 360, data: new Uint8Array(contrastPixels) };
+  return candidates.flatMap((value) => {
+    const candidate = parseContrastCandidate(value);
+    const measured = candidate && measureContrast(candidate, pixels);
+    return measured ? [{ selector: candidate.selector, text: candidate.text, ...measured }] : [];
+  });
 }
 
 interface AuditIssue {

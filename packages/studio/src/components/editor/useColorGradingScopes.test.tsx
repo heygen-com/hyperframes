@@ -37,7 +37,10 @@ function Harness({
 
 function installPixelDecode() {
   vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+  vi.spyOn(
+    HTMLCanvasElement.prototype as { getContext(id: "2d"): CanvasRenderingContext2D | null },
+    "getContext",
+  ).mockReturnValue({
     drawImage: vi.fn(),
     getImageData: vi.fn().mockReturnValue({
       data: new Uint8ClampedArray([255, 255, 255, 255]),

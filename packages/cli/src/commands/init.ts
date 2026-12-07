@@ -24,16 +24,19 @@ export const examples: Example[] = [
   ["Skip installing AI skills", "hyperframes init my-video --skip-skills"],
 ];
 import {
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   copyFileSync,
+  rmSync,
   statSync,
   writeFileSync,
   readFileSync,
   readdirSync,
 } from "node:fs";
-import { copyDirSync } from "../utils/copyDir.js";
+import { atomicTempPath, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { resolve, basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
@@ -52,6 +55,8 @@ import { DEFAULT_MODEL, hasFFmpeg } from "../whisper/manager.js";
 import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import { initialModelForLanguage } from "../whisper/transcribe.js";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { browsersCannotDecode } from "@hyperframes/studio-server/media-codec-map";
+import { proxyScaleFilter } from "@hyperframes/studio-server/proxy-transcoder";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { VERSION } from "../version.js";
 import {
@@ -85,9 +90,8 @@ interface VideoMeta {
   fps: number;
   hasAudio: boolean;
   videoCodec: string;
+  pixelFormat?: string;
 }
-
-const WEB_CODECS = new Set(["h264", "vp8", "vp9", "av1"]);
 
 const DEFAULT_META: VideoMeta = {
   durationSeconds: 5,
@@ -150,6 +154,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       streams?: {
         codec_type?: string;
         codec_name?: string;
+        pix_fmt?: string;
         width?: number;
         height?: number;
         r_frame_rate?: string;
@@ -209,6 +214,7 @@ function probeVideo(filePath: string): VideoMeta | undefined {
       fps,
       hasAudio,
       videoCodec: videoStream.codec_name ?? "unknown",
+      ...(videoStream.pix_fmt && { pixelFormat: videoStream.pix_fmt }),
     };
   } catch {
     return undefined;
@@ -228,8 +234,13 @@ function clipFrame(templateId: string, clip: CanvasSize | undefined): CanvasSize
   return frame.width === 1920 && frame.height === 1080 ? undefined : frame;
 }
 
-function isWebCompatible(codec: string): boolean {
-  return WEB_CODECS.has(codec.toLowerCase());
+const codecWords = (meta: VideoMeta) =>
+  meta.videoCodec === "h264" && meta.pixelFormat
+    ? `${meta.videoCodec} ${meta.pixelFormat}`
+    : meta.videoCodec;
+
+function isWebCompatible(meta: VideoMeta): boolean {
+  return !browsersCannotDecode(meta.videoCodec.toLowerCase(), meta.pixelFormat);
 }
 
 // hasFFmpeg is imported from whisper/manager.ts to avoid duplication
@@ -247,8 +258,12 @@ export function transcodeToMp4(inputPath: string, outputPath: string): Promise<b
         ...mediaInputArgs(ffmpegPath, inputPath),
         "-i",
         inputPath,
+        "-vf",
+        proxyScaleFilter(),
         "-c:v",
         "libx264",
+        "-pix_fmt",
+        "yuv420p",
         "-preset",
         "fast",
         "-crf",
@@ -347,9 +362,49 @@ function freeTranscodeName(destDir: string, localVideoName: string): string {
   }
 }
 
+/** Made beside `dest` and moved onto it: a link at that name is replaced, its target untouched. */
+function placeOntoName(dest: string, make: (beside: string) => void): void {
+  const beside = atomicTempPath(dest);
+  try {
+    make(beside);
+    renameWithRetry(beside, dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") rmSync(beside, { force: true });
+    throw error;
+  }
+}
+
+function copyOntoName(src: string, dest: string): void {
+  placeOntoName(dest, (beside) => copyFileSync(src, beside, constants.COPYFILE_EXCL));
+}
+
+function replaceHtmlWhenChanged(file: string, rewrite: (html: string) => string): void {
+  const html = readFileSync(file, "utf-8");
+  const next = rewrite(html);
+  if (next !== html) replaceFileAtomically(file, next);
+}
+
+export function copyTemplateInto(templateDir: string, destDir: string, inside = ""): void {
+  for (const entry of readdirSync(join(templateDir, inside), { withFileTypes: true })) {
+    const name = join(inside, entry.name);
+    const dest = join(destDir, name);
+    if (!entry.isDirectory()) {
+      copyOntoName(join(templateDir, name), dest);
+      continue;
+    }
+    if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(
+        `${name} in this folder is a link to another folder; remove it or pick another folder.`,
+      );
+    }
+    mkdirSync(dest, { recursive: true });
+    copyTemplateInto(templateDir, destDir, name);
+  }
+}
+
 function copyIntoProjectUnlessAlreadyThere(src: string, dest: string): void {
   const same = resolve(src) === resolve(dest) || fileOnDisk(src) === (fileOnDisk(dest) ?? "");
-  if (!same) copyFileSync(src, dest);
+  if (!same) copyOntoName(src, dest);
 }
 
 /** The longest folder name the common disks hold: 255 UTF-8 bytes on Linux, 255 UTF-16 units on macOS and Windows. */
@@ -396,7 +451,7 @@ function buildPackageScripts(): Record<string, string> {
     dev: hyperframesScript("preview"),
     check: hyperframesScript("check"),
     render: hyperframesScript("render"),
-    publish: hyperframesScript("publish"),
+    share: hyperframesScript("share"),
   };
 }
 
@@ -468,8 +523,7 @@ export function injectTailwindBrowserScript(html: string): string {
 
 function writeTailwindSupport(destDir: string): void {
   for (const file of listHtmlFiles(destDir)) {
-    const html = readFileSync(file, "utf-8");
-    writeFileSync(file, injectTailwindBrowserScript(html), "utf-8");
+    replaceHtmlWhenChanged(file, injectTailwindBrowserScript);
   }
 }
 
@@ -478,7 +532,7 @@ function patchVideoSrc(dir: string, media: InitMediaOptions): void {
     .filter((e) => e.isFile() && e.name.endsWith(".html"))
     .map((e) => join(e.parentPath, e.name));
   for (const file of htmlFiles) {
-    writeFileSync(file, patchMediaPlaceholders(readFileSync(file, "utf-8"), media), "utf-8");
+    replaceHtmlWhenChanged(file, (html) => patchMediaPlaceholders(html, media));
   }
 }
 
@@ -535,16 +589,16 @@ async function handleVideoFile(
   }
 
   // Check codec compatibility
-  if (probed && !keepOriginal && !isWebCompatible(probed.videoCodec)) {
+  if (probed && !keepOriginal && !isWebCompatible(probed)) {
     if (interactive) {
       clack.log.warn(
         c.warn(
-          `Video codec "${terminalText(probed.videoCodec)}" is not supported by web browsers.`,
+          `Video codec "${terminalText(codecWords(probed))}" is not supported by web browsers.`,
         ),
       );
     } else {
       console.log(
-        c.warn(`Video codec "${terminalText(probed.videoCodec)}" is not supported by browsers.`),
+        c.warn(`Video codec "${terminalText(codecWords(probed))}" is not supported by browsers.`),
       );
     }
 
@@ -634,7 +688,8 @@ function applyCanvasSize(
   resolution?: CanvasResolution,
 ): void {
   for (const file of listHtmlFiles(destDir)) {
-    let html = readFileSync(file, "utf-8");
+    const original = readFileSync(file, "utf-8");
+    let html = original;
     let changed = false;
 
     const dataWidthRe = /(data-width=)["'](\d+)["']/g;
@@ -680,7 +735,7 @@ function applyCanvasSize(
       changed = true;
     }
 
-    if (changed) writeFileSync(file, html, "utf-8");
+    if (changed && html !== original) replaceFileAtomically(file, html);
   }
 }
 
@@ -704,7 +759,7 @@ async function scaffoldProject(
   // build toolchain should not prevent the remote fetch fallback.
   const templateDir = getStaticTemplateDir(templateId);
   if (existsSync(join(templateDir, "index.html"))) {
-    copyDirSync(templateDir, destDir);
+    copyTemplateInto(templateDir, destDir);
   } else {
     await fetchRemoteTemplate(templateId, destDir);
   }
@@ -713,18 +768,9 @@ async function scaffoldProject(
   if (typeof canvas === "string") applyResolutionPreset(destDir, canvas);
   else if (canvas) applyCanvasSize(destDir, canvas);
 
-  writeFileSync(
-    resolve(destDir, "meta.json"),
-    JSON.stringify(
-      {
-        id: name,
-        name,
-        createdAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    ),
-    "utf-8",
+  const meta = JSON.stringify({ id: name, name, createdAt: new Date().toISOString() }, null, 2);
+  placeOntoName(resolve(destDir, "meta.json"), (beside) =>
+    writeFileSync(beside, meta, { encoding: "utf-8", flag: "wx" }),
   );
 
   // Write hyperframes.json so `hyperframes add` knows which registry to use
@@ -751,7 +797,7 @@ async function scaffoldProject(
       const src = join(sharedDir, entry.name);
       const dest = resolve(destDir, entry.name);
       if (entry.isFile() || entry.isSymbolicLink()) {
-        copyFileSync(src, dest);
+        copyOntoName(src, dest);
       }
     }
   }
@@ -783,6 +829,11 @@ async function keepSkillsCurrent(destDir: string): Promise<void> {
     } else {
       console.log(
         c.dim("Workflow skills not installed here are added on demand, when first used."),
+      );
+      console.log(
+        c.dim(
+          "These skills are global: every project on this machine uses them. `init --skip-skills` (or HYPERFRAMES_SKIP_SKILLS=1) leaves skills alone.",
+        ),
       );
     }
   } catch (err) {
@@ -823,7 +874,7 @@ export default defineCommand({
     },
     video: {
       type: "string",
-      description: "Path to a video file (MP4, WebM, MOV)",
+      description: "Path to a video file (MP4, WebM, MOV). Not with --audio: pick one",
       alias: "v",
     },
     "video-legacy": {
@@ -834,7 +885,7 @@ export default defineCommand({
     },
     audio: {
       type: "string",
-      description: "Path to an audio file (MP3, WAV, M4A)",
+      description: "Path to an audio file (MP3, WAV, M4A). Not with --video: pick one",
       alias: "a",
     },
     "skip-transcribe": {
@@ -866,7 +917,8 @@ export default defineCommand({
     },
     "skip-skills": {
       type: "boolean",
-      description: "Skip installing missing core AI skills (also HYPERFRAMES_SKIP_SKILLS=1)",
+      description:
+        "Leave AI skills alone. Without it, init installs missing core skills globally (~/.claude/skills, ~/.agents/skills), for every project. Also HYPERFRAMES_SKIP_SKILLS=1",
     },
     tailwind: {
       type: "boolean",
@@ -1164,6 +1216,11 @@ export default defineCommand({
     }
 
     // 2. Video/audio file handling (only via --video/--audio flags, no interactive prompt)
+    if (videoFlag && audioFlag) {
+      clack.log.error("Cannot use --video and --audio together");
+      clack.cancel("Setup cancelled.");
+      failUsage();
+    }
     let localVideoName: string | undefined;
     let videoHasAudio = true;
     let sourceFilePath: string | undefined;

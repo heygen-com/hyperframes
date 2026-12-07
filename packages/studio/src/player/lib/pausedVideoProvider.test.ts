@@ -58,11 +58,13 @@ it("ignores an ask carrying any option but the proxy's", async () => {
   expect(decoder.decode).not.toHaveBeenCalled();
 });
 
-it("refuses more sources than one decode may name, and replaces a decode a newer one overtakes", async () => {
-  const { replies, decode } = host();
+it("ignores more sources than one decode may name, and replaces a decode a newer one overtakes", async () => {
+  const { replies, decode, port2 } = host();
   decode([at(A), at(A), at(A), at(A), at(A)]);
-  await vi.waitFor(() => expect(replies).toHaveLength(1));
-  expect(replies[0]).toMatchObject({ type: "failed", message: "Preview decode over budget" });
+  decode(new Array(2 ** 32 - 1));
+  port2.postMessage({ type: "suspend", id: ++lastId });
+  await vi.waitFor(() => expect(replies).toEqual([{ type: "suspended", id: lastId }]));
+  expect(decoder.decode).not.toHaveBeenCalled();
 
   decoder.decode.mockReturnValue(new Promise(() => {}));
   decode([at(A)]);
@@ -155,4 +157,22 @@ it("refuses frames over the byte budget and releases them", async () => {
   expect(replies[0]).toMatchObject({ type: "failed", message: "Preview decode over budget" });
   expect(release).toHaveBeenCalledOnce();
   expect(createImageBitmap).not.toHaveBeenCalled();
+});
+
+it("forwards seekMode and maxWidth to the decoder and ignores invalid hints", async () => {
+  decoder.decode.mockResolvedValueOnce([]);
+  const { replies, decode, port2 } = host();
+  decode([{ ...at(A), seekMode: "drag", maxWidth: 1024 }]);
+  await vi.waitFor(() => expect(replies).toHaveLength(1));
+  expect(decoder.decode).toHaveBeenCalledWith(
+    [{ source: A, time: 0, seekMode: "drag", maxWidth: 1024 }],
+    expect.any(AbortSignal),
+  );
+
+  // Off-shape seekMode or maxWidth is dropped at the port boundary without calling the decoder.
+  decode([{ ...at(A), seekMode: "bogus" }]);
+  decode([{ ...at(A), maxWidth: 99999 }]);
+  port2.postMessage({ type: "suspend", id: ++lastId });
+  await vi.waitFor(() => expect(replies.at(-1)).toEqual({ type: "suspended", id: lastId }));
+  expect(decoder.decode).toHaveBeenCalledOnce();
 });

@@ -583,18 +583,19 @@ export function stripJsComments(source: string): string {
   return scanJsComments(source).out;
 }
 
-// A GreenSock banner, or the producer's inlined-source comment when its URL path is an npm gsap dist file.
-function isGsapLibraryComment(comment: Comment): boolean {
+// A GreenSock or Three.js license banner, or the producer's inlined-source comment for an npm gsap dist file.
+function isLibraryBanner(comment: Comment): boolean {
   if (comment.type !== "Block") return false;
   const { value } = comment;
   const src = /^\s*inlined:\s*(\S+)\s*$/.exec(value)?.[1]?.split(/[?#]/)[0];
   return (
     (value.startsWith("!") && /\bGreenSock\b/.test(value)) ||
+    (/@license\b/.test(value) && /\bThree\.js Authors\b/.test(value)) ||
     (src !== undefined && /(?:^|\/)gsap(?:@[^/]+)?\/dist\/[^/]+\.js$/.test(src))
   );
 }
 
-/** GSAP's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */
+/** A library's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */
 function isUmdWrapperCall(call: CallExpression): boolean {
   const [scope, factory] = call.arguments;
   if (
@@ -623,7 +624,7 @@ function isUmdWrapperCall(call: CallExpression): boolean {
 }
 
 /**
- * A GSAP banner belongs only to the wrapper right after it. A banner inside a factory exempts nothing:
+ * A library banner belongs only to the wrapper right after it. A banner inside a factory exempts nothing:
  * a bundler (Rollup ESM to UMD) puts it in the same factory as author code.
  */
 function bannerOwner(
@@ -639,12 +640,12 @@ function bannerOwner(
     if (!comment) break;
     next = comment.end;
   }
-  return wrappers.find((call) => call.start === next);
+  return wrappers.find((call) => call.start >= banner.end && call.start <= next);
 }
 
-/** Offsets of inlined GSAP library code: the UMD wrapper call each GSAP banner belongs to. */
-function findInlinedGsapLibrarySpans(source: string): Array<[number, number]> {
-  if (!/GreenSock|inlined:/.test(source)) return [];
+/** Offsets of inlined library code (GSAP, Three.js): the UMD wrapper call each banner belongs to. */
+function findInlinedLibrarySpans(source: string): Array<[number, number]> {
+  if (!/GreenSock|inlined:|Three\.js Authors/.test(source)) return [];
   const comments: Comment[] = [];
   let program: Program;
   try {
@@ -657,7 +658,7 @@ function findInlinedGsapLibrarySpans(source: string): Array<[number, number]> {
   } catch {
     return [];
   }
-  const banners = comments.filter(isGsapLibraryComment);
+  const banners = comments.filter(isLibraryBanner);
   const wrappers: CallExpression[] = [];
   simple(program, {
     CallExpression(call) {
@@ -673,9 +674,9 @@ function findInlinedGsapLibrarySpans(source: string): Array<[number, number]> {
   return [...owners].map((call): [number, number] => [call.start, call.end]);
 }
 
-export function blankInlinedGsapLibrary(source: string): string {
+export function blankInlinedLibraries(source: string): string {
   let out = source;
-  for (const [start, end] of findInlinedGsapLibrarySpans(source)) {
+  for (const [start, end] of findInlinedLibrarySpans(source)) {
     out = out.slice(0, start) + " ".repeat(end - start) + out.slice(end);
   }
   return out;

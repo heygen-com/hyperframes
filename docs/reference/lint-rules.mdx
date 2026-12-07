@@ -108,6 +108,18 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Replace it with `data-track-index`, the canonical name the browser editor and the linter read.
 
+### `invalid_data_duration`
+
+**Error.** A `data-duration` value is not a valid number of seconds, so the clip gets a different duration than written.
+
+**Fix:** Use a plain number of seconds, e.g. `data-duration="2"`.
+
+### `invalid_data_track_index`
+
+**Error.** A `data-track-index` value is not a whole number, so the clip lands on track 0 instead of the track written.
+
+**Fix:** Use a whole number, e.g. `data-track-index="1"`.
+
 ### `duplicate_composition_id`
 
 **Error.** The same `data-composition-id` appears on several elements in one file — often a `<meta>` tag carrying the same id as the root `<div>`.
@@ -204,6 +216,29 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Move the rule into a `<style>` inside the `<template>`, or select a child element of the root in the linked file instead of the root itself.
 
+### `subcomposition_dimensions_mismatch`
+
+**Warning.** A sub-composition mount directly inside the root has explicit positive `data-width` and `data-height` with the same aspect ratio as the root, but a different canvas size. Mounted content does not automatically scale to fill the root. Nested mounts are not checked.
+
+**Fix:** To fill a 3840×2160 root with a 1920×1080 block, keep the mount at its native size and scale it from the top-left corner. Percentage width and height or `inset: 0` alone do not scale the block's canvas.
+
+```html index.html
+<div
+  id="title"
+  class="clip"
+  data-composition-id="lt-side-rule"
+  data-composition-src="compositions/lt-side-rule.html"
+  data-start="0"
+  data-duration="4.8"
+  data-track-index="1"
+  data-width="1920"
+  data-height="1080"
+  style="position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform: scale(2); transform-origin: 0 0"
+></div>
+```
+
+The rule conservatively skips custom positioning, fixed-size overrides, scales and recognised script layout writes. Script targets use literal selectors or direct DOM lookups; dynamically resolved targets are not inferred. Declarations that move nothing, such as a `* { margin: 0 }` reset or `animation: none`, do not count as positioning. To keep a smaller block at the origin on purpose, which would otherwise fail `check --strict`, write its scale out as `transform: scale(1)`. This finding is diagnostic only and does not change runtime scaling.
+
 ### `subcomposition_root_styled_by_class`
 
 **Error.** A sub-composition's root element is styled through class selectors, but at render every rule is scoped to `[data-composition-id=...]`, so the class-keyed styles stop applying.
@@ -223,6 +258,12 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 **Error.** `querySelector` is called with a template-literal variable, which the bundler's CSS parser crashes on.
 
 **Fix:** Use hardcoded string selectors instead of interpolated ones.
+
+### `three_d_layer_far_larger_than_stage`
+
+**Warning.** An element with a 3D transform (`rotateX`, `rotateY`, `translateZ`, `perspective()` and similar) is more than 4 times the stage area. A 3D-transformed layer is drawn nearly whole, not only the part on stage, so it holds GPU memory for pixels nobody sees, and in an editor's preview it can blank the editor's own panels.
+
+**Fix:** Size the element to what the camera can see, or use a repeating background on a stage-sized element.
 
 ### `timed_element_missing_clip_class`
 
@@ -600,7 +641,7 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `base64_media_prohibited`
 
-**Error.** Inline base64 audio or video is present. Base64 media bloats file size and breaks rendering.
+**Error.** Inline base64 audio or video is present. Base64 media bloats file size and breaks rendering. The rule also catches MIME parameters such as `data:audio/webm;codecs=opus;base64,...` and base64 payloads wrapped across lines.
 
 **Fix:** Use a relative path or HTTPS URL for the `src` — never embed media as base64.
 
@@ -961,3 +1002,9 @@ Source: the project lint pass in `packages/lint/src/project.ts`, `packages/lint/
 **Warning.** A video's `data-media-start` sits at or past the source's playable duration, so the video holds its final frame for the whole slot.
 
 **Fix:** Trim `data-media-start` below the source duration if the final-frame hold is unintended.
+
+### `video_slot_outlasts_source`
+
+**Warning.** A video's `data-duration` is longer than the source it has left to play (from `data-media-start`, at its `data-playback-rate`), so the video holds its final frame for the rest of the slot. Holds of 0.1 s or less are not reported, nor are looping videos or videos with a rate lane.
+
+**Fix:** Shorten `data-duration` to what the source covers, add `loop`, or use a longer source if the final-frame hold is unintended.

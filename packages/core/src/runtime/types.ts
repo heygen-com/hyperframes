@@ -65,6 +65,7 @@ type RuntimeBridgeControlMessageBase = {
   clips?: string[];
   rate?: number;
   at?: number;
+  playSeq?: number;
 };
 
 export type RuntimeStateMessage = {
@@ -77,6 +78,7 @@ export type RuntimeStateMessage = {
   buffering: boolean;
   muted: boolean;
   playbackRate: number;
+  playSeq?: number;
 };
 
 export type RuntimeTimelineClipIdentity = {
@@ -222,6 +224,13 @@ export type RuntimeReadyMessage = {
   type: "ready";
 };
 
+/** How far start-up got, for a parent that cannot read the page's window flags. */
+export type RuntimePageStepMessage = {
+  source: "hf-preview";
+  type: "page-step";
+  step: "scripts-waiting" | "no-player" | "startup-error";
+};
+
 /** Posted once per runtime instance, after the first timeline message, when
  * the composition's media, images and fonts have settled (or timed out). It
  * lets a parent that cannot read the iframe (opaque origin) gate playback. */
@@ -306,6 +315,21 @@ export type PlaybackHeldBy = {
   fetchMs: number | FetchNotSeenToStart;
 };
 
+export type PlaybackMotionBlurReport = {
+  attr: string | null;
+  shutter: string | null;
+  state: "on" | "off";
+  tier: "filter" | "capture" | null;
+  movers: number | null;
+};
+
+export type PreviewFrameShape = {
+  canvas: number;
+  svg: number;
+  filter: number;
+  tweens: number | null;
+};
+
 /** How playback went over the last few seconds of play. */
 export type PlaybackHealthReport = {
   droppedShare: number;
@@ -320,6 +344,10 @@ export type PlaybackHealthReport = {
   gapP95Ms: number;
   clockSource: "audio" | "webaudio" | "monotonic";
   heldBy: PlaybackHeldBy | null;
+  mediaStepP90Ms?: number | null;
+  over16?: number;
+  over33?: number;
+  motionBlur?: PlaybackMotionBlurReport | null;
   mode: "play";
 };
 
@@ -347,6 +375,7 @@ export type RuntimePreviewFactsMessage = {
     /** The lower levels at which at least one video gets a lighter copy. */
     lighterAt: number[];
     copiesReady: boolean;
+    frameShape?: PreviewFrameShape;
   };
 };
 
@@ -367,6 +396,7 @@ export type RuntimeOutboundMessage =
   | RuntimeMediaAutoplayBlockedMessage
   | RuntimeParentCopiesMessage
   | RuntimeReadyMessage
+  | RuntimePageStepMessage
   | RuntimeAssetsReadyMessage
   | RuntimeDataErrorMessage
   | RuntimeDataAppliedMessage
@@ -380,7 +410,10 @@ export type RuntimePlayer = {
   _timeline: RuntimeTimelineLike | null;
   play: () => void;
   pause: () => void;
-  seek: (timeSeconds: number, options?: { keepPlaying?: boolean; settled?: boolean }) => HeldSeek;
+  seek: (
+    timeSeconds: number,
+    options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
+  ) => HeldSeek;
   renderSeek: (timeSeconds: number, options?: RuntimeSeekOptions) => void;
   getTime: () => number;
   getDuration: () => number;
