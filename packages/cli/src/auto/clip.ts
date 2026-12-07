@@ -59,11 +59,25 @@ export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] 
   return mediaInputArgs(tool, path, { playlists: true });
 }
 
-const localOnly = (formats: string) => ["-protocol_whitelist", "file", "-format_whitelist", formats];
-export const PICTURE_READ = localOnly("image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe");
-export const WEBM_READ = localOnly("matroska");
+const localOnly = (formats: string) => [
+  "-protocol_whitelist",
+  "file",
+  "-format_whitelist",
+  formats,
+];
+const PICTURE_READ = localOnly("image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe");
+const WEBM_READ = localOnly("matroska");
 export const pictureInput = (file: string) => [...PICTURE_READ, "-i", file];
 export const webmInput = (file: string) => [...WEBM_READ, "-i", file];
+
+export const smallerPicture = (from: string, file: string, longest: number, quality: number) =>
+  makeFile(file, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", ...pictureInput(from)],
+      ...["-vf", `scale=w='trunc(min(1,${longest}/max(iw,ih))*iw/2)*2':h=-2`],
+      ...["-frames:v", "1", "-q:v", String(quality), fresh],
+    ]),
+  );
 
 export async function keptCutout(file: string): Promise<boolean> {
   const seen = await lstat(file).catch(() => null);

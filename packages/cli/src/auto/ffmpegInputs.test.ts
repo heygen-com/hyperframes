@@ -1,10 +1,22 @@
-import { linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const seen = vi.hoisted(() => ({
-  calls: [] as { bin: string; args: string[]; options: { timeout?: number; windowsHide?: boolean } }[],
+  calls: [] as {
+    bin: string;
+    args: string[];
+    options: { timeout?: number; windowsHide?: boolean };
+  }[],
   probeSays: "matroska,webm\n",
 }));
 
