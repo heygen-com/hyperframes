@@ -16,11 +16,13 @@ export const DESCRIPTION_MAX = 320;
 export const CORE_SKILLS = {
   // +128 B for the routing rows to the video rebuilds and to a reference's style, which only trigger when the entry hands them on.
   // +64 B for the lane pointer to format.md.
-  hyperframes: 7776,
+  // +256 B for the memory line: a preference the person states once holds on every project.
+  hyperframes: 8032,
   // +256 B for the `_meta.updateNotice` line: the agent relays it, the person updates.
   // +256 B for the unattended pointer: a script or CI job with no TTY pins the release.
   // +64 B for the rating line naming the person's no to usage notes.
-  "hyperframes-cli": 8160,
+  // +64 B for the preview step saying Studio opens once per folder, then only the link.
+  "hyperframes-cli": 8224,
   "hyperframes-registry": 5536,
   "media-use": 5536,
   figma: 7584,

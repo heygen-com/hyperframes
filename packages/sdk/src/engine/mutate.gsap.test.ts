@@ -650,7 +650,7 @@ window.__timelines["t"] = tl;`;
     expect(newScript).toContain("#hero-2");
   });
 
-  it("spanning tween produces fromTo on new element", () => {
+  it("copies a spanning tween to the new element with its own timing", () => {
     const parsed = freshSplit();
     const result = applyOp(parsed, {
       type: "splitAnimations",
@@ -661,8 +661,8 @@ window.__timelines["t"] = tl;`;
       elementDuration: 4,
     });
     const newScript = String(result.forward[0]?.value ?? "");
-    expect(newScript).toContain(".fromTo(");
-    expect(newScript).toContain("#hero-2");
+    expect(newScript).toContain('tl.to("#hero", { x: 200, duration: 4 }, 0)');
+    expect(newScript).toContain('tl.to("#hero-2", { x: 200, duration: 4 }, 0)');
   });
 
   it("no-op when originalId not found", () => {

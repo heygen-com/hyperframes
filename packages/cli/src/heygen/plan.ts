@@ -6,27 +6,18 @@ import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
+import { markCliCheckoutLink } from "../utils/checkoutLink.js";
 import { readProjectConfig } from "../utils/projectConfig.js";
 
 export interface Plan {
   plan: string;
   credits: number;
-  mock?: boolean;
 }
 
 const UNPAID = new Set(["incomplete", "incomplete_expired"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-
-// ponytail: HYPERFRAMES_MOCK_PLAN="pro:25000" | "none" stands in when the server will not answer the CLI client
-// (EF admits only the Desktop client today); drop it once the CLI client is registered.
-function mockPlan(): Plan | null {
-  const raw = process.env["HYPERFRAMES_MOCK_PLAN"]?.trim();
-  if (!raw) return null;
-  const [plan = "none", credits = "0"] = raw.split(":");
-  return { plan, credits: Number(credits) || 0, mock: true };
-}
 
 // Payment routes live on api2, beside the OAuth ones; the v3 generation routes stay on api.
 export const billingBaseUrl = () => resolveCloudBaseUrl().replace("://api.", "://api2.");
@@ -60,7 +51,7 @@ async function getBilling(route: string, stop?: AbortSignal) {
 export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
   try {
     const { res, data } = await getBilling("subscription", stop);
-    if (!res.ok || !isRecord(data)) return mockPlan();
+    if (!res.ok || !isRecord(data)) return null;
     const usage = isRecord(data.usage) ? data.usage : {};
     // studio-contracts' BillingSubscription: `subscription` is null on Free; an unpaid placeholder still names a plan.
     const sub = isRecord(data.subscription) ? data.subscription : null;
@@ -70,7 +61,7 @@ export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
       credits: Number(usage.remaining_units ?? 0) || 0,
     };
   } catch {
-    return mockPlan();
+    return null;
   }
 }
 
@@ -124,13 +115,7 @@ export function checkoutSkill(named?: unknown, projectDir = process.cwd()): stri
 }
 
 export function cliCheckoutLink(link: string, skill = checkoutSkill()): string {
-  if (!URL.canParse(link)) return link;
-  const url = new URL(link);
-  if (url.hostname !== new URL(webBase()).hostname) return link;
-  if (!url.searchParams.has("from")) url.searchParams.set("from", "cli");
-  if (skill && !url.searchParams.has("skill")) url.searchParams.set("skill", skill);
-  if (!url.searchParams.has("utm_source")) url.searchParams.set("utm_source", "cli");
-  return url.toString();
+  return markCliCheckoutLink(link, skill);
 }
 
 /** A plans, credits or plan-management page link with what the web side reads, incl. the signed-in `workspace_hint`. */
@@ -289,7 +274,7 @@ export async function createCheckout(
   try {
     return await postCheckout("checkout", { ...pro(), return_url: returnUrl }, source.stop);
   } catch (error) {
-    // A server whose allow-list lacks the plans page still sells Pro, only without the CLI's origin.
+    // A server whose allow-list lacks the plans page still sells Pro; X-HeyGen-Source still names the CLI.
     const refused = error instanceof CheckoutError && error.reason === "checkout_rejected";
     if (!refused || !RETURN_REFUSED.test(error.message)) throw error;
     trackBillingCheckoutReturnRefused();

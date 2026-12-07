@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { FfprobeRunner } from "./mediaMetadata.js";
@@ -22,40 +32,55 @@ import {
 // test independent of whether the host actually has ffprobe installed).
 const FAKE_FFPROBE_PATH = process.execPath;
 
-function makeRunner(
-  codecByPath: Record<
-    string,
-    | string
-    | {
-        codecName: string;
-        pixFmt?: string;
-        tags?: Record<string, string>;
-        size?: [number, number];
-        bitRate?: string;
-        colorTransfer?: string;
-      }
-  >,
-): FfprobeRunner {
+type FakeStream = {
+  codecName: string;
+  pixFmt?: string;
+  /** pix_fmt of the first frame the alpha-aware decoder gives: the stream's own, else yuv420p, by default. */
+  decodedPixFmt?: string;
+  tags?: Record<string, string>;
+  size?: [number, number];
+  bitRate?: string;
+  colorTransfer?: string;
+};
+
+function ffprobeStreamOf(stream: FakeStream) {
+  return {
+    codec_type: "video",
+    codec_name: stream.codecName,
+    pix_fmt: stream.pixFmt,
+    tags: stream.tags,
+    width: stream.size?.[0],
+    height: stream.size?.[1],
+    bit_rate: stream.bitRate,
+    color_transfer: stream.colorTransfer,
+    color_primaries: stream.colorTransfer ? "bt2020" : undefined,
+  };
+}
+
+const answer = (streams: object[]) => ({
+  status: 0,
+  stdout: JSON.stringify({ streams }),
+  stderr: "",
+});
+
+function makeRunner(codecByPath: Record<string, string | FakeStream>): FfprobeRunner {
+  const entryOf = (path: string): FakeStream | undefined => {
+    const entry = codecByPath[path];
+    return typeof entry === "string" ? { codecName: entry } : entry;
+  };
+  const decodedFrames = new Map<string, FakeStream | undefined>();
   return (_command, args) => {
     const filePath = args[args.length - 1] ?? "";
-    const entry = codecByPath[filePath];
-    const normalized = typeof entry === "string" ? { codecName: entry } : entry;
-    const streams = normalized
-      ? [
-          {
-            codec_type: "video",
-            codec_name: normalized.codecName,
-            pix_fmt: normalized.pixFmt,
-            tags: normalized.tags,
-            width: normalized.size?.[0],
-            height: normalized.size?.[1],
-            bit_rate: normalized.bitRate,
-            color_transfer: normalized.colorTransfer,
-            color_primaries: normalized.colorTransfer ? "bt2020" : undefined,
-          },
-        ]
-      : [];
-    return { status: 0, stdout: JSON.stringify({ streams }), stderr: "" };
+    if (args.includes("nut")) {
+      decodedFrames.set(filePath, entryOf(args[args.indexOf("-i") + 1] ?? ""));
+      return answer([]);
+    }
+    if (decodedFrames.has(filePath)) {
+      const source = decodedFrames.get(filePath);
+      return answer([{ pix_fmt: source && (source.decodedPixFmt ?? source.pixFmt ?? "yuv420p") }]);
+    }
+    const entry = entryOf(filePath);
+    return answer(entry ? [ffprobeStreamOf(entry)] : []);
   };
 }
 
@@ -229,11 +254,16 @@ describe("probeAssetCodec", () => {
     const videoPath = join(project, "cutout.webm");
     writeFileSync(videoPath, "fake video bytes");
 
-    // What ffprobe prints for a libvpx-vp9 yuva420p encode.
+    // What ffprobe prints for a libvpx-vp9 yuva420p encode, and what libvpx-vp9 decodes its first frame to.
     const facts = await probeAssetCodec(
       videoPath,
       makeRunner({
-        [videoPath]: { codecName: "vp9", pixFmt: "yuv420p", tags: { ALPHA_MODE: "1" } },
+        [videoPath]: {
+          codecName: "vp9",
+          pixFmt: "yuv420p",
+          tags: { ALPHA_MODE: "1" },
+          decodedPixFmt: "yuva420p",
+        },
       }),
     );
 
@@ -261,6 +291,83 @@ describe("probeAssetCodec", () => {
     const facts = await probeAssetCodec(videoPath, makeRunner({ [videoPath]: "hevc" }), cache);
 
     expect(facts?.codecName).toBe("hevc");
+  });
+});
+
+// fails without the fix: Studio took alpha from the VP8/VP9 tag alone, so every Chrome recording (tagged
+// alpha_mode=1, opaque) got the slow VP8 proxy, and a transparent VP9 without the tag got an H.264 one.
+describe("a VP8/VP9 clip's alpha comes from its decoded first frame, not its tag", () => {
+  const probe = async (stream: { tags?: Record<string, string>; decodedPixFmt?: string }) => {
+    const videoPath = join(tmpProject(), "recording.webm");
+    writeFileSync(videoPath, "fake video bytes");
+    const facts = await probeAssetCodec(
+      videoPath,
+      makeRunner({ [videoPath]: { codecName: "vp9", pixFmt: "yuv420p", ...stream } }),
+    );
+    return proxyVariantFor(facts!);
+  };
+
+  it("gives an opaque Chrome recording, tagged alpha, the H.264 proxy", async () => {
+    expect(await probe({ tags: { alpha_mode: "1" }, decodedPixFmt: "yuv420p" })).toBe("h264");
+  });
+
+  it("gives a transparent VP9 without the tag the VP8 proxy, which keeps its alpha", async () => {
+    expect(await probe({ decodedPixFmt: "yuva420p" })).toBe("vp8");
+  });
+
+  it("counts a first frame that could not be decoded as alpha", async () => {
+    const videoPath = join(tmpProject(), "unreadable.webm");
+    writeFileSync(videoPath, "fake video bytes");
+    const answers = makeRunner({ [videoPath]: "vp9" });
+    const decodeFails: FfprobeRunner = (command, args, options) =>
+      args.includes("nut")
+        ? { status: 1, stdout: "", stderr: "" }
+        : answers(command, args, options);
+    expect((await probeAssetCodec(videoPath, decodeFails))?.hasAlpha).toBe(true);
+  });
+
+  it.skipIf(!findFfBinary("ffmpeg") || !findFfBinary("ffprobe"))("reads real files", async () => {
+    delete process.env.HYPERFRAMES_FFPROBE_PATH;
+    const dir = tmpProject();
+    const encode = (name: string, args: string[], color: string) => {
+      const out = join(dir, name);
+      const source = `color=c=${color}:s=64x64:d=1,format=rgba`;
+      execFileSync(findFfBinary("ffmpeg")!, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        source,
+        ...args,
+        out,
+      ]);
+      return out;
+    };
+    const vp9 = ["-c:v", "libvpx-vp9"];
+    const chromeRecording = encode(
+      "chrome.webm",
+      [...vp9, "-pix_fmt", "yuv420p", "-metadata:s:v:0", "alpha_mode=1"],
+      "red",
+    );
+    const transparent = encode("glass.webm", [...vp9, "-pix_fmt", "yuva420p"], "red@0.5");
+    const untagged = join(dir, "untagged.webm");
+    execFileSync(findFfBinary("ffmpeg")!, [
+      ...[
+        "-v",
+        "error",
+        "-i",
+        transparent,
+        "-c",
+        "copy",
+        "-metadata:s:v:0",
+        "alpha_mode=",
+        untagged,
+      ],
+    ]);
+    expect((await probeAssetCodec(chromeRecording))?.hasAlpha).toBe(false);
+    expect((await probeAssetCodec(transparent))?.hasAlpha).toBe(true);
+    expect((await probeAssetCodec(untagged))?.hasAlpha).toBe(true);
   });
 });
 
@@ -483,6 +590,7 @@ describe("a lighter copy of a file Chrome can play", () => {
           codecName: "vp9",
           size: [3840, 2160],
           tags: { ALPHA_MODE: "1" },
+          decodedPixFmt: "yuva420p",
         },
       }),
     });
@@ -624,6 +732,45 @@ describe("scanProjectMediaCodecMap", () => {
     });
     expect(third["/clip.mp4"]?.codecName).toBe("hevc");
     expect(probe.calls()).toBe(3);
+  });
+
+  it("probes another file of the same size and modified time instead of answering from the cache", async () => {
+    const project = tmpProject();
+    const videoPath = join(project, "clip.mp4");
+    const otherPath = join(project, "other.mp4");
+    const pinned = new Date(Date.now() - 60_000);
+    for (const path of [videoPath, otherPath]) {
+      writeFileSync(path, "fake video bytes");
+      utimesSync(path, pinned, pinned);
+    }
+    const cache = createMediaCodecProbeCache();
+    await probeAssetCodec(videoPath, makeRunner({ [videoPath]: "hevc" }), cache);
+    renameSync(otherPath, videoPath);
+    const facts = await probeAssetCodec(videoPath, makeRunner({ [videoPath]: "vp9" }), cache);
+    expect(facts?.codecName).toBe("vp9");
+  });
+
+  it("gives no facts, and keeps none, when the file probed is not the one the caller checked", async () => {
+    const project = tmpProject();
+    const videoPath = join(project, "clip.mp4");
+    writeFileSync(videoPath, "fake video bytes");
+    const checked = statSync(videoPath, { bigint: true });
+    const cache = createMediaCodecProbeCache();
+    const hevc = makeRunner({ [videoPath]: "hevc" });
+    const probe = (runner: typeof hevc) => probeAssetCodec(videoPath, runner, cache, checked);
+    expect((await probe(hevc))?.codecName).toBe("hevc");
+    cache.clear();
+
+    const replacing = countingRunner(hevc);
+    const facts = await probe(async (...args: Parameters<typeof hevc>) => {
+      writeFileSync(join(project, "other.mp4"), "another file");
+      renameSync(join(project, "other.mp4"), videoPath);
+      return replacing.runner(...args);
+    });
+    expect(replacing.calls()).toBeGreaterThan(0);
+    expect(facts).toBeNull();
+    expect(cache.size).toBe(0);
+    expect(await probe(hevc)).toBeNull();
   });
 
   it("bounds the long-lived probe cache while retaining the newest assets", async () => {

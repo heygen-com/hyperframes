@@ -70,11 +70,8 @@ async function session() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubEnv("HF_FORCE_DRAWELEMENT", "0");
-  vi.stubEnv("HF_FAST_CAPTURE_BOUNDARY_SS", "false");
 });
 afterEach(() => {
-  vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -94,8 +91,8 @@ describe("fresh screenshot fallback", () => {
       },
     );
     it(`${name} routes explicit boundary screenshots through a fresh page`, async () => {
-      vi.stubEnv("HF_FAST_CAPTURE_BOUNDARY_SS", "true");
       const s = await session();
+      s.config = { ...s.config, captureOverrides: { boundaryScreenshots: true } };
       s.clipBoundaryFrames = new Set([7]);
       await expect(capture(s, 7, 7 / 30)).rejects.toThrow("boundary screenshot requested");
       expect(pageScreenshotCapture).not.toHaveBeenCalled();

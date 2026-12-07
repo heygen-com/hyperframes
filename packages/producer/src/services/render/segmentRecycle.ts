@@ -9,6 +9,8 @@
  * the render.
  */
 
+import { isTransientScreenshotRefusal } from "@hyperframes/engine";
+
 /** Recycle the browser every N segments; 0 disables. ~3 x 3000 frames keeps a session under the 10k-frame band (spec §2.5). */
 export const DEFAULT_SEGMENT_BROWSER_RECYCLE = 3;
 
@@ -28,5 +30,7 @@ const TARGET_LOSS_PATTERNS = [/target closed/i, /detached frame/i, /session clos
  */
 export function isTargetLossError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return TARGET_LOSS_PATTERNS.some((re) => re.test(error.message));
+  return (
+    TARGET_LOSS_PATTERNS.some((re) => re.test(error.message)) || isTransientScreenshotRefusal(error)
+  );
 }

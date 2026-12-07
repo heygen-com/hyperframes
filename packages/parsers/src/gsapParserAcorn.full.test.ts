@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * T6d: parse-parity suite — runs the full gsapParser.test.ts parse scenarios
  * against parseGsapScriptAcorn.  Write-path tests are it.skip'd; those live
@@ -8,8 +7,6 @@
  * gsapParser.test.ts as ground truth.  T6b (gsapParser.acorn.test.ts) carries
  * the real behavioral parity contract; this file widens coverage to the full
  * corpus without duplicating the contract commentary.
- * motionPath parity tests live in the Phase 3b commit (PR #1379) because that
- * commit adds the acorn motionPath parser itself.
  */
 import { describe, it, expect } from "vitest";
 import { gsapScriptUsesMotionPath, parseGsapScriptAcorn } from "./gsapParserAcorn.js";
@@ -919,6 +916,18 @@ describe("native GSAP keyframes parsing", () => {
       expect(anim.keyframes).toBeUndefined();
       expect(anim.hasUnresolvedKeyframes).toBe(true);
     }
+  });
+
+  it("flags vars it cannot read whole: a spread, or not an object literal", () => {
+    const read = (vars: string) =>
+      parseSingleAnimation(`
+        const later = { immediateRender: false };
+        const tl = gsap.timeline({ paused: true });
+        tl.to("#hero", ${vars}, 0);
+      `).hasUnresolvedVars;
+    expect(read("{ x: 10, duration: 1, ...later }")).toBe(true);
+    expect(read("later")).toBe(true);
+    expect(read("{ x: 10, duration: 1, immediateRender: false }")).toBeUndefined();
   });
 
   it("parses simple array keyframes format", () => {

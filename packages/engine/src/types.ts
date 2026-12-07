@@ -104,6 +104,7 @@ export interface CaptureOptions {
   compositionDurationSeconds?: number;
   /** The composition declares `data-requires-webgpu`; skips createCaptureSession's own fetch. */
   requiresWebGpu?: boolean;
+  injectsVideoFrames?: boolean;
   /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must
@@ -111,6 +112,7 @@ export interface CaptureOptions {
    * crash mid-render still reports the last known memory state.
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
+  onScreenshotRetry?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
    * NTSC is `{ num: 30000, den: 1001 }`. Captures are scheduled by the

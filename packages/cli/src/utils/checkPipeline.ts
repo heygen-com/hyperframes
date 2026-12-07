@@ -72,6 +72,7 @@ import {
   suggestCompliantForegroundColor,
   type Rgb,
 } from "../commands/contrast-bg.js";
+import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
 import type {
   AnchoredLayoutIssue,
@@ -637,12 +638,23 @@ async function collectGridSamples(
     };
   });
   let finished = 0;
+  let firstPageDone = false;
+  const onHelper = new Map<CheckAuditDriver, number>();
   const work = async (worker: CheckAuditDriver, taken: number[] = []) => {
-    for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
+    // A helper still sampling after the first page moved on no longer speaks for the check's progress.
+    const counts = () => worker === driver || !firstPageDone;
+    const next = () => (counts() ? pending.shift() : undefined);
+    for (let index = next(); index !== undefined; index = next()) {
       taken.push(index);
       const time = times[index] ?? 0;
-      enter("samples", `layout sample at ${time}s`);
-      perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+      if (worker !== driver) onHelper.set(worker, index);
+      if (counts()) enter("samples", `layout sample at ${time}s`);
+      try {
+        perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+      } finally {
+        onHelper.delete(worker);
+      }
+      if (!counts()) continue;
       enter("samples");
       report("samples", ++finished, times.length);
     }
@@ -655,21 +667,22 @@ async function collectGridSamples(
       await work(helper, taken);
       helper.markSamples?.("end");
     } catch {
+      // Once the first page has taken over, the samples this helper finished stand.
+      if (firstPageDone) return;
       helper.markSamples?.("drop");
       for (const index of taken) delete perTime[index];
       pending.push(...taken);
     }
   };
-  let firstPageDone = false;
-  const running: Promise<void>[] = [];
   void helpers.then((ready) => {
-    for (const helper of ready) if (!firstPageDone) running.push(helpWith(helper));
+    for (const helper of ready) if (!firstPageDone) void helpWith(helper);
   });
   driver.markSamples?.("start");
   await work(driver);
-  // A helper still opening is never waited for; one mid-sample may yet hand samples back.
+  // No helper is waited for: one still opening is dropped, and the first page takes the sample a helper is on,
+  // since a helper's seek can wait for good on a video request that never completes.
   firstPageDone = true;
-  await Promise.all(running);
+  pending.push(...onHelper.values());
   await work(driver);
   driver.markSamples?.("end");
   const collected = emptyGridSamples();
@@ -2134,29 +2147,13 @@ export function checkExitCode(report: CheckReport): 0 | 1 {
 // shape), so it demotes to warning. A failure HELD at 2+ samples for the same
 // element is a real, gating defect. Single-sample sweeps can't distinguish,
 // so they keep full severity.
-function contrastFailureHeld(
-  entries: ContrastAuditEntry[],
-): (entry: ContrastAuditEntry) => boolean {
-  const sampledTimes = new Set(entries.map((entry) => entry.time)).size;
-  const failureSamples = new Map<string, Set<number>>();
-  for (const entry of entries) {
-    if (entry.wcagAA) continue;
-    const key = findingElementKey(entry);
-    const times = failureSamples.get(key) ?? new Set<number>();
-    times.add(entry.time);
-    failureSamples.set(key, times);
-  }
-  return (entry) =>
-    sampledTimes < 2 || (failureSamples.get(findingElementKey(entry))?.size ?? 0) >= 2;
-}
-
 function buildContrastResults(entries: ContrastAuditEntry[]): {
   findings: CheckContrastFinding[];
   passed: number;
 } {
   const findings: CheckContrastFinding[] = [];
   let passed = 0;
-  const isHeld = contrastFailureHeld(entries);
+  const isHeld = contrastFailureHeld(entries, findingElementKey);
   for (const entry of entries) {
     if (entry.wcagAA) {
       passed += 1;

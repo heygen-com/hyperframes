@@ -41,7 +41,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
     closeCaptureSession: async () => {},
     captureFrameToBuffer: async () => {
       vi.advanceTimersByTime(2_000);
-      return { captureTimeMs: 2_000 };
+      return { buffer: Buffer.alloc(1), captureTimeMs: 2_000 };
     },
     readChromeCpuSeconds: async () => {
       state.reads += 1;
@@ -105,9 +105,10 @@ describe("calibration's CPU reading", () => {
     return () => vi.useRealTimers();
   });
 
+  // Five sampled frames and the slowest measured again: 12 s of 2 s frames.
   it("is taken around the sampled frames on a software GPU", async () => {
     state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
-    expect((await calibrate()).coresPerWorker).toBeCloseTo(1.01);
+    expect((await calibrate()).coresPerWorker).toBeCloseTo(10.1 / 12);
   });
 
   it("comes with the browser's memory once the samples are drawn", async () => {

@@ -1,8 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { getFfmpegBinary } from "@hyperframes/engine";
-
-export const FFMPEG = getFfmpegBinary();
-export const HAS_FFMPEG = spawnSync(FFMPEG, ["-version"], { encoding: "utf-8" }).status === 0;
+import { FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 /** Mean grey level of every frame of an encoded video, 0-255. */
 export function frameLevels(videoPath: string, width: number, height: number): number[] {

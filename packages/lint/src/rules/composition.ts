@@ -2,6 +2,7 @@ import { emptyStyleBlocks, hasScriptWithSrc, replaceBlockComments } from "../lin
 import type { LintContext, HyperframeLintFinding, ExtractedBlock, OpenTag } from "../context";
 import selectorParser from "postcss-selector-parser";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { subcompositionDimensionFindings } from "./subcompositionDimensions";
 import {
   findHtmlTag,
   extractTimelineRegistryKeys,
@@ -13,6 +14,7 @@ import {
   stripHtmlComments,
   stripJsComments,
   stripJsCode,
+  blankInlinedLibraries,
   truncateSnippet,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
 } from "../utils";
@@ -1369,7 +1371,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
-      const stripped = stripJsCode(script.content);
+      const stripped = stripJsCode(blankInlinedLibraries(script.content));
       if (/requestAnimationFrame\s*\(/.test(stripped)) {
         findings.push({
           code: "requestanimationframe_in_composition",
@@ -2002,6 +2004,8 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
       },
     ];
   },
+
+  subcompositionDimensionFindings,
 ];
 
 const CLIP_MEDIA_TAGS = new Set<string>(["img", "video", "audio"]);
