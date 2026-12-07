@@ -11,7 +11,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const readFileSync = ((path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
     if (tooLarge.path && String(path) === tooLarge.path) {
-      throw Object.assign(new RangeError("File size (2195734452) is greater than 2 GiB"), {
+      throw Object.assign(new RangeError("File size (2147483649) is greater than 2 GiB"), {
         code: "ERR_FS_FILE_TOO_LARGE",
       });
     }
