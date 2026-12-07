@@ -40,7 +40,6 @@ const HEIF_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "mi
 const AVIF_BRANDS = new Set(["avif", "avis"]);
 const DATA_URL_RE = /^data:image\/(?:heic|heif)(?:-sequence)?;base64,(.*)$/is;
 
-/** The photo cannot be converted, or (`interrupted`) the conversion ran out of time or was stopped: retry that one. */
 export class HeifImageConversionError extends Error {
   readonly code = HEIF_IMAGE_CONVERSION_FAILED;
   readonly owner: "user" | "system";
@@ -59,7 +58,6 @@ export class HeifImageConversionError extends Error {
   }
 }
 
-/** ffmpeg stopped for its time limit or from outside, not for the photo. */
 class HeifConversionInterrupted extends Error {}
 
 /** The host's ffmpeg or ffprobe cannot do the job; a different photo would not help. */
