@@ -275,8 +275,24 @@ export type ReadPriority = "now" | "behind-drafts";
 const gestureHolds = new Set<() => boolean>();
 const heldReads = new Map<EditingPortClient, Array<() => void>>();
 
+const gestureListeners = new Set<(held: boolean) => void>();
+let gestureHeard = false;
+
+function tellGesture(held: boolean): void {
+  if (held === gestureHeard) return;
+  gestureHeard = held;
+  for (const hear of gestureListeners) hear(held);
+}
+
 export function holdRefreshReadsWhile(held: () => boolean): void {
   gestureHolds.add(held);
+  tellGesture(true);
+}
+
+export function onPreviewGestureHeld(hear: (held: boolean) => void): () => void {
+  gestureListeners.add(hear);
+  if (gestureHeard) hear(true);
+  return () => void gestureListeners.delete(hear);
 }
 
 function gestureHeld(): boolean {
@@ -284,6 +300,7 @@ function gestureHeld(): boolean {
     if (held()) return true;
     gestureHolds.delete(held);
   }
+  tellGesture(false);
   return false;
 }
 
