@@ -116,4 +116,13 @@ window.__timelines = { stage: tl };</script>`),
     );
     expect(html).toContain('"#in-split"');
   });
+  it("copies only the selectors that name the clip out of a selector list", () => {
+    split(
+      stage(`<style>#a, #b { color: red; }</style>
+<div id="a" data-hf-id="hf-a" data-start="0" data-duration="4">A</div><div id="b">B</div>`),
+      "hf-a",
+      2,
+    );
+    expect(doc.querySelector("style")!.textContent).toContain("#a-split { color: red; }");
+  });
 });

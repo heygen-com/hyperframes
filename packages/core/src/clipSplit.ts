@@ -247,7 +247,7 @@ function retargetCopiedScript(
   return result;
 }
 
-/** Each rule naming a renamed id gets a copy right after it (inside the same @media), naming the new ids. */
+/** Each rule naming a renamed id gets a copy right after it (in the same @media) for just the selectors naming it. */
 function copyIdRules(
   document: Document,
   ids: ReadonlyMap<string, string>,
@@ -270,7 +270,12 @@ function copyIdRules(
         originals.push(rule);
     });
     if (originals.length === 0) continue;
-    for (const rule of originals) rule.after(rule.clone({ selector: rename(rule.selector) }));
+    for (const rule of originals) {
+      const naming = rule.selectors.filter((sel) =>
+        selectorIdTokens(sel).some((id) => ids.has(id)),
+      );
+      rule.after(rule.clone({ selectors: naming.map(rename) }));
+    }
     rewritten.push({ element: styleEl, before: css });
     styleEl.textContent = root.toString();
   }
