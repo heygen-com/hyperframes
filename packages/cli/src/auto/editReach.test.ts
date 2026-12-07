@@ -54,6 +54,32 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     ["a list in the defaults", 'items: ["one", "two"]', 'items: [{ label: "a", value: 3 }]'],
     ["a same-origin picture", 'src="assets/pic.jpg"', 'src="assets/other.png"'],
     [
+      "a name the edit declares",
+      "setTimeout",
+      "const one = 1;\n  tl.set('.sub', { x: one });\n  setTimeout",
+    ],
+    [
+      "a loop",
+      "setTimeout",
+      "for (let i = 0; i < 3; i += 1) tl.to('.sub', { y: i * 10 });\n  setTimeout",
+    ],
+    [
+      "a new query line",
+      "setTimeout",
+      'const sub = document.querySelector(".sub");\n  sub.classList.add("on");\n  sub.style.opacity = "0.5";\n  sub.textContent = "x";\n  setTimeout',
+    ],
+    [
+      "a function of its own",
+      "setTimeout",
+      "function lift(el, by) {\n    tl.to(el, { y: by });\n  }\n  lift('.title', -20);\n  setTimeout",
+    ],
+    [
+      "a span made in code",
+      "setTimeout",
+      'root.append(document.createElement("span"));\n  setTimeout',
+    ],
+    ["a timer given a function", "setTimeout", "setTimeout(() => tl.play(), 100);\n  setTimeout"],
+    [
       "an inline SVG icon",
       '<p class="sub">Sample line</p>',
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="url(#g)"/></svg>',
@@ -129,6 +155,20 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     ["an escaped name", "setTimeout", "\\u0066etch(u);\n  setTimeout"],
     ["a dynamic import", "setTimeout", 'import("./x.js");\n  setTimeout'],
     ["a lookup on a tween word", "tl.from(", 'tl["from"]('],
+    ["fetch under a declared name", "setTimeout", "const fetch = window.fetch;\n  setTimeout"],
+    ["innerHTML on the body", "setTimeout", 'document.body.innerHTML = "<b>x</b>";\n  setTimeout'],
+    ["a timer given text", "setTimeout", 'setTimeout("go()", 0);\n  setTimeout'],
+    [
+      "a script made in code",
+      "setTimeout",
+      'root.append(document.createElement("script"));\n  setTimeout',
+    ],
+    [
+      "a background built in code",
+      "setTimeout",
+      'const u = "x";\n  root.style.backgroundImage = `url(${u})`;\n  setTimeout',
+    ],
+    ["a name the page never had", "setTimeout", "go();\n  setTimeout"],
     [
       "a lookup in place of a dot",
       'document.getElementById("root")',

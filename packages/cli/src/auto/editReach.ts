@@ -1,6 +1,6 @@
-// An allow-list: an edit may add addresses on the page's own origin, and script names the page already uses or tween
-// words. Every other address, loading element, handler, script name or computed lookup it adds is refused.
-import { tokenizer, type Token } from "acorn";
+// An allow-list: an edit may add addresses on the page's own origin and, in scripts, names it declares itself, names
+// the page already uses and members off a deny-list. Any other address, loader, handler, global or lookup is refused.
+import { parse } from "acorn";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 
 const BASE = new URL("http://page.invalid/effect/index.html");
@@ -38,25 +38,44 @@ const ADDRESS_ATTRS = new Set([
 ]);
 const LIST_ATTRS = new Set(["srcset", "imagesrcset", "ping", "archive"]);
 const DESCRIPTOR = /^\d*\.?\d+[wxh]$/i;
-const TWEEN_WORDS = new Set(
-  (
-    "const let var function return if else for of in while do break continue true false null undefined this new " +
-    "typeof void switch case default gsap tl timeline to from fromTo set add addLabel delay duration ease x y z " +
-    "xPercent yPercent scale scaleX scaleY rotation rotate rotationX rotationY skewX skewY opacity autoAlpha stagger " +
-    "each amount repeat yoyo repeatDelay transformOrigin width height top left right bottom color backgroundColor " +
-    "borderColor borderRadius fontSize letterSpacing lineHeight filter clipPath paused immediateRender overwrite " +
-    "position display visibility zIndex textContent Math min max round floor ceil abs PI sin cos sqrt"
-  ).split(" "),
+const words = (text: string) => new Set(text.split(" "));
+const DANGER = words(
+  "fetch eval Function importScripts XMLHttpRequest WebSocket EventSource navigator location open postMessage " +
+    "setTimeout setInterval Reflect Proxy globalThis self Worker SharedWorker",
 );
-const EXPRESSION_END = new Set(["name", "this", ")", "]", "string", "num", "regexp", "`", "?."]);
-const NOT_AN_OBJECT = new Set(["of", "yield", "await", "async", "let"]);
+const SAFE_GLOBALS = words(
+  "Math Number String Boolean Array JSON Date parseFloat parseInt isNaN isFinite undefined NaN Infinity " +
+    "gsap document requestAnimationFrame cancelAnimationFrame",
+);
+const MEMBER_DENY = words(
+  "innerHTML outerHTML insertAdjacentHTML srcdoc setAttribute setAttributeNS setAttributeNode write writeln open " +
+    "fetch sendBeacon importScripts eval Function constructor prototype __proto__ defaultView location cookie " +
+    "domain navigator XMLHttpRequest WebSocket EventSource Worker SharedWorker serviceWorker postMessage " +
+    "createContextualFragment DOMParser parseFromString setHTMLUnsafe Reflect Proxy getOwnPropertyDescriptor " +
+    "defineProperty opener cssText setProperty attributeStyleMap insertRule " +
+    "adoptedStyleSheets submit requestSubmit click setTimeout setInterval",
+);
+for (const name of [...ADDRESS_ATTRS, ...LIST_ATTRS]) if (name !== "data") MEMBER_DENY.add(name);
+const STYLE_ADDRESS = words(
+  "background backgroundImage borderImage borderImageSource listStyle listStyleImage mask maskImage " +
+    "webkitMaskImage cursor content style",
+);
+const TIMERS = new Set(["setTimeout", "setInterval"]);
+const LOADS_CODE = new Set([
+  "ImportExpression",
+  "ImportDeclaration",
+  "ExportAllDeclaration",
+  "ExportNamedDeclaration",
+  "WithStatement",
+]);
 
 interface Reach {
   loaders: Map<string, number>;
   exact: Set<string>;
   offsite: Set<string>;
   names: Map<string, number>;
-  computed: number;
+  members: Map<string, number>;
+  forms: Map<string, number>;
 }
 
 const bump = (counts: Map<string, number>, key: string) =>
@@ -124,31 +143,156 @@ function markupReach(el: Element, into: Reach): void {
     for (const one of textAddresses(el.textContent ?? "")) offsiteInto(one, into);
 }
 
-const valueOf = (token: Token): unknown => (token as Token & { value?: unknown }).value;
+interface Ast {
+  type: string;
+  [key: string]: unknown;
+}
 
-const lookedUp = (before: Token | undefined) =>
-  !!before &&
-  EXPRESSION_END.has(before.type.label) &&
-  !(before.type.label === "name" && NOT_AN_OBJECT.has(String(valueOf(before))));
+const isAst = (value: unknown): value is Ast =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as { type?: unknown }).type === "string";
 
-const isKey = (tokens: Token[], k: number) =>
-  tokens[k + 1]?.type.label === ":" && ["{", ","].includes(tokens[k - 1]?.type.label ?? "");
+const childrenOf = (node: Ast, except: string[] = []): Ast[] =>
+  Object.entries(node)
+    .filter(([key]) => !except.includes(key))
+    .flatMap(([, value]) => (Array.isArray(value) ? value : [value]))
+    .filter(isAst);
+
+function boundBy(node: unknown): string[] {
+  if (!isAst(node)) return [];
+  if (node.type === "Identifier") return [String(node.name)];
+  if (node.type === "ObjectPattern")
+    return (node.properties as Ast[]).flatMap((one) =>
+      boundBy(one.type === "Property" ? one.value : one),
+    );
+  if (node.type === "ArrayPattern") return (node.elements as unknown[]).flatMap(boundBy);
+  if (node.type === "RestElement") return boundBy(node.argument);
+  if (node.type === "AssignmentPattern") return boundBy(node.left);
+  return [];
+}
+
+function declaredIn(node: Ast, into = new Set<string>()): Set<string> {
+  const bound =
+    node.type === "VariableDeclarator"
+      ? [node.id]
+      : node.type === "CatchClause"
+        ? [node.param]
+        : /Function|Class/.test(node.type)
+          ? [node.id, ...((node.params as unknown[] | undefined) ?? [])]
+          : [];
+  for (const name of bound.flatMap(boundBy)) into.add(name);
+  for (const child of childrenOf(node)) declaredIn(child, into);
+  return into;
+}
+
+const nameOf = (node: unknown): string | null =>
+  !isAst(node)
+    ? null
+    : node.type === "Identifier" || node.type === "PrivateIdentifier"
+      ? String(node.name)
+      : node.type === "Literal"
+        ? String(node.value)
+        : null;
+
+const isPlain = (node: unknown) => isAst(node) && node.type === "Literal";
+const isFunction = (node: unknown) => isAst(node) && node.type.endsWith("FunctionExpression");
+
+function calledName(callee: unknown): string | null {
+  if (!isAst(callee)) return null;
+  if (callee.type === "Identifier") return String(callee.name);
+  return callee.type === "MemberExpression" && !callee.computed ? nameOf(callee.property) : null;
+}
+
+function madeTag(node: Ast, called: string | null): boolean {
+  if (called !== "createElement" && called !== "createElementNS") return true;
+  const tag = (node.arguments as unknown[])[called === "createElement" ? 0 : 1];
+  const value = isAst(tag) && tag.type === "Literal" ? tag.value : null;
+  return typeof value === "string" && !LOADERS.has(value.toLowerCase());
+}
+
+/** Which fields of `node` hold code to walk, after counting what the node itself adds. */
+function counted(node: Ast, declared: Set<string>, into: Reach): string[] | null {
+  const keyed = node.type === "MemberExpression" ? "property" : "key";
+  switch (node.type) {
+    case "Identifier": {
+      const name = String(node.name);
+      if (!declared.has(name) || DANGER.has(name)) bump(into.names, name);
+      return null;
+    }
+    case "Literal":
+      if (typeof node.value === "string")
+        for (const one of textAddresses(node.value)) offsiteInto(one, into);
+      return null;
+    case "TemplateElement":
+      for (const one of textAddresses(String((node.value as { cooked?: unknown }).cooked ?? "")))
+        offsiteInto(one, into);
+      return null;
+    case "MetaProperty":
+      return null;
+    case "LabeledStatement":
+    case "BreakStatement":
+    case "ContinueStatement":
+      return ["label"];
+    case "AssignmentExpression": {
+      const left = node.left;
+      if (isAst(left) && left.type === "MemberExpression" && !left.computed && !isPlain(node.right))
+        if (STYLE_ADDRESS.has(nameOf(left.property) ?? ""))
+          bump(into.forms, "a style value built in code");
+      return [];
+    }
+    case "MemberExpression":
+    case "Property":
+    case "PropertyDefinition":
+    case "MethodDefinition": {
+      if (node.computed) {
+        bump(into.forms, "a computed lookup ([...])");
+        return [];
+      }
+      const name = nameOf(node[keyed]) ?? "";
+      bump(into.members, name);
+      if (node.type === "Property" && STYLE_ADDRESS.has(name) && !isPlain(node.value))
+        bump(into.forms, "a style value built in code");
+      return [keyed];
+    }
+    case "CallExpression": {
+      const called = calledName(node.callee);
+      if (!madeTag(node, called))
+        bump(into.forms, "an element made from a loading or computed tag");
+      if (!TIMERS.has(called ?? "") || !isFunction((node.arguments as unknown[])[0])) return [];
+      const callee = node.callee as Ast;
+      if (callee.type !== "Identifier") scriptWalk(callee.object as Ast, declared, into);
+      return ["callee"];
+    }
+    default:
+      if (LOADS_CODE.has(node.type)) bump(into.forms, `an ${node.type}`);
+      return [];
+  }
+}
+
+function scriptWalk(node: Ast, declared: Set<string>, into: Reach): void {
+  const except = counted(node, declared, into);
+  if (except) for (const child of childrenOf(node, except)) scriptWalk(child, declared, into);
+}
 
 function scriptReach(code: string, into: Reach): void {
-  let tokens: Token[];
+  const options = {
+    ecmaVersion: "latest",
+    allowReturnOutsideFunction: true,
+    allowHashBang: true,
+  } as const;
+  let root: Ast;
   try {
-    tokens = [...tokenizer(code, { ecmaVersion: "latest", allowHashBang: true })];
+    root = parse(code, { ...options, sourceType: "script" }) as unknown as Ast;
   } catch {
-    into.exact.add(`<script>${code}</script>`);
-    return;
+    try {
+      root = parse(code, { ...options, sourceType: "module" }) as unknown as Ast;
+    } catch {
+      into.exact.add(`<script>${code}</script>`);
+      return;
+    }
   }
-  tokens.forEach((token, k) => {
-    const label = token.type.label;
-    if (label === "[" && lookedUp(tokens[k - 1])) into.computed += 1;
-    const name =
-      token.type.keyword ?? (label === "name" || label === "privateId" ? valueOf(token) : null);
-    if (typeof name === "string" && !isKey(tokens, k)) bump(into.names, name);
-  });
+  scriptWalk(root, declaredIn(root), into);
 }
 
 function elementsOf(html: string): Element[] {
@@ -168,7 +312,8 @@ function reachOf(page: string): Reach {
     exact: new Set(),
     offsite: new Set(),
     names: new Map(),
-    computed: 0,
+    members: new Map(),
+    forms: new Map(),
   };
   for (const el of elementsOf(page)) {
     markupReach(el, out);
@@ -177,24 +322,39 @@ function reachOf(page: string): Reach {
   return out;
 }
 
-const grown = (before: Map<string, number>, after: Map<string, number>, free = new Set<string>()) =>
-  [...after].find(([key, count]) => !free.has(key) && count > (before.get(key) ?? 0))?.[0];
+const grown = (
+  before: Map<string, number>,
+  after: Map<string, number>,
+  counts: (key: string) => boolean,
+) => [...after].find(([key, count]) => counts(key) && count > (before.get(key) ?? 0))?.[0];
 
 const added = (before: Set<string>, after: Set<string>) =>
   [...after].find((one) => !before.has(one));
+
+const deniedMember = (name: string) => MEMBER_DENY.has(name) || /^on[a-z]+$/.test(name);
 
 /** What `after` can load or run that `before` could not, or null. */
 export function reachAdded(before: string, after: string): string | null {
   const was = reachOf(before);
   const now = reachOf(after);
-  const loader = grown(was.loaders, now.loaders);
+  const loader = grown(was.loaders, now.loaders, () => true);
   if (loader) return `a <${loader}> element`;
   const address = added(was.offsite, now.offsite);
   if (address) return `an address off the page's own origin (${address.slice(0, 120)})`;
   const exact = added(was.exact, now.exact);
   if (exact) return `a handler, source or script the page did not have (${exact.slice(0, 120)})`;
-  const name = grown(was.names, now.names, TWEEN_WORDS);
-  if (name) return `the name "${name}" in a script, which the page did not use as often`;
-  if (now.computed > was.computed) return "a computed lookup ([...]) in a script";
+  const form = grown(was.forms, now.forms, () => true);
+  if (form) return `${form} in a script`;
+  const danger = grown(was.names, now.names, (name) => DANGER.has(name));
+  if (danger) return `the name "${danger}" in a script, used more often than the page did`;
+  const free = grown(
+    was.names,
+    now.names,
+    (name) => !SAFE_GLOBALS.has(name) && !was.names.has(name),
+  );
+  if (free)
+    return `the name "${free}" in a script, which the page did not use and the edit does not declare`;
+  const member = grown(was.members, now.members, deniedMember);
+  if (member) return `".${member}" in a script, used more often than the page did`;
   return null;
 }
