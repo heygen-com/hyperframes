@@ -19,6 +19,12 @@
       "types": "./dist/player.d.ts",
       "environments": ["browser"]
     },
+    "./captions-model": {
+      "source": "./src/captionsModel.ts",
+      "runtime": "./dist/captions-model.js",
+      "types": "./dist/captions-model.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./keys": {
       "source": "./src/keys.ts",
       "runtime": "./dist/keys.js",
