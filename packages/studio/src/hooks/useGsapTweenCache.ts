@@ -31,7 +31,6 @@ export { getAnimationsForElement } from "./gsapElementMatch";
 const previewDocument = (iframe: HTMLIFrameElement | null | undefined) =>
   iframe?.contentDocument ?? frameDocument(iframe ?? null);
 
-/** Each fetch parses to fresh objects; equal contents keep the old list so readers stay stable. */
 const keepIfUnchanged = (prev: GsapAnimation[], next: GsapAnimation[]) =>
   JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
 
