@@ -14,10 +14,32 @@ const KEPT = new Set([
   "DrawFrame",
   "Commit",
   "Paint",
+  "UpdateLayoutTree",
+  "Layout",
 ]);
 const BENCH_MARK = "edit-bench-";
 const DRAFT = `${BENCH_MARK}draft `;
 export const MAX_EVENTS = 1000;
+
+const SCRIPT_FILE = /\.(?:[cm]?js|jsx|tsx?)$/;
+
+/** Where a call starts in its file (Chrome's 1-based line:column), to tell apart callbacks of one name. */
+const startOf = ({ lineNumber: line, columnNumber: col }) =>
+  Number.isInteger(line) && Number.isInteger(col) ? { loc: `${line}:${col}` } : {};
+
+/** Whose script work an event was: a script file's own name (never a document's URL), its function, its frame. */
+function whose(data) {
+  if (!data) return {};
+  const file =
+    typeof data.url === "string" ? (data.url.split(/[?#]/)[0].split("/").pop() ?? "") : "";
+  return {
+    ...(SCRIPT_FILE.test(file) && { src: file.slice(0, 80) }),
+    ...(typeof data.functionName === "string" &&
+      data.functionName && { fn: data.functionName.slice(0, 80) }),
+    ...(typeof data.frame === "string" && { frame: data.frame }),
+    ...startOf(data),
+  };
+}
 const BEFORE_MS = 50;
 const AFTER_MS = 20;
 const ms = (us) => Math.round(us / 10) / 100;
@@ -74,6 +96,8 @@ export function dragMiss({ errors, sampledAt, rec, tag }) {
       ...at(e),
       ...(e.dur && { d: ms(e.dur) }),
       tid: e.tid,
+      // A layout or style recalc names its frame in beginData.
+      ...whose(e.args?.data ?? e.args?.beginData),
     }));
   const samples = [worst - 1, worst]
     .filter((i) => sampledAt[i] != null)

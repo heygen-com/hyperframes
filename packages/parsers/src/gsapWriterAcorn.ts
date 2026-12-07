@@ -7,7 +7,7 @@
  * pretty-printer churn. Consumes ParsedGsapAcornForWrite from gsapParserAcorn.ts.
  */
 import MagicString from "magic-string";
-import type { ExpressionStatement } from "acorn";
+import { tokenizer, tokTypes, type ExpressionStatement } from "acorn";
 import type {
   GsapAnimation,
   GsapPercentageKeyframe,
@@ -66,6 +66,7 @@ function valueToCode(value: unknown): string {
 }
 
 function safeKey(key: string): string {
+  if (key === "__proto__") return '["__proto__"]';
   return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) ? key : scriptJson(key);
 }
 
@@ -116,7 +117,9 @@ function propKeyName(prop: Node): string | undefined {
 
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
-  for (const prop of varsArgNode.properties ?? []) {
+  const properties = varsArgNode.properties ?? [];
+  for (let index = properties.length - 1; index >= 0; index--) {
+    const prop = properties[index];
     if (!isObjectProperty(prop)) continue;
     if (propKeyName(prop) === key) return prop;
   }
@@ -191,6 +194,54 @@ function overwriteVarsArg(ms: MagicString, call: TweenCallInfo, objCode: string)
   ms.overwrite(call.varsArg.start, call.varsArg.end, objCode);
 }
 
+const appendedEmptyObjects = new WeakMap<MagicString, WeakSet<Node>>();
+
+function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
+  if (prop.shorthand) {
+    const key = propKeyName(prop);
+    if (typeof key === "string") {
+      ms.overwrite(prop.start, prop.end, `${safeKey(key)}: ${code}`);
+      return;
+    }
+  }
+  ms.overwrite(prop.value.start, prop.value.end, code);
+}
+
+function appendObjectEntry(ms: MagicString, objNode: Node, entry: string): void {
+  const props = objNode.properties ?? [];
+  const last = props[props.length - 1];
+  if (last) {
+    ms.appendRight(last.end, `, ${entry}`);
+    return;
+  }
+  let appended = appendedEmptyObjects.get(ms);
+  if (!appended) {
+    appended = new WeakSet<Node>();
+    appendedEmptyObjects.set(ms, appended);
+  }
+  const sep = appended.has(objNode) ? ", " : "";
+  appended.add(objNode);
+  ms.appendLeft(objNode.end - 1, `${sep}${entry}`);
+}
+
+function callFirstArgEnd(source: string, callNode: Node, argNode: Node): number {
+  let end = argNode.end;
+  for (const token of tokenizer(source.slice(argNode.end, callNode.end), {
+    ecmaVersion: "latest",
+    sourceType: "script",
+  })) {
+    if (token.type === tokTypes.comma) return end;
+    if (token.type === tokTypes.parenR) {
+      const next = argNode.end + token.end;
+      if (next >= callNode.end) return end;
+      end = next;
+    } else {
+      break;
+    }
+  }
+  return end;
+}
+
 /**
  * Update a property value if it exists, or append a new key: val before the
  * closing `}`. Call with the full ObjectExpression node.
@@ -199,10 +250,9 @@ function upsertProp(ms: MagicString, objNode: Node, key: string, value: unknown)
   if (objNode?.type !== "ObjectExpression") return;
   const existing = findPropertyNode(objNode, key);
   if (existing) {
-    ms.overwrite(existing.value.start, existing.value.end, valueToCode(value));
+    overwritePropValue(ms, existing, valueToCode(value));
   } else {
-    const sep = objNode.properties.length > 0 ? ", " : "";
-    ms.appendLeft(objNode.end - 1, `${sep}${safeKey(key)}: ${valueToCode(value)}`);
+    appendObjectEntry(ms, objNode, `${safeKey(key)}: ${valueToCode(value)}`);
   }
 }
 
@@ -829,6 +879,7 @@ function cssIdentityValue(prop: string): number {
 // Keys NOT in the editable set — preserved verbatim on the converted vars object
 // (matches the parser's classification: builtin/dropped/extras keys).
 const NON_EDITABLE_VAR_KEYS = new Set([
+  "id",
   "duration",
   "delay",
   "onComplete",
@@ -1430,8 +1481,7 @@ function insertNewKeyframe(
   if (insertBeforeProp) {
     ms.appendLeft(insertBeforeProp.start, `${scriptJson(pctKey)}: ${valueCode}, `);
   } else {
-    const sep = allProps.length > 0 ? ", " : "";
-    ms.appendLeft(kfNode.end - 1, `${sep}${scriptJson(pctKey)}: ${valueCode}`);
+    appendObjectEntry(ms, kfNode, `${scriptJson(pctKey)}: ${valueCode}`);
   }
 }
 
@@ -1875,13 +1925,13 @@ export function materializeKeyframesFromScript(
 
   const kfProp = findPropertyNode(call.varsArg, "keyframes");
   if (kfProp) {
-    ms.overwrite(kfProp.value.start, kfProp.value.end, kfObjCode);
+    overwritePropValue(ms, kfProp, kfObjCode);
   } else if (call.varsArg?.type === "ObjectExpression") {
     const vars = call.varsArg;
     if (vars.properties.length > 0) {
       ms.prependLeft(vars.properties[0].start, `keyframes: ${kfObjCode}, `);
     } else {
-      ms.appendLeft(vars.end - 1, `keyframes: ${kfObjCode}`);
+      appendObjectEntry(ms, vars, `keyframes: ${kfObjCode}`);
     }
   }
 
@@ -2183,7 +2233,13 @@ export function addLabelToScript(script: string, name: string, position: number)
     const ms = new MagicString(script);
     const posArg = existing.expression.arguments?.[1];
     if (posArg) ms.overwrite(posArg.start, posArg.end, valueToCode(position));
-    else ms.appendLeft(existing.expression.end - 1, `, ${valueToCode(position)}`);
+    else {
+      const nameArg = existing.expression.arguments?.[0];
+      const insertAt = nameArg
+        ? callFirstArgEnd(script, existing.expression, nameArg)
+        : existing.expression.end - 1;
+      ms.appendRight(insertAt, `, ${valueToCode(position)}`);
+    }
     return ms.toString();
   }
 

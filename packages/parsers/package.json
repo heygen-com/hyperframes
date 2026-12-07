@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/parsers",
-  "version": "0.10.15",
+  "version": "0.10.18",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -87,6 +87,12 @@
       "node": "./dist/assets.js",
       "import": "./src/assets.ts",
       "types": "./src/assets.ts"
+    },
+    "./url-path": {
+      "bun": "./src/utils/urlPath.ts",
+      "node": "./dist/urlPath.js",
+      "import": "./src/utils/urlPath.ts",
+      "types": "./src/utils/urlPath.ts"
     },
     "./css-url-scans": {
       "bun": "./src/cssUrlScans.ts",
@@ -208,128 +214,164 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./package.json": "./package.json",
       "./gsap-parser": {
         "import": "./dist/gsapParserExports.js",
-        "types": "./dist/gsapParserExports.d.ts"
+        "types": "./dist/gsapParserExports.d.ts",
+        "default": "./dist/gsapParserExports.js"
       },
       "./gsap-parser-acorn": {
         "import": "./dist/gsapParserAcorn.js",
-        "types": "./dist/gsapParserAcorn.d.ts"
+        "types": "./dist/gsapParserAcorn.d.ts",
+        "default": "./dist/gsapParserAcorn.js"
       },
       "./gsap-writer-acorn": {
         "import": "./dist/gsapWriterAcorn.js",
-        "types": "./dist/gsapWriterAcorn.d.ts"
+        "types": "./dist/gsapWriterAcorn.d.ts",
+        "default": "./dist/gsapWriterAcorn.js"
       },
       "./gsap-constants": {
         "import": "./dist/gsapConstants.js",
-        "types": "./dist/gsapConstants.d.ts"
+        "types": "./dist/gsapConstants.d.ts",
+        "default": "./dist/gsapConstants.js"
       },
       "./spring-ease": {
         "import": "./dist/springEase.js",
-        "types": "./dist/springEase.d.ts"
+        "types": "./dist/springEase.d.ts",
+        "default": "./dist/springEase.js"
       },
       "./hf-ids": {
         "import": "./dist/hfIds.js",
-        "types": "./dist/hfIds.d.ts"
+        "types": "./dist/hfIds.d.ts",
+        "default": "./dist/hfIds.js"
       },
       "./linkedom": {
         "import": "./dist/linkedom.js",
-        "types": "./dist/linkedom.d.ts"
+        "types": "./dist/linkedom.d.ts",
+        "default": "./dist/linkedom.js"
       },
       "./postcss": {
         "import": "./dist/postcss.js",
-        "types": "./dist/postcss.d.ts"
+        "types": "./dist/postcss.d.ts",
+        "default": "./dist/postcss.js"
       },
       "./gsap-parser-recast": {
         "import": "./dist/gsapParser.js",
-        "types": "./dist/gsapParser.d.ts"
+        "types": "./dist/gsapParser.d.ts",
+        "default": "./dist/gsapParser.js"
       },
       "./slideshow": {
         "import": "./dist/slideshow.js",
-        "types": "./dist/slideshow.d.ts"
+        "types": "./dist/slideshow.d.ts",
+        "default": "./dist/slideshow.js"
       },
       "./asset-paths": {
         "import": "./dist/assets.js",
-        "types": "./dist/assets.d.ts"
+        "types": "./dist/assets.d.ts",
+        "default": "./dist/assets.js"
+      },
+      "./url-path": {
+        "import": "./dist/urlPath.js",
+        "types": "./dist/urlPath.d.ts",
+        "default": "./dist/urlPath.js"
       },
       "./css-url-scans": {
         "import": "./dist/cssUrlScans.js",
-        "types": "./dist/cssUrlScans.d.ts"
+        "types": "./dist/cssUrlScans.d.ts",
+        "default": "./dist/cssUrlScans.js"
       },
       "./composition": {
         "import": "./dist/composition.js",
-        "types": "./dist/composition.d.ts"
+        "types": "./dist/composition.d.ts",
+        "default": "./dist/composition.js"
       },
       "./composition-contract": {
         "import": "./dist/compositionContract.js",
-        "types": "./dist/compositionContract.d.ts"
+        "types": "./dist/compositionContract.d.ts",
+        "default": "./dist/compositionContract.js"
       },
       "./media-duration": {
         "import": "./dist/mediaDuration.js",
-        "types": "./dist/mediaDuration.d.ts"
+        "types": "./dist/mediaDuration.d.ts",
+        "default": "./dist/mediaDuration.js"
       },
       "./media-duration-fixtures": {
         "import": "./dist/mediaDurationFixtures.js",
-        "types": "./dist/mediaDurationFixtures.d.ts"
+        "types": "./dist/mediaDurationFixtures.d.ts",
+        "default": "./dist/mediaDurationFixtures.js"
       },
       "./top-level-elements": {
         "import": "./dist/topLevelElements.js",
-        "types": "./dist/topLevelElements.d.ts"
+        "types": "./dist/topLevelElements.d.ts",
+        "default": "./dist/topLevelElements.js"
       },
       "./color-grading-contract": {
         "import": "./dist/colorGradingContract.js",
-        "types": "./dist/colorGradingContract.d.ts"
+        "types": "./dist/colorGradingContract.d.ts",
+        "default": "./dist/colorGradingContract.js"
       },
       "./sub-composition-validity": {
         "import": "./dist/subCompositionValidity.js",
-        "types": "./dist/subCompositionValidity.d.ts"
+        "types": "./dist/subCompositionValidity.d.ts",
+        "default": "./dist/subCompositionValidity.js"
       },
       "./ff-binaries": {
         "import": "./dist/ffBinaries.js",
-        "types": "./dist/ffBinaries.d.ts"
+        "types": "./dist/ffBinaries.d.ts",
+        "default": "./dist/ffBinaries.js"
       },
       "./literal-media-input": {
         "import": "./dist/literalMediaInput.js",
-        "types": "./dist/literalMediaInput.d.ts"
+        "types": "./dist/literalMediaInput.d.ts",
+        "default": "./dist/literalMediaInput.js"
       },
       "./media-alpha": {
         "import": "./dist/mediaAlpha.js",
-        "types": "./dist/mediaAlpha.d.ts"
+        "types": "./dist/mediaAlpha.d.ts",
+        "default": "./dist/mediaAlpha.js"
       },
       "./media-streams": {
         "import": "./dist/mediaStreams.js",
-        "types": "./dist/mediaStreams.d.ts"
+        "types": "./dist/mediaStreams.d.ts",
+        "default": "./dist/mediaStreams.js"
       },
       "./asset-resolution": {
         "import": "./dist/assetResolution.js",
-        "types": "./dist/assetResolution.d.ts"
+        "types": "./dist/assetResolution.d.ts",
+        "default": "./dist/assetResolution.js"
       },
       "./private-path": {
         "import": "./dist/privatePath.js",
-        "types": "./dist/privatePath.d.ts"
+        "types": "./dist/privatePath.d.ts",
+        "default": "./dist/privatePath.js"
       },
       "./html-attribute-spans": {
         "import": "./dist/htmlAttributeSpans.js",
-        "types": "./dist/htmlAttributeSpans.d.ts"
+        "types": "./dist/htmlAttributeSpans.d.ts",
+        "default": "./dist/htmlAttributeSpans.js"
       },
       "./time-spans": {
         "import": "./dist/timeSpans.js",
-        "types": "./dist/timeSpans.d.ts"
+        "types": "./dist/timeSpans.d.ts",
+        "default": "./dist/timeSpans.js"
       },
       "./media-timing": {
         "import": "./dist/mediaTiming.js",
-        "types": "./dist/mediaTiming.d.ts"
+        "types": "./dist/mediaTiming.d.ts",
+        "default": "./dist/mediaTiming.js"
       },
       "./reference-resolver": {
         "import": "./dist/referenceResolver.js",
-        "types": "./dist/referenceResolver.d.ts"
+        "types": "./dist/referenceResolver.d.ts",
+        "default": "./dist/referenceResolver.js"
       },
       "./composition-duration": {
         "import": "./dist/compositionDuration.js",
-        "types": "./dist/compositionDuration.d.ts"
+        "types": "./dist/compositionDuration.d.ts",
+        "default": "./dist/compositionDuration.js"
       }
     },
     "main": "./dist/index.js",

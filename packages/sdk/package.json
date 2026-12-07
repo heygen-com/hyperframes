@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/sdk",
-  "version": "0.10.15",
+  "version": "0.10.18",
   "description": "Headless, framework-neutral HyperFrames composition editing engine",
   "repository": {
     "type": "git",
@@ -50,27 +50,33 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./adapters/memory": {
         "import": "./dist/adapters/memory.js",
-        "types": "./dist/adapters/memory.d.ts"
+        "types": "./dist/adapters/memory.d.ts",
+        "default": "./dist/adapters/memory.js"
       },
       "./adapters/fs": {
         "import": "./dist/adapters/fs.js",
-        "types": "./dist/adapters/fs.d.ts"
+        "types": "./dist/adapters/fs.d.ts",
+        "default": "./dist/adapters/fs.js"
       },
       "./adapters/headless": {
         "import": "./dist/adapters/headless.js",
-        "types": "./dist/adapters/headless.d.ts"
+        "types": "./dist/adapters/headless.d.ts",
+        "default": "./dist/adapters/headless.js"
       },
       "./adapters/iframe": {
         "import": "./dist/adapters/iframe.js",
-        "types": "./dist/adapters/iframe.d.ts"
+        "types": "./dist/adapters/iframe.d.ts",
+        "default": "./dist/adapters/iframe.js"
       },
       "./editing": {
         "import": "./dist/editing/affordances.js",
-        "types": "./dist/editing/affordances.d.ts"
+        "types": "./dist/editing/affordances.d.ts",
+        "default": "./dist/editing/affordances.js"
       }
     },
     "main": "./dist/index.js",
@@ -90,6 +96,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"

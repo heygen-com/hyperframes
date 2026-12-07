@@ -5,6 +5,7 @@ import { decodeVideoThumbnail, videoThumbnailTimestamps } from "./thumbnailVideo
 import { MediaFetchError } from "./mediaFetch";
 import { resolveTimelineViewportBudgets } from "./timelineViewportBudgets";
 import { releaseSharedFrames } from "./thumbnailFrameCache";
+import { storedThumbnailsSettledForTests } from "./thumbnailDiskCache";
 
 const dispose = vi.fn();
 const sourceRetryRules: string[] = [];
@@ -12,6 +13,7 @@ const sourceRetryHandlers: Array<(previousAttempts: number, error: unknown) => n
 const cancelledReads: ReturnType<typeof vi.fn>[] = [];
 const canvasesAtTimestamps = vi.fn();
 const canvasSinks: unknown[] = [];
+const openedUrls: string[] = [];
 const drawImage = vi.fn();
 const createImageBitmapMock = vi.fn();
 const fourKSample = () => ({
@@ -49,7 +51,13 @@ vi.mock("mediabunny", () => ({
     }
   },
   Input: class {
-    getPrimaryVideoTrack = input.getPrimaryVideoTrack;
+    // The address its source reads, so a track can answer for its own file.
+    readonly url: string;
+    constructor(options?: { source?: { url?: string } }) {
+      this.url = options?.source?.url ?? "";
+      openedUrls.push(this.url);
+    }
+    getPrimaryVideoTrack = () => input.getPrimaryVideoTrack(this.url);
     dispose = input.dispose;
   },
   // Each frame the canvas seam yields becomes one straight (unturned) sample of a 4K source.
@@ -100,6 +108,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   canvasSinks.length = 0;
   cancelledReads.length = 0;
+  openedUrls.length = 0;
   getKeyPacket.mockImplementation(async () => null);
   vi.spyOn(URL, "createObjectURL")
     .mockReset()
@@ -119,6 +128,42 @@ beforeEach(() => {
     getDisplayWidth: vi.fn(async () => 1080),
     getDisplayHeight: vi.fn(async () => 1920),
     getDurationFromMetadata: vi.fn(async () => 10),
+    canDecode: vi.fn(async () => true),
+  });
+});
+
+describe("a clip whose codec the browser cannot decode", () => {
+  it("is read from the server's copy once it is made, as the preview plays it", async () => {
+    vi.useFakeTimers();
+    recordDecodes([]);
+    // The original's track refuses its codec (a ProRes file); the copy's decodes.
+    input.getPrimaryVideoTrack.mockImplementation(async (url: string) => ({
+      getDisplayWidth: async () => 1920,
+      getDisplayHeight: async () => 1080,
+      getDurationFromMetadata: async () => 10,
+      canDecode: async () => url.includes("hf-proxy="),
+    }));
+    const polls: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        polls.push(polls.length);
+        return polls.length === 1
+          ? new Response("", { status: 202, headers: { "Retry-After": "1" } })
+          : new Response("x", { status: 206, headers: { "Content-Range": "bytes 0-0/9" } });
+      }),
+    );
+    const decoded = decodeVideoThumbnail(
+      { source: "/prores.mov", sourceStart: 0, sourceRangeDuration: 10, frameCount: 1 },
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await decoded;
+    vi.useRealTimers();
+    expect(openedUrls[0]).toBe("/prores.mov");
+    expect(new URL(openedUrls.at(-1)!, "http://studio").searchParams.get("hf-proxy")).toBe("auto");
+    expect(polls).toHaveLength(2);
+    expect(result.value).toMatchObject({ kind: "image", aspect: 16 / 9 });
   });
 });
 
@@ -274,6 +319,7 @@ describe("decodeVideoThumbnail", () => {
       getDisplayWidth: vi.fn(async () => 1080),
       getDisplayHeight: vi.fn(async () => 1920),
       getDurationFromMetadata: vi.fn(async () => null),
+      canDecode: vi.fn(async () => true),
     });
     const decoded: number[][] = [];
     recordDecodes(decoded);
@@ -356,6 +402,7 @@ describe("decodeVideoThumbnail", () => {
       getDisplayWidth: vi.fn(async () => 1280),
       getDisplayHeight: vi.fn(async () => 360),
       getDurationFromMetadata: vi.fn(async () => 10),
+      canDecode: vi.fn(async () => true),
     });
     const reopened = await decodeVideoThumbnail(
       { source, contentVersion: "A:3", frameCount: 1 },
@@ -652,6 +699,7 @@ describe("decodeVideoThumbnail", () => {
       getDisplayWidth,
       getDisplayHeight: vi.fn(async () => 1920),
       getDurationFromMetadata,
+      canDecode: vi.fn(async () => true),
     });
 
     const decoding = decodeVideoThumbnail(
@@ -1075,13 +1123,9 @@ describe("decodeVideoThumbnail's shared source", () => {
     const request = { source, sourceStart: 0, sourceRangeDuration: 4, frameCount: 2 };
     await decodeVideoThumbnail({ ...request, contentVersion: "session-1" }, signal);
     // the source's facts and its three frames, then the index the next session reads
-    await vi.waitFor(() => expect([...stores.values()][0]?.size).toBe(4));
-    await vi.waitFor(
-      () => expect(localStorage.getItem("hf-thumbnails-index")).toContain("take-v1"),
-      {
-        timeout: 3000,
-      },
-    );
+    await storedThumbnailsSettledForTests();
+    expect([...stores.values()][0]?.size).toBe(4);
+    expect(localStorage.getItem("hf-thumbnails-index")).toContain("take-v1");
 
     vi.resetModules();
     const nextSession = await import("./thumbnailVideoDecoder");
@@ -1108,7 +1152,8 @@ describe("decodeVideoThumbnail's shared source", () => {
     recordDecodes([]);
     const request = { source, sourceStart: 0, sourceRangeDuration: 4, frameCount: 2 };
     await decodeVideoThumbnail({ ...request, contentVersion: "open-1" }, signal);
-    await vi.waitFor(() => expect([...stores.values()][0]?.size).toBe(4));
+    await storedThumbnailsSettledForTests();
+    expect([...stores.values()][0]?.size).toBe(4);
 
     // the video is replaced at the same path, then its project opened again in this page
     servedEtag = '"v2"';

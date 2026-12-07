@@ -60,8 +60,6 @@ interface Case {
   motionBlur?: MotionBlurOptions;
   /** Whether the windowed render is expected to read frames a segment at a time. */
   windowed: boolean;
-  /** Frames of the videos that are never deferred, which the windowed render still extracts whole. */
-  upFrontFrames?: number;
   /** Set when the orchestrator measures capture speed before it captures. */
   calibrates?: boolean;
   /** Caps the worker count the orchestrator picks, to keep the Chromes it opens few. */
@@ -533,7 +531,6 @@ function cases(): Case[] {
     {
       ...base,
       name: "a VFR source beside a CFR one",
-      upFrontFrames: 90,
       seconds: 3,
       clips: [
         { id: "vfr", src: "assets/vfr.mp4", start: 0, duration: 3, box: { left: 0, width: 80 } },
@@ -583,8 +580,8 @@ function expectWindowing(testCase: Case, windowed: Run, full: Run): void {
     expect(windowed.peakBytes ?? 0).toBeGreaterThan(0);
     // Deferred videos are left out of the count, so a window that deferred nothing would tie.
     expect(windowed.extractedFrames ?? 0).toBeLessThan(full.extractedFrames ?? 0);
-    // What is still extracted up front is exactly the videos that cannot be deferred.
-    expect(windowed.extractedFrames).toBe(testCase.upFrontFrames ?? 0);
+    // Every case's videos defer, a VFR one too: nothing is extracted up front.
+    expect(windowed.extractedFrames).toBe(0);
   }
   if (testCase.calibrates) {
     expect(windowed.calibration).toBe("resolved");

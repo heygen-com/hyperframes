@@ -224,6 +224,13 @@ export type RuntimeReadyMessage = {
   type: "ready";
 };
 
+/** How far start-up got, for a parent that cannot read the page's window flags. */
+export type RuntimePageStepMessage = {
+  source: "hf-preview";
+  type: "page-step";
+  step: "scripts-waiting" | "no-player" | "startup-error";
+};
+
 /** Posted once per runtime instance, after the first timeline message, when
  * the composition's media, images and fonts have settled (or timed out). It
  * lets a parent that cannot read the iframe (opaque origin) gate playback. */
@@ -389,6 +396,7 @@ export type RuntimeOutboundMessage =
   | RuntimeMediaAutoplayBlockedMessage
   | RuntimeParentCopiesMessage
   | RuntimeReadyMessage
+  | RuntimePageStepMessage
   | RuntimeAssetsReadyMessage
   | RuntimeDataErrorMessage
   | RuntimeDataAppliedMessage

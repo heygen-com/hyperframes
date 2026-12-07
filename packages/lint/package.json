@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/lint",
-  "version": "0.10.15",
+  "version": "0.10.18",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -34,11 +34,13 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./browser": {
         "import": "./dist/browser.js",
-        "types": "./dist/browser.d.ts"
+        "types": "./dist/browser.d.ts",
+        "default": "./dist/browser.js"
       },
       "./package.json": "./package.json"
     },

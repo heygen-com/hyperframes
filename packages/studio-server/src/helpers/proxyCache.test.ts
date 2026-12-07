@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -38,9 +39,32 @@ afterEach(() => {
 });
 
 describe("cleanupProxyCache", () => {
+  // fails without the fix: the sweep reads every lock, and one it cannot read ends the whole sweep.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a lock nobody can read stops no removal that does not depend on it",
+    async () => {
+      const cache = cacheDir();
+      const now = Date.now();
+      const longAgo = now - 40 * 24 * 60 * 60 * 1000;
+      const deadPid = 2 ** 22 + 7;
+      const staged = join(cache, `.in-${deadPid}-${randomUUID()}-${"a".repeat(64)}.mov`);
+      const expired = proxy(cache, "expired");
+      writeEntry(staged, 4, longAgo);
+      writeEntry(expired, 4, longAgo);
+      const unreadable = join(cache, `.lock-${basename(proxy(cache, "other"))}`);
+      writeFileSync(unreadable, "12345");
+      chmodSync(unreadable, 0);
+
+      await cleanupProxyCache(cache, { now, minSweepIntervalMs: 0 });
+
+      expect(existsSync(staged)).toBe(false);
+      expect(existsSync(expired)).toBe(false);
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "removes nothing from the folder a linked .transcode-cache points at",
-    () => {
+    async () => {
       const project = mkdtempSync(join(tmpdir(), "hf-proxy-cache-project-"));
       const outside = mkdtempSync(join(tmpdir(), "hf-proxy-cache-outside-"));
       tempDirs.push(project, outside);
@@ -49,7 +73,7 @@ describe("cleanupProxyCache", () => {
       writeEntry(theirs, 4, now - 31 * 24 * 60 * 60 * 1000);
       symlinkSync(outside, join(project, ".transcode-cache"));
 
-      const result = cleanupProxyCache(join(project, ".transcode-cache"), {
+      const result = await cleanupProxyCache(join(project, ".transcode-cache"), {
         now,
         maxBytes: Number.POSITIVE_INFINITY,
         maxIdleMs: 60 * 60 * 1000,
@@ -61,7 +85,7 @@ describe("cleanupProxyCache", () => {
     },
   );
 
-  it("removes idle and oldest entries until the cache is within its byte budget", () => {
+  it("removes idle and oldest entries until the cache is within its byte budget", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const expired = proxy(cache, "expired");
@@ -71,7 +95,7 @@ describe("cleanupProxyCache", () => {
     writeEntry(oldest, 6, now - 3_000);
     writeEntry(newest, 6, now - 1_000);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       maxBytes: 8,
       maxIdleMs: 30 * 24 * 60 * 60 * 1000,
@@ -85,7 +109,7 @@ describe("cleanupProxyCache", () => {
     expect(existsSync(newest)).toBe(true);
   });
 
-  it("counts the cached still frames toward the budget and sweeps them with the copies", () => {
+  it("counts the cached still frames toward the budget and sweeps them with the copies", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const oldStill = proxy(cache, "old-still", ".jpg");
@@ -93,7 +117,7 @@ describe("cleanupProxyCache", () => {
     writeEntry(oldStill, 6, now - 3_000);
     writeEntry(copy, 6, now - 1_000);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       maxBytes: 8,
       maxIdleMs: 30 * 24 * 60 * 60 * 1000,
@@ -105,7 +129,7 @@ describe("cleanupProxyCache", () => {
     expect(existsSync(copy)).toBe(true);
   });
 
-  it("reports the same removals in a dry run and removes nothing", () => {
+  it("reports the same removals in a dry run and removes nothing", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const idle = proxy(cache, "idle");
@@ -116,15 +140,15 @@ describe("cleanupProxyCache", () => {
     writeEntry(recent, 6, now - 1_000);
     const options = { now, maxBytes: 7, maxIdleMs: 60 * 60 * 1000, minSweepIntervalMs: 0 };
 
-    const planned = cleanupProxyCache(cache, { ...options, dryRun: true });
+    const planned = await cleanupProxyCache(cache, { ...options, dryRun: true });
     expect(existsSync(idle)).toBe(true);
-    expect(cleanupProxyCache(cache, options)).toEqual(planned);
+    expect(await cleanupProxyCache(cache, options)).toEqual(planned);
     expect(planned).toMatchObject({ removed: [idle, older], bytesBefore: 13, bytesAfter: 6 });
     expect(existsSync(idle)).toBe(false);
     expect(existsSync(recent)).toBe(true);
   });
 
-  it("counts and evicts WebM proxies alongside MP4 proxies", () => {
+  it("counts and evicts WebM proxies alongside MP4 proxies", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const webm = proxy(cache, "alpha", ".webm");
@@ -132,7 +156,7 @@ describe("cleanupProxyCache", () => {
     writeEntry(webm, 6, now - 2_000);
     writeEntry(mp4, 6, now - 1_000);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       maxBytes: 6,
       maxIdleMs: 10_000,
@@ -144,7 +168,7 @@ describe("cleanupProxyCache", () => {
     expect(result.bytesAfter).toBe(6);
   });
 
-  it("preserves in-flight entries and removes stale temporary files", () => {
+  it("preserves in-flight entries and removes stale temporary files", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const inFlight = proxy(cache, "active");
@@ -152,7 +176,7 @@ describe("cleanupProxyCache", () => {
     writeEntry(inFlight, 12, now - 40 * 24 * 60 * 60 * 1000);
     writeEntry(staleTemp, 3, now - 2 * 60 * 60 * 1000);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       maxBytes: 1,
       maxIdleMs: 30 * 24 * 60 * 60 * 1000,
@@ -166,7 +190,7 @@ describe("cleanupProxyCache", () => {
     expect(existsSync(inFlight)).toBe(true);
   });
 
-  it("sweeps stale pieces of a stopped long copy, but not while its copy runs or within the hour", () => {
+  it("sweeps stale pieces of a stopped long copy, but not while its copy runs or within the hour", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const hour = 60 * 60 * 1000;
@@ -184,7 +208,7 @@ describe("cleanupProxyCache", () => {
     writeEntry(freshPiece, 3, now - 11 * 60 * 1000);
     writeEntry(runningPiece, 3, now - 2 * hour);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       staleTempMs: 10 * 60 * 1000,
       minSweepIntervalMs: 0,
@@ -196,7 +220,7 @@ describe("cleanupProxyCache", () => {
     expect(existsSync(runningPiece)).toBe(true);
   });
 
-  it("sweeps old-style pieces even while that copy runs, and pieces dated in the future", () => {
+  it("sweeps old-style pieces even while that copy runs, and pieces dated in the future", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const hour = 60 * 60 * 1000;
@@ -210,7 +234,7 @@ describe("cleanupProxyCache", () => {
     writeEntry(ownPiece, 3, now - 2 * hour);
     writeEntry(futureDated, 3, now + 365 * 24 * hour);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       staleTempMs: 10 * 60 * 1000,
       minSweepIntervalMs: 0,
@@ -221,13 +245,13 @@ describe("cleanupProxyCache", () => {
     expect(existsSync(ownPiece)).toBe(true);
   });
 
-  it("never removes a file the transcoder did not name, even from an idle cache over budget", () => {
+  it("never removes a file the transcoder did not name, even from an idle cache over budget", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;
     const userFiles = [join(cache, "holiday.mp4"), join(cache, ".tmp-notes.mp4")];
     for (const path of userFiles) writeEntry(path, 4, now - 40 * 24 * 60 * 60 * 1000);
 
-    const result = cleanupProxyCache(cache, {
+    const result = await cleanupProxyCache(cache, {
       now,
       maxBytes: 0,
       maxIdleMs: 1,
@@ -239,18 +263,31 @@ describe("cleanupProxyCache", () => {
     for (const path of userFiles) expect(existsSync(path)).toBe(true);
   });
 
-  it("rate-limits repeated directory sweeps", () => {
+  it("returns to its caller before it reads or removes anything in the folder", async () => {
+    const cache = cacheDir();
+    const now = 1_800_000_000_000;
+    const old = proxy(cache, "old");
+    writeEntry(old, 4, now - 40 * 24 * 60 * 60 * 1000);
+
+    const sweep = cleanupProxyCache(cache, { now, maxIdleMs: 1, minSweepIntervalMs: 0 });
+    expect(existsSync(old)).toBe(true);
+
+    expect((await sweep).removed).toEqual([old]);
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it("rate-limits repeated directory sweeps", async () => {
     const cache = cacheDir();
     const path = proxy(cache, "entry");
     writeEntry(path, 2, 1_000);
 
-    const first = cleanupProxyCache(cache, {
+    const first = await cleanupProxyCache(cache, {
       now: 2_000,
       maxBytes: 10,
       maxIdleMs: 10_000,
       minSweepIntervalMs: 5_000,
     });
-    const second = cleanupProxyCache(cache, {
+    const second = await cleanupProxyCache(cache, {
       now: 3_000,
       maxBytes: 1,
       maxIdleMs: 10_000,

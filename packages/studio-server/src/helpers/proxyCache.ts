@@ -1,8 +1,9 @@
-import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { lstat, readdir, stat } from "node:fs/promises";
+import { lstatSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
-import { holdsACopyLock, processIsAlive } from "./proxyLock.js";
-import { isLinkFreeWithinProject } from "./safePath.js";
+import { copyLockOwners, processIsAlive } from "./proxyLock.js";
+import { missingAsUndefined } from "./safePath.js";
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024 * 1024;
 const DEFAULT_STALE_TEMP_MS = 60 * 60 * 1000;
@@ -23,7 +24,7 @@ export interface ProxyCacheCleanupOptions {
   maxIdleMs?: number;
   staleTempMs?: number;
   minSweepIntervalMs?: number;
-  protectedPaths?: ReadonlySet<string>;
+  protectedPaths?: { has(path: string): boolean };
   now?: number;
   dryRun?: boolean;
 }
@@ -37,12 +38,16 @@ export interface ProxyCacheCleanupResult {
 
 interface CacheEntry {
   path: string;
+  name: string;
   size: number;
   modifiedAt: number;
-  protected: boolean;
+  ino: number;
 }
 
+type Protected = NonNullable<ProxyCacheCleanupOptions["protectedPaths"]>;
+
 const lastSweepAt = new Map<string, number>();
+let sweeping = false;
 
 function positiveEnvNumber(name: string, fallback: number): number {
   const parsed = Number(process.env[name]);
@@ -76,55 +81,69 @@ function isLeftoverName(name: string): boolean {
   );
 }
 
-function leftoverIsDead(
-  cacheDir: string,
-  name: string,
-  modifiedAt: number,
-  protectedPaths: ReadonlySet<string>,
-  now: number,
-  staleTempMs: number,
-): boolean {
-  const staged = STAGED_INPUT_NAME.exec(name);
-  if (staged && now - modifiedAt >= staleTempMs) {
-    const owner = Number(staged[1]);
-    if (owner === process.pid ? protectedPaths.has(join(cacheDir, name)) : processIsAlive(owner))
-      return false;
-    return !holdsACopyLock(cacheDir, owner);
-  }
-  const piece = TRANSCODER_PIECE_NAME.exec(name);
-  if (!piece) return now - modifiedAt >= staleTempMs;
-  const taggedForThisVersion = piece[2] !== undefined;
-  const copyIsRunning =
-    taggedForThisVersion && protectedPaths.has(join(cacheDir, `${piece[1]}${piece[3]}`));
-  const ageEvenIfFutureDated = Math.abs(now - modifiedAt);
-  return !copyIsRunning && ageEvenIfFutureDated >= STALE_PIECE_MS;
+interface Ownership {
+  protectedPaths: Protected;
+  lockOwners: ReadonlySet<number>;
+  now: number;
+  staleTempMs: number;
 }
 
-function readCacheInventory(
-  cacheDir: string,
-  protectedPaths: ReadonlySet<string>,
-  now: number,
-  staleTempMs: number,
+/** Whether a leftover belongs to no live copy: the same test runs at inventory and just before removal. */
+function stagedIsDead(
+  owner: number,
+  entry: CacheEntry,
+  { protectedPaths, lockOwners }: Ownership,
+): boolean {
+  if (owner === process.pid ? protectedPaths.has(entry.path) : processIsAlive(owner)) return false;
+  return !(lockOwners.has(owner) && processIsAlive(owner));
+}
+
+function leftoverIsDead(entry: CacheEntry, ownership: Ownership): boolean {
+  const { protectedPaths, now, staleTempMs } = ownership;
+  if (protectedPaths.has(entry.path)) return false;
+  const staged = STAGED_INPUT_NAME.exec(entry.name);
+  if (staged && now - entry.modifiedAt >= staleTempMs)
+    return stagedIsDead(Number(staged[1]), entry, ownership);
+  const piece = TRANSCODER_PIECE_NAME.exec(entry.name);
+  if (!piece) return now - entry.modifiedAt >= staleTempMs;
+  const copy = join(dirname(entry.path), `${piece[1]}${piece[3]}`);
+  const copyIsRunning = piece[2] !== undefined && protectedPaths.has(copy);
+  return !copyIsRunning && Math.abs(now - entry.modifiedAt) >= STALE_PIECE_MS;
+}
+
+async function readCacheFiles(cacheDir: string): Promise<CacheEntry[]> {
+  const files: CacheEntry[] = [];
+  for (const dirent of await readdir(cacheDir, { withFileTypes: true })) {
+    if (!dirent.isFile()) continue;
+    const path = join(cacheDir, dirent.name);
+    const found = await stat(path).catch(missingAsUndefined);
+    if (!found) continue;
+    files.push({
+      path,
+      name: dirent.name,
+      size: found.size,
+      modifiedAt: found.mtimeMs,
+      ino: found.ino,
+    });
+  }
+  return files;
+}
+
+const isAgedStagedInput = (entry: CacheEntry, now: number, staleTempMs: number): boolean =>
+  STAGED_INPUT_NAME.test(entry.name) && now - entry.modifiedAt >= staleTempMs;
+
+function sortCacheFiles(
+  files: CacheEntry[],
+  ownership: Ownership,
 ): { entries: CacheEntry[]; staleTemps: CacheEntry[] } {
   const entries: CacheEntry[] = [];
   const staleTemps: CacheEntry[] = [];
-  for (const dirent of readdirSync(cacheDir, { withFileTypes: true })) {
-    if (!dirent.isFile()) continue;
-    const path = join(cacheDir, dirent.name);
-    const stat = statSync(path);
-    const entry = {
-      path,
-      size: stat.size,
-      modifiedAt: stat.mtimeMs,
-      protected: protectedPaths.has(path),
-    };
-    if (isLeftoverName(dirent.name)) {
-      if (leftoverIsDead(cacheDir, dirent.name, stat.mtimeMs, protectedPaths, now, staleTempMs)) {
-        staleTemps.push(entry);
-      }
+  for (const entry of files) {
+    if (isLeftoverName(entry.name)) {
+      if (leftoverIsDead(entry, ownership)) staleTemps.push(entry);
     } else if (
-      TRANSCODER_PROXY_NAME.test(dirent.name) &&
-      PROXY_EXTENSIONS.has(extname(dirent.name))
+      TRANSCODER_PROXY_NAME.test(entry.name) &&
+      PROXY_EXTENSIONS.has(extname(entry.name))
     ) {
       entries.push(entry);
     }
@@ -136,64 +155,130 @@ function readCacheInventory(
   return { entries, staleTemps };
 }
 
-function evictCacheEntries(
+const sameFile = (now: Stats | undefined, entry: CacheEntry): boolean =>
+  now?.ino === entry.ino && now.size === entry.size && now.mtimeMs === entry.modifiedAt;
+
+const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
+  isLeftoverName(entry.name)
+    ? leftoverIsDead(entry, ownership)
+    : !ownership.protectedPaths.has(entry.path);
+
+type Outcome = "removed" | "kept" | "gone" | "moved";
+type Folder = { path: string; dev: number; ino: number };
+
+const isSameFolder = ({ path, dev, ino }: Folder): boolean => {
+  const now = lstatSync(path, { throwIfNoEntry: false });
+  return !!now?.isDirectory() && now.dev === dev && now.ino === ino;
+};
+
+/** The last checks and the removal run as one synchronous step, so nothing can change between them. */
+function removeIfStillFree(
+  entry: CacheEntry,
+  ownership: Ownership,
+  { dryRun, folder }: Pick<EvictOptions, "dryRun" | "folder">,
+): Outcome {
+  if (!isFree(entry, ownership)) return "kept";
+  if (!isSameFolder(folder)) return "moved";
+  const now = statSync(entry.path, { throwIfNoEntry: false });
+  if (!now) return "gone";
+  if (!sameFile(now, entry) || !isFree(entry, ownership)) return "kept";
+  if (dryRun) return "removed";
+  try {
+    unlinkSync(entry.path);
+    return "removed";
+  } catch (error) {
+    missingAsUndefined(error);
+    return "gone";
+  }
+}
+
+async function evictCacheEntries(
   entries: CacheEntry[],
   staleTemps: CacheEntry[],
-  now: number,
-  maxIdleMs: number,
-  maxBytes: number,
-  dryRun: boolean,
-): Omit<ProxyCacheCleanupResult, "skipped"> {
+  { maxIdleMs, maxBytes, ownership, ...removal }: EvictOptions,
+): Promise<Omit<ProxyCacheCleanupResult, "skipped">> {
   const bytesBefore = entries.reduce((total, entry) => total + entry.size, 0);
   let bytesAfter = bytesBefore;
   const removed: string[] = [];
-  const remove = (entry: CacheEntry, countsTowardBudget: boolean): void => {
-    if (!dryRun) unlinkSync(entry.path);
-    removed.push(entry.path);
-    if (countsTowardBudget) bytesAfter -= entry.size;
+  let moved = false;
+  const remove = async (entry: CacheEntry, countsTowardBudget: boolean): Promise<void> => {
+    await new Promise((turn) => setImmediate(turn));
+    const outcome = moved ? "moved" : removeIfStillFree(entry, ownership, removal);
+    moved = outcome === "moved";
+    if (outcome === "removed") removed.push(entry.path);
+    if ((outcome === "removed" || outcome === "gone") && countsTowardBudget)
+      bytesAfter -= entry.size;
   };
 
-  for (const entry of staleTemps) remove(entry, false);
+  for (const entry of staleTemps) await remove(entry, false);
   const kept: CacheEntry[] = [];
   for (const entry of entries) {
-    if (!entry.protected && now - entry.modifiedAt >= maxIdleMs) remove(entry, true);
+    if (ownership.now - entry.modifiedAt >= maxIdleMs) await remove(entry, true);
     else kept.push(entry);
   }
   for (const entry of kept) {
-    if (bytesAfter <= maxBytes) break;
-    if (!entry.protected && existsSync(entry.path)) remove(entry, true);
+    if (moved || bytesAfter <= maxBytes) break;
+    await remove(entry, true);
   }
   return { removed, bytesBefore, bytesAfter };
 }
 
+interface EvictOptions {
+  maxIdleMs: number;
+  maxBytes: number;
+  dryRun: boolean;
+  ownership: Ownership;
+  /** The folder the sweep checked; nothing is removed once another one is at its path. */
+  folder: Folder;
+}
+
 /**
- * Opportunistically bounds a project's transparent-proxy cache. Cleanup is
- * synchronous because callers already perform filesystem bookkeeping on the
- * preview request path, but rate limiting keeps the directory scan off the
- * hot path. Errors intentionally bubble so callers can warn without turning
- * a cache-maintenance failure into a preview failure.
+ * Opportunistically bounds a project's transparent-proxy cache, at most one
+ * sweep at a time. The folder is read asynchronously; files go one per turn, each
+ * checked and removed in one synchronous step, and never once `protectedPaths` holds them.
+ * Errors reject so callers can warn without failing a preview.
  */
-export function cleanupProxyCache(
+export async function cleanupProxyCache(
   cacheDir: string,
   options: ProxyCacheCleanupOptions = {},
-): ProxyCacheCleanupResult {
+): Promise<ProxyCacheCleanupResult> {
   const defaults = proxyCacheCleanupDefaults();
   const now = options.now ?? Date.now();
   const minSweepIntervalMs = options.minSweepIntervalMs ?? defaults.minSweepIntervalMs;
-  if (shouldSkipSweep(cacheDir, now, minSweepIntervalMs)) {
+  if (sweeping || shouldSkipSweep(cacheDir, now, minSweepIntervalMs)) {
     return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: true };
   }
-  if (!existsSync(cacheDir) || !isLinkFreeWithinProject(dirname(cacheDir), cacheDir)) {
-    return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
+  sweeping = true;
+  try {
+    const found = await lstat(cacheDir).catch(missingAsUndefined);
+    if (!found?.isDirectory()) {
+      return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
+    }
+    const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
+    const folder = { path: cacheDir, dev: found.dev, ino: found.ino };
+    const files = await readCacheFiles(cacheDir).catch((error: unknown) => {
+      if (isSameFolder(folder)) throw error;
+      return null;
+    });
+    if (!files) return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
+    const ownership: Ownership = {
+      protectedPaths: options.protectedPaths ?? new Set<string>(),
+      lockOwners: files.some((file) => isAgedStagedInput(file, now, staleTempMs))
+        ? await copyLockOwners(cacheDir)
+        : new Set<number>(),
+      now: now,
+      staleTempMs,
+    };
+    const { entries, staleTemps } = sortCacheFiles(files, ownership);
+    const evicted = await evictCacheEntries(entries, staleTemps, {
+      maxIdleMs: options.maxIdleMs ?? defaults.maxIdleMs,
+      maxBytes: options.maxBytes ?? defaults.maxBytes,
+      dryRun: options.dryRun ?? false,
+      ownership,
+      folder,
+    });
+    return { ...evicted, skipped: false };
+  } finally {
+    sweeping = false;
   }
-
-  const maxBytes = options.maxBytes ?? defaults.maxBytes;
-  const maxIdleMs = options.maxIdleMs ?? defaults.maxIdleMs;
-  const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
-  const protectedPaths = options.protectedPaths ?? new Set<string>();
-  const { entries, staleTemps } = readCacheInventory(cacheDir, protectedPaths, now, staleTempMs);
-  return {
-    ...evictCacheEntries(entries, staleTemps, now, maxIdleMs, maxBytes, options.dryRun ?? false),
-    skipped: false,
-  };
 }
