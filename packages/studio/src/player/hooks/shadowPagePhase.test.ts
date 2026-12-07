@@ -44,6 +44,15 @@ describe("a shadow frame's page", () => {
     expect(waitsOnServer(asked, GRACE_MS)).toBe(false);
   });
 
+  it("does not wait on the server for a frame it never saw added", () => {
+    const unseen = document.createElement("iframe");
+    unseen.setAttribute("src", "/api/projects/demo/preview");
+    Object.defineProperty(unseen, "isConnected", { value: true });
+    Object.defineProperty(unseen, "contentDocument", { value: blank });
+    Object.defineProperty(unseen, "contentWindow", { value: {} });
+    expect(waitsOnServer(unseen, GRACE_MS)).toBe(false);
+  });
+
   it("does not wait on the server for a frame never given an address, or one whose page arrived", () => {
     expect(waitsOnServer(frame(blank), GRACE_MS)).toBe(false);
     expect(waitsOnServer(frame(page, "/api/projects/demo/preview"), GRACE_MS)).toBe(false);

@@ -48,8 +48,9 @@ export function setPreviewPageAwaited(probe: PreviewPageAwaited): () => void {
  * can read holds the blank document it began with; for one it cannot, the host says (no host: never). */
 export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number): boolean {
   if (!iframe || !givenAddress(iframe)) return false;
-  const since = frameAddedAt.get(iframe)!;
-  if (Date.now() - since >= STUDIO_PREVIEW_PAGE_DEADLINE_MS + graceMs) return false;
+  const since = frameAddedAt.get(iframe);
+  if (since === undefined || Date.now() - since >= STUDIO_PREVIEW_PAGE_DEADLINE_MS + graceMs)
+    return false;
   if (!previewFrameOpaque(iframe)) return shadowPagePhase(iframe) === "blank";
   try {
     return pageAwaited?.(iframe.getAttribute("src")!, since) === true;
