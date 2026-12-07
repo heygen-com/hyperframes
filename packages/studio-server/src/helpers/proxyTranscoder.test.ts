@@ -2154,6 +2154,33 @@ describe("resolveProxy", () => {
     }
   });
 
+  it("sets the priority of an encode whose pid arrives with its spawn event", async () => {
+    const setPriority = vi.spyOn(os, "setPriority").mockImplementation(() => {});
+    try {
+      const spy = createSpawnSpy();
+      const spawn: SpawnImpl = (command, args, options) => {
+        const proc = spy.spawn(command, args, options);
+        proc.pid = undefined;
+        return proc;
+      };
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const src = join(projectDir, "late-pid.mp4");
+      writeFileSync(src, "source-bytes-late-pid");
+
+      const result = resolveProxy(projectDir, src, "h264", undefined, { priority: true });
+      await flush();
+      expect(setPriority).not.toHaveBeenCalled();
+      spy.calls[0]!.proc.pid = 5151;
+      spy.calls[0]!.proc.emit("spawn");
+      expect(setPriority).toHaveBeenCalledWith(5151, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      succeed(spy.calls[0]!);
+      await result;
+    } finally {
+      setPriority.mockRestore();
+    }
+  });
+
   it("runs at most one proxy transcode at a time while the preview is playing", async () => {
     const { spawn, calls } = createSpawnSpy();
     const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);

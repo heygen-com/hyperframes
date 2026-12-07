@@ -17,7 +17,7 @@ import {
   declarationElement,
   setElementStyles,
   setOwnText,
-  setGsapScript,
+  gsapScriptOfHost,
   setStyleSheet,
 } from "./model.js";
 import { keyToPath, stylePath } from "./patches.js";
@@ -56,6 +56,8 @@ interface ParsedPath {
   id?: string;
   prop?: string;
   field?: string;
+  scriptHost?: string | null;
+  styleIndex?: number;
 }
 
 // fallow-ignore-next-line complexity
@@ -92,8 +94,12 @@ function parsePath(path: string): ParsedPath | null {
   const metaM = /^\/metadata\/(.+)$/.exec(path);
   if (metaM) return { type: "metadata", field: metaM[1] };
 
-  if (path === "/script/gsap") return { type: "script" };
-  if (path === "/style/css") return { type: "stylesheet" };
+  if (path === "/script/gsap") return { type: "script", scriptHost: null };
+  const scriptM = /^\/script\/gsap\/(.+)$/.exec(path);
+  if (scriptM) return { type: "script", scriptHost: scriptM[1]! };
+  if (path === "/style/css") return { type: "stylesheet", styleIndex: 0 };
+  const sheetM = /^\/style\/css\/(\d+)$/.exec(path);
+  if (sheetM) return { type: "stylesheet", styleIndex: Number(sheetM[1]) };
 
   return null;
 }
@@ -363,20 +369,18 @@ function applyOne(
     }
 
     case "script": {
-      if (patch.op === "remove") {
-        setGsapScript(parsed.document, "");
-      } else {
-        setGsapScript(parsed.document, String(patch.value ?? ""));
-      }
+      gsapScriptOfHost(parsed.document, p.scriptHost ?? null).write(
+        patch.op === "remove" ? "" : String(patch.value ?? ""),
+      );
       break;
     }
 
     case "stylesheet": {
-      if (patch.op === "remove") {
-        setStyleSheet(parsed.document, "");
-      } else {
-        setStyleSheet(parsed.document, String(patch.value ?? ""));
-      }
+      setStyleSheet(
+        parsed.document,
+        patch.op === "remove" ? "" : String(patch.value ?? ""),
+        p.styleIndex ?? 0,
+      );
       break;
     }
 

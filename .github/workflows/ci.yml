@@ -238,6 +238,7 @@ jobs:
               - "packages/studio/vite.*.ts"
               - "packages/studio/public/**"
               - "packages/studio/tests/e2e/edit-accuracy/**"
+              - "packages/studio/tests/packByTime.mjs"
               - "packages/studio/tests/sealed-parity/manifest.json"
               - "scripts/ci/sealed-parity.mjs"
               - "packages/studio/tests/e2e/webmcp-host.mjs"

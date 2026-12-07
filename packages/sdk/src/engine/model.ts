@@ -7,6 +7,7 @@
 
 import { isFullHtmlDocument, parseHTMLContent } from "@hyperframes/core/compiler/html-document";
 import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
+import { gsapScriptPath } from "./patches.js";
 import { findVariableDeclaration } from "./variableModel.js";
 import {
   ensureHfIds,
@@ -487,7 +488,13 @@ export function getStyleSheet(document: Document): string {
   return findStyleElement(document)?.textContent ?? "";
 }
 
-export function setStyleSheet(document: Document, css: string): void {
+/** Writes the stylesheet; `index` names a later <style> element, which is written in place. */
+export function setStyleSheet(document: Document, css: string, index = 0): void {
+  if (index > 0) {
+    const nth = document.querySelectorAll("style")[index];
+    if (nth) nth.textContent = css;
+    return;
+  }
   const existing = findStyleElement(document);
   if (!css) {
     existing?.remove();
@@ -524,35 +531,87 @@ export function getGsapScripts(document: Document): string[] {
     .filter(isGsapScriptText);
 }
 
-export function findGsapScriptElement(document: Document): Element | null {
-  const scripts = findScriptElementsDeep(document);
-  return (
+/** `host` as a sub-composition scope, or null for the top level: the root and any composition holding it. */
+function asScope(document: Document, host: Element | null): Element | null {
+  const root = findRoot(document);
+  return host === null || (root !== null && (host === root || host.contains(root))) ? null : host;
+}
+
+const compositionScopeOf = (document: Document, el: Element) =>
+  asScope(document, el.parentElement?.closest("[data-composition-id]") ?? null);
+
+/** One composition's GSAP script: its text, the patch path that names it, and a writer ("" removes it). */
+export interface GsapScriptSlot {
+  readonly element: Element | null;
+  readonly text: string | null;
+  readonly path: string;
+  write(next: string): void;
+}
+
+const scopePath = (scope: Element | null) =>
+  gsapScriptPath(scope ? (scope.getAttribute("data-hf-id") ?? "") : null);
+
+/** The patch path naming the script element `script`. */
+export const gsapScriptPathOf = (document: Document, script: Element) =>
+  scopePath(compositionScopeOf(document, script));
+
+function slotFor(document: Document, scope: Element | null): GsapScriptSlot {
+  const scripts = findScriptElementsDeep(document).filter(
+    (s) => compositionScopeOf(document, s) === scope,
+  );
+  const element =
     findTimelineScript(scripts) ??
     scripts.find((s) => isGsapScriptText(s.textContent ?? "")) ??
-    null
+    null;
+  return {
+    element,
+    text: element ? (element.textContent ?? "") : null,
+    path: scopePath(scope),
+    write(next) {
+      if (!next) return element?.remove();
+      const target = element ?? document.createElement("script");
+      if (!element) {
+        const parent =
+          scope ??
+          (document.querySelector("head") as unknown as Element | null) ??
+          (document.body as unknown as Element);
+        parent.appendChild(target);
+      }
+      target.textContent = next;
+    },
+  };
+}
+
+/** The script of the nearest composition around `el` that has one: the timeline that drives it. */
+export function gsapScriptFor(document: Document, el: Element | null): GsapScriptSlot {
+  let scope = el ? compositionScopeOf(document, el) : null;
+  for (let slot = slotFor(document, scope); scope; slot = slotFor(document, scope)) {
+    if (slot.element) return slot;
+    scope = compositionScopeOf(document, scope);
+  }
+  return slotFor(document, null);
+}
+
+/** The script of the sub-composition hosted by the element `hostHfId` names; null means the top level. */
+export function gsapScriptOfHost(document: Document, hostHfId: string | null): GsapScriptSlot {
+  if (hostHfId === null) return slotFor(document, null);
+  const host = querySelectorAllDeep(document, `[data-hf-id="${escapeHfId(hostHfId)}"]`)[0] ?? null;
+  return slotFor(document, asScope(document, host));
+}
+
+/** The first composition's script that `holds` accepts, else the top level's. */
+export function gsapScriptWhere(
+  document: Document,
+  holds: (script: string) => boolean,
+): GsapScriptSlot {
+  const scopes = new Set(
+    findScriptElementsDeep(document).map((s) => compositionScopeOf(document, s)),
   );
-}
-
-export function getGsapScript(document: Document): string | null {
-  const el = findGsapScriptElement(document);
-  return el ? (el.textContent ?? "") : null;
-}
-
-export function setGsapScript(document: Document, newScript: string): void {
-  const existing = findGsapScriptElement(document);
-  if (!newScript) {
-    existing?.remove();
-    return;
+  for (const scope of scopes) {
+    const slot = slotFor(document, scope);
+    if (slot.text && holds(slot.text)) return slot;
   }
-  let el = existing;
-  if (!el) {
-    el = document.createElement("script") as unknown as Element;
-    const head =
-      (document.querySelector("head") as unknown as Element | null) ??
-      (document.body as unknown as Element);
-    (head as any).appendChild(el);
-  }
-  el.textContent = newScript;
+  return slotFor(document, null);
 }
 
 // ─── Sibling index ────────────────────────────────────────────────────────────
