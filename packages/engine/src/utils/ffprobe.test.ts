@@ -60,6 +60,12 @@ function buildMinimalPng(options?: {
     : buildPngWithChunks([ihdr, cicp, idat, iend]);
 }
 
+// A module a test mocks stays mocked until unmocked, so any later test that imports ffprobe.js would get it.
+afterEach(() => {
+  vi.resetModules();
+  for (const mod of ["child_process", "fs", "node:zlib"]) vi.doUnmock(mod);
+});
+
 describe("extractMediaMetadata", () => {
   it("reads HDR PNG cICP metadata when ffprobe color fields are absent", async () => {
     const fixturePath = resolve(
@@ -78,10 +84,6 @@ describe("extractMediaMetadata", () => {
 });
 
 describe("a phone clip's display size", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
   async function probed(stream: Record<string, unknown>) {
     const { spawn } = createSpawnSpy([
       {
@@ -135,10 +137,6 @@ describe("a phone clip's display size", () => {
 });
 
 describe("extractMediaMetadata nb_frames duration cross-check", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
   it("never reads a non-PNG video's bytes looking for PNG colour metadata", async () => {
     const { spawn } = createSpawnSpy([
       {
@@ -344,11 +342,6 @@ describe("extractPngMetadataFromBuffer", () => {
 });
 
 describe("probeMediaProfile", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it.each([
     { format_name: "tty", codec_name: "ansi" },
     { format_name: "bin", codec_name: "bintext" },
@@ -736,11 +729,6 @@ function createSpawnSpy(outcomes: SpawnOutcome[]): {
 }
 
 describe("media metadata cache invalidation", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("refreshes video metadata after an in-place file change", async () => {
     const dir = mkdtempSync(resolve(tmpdir(), "hf-video-metadata-change-"));
     const file = resolve(dir, "video.mp4");
@@ -1005,8 +993,6 @@ describe("ffprobe missing-binary fallback", () => {
   }
 
   afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
     if (originalFfprobePath === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
     else process.env.HYPERFRAMES_FFPROBE_PATH = originalFfprobePath;
     if (originalPath === undefined) delete process.env.PATH;
@@ -1627,11 +1613,6 @@ describe("ffprobe missing-binary fallback", () => {
 });
 
 describe("ffprobe option separator", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("places -- before the file path so paths starting with - are not parsed as options", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -1867,11 +1848,6 @@ describe("PNG chunk walk — integrity of the fallback itself", () => {
 });
 
 describe("crc32 works on every runtime the package declares", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("node:zlib");
-  });
-
   /** Load ffprobe.ts as it would evaluate on Node 22.0/22.1. */
   async function loadWithoutNativeCrc32() {
     const actual = await vi.importActual<typeof import("node:zlib")>("node:zlib");
@@ -1908,11 +1884,6 @@ describe("crc32 works on every runtime the package declares", () => {
 });
 
 describe("audio duration decode probe never fails the call and needs no profile allowlist", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   const aacStream = (profile?: string) =>
     JSON.stringify({
       streams: [
@@ -2094,11 +2065,6 @@ describe.skipIf(!HAS_FFPROBE)(
 );
 
 describe("final video frame timestamp probes", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("normalizes absolute frame PTS by the selected video stream start", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -2246,11 +2212,6 @@ describe("final video frame timestamp probes", () => {
 });
 
 describe("runFfprobe process and stream handling", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   // Regression: `--` protects "-intro.mp4" but not a path of exactly "-",
   // which ffprobe rewrites to fd: AFTER option parsing and then reads stdin.
   // With stdin left as an unwritten pipe the probe hung for the full 30s
