@@ -5,7 +5,6 @@ import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
-  copyOver,
   copyOwn,
   copyRealTree,
   folderIn,
