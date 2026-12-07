@@ -19,6 +19,12 @@
       "types": "./dist/player.d.ts",
       "environments": ["browser"]
     },
+    "./timeline-model": {
+      "source": "./src/timelineModel.ts",
+      "runtime": "./dist/timeline-model.js",
+      "types": "./dist/timeline-model.d.ts",
+      "environments": ["browser"]
+    },
     "./captions-model": {
       "source": "./src/captionsModel.ts",
       "runtime": "./dist/captions-model.js",
