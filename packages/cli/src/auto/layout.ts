@@ -139,10 +139,6 @@ const composeClip = (p: Placed, clip: Clip) => ({
   ...(p.effect.slots.includes("main_matte") ? { matte: MATTE } : {}),
 });
 
-/**
- * The page to save, as `finish` writes it from the composed page, refused when it can load or run anything the
- * effect's own page, made the same way from its template and default values, cannot.
- */
 export function savedPage(
   made: string,
   effect: Effect,
