@@ -12,7 +12,7 @@ import { useTimelineEditContextOptional } from "../../contexts/TimelineEditConte
 import { useDomEditActionsContextOptional } from "../../contexts/DomEditContext";
 import { mintGroupId } from "../../components/editor/useFxCarveGrouping";
 import { runtimeAudioId } from "../lib/timelineElementHelpers";
-import { previewDocumentCopy, previewFrameOpaque } from "../lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../lib/previewChannel";
 import { isAudioOnlyTrack } from "../../utils/timelineInspector";
 import { TimelineFxButton } from "./TimelineFxButton";
 import { getTimelinePropertyLanes } from "./TimelinePropertyLanes";
@@ -267,9 +267,9 @@ export function TimelineTrackHeader({
     const ids = allGroupableClipIds;
     if (!onGroupClips || !ids || ids.length < 2) return;
     if (iframe && previewFrameOpaque(iframe)) {
-      void previewDocumentCopy(iframe).then(
-        (doc) => doc && onGroupClips(ids, mintGroupId(doc), label),
-      );
+      void readPreviewDocumentCopy(iframe, (doc) => doc && mintGroupId(doc)).then((groupId) => {
+        if (groupId) void onGroupClips(ids, groupId, label);
+      });
       return;
     }
     const doc = iframe?.contentDocument;

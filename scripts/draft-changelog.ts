@@ -12,7 +12,12 @@ import {
   type InlineValueOption,
 } from "./cli-options.ts";
 import { releaseVersionOf, skipsChangelog } from "./changelog-skip.mjs";
-import { CHANGELOG_REVIEW_TODO, CHANGELOG_STYLE_NOTE, compareSemver } from "./set-version.ts";
+import {
+  CHANGELOG_REVIEW_TODO,
+  CHANGELOG_STYLE_NOTE,
+  compareSemver,
+  tagReachableFrom,
+} from "./set-version.ts";
 
 /**
  * The generator only ever produces mechanical bullets from commit subjects. The
@@ -306,7 +311,9 @@ function listReleasedVersions(from: string, ref: string): string[] {
 }
 
 function assertNoSkippedTags(base: Baseline, version: string, ref: string) {
-  const known = [...new Set([...listStableTags(), ...listReleasedVersions(base.ref, ref)])];
+  // A local tag off this history (an abandoned cut) was never released here.
+  const tags = listStableTags().filter((tag) => tagReachableFrom(tag, ref));
+  const known = [...new Set([...tags, ...listReleasedVersions(base.ref, ref)])];
   const skipped = findSkippedReleaseTags(known, base.label, version);
   if (skipped.length === 0) return;
   const names = skipped.map((tag) => `v${tag}`).join(", ");

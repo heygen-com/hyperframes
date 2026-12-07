@@ -59,6 +59,8 @@ import {
   keyframeIntervalToGopSize,
   normalizeVp9CpuUsed,
   resolveConfig,
+  resolveCaptureOverrides,
+  capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
   renameWithRetry,
@@ -73,6 +75,7 @@ import {
 } from "../renderOrchestrator.js";
 import { closeFileServerSafely } from "../fileServer.js";
 import { measurePlanSecondsPerFrame } from "./planFrameCost.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   buildWeightedChunkSlices,
   planFrameWeights,
@@ -962,12 +965,13 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
+  engineConfig: EngineConfig;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
   chunksCarryAudio: boolean;
   separateAudio: boolean;
+  setupChecked: boolean;
 }): LockedRenderConfig {
   const { config, forceScreenshot, deviceScaleFactor, ffmpegVersion } = input;
   const { encoder, pixelFormat, preset } = resolveEncoderTriple(config);
@@ -977,6 +981,8 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.setupChecked && { setupChecked: true }),
+    capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
@@ -1108,8 +1114,10 @@ function resolveNonMp4EncoderTriple(
 
 /** Test-visible construction of the engine config used by distributed planning. */
 export function resolveDistributedEngineConfig(config: DistributedRenderConfig): EngineConfig {
+  const given = config.producerConfig ?? config.engineConfig ?? resolveConfig();
   return {
-    ...(config.producerConfig ?? config.engineConfig ?? resolveConfig()),
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
     browserGpuMode: "software",
     forceScreenshot: false,
     // Distributed rendering deliberately opts into deterministic BeginFrame
@@ -1415,6 +1423,7 @@ async function compilePlanComposition(
     subTimelineWaitMemo: {},
   });
   logPlanStage(log, "probe", stageStarted);
+  const setupChecked = probeResult.probeSession !== null;
   if (!probeResult.probeSession) {
     stageStarted = Date.now();
     Object.assign(
@@ -1476,6 +1485,7 @@ async function compilePlanComposition(
     width,
     height,
     totalFrames,
+    setupChecked,
   };
 }
 
@@ -1553,6 +1563,7 @@ export async function buildLocalExecutionPlan(
     width,
     height,
     totalFrames,
+    setupChecked,
   } = c;
 
   // ── Chunking decisions ── (before extraction so an impossible plan fails fast; graded
@@ -1706,7 +1717,9 @@ export async function buildLocalExecutionPlan(
   ]);
   if (audioOutcome.status === "rejected") throw audioOutcome.reason;
   if (overlapOutcome.status === "rejected") throw overlapOutcome.reason;
-  if (frameCostOutcome.status === "rejected") throw frameCostOutcome.reason;
+  if (frameCostOutcome.status === "rejected") {
+    throw settleSetupRejectedCode(frameCostOutcome.reason, setupChecked);
+  }
   if (frameCostOutcome.value !== undefined) {
     log.info("[plan] measured frame cost", { secondsPerFrame: frameCostOutcome.value });
     maxParallel = resolveMaxParallelChunks(
@@ -1774,6 +1787,7 @@ export async function buildLocalExecutionPlan(
     runtimeEnv,
     chunksCarryAudio,
     separateAudio,
+    setupChecked: setupChecked || frameCostOutcome.value !== undefined,
   });
 
   // ── Freeze the plan ──

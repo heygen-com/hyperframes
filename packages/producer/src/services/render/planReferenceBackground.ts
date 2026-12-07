@@ -38,6 +38,7 @@ export async function readPlanReferenceBackground(
       port: 0,
       preHeadScripts: [VIRTUAL_TIME_SHIM],
       fps: input.options.fps,
+      captureOverrides: input.cfg.captureOverrides,
     });
     session = await createCaptureSession(
       server.url,

@@ -285,8 +285,11 @@ locked-down production renders, compile Tailwind to CSS and link the stylesheet.
 
 Every new project gets an `AGENTS.md` and an identical `CLAUDE.md`: they tell a
 coding agent what HyperFrames is and which commands preview, check, snapshot and
-render the video. After scaffolding, `init` checks and installs the core AI
-skills from the current GitHub source. See [`skills`](#skills).
+render the video. After scaffolding, `init` checks and installs any missing
+core AI skills from the current GitHub source. They install globally, into
+`~/.claude/skills` and `~/.agents/skills`, so every project on the machine uses
+them, even one with its own `hyperframes` dependency; pass `--skip-skills` to
+leave them alone. See [`skills`](#skills).
 
 ### `add`
 
@@ -2379,9 +2382,17 @@ against a single-encoder streaming render, and buys three things:
 - Scratch is encoded video rather than raw frames, at any duration.
 - The browser restarts at segment boundaries, so a session never accumulates
   the tens of thousands of frames where Chrome starts losing its target.
-- A crash costs one segment. `--resume` re-runs the render and reuses the
-  segments a previous attempt finished, after re-validating each one; a
-  resumed render is byte-identical to an uninterrupted one.
+- A crash usually costs one segment. `--resume` re-runs the render and reuses
+  the segments a previous attempt finished, after re-validating each one. A
+  resumed render matches an uninterrupted one in the same capture mode. When
+  the earlier attempt fell back to screenshot capture, the resume continues in
+  screenshot mode, so its frames can differ from a fresh render that keeps
+  drawElement or BeginFrame capture. A resume reuses
+  segments only when it can tell, before capturing, which capture mode the run
+  will use. When it can't, it captures every segment again, and so does each
+  later resume that can't tell. That happens while drawElement setup waits
+  for the capture stage, when the probe page leaves some frames to screenshot
+  capture, and in a screenshot render under `HF_FORCE_DRAWELEMENT`.
 
 Segments live in the local HyperFrames cache under `segments/<project-key>/<plan-hash>/`.
 Run `--resume` from the same project location with the same render settings.
@@ -2499,8 +2510,8 @@ npx hyperframes benchmark [dir]
 ```
 
 It runs several configurations — varying fps, quality, and worker count — and
-compares time and file size. `--runs` sets runs per configuration (1–20,
-default 3); `--json` prints the results as JSON.
+compares time and file size. `--runs` sets runs per configuration (a whole
+number from 1 to 20, default 3); `--json` prints the results as JSON.
 
 ## Keep the environment healthy
 
@@ -2582,6 +2593,8 @@ By default it looks only in the current project (the one holding the current fol
 - video and audio copies older versions left in the project's history.
 
 `--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
+
+When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
 
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.
@@ -2708,7 +2721,8 @@ npx hyperframes docs [topic]
 ```
 
 Topics: `data-attributes`, `examples`, `rendering`, `gsap`, `troubleshooting`,
-`compositions`, `motion-blur`. Run it bare to list them.
+`compositions`, `motion-blur`. Run it bare to list them. An unknown topic
+prints the available topics to stderr and exits with code 2.
 
 ### `feedback`
 

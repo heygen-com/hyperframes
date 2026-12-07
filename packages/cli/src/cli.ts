@@ -72,7 +72,9 @@ if (rootVersionRequested) {
 
 // The working directory is project data: load only the settings a project `.env` may supply,
 // before browser selection can observe the environment.
-const { loadProjectDotEnv, yieldReceivedProviderKeys } = await import("./utils/dotEnv.js");
+const { inheritProjectEnvOrigins, loadProjectDotEnv, yieldReceivedProviderKeys } =
+  await import("./utils/dotEnv.js");
+inheritProjectEnvOrigins();
 const captureEnv = argv[commandWordIndex(argv)] === "capture";
 if (!captureEnv || process.env.HYPERFRAMES_NO_CAPTURE_DOTENV !== "1") {
   const say = (line: string) => console.error(terminalText(line));

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/cli",
-  "version": "0.10.15",
+  "version": "0.10.17",
   "description": "Make videos with code and AI agents: write HTML, render MP4. Open source.",
   "keywords": [
     "ai-agents",
@@ -37,7 +37,8 @@
   "exports": {
     "./api": {
       "import": "./dist/api.js",
-      "types": "./dist/api.d.ts"
+      "types": "./dist/api.d.ts",
+      "default": "./dist/api.js"
     },
     "./package.json": "./package.json"
   },

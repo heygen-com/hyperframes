@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
 
 export const CUTOUT_WAIT_MS = 60_000;
 
@@ -166,7 +167,7 @@ export class Cutouts {
         const child = execFile(
           command,
           args,
-          { cwd: at, maxBuffer: 16 * 1024 * 1024 },
+          { cwd: at, env: projectEnvForChild(), maxBuffer: 16 * 1024 * 1024 },
           (err, stdout, errText) => {
             this.children.delete(child);
             clearTimeout(late);

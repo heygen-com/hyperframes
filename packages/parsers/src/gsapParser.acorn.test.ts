@@ -153,6 +153,17 @@ window.__timelines['t'] = tl;
     expect(result.animations[0]?.targetSelector).toBe(".box");
   });
 
+  it("keeps a tween's GSAP id as config, never as an animated property", () => {
+    const script = `
+var tl = gsap.timeline({ paused: true });
+tl.to("#a", { opacity: 0, duration: 0.3, id: "fade-out" }, 1);
+window.__timelines['t'] = tl;
+`.trim();
+    const anim = parseGsapScriptAcorn(script).animations[0];
+    expect(anim?.extras?.id).toBe('__raw:"fade-out"');
+    expect(anim?.properties).toEqual({ opacity: 0 });
+  });
+
   it("handles stagger as __raw: extra", () => {
     const script = `
 var tl = gsap.timeline({ paused: true });
