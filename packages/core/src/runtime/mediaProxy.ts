@@ -290,7 +290,7 @@ const HELD_SWAP_CHECK_MS = 250;
 /** A swap mid-play reloads the video from its start, out of step and silent until it catches up: put off until the
  * film stops (true), it keeps the video's time, mute and volume. The newest swap per video wins. */
 function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
-  if (!isPreviewPlaying() || !el.isConnected) return false;
+  if (!isPreviewPlaying() || !el.isConnected || el.getAttribute("src") === null) return false;
   const waiting = heldSwaps.has(el);
   heldSwaps.set(el, { run: swap, src: el.getAttribute("src") });
   if (waiting) return true;
@@ -397,7 +397,10 @@ function loadProxy(
   box: PreviewProxyBox | null,
   light = false,
 ): void {
-  if (swapWhenStill(el, () => loadProxyNow(el, href, originalSrc, variant, box, light))) return;
+  // A codec copy the clip cannot play without swaps at once; only a clip already on a playable file waits.
+  const playable = light || isCopyAddress(el.getAttribute("src"));
+  if (playable && swapWhenStill(el, () => loadProxyNow(el, href, originalSrc, variant, box, light)))
+    return;
   loadProxyNow(el, href, originalSrc, variant, box, light);
 }
 

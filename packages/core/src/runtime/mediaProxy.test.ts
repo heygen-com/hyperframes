@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   hasMediaSyncStateForTest,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
@@ -669,6 +669,21 @@ describe("waiting for the proxy copy", () => {
     );
     expect(proxyVariant(el)).toBe("h264");
     expect(el.load).toHaveBeenCalledTimes(1);
+  });
+
+  // fails without the fix: a copy for a file the browser cannot decode waited for the film to stop, so the clip
+  // stayed broken for the whole playback.
+  it("swaps in a codec copy as soon as it is served, while the film plays", async () => {
+    vi.useFakeTimers();
+    stubProxyRoute(206);
+    const { setProxyPlayingReader } = await import("./mediaProxy");
+    setProxyPlayingReader(() => true);
+    onTestFinished(() => setProxyPlayingReader(() => false));
+    const el = createVideo("/video.mp4");
+    stubCanPlayType(el, "");
+    swapToProxy(el, HEVC_ENTRY, "proactive");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(proxyVariant(el)).toBe("h264");
   });
 
   it("asks for its copy ahead of the rest only while the video is at the playhead", async () => {
@@ -1584,6 +1599,7 @@ describe("preview quality: lighter copies of heavy files", () => {
       const staged = await stage({ "/video.mp4": HEAVY });
       let playing = true;
       staged.setProxyPlayingReader(() => playing);
+      onTestFinished(() => staged.setProxyPlayingReader(() => false));
       const el = staged.video();
       let time = 4;
       Object.defineProperty(el, "currentTime", {
@@ -1602,7 +1618,28 @@ describe("preview quality: lighter copies of heavy files", () => {
       time = 0;
       el.dispatchEvent(new Event("loadedmetadata"));
       expect(time).toBeCloseTo(4, 4);
-      staged.setProxyPlayingReader(() => false);
+    });
+
+    // fails without the fix: a muted clip held for its copy (no src) waited for the film to stop before taking the
+    // copy served mid-play, so it showed nothing for the rest of playback.
+    it("gives a muted clip held for its copy that copy as soon as it is served, while the film plays", async () => {
+      vi.useFakeTimers();
+      let made = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => (made ? new Response("x", { status: 206 }) : making())),
+      );
+      const staged = await stage({ "/quiet.mp4": HEAVY });
+      staged.setProxyPlayingReader(() => true);
+      onTestFinished(() => staged.setProxyPlayingReader(() => false));
+      const quiet = staged.video("/quiet.mp4");
+      quiet.setAttribute("muted", "");
+      staged.maybeProxyProactively(quiet);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(quiet.getAttribute("src")).toBeNull();
+      made = true;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(params(quiet).get("hf-proxy-light")).toBe("1");
     });
 
     // fails without the fix: the clip carrying the film's sound was emptied while its copy was made, silent until
@@ -1615,6 +1652,7 @@ describe("preview quality: lighter copies of heavy files", () => {
       );
       const staged = await stage({ "/voice.mp4": HEAVY, "/quiet.mp4": HEAVY });
       staged.setProxyPlayingReader(() => true);
+      onTestFinished(() => staged.setProxyPlayingReader(() => false));
       const voice = staged.video("/voice.mp4");
       const quiet = staged.video("/quiet.mp4");
       quiet.setAttribute("muted", "");
@@ -1622,7 +1660,6 @@ describe("preview quality: lighter copies of heavy files", () => {
       staged.maybeProxyProactively(quiet);
       await vi.advanceTimersByTimeAsync(0);
       expect([voice.getAttribute("src"), quiet.getAttribute("src")]).toEqual(["/voice.mp4", null]);
-      staged.setProxyPlayingReader(() => false);
     });
 
     for (const origin of ["null", "http://localhost:3000"]) {
