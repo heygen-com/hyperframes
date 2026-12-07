@@ -1751,7 +1751,7 @@ export const gsapRules: LintRule<LintContext>[] = [
   },
 
   // gsap_negative_position
-  // GSAP delays every other child when one starts before 0, which resolvedStart clamps to 0.
+  // GSAP can delay other children when one starts before 0, which resolvedStart clamps to 0.
   async ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
     const parseGsapScript = await loadParseGsapScript();
@@ -1765,7 +1765,7 @@ export const gsapRules: LintRule<LintContext>[] = [
         findings.push({
           code: "gsap_negative_position",
           severity: "error",
-          message: `A GSAP ${anim.method} on "${anim.targetSelector}" starts at ${start}s${relative}. GSAP then moves every other tween on this timeline ${-start}s later so nothing starts before 0, so every authored time in the composition shifts.`,
+          message: `A GSAP ${anim.method} on "${anim.targetSelector}" starts at ${start}s${relative}. So that nothing starts before 0, GSAP can move other tweens on this timeline ${-start}s later than authored.`,
           selector: anim.targetSelector,
           fixHint:
             'Start it at 0 or later: raise its position, or shorten a relative offset such as "-=0.5". To offset a looping tween\'s phase, change its from-value or duration, or call .progress() on the tween, instead of starting it before 0.',
