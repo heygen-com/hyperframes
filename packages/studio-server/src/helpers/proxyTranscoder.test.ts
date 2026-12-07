@@ -947,8 +947,10 @@ describe("resolveProxy on a source that changes", () => {
   });
 
   // fails without the fix: a job's claim lasted until a caller took its path, so with no taker it lasted forever.
+  // The twin's job is held at its index write until its caller has given up, so the wait always runs out first.
+  const held = { armed: false, release: () => {} };
   for (const [ending, setUp] of [
-    ["its caller stopped waiting", async () => ({ waitMs: 0 })],
+    ["its caller stopped waiting", async () => ((held.armed = true), { waitMs: 0 })],
     [
       "it failed after finding the copy",
       async (fastIndex: string) => (mkdirSync(join(fastIndex, "x"), { recursive: true }), {}),
@@ -956,7 +958,13 @@ describe("resolveProxy on a source that changes", () => {
   ] as const) {
     it(`a job's claims end with the job when ${ending}`, async () => {
       try {
-        const env = await loadSweeping(() => ({}));
+        const env = await loadSweeping((real) => ({
+          chmod: async (path, mode) => {
+            if (held.armed && String(path).includes(".fast-"))
+              await new Promise<void>((done) => (held.release = done));
+            return real.chmod(path, mode);
+          },
+        }));
         const projectDir = tmpProject();
         const [made, twin] = [join(projectDir, "made.mov"), join(projectDir, "twin.mov")];
         writeFileSync(made, "same-bytes");
@@ -976,6 +984,8 @@ describe("resolveProxy on a source that changes", () => {
           () => "served",
           () => "failed",
         );
+        held.armed = false;
+        held.release();
         await vi.waitFor(() => expect(existsSync(fastIndex) || settled === "failed").toBe(true));
         await flush();
         pastHandOutHolds();
