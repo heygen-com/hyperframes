@@ -11,16 +11,19 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 <Update
   label="HyperFrames v0.10.18"
   description="Released - 2026-12-07"
-  tags={["Release", "Sdk", "Skills", "Parsers"]}
+  tags={["Release", "Lint", "AWS Lambda", "Studio"]}
 >
 Captions can now follow their clip through trims, speed changes and cuts. The skills launcher now starts HyperFrames 0.10.17 or newer, and the published packages also load under Jest. Editing a composition through the SDK no longer loads the code parsers.
 
 ## Features
 
+- **Studio:** A timeline-model entry reads Studio's timeline data without its interface ([1d4c37db8a](https://github.com/heygen-com/hyperframes/commit/1d4c37db8a8dbf2ea0837c3f94b43785985fe0a8), [#9557](https://github.com/heygen-com/hyperframes/pull/9557)).
 - **Studio:** Captions can follow their clip through trims, speed and cuts ([f1c6312d0b](https://github.com/heygen-com/hyperframes/commit/f1c6312d0b647f94426a70f409bcb6e103ece2a9), [#9560](https://github.com/heygen-com/hyperframes/pull/9560)).
 
 ## Fixes
 
+- **Lint:** `duplicate_media_discovery_risk` names the repeated source ([aa35fdb8cf](https://github.com/heygen-com/hyperframes/commit/aa35fdb8cfec7fed45e52c2e797e2a9afd38845c), [#9535](https://github.com/heygen-com/hyperframes/pull/9535)).
+- **AWS Lambda:** The warm check stops on a missing browser and its time is billed ([113b89bbd9](https://github.com/heygen-com/hyperframes/commit/113b89bbd9a3e96c9078f51f52b6f7ace14be455), [#9542](https://github.com/heygen-com/hyperframes/pull/9542)).
 - **SDK:** Editing a composition no longer loads the JavaScript code parsers ([860c4a7f43](https://github.com/heygen-com/hyperframes/commit/860c4a7f4381140356c2e79f841735d61276bed7), [#9556](https://github.com/heygen-com/hyperframes/pull/9556)).
 - **Skills:** The launcher starts no HyperFrames CLI older than 0.10.17 ([7ffe83dfea](https://github.com/heygen-com/hyperframes/commit/7ffe83dfea4cbb9f4444af6cf73f6d3737c16ef4), [#9570](https://github.com/heygen-com/hyperframes/pull/9570)).
 - **Parsers:** A tween's GSAP id is kept as config, never edited as an animated property ([bf12d7b615](https://github.com/heygen-com/hyperframes/commit/bf12d7b615f006ae47f0c8d8b3454b0e2b3759e0), [#9561](https://github.com/heygen-com/hyperframes/pull/9561)).
