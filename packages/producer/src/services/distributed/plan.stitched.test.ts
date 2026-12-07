@@ -262,11 +262,10 @@ describe.skipIf(NO_FFMPEG)("stitched mp4 plans", () => {
     expect(planned.chunkCount).toBe(1);
     const delivered = join(runRoot, "loudness-delivered.mp4");
     await assemble(planDir, [video], join(planDir, "audio.m4a"), delivered);
-    // Built as delivery is: the track read as 16-bit (the mixer does; noise encodes 0.4 dB hotter for it), float PCM
-    // fitted to the frames, then guardDeliveryPeaks: the peak limit, the whole-mix cut.
+    // Fit the float source to the video frames before applying the delivery peak guard.
     const referenceSource = join(runRoot, "loudness-reference-source.wav");
     ffmpegOrThrow([
-      ...["-i", join(project, "tone.wav"), "-af", "aformat=sample_fmts=s16,apad,atrim=0:3.033333"],
+      ...["-i", join(project, "tone.wav"), "-af", "apad,atrim=0:3.033333"],
       ...["-c:a", "pcm_f32le", "-y", referenceSource],
     ]);
     const reference = join(runRoot, "loudness-reference.m4a");
