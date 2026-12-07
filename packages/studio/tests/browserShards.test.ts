@@ -1,7 +1,7 @@
-import { relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createVitest, type TestSpecification, type Vitest } from "vitest/node";
-import { BrowserTimeSequencer, browserSeconds } from "./browserShards";
+import { BrowserTimeSequencer, browserSeconds, fileId } from "./browserShards";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const SHARDS = 3;
@@ -20,7 +20,7 @@ const shardsOf = (files: TestSpecification[]) =>
       sequencer({ shard: { index: i + 1, count: SHARDS } }).shard(files),
     ),
   );
-const idsOf = (files: TestSpecification[]) => files.map((f) => relative(ROOT, f.moduleId)).sort();
+const idsOf = (files: TestSpecification[]) => files.map((f) => fileId(ROOT, f.moduleId)).sort();
 
 describe("BrowserTimeSequencer", () => {
   // fails without the fix: the even split by path hash gives one shard 176 of the browser files' 334 s.
@@ -49,6 +49,16 @@ describe("BrowserTimeSequencer", () => {
     }
   }, 60_000);
 
+  // fails without the fix: on Windows a file's id kept its backslashes, so no browser file found its measured time.
+  it("names a file by its path from the root with / on every platform", () => {
+    expect(
+      fileId("C:\\hf\\packages\\studio", "C:\\hf\\packages\\studio\\src\\a.browser.test.ts"),
+    ).toBe("src/a.browser.test.ts");
+    expect(fileId("/hf/packages/studio", "/hf/packages/studio/src/a.browser.test.ts")).toBe(
+      "src/a.browser.test.ts",
+    );
+  });
+
   it("splits the files that run in parallel evenly, each into one shard", async () => {
     const ids = Array.from({ length: 10 }, (_, i) => `src/f${i}.test.ts`);
     const shards = await shardsOf(ids.map((id) => spec(id, false)));
@@ -63,7 +73,7 @@ describe("BrowserTimeSequencer", () => {
       sequencer({ sequence: { shuffle: true, seed } })
         .sort(files)
         .then(idsOrder);
-    const idsOrder = (sorted: TestSpecification[]) => sorted.map((f) => relative(ROOT, f.moduleId));
+    const idsOrder = (sorted: TestSpecification[]) => sorted.map((f) => fileId(ROOT, f.moduleId));
 
     expect(await order(7)).toEqual(await order(7));
     expect(await order(7)).not.toEqual(await order(8));

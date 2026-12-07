@@ -1,4 +1,4 @@
-import { relative } from "node:path";
+import { posix } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 import timings from "./browserTimings.json";
 import { packByTime } from "./packByTime.mjs";
@@ -6,6 +6,9 @@ import { packByTime } from "./packByTime.mjs";
 const SECONDS: Record<string, number> = timings;
 /** Measured seconds (browserTimings.json, from browserTimings.mjs); a file never measured counts as the slowest. */
 export const browserSeconds = (id: string) => SECONDS[id] ?? Math.max(0, ...Object.values(SECONDS));
+/** A test file's id in browserTimings.json: its path from `root`, with / on every platform. */
+export const fileId = (root: string, moduleId: string) =>
+  posix.relative(root.replaceAll("\\", "/"), moduleId.replaceAll("\\", "/"));
 
 /**
  * Files of a project that runs them one at a time make a shard as long as their sum, so they are packed by measured
@@ -19,7 +22,7 @@ export class BrowserTimeSequencer extends BaseSequencer {
       (f.project.config as { fileParallelism?: boolean }).fileParallelism === false;
     const timed = files
       .filter(serial)
-      .map((spec) => ({ spec, id: relative(this.ctx.config.root, spec.moduleId) }));
+      .map((spec) => ({ spec, id: fileId(this.ctx.config.root, spec.moduleId) }));
     const rest = await super.shard(files.filter((f) => !serial(f)));
     return [
       ...rest,
