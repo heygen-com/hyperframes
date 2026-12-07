@@ -50,7 +50,7 @@ export function runLayeredChunkCapture(input: {
     useLayeredComposite: true,
     usePageSideCompositing: false,
     hasHdrContent: false,
-    needsAlpha: false,
+    needsAlpha: encode.needsAlpha,
   }) as HdrLayeredCapturePlan;
   return observeRenderStage(
     new RenderObservabilityRecorder({ pipelineStartMs: input.pipelineStartMs, log }),

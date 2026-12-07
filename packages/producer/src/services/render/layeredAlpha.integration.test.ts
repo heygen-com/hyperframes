@@ -1,5 +1,5 @@
 // A transparent export with a shader transition keeps its transparency before, during and after the
-// transition. Needs Chrome + ffmpeg: integration lane.
+// transition, rendered in one pass and in chunks. Needs Chrome + ffmpeg: integration lane.
 
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
+import { runDistributedSimulatedRender } from "../../regression-harness-distributed.js";
 import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
@@ -52,8 +53,8 @@ const INDEX = `<!DOCTYPE html>
 </html>
 `;
 
-/** The alpha of one pixel in every frame of an encoded video, 0-255. */
-function alphaAt(videoPath: string, x: number, y: number): number[] {
+/** One pixel's RGBA in every frame of an encoded video, 0-255. */
+function pixelAt(videoPath: string, x: number, y: number): number[][] {
   const raw = spawnSync(
     FFMPEG,
     ["-v", "error", "-i", videoPath, "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
@@ -61,11 +62,12 @@ function alphaAt(videoPath: string, x: number, y: number): number[] {
   );
   if (raw.status !== 0) throw new Error(`decode failed: ${raw.stderr}`);
   const frameBytes = WIDTH * HEIGHT * 4;
-  const alphas: number[] = [];
+  const pixels: number[][] = [];
   for (let offset = 0; offset + frameBytes <= raw.stdout.length; offset += frameBytes) {
-    alphas.push(raw.stdout[offset + (y * WIDTH + x) * 4 + 3]!);
+    const at = offset + (y * WIDTH + x) * 4;
+    pixels.push([...raw.stdout.subarray(at, at + 4)]);
   }
-  return alphas;
+  return pixels;
 }
 
 let root: string;
@@ -73,22 +75,26 @@ let root: string;
 describe.skipIf(NO_FFMPEG)("transparent export with a shader transition", () => {
   let corner: number[];
   let box: number[];
+  let boxPixels: number[][];
+  let chunkedPixels: number[][];
+  let chunkedCorner: number[];
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "hf-layered-alpha-"));
-    mkdirSync(join(root, "assets"), { recursive: true });
+    const film = join(root, "film");
+    mkdirSync(join(film, "assets"), { recursive: true });
     copyFileSync(
       resolve(import.meta.dirname, "../../../../core/node_modules/gsap/dist/gsap.min.js"),
-      join(root, "assets/gsap.min.js"),
+      join(film, "assets/gsap.min.js"),
     );
     copyFileSync(
       resolve(
         import.meta.dirname,
         "../../../tests/page-side-shader-compositor-render-compat/src/vendor/hyper-shader.global.js",
       ),
-      join(root, "assets/hyper-shader.global.js"),
+      join(film, "assets/hyper-shader.global.js"),
     );
-    writeFileSync(join(root, "index.html"), INDEX);
+    writeFileSync(join(film, "index.html"), INDEX);
     const job = createRenderJob({
       fps: FPS,
       quality: "draft",
@@ -98,10 +104,24 @@ describe.skipIf(NO_FFMPEG)("transparent export with a shader transition", () => 
       producerConfig: resolveConfig({ browserGpuMode: "software" }),
     });
     const output = join(root, "out.mov");
-    await executeRenderJob(job, root, output);
-    corner = alphaAt(output, 2, 2);
-    box = alphaAt(output, 80, 45);
-  }, 180_000);
+    await executeRenderJob(job, film, output);
+    corner = pixelAt(output, 2, 2).map((p) => p[3]!);
+    boxPixels = pixelAt(output, 80, 45);
+    box = boxPixels.map((p) => p[3]!);
+    // 10-frame chunks: the transition (frames 9-21) starts and ends in different chunks.
+    const chunked = join(root, "chunked.mov");
+    mkdirSync(join(root, "dist"));
+    await runDistributedSimulatedRender({
+      projectDir: film,
+      tempRoot: join(root, "dist"),
+      renderedOutputPath: chunked,
+      fps: FPS,
+      format: "mov",
+      chunkSize: 10,
+    });
+    chunkedCorner = pixelAt(chunked, 2, 2).map((p) => p[3]!);
+    chunkedPixels = pixelAt(chunked, 80, 45);
+  }, 300_000);
 
   afterAll(() => {
     if (root) rmSync(root, { recursive: true, force: true });
@@ -109,6 +129,16 @@ describe.skipIf(NO_FFMPEG)("transparent export with a shader transition", () => 
 
   it("renders every frame", () => {
     expect(corner).toHaveLength(FPS);
+  });
+
+  it("blends the transition in chunks as in one pass, alpha included", () => {
+    expect(chunkedPixels).toHaveLength(FPS);
+    expect(chunkedCorner).toEqual(corner);
+    chunkedPixels.forEach((pixel, frame) => {
+      pixel.forEach((value, c) =>
+        expect(Math.abs(value - boxPixels[frame]![c]!)).toBeLessThanOrEqual(6),
+      );
+    });
   });
 
   it.each([
