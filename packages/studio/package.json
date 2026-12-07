@@ -75,7 +75,8 @@
       },
       "./timeline-model": {
         "import": "./dist/timeline-model.js",
-        "types": "./dist/timeline-model.d.ts"
+        "types": "./dist/timeline-model.d.ts",
+        "default": "./dist/timeline-model.js"
       },
       "./keys": {
         "import": "./dist/keys.js",
