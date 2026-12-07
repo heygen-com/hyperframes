@@ -371,7 +371,11 @@ export async function cutoutStep(work: Work, id: string, file: string): Promise<
     (one) => one.id === id,
   );
   if (!p) throw new Refused(`${id} has not been fitted: run place for part ${k + 1} first.`);
-  await copyOwn(file, cutoutAt(work, p));
+  await copyOwn(
+    file,
+    cutoutAt(work, p),
+    `--file ${file} is missing, a link or shares its data with another file: give the cut-out as a plain file.`,
+  );
   const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
   try {
     out.placed.push(await madeLive(p, work));

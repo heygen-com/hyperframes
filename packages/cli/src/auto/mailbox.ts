@@ -2,11 +2,10 @@
 // round runs run() again from the start, answers known needs from their files, and ends with the needs it waits on.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { type Answer, answerOf, AskError, type Asker, type AskRequest } from "./ask.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
-import { writeOver } from "./output.js";
+import { folderIn, writeOver } from "./output.js";
 
 export type NeedKind = "ask" | "cutout" | "render";
 export const ANSWER_EVERY_MS = 200;
@@ -84,7 +83,7 @@ export class Mailbox {
       ...body,
       ...(within !== null ? { within_ms: within } : {}),
     };
-    await mkdir(join(this.dir, "needs"), { recursive: true });
+    folderIn(dirname(this.dir), join(this.dir, "needs"));
     await writeOver(join(this.dir, "needs", `${id}.json`), JSON.stringify(need));
     this.waiting.set(id, kind);
     if (!this.stays) return new Promise<JsonObject>(() => {});
@@ -118,7 +117,7 @@ export class Mailbox {
     const file = join(this.dir, "since", `${slug(job).slice(0, 40)}-${key}.txt`);
     if (existsSync(file)) return Number(readFileSync(file, "utf8"));
     const now = Date.now();
-    await mkdir(join(this.dir, "since"), { recursive: true });
+    folderIn(dirname(this.dir), join(this.dir, "since"));
     await writeOver(file, String(now));
     return now;
   }
