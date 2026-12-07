@@ -23,3 +23,14 @@ export function timelineElementsChanged(
     return !prior || !sameInEveryField(prior, element);
   });
 }
+
+export function keepUnchangedElements(
+  previous: TimelineElement[],
+  next: TimelineElement[],
+): TimelineElement[] {
+  const prior = new Map(previous.map((el) => [el.key ?? el.id, el]));
+  return next.map((el) => {
+    const before = prior.get(el.key ?? el.id);
+    return before && sameInEveryField(before, el) ? before : el;
+  });
+}

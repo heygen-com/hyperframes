@@ -1,9 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assemble, type AssembleChunkPaths, type AssembleResult } from "./assemble.js";
+import {
+  assemble,
+  assertAssembleMayStart,
+  type AssembleChunkPaths,
+  type AssembleResult,
+} from "./assemble.js";
 import { materializePlanV2Target } from "./planV2.js";
 import { renderChunk, type EffectiveChunkResult, type RenderChunkOptions } from "./renderChunk.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 /**
  * Direct v2 chunk-role entry point. Storage adapters may instead download the
@@ -21,7 +27,7 @@ export async function renderChunkV2(
     materializePlanV2Target(planV2Dir, { role: "chunk", chunkIndex }, materializedPlanDir);
     return await renderChunk(materializedPlanDir, chunkIndex, outputChunkPath, options);
   } finally {
-    rmSync(workRoot, { recursive: true, force: true });
+    removeWorkDir(workRoot);
   }
 }
 
@@ -35,6 +41,7 @@ export async function assembleV2(
   outputPath: string,
   options?: Parameters<typeof assemble>[4],
 ): Promise<AssembleResult> {
+  assertAssembleMayStart(options);
   const workRoot = mkdtempSync(join(tmpdir(), "hf-plan-v2-assembler-"));
   const materializedPlanDir = join(workRoot, "plan");
   try {
@@ -51,6 +58,6 @@ export async function assembleV2(
       options,
     );
   } finally {
-    rmSync(workRoot, { recursive: true, force: true });
+    removeWorkDir(workRoot);
   }
 }

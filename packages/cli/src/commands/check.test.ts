@@ -43,6 +43,9 @@ async function runViaCli(
 }
 import {
   findingFrameRequests,
+  MAX_CONTRAST_TIMES,
+  MAX_FINDING_FRAME_TIMES,
+  MAX_FINDING_INSPECTIONS,
   middleOfLongestRun,
   withFindingFrameFields,
 } from "../utils/checkFindingFrames.js";
@@ -2184,6 +2187,39 @@ describe("selectFindingFrames", () => {
     expect([unused(passing), unused(failing)]).toEqual([2, 1]);
     expect(failing.findings[0]).toEqual({ section: "contrast", index: 0, time: 60.5 });
     expect([passing.skipped, failing.skipped]).toEqual([1, 1]);
+  });
+
+  it("bounds frames and inspections however many texts and times the page returns", () => {
+    const findings = Array.from({ length: 61 }, (_, index) => ({
+      ...layoutFindingOf("clipped_text", "error", BOX, index),
+      selector: `#layout-${index}`,
+    }));
+    const candidates = [1, 1000].flatMap((texts) =>
+      Array.from({ length: 4000 }, (_, index) => ({
+        ...checkFindingOf("contrast_aa_failure", "error", BOX, 100 + (index % (4000 / texts))),
+        selector: `#text-${texts}-${index}`,
+      })),
+    );
+    const planWith = (contrast: CheckFinding[]) => {
+      const report = reportWithFindings({
+        layout: { ...reportWithFindings().layout, findings },
+        contrast: {
+          ...reportWithFindings().contrast,
+          findings: contrast as CheckReport["contrast"]["findings"],
+        },
+      });
+      const plan = selectFindingFrames(report, candidates);
+      return findingFrameRequests(report, plan, true, candidates);
+    };
+    const requests = planWith([]);
+
+    expect(requests).toHaveLength(MAX_FINDING_FRAME_TIMES + MAX_CONTRAST_TIMES);
+    const inspected = requests.flatMap((request) => request.inspect ?? []);
+    expect(inspected).toHaveLength(MAX_FINDING_INSPECTIONS);
+    expect(inspected).toContainEqual({ selector: "#layout-59" });
+    const asked = (all: typeof requests) =>
+      all.map(({ time, filename, inspect }) => ({ time, filename, inspect }));
+    expect(asked(planWith(candidates))).toEqual(asked(requests));
   });
 
   it("caps distinct times, keeping errors before warnings", () => {

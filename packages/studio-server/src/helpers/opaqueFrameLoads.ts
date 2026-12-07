@@ -97,6 +97,21 @@ async function underToken(res: Response, headers: Headers, projectId: string, to
   return new Response(html, { status: res.status, headers });
 }
 
+export function relativeTokenPath(url: URL, token: string): string {
+  const rest = url.pathname.split("/").slice(4);
+  if (rest.length === 0) return `preview/~${token}${url.search}`;
+  return `${"../".repeat(rest.length - 1)}~${token}/${rest.join("/")}${url.search}`;
+}
+
+function relativePlainPath(segments: readonly string[], search: string): string {
+  const rest = segments.slice(5);
+  if (rest.length === 0) return `../preview${search}`;
+  return `${"../".repeat(rest.length)}${rest.join("/")}${search}`;
+}
+
+const tabOutlivedItsToken = (c: Context) =>
+  c.req.method === "GET" && c.req.header("sec-fetch-site") === "none";
+
 const frameTokenLoads = new WeakSet<Request>();
 
 export const loadedThroughFrameToken = (request: Request) => frameTokenLoads.has(request);
@@ -114,7 +129,12 @@ export function serveTokenPreviewPaths(
     const token = TOKEN_SEGMENT.exec(segments[4] ?? "")?.[1];
     if (!token) return next();
     const projectId = await resolveProjectId(c.req.param("id") ?? "");
-    if (!projectId || !tokens.matches(projectId, token)) return c.text("not found", 404);
+    if (!projectId || !tokens.matches(projectId, token)) {
+      if (!tabOutlivedItsToken(c)) return c.text("not found", 404);
+      c.header("Vary", "Sec-Fetch-Site");
+      c.header("Cache-Control", "no-store");
+      return c.redirect(relativePlainPath(segments, url.search), 302);
+    }
     segments.splice(4, 1);
     url.pathname = segments.join("/");
     if (answersProxyPreflight(c, url))

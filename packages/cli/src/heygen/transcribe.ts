@@ -8,14 +8,9 @@ import type { TranscriptionCreateRequest } from "../cloud/_gen/types.js";
 import { ffmpegInput, projectOf, runFfmpeg } from "../measure/media.js";
 import { idempotencyKey, runJob, type JobRoute } from "./v3.js";
 
-const ROUTE: JobRoute = {
+const ROUTE: JobRoute<TranscriptionCreateRequest> = {
   path: "/v3/audio/transcriptions",
-  start: (c, body, key, signal) =>
-    c.createTranscription({
-      body: body as TranscriptionCreateRequest,
-      idempotencyKey: key,
-      signal,
-    }),
+  start: (c, body, key, signal) => c.createTranscription({ body, idempotencyKey: key, signal }),
   status: (c, id, signal) => c.getTranscription({ transcription_id: id, signal }),
 };
 const MODEL = "scribe-v2";
@@ -87,7 +82,8 @@ export async function transcribeWithHeygen(
       idempotencyKey(ROUTE.path, [audio, String(diarize)]),
       {
         log: {
-          projectDir: projectOf(dirname(transcriptPath)) ?? process.cwd(),
+          projectDir:
+            projectOf(process.cwd()) ?? projectOf(dirname(transcriptPath)) ?? process.cwd(),
           what: `transcribe ${inputPath}`,
         },
         timeoutMs: 10 * 60_000,

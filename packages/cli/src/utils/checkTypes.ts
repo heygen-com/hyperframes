@@ -207,7 +207,7 @@ export interface TextOverVideoCandidate extends CheckAnchor {
 
 /** `candidates`: text-over-video samples examined. `faces`: distinct video frames a face was found in. */
 export type FaceCheck =
-  | { ran: true; candidates: number; faces: number; unreadVideos?: number }
+  | { ran: true; candidates: number; faces: number; unreadVideos?: number; unreadTimes?: number }
   | { ran: false; reason: string };
 
 /** One rotatable element's geometry at a single seeked sample, produced by

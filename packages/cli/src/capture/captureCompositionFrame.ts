@@ -272,9 +272,8 @@ async function waitForCompositionSettle(
   await waitForLateSubresources(page, options.lateSubresourceTimeoutMs ?? CAPTURE_SETTLE_MS);
   const { resolveConfig, waitForImagesReady } = await import("@hyperframes/engine");
   const imageTimeoutMs = resolveConfig().playerReadyTimeout;
-  await waitForImagesReady(page, imageTimeoutMs, (sources) =>
-    console.warn(unloadedImagesWarning(imageTimeoutMs, sources)),
-  );
+  const warn = (sources: string) => console.warn(unloadedImagesWarning(imageTimeoutMs, sources));
+  await waitForImagesReady(page, imageTimeoutMs, warn, (sources) => warn(sources.join(", ")));
   return runtimeReady;
 }
 

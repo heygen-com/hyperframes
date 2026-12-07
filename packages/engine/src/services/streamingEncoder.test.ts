@@ -290,6 +290,18 @@ describe("buildStreamingArgs", () => {
     });
   });
 
+  it.each([
+    ["alpha", "yuva420p", SDR_RGB_TO_TAGGED_BT709_FILTER],
+    ["opaque", "yuv420p", SDR_CAPTURE_TO_BT709_FILTER],
+  ])("tags %s WebM BT.709 and converts its frames to it", (_name, pixelFormat, filter) => {
+    const args = buildStreamingArgs({ ...baseVp9, pixelFormat }, "/tmp/out.webm");
+
+    expect(args[args.indexOf("-vf") + 1]).toBe(filter);
+    for (const flag of ["-colorspace:v", "-color_primaries:v", "-color_trc:v"])
+      expect(args[args.indexOf(flag) + 1]).toBe("bt709");
+    expect(args[args.indexOf("-color_range") + 1]).toBe("tv");
+  });
+
   describe("fps rational forwarding", () => {
     // Regression for the fps fraction-syntax feature: both `-framerate`
     // (input timestamping) and `-r` (output framerate) must carry the
@@ -667,6 +679,29 @@ describe("spawnStreamingEncoder lifecycle and cleanup", () => {
     vi.doUnmock("child_process");
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
+  });
+
+  it("starts once the ffmpeg executable stops being locked (Windows spawn EBUSY)", async () => {
+    const { spawn: unlockedSpawn, calls } = createSpawnSpy();
+    let attempts = 0;
+    const spawn = (command: string, args: readonly string[]): FakeProc => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error("spawn EBUSY"), { code: "EBUSY", syscall: "spawn" });
+      }
+      return unlockedSpawn(command, args);
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+
+    const { spawnStreamingEncoder } = await import("./streamingEncoder.js");
+    const dir = mkdtempSync(join(tmpdir(), "se-locked-"));
+    await spawnStreamingEncoder(join(dir, "out.mp4"), baseOptions);
+
+    expect(attempts).toBe(2);
+    expect(calls).toHaveLength(1);
+    vi.restoreAllMocks();
   });
 
   it("returns a success result when ffmpeg exits cleanly after close()", async () => {
