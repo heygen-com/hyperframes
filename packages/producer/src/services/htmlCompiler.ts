@@ -863,7 +863,7 @@ async function resolveMediaDuration(
   // (query-string redacted via `redactTelemetryString` so pre-signed URL
   // signatures never reach telemetry) makes the next occurrence diagnosable
   // directly from the render error. Fail-fast semantics are preserved. A local
-  // src redacts to `[path]`, so `mediaSrc` keeps it for the CLI to print.
+  // src redacts to `[path]`, so `mediaSrc` gives the CLI the project-relative file.
   const withSrcContext = (error: unknown): Error => {
     // A NotMediaPayloadError already carries its own attribution AND the
     // routing metadata downstream keys on — `.code = "NOT_MEDIA_PAYLOAD"`,
@@ -876,7 +876,9 @@ async function resolveMediaDuration(
     const safeSrc = redactTelemetryString(src);
     const wrapped = new Error(`${originalMessage} [src=${safeSrc}]`);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
-    return isHttpUrl(src) ? wrapped : Object.assign(wrapped, { mediaSrc: src });
+    return isHttpUrl(src) || isHttpUrl(filePath)
+      ? wrapped
+      : Object.assign(wrapped, { mediaSrc: relative(projectDir, filePath).split(sep).join("/") });
   };
 
   const probe = () =>
