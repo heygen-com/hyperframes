@@ -23,7 +23,6 @@ interface PlanReferenceInput {
   cfg: EngineConfig;
   options: CaptureOptions;
   log: ProducerLogger;
-  /** Reads more from the ready page; its failure is logged and leaves the background read. */
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
