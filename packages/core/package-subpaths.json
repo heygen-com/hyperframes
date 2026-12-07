@@ -86,6 +86,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./load-limit": {
+      "source": "./src/loadLimit.ts",
+      "runtime": "./dist/loadLimit.js",
+      "types": "./dist/loadLimit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./preview-proof": {
       "source": "./src/previewProof.ts",
       "runtime": "./dist/previewProof.js",
