@@ -9,6 +9,42 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.18"
+  description="Released - 2026-12-07"
+  tags={["Release", "Sdk", "Skills", "Parsers"]}
+>
+Captions can now follow their clip through trims, speed changes and cuts. The skills launcher now starts HyperFrames 0.10.17 or newer, and the published packages also load under Jest. Editing a composition through the SDK no longer loads the code parsers.
+
+## Features
+
+- **Studio:** Captions can follow their clip through trims, speed and cuts ([f1c6312d0b](https://github.com/heygen-com/hyperframes/commit/f1c6312d0b647f94426a70f409bcb6e103ece2a9), [#9560](https://github.com/heygen-com/hyperframes/pull/9560)).
+
+## Fixes
+
+- **SDK:** Editing a composition no longer loads the JavaScript code parsers ([860c4a7f43](https://github.com/heygen-com/hyperframes/commit/860c4a7f4381140356c2e79f841735d61276bed7), [#9556](https://github.com/heygen-com/hyperframes/pull/9556)).
+- **Skills:** The launcher starts no HyperFrames CLI older than 0.10.17 ([7ffe83dfea](https://github.com/heygen-com/hyperframes/commit/7ffe83dfea4cbb9f4444af6cf73f6d3737c16ef4), [#9570](https://github.com/heygen-com/hyperframes/pull/9570)).
+- **Parsers:** A tween's GSAP id is kept as config, never edited as an animated property ([bf12d7b615](https://github.com/heygen-com/hyperframes/commit/bf12d7b615f006ae47f0c8d8b3454b0e2b3759e0), [#9561](https://github.com/heygen-com/hyperframes/pull/9561)).
+- **Studio:** A link to another project opens even while the open preview is still settling ([1f22886db2](https://github.com/heygen-com/hyperframes/commit/1f22886db23f919e695eb2f0f01088db507491b0), [#9568](https://github.com/heygen-com/hyperframes/pull/9568)).
+- **SDK:** Element snapshots report the duration of clips timed with data-duration ([2f6cc98484](https://github.com/heygen-com/hyperframes/commit/2f6cc98484b069a56806129ce87a2dffb7678cda), [#9559](https://github.com/heygen-com/hyperframes/pull/9559)).
+- **Share:** Omit nonportable filenames from project snapshots ([5e85812bd5](https://github.com/heygen-com/hyperframes/commit/5e85812bd52519ecf37e15dbfb9ece07e40571ce), [#9552](https://github.com/heygen-com/hyperframes/pull/9552)).
+- **Packages:** Published ESM entries also resolve for require-condition resolvers like Jest ([de6106281c](https://github.com/heygen-com/hyperframes/commit/de6106281cf321e964b1cdd3c16a60118f7adfae), [#9555](https://github.com/heygen-com/hyperframes/pull/9555)).
+
+## Performance
+
+- **Studio:** The Desktop pill's aurora ring waits out a preview drag ([61e16006b8](https://github.com/heygen-com/hyperframes/commit/61e16006b838e2a16b19eb0c562b7de5f0bc7282), [#9566](https://github.com/heygen-com/hyperframes/pull/9566)).
+- **Core:** Stream spectral frames in audioAnalysis to cut peak memory by 4-6x ([04e81572ac](https://github.com/heygen-com/hyperframes/commit/04e81572accb6a11736c35d8c4aa2842a8e14338), [#9403](https://github.com/heygen-com/hyperframes/pull/9403)).
+
+## Internal
+
+- **Release:** The changelog draft ignores a local tag that never reached main ([c328763ae0](https://github.com/heygen-com/hyperframes/commit/c328763ae0f2a1eac694273d1e92cd7d3062bbe6), [#9549](https://github.com/heygen-com/hyperframes/pull/9549)).
+- **Studio:** Keep layout and style recalcs in drag-miss evidence ([70fa17694a](https://github.com/heygen-com/hyperframes/commit/70fa17694a0c3041619b34f5faf8dcdc5180e79d), [#9563](https://github.com/heygen-com/hyperframes/pull/9563)).
+- **Media Use:** Read-only track tests pass under any umask ([0d8acad9de](https://github.com/heygen-com/hyperframes/commit/0d8acad9de0d859da125002d7781ea0300b83f9e), [#9548](https://github.com/heygen-com/hyperframes/pull/9548)).
+- **Studio:** A missed drag's evidence names whose script work filled the frame ([8530657703](https://github.com/heygen-com/hyperframes/commit/85306577033169a4c0ca60f2de11e4174915107e), [#9545](https://github.com/heygen-com/hyperframes/pull/9545)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.17...v0.10.18).
+</Update>
+
+<Update
   label="HyperFrames v0.10.17"
   description="Released - 2026-12-06"
   tags={["Release", "Registry", "Studio", "Engine"]}
