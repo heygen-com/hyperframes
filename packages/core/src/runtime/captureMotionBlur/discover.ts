@@ -62,7 +62,13 @@ function optedOut(el: Element, scene: Element): boolean {
   return false;
 }
 
-const optedIn = (el: Element): boolean => el.getAttribute("data-motion-blur") === "on";
+export function ownsMotionBlurAttributes(el: Element, root: Element): boolean {
+  const owner = el.closest("[data-composition-id]");
+  return root.hasAttribute("data-composition-id") ? owner === root : owner === null;
+}
+
+const optedIn = (el: Element, scene: Element): boolean =>
+  el.getAttribute("data-motion-blur") === "on" && ownsMotionBlurAttributes(el, scene);
 
 function in3d(el: Element, scene: Element): boolean {
   for (let n: Element | null = el; n && n !== scene; n = n.parentElement) {
@@ -221,7 +227,7 @@ export function discoverMovers({
       const shift = edgeShift(baseRects[j], rects[j]);
       if (shift <= 0) return false;
       const el = all[j];
-      return shift / framesPerStep >= MIN_SPEED || (el ? optedIn(el) : false);
+      return shift / framesPerStep >= MIN_SPEED || (el ? optedIn(el, scene) : false);
     });
     const before = rectsAtStyle(
       away.map((j) => all[j] as HTMLElement),
@@ -236,7 +242,7 @@ export function discoverMovers({
       const shift = edgeShift(prev[j], box);
       if (shift <= 0) return;
       const speed = shift / framesPerStep;
-      const isOptedIn = optedIn(el);
+      const isOptedIn = optedIn(el, scene);
       if (speed < MIN_SPEED && !isOptedIn) return;
       if (speed >= MIN_SPEED) {
         if (!fast.has(el)) measure(el);

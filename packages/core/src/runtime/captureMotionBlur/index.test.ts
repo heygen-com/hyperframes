@@ -2,6 +2,7 @@ import gsap from "gsap";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGsapAdapter, muteDiscreteCallbacks } from "../adapters/gsap";
 import type { RuntimeTimelineLike } from "../types";
+import { resolveMoverOverrides } from "./frames";
 import {
   type CaptureMotionBlurHost,
   captureMotionBlurBusy,
@@ -2401,5 +2402,54 @@ describe("shutter phase on the root", () => {
     });
     expect(Math.min(...reads)).toBeCloseTo(0.5 - 1 / 120, 8);
     expect(Math.max(...reads)).toBeCloseTo(0.5 + 1 / 120, 8);
+  });
+});
+
+describe("nested sub-composition isolation", () => {
+  it("does not activate motion blur when only a nested sub-composition or its child has data-motion-blur='on'", () => {
+    installHtmlInCanvas();
+    const root = makeRoot({});
+    const sub = document.createElement("div");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur", "on");
+    const child = document.createElement("div");
+    child.setAttribute("data-motion-blur", "on");
+    sub.append(child);
+    root.append(sub);
+
+    const h = host(root);
+    initCaptureMotionBlur(h);
+    expect(win.__hfMotionBlur).toBeUndefined();
+  });
+
+  it("ignores shutter and samples overrides on elements owned by a nested sub-composition", () => {
+    const root = makeRoot({ "data-motion-blur": "on" });
+    const sub = document.createElement("div");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur-shutter", "720");
+    sub.setAttribute("data-motion-blur-samples", "64");
+    const subChild = document.createElement("div");
+    subChild.setAttribute("data-motion-blur-shutter", "120");
+    subChild.setAttribute("data-motion-blur-samples", "8");
+    const rootChild = document.createElement("div");
+    rootChild.setAttribute("data-motion-blur-shutter", "120");
+    rootChild.setAttribute("data-motion-blur-samples", "8");
+    sub.append(subChild);
+    root.append(sub, rootChild);
+
+    const overrides = resolveMoverOverrides(
+      [sub, subChild, rootChild],
+      { shutterDeg: 240, phaseDeg: null, samples: 32 },
+      30,
+      undefined,
+      root,
+    );
+
+    expect(overrides[0]?.shutterSeconds).toBeCloseTo(240 / 360 / 30, 8);
+    expect(overrides[0]?.taps).toBe(32);
+    expect(overrides[1]?.shutterSeconds).toBeCloseTo(240 / 360 / 30, 8);
+    expect(overrides[1]?.taps).toBe(32);
+    expect(overrides[2]?.shutterSeconds).toBeCloseTo(120 / 360 / 30, 8);
+    expect(overrides[2]?.taps).toBe(8);
   });
 });

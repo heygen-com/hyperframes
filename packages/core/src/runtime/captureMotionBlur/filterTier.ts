@@ -232,6 +232,7 @@ export function createFilterTier(
           config,
           host.fps,
           engineMode ? COPIES : previewCopies,
+          root,
         ),
         frameW: width,
         scene: root,

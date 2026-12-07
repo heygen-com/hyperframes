@@ -41,6 +41,8 @@ When an element inside the composition is selected, a **This element** section l
 
 Per-element attributes apply to page blur (`data-motion-blur*`); engine sub-frame blur (`motionBlur` in capture) stays whole-frame.
 
+`data-motion-blur="on"`, `data-motion-blur-shutter`, and `data-motion-blur-samples` are read from the moving element itself—setting them on a static wrapper has no effect on a moving child. Setting an element's shutter to `0` (or a negative value, which clamps to `0`) renders that element sharp even when `data-motion-blur="on"` is set.
+
 ## What it blurs
 
 Elements that move quickly in 2D: position, scale and rotation changes from GSAP, CSS animations and transitions, and the Web Animations API. Slow movers and static content are left sharp. A mover's glow and shadow travel with it, and the background behind it stays where it is.

@@ -356,7 +356,7 @@ describe("discoverMovers", () => {
   });
 
   it("skips an opted-in child inside an opted-out ancestor and preserves outermost-wins", () => {
-    const { scene, fast, fastChild, off, seek } = setup();
+    const { scene, fastChild, off, seek } = setup();
     fastChild.setAttribute("data-motion-blur", "on");
     const offChild = element(off, "off-child");
     offChild.setAttribute("data-motion-blur", "on");
@@ -374,5 +374,54 @@ describe("discoverMovers", () => {
       seek: seekWithOffChild,
     });
     expect(movers).toEqual([fastChild]);
+  });
+
+  it("ignores data-motion-blur='on' on a nested sub-composition root so fast children still blur", () => {
+    const scene = document.createElement("div");
+    scene.setAttribute("data-composition-id", "root");
+    scene.setAttribute("data-motion-blur", "on");
+
+    const sub = element(scene, "sub");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur", "on");
+
+    const card = element(sub, "card");
+    const seek = (t: number): void => {
+      sub.style.transform = `translateX(${15 * t}px)`;
+      card.style.transform = `translateX(${300 * t}px)`;
+    };
+    seek(0);
+
+    const { movers } = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: true,
+      seek,
+    });
+    expect(movers).toEqual([card]);
+  });
+
+  it("returns no movers when rootEnabled is false and only a nested sub-composition opted in", () => {
+    const scene = document.createElement("div");
+    scene.setAttribute("data-composition-id", "root");
+
+    const sub = element(scene, "sub");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur", "on");
+
+    const seek = (t: number): void => {
+      sub.style.transform = `translateX(${300 * t}px)`;
+    };
+    seek(0);
+
+    const { movers } = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: false,
+      seek,
+    });
+    expect(movers).toEqual([]);
   });
 });

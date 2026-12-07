@@ -1,6 +1,7 @@
 /** Where each mover is across the shutter: its pose read at several times, then tapped. */
 
 import type { MoverFrame } from "./composite";
+import { ownsMotionBlurAttributes } from "./discover";
 import { resolveMoverSettings, type MotionBlurSettings } from "../../motionBlurSettings";
 import {
   type Affine,
@@ -162,9 +163,17 @@ export function resolveMoverOverrides(
   config: Pick<MotionBlurSettings, "shutterDeg" | "phaseDeg" | "samples">,
   fps: number,
   fixedTaps?: number | null,
+  scene?: Element,
 ): MoverOverride[] {
   return movers.map((el) => {
-    const resolved = resolveMoverSettings((name) => el.getAttribute(name), config);
+    const resolved =
+      scene && !ownsMotionBlurAttributes(el, scene)
+        ? {
+            shutterDeg: config.shutterDeg,
+            phaseDeg: config.phaseDeg,
+            samples: config.samples,
+          }
+        : resolveMoverSettings((name) => el.getAttribute(name), config);
     return {
       ...shutterTimes(resolved.shutterDeg, resolved.phaseDeg, fps),
       taps: fixedTaps !== undefined ? fixedTaps : resolved.samples,

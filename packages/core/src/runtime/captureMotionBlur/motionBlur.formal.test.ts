@@ -7,8 +7,8 @@ import {
   readElementMotionBlurSettings,
   resolveMoverSettings,
 } from "../../motionBlurSettings";
-import { discoverMovers } from "./discover";
-import { readMoverFrames, shutterTimes } from "./frames";
+import { discoverMovers, ownsMotionBlurAttributes } from "./discover";
+import { readMoverFrames, resolveMoverOverrides, shutterTimes } from "./frames";
 import { createPoseReader } from "./pose";
 
 function makeBox(parent: Element, id: string): HTMLElement {
@@ -213,5 +213,56 @@ describe("formal verification: motion blur contracts and state invariants", () =
     expect(res.els).toEqual([b]);
     expect(res.frames[0]?.taps).toHaveLength(16);
     expect(seekCount).toBe(5);
+  });
+
+  it("verifies nested sub-composition ownership and override isolation across composition depths", () => {
+    const config = { shutterDeg: 240, phaseDeg: null, samples: 32 };
+
+    for (const rootHasId of [true, false]) {
+      const root = document.createElement("div");
+      if (rootHasId) root.setAttribute("data-composition-id", "root");
+
+      const rootChild = document.createElement("div");
+      rootChild.setAttribute("data-motion-blur-shutter", "120");
+      rootChild.setAttribute("data-motion-blur-samples", "8");
+
+      const sub1 = document.createElement("div");
+      sub1.setAttribute("data-composition-id", "sub-1");
+      sub1.setAttribute("data-motion-blur-shutter", "720");
+      sub1.setAttribute("data-motion-blur-samples", "64");
+
+      const sub1Child = document.createElement("div");
+      sub1Child.setAttribute("data-motion-blur-shutter", "90");
+      sub1Child.setAttribute("data-motion-blur-samples", "4");
+
+      const sub2 = document.createElement("div");
+      sub2.setAttribute("data-composition-id", "sub-2");
+      sub2.setAttribute("data-motion-blur-shutter", "60");
+      sub2.setAttribute("data-motion-blur-samples", "2");
+
+      sub1.append(sub1Child, sub2);
+      root.append(rootChild, sub1);
+
+      expect(ownsMotionBlurAttributes(root, root)).toBe(true);
+      expect(ownsMotionBlurAttributes(rootChild, root)).toBe(true);
+      expect(ownsMotionBlurAttributes(sub1, root)).toBe(false);
+      expect(ownsMotionBlurAttributes(sub1Child, root)).toBe(false);
+      expect(ownsMotionBlurAttributes(sub2, root)).toBe(false);
+
+      const overrides = resolveMoverOverrides(
+        [rootChild, sub1, sub1Child, sub2],
+        config,
+        30,
+        undefined,
+        root,
+      );
+
+      expect(overrides[0]?.shutterSeconds).toBeCloseTo(120 / 360 / 30, 8);
+      expect(overrides[0]?.taps).toBe(8);
+      for (const nested of overrides.slice(1)) {
+        expect(nested.shutterSeconds).toBeCloseTo(240 / 360 / 30, 8);
+        expect(nested.taps).toBe(32);
+      }
+    }
   });
 });
