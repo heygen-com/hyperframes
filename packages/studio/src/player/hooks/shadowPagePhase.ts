@@ -31,12 +31,9 @@ const givenAddress = (iframe: HTMLIFrameElement | null) =>
 const frameAddedAt = new WeakMap<HTMLIFrameElement, number>();
 export const noteFrameAdded = (iframe: HTMLIFrameElement) => frameAddedAt.set(iframe, Date.now());
 
-/** Whether the host's server has not yet answered the page request of a frame Studio cannot read into: `src` is
- * the frame's address, `since` when Studio added the frame. */
-export type PreviewPageAwaited = (src: string, since: number) => boolean;
+export type PreviewPageAwaited = (frameSrc: string, frameAddedAt: number) => boolean;
 let pageAwaited: PreviewPageAwaited | null = null;
 
-/** Lets the host answer that question; returns the undo. */
 export function setPreviewPageAwaited(probe: PreviewPageAwaited): () => void {
   pageAwaited = probe;
   return () => {
@@ -44,8 +41,8 @@ export function setPreviewPageAwaited(probe: PreviewPageAwaited): () => void {
   };
 }
 
-/** A frame still waiting for the server's answer, short of the server's own page deadline plus `graceMs`: one Studio
- * can read holds the blank document it began with; for one it cannot, the host says (no host: never). */
+/** A frame still waiting for the server's answer, short of the server's own page deadline plus `graceMs`: a readable
+ * one still holds its first blank document; for one Studio cannot read into, the host says (no host: never). */
 export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number): boolean {
   if (!iframe || !givenAddress(iframe)) return false;
   const since = frameAddedAt.get(iframe);
