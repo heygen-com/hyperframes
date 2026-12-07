@@ -1,4 +1,4 @@
-import { heygenSearch } from "./heygen-search.mjs";
+import { heygenSounds } from "./heygen-search.mjs";
 import { OpenverseUnavailableError, searchOpenverseSfx } from "./openverse.mjs";
 import { terminalText } from "./terminal-text.mjs";
 
@@ -22,7 +22,7 @@ export function scoreMatch(score) {
 
 export const heygenSfxProvider = {
   async search(intent) {
-    const results = heygenSearch("audio sounds list", intent, {
+    const results = await heygenSounds(intent, {
       type: "sound_effects",
       minScore: SFX_MIN_SCORE,
       onEmpty: () =>
