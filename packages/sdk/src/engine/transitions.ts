@@ -22,6 +22,10 @@ const PRESETS: Record<TransitionPreset, Record<string, number | string>> = {
   "cinematic-zoom": { scale: 1.25 },
 };
 
+/** A filter that changes nothing, set where a filter preset's half begins on a clip with no filter of its own: GSAP
+ * reads no filter as zero, so the half would otherwise pass through black. */
+const NEUTRAL_FILTER = `__raw:(_, el) => { const own = gsap.getProperty(el, "filter"); return typeof own === "string" && own !== "" && own !== "none" ? own : "brightness(1)"; }`;
+
 export const TRANSITION_PRESETS = Object.keys(PRESETS) as TransitionPreset[];
 
 const SEAM_TOLERANCE_S = 1 / 60;
@@ -77,21 +81,37 @@ export function scriptWithTransition(
 ): string {
   const label = transitionLabel(ends.from, ends.to, preset);
   const half = seam.length / 2;
-  // `to` and `from` start and end on the clip's own look, so the clip keeps it away from the seam.
-  const tween = (targetSelector: string, method: "to" | "from", position: number) => ({
-    targetSelector,
-    method,
-    position,
-    duration: half,
-    properties: PRESETS[preset],
-    // A `from` would read its end values when the script is built, before earlier tweens set the clip's look.
-    extras: {
-      id: `__raw:${JSON.stringify(label)}`,
-      ...(method === "from" && { immediateRender: "__raw:false" }),
+  // `to` and `from` start and end on the clip's own look, so the clip keeps it away from the seam; the incoming `from`
+  // waits for its half, so it reads a look earlier tweens set.
+  const id = `__raw:${JSON.stringify(label)}`;
+  const neutral = "filter" in PRESETS[preset];
+  const steps = (targetSelector: string, method: "to" | "from", position: number) => [
+    ...(neutral
+      ? [
+          {
+            targetSelector,
+            method: "set" as const,
+            position,
+            properties: { filter: NEUTRAL_FILTER },
+            extras: { id },
+          },
+        ]
+      : []),
+    {
+      targetSelector,
+      method,
+      position,
+      duration: half,
+      properties: PRESETS[preset],
+      extras: { id, ...(method === "from" && { immediateRender: "__raw:false" }) },
     },
-  });
+  ];
   let next = scriptWithoutTransition(script, ends.from, ends.to);
   next = addLabelToScript(next, label, seam.at);
-  next = addAnimationToScript(next, tween(ends.fromSelector, "to", seam.at - half)).script;
-  return addAnimationToScript(next, tween(ends.toSelector, "from", seam.at)).script;
+  for (const step of [
+    ...steps(ends.fromSelector, "to", seam.at - half),
+    ...steps(ends.toSelector, "from", seam.at),
+  ])
+    next = addAnimationToScript(next, step).script;
+  return next;
 }

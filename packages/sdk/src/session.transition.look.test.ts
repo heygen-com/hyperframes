@@ -40,18 +40,41 @@ const SET_HTML = `
   <div data-hf-id="hf-a" style="${LOOK}" data-start="0" data-duration="3" data-track-index="0"></div>
   <div data-hf-id="hf-b" data-start="3" data-duration="4" data-track-index="0"></div>
   <script>var tl = gsap.timeline({ paused: true });
-tl.set('[data-hf-id="hf-b"]', { opacity: 0.6, filter: "grayscale(1)" }, 0);
+tl.set('[data-hf-id="hf-b"]', { opacity: 0.6, filter: "grayscale(1)", scale: 0.8 }, 0);
 window.__timelines = { t: tl };</script>
 </div>`.trim();
 
+// Two clips with no look of their own, the common case.
+const PLAIN_HTML = `
+<div data-hf-id="hf-stage" data-hf-root data-width="540" data-height="960" data-duration="7">
+  <div data-hf-id="hf-a" data-start="0" data-duration="3" data-track-index="0"></div>
+  <div data-hf-id="hf-b" data-start="3" data-duration="4" data-track-index="0"></div>
+  <script>var tl = gsap.timeline({ paused: true });
+window.__timelines = { t: tl };</script>
+</div>`.trim();
+
+/** The brightness a filter applies, 1 when it names none. */
+const brightness = (filter: string) => Number(/brightness\(([\d.]+)\)/.exec(filter)?.[1] ?? 1);
+
 describe("a transition preset changes the clips only around the seam", () => {
+  it("flash-through-white brightens a clip with no filter of its own, never darkens it", async () => {
+    const comp = await openComposition(PLAIN_HTML);
+    comp.setTransition("hf-a", "hf-b", "flash-through-white");
+    // Inside each half, then well past the seam.
+    for (const { at, a, b } of looksAt(comp.serialize(), [2.7, 2.99, 3.01, 3.3, 5])) {
+      const filter = at < 3 ? a.filter : b.filter;
+      expect(brightness(filter), `${at}s: ${filter}`).toBeGreaterThanOrEqual(1);
+    }
+    comp.dispose();
+  });
+
   it.each(TRANSITION_PRESETS)(
     "%s keeps a look the timeline set on the incoming clip after the seam",
     async (preset) => {
       const comp = await openComposition(SET_HTML);
       comp.setTransition("hf-a", "hf-b", preset);
       const [after] = looksAt(comp.serialize(), [5]);
-      expect(after!.b).toEqual({ opacity: "0.6", filter: "grayscale(1)", scale: false });
+      expect(after!.b).toEqual({ opacity: "0.6", filter: "grayscale(1)", scale: true });
       comp.dispose();
     },
   );
