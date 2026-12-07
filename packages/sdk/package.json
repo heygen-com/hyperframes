@@ -96,6 +96,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
+    "gsap": "^3.15.0",
     "happy-dom": "^21.0.4",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"

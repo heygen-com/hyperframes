@@ -1707,12 +1707,18 @@ function changeGsapScript(
   return gsapScriptChange(script, next);
 }
 
-function transitionEnds(document: Document, from: HfId, to: HfId) {
+function transitionClips(document: Document, from: HfId, to: HfId) {
   const outgoing = resolveEditable(document, from);
   const incoming = resolveEditable(document, to);
   if (!outgoing || !incoming) return `Clip not found: "${outgoing ? to : from}".`;
-  const seam = seamBetween(outgoing, incoming);
-  return typeof seam === "string" ? seam : { outgoing, incoming, seam };
+  return { outgoing, incoming };
+}
+
+function transitionEnds(document: Document, from: HfId, to: HfId) {
+  const clips = transitionClips(document, from, to);
+  if (typeof clips === "string") return clips;
+  const seam = seamBetween(clips.outgoing, clips.incoming);
+  return typeof seam === "string" ? seam : { ...clips, seam };
 }
 
 function handleSetTransition(
@@ -1858,7 +1864,11 @@ export function validateOp(
     case "removeTransition": {
       if (!getGsapScript(parsed.document))
         return canErr("E_INVALID_ARGS", "No GSAP script block found in the composition.");
-      const ends = transitionEnds(parsed.document, op.from, op.to);
+      // A removal needs no live seam: a later setTiming may have pulled the clips apart.
+      const ends =
+        op.type === "setTransition"
+          ? transitionEnds(parsed.document, op.from, op.to)
+          : transitionClips(parsed.document, op.from, op.to);
       return typeof ends === "string" ? canErr("E_INVALID_ARGS", ends) : CAN_OK;
     }
     case "addElement": {

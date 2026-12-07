@@ -6,11 +6,13 @@ const HTML = `
   <video data-hf-id="hf-a" src="a.mp4" data-start="0" data-duration="3" data-track-index="0"></video>
   <video data-hf-id="hf-b" src="b.mp4" data-start="3" data-duration="4" data-track-index="0"></video>
   <video data-hf-id="hf-c" src="c.mp4" data-start="5" data-duration="2" data-track-index="1"></video>
+  <video data-hf-id="hf-d" src="d.mp4" data-start="3" data-duration="0.4" data-track-index="1"></video>
+  <video data-hf-id="hf-e" src="e.mp4" data-start="3.4" data-duration="2" data-track-index="1"></video>
   <script>var tl = gsap.timeline({ paused: true });
 window.__timelines = { t: tl };</script>
 </div>`.trim();
 
-const tweensIn = (html: string) => html.match(/tl\.fromTo\([^;]*;/g) ?? [];
+const tweensIn = (html: string) => html.match(/tl\.(?:to|from)\([^;]*;/g) ?? [];
 
 describe("transitions on a seam", () => {
   it("write Desktop's label and the preset's tweens around the seam", async () => {
@@ -22,10 +24,10 @@ describe("transitions on a seam", () => {
     const tweens = tweensIn(html);
     expect(tweens).toHaveLength(2);
     expect(tweens[0]).toMatch(
-      /hf-a.*opacity: 1.*opacity: 0.*duration: 0\.5.*hf:transition:hf-a:hf-b:fade-through.*2\.5\)/s,
+      /^tl\.to\(.*hf-a.*opacity: 0.*duration: 0\.5.*hf:transition:hf-a:hf-b:fade-through.*2\.5\)/s,
     );
     expect(tweens[1]).toMatch(
-      /hf-b.*opacity: 0.*opacity: 1.*duration: 0\.5.*hf:transition:hf-a:hf-b:fade-through.*3\)/s,
+      /^tl\.from\(.*hf-b.*opacity: 0.*duration: 0\.5.*hf:transition:hf-a:hf-b:fade-through.*3\)/s,
     );
     comp.dispose();
   });
@@ -48,6 +50,40 @@ describe("transitions on a seam", () => {
     expect(
       comp.can({ type: "setTransition", from: "hf-a", to: "hf-c", preset: "fade-through" }).ok,
     ).toBe(false);
+    comp.dispose();
+  });
+
+  it("refuse two clips on different tracks, even where they meet in time", async () => {
+    const comp = await openComposition(HTML);
+    const can = comp.can({
+      type: "setTransition",
+      from: "hf-a",
+      to: "hf-d",
+      preset: "fade-through",
+    });
+    expect(can.ok).toBe(false);
+    comp.dispose();
+  });
+
+  it("never run longer than half the shorter clip", async () => {
+    const comp = await openComposition(HTML);
+    comp.setTransition("hf-d", "hf-e", "fade-through");
+    // 0.4 s clip: a third is under the 0.3 s floor, and half of it, 0.2 s, caps that; each tween is half of it.
+    const tweens = tweensIn(comp.serialize());
+    expect(tweens[0]).toMatch(/duration: 0\.1\b.*3\.3\)/s);
+    expect(tweens[1]).toMatch(/duration: 0\.1\b.*3\.4\)/s);
+    comp.dispose();
+  });
+
+  it("can still come off after a retime pulled the clips apart", async () => {
+    const comp = await openComposition(HTML);
+    const before = comp.serialize();
+    comp.setTransition("hf-a", "hf-b", "fade-through");
+    comp.setTiming("hf-b", { start: 4 });
+    expect(comp.can({ type: "removeTransition", from: "hf-a", to: "hf-b" }).ok).toBe(true);
+    comp.removeTransition("hf-a", "hf-b");
+    comp.setTiming("hf-b", { start: 3 });
+    expect(comp.serialize()).toBe(before);
     comp.dispose();
   });
 });

@@ -90,7 +90,9 @@ setTransition(from: HfId, to: HfId, preset: TransitionPreset): void
 removeTransition(from: HfId, to: HfId): void
 ```
 
-Put a transition on the seam where `to` starts as `from` ends, or take it off. `setTransition` writes Studio's transition label, `hf:transition:<from>:<to>:<preset>`, at the seam. It also writes two GSAP tweens tagged with that label: the outgoing clip's half before the seam, and the incoming clip's half after it. The length is a third of the shorter clip, 0.3 s to 1 s. Setting a different preset replaces the old one. `can()` refuses clips that don't meet or a composition with no GSAP script. Presets: `fade-through`, `flash-through-white`, `transitions-blur`, `cinematic-zoom` (`TRANSITION_PRESETS`).
+Put a transition on the seam where `to` starts as `from` ends, or take it off. `setTransition` writes Studio's transition label, `hf:transition:<from>:<to>:<preset>`, at the seam. It also writes two GSAP tweens tagged with that label: the outgoing clip tweens to the preset's look in the half before the seam, and the incoming clip tweens from it in the half after, so each clip keeps its own look away from the seam. The length is a third of the shorter clip, 0.3 s to 1 s, and never more than half of it. Setting a different preset replaces the old one. `can()` refuses clips on different tracks, clips that don't meet, or a composition with no GSAP script; `removeTransition` only needs both clips to exist. Presets: `fade-through`, `flash-through-white`, `transitions-blur`, `cinematic-zoom` (`TRANSITION_PRESETS`).
+
+Not covered: a clip in the middle of a chain shows only one of its two transitions, because the runtime reads one transition label per clip. Replacing or removing finds only the four presets written here, not a transition written by hand or by the app's agent on the same seam. During its half, a filter preset replaces the clip's own `filter` rather than adding to it.
 
 ```typescript
 comp.setTransition("hf-intro", "hf-product", "fade-through");

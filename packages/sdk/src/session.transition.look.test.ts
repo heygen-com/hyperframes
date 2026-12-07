@@ -1,0 +1,51 @@
+// @vitest-environment happy-dom
+import { gsap } from "gsap";
+import { describe, expect, it } from "vitest";
+import { openComposition, TRANSITION_PRESETS } from "./index.js";
+
+const LOOK = "opacity: 0.6; filter: grayscale(1)";
+const HTML = `
+<div data-hf-id="hf-stage" data-hf-root data-width="540" data-height="960" data-duration="7">
+  <div data-hf-id="hf-a" style="${LOOK}" data-start="0" data-duration="3" data-track-index="0"></div>
+  <div data-hf-id="hf-b" style="${LOOK}" data-start="3" data-duration="4" data-track-index="0"></div>
+  <script>var tl = gsap.timeline({ paused: true });
+window.__timelines = { t: tl };</script>
+</div>`.trim();
+
+/** Runs the written script on a live copy of the page and reads each clip's look at `times`. */
+function looksAt(html: string, times: number[]) {
+  document.body.innerHTML = html;
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
+  const win = { __timelines: {} as Record<string, gsap.core.Timeline> };
+  new Function("gsap", "window", script)(gsap, win);
+  const timeline = win.__timelines.t!;
+  const look = (id: string) => {
+    const style = document.querySelector<HTMLElement>(`[data-hf-id="${id}"]`)!.style;
+    return {
+      opacity: style.opacity,
+      filter: style.filter,
+      scale: /scale\((?!1[,)])/.test(style.transform),
+    };
+  };
+  return times.map((at) => {
+    timeline.totalTime(at);
+    return { at, a: look("hf-a"), b: look("hf-b") };
+  });
+}
+
+describe("a transition preset changes the clips only around the seam", () => {
+  it.each(TRANSITION_PRESETS)(
+    "%s keeps each clip's own look before and after the seam",
+    async (preset) => {
+      const comp = await openComposition(HTML);
+      comp.setTransition("hf-a", "hf-b", preset);
+      const own = { opacity: "0.6", filter: "grayscale(1)", scale: false };
+      // 5 s, then back to 1.5 s: a seek in either direction lands on the clip's own look.
+      for (const { at, a, b } of looksAt(comp.serialize(), [1.5, 5, 1.5])) {
+        if (at < 3) expect(a, `outgoing at ${at}s`).toEqual(own);
+        else expect(b, `incoming at ${at}s`).toEqual(own);
+      }
+      comp.dispose();
+    },
+  );
+});
