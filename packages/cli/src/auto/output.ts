@@ -85,7 +85,7 @@ export const writeOver = async (file: string, text: string | Uint8Array): Promis
 export const copyOver = (from: string, file: string): Promise<void> =>
   makeFile(file, (fresh) => copyFile(from, fresh, constants.COPYFILE_EXCL));
 
-export const copyOwn = (from: string, file: string): Promise<void> => {
+export const copyOwn = async (from: string, file: string): Promise<void> => {
   if (!isOwnFile(from))
     throw new Refused(
       `${from} is missing, a link or shares its data with another file; Auto copies only its own files.`,
