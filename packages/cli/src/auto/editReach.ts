@@ -73,6 +73,15 @@ function readReach(page: string): Reach {
   }
 }
 
+const outsideComments = (html: string) =>
+  html
+    .split("<!--")
+    .map((part, k) => {
+      const end = part.indexOf("-->");
+      return k === 0 ? part : end < 0 ? "" : part.slice(end + 3);
+    })
+    .join(" ");
+
 /** The addresses off its own origin that a page writes, as the browser resolves them; read as text where the parser
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
@@ -80,7 +89,7 @@ export function pageAddresses(page: string): Set<string> {
     return reachOf(page).offsite;
   } catch {
     const out = emptyReach();
-    for (const one of textAddresses(page.replace(/<!--[\s\S]*?-->/g, ""))) offsiteInto(one, out);
+    for (const one of textAddresses(outsideComments(page))) offsiteInto(one, out);
     return out.offsite;
   }
 }
