@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/aws-lambda",
-  "version": "0.10.15",
+  "version": "0.10.17",
   "description": "AWS Lambda adapter for HyperFrames distributed rendering — handler, client-side SDK, and CDK construct.",
   "repository": {
     "type": "git",
@@ -47,19 +47,23 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./handler": {
         "import": "./dist/handler.js",
-        "types": "./dist/handler.d.ts"
+        "types": "./dist/handler.d.ts",
+        "default": "./dist/handler.js"
       },
       "./sdk": {
         "import": "./dist/sdk/index.js",
-        "types": "./dist/sdk/index.d.ts"
+        "types": "./dist/sdk/index.d.ts",
+        "default": "./dist/sdk/index.js"
       },
       "./cdk": {
         "import": "./dist/cdk/index.js",
-        "types": "./dist/cdk/index.d.ts"
+        "types": "./dist/cdk/index.d.ts",
+        "default": "./dist/cdk/index.js"
       }
     },
     "registry": "https://registry.npmjs.org/"

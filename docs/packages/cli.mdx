@@ -285,8 +285,11 @@ locked-down production renders, compile Tailwind to CSS and link the stylesheet.
 
 Every new project gets an `AGENTS.md` and an identical `CLAUDE.md`: they tell a
 coding agent what HyperFrames is and which commands preview, check, snapshot and
-render the video. After scaffolding, `init` checks and installs the core AI
-skills from the current GitHub source. See [`skills`](#skills).
+render the video. After scaffolding, `init` checks and installs any missing
+core AI skills from the current GitHub source. They install globally, into
+`~/.claude/skills` and `~/.agents/skills`, so every project on the machine uses
+them, even one with its own `hyperframes` dependency; pass `--skip-skills` to
+leave them alone. See [`skills`](#skills).
 
 ### `add`
 
@@ -2591,6 +2594,8 @@ By default it looks only in the current project (the one holding the current fol
 
 `--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
+When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
+
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.
 
@@ -2716,7 +2721,8 @@ npx hyperframes docs [topic]
 ```
 
 Topics: `data-attributes`, `examples`, `rendering`, `gsap`, `troubleshooting`,
-`compositions`, `motion-blur`. Run it bare to list them.
+`compositions`, `motion-blur`. Run it bare to list them. An unknown topic
+prints the available topics to stderr and exits with code 2.
 
 ### `feedback`
 

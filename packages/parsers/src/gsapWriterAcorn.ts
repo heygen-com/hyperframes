@@ -879,6 +879,7 @@ function cssIdentityValue(prop: string): number {
 // Keys NOT in the editable set — preserved verbatim on the converted vars object
 // (matches the parser's classification: builtin/dropped/extras keys).
 const NON_EDITABLE_VAR_KEYS = new Set([
+  "id",
   "duration",
   "delay",
   "onComplete",
