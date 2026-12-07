@@ -83,8 +83,15 @@ export async function keptCutout(file: string): Promise<boolean> {
   const seen = await lstat(file).catch(() => null);
   if (!seen?.isFile() || seen.nlink !== 1) return false;
   const told = await exec("ffprobe", [
-    ...["-v", "error", ...WEBM_READ, "-show_entries", "format=format_name", "-of", "csv=p=0"],
-    ...["--", file],
+    "-v",
+    "error",
+    ...WEBM_READ,
+    "-show_entries",
+    "format=format_name",
+    "-of",
+    "csv=p=0",
+    "--",
+    file,
   ]).catch(() => null);
   return /matroska|webm/.test(told?.stdout.toString() ?? "");
 }
@@ -586,8 +593,15 @@ export async function ownStills(folder: string, clip: Clip): Promise<void> {
       const file = join(folder, "assets", name);
       const size = (
         await exec("ffprobe", [
-          ...["-v", "error", ...PICTURE_READ, "-show_entries", "stream=width,height"],
-          ...["-of", "csv=p=0:s=x", "--", file],
+          "-v",
+          "error",
+          ...PICTURE_READ,
+          "-show_entries",
+          "stream=width,height",
+          "-of",
+          "csv=p=0:s=x",
+          "--",
+          file,
         ])
       ).stdout
         .toString()
