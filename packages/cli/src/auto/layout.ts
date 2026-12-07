@@ -1,11 +1,11 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
-  copyOwn,
+  copyOver,
   copyRealTree,
   folderIn,
   isOwnFile,
@@ -65,7 +65,7 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 /** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
 async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
   const file = work.file(`stand-in-${span(p)}.webm`);
-  if (isOwnFile(file)) return file;
+  if (existsSync(file)) return file;
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
       ...["-v", "error", "-y", "-f", "lavfi"],
@@ -92,10 +92,10 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await rm(at, { recursive: true, force: true });
   await copyRealTree(join(p.effect.folder, "template"), at);
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
-  await copyOwn(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
+  await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
-    await copyOwn(
-      hasCutout(work, p) ? cutoutAt(work, p) : await standIn(work, p, clip),
+    await copyOver(
+      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
       join(at, MATTE),
     );
   if (work.brand) await brandFilesIn(at, p.params, work.brand);

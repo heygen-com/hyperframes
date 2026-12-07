@@ -52,10 +52,10 @@ export async function exec(
   return { stdout, stderr: stderr.toString() };
 }
 
-export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string, playlists = true): string[] {
+export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] {
   const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
   if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
-  return mediaInputArgs(tool, path, { playlists });
+  return mediaInputArgs(tool, path, { playlists: true });
 }
 
 export interface Clip {
@@ -527,21 +527,21 @@ const SENT_SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "
 let sentHardware = process.platform === "darwin";
 
 /** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
+const cutPartTo = (file: string, fileStart: number, start: number, end: number, into: string) =>
+  exec("ffmpeg", [
+    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
+    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
+    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
+    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
+  ]);
+
 export const cutPart = (
   file: string,
   fileStart: number,
   start: number,
   end: number,
   into: string,
-) =>
-  makeFile(into, (fresh) =>
-    exec("ffmpeg", [
-      ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
-      ...["-ss", String(round(start - fileStart, 3)), "-i", file],
-      ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
-      ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", fresh],
-    ]),
-  );
+) => makeFile(into, (fresh) => cutPartTo(file, fileStart, start, end, fresh));
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {

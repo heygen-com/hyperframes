@@ -1,5 +1,6 @@
 // The frames the look round sends: each effect as the film shows it, captions over, at up to three moments its words show.
 import { join } from "node:path";
+import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import {
   AUDIT_SEEK_OPTIONS,
   openSettledCompositionPage,
@@ -12,7 +13,7 @@ import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { exec } from "./clip.js";
 import { round } from "./json.js";
 import { shownInPage } from "./layoutShown.js";
-import { makeFile, writeOver } from "./output.js";
+import { makeFile } from "./output.js";
 
 export const MOST_FRAMES = 3;
 const READY_MS = 45_000;
@@ -130,7 +131,7 @@ export async function lookFrames(
       for (const [k, t] of at.entries()) {
         const raw = join(dir, `${one.id}.${k}.raw.jpg`);
         await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
-        await writeOver(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
+        replaceFile(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
         const file = join(dir, `${one.id}.${k}.jpg`);
         await smaller(raw, file);
         files.push(file);

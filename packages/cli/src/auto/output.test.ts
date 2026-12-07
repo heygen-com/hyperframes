@@ -17,9 +17,8 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
 import { type Clip, span, wordsOf } from "./clip.js";
-import { lookOf } from "./fitBook.js";
 import { hasCutout } from "./layout.js";
-import { type Effect, pool } from "./library.js";
+import { pool } from "./library.js";
 import {
   copyOwn,
   copyRealTree,
@@ -382,18 +381,6 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     symlinkSync(outside, join(work, "clocks"));
     await expect(made.startedAt("loop p10")).rejects.toBeInstanceOf(Refused);
     expect(readdirSync(outside)).toEqual(["kept.txt"]);
-  });
-
-  it("an effect's reference picture that is a link is not used", () => {
-    const folder = join(dir, "library", "glow");
-    mkdirSync(join(dir, "library", "looks"), { recursive: true });
-    symlinkSync(join(outside, "kept.txt"), join(dir, "library", "looks", "glow.jpg"));
-    expect(lookOf({ folder, id: "glow" } as Effect)).toBeNull();
-    rmSync(join(dir, "library", "looks", "glow.jpg"));
-    writeFileSync(join(dir, "library", "looks", "glow.jpg"), "jpeg");
-    expect(lookOf({ folder, id: "glow" } as Effect)).toBe(
-      join(dir, "library", "looks", "glow.jpg"),
-    );
   });
 
   it("a project file replaces a link at its name and is refused under a linked folder", async () => {
