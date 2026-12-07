@@ -128,8 +128,7 @@ export function useAskAgentModal({
 
   // ── Effects ──
 
-  // Setting a state to the value it already holds still renders the owner once more,
-  // so only clear what is set.
+  // On selection change, clear only what is set: setting a state to its current value still re-renders.
   const clearAgentPromptState = useEffectEvent(() => {
     if (agentPromptTagSnippet !== undefined) setAgentPromptTagSnippet(undefined);
     if (agentPromptSelectionContext !== undefined) setAgentPromptSelectionContext(undefined);
@@ -137,7 +136,6 @@ export function useAskAgentModal({
     if (copiedAgentPrompt) setCopiedAgentPrompt(false);
   });
 
-  // Clear agent-prompt state when selection changes
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
     clearAgentPromptState();
