@@ -417,7 +417,25 @@ function partnerDuration(
   return (edit.start ?? grabbedStart) + edit.duration - partnerStart;
 }
 
-// fallow-ignore-next-line complexity
+/** The ops that add, remove, split or reorder elements; undefined for any other op. */
+function applyElementOp(
+  parsed: ParsedDocument,
+  op: EditOp,
+  externalRefs?: HoldsCompositionRootOptions,
+): MutationResult | undefined {
+  switch (op.type) {
+    case "removeElement":
+      return handleRemoveElement(parsed, targets(op.target), externalRefs);
+    case "addElement":
+      return handleAddElement(parsed, op.parent, op.index, op.html);
+    case "splitElement":
+      return handleSplitElement(parsed, op.target, op.at);
+    case "reorderElements":
+      return handleReorderElements(parsed, op.entries);
+  }
+  return undefined;
+}
+
 export function applyOp(
   parsed: ParsedDocument,
   op: EditOp,
@@ -425,6 +443,8 @@ export function applyOp(
 ): MutationResult {
   const gsap = applyGsapOp(parsed, op);
   if (gsap !== undefined) return gsap;
+  const element = applyElementOp(parsed, op, externalRefs);
+  if (element !== undefined) return element;
   switch (op.type) {
     case "setStyle":
       return handleSetStyle(parsed, targets(op.target), op.styles);
@@ -438,14 +458,6 @@ export function applyOp(
       return handleSetHold(parsed, targets(op.target), op.hold);
     case "moveElement":
       return handleMoveElement(parsed, targets(op.target), op.x, op.y);
-    case "removeElement":
-      return handleRemoveElement(parsed, targets(op.target), externalRefs);
-    case "addElement":
-      return handleAddElement(parsed, op.parent, op.index, op.html);
-    case "splitElement":
-      return handleSplitElement(parsed, op.target, op.at);
-    case "reorderElements":
-      return handleReorderElements(parsed, op.entries);
     case "setCompositionMetadata":
       return handleSetCompositionMetadata(parsed, op);
     case "setVariableValue":
