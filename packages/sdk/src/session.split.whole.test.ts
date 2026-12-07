@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { parseMutable } from "./engine/model.js";
 import { openComposition } from "./index.js";
 
 const stage = (body: string) =>
   `<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="8">${body}</div>`;
 const scripts = (html: string) =>
-  [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+  Array.from(parseMutable(html).document.querySelectorAll("script"), (el) => el.textContent ?? "");
 
 describe("a split leaves the right half whole", () => {
   it("leaves no duplicate id inside the right half", async () => {
