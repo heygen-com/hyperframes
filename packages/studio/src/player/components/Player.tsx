@@ -42,7 +42,6 @@ interface PlayerProps {
   onLoad: () => void;
   /** Fires once the loaded document is painted and every loader (shader, assets) has cleared. */
   onReadyToShowChange?: (ready: boolean) => void;
-  /** Also ready while shader transitions warm: the player draws its own card over them. */
   readyWhileShaderWarms?: boolean;
   onPreviewError?: (message: string) => void;
   onCompositionLoadingChange?: (loading: boolean) => void;
