@@ -114,8 +114,7 @@ let deferredDraining = false;
 let deferredDrainGen = 0;
 const backgroundLightJobs = new WeakSet<HTMLMediaElement>();
 
-/** Wires whether the preview plays (or waits on a clip to load) into proxy polling, so the server caps concurrency
- * while playing, and into swaps, which wait until it stops. */
+/** Wires whether the preview plays (or waits on a clip to load) into proxy polling and copy swaps. */
 export function setProxyPlayingReader(read: () => boolean): void {
   isPreviewPlaying = read;
 }
@@ -285,14 +284,11 @@ function restoreOriginal(el: HTMLMediaElement): void {
   if (!swapWhenStill(el, () => restoreOriginalNow(el))) restoreOriginalNow(el);
 }
 
-// A swap that landed while the film played, by element: the newest wins, and it runs once the film stops.
 const heldSwaps = new WeakMap<HTMLMediaElement, { run: () => void; src: string | null }>();
 const HELD_SWAP_CHECK_MS = 250;
 
-/** While the film plays (or waits on a clip to load), a video keeps the file it plays: swapping it mid-play reloads
- * it from its start, out of step and silent until it catches up. True when the swap was put off until the film stops;
- * it then keeps the video's time, mute and volume. A swap for a file the video no longer has, or a video gone from the
- * page, is dropped. */
+/** A swap mid-play reloads the video from its start, out of step and silent until it catches up: put off until the
+ * film stops (true), it keeps the video's time, mute and volume. The newest swap per video wins. */
 function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
   if (!isPreviewPlaying() || !el.isConnected) return false;
   const waiting = heldSwaps.has(el);
@@ -777,8 +773,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     box &&
     isOversizedForPreview(lightFacts, box) &&
     el !== playingItsFile &&
-    // While the film plays, a clip that carries sound (no authored mute) keeps its file: emptied, it would be silent
-    // until its copy is served.
+    // Emptied mid-play, a clip that carries sound (no authored mute) is silent until its copy is served.
     (!isPreviewPlaying() || el.defaultMuted) &&
     holdForCopy(el);
   const proxiedSrc = appendProxyParam(
