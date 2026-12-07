@@ -309,6 +309,33 @@ describe("hashReferencedAssets", () => {
     writeFileSync(join(dir, "bg.png"), "d");
     expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
   });
+
+  it("follows url references inside a linked stylesheet, including nested imports", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    writeFileSync(join(dir, "bg.png"), "a");
+    writeFileSync(join(dir, "nested.png"), "n");
+    writeFileSync(join(dir, "inner.css"), ".y{background:url(nested.png)}");
+    writeFileSync(join(dir, "s.css"), '@import "inner.css";\n.x{background:url(bg.png)}');
+    const html = '<link rel="stylesheet" href="s.css">';
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    writeFileSync(join(dir, "bg.png"), "b");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+    writeFileSync(join(dir, "bg.png"), "a");
+    writeFileSync(join(dir, "nested.png"), "m");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+  });
+
+  it("resolves stylesheet references relative to the stylesheet", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    mkdirSync(join(dir, "styles"));
+    mkdirSync(join(dir, "images"));
+    writeFileSync(join(dir, "images", "bg.png"), "a");
+    writeFileSync(join(dir, "styles", "s.css"), ".x{background:url(../images/bg.png)}");
+    const html = '<link rel="stylesheet" href="styles/s.css">';
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    writeFileSync(join(dir, "images", "bg.png"), "b");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+  });
 });
 
 describe("manifest io", () => {

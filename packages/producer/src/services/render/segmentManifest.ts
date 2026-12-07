@@ -20,7 +20,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   assertPrivateCachePath,
   ensurePrivateCacheDir,
@@ -32,6 +32,7 @@ import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
   isUnresolvedAssetPlaceholder,
+  resolveAuthoredAssetFile,
   resolveExistingLocalAsset,
 } from "@hyperframes/parsers/asset-resolution";
 import { cssImportMatches, cssUrlMatches } from "@hyperframes/parsers/css-url-scans";
@@ -241,17 +242,21 @@ function externalAssetEntry(
 function localAssetEntry(
   input: ReferencedAssetHashInput,
   trimmed: string,
-): { key: string; sha256: string } | null {
+): { key: string; sha256: string; resolved?: string } | null {
   if (!input.projectDir) return null;
   const local = resolveExistingLocalAsset(input.projectDir, trimmed);
   if (!local) return null;
-  return { key: assetKey(local.rootRelativePath), sha256: sha256File(local.resolved) };
+  return {
+    key: assetKey(local.rootRelativePath),
+    sha256: sha256File(local.resolved),
+    resolved: local.resolved,
+  };
 }
 
 function referencedAssetEntry(
   input: ReferencedAssetHashInput,
   url: string,
-): { key: string; sha256: string } | null {
+): { key: string; sha256: string; resolved?: string } | null {
   const trimmed = url.trim();
   if (!trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed)) {
     return null;
@@ -260,6 +265,47 @@ function referencedAssetEntry(
   if (found) return found;
   const key = missingAssetKey(trimmed);
   return key ? { key, sha256: "missing" } : null;
+}
+
+/**
+ * A stylesheet's own url() and @import references, resolved relative to it.
+ * A linked stylesheet's file hash pins the reference text, but not the
+ * referenced image's bytes: changing that image must change the resume key
+ * too, or a resumed render reuses segments made with the old image.
+ * Nested stylesheets recurse; `visited` stops import cycles. A reference
+ * that resolves to no file contributes nothing: the stylesheet's own hash
+ * already pins the reference, and the file's hash joins when it appears.
+ */
+function collectStylesheetAssetEntries(
+  input: ReferencedAssetHashInput,
+  stylesheetPath: string,
+  stylesheetKey: string,
+  entries: Map<string, string>,
+  visited: Set<string>,
+): void {
+  if (visited.has(stylesheetKey)) return;
+  visited.add(stylesheetKey);
+  let text: string;
+  try {
+    text = readFileSync(stylesheetPath, "utf-8");
+  } catch {
+    return;
+  }
+  const urls = new Set<string>();
+  collectCssAssetUrls(text, urls);
+  for (const url of urls) {
+    const trimmed = url.trim();
+    if (!trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed)) {
+      continue;
+    }
+    const resolved = resolveAuthoredAssetFile(input.projectDir, stylesheetKey, trimmed);
+    if (!resolved) continue;
+    const key = assetKey(relative(input.projectDir, resolved));
+    if (!entries.has(key)) entries.set(key, sha256File(resolved));
+    if (/\.css$/i.test(resolved)) {
+      collectStylesheetAssetEntries(input, resolved, key, entries, visited);
+    }
+  }
 }
 
 export function hashReferencedAssets(input: ReferencedAssetHashInput): string {
@@ -275,9 +321,13 @@ export function hashReferencedAssets(input: ReferencedAssetHashInput): string {
   for (const html of input.htmlDocuments ?? []) {
     if (typeof html === "string") collectAssetUrls(html, urls);
   }
+  const visitedStylesheets = new Set<string>();
   for (const url of urls) {
     const entry = referencedAssetEntry(input, url);
     if (entry && !entries.has(entry.key)) entries.set(entry.key, entry.sha256);
+    if (entry?.resolved && /\.css$/i.test(entry.resolved)) {
+      collectStylesheetAssetEntries(input, entry.resolved, entry.key, entries, visitedStylesheets);
+    }
   }
   const hash = createHash("sha256");
   hash.update("hyperframes-referenced-assets-v1\0", "utf8");
