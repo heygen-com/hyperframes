@@ -347,6 +347,7 @@ describe("objects over the single-PUT limit", () => {
   it("stores a file over the limit in checked parts, created only if the key is free", async () => {
     const source = sparseFile("big-upload.bin");
     const s3 = fakeS3();
+    s3.holdFirstPart = true;
     try {
       expect(await putContentStoreFile(s3.asClient(), source, "bucket", bigDigest)).toBe(
         "uploaded",
@@ -461,7 +462,10 @@ class MultipartFakeS3 {
   head: Record<string, unknown> | undefined;
   failNextPart: Error | undefined;
   maxPartsInFlight = 0;
+  /** Holds the first part until a second is in flight, so overlap shows however fast the machine hashes. */
+  holdFirstPart = false;
   #inFlight = 0;
+  #secondPart: (() => void) | undefined;
 
   constructor(readonly singlePutLimit = MAX_SINGLE_PUT_BYTES) {}
 
@@ -500,6 +504,12 @@ class MultipartFakeS3 {
     if (name === "UploadPartCommand") {
       this.maxPartsInFlight = Math.max(this.maxPartsInFlight, ++this.#inFlight);
       try {
+        if (this.holdFirstPart && this.#inFlight === 1) {
+          await new Promise<void>((go) => (this.#secondPart = go));
+        } else if (this.holdFirstPart) {
+          this.holdFirstPart = false;
+          this.#secondPart?.();
+        }
         const hash = createHash("sha256");
         let length = 0;
         for await (const chunk of Body as AsyncIterable<Buffer>) {
