@@ -569,7 +569,6 @@ export async function runBrowserCheck(
   }
 }
 
-/** GIFs the page set after compile that animate or can't be read; asked again after sampling, for later ones. */
 async function runtimeGifDrafts(
   page: import("puppeteer-core").Page,
   reported: Set<string>,

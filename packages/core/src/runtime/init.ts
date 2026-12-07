@@ -201,7 +201,7 @@ import {
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
-import { runtimeGifRenderError, unpreparedRuntimeGifs } from "./runtimeGif";
+import { holdRenderUntilRuntimeGifsAreRead, unpreparedRuntimeGifs } from "./runtimeGif";
 import { createColorGradingRuntime } from "./colorGrading";
 import type { RuntimeColorGradingApi } from "./colorGradingApi";
 import { COLOR_GRADING_AUTHORED_OPACITY_ATTR } from "../colorGrading";
@@ -700,14 +700,7 @@ export function initSandboxRuntimeModular(): void {
   runtimeCleanupCallbacks.push(() => {
     if (window.__hfRuntimeGifs === listRuntimeGifs) delete window.__hfRuntimeGifs;
   });
-  // A render holds ready until it knows no animated GIF was set after compile: one would play on the
-  // browser's clock, so every capture path fails here instead of giving different frames each time.
-  if ((window as Window & { __HF_RENDER_CAPTURE_MODE?: boolean }).__HF_RENDER_CAPTURE_MODE) {
-    (window.__hf.buildReady ??= {})["hf-runtime-gif"] = listRuntimeGifs().then((gifs) => {
-      const error = runtimeGifRenderError(gifs);
-      if (error) window.__hfStartupError = error;
-    });
-  }
+  holdRenderUntilRuntimeGifsAreRead(listRuntimeGifs);
   /** Hidden by an ancestor, or by the BUS this clip belongs to. The bus is
    *  never an ancestor — membership is on the member's `data-audio-group` — so
    *  `closest()` alone could not see a muted group, which the render drops. */

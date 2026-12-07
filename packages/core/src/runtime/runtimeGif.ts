@@ -93,3 +93,21 @@ export function runtimeGifRenderError(findings: readonly RuntimeGifFinding[]): s
   if (findings.some((gif) => gif.read === "stalled")) return RUNTIME_GIF_STALLED_MESSAGE;
   return null;
 }
+
+/**
+ * A render waits for ready until it knows no animated GIF was set after compile: one would play on the
+ * browser's clock, so every capture path fails on the startup error instead of giving different frames.
+ */
+export function holdRenderUntilRuntimeGifsAreRead(list: () => Promise<RuntimeGifFinding[]>): void {
+  const win = window as Window & {
+    __HF_RENDER_CAPTURE_MODE?: boolean;
+    __hfStartupError?: string;
+    __hf?: { buildReady?: Record<string, PromiseLike<unknown>> };
+  };
+  if (!win.__HF_RENDER_CAPTURE_MODE) return;
+  const hf = (win.__hf ??= {});
+  (hf.buildReady ??= {})["hf-runtime-gif"] = list().then((gifs) => {
+    const error = runtimeGifRenderError(gifs);
+    if (error) win.__hfStartupError = error;
+  });
+}
