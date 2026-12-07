@@ -119,6 +119,8 @@ export interface HandlerDeps {
   getRemainingTimeInMillis?: () => number;
 }
 
+const MIN_BILLED_MS = 1;
+
 /**
  * Lambda entry. Step Functions sometimes wraps the event in
  * `{ Payload: ... }` or `{ Input: ... }` depending on the state machine
@@ -126,9 +128,14 @@ export interface HandlerDeps {
  */
 export async function handler(event: LambdaEvent, deps?: HandlerDeps): Promise<LambdaResult> {
   if ((event as { Action?: unknown }).Action === "warm") {
+    const started = Date.now();
     primeRuntimeEnv();
     await ensureChromePath(deps);
-    return { Action: "warm", ChunkRecordVersion: CHUNK_RECORD_VERSION };
+    return {
+      Action: "warm",
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
+      DurationMs: Math.max(MIN_BILLED_MS, Date.now() - started),
+    };
   }
   if ((event as { Action?: unknown }).Action === "stitchParts") {
     return await handleStitchParts(event as StitchPartsEvent, deps);
