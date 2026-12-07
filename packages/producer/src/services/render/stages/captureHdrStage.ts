@@ -58,11 +58,9 @@ import type { ProducerLogger } from "../../../logger.js";
 import { createHdrImageTransferCache } from "../../hdrImageTransferCache.js";
 import {
   type HdrCompositeContext,
-  type HdrTransitionMeta,
   type HdrVideoFrameSource,
-  type TransitionRange,
+  readTransitionRanges,
   resolveCompositeTransfer,
-  sanitizeTransitionMeta,
 } from "../../hdrCompositor.js";
 import { type HdrPerfCollector, createHdrPerfCollector } from "../hdrPerf.js";
 import type { HdrDiagnostics, ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
@@ -245,8 +243,9 @@ export async function runCaptureHdrStage(
     await initTransparentBackground(domSession.page, { clearCompositionRoot: true });
 
     // ── Scene detection for shader transitions ──────────────────────────
-    const transitionMeta: HdrTransitionMeta[] = sanitizeTransitionMeta(
-      await domSession.page.evaluate((): unknown => window.__hf?.transitions ?? []),
+    const transitionRanges = await readTransitionRanges(
+      domSession.page,
+      fpsToNumber(job.config.fps),
       (message, meta) => log.warn(message, meta),
     );
     const sceneElements: Record<string, string[]> = Object.assign(
@@ -266,12 +265,6 @@ export async function runCaptureHdrStage(
         return map;
       }),
     );
-    const fpsDecimal = fpsToNumber(job.config.fps);
-    const transitionRanges: TransitionRange[] = transitionMeta.map((t) => ({
-      ...t,
-      startFrame: Math.floor(t.time * fpsDecimal),
-      endFrame: Math.ceil((t.time + t.duration) * fpsDecimal),
-    }));
     if (transitionRanges.length > 0) {
       log.info("[Render] Detected shader transitions for layered compositing", {
         count: transitionRanges.length,

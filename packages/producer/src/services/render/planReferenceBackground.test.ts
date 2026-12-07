@@ -75,4 +75,16 @@ describe("optional plan reference read", () => {
     expect(state.close).toHaveBeenCalledTimes(1);
     expect(state.closeServer).toHaveBeenCalledTimes(1);
   });
+  it("reads the page's other facts even when the background cannot be read", async () => {
+    state.read.mockRejectedValueOnce(new Error("background unreadable"));
+    const alsoRead = vi.fn().mockResolvedValue(undefined);
+    await readPlanReferenceBackground({ ...input(), alsoRead });
+    expect(alsoRead).toHaveBeenCalledTimes(1);
+  });
+  it("keeps the background when the page's other facts cannot be read", async () => {
+    const alsoRead = vi.fn().mockRejectedValue(new Error("transitions unreadable"));
+    expect(await readPlanReferenceBackground({ ...input(), alsoRead })).toEqual({
+      reference_background: { kind: "solid", rgb: [10, 46, 138] },
+    });
+  });
 });

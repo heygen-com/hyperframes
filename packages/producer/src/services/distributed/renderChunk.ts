@@ -63,6 +63,7 @@ import {
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
   withCapturePlan,
+  type CaptureWarning,
   type ShownBox,
   cpuBudget,
 } from "@hyperframes/engine";
@@ -114,6 +115,7 @@ import {
   readFfmpegVersion,
 } from "./shared.js";
 import { effectiveChunkFrames } from "./chunkWeights.js";
+import { chunkBlendsShaderTransitions, runLayeredChunkCapture } from "./chunkLayeredCapture.js";
 import { chunkAudioSource, chunksWithSubRange, muxChunkWithAudio } from "./chunkAudio.js";
 import { DISTRIBUTED_RENDER_CAPABILITIES, readPlanProtocolV1 } from "./planProtocol.js";
 import { readValidatedPlanV2Materialization } from "./planV2.js";
@@ -920,6 +922,8 @@ export async function renderChunk(
     const capturePerfs: CapturePerfSummary[] = [];
     const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
+    const blendWarnings: CaptureWarning[] = [];
+    const blends = chunkBlendsShaderTransitions(encoder, range);
     let forceScreenshotForChunk = encoder.forceScreenshot;
     let shownBoxes: Map<string, ShownBox> | undefined;
     let extraction: Promise<unknown> | undefined;
@@ -961,7 +965,9 @@ export async function renderChunk(
         const part = await measureVideoShownBoxPart(session.page, shownVideoIds, times);
         sharedBoxes.add(worker, part, { frames: times.length, durationMs: Date.now() - started });
       };
-      if (chunkWorkerCount === 1) {
+      if (blends) {
+        sharedBoxes.fullSize();
+      } else if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
         const bootStarted = Date.now();
         session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
@@ -1152,11 +1158,32 @@ export async function renderChunk(
         bufferSize: encoder.bufferSize,
       };
       const captureStarted = Date.now();
+      const captureBlended = async (): Promise<CaptureMode> => {
+        const layered = await runLayeredChunkCapture({
+          job,
+          cfg,
+          log,
+          range,
+          workerCount: chunkWorkerCount,
+          compiledDir,
+          framesDir,
+          encode: encodeInput,
+          fileServer,
+          buildCaptureOptions: () => captureOptions,
+          createVideoFrameInjector: createChunkVideoFrameInjector,
+          observation: chunkCaptureObservationData(chunkIndex, job),
+          pipelineStartMs: start,
+        });
+        blendWarnings.push(...layered.warnings);
+        return "screenshot";
+      };
       captureMode = await runCaptureWithScreenshotFallback({
-        forceScreenshot: forceScreenshotForChunk,
+        // The layered path captures by screenshot only, so a blending chunk has nothing to fall back to.
+        forceScreenshot: blends || forceScreenshotForChunk,
         canRetry: () => verifyFailure === undefined,
         // fallow-ignore-next-line complexity
         run: async (forceScreenshot) => {
+          if (blends) return captureBlended();
           const captureCfg: EngineConfig =
             cfg.forceScreenshot === forceScreenshot
               ? cfg
@@ -1274,7 +1301,7 @@ export async function renderChunk(
       captureStageMs = Date.now() - captureStarted;
       applyRenderWarningPolicy(
         job,
-        capturePerfs.flatMap((perf) => perf.warnings ?? []),
+        [...capturePerfs.flatMap((perf) => perf.warnings ?? []), ...blendWarnings],
         log,
       );
       framesEncoded = framesInChunk;
@@ -1283,7 +1310,8 @@ export async function renderChunk(
       const encodeStarted = Date.now();
       const overlapped = overlap.current;
       overlap.current = null;
-      await (overlapped ? overlapped.finish() : runEncodeStage(encodeInput));
+      // The layered capture encoded the chunk as it went.
+      if (!blends) await (overlapped ? overlapped.finish() : runEncodeStage(encodeInput));
       if (encoder.chunksCarryAudio) {
         const audioScratchPath = `${outputChunkPath}.audio.m4a`;
         // A sub-range muxes the packets it owns as if it were a chunk of its own.
