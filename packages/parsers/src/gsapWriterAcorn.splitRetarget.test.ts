@@ -17,7 +17,7 @@ const split = (script: string) =>
     splitTime: 2,
     elementStart: 0,
     elementDuration: 4,
-    retarget,
+    rightHalfSelector: retarget,
   });
 
 describe("splitting tweens on a clip's children", () => {
