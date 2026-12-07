@@ -31,7 +31,9 @@ describe("the timeline-model entry's import graph", () => {
       input.imports.filter((i) => i.external).map((i) => i.path),
     );
     expect(
-      external.filter((name) => /^(react|react-dom|@codemirror|@phosphor-icons)(\/|$)/.test(name)),
+      external.filter((name) =>
+        /^(react|react-dom|zustand|@codemirror|@phosphor-icons)(\/|$)/.test(name),
+      ),
     ).toEqual([]);
   });
 });
