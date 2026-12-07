@@ -74,7 +74,8 @@
       },
       "./captions-model": {
         "import": "./dist/captions-model.js",
-        "types": "./dist/captions-model.d.ts"
+        "types": "./dist/captions-model.d.ts",
+        "default": "./dist/captions-model.js"
       },
       "./keys": {
         "import": "./dist/keys.js",
