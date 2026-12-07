@@ -520,12 +520,15 @@ function billedInvocation(
   };
 }
 
-/** The video function runs the plan and the chunks; audio and assemble run on the render function. */
+/** The video function runs its worker check, the plan and the chunks; audio and assemble run on the render function. */
 function stateArchitecture(
   state: string | null,
   videoArchitecture: LambdaArchitecture | undefined,
 ): LambdaArchitecture | undefined {
-  return state === "Plan" || state === "PlanV2" || isRenderChunkState(state)
+  return state === "Plan" ||
+    state === "PlanV2" ||
+    state === "CheckVideoWorker" ||
+    isRenderChunkState(state)
     ? videoArchitecture
     : undefined;
 }

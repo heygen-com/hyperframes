@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   CaptureOptions,
@@ -1184,6 +1184,71 @@ describe("materializeExtractedFramesForCompiledDir", () => {
 
     expect(extracted.outputDir).toBe(outputDir);
     expect(extracted.framePaths.get(0)).toBe(framePath);
+  });
+
+  it("gives a clip that shares another clip's extraction its own frames folder", () => {
+    // Two clips with the same source window are extracted once; the second
+    // comes back pointing at the first one's folder inside compiledDir.
+    const compiledDir = posix.resolve("/plan/compiled");
+    const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
+    const follower = {
+      videoId: "clip-b",
+      outputDir: leaderDir,
+      framePaths: new Map([[0, posix.join(leaderDir, "frame_00001.jpg")]]),
+    };
+    const copies: Array<{ src: string; dest: string }> = [];
+
+    materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+      pathModule: posix,
+      fileSystem: {
+        existsSync: () => false,
+        mkdirSync: () => undefined,
+        symlinkSync: () => {
+          throw new Error("copy path should not invoke symlinkSync");
+        },
+        cpSync: (src, dest) => {
+          copies.push({ src, dest });
+        },
+      },
+      materializeSymlinks: true,
+    });
+
+    const ownDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-b");
+    expect(copies).toEqual([{ src: leaderDir, dest: ownDir }]);
+    expect(follower.outputDir).toBe(ownDir);
+    expect(follower.framePaths.get(0)).toBe(posix.join(ownDir, "frame_00001.jpg"));
+  });
+
+  it("gives a deferred clip that shares another clip's window an empty folder of its own", () => {
+    const compiledDir = posix.resolve("/plan/compiled");
+    const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
+    const follower = {
+      videoId: "clip-b",
+      outputDir: leaderDir,
+      framePaths: new Map<number, string>(),
+      deferredRange: { startTime: 0, durationSeconds: 2, format: "jpg" as const },
+    };
+    const made: string[] = [];
+
+    materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+      pathModule: posix,
+      fileSystem: {
+        existsSync: () => false,
+        mkdirSync: (path) => {
+          made.push(path);
+        },
+        symlinkSync: () => {
+          throw new Error("a deferred clip must not link to another clip's folder");
+        },
+        cpSync: () => {
+          throw new Error("a deferred clip must not copy another clip's folder");
+        },
+      },
+    });
+
+    const ownDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-b");
+    expect(made).toEqual([ownDir]);
+    expect(follower.outputDir).toBe(ownDir);
   });
 
   // fallow-ignore-next-line code-duplication

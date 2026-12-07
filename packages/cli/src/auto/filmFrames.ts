@@ -3,6 +3,7 @@
 // the words on screen and where, their colour and how see-through they are, the pictures shown, and how light the frame
 // and the ground under each line are. Code only measures; what the frames mean is the model's to judge.
 import { join } from "node:path";
+import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import {
   openSettledCompositionPage,
   SCREENSHOT_SEEK_OPTIONS,
@@ -10,9 +11,8 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { exec } from "./clip.js";
+import { exec, pictureInput, smallerPicture } from "./clip.js";
 import { round } from "./json.js";
-import { makeFile } from "./output.js";
 
 export const EVERY = 0.5;
 /** Frames of one stretch at most: a longer effect is looked at a little less often. */
@@ -179,7 +179,7 @@ async function lightOf(
   const high = GREY_HIGH;
   const wide = Math.max(2, Math.round((high * frame.width) / frame.height));
   const { stdout } = await exec("ffmpeg", [
-    ...["-v", "error", "-i", file, "-frames:v", "1"],
+    ...["-v", "error", ...pictureInput(file), "-frames:v", "1"],
     ...["-vf", `scale=${wide}:${high},format=gray`, "-f", "rawvideo", "-"],
   ]);
   if (stdout.length < wide * high) return { light: 0, grounds: boxes.map(() => 0) };
@@ -201,14 +201,7 @@ async function lightOf(
   return { light: Math.round(sum / (wide * high)), grounds };
 }
 
-const smaller = (from: string, file: string) =>
-  makeFile(file, (fresh) =>
-    exec("ffmpeg", [
-      ...["-v", "error", "-y", "-i", from],
-      ...["-vf", `scale=w='trunc(min(1,${LONGEST}/max(iw,ih))*iw/2)*2':h=-2`],
-      ...["-frames:v", "1", "-q:v", "5", fresh],
-    ]),
-  );
+const smaller = (from: string, file: string) => smallerPicture(from, file, LONGEST, 5);
 
 /** Every stretch's frames as the film plays, read: one browser for the stretches given. */
 export async function filmFrames(
@@ -240,7 +233,7 @@ export async function filmFrames(
           `[data-composition-id="auto-captions"]`,
         );
         const raw = join(dir, `${s.id}.${k}.raw.jpg`);
-        await page.screenshot({ path: raw, type: "jpeg", quality: 85 });
+        replaceFile(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
         const file = join(dir, `${s.id}.${k}.jpg`);
         await smaller(raw, file);
         const inFrame = t >= s.start && t < s.end;

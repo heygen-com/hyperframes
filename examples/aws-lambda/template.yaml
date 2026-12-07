@@ -298,6 +298,8 @@ Resources:
               Payload.$: "$.Payload"
             ResultPath: $.RenderFunction
             Retry:
+              - ErrorEquals: [ChromeBinaryUnavailableError]
+                MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]
                 IntervalSeconds: 5
                 MaxAttempts: 10
@@ -337,6 +339,8 @@ Resources:
               Payload.$: "$.Payload"
             ResultPath: $.VideoWorker
             Retry:
+              - ErrorEquals: [ChromeBinaryUnavailableError]
+                MaxAttempts: 0
               - ErrorEquals: [Lambda.TooManyRequestsException]
                 IntervalSeconds: 5
                 MaxAttempts: 10
