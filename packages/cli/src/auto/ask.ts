@@ -34,7 +34,11 @@ export interface Answer {
 
 /** Where a run's questions go: the service over HTTP, or a stand-in in tests. */
 export interface Asker {
-  ask(request: AskRequest): Promise<Answer>;
+  ask(
+    request: AskRequest,
+    signal?: AbortSignal,
+    about?: { label: string; withinMs?: number },
+  ): Promise<Answer>;
 }
 
 /** A failure the person has to act on: the run stops with it. */
@@ -67,7 +71,7 @@ const textOr = (value: unknown): string | null => (typeof value === "string" ? v
 const numberOr = <T extends number | null>(value: unknown, fallback: T): number | T =>
   isNumber(value) ? value : fallback;
 
-function answerOf(body: unknown): Answer {
+export function answerOf(body: unknown): Answer {
   if (!isObject(body) || typeof body.text !== "string")
     throw new AskError("service_error", "the Auto service answered without text");
   const usage = objectOf(body.usage);
@@ -101,17 +105,20 @@ export class HttpAsker implements Asker {
   private readonly gate = new Gate(OPEN_CALLS);
   constructor(private readonly base = autoBaseUrl()) {}
 
-  async ask(request: AskRequest): Promise<Answer> {
+  async ask(request: AskRequest, signal?: AbortSignal): Promise<Answer> {
     for (const retry of [false, true]) {
       if (retry) await forceRefreshCredentials();
       const headers = buildAuthHeaders(await refreshIfNeeded(await resolveCredential()));
-      const res = await whenFree(this.gate, () =>
-        fetch(`${this.base}/v1/hyperframes/auto/ask`, {
-          method: "POST",
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify(request),
-          signal: AbortSignal.timeout(TIMEOUT_MS),
-        }),
+      const res = await whenFree(
+        this.gate,
+        () =>
+          fetch(`${this.base}/v1/hyperframes/auto/ask`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify(request),
+            signal: AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(signal ? [signal] : [])]),
+          }),
+        signal,
       );
       if (res.status === 401 && !retry) continue;
       if (res.ok) return answerOf(await res.json());
@@ -134,6 +141,8 @@ function givenIn(answer: Answer): Json {
         ? "the answer was cut off before any of it was written: answer shorter"
         : "the answer was empty",
     );
+  if (/^\W*SKIP\W*$/i.test(answer.text.trim())) return "SKIP";
+  if (/^\W*OK\W*$/i.test(answer.text.trim())) return "OK";
   try {
     return jsonIn(answer.text);
   } catch {
@@ -152,8 +161,10 @@ export async function asked<T>(
   label: string,
   ask: Ask,
   read: (given: Json, last: boolean) => Promise<T>,
+  withinMs?: number,
 ): Promise<T> {
   let refused: AskRequest["refused"] = null;
+  const signal = withinMs ? AbortSignal.timeout(withinMs) : undefined;
   for (let attempt = 0; ; attempt += 1) {
     const from = Date.now();
     const failed = (line: JsonObject) =>
@@ -162,14 +173,19 @@ export async function asked<T>(
         `${JSON.stringify({ job: label, attempt, ...line, ok: false })}\n`,
       );
     const answer: Answer = await asker
-      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused })
+      .ask({ run_id: runId, job: ask.job, attempt, parts: ask.parts, refused }, signal, {
+        label,
+        ...(withinMs ? { withinMs } : {}),
+      })
       .catch(async (err: unknown) => {
+        const late = signal?.aborted && !(err instanceof AskError);
+        const thrown = late ? new Error(`no answer came within ${(withinMs ?? 0) / 1000} s`) : err;
         await failed({
-          error: err instanceof AskError ? err.code : "error",
-          said: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+          error: err instanceof AskError ? err.code : late ? "late" : "error",
+          said: (thrown instanceof Error ? thrown.message : String(thrown)).slice(0, 300),
           seconds: (Date.now() - from) / 1000,
         });
-        throw err;
+        throw thrown;
       });
     const last = answer.last || attempt + 1 >= MOST_ASKS;
     const line = {

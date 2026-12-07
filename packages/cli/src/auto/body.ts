@@ -2,14 +2,18 @@
 // build `measure hands` uses, run in the CLI's headless Chrome on a page answered from disk. The skeleton backs the hands
 // (the hand landmarker loses a fist, a hand seen from behind or one moving fast; the skeleton still has the wrist) and
 // gives the head (nose and ears) where a face detector misses one turned away.
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { Browser, HTTPRequest, Page } from "puppeteer-core";
 import { trustedCacheRoot } from "@hyperframes/core/cache-dir";
 import {
   answerWith,
-  handFrames,
+  framesIn,
+  handFrameArgs,
   MEDIAPIPE_DIR,
   MEDIAPIPE_FILES,
   type PageFile,
@@ -17,7 +21,13 @@ import {
   type Served,
   servedFile,
 } from "../measure/hands.js";
-import { probeVideo } from "../measure/media.js";
+import {
+  ffmpegBin,
+  GUARDED_RUN_MS,
+  guardedCwd,
+  probeVideo,
+  type VideoInfo,
+} from "../measure/media.js";
 import { ensurePinnedFiles } from "../measure/pinnedFiles.js";
 import { isNumber, isObject, round } from "./json.js";
 import type { HandSeen, Pose } from "./track.js";
@@ -82,6 +92,8 @@ window.bodyIn = async (name, ms, withHands) => {
 };
 </script>`;
 
+const QUIET = ["-nostdin", "-v", "error"];
+
 function fileFor(path: string, frames: string): PageFile | null {
   return servedFile(path, frames, PAGE, (asked) =>
     asked === `/${POSE_MODEL.name}`
@@ -109,22 +121,38 @@ export interface Body {
   pose: Pose[];
 }
 
-/** One Chrome for every stretch read in a run; `close` when done. */
+const LANES = 2;
+const run = promisify(execFile);
+
+interface Lane {
+  opening: Promise<Browser> | null;
+  queue: Promise<unknown>;
+  waiting: number;
+}
+
+/** At most two Chromes for the stretches a run reads, each one stretch at a time; a stretch read twice is read once.
+ * `close` when done. */
 export class BodyReader {
-  private opening: Promise<Browser> | null = null;
+  private readonly lanes: Lane[] = Array.from({ length: LANES }, () => ({
+    opening: null,
+    queue: Promise.resolve(),
+    waiting: 0,
+  }));
+  private models: Promise<void> | null = null;
+  private readonly kept = new Map<string, Promise<Body>>();
+  private readonly infos = new Map<string, VideoInfo>();
   private closed = false;
   private closeBrowser: ((browser: Browser) => Promise<void>) | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly onStatus?: (message: string) => void) {}
 
-  private open(): Promise<Browser> {
+  private open(lane: Lane): Promise<Browser> {
     if (this.closed) return Promise.reject(new Error("the body reader is closed"));
-    this.opening ??= this.launch().catch((err: unknown) => {
-      this.opening = null;
+    lane.opening ??= this.launch().catch((err: unknown) => {
+      lane.opening = null;
       throw err;
     });
-    return this.opening;
+    return lane.opening;
   }
 
   private stillOpen(): void {
@@ -132,9 +160,14 @@ export class BodyReader {
   }
 
   private async launch(): Promise<Browser> {
-    await ensurePinnedFiles(MEDIAPIPE_DIR, ROOT, MEDIAPIPE_FILES, this.onStatus);
-    this.stillOpen();
-    await ensurePinnedFiles(POSE_DIR, ROOT, [POSE_MODEL], this.onStatus);
+    this.models ??= (async () => {
+      await ensurePinnedFiles(MEDIAPIPE_DIR, ROOT, MEDIAPIPE_FILES, this.onStatus);
+      await ensurePinnedFiles(POSE_DIR, ROOT, [POSE_MODEL], this.onStatus);
+    })().catch((err: unknown) => {
+      this.models = null;
+      throw err;
+    });
+    await this.models;
     this.stillOpen();
     const { ensureBrowser } = await import("../browser/manager.js");
     const { closeManagedBrowser, launchManagedBrowser } = await import("../browser/launch.js");
@@ -153,8 +186,8 @@ export class BodyReader {
     });
   }
 
-  private async page(frames: string): Promise<Page> {
-    const page = await (await this.open()).newPage();
+  private async page(lane: Lane, frames: string): Promise<Page> {
+    const page = await (await this.open(lane)).newPage();
     await page.setRequestInterception(true);
     page.on("request", (request: HTTPRequest) => {
       const url = new URL(request.url());
@@ -164,51 +197,103 @@ export class BodyReader {
     return page;
   }
 
-  /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second; one stretch at a time per reader. */
+  /** Every hand and the skeleton in each frame from t0 to t1, `fps` a second, on the less busy Chrome. */
   read(video: string, t0: number, t1: number, fps: number, hands = true): Promise<Body> {
-    const run = this.queue.then(() => this.readNow(video, t0, t1, fps, hands));
-    this.queue = run.catch(() => undefined);
-    return run;
+    const key = [video, t0.toFixed(2), t1.toFixed(2), fps, hands].join("|");
+    return this.queued(key, async (lane) => {
+      if (t1 <= t0 || t1 - t0 > longestRead(fps) + 1e-6)
+        throw new Error(
+          `the body is read ${longestRead(fps)} s at a time at ${fps} frames a second`,
+        );
+      const dir = mkdtempSync(join(tmpdir(), "hf-body-"));
+      try {
+        return await this.readIn(
+          lane,
+          dir,
+          await this.framesOf(video, t0, t1, fps, dir),
+          fps,
+          hands,
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   }
 
-  private async readNow(
+  /** The same, for frames already made: `names` in `dir`, `fps` a second. */
+  readFrames(dir: string, names: string[], fps: number, hands = true): Promise<Body> {
+    const key = [dir, names[0], names.length, fps, hands].join("|");
+    return this.queued(key, (lane) => this.readIn(lane, dir, names, fps, hands));
+  }
+
+  private queued(key: string, run: (lane: Lane) => Promise<Body>): Promise<Body> {
+    const kept = this.kept.get(key);
+    if (kept) return kept;
+    const lane = this.lanes.reduce((a, b) => (b.waiting < a.waiting ? b : a));
+    lane.waiting += 1;
+    const done = lane.queue.then(() => run(lane)).finally(() => (lane.waiting -= 1));
+    lane.queue = done.catch(() => undefined);
+    this.kept.set(key, done);
+    done.catch(() => this.kept.delete(key));
+    return done;
+  }
+
+  private async readIn(
+    lane: Lane,
+    dir: string,
+    names: string[],
+    fps: number,
+    hands: boolean,
+  ): Promise<Body> {
+    const page = await this.page(lane, dir);
+    try {
+      await page.evaluate("loadBody()");
+      const out: Body = { hands: [], pose: [] };
+      for (const [k, name] of names.entries()) {
+        const answer: unknown = await page.evaluate(
+          `bodyIn(${JSON.stringify(name)}, ${Math.trunc((k * 1000) / fps)}, ${hands})`,
+        );
+        const frame = isObject(answer) ? answer : {};
+        out.hands.push(readHands(frame.hands));
+        out.pose.push(poseOf(frame.pose));
+      }
+      return out;
+    } finally {
+      await page.close().catch(() => undefined);
+    }
+  }
+
+  // Made off the event loop: a run reads hands while its fits are answered, written and looked at.
+  private async framesOf(
     video: string,
     t0: number,
     t1: number,
     fps: number,
-    hands: boolean,
-  ): Promise<Body> {
-    if (t1 <= t0 || t1 - t0 > longestRead(fps) + 1e-6)
-      throw new Error(`the body is read ${longestRead(fps)} s at a time at ${fps} frames a second`);
-    const dir = mkdtempSync(join(tmpdir(), "hf-body-"));
-    try {
-      const names = handFrames(probeVideo(video), t0, t1, fps, dir);
-      const page = await this.page(dir);
-      try {
-        await page.evaluate("loadBody()");
-        const out: Body = { hands: [], pose: [] };
-        for (const [k, name] of names.entries()) {
-          const answer: unknown = await page.evaluate(
-            `bodyIn(${JSON.stringify(name)}, ${Math.trunc((k * 1000) / fps)}, ${hands})`,
-          );
-          const frame = isObject(answer) ? answer : {};
-          out.hands.push(readHands(frame.hands));
-          out.pose.push(poseOf(frame.pose));
-        }
-        return out;
-      } finally {
-        await page.close().catch(() => undefined);
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    dir: string,
+  ): Promise<string[]> {
+    let info = this.infos.get(video);
+    if (!info) {
+      info = probeVideo(video, { guarded: true });
+      this.infos.set(video, info);
     }
+    const cwd = guardedCwd(info);
+    await run(ffmpegBin(), QUIET.concat(handFrameArgs(info, t0, t1, fps, dir)), {
+      windowsHide: true,
+      timeout: GUARDED_RUN_MS,
+      ...(cwd ? { cwd } : {}),
+    });
+    return framesIn(await readdir(dir));
   }
 
   async close(): Promise<void> {
     this.closed = true;
-    const opening = this.opening;
-    this.opening = null;
-    const browser = await opening?.catch(() => null);
-    if (browser && this.closeBrowser) await this.closeBrowser(browser);
+    await Promise.all(
+      this.lanes.map(async (lane) => {
+        const opening = lane.opening;
+        lane.opening = null;
+        const browser = await opening?.catch(() => null);
+        if (browser && this.closeBrowser) await this.closeBrowser(browser);
+      }),
+    );
   }
 }

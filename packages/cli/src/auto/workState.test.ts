@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stepOutput } from "./stepCommands.js";
 import { Work } from "./work.js";
 
@@ -35,8 +35,12 @@ describe("a later step opens a work folder only on folders the caller vouches fo
     mkdirSync(join(shipped, ".hyperframes", "effects"), { recursive: true });
     mkdirSync(work, { recursive: true });
     writeFileSync(join(mine, "index.html"), PAGE);
+    vi.spyOn(process, "cwd").mockReturnValue(shipped);
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
+  });
 
   it.each([
     ["finish", {}],

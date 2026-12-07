@@ -3,13 +3,25 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { faultsStep, finishStep, lookStep } from "./look.js";
+import { finishStep } from "./look.js";
+import { lookFixStep, lookStep } from "./lookRound.js";
+import { workFolder } from "./output.js";
 import { readStep } from "./read.js";
 import { Refused } from "./refused.js";
-import { cutoutStep, type Placing, placeStep, partsStep } from "./steps.js";
+import { layoutAgainStep, layoutFirstStep } from "./layoutFix.js";
+import { cutoutStep, layersOf, layHere, type Placing, placeStep, partsStep } from "./steps.js";
 import { Work } from "./work.js";
 
-export const STEPS = ["read", "parts", "place", "cutout", "look", "faults", "finish"] as const;
+export const STEPS = [
+  "read",
+  "parts",
+  "place",
+  "cutout",
+  "layout",
+  "look",
+  "faults",
+  "finish",
+] as const;
 export type StepName = (typeof STEPS)[number];
 export type StepArgs = Readonly<Record<string, unknown>>;
 
@@ -68,12 +80,19 @@ async function readOutput(args: StepArgs, status: (message: string) => void): Pr
   try {
     return {
       run_id: work.state.run_id,
-      work: dir,
+      work: work.dir,
       ...(await readStep(work, given(args, "note") ?? "")),
     };
   } finally {
     await work.close();
   }
+}
+
+async function layoutOutput(work: Work, recheck: boolean, look: boolean): Promise<object> {
+  const done = recheck
+    ? await layoutAgainStep(work)
+    : { asks: await layoutFirstStep(work, undefined, look) };
+  return { ...done, layers: layersOf(await layHere(work)) };
 }
 
 async function onWork(
@@ -96,17 +115,22 @@ async function onWork(
     }
     case "cutout":
       return shown(await cutoutStep(work, needed(args, "id"), resolve(needed(args, "file"))));
+    case "layout":
+      return layoutOutput(work, args.recheck === true, args.look !== false);
     case "look": {
       const looking = await lookStep(work);
       return {
         ask: looking.ask,
-        effects: looking.asks.map((one) => one.id),
-        faults: looking.faults,
+        effects: looking.asks.map(({ id, ask }) => ({ id, ask })),
+        not_looked: looking.not_looked,
       };
     }
-    case "faults":
-      return faultsStep(work);
+    case "faults": {
+      const done = await lookFixStep(work);
+      return { ...done, layers: layersOf(await layHere(work)) };
+    }
     case "finish":
+      await lookFixStep(work);
       return finishStep(work);
   }
 }
@@ -119,19 +143,17 @@ export async function stepOutput(
 ): Promise<object> {
   if (name === "read") return readOutput(args, status);
   if (name === "place") partOf(args);
-  const dir = resolve(needed(args, "work"));
+  const named = given(args, "project");
+  const project = named ? resolve(named) : undefined;
+  const dir = workFolder(project ?? process.cwd(), resolve(needed(args, "work")), {
+    byCurrentFolder: !project,
+  });
   if (!existsSync(join(dir, "state.json")))
     throw new StepUsageError(
       `${dir} is not an Auto work folder: run \`hyperframes auto read\` first`,
     );
-  const project = given(args, "project");
   const library = given(args, "library");
-  const work = await Work.open(
-    dir,
-    status,
-    project && resolve(project),
-    library && resolve(library),
-  );
+  const work = await Work.open(dir, status, project, library && resolve(library));
   try {
     return await onWork(name, args, work);
   } finally {

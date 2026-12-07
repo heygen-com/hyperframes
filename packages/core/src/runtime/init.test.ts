@@ -4774,6 +4774,7 @@ describe("initSandboxRuntimeModular", () => {
 
     afterEach(() => {
       delete window.__hfStartupError;
+      delete window.__hfBuildReadyRejection;
     });
 
     it("records a startup error naming the key and the reason", async () => {
@@ -4790,6 +4791,45 @@ describe("initSandboxRuntimeModular", () => {
       expect(window.__hfStartupError).toContain('window.__hf.buildReady["scene"] rejected');
       expect(window.__hfStartupError).toContain("Error: build failed: bad baked data");
       expect(window.__hfStartupError).not.toContain('"mesh"');
+    });
+
+    it("records which key rejected beside the startup error, so a reader need not parse the text", async () => {
+      mountRoot();
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = {
+        scene: Promise.reject(new Error("build failed")),
+        mesh: Promise.resolve(),
+      };
+
+      initSandboxRuntimeModular();
+      await flush();
+
+      expect(window.__hfBuildReadyRejection).toEqual({
+        key: "scene",
+        message: window.__hfStartupError,
+        pending: [],
+      });
+
+      window.__hfRuntimeTeardown?.();
+
+      expect(window.__hfBuildReadyRejection).toBeUndefined();
+    });
+
+    it("records the keys still unsettled when one rejects, even if they settle before anyone reads", async () => {
+      mountRoot();
+      let finishLate = (): void => {};
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = {
+        scene: Promise.reject(new Error("build failed")),
+        late: new Promise<void>((resolve) => (finishLate = resolve)),
+      };
+
+      initSandboxRuntimeModular();
+      await flush();
+      finishLate();
+      await flush();
+
+      expect(window.__hfBuildReadyRejection?.pending).toEqual(["late"]);
     });
 
     it("holds render-ready until the rejection, then releases it with the error set", async () => {

@@ -9,6 +9,7 @@
 import { explainChromeLaunchFailure } from "./chromeStartup.js";
 import { withHyperframesBrowserMarker } from "@hyperframes/core/browser-marker";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
+import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   inAgentSandbox,
   machServiceDenied,
@@ -863,7 +864,10 @@ function warnBrowserGpuProbeFailed(reason: string): void {
 }
 
 type BrowserLaunchConfig = Partial<
-  Pick<EngineConfig, "browserTimeout" | "protocolTimeout" | "chromePath" | "forceScreenshot">
+  Pick<
+    EngineConfig,
+    "browserTimeout" | "protocolTimeout" | "chromePath" | "forceScreenshot" | "windowsBeginFrame"
+  >
 > & { withoutWaylandDisplay?: boolean; pageServerUrl?: string; signal?: AbortSignal };
 
 function createBrowserLaunchFingerprint(
@@ -874,6 +878,7 @@ function createBrowserLaunchFingerprint(
     browserTimeout: DEFAULT_CONFIG.browserTimeout,
     protocolTimeout: DEFAULT_CONFIG.protocolTimeout,
     forceScreenshot: DEFAULT_CONFIG.forceScreenshot,
+    windowsBeginFrame: DEFAULT_CONFIG.windowsBeginFrame,
     ...config,
   };
   const headlessShell = launchableBrowserPath(launchConfig);
@@ -885,7 +890,7 @@ function createBrowserLaunchFingerprint(
   const beginFrameControlEnabled = chromeArgs.includes("--enable-begin-frame-control");
   const requestedCaptureMode: CaptureMode =
     headlessShell &&
-    process.platform === "linux" &&
+    beginFrameRunsOn(process.platform, launchConfig.windowsBeginFrame) &&
     !launchConfig.forceScreenshot &&
     beginFrameControlEnabled
       ? "beginframe"
@@ -1017,9 +1022,21 @@ async function launchBrowser(
       durationMs: 0,
       timedOut: false,
     }));
+  const launchScreenshot = (why: string) => {
+    console.warn(`[BrowserManager] ${why}; falling back to screenshot mode.`);
+    captureMode = "screenshot";
+    return launch([...stripBeginFrameFlags(browserArgs), WHOLE_TILE_RASTER_FLAG]);
+  };
+  // A Chrome that refuses BeginFrame flags at launch gets the same screenshot fallback as one failing the probe.
+  const launchBeginFrame = () =>
+    launch(browserArgs).catch((error: unknown) => {
+      throwIfAborted();
+      const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      return launchScreenshot(`BeginFrame launch failed: ${reason}`);
+    });
   try {
     throwIfAborted();
-    browser = await launch(browserArgs);
+    browser = await (captureMode === "beginframe" ? launchBeginFrame() : launch(browserArgs));
     throwIfAborted();
 
     const browserVersion = await browser.version().catch(() => "unknown");
@@ -1041,19 +1058,18 @@ async function launchBrowser(
             `${result.detail}; retrying once with a longer budget.`,
         );
         await closeBrowserAfterFailedProbe(browser);
-        browser = await launch(browserArgs);
-        result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
+        browser = await launchBeginFrame();
+        if (captureMode === "beginframe") {
+          result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
+        }
         throwIfAborted();
       }
-      if (!result.supported) {
+      if (captureMode === "beginframe" && !result.supported) {
         await closeBrowserAfterFailedProbe(browser);
         browser = undefined;
-        console.warn(
-          `[BrowserManager] HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ` +
-            `${result.detail}; falling back to screenshot mode.`,
+        browser = await launchScreenshot(
+          `HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ${result.detail}`,
         );
-        captureMode = "screenshot";
-        browser = await launch([...stripBeginFrameFlags(browserArgs), WHOLE_TILE_RASTER_FLAG]);
       }
     }
 
@@ -1203,6 +1219,7 @@ export interface BuildChromeArgsOptions {
   platform?: NodeJS.Platform;
   /** The composition declares `data-requires-webgpu`; forces the WebGPU flag even in "software" mode. */
   requiresWebGpu?: boolean;
+  injectsVideoFrames?: boolean;
   sandbox?: boolean;
 }
 
@@ -1228,6 +1245,14 @@ export function usesSoftwareWebGpu(
     !(config.disableGpu ?? DEFAULT_CONFIG.disableGpu) &&
     (config.browserGpuMode ?? DEFAULT_CONFIG.browserGpuMode) === "software"
   );
+}
+
+export const DISABLE_FRAME_RATE_LIMIT_FLAG = "--disable-frame-rate-limit";
+
+function frameRateLimitArgs(platform: NodeJS.Platform, injectsVideoFrames?: boolean): string[] {
+  return platform === "darwin" && injectsVideoFrames === false
+    ? [DISABLE_FRAME_RATE_LIMIT_FLAG]
+    : [];
 }
 
 export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuConfig): string[] {
@@ -1318,7 +1343,7 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
     chromeArgs.push("--disable-gpu-compositing");
   }
 
-  // BeginFrame flags — only when using chrome-headless-shell on Linux
+  // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
   if (options.captureMode !== "screenshot") {
     chromeArgs.push(
       "--deterministic-mode",
@@ -1332,7 +1357,10 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
       "--enable-surface-synchronization",
     );
   } else {
-    chromeArgs.push(WHOLE_TILE_RASTER_FLAG);
+    chromeArgs.push(
+      WHOLE_TILE_RASTER_FLAG,
+      ...frameRateLimitArgs(platform, options.injectsVideoFrames),
+    );
   }
 
   if (gpuDisabled) {

@@ -109,7 +109,14 @@ job's `/view` and `/download` routes. A host mounting the API should forward
 the response body as a stream so it can deliver large exports without
 buffering the whole file in memory.
 
-`HEAD` requests return the same file metadata without opening a file stream.
+The two inline routes (`/renders/file/*` and `/render/:jobId/view`) advertise
+`Accept-Ranges: bytes` and honor single byte-range `GET` requests (`206 Partial
+Content` or `416 Range Not Satisfiable`), streaming open-ended ranges through
+EOF so both browser `<video>` seeking and resumed downloads complete intact.
+Because these routes do not emit `ETag` or `Last-Modified` validators, any
+request carrying `If-Range` falls back to a full `200` response. `/download`
+always serves the full attachment, and `HEAD` requests return full file
+metadata without opening a file stream.
 
 ## Where Studio loads GSAP from
 

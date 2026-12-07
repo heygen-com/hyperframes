@@ -8,8 +8,8 @@ export const examples: Example[] = [
     "hyperframes auto place --fit .hyperframes/auto/fit-1.json --work .hyperframes/auto",
   ],
   [
-    "Put right one effect the look found broken",
-    "hyperframes auto place --again p42 --fit .hyperframes/auto/again-p42.json --work .hyperframes/auto",
+    "Put right one effect the layout check found wrong (layout --no-look)",
+    "hyperframes auto place --again p42 --fit .hyperframes/auto/layout-p42.json --work .hyperframes/auto",
   ],
   [
     "Take the last model's answer even with faults code cannot put right",
@@ -32,7 +32,8 @@ export default defineCommand({
     part: { type: "string", description: "The part's number (default: from the file name)" },
     again: {
       type: "string",
-      description: "The answer puts right this one effect (from `faults`): merged into its values",
+      description:
+        "The answer puts right this one effect (from `layout --no-look`): edits its page as last edited",
     },
     last: {
       type: "boolean",

@@ -63,12 +63,11 @@ function landedFrames(script: AttemptScript, frames: ScriptedFrame[]): ScriptedF
   return frames.slice(0, script === "stall" || script === "dead" ? 3 : frames.length);
 }
 
-function writeFrame(frame: ScriptedFrame, extension: string): void {
+function writeFrame(frame: ScriptedFrame, extension: string): string {
   mkdirSync(frame.dir, { recursive: true });
-  writeFileSync(
-    join(frame.dir, formatCaptureFrameName(frame.index, extension)),
-    "frame bytes over the 8-byte placeholder floor",
-  );
+  const path = join(frame.dir, formatCaptureFrameName(frame.index, extension));
+  writeFileSync(path, "frame bytes over the 8-byte placeholder floor");
+  return path;
 }
 
 function neverSettlesUntilAborted(signal: AbortSignal): Promise<never> {
@@ -100,10 +99,10 @@ async function landFrame(
   extension: string,
   delayMs: number,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<string> {
   await wait(delayMs);
   if (signal?.aborted) throw new Error("worker cancelled");
-  writeFrame(frame, extension);
+  return writeFrame(frame, extension);
 }
 
 /** Work after the last frame (closing workers, flushing) does not watch the abort. */
@@ -124,9 +123,15 @@ async function runScriptedAttempt(
   let captured = 0;
   for (const frame of landedFrames(script, frames)) {
     const delayMs = pace && captured === 0 ? pace.firstFrameAfterMs : 1_000;
-    await landFrame(frame, extension, delayMs, signal);
+    const path = await landFrame(frame, extension, delayMs, signal);
     captured += 1;
-    onProgress({ capturedFrames: captured, totalFrames: frames.length, activeWorkers: 1 });
+    // As the engine reports a landed disk frame, so the producer keeps it.
+    onProgress({
+      capturedFrames: captured,
+      totalFrames: frames.length,
+      activeWorkers: 1,
+      landedFrame: { index: frame.index, path },
+    });
     if (pace) await wait(pace.frameEveryMs - 1_000);
   }
   // Chrome that stops answering a screenshot leaves the call pending whether or not the attempt is aborted.
@@ -140,6 +145,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
   const engine = await importOriginal<typeof import("@hyperframes/engine")>();
   return {
     ...engine,
+    resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
     assertConfiguredFfmpegBinariesExist: () => {},
     resolveBrowserGpuMode: async () => "software",
     createCaptureSession: async () => {

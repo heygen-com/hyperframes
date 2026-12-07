@@ -37,12 +37,7 @@ describe("wordsOf", () => {
       writeFileSync(join(dir, "transcript.json"), JSON.stringify(said));
       patchCaptionHtml(dir, said);
     };
-    const words = await wordsOf(
-      project,
-      clip,
-      join(project, ".auto", "transcript.json"),
-      transcribe,
-    );
+    const words = await wordsOf(clip, join(project, ".auto", "transcript.json"), transcribe);
     expect(words).toEqual(said);
     expect(readFileSync(join(project, "index.html"), "utf8")).toBe(CAPTIONED);
     expect(readFileSync(join(project, "uploads", "other.html"), "utf8")).toBe(CAPTIONED);

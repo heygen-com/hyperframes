@@ -72,7 +72,9 @@ if (rootVersionRequested) {
 
 // The working directory is project data: load only the settings a project `.env` may supply,
 // before browser selection can observe the environment.
-const { loadProjectDotEnv, yieldReceivedProviderKeys } = await import("./utils/dotEnv.js");
+const { inheritProjectEnvOrigins, loadProjectDotEnv, yieldReceivedProviderKeys } =
+  await import("./utils/dotEnv.js");
+inheritProjectEnvOrigins();
 const captureEnv = argv[commandWordIndex(argv)] === "capture";
 if (!captureEnv || process.env.HYPERFRAMES_NO_CAPTURE_DOTENV !== "1") {
   const say = (line: string) => console.error(terminalText(line));
@@ -105,8 +107,10 @@ import {
   CliResultSignal,
   CliRuntimeError,
   CliUsageError,
-  USAGE_EXIT_CODE,
+  commandResultForError,
   consumeCommandResult,
+  isCittyError,
+  isCittyUsageError,
   endProcess,
   failureOrigin,
   outputWritten,
@@ -668,28 +672,6 @@ async function rejectUnknownTopLevelCommand(): Promise<void> {
     path: [],
     unknownSubcommand: word,
   });
-}
-
-function isCittyError(error: unknown, code: string): boolean {
-  return (
-    error instanceof Error &&
-    error.name === "CLIError" &&
-    (error as { code?: unknown }).code === code
-  );
-}
-
-// citty's own parse errors (missing argument, bad enum value, unknown or missing subcommand).
-const CITTY_USAGE_CODES = new Set(["EARG", "E_UNKNOWN_COMMAND", "E_NO_COMMAND"]);
-
-function isCittyUsageError(error: unknown): boolean {
-  return [...CITTY_USAGE_CODES].some((code) => isCittyError(error, code));
-}
-
-function commandResultForError(error: unknown): CommandResult {
-  if (error instanceof CliResultSignal) return error.result;
-  if (error instanceof CliUsageError || error instanceof CliRuntimeError) return error.result;
-  if (isCittyUsageError(error)) return { exitCode: USAGE_EXIT_CODE, kind: "usage_error" };
-  return { exitCode: 1, kind: "runtime_error" };
 }
 
 // Root-only command boundary; keeping every result path here prevents modules

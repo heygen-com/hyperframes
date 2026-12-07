@@ -1,13 +1,16 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { BodyReader } from "./body.js";
+import { busyWith } from "./mailbox.js";
 import { selfCommand, useProjectFolders } from "./cutouts.js";
-import { type Clip, clipOf, cutsIn, refuse, smallOf, wordsOf } from "./clip.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
+import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
 import {
   appendTo,
   isOwnFile,
@@ -20,9 +23,14 @@ import { Refused } from "./refused.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
+import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
 import type { Word } from "./words.js";
+
+// Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
+const CLOCKS = "clocks";
+const WAITS = /^(pick|write plan|layout|fit \d+|look p?\d+|loop p?\d+)$/;
 
 export interface State extends Partial<LibraryVersion> {
   project: string;
@@ -35,13 +43,15 @@ export interface State extends Partial<LibraryVersion> {
 
 export class Work {
   private clipKept: Clip | null = null;
-  private wordsKept: Word[] | null = null;
+  private wordsKept: Promise<Word[]> | null = null;
   private motionKept: Motion | null = null;
   private readonly handsKept = new Map<string, Promise<Motion>>();
   private readerKept: BodyReader | null = null;
+  private scanKept: Promise<Scanned> | null = null;
   private presetKept: Preset | null | undefined = undefined;
   private effectsKept: Promise<Map<string, Effect>> | null = null;
   private stylesKept: Promise<Style[]> | null = null;
+  private brandKept: Brand | null = null;
   private readonly checkedKept = new Map<string, { text: string; made: Promise<Placed[]> }>();
 
   constructor(
@@ -58,9 +68,10 @@ export class Work {
     onStatus?: (message: string) => void,
   ): Promise<Work> {
     const kept = { ...state, ...libraryVersion(state.library) };
-    await mkdir(workFolder(state.project, dir), { recursive: true });
-    await writeOver(join(dir, "state.json"), JSON.stringify(kept, null, 1));
-    return new Work(resolve(dir), kept, onStatus);
+    const at = resolve(workFolder(state.project, dir, { make: true }));
+    await mkdir(at, { recursive: true });
+    await writeOver(join(at, "state.json"), JSON.stringify(kept, null, 1));
+    return new Work(at, kept, onStatus);
   }
 
   static async open(
@@ -70,17 +81,17 @@ export class Work {
     library?: string,
   ): Promise<Work> {
     // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
-    workFolder(project ?? process.cwd(), dir);
-    const stateFile = ownOrMissing(join(dir, "state.json"));
+    const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
+    const stateFile = ownOrMissing(join(at, "state.json"));
     const given = await readJson(stateFile).catch(() =>
       refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
     );
     const state = objectOf(given);
-    const root = project === undefined ? keptProject(dir, state.project) : resolve(project);
-    workFolder(root, dir);
+    const root = project === undefined ? keptProject(at, state.project) : resolve(project);
+    workFolder(root, at);
     const style = typeof state.style === "string" ? keptStyle(state.style) : undefined;
     return new Work(
-      resolve(dir),
+      at,
       {
         project: root,
         library: library === undefined ? keptLibrary(root, state.library) : resolve(library),
@@ -126,17 +137,19 @@ export class Work {
   }
 
   async words(): Promise<Word[]> {
-    this.wordsKept ??= await wordsOf(
-      this.state.project,
-      await this.clip(),
-      this.file("transcript.json"),
-      (clip, into) => transcribe(this.state.project, clip, into),
-      Number(process.env.HF_AUTO_TRANSCRIPT_WAIT) || 0,
+    this.wordsKept ??= this.clip().then((clip) =>
+      this.timed("transcribe", () =>
+        wordsOf(clip, this.file("transcript.json"), (from, into) =>
+          transcribe(this.state.project, from, into),
+        ),
+      ),
     );
+    this.wordsKept.catch(() => (this.wordsKept = null));
     return this.wordsKept;
   }
 
   async motion(): Promise<Motion> {
+    await this.clip();
     if (this.motionKept) return this.motionKept;
     if (this.has("motion.json")) {
       const kept = await this.json("motion.json");
@@ -145,8 +158,8 @@ export class Work {
         return kept;
       }
     }
-    const clip = await this.clip();
-    const made = await this.timed("heads", () => readHeads(this.reader, clip.path, clip.seconds));
+    const { heads } = await this.scan();
+    const made = await this.timed("heads", () => readHeads(this.reader, heads));
     await this.write("motion.json", made);
     this.motionKept = made;
     return made;
@@ -156,8 +169,13 @@ export class Work {
     const key = `${from}-${to}`;
     const kept = this.handsKept.get(key);
     if (kept) return kept;
-    const reading = this.clip().then((clip) =>
-      this.timed("hands", () =>
+    const file = `hands-${key}.json`;
+    const reading = this.clip().then(async (clip) => {
+      if (this.has(file)) {
+        const kept = await this.json(file);
+        if (isMotion(kept)) return kept;
+      }
+      const made = await this.timed("hands", () =>
         readMotion(
           this.reader,
           clip.path,
@@ -166,8 +184,10 @@ export class Work {
           clip.width,
           clip.height,
         ),
-      ),
-    );
+      );
+      await this.write(file, made);
+      return made;
+    });
     this.handsKept.set(key, reading);
     reading.catch(() => this.handsKept.delete(key));
     return reading;
@@ -175,16 +195,19 @@ export class Work {
 
   async shots(): Promise<number[]> {
     if (this.has("cuts.json")) return listOf(await this.json("cuts.json")).map(Number);
-    const found = await this.timed("shots", async () => cutsIn(await this.clip()));
+    const found = (await this.scan()).cuts;
     await this.write("cuts.json", found);
     return found;
   }
 
-  async small(): Promise<string> {
-    return smallOf(await this.clip(), this.dir);
+  scan(): Promise<Scanned> {
+    this.scanKept ??= this.clip().then((clip) =>
+      this.timed("scan", () => scanned(clip.path, this.file("scan"))),
+    );
+    this.scanKept.catch(() => (this.scanKept = null));
+    return this.scanKept;
   }
 
-  /** The style preset this run is in, or null. */
   get preset(): Preset | null {
     if (this.presetKept === undefined) {
       const style = this.state.style;
@@ -228,10 +251,20 @@ export class Work {
     return made;
   }
 
-  /** The style the plan chose for this video. */
+  get brand(): Brand | null {
+    if (!this.brandKept && this.has(BRAND_FILE)) {
+      const kept = objectOf(JSON.parse(readFileSync(this.file(BRAND_FILE), "utf8")));
+      this.brandKept = brandOf(this.state.project, String(kept.block ?? ""));
+    }
+    return this.brandKept;
+  }
+
+  /** The style the plan chose for this video, or made from the project's brand. */
   async style(): Promise<Style | null> {
     const chosen = this.has("chosen.json") ? objectOf(await this.json("chosen.json")) : {};
-    return (await this.styles()).find((s) => s.id === chosen.style) ?? null;
+    const styles = await this.styles();
+    if (this.brand) return ownStyle(chosen.style ?? null, this.brand, styles);
+    return styles.find((s) => s.id === chosen.style) ?? null;
   }
 
   async key(): Promise<number[][]> {
@@ -242,13 +275,23 @@ export class Work {
   async timed<T>(stage: string, work: () => Promise<T>): Promise<T> {
     const from = Date.now();
     try {
-      return await work();
+      return await (WAITS.test(stage) ? work() : busyWith(work));
     } finally {
       await appendTo(
         this.file("times.jsonl"),
         `${JSON.stringify({ stage, seconds: round((Date.now() - from) / 1000, 1), at: new Date().toISOString() })}\n`,
       );
     }
+  }
+
+  /** When `key` first started, kept in the folder: each round of `auto next` starts again, and must not get more time. */
+  async startedAt(key: string): Promise<number> {
+    const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
+    if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));
+    const now = Date.now();
+    await mkdir(this.file(CLOCKS), { recursive: true });
+    await writeOver(this.file(name), String(now));
+    return now;
   }
 
   async noted(line: JsonObject): Promise<void> {
@@ -291,6 +334,7 @@ export async function transcribe(project: string, clip: string, into: string): P
   const [command, args] = selfCommand(["transcribe", clip, "--dir", into, "--engine", "heygen"]);
   await execFileAsync(command, args, {
     cwd: project,
+    env: projectEnvForChild(),
     timeout: 660_000,
     maxBuffer: 64 * 1024 * 1024,
   });

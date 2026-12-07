@@ -49,7 +49,7 @@ afterEach(async () => {
 // Every command that declares a `json` flag. A new command goes here or in WITHOUT_JSON.
 const names = (list: string): string[] => list.trim().split(/,\s*/);
 const WITH_JSON = names(`
-  add, audio, auth status, auto cutout, auto faults, auto finish, auto look, auto parts,
+  add, audio, auth status, auto cutout, auto faults, auto finish, auto layout, auto look, auto next, auto parts,
   auto place, auto read, auto run, beats, benchmark, capture, catalog, catch-up, check, clean,
   cloud delete, cloud get, cloud list, cloud render, cloudrun, compare, compositions, diff,
   doctor, grade-compare, history begin, history end, history peek, history pin,

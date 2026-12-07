@@ -2,7 +2,7 @@
 // that rides a hand rides this clip's hand and never the original film's. effect.json `follows` names the values that follow
 // something: `of` is hand (the one that moves most), other, L / R (the person's own), face, palms (the gap between two
 // hands) or a finger; `as` is the shape the template reads: path ([[t, x, y], ...] every 0.1 s), peak, frames, gap,
-// picture, loop, fling or away. Positions are frame fractions from the top left; times are seconds from the effect's start.
+// picture, loop, fling, away or window (faceWindow.ts). Positions are frame fractions; times are from the effect's start.
 import {
   g,
   isNumber,
@@ -13,6 +13,8 @@ import {
   objectOf,
   round,
 } from "./json.js";
+import { faceWindow } from "./faceWindow.js";
+import { Refused } from "./refused.js";
 
 export type HandBox = number[];
 export interface Hands {
@@ -522,6 +524,25 @@ export function declared(
   return out;
 }
 
+export function pictureOnly(meta: JsonObject, params: JsonObject): boolean {
+  if (refs(params).length) return false;
+  const left = [...declared(meta)].filter(([name, rule]) => !setAt(params, name) || rule.overrides);
+  return left.length > 0 && left.every(([, rule]) => rule.of === "face" && rule.as === "picture");
+}
+
+/** The face in `start` to `end` s from the run's head sample ([t, nose x, nose y, ear to ear]), for `portrait`. */
+export function headsTracked(heads: number[][], start: number, end: number): Tracked {
+  const faces = heads
+    .filter(([t = 0]) => t >= start - 0.5 && t <= end + 0.5)
+    .map(([t = 0, x = 0, y = 0, w = 0]) => [
+      round(Math.max(0, t - start), 3),
+      x,
+      y,
+      round(w * 1.2, 4),
+    ]);
+  return { seconds: round(end - start, 3), fps: 1, hands: null, faces, failed: {}, pose: null };
+}
+
 /** Which of "hands" and "face" this effect needs measured, for the values left to it and the references written. */
 export function wanted(meta: JsonObject, params: JsonObject): Set<string> {
   const kinds = new Set(refs(params));
@@ -638,8 +659,7 @@ function ring(points: number[][], shape: JsonObject, aspect: number): JsonObject
   return { ...shape, cx: round(cx, 3), cy: round(cy, 3) };
 }
 
-/** The values with every reference replaced by its path, and every value the effect says follows something set from this
- * clip; and what to tell the fit: what each value follows, and which ones nothing was found for. */
+/** The values with each reference made its path and each followed value set from this clip; and what to tell the fit. */
 // fallow-ignore-next-line complexity
 export function fill(
   meta: JsonObject,
@@ -722,7 +742,10 @@ export function fill(
     else if (shape === "gap") made = gap(tracked);
     else if (shape === "frames") made = frames(tracked, of, Number(rule.margin || 0));
     else if (shape === "away") made = tracked.pose ? away(tracked) : null;
-    else if (shape === "peak") {
+    else if (shape === "window") {
+      made = faceWindow(tracked.faces, rule, aspect);
+      if (!made) throw new Refused(`${name} frames the face in a window, and ${why(tracked, of)}`);
+    } else if (shape === "peak") {
       const tapped = peakAt(tracked, of);
       made = tapped ? tapped[0] : null;
       const point = objectOf(rule.point);

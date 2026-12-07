@@ -1,7 +1,7 @@
 import { type ArgsDef, type CommandDef, parseArgs } from "citty";
 import { describe, expect, it } from "vitest";
 import { assertKnownFlags, guardSwallowedFlagValues } from "../../utils/reject-unknown-flags.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Work } from "../../auto/work.js";
@@ -9,6 +9,7 @@ import cutoutCommand from "./cutout.js";
 import faultsCommand from "./faults.js";
 import finishCommand from "./finish.js";
 import lookCommand from "./look.js";
+import nextCommand from "./next.js";
 import partsCommand from "./parts.js";
 import placeCommand from "./place.js";
 import readCommand from "./read.js";
@@ -23,12 +24,13 @@ const NOTES = [
 ];
 
 describe.each([
-  ["auto read", readCommand],
-  ["auto run", runCommand],
-])("%s --note=<text>", (path, command) => {
+  ["auto read", readCommand, []],
+  ["auto run", runCommand, []],
+  ["auto next", nextCommand, ["--work", "w"]],
+])("%s --note=<text>", (path, command, needed) => {
   const cmd = command as unknown as CommandDef<ArgsDef>;
   it.each(NOTES)("takes %j whole as the note", (note) => {
-    const raw = ["clip.mp4", "--library", "lib", `--note=${note}`];
+    const raw = ["clip.mp4", "--library", "lib", ...needed, `--note=${note}`];
     expect(() => assertKnownFlags(cmd, raw, path)).not.toThrow();
     expect(guardSwallowedFlagValues(cmd, path, raw).rawArgs).toEqual(raw);
     const args = parseArgs(raw, cmd.args as ArgsDef);
@@ -45,6 +47,7 @@ describe("every step after read takes --project <dir>", () => {
     ["look", lookCommand, []],
     ["faults", faultsCommand, []],
     ["finish", finishCommand, []],
+    ["next", nextCommand, []],
   ])("auto %s", (path, command, needed) => {
     const cmd = command as unknown as CommandDef<ArgsDef>;
     const raw = ["--work", "w", "--project", "/films/one", ...needed];
@@ -53,19 +56,21 @@ describe("every step after read takes --project <dir>", () => {
   });
 
   it("opens the work folder on the project given, over the one it was read in", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const project = mkdtempSync(join(tmpdir(), "hf-auto-"));
+    const dir = join(project, ".hyperframes", "auto");
+    mkdirSync(dir, { recursive: true });
     try {
       writeFileSync(
         join(dir, "state.json"),
         JSON.stringify({ project: "/was", library: "/lib", clip: "c.mp4", run_id: "r" }),
       );
-      const opened = await Work.open(dir, undefined, "/now", "/lib");
-      expect(opened.state.project).toBe(resolve("/now"));
+      const opened = await Work.open(dir, undefined, project, "/lib");
+      expect(opened.state.project).toBe(project);
       expect(opened.state.library).toBe(resolve("/lib"));
-      // Without --project, the state names a project the work folder is not in: refused.
-      await expect(Work.open(dir)).rejects.toThrow(/--project/);
+      // Without --project the folder is checked against the current folder, which does not hold it.
+      await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
     }
   });
 });

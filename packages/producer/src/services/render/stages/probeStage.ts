@@ -64,7 +64,7 @@ import {
   terminalText,
 } from "@hyperframes/core";
 import { parseHostVariableValues, readDeclaredDefaults } from "@hyperframes/core/compiler";
-import { extractMediaSrcMutations } from "@hyperframes/parsers";
+import { extractMediaSrcMutations, hasUntracedSrcWrite } from "@hyperframes/parsers";
 import type { BrowserMediaElement, CompiledComposition } from "../../htmlCompiler.js";
 import {
   discoverMediaFromBrowser,
@@ -457,6 +457,7 @@ export function hasRuntimeMediaChanges(html: string): boolean {
   const managed = managedMediaElements(document, false);
   if (managed.length === 0) return false;
   if (scriptBodies.some((script) => /\bcreateObjectURL\s*\(/.test(script))) return true;
+  if (scriptBodies.some(hasUntracedSrcWrite)) return true;
   const managedIds = new Set(managed.map((m) => m.element.getAttribute("id")).filter(Boolean));
   const selectors = new Set<string>();
   let work = 0;
@@ -633,6 +634,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         port: 0,
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
+        captureOverrides: cfg.captureOverrides,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
       });
@@ -655,7 +657,12 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         height,
         fps: job.config.fps,
         ...resolveCaptureSurface(
-          { needsAlpha, motionBlur, chromaSubsampling: job.config.chromaSubsampling },
+          {
+            needsAlpha,
+            motionBlur,
+            chromaSubsampling: job.config.chromaSubsampling,
+            videoCount: composition.videos.length,
+          },
           job.config.quality,
         ),
         variables: job.config.variables,

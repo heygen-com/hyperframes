@@ -26,6 +26,7 @@ function baseInput(
     hdrDiagnostics: { videoExtractionFailures: 0, imageDecodeFailures: 0 },
     peakRssBytes: 0,
     peakHeapUsedBytes: 0,
+    encoder: { codec: "h264", preset: "medium", crf: 18, bitrate: null },
     dedupPerfs,
     ...overrides,
   };
