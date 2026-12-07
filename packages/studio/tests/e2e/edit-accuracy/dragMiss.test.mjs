@@ -44,7 +44,6 @@ describe("dragMiss", () => {
     ]);
   });
 
-  // fails without the fix: an isolated preview's events and marks were dropped with every process but the page's.
   // fails without the fix: a miss kept script events by name only, so it could not say whose work delayed a draft.
   it("names each kept script event's file, function and frame, without the script's path", () => {
     const events = [
@@ -125,6 +124,37 @@ describe("dragMiss", () => {
     expect(JSON.stringify(miss)).not.toContain(token);
   });
 
+  // fails without the fix: a layout or style recalc inside a slow call was dropped, so its time read as script work.
+  it("keeps each layout and style recalc in the window, with its frame", () => {
+    const events = [
+      {
+        name: "UpdateLayoutTree",
+        ts: 8_895_000,
+        dur: 300,
+        pid: 7,
+        tid: 1,
+        args: { beginData: { frame: "F2" }, elementCount: 4 },
+      },
+      {
+        name: "Layout",
+        ts: 8_895_300,
+        dur: 2500,
+        pid: 7,
+        tid: 1,
+        args: { beginData: { frame: "F2", dirtyObjects: 9, totalObjects: 40 }, endData: {} },
+      },
+    ];
+    const miss = dragMiss({
+      errors: [0.1, 5.42, 0.2],
+      sampledAt: [at(380), at(400), at(416)],
+      rec: rec(events),
+    });
+    expect(miss.events).toEqual([
+      { n: "UpdateLayoutTree", t: 65, d: 0.3, pid: 7, tid: 1, frame: "F2" },
+      { n: "Layout", t: 65.3, d: 2.5, pid: 7, tid: 1, frame: "F2" },
+    ]);
+  });
+
   // fails without the fix: two callbacks named alike in one frame and thread read as the same work.
   it("tells apart two script events with one name by their line and column", () => {
     const call = (ts, lineNumber, columnNumber) => ({
@@ -170,6 +200,7 @@ describe("dragMiss", () => {
     ]);
   });
 
+  // fails without the fix: an isolated preview's events and marks were dropped with every process but the page's.
   it("keeps the preview renderer's events and this page's marks from every process, with their pid", () => {
     const events = [
       mark("edit-bench-read 0 from t1", 8_880_000, 7),

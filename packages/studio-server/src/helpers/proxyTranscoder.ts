@@ -1298,7 +1298,11 @@ function spawnFfmpeg(
       signal,
       windowsHide: true,
     });
-    if (proc.pid !== undefined) applyProxyPriority(proc.pid, background);
+    const lower = (): void => {
+      if (proc.pid !== undefined) applyProxyPriority(proc.pid, background);
+    };
+    if (proc.pid !== undefined) lower();
+    else proc.once("spawn", lower);
     let stalled = false;
     let timer: NodeJS.Timeout | undefined;
     const armStall = (): void => {
