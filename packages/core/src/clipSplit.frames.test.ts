@@ -108,18 +108,29 @@ describe("moving a clip moves each of its tweens by the same time", () => {
       .map((tween) => tween.startTime());
   }
 
+  const FIRST = `tl.to("#a", { x: 1, duration: 1 }, 0);`;
+  const AT_L = `tl.to("#a", { y: 1, duration: 1 }, "L");`;
   it.each([
+    ["defined before the tween at a number", `${FIRST}\ntl.addLabel("L", 4);\n${AT_L}`],
     [
-      "a label set at a number",
-      `tl.addLabel("end", 5);\ntl.to("#a", { x: 1, duration: 1 }, "end");`,
+      "defined before at a number, used with an offset",
+      `${FIRST}\ntl.addLabel("L", 4);\ntl.to("#a", { y: 1, duration: 1 }, "L-=1");`,
     ],
     [
-      "a label added after the clip's tweens",
-      `tl.to("#a", { x: 1, duration: 1 }, 0);\ntl.addLabel("L");\ntl.to("#a", { y: 1, duration: 1 }, "L");`,
+      "defined before relative to the timeline's end",
+      `${FIRST}\ntl.addLabel("L", "+=0.5");\n${AT_L}`,
     ],
+    ["defined before with no position", `${FIRST}\ntl.addLabel("L");\n${AT_L}`],
+    ["defined only after the tween", `${FIRST}\n${AT_L}\ntl.addLabel("L", 4);`],
+    ["never defined", `${FIRST}\n${AT_L}`],
     [
-      "a label added relative to the timeline's end",
-      `tl.to("#a", { x: 1, duration: 1 }, 0);\ntl.addLabel("L", "+=0.5");\ntl.to("#a", { y: 1, duration: 1 }, "L");`,
+      "defined twice before, both at numbers",
+      `${FIRST}\ntl.addLabel("L", 3);\ntl.addLabel("L", 4);\n${AT_L}`,
+    ],
+    ["defined by add(name, number)", `${FIRST}\ntl.add("L", 4);\n${AT_L}`],
+    [
+      "redefined between two tweens",
+      `${FIRST}\ntl.addLabel("L", 3);\n${AT_L}\ntl.addLabel("L", 5);\n${AT_L}`,
     ],
   ])("%s", async (_case, tweens) => {
     const { retimeClipTweensInScript } = await import("@hyperframes/parsers/gsap-writer-acorn");

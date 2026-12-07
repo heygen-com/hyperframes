@@ -512,12 +512,10 @@ const isLiveRetime = (r: ClipTweenRetime) =>
 function applyRetime(
   animation: GsapAnimation,
   retime: ClipTweenRetime,
-  labels: ReadonlyMap<string, { atNumber: boolean }>,
+  label: { fixed: boolean } | null,
 ): { position: boolean; duration: boolean } {
   if (retime.kind === "shift") {
-    const shifted = hasExplicitTime(animation)
-      ? shiftedPosition(animation.position, retime.delta)
-      : shiftedLabelPosition(animation.position, retime.delta, labels);
+    const shifted = shiftedTweenPosition(animation, retime.delta, label);
     if (shifted === null) return { position: false, duration: false };
     animation.position = shifted;
     return { position: true, duration: false };
@@ -562,7 +560,11 @@ export function retimeClipTweensInScript(
     retimes.forEach((retime, i) => {
       if (!matchers[i]!(animation)) return;
       const before = [animation.position, animation.duration];
-      const touched = applyRetime(animation, retime, labels);
+      const touched = applyRetime(
+        animation,
+        retime,
+        labelAtCall(labels, animation.position, entry.call.node.start),
+      );
       position ||= touched.position;
       duration ||= touched.duration;
       if (before[0] !== animation.position || before[1] !== animation.duration) changed[i] = true;
@@ -672,49 +674,76 @@ function copiedPosition(
   call: TweenCallInfo,
   script: string,
   delta: number,
-  labels: ReadonlyMap<string, { starts: number[] }>,
+  labels: ReadonlyMap<string, readonly LabelDefinition[]>,
 ): string | null {
   const value = call.positionArg?.value;
   if (typeof value === "number") return valueToCode(shiftedPosition(value, delta));
   if (delta !== 0 || typeof value !== "string" || /^\s*([<>]|[+-]=)/.test(value)) return null;
-  // A label defined later in the source resolves elsewhere for a copy appended after that definition.
-  const label = labelOf(value);
-  if (label && labels.get(label)?.starts.some((start) => start > call.node.start)) return null;
+  if (labelAtCall(labels, value, call.node.start)?.redefinedLater) return null;
   return script.slice(call.positionArg!.start, call.positionArg!.end);
 }
 
-/** Where the script defines each label with addLabel: the source offset of each definition, and whether its only
- *  definition is at a plain number. */
-function labelDefinitions(ast: Node): Map<string, { starts: number[]; atNumber: boolean }> {
-  const defs = new Map<string, { starts: number[]; atNumber: boolean }>();
+type LabelDefinition = { start: number; atNumber: boolean };
+
+/** The label a call `addLabel(name, at)` or `add(name, at)` defines. */
+function labelDefinedBy(node: Node): string | null {
+  const method = node.callee?.property?.name;
+  const name = node.arguments?.[0]?.value;
+  return (method === "addLabel" || method === "add") && typeof name === "string" ? name : null;
+}
+
+const atNumberArg = (node: Node) =>
+  node.arguments?.[1]?.type === "Literal" && typeof node.arguments[1].value === "number";
+
+/** Each label's definitions, by `addLabel(name, at)` or `add(name, at)`, in source order. */
+function labelDefinitions(ast: Node): Map<string, LabelDefinition[]> {
+  const defs = new Map<string, LabelDefinition[]>();
   acornWalk.simple(ast, {
     CallExpression(node: Node) {
-      const [nameArg, positionArg] = node.arguments ?? [];
-      if (node.callee?.property?.name !== "addLabel" || typeof nameArg?.value !== "string") return;
-      const def = defs.get(nameArg.value);
-      const atNumber = positionArg?.type === "Literal" && typeof positionArg.value === "number";
-      if (!def) return void defs.set(nameArg.value, { starts: [node.start], atNumber });
-      def.starts.push(node.start);
-      def.atNumber = false;
+      const name = labelDefinedBy(node);
+      if (!name) return;
+      defs.set(name, [
+        ...(defs.get(name) ?? []),
+        { start: node.start, atNumber: atNumberArg(node) },
+      ]);
     },
   });
+  for (const list of defs.values()) list.sort((x, y) => x.start - y.start);
   return defs;
 }
 
 const LABEL_POSITION = /^([^<>+\-=\s][^+=]*?)(?:([+-])=([\d.]+))?$/;
-const labelOf = (position: unknown) =>
-  typeof position === "string" ? LABEL_POSITION.exec(position)?.[1] : undefined;
 
-/** A position at a label ("end", "end-=1") moved by `delta` as a new offset from the same label, when the label sits at
- *  a number the clip does not move. A label set relative to the timeline already follows it, so its tween stays. */
-function shiftedLabelPosition(
+/** GSAP reads a tween's label when its call runs: `fixed` when the latest definition before the call is a plain number,
+ *  `redefinedLater` when a copy appended after a later definition would land elsewhere. Null for no label. */
+function labelAtCall(
+  labels: ReadonlyMap<string, readonly LabelDefinition[]>,
   position: unknown,
+  callStart: number,
+): { fixed: boolean; redefinedLater: boolean } | null {
+  const label = typeof position === "string" ? LABEL_POSITION.exec(position)?.[1] : undefined;
+  if (!label) return null;
+  const defs = labels.get(label) ?? [];
+  const before = defs.filter((def) => def.start < callStart);
+  return {
+    fixed: before.at(-1)?.atNumber === true,
+    redefinedLater: defs.length > before.length,
+  };
+}
+
+/** A tween's position moved by `delta`: a number, or a fixed label as a new offset from it; null when it stays. */
+function shiftedTweenPosition(
+  animation: GsapAnimation,
   delta: number,
-  labels: ReadonlyMap<string, { atNumber: boolean }>,
-): string | null {
-  const match = typeof position === "string" ? LABEL_POSITION.exec(position) : null;
-  if (!match || !labels.get(match[1]!)?.atNumber) return null;
-  const [, label, sign, amount] = match;
+  label: { fixed: boolean } | null,
+): number | string | null {
+  if (hasExplicitTime(animation)) return shiftedPosition(animation.position, delta);
+  return label?.fixed ? shiftedLabelPosition(animation.position as string, delta) : null;
+}
+
+/** A position at a fixed label ("end", "end-=1") moved by `delta` as a new offset from the same label. */
+function shiftedLabelPosition(position: string, delta: number): string {
+  const [, label, sign, amount] = LABEL_POSITION.exec(position)!;
   const offset = Math.round(((sign === "-" ? -1 : 1) * Number(amount ?? 0) + delta) * 1000) / 1000;
   if (offset === 0) return label!;
   return offset > 0 ? `${label}+=${offset}` : `${label}-=${-offset}`;
