@@ -216,7 +216,6 @@ async function composed(
   return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
 }
 
-/** The style's font files copied into the effect's folder, and their faces for its page. */
 async function styleFacesIn(at: string, work: Work): Promise<string> {
   const style = await work.style();
   if (!style) return "";

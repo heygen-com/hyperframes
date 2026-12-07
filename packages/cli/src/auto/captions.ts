@@ -164,11 +164,8 @@ export const facesIn = (template: string, style: Style): string =>
       .join("\n    "),
   );
 
-/** Where an effect's folder keeps the style's font files. */
 export const STYLE_FONTS = "style-fonts";
 
-/** The style's heading and body fonts as an effect page's own: every face the styles ship for each family, its file
- * in STYLE_FONTS. The plan sets these fonts on every effect, and a template ships only its own. */
 export function styleFaces(
   style: Style,
   styles: Style[],
