@@ -14,7 +14,10 @@ export function rememberSourceLength(media: HTMLMediaElement): void {
     measured.set(media, { src: media.src, seconds: media.duration });
 }
 
-/** The source length: the element's own, else its frame source's, else the one measured for the same `src` before a reload emptied it; NaN. */
+/**
+ * The source length: the element's own, else its frame source's, else the one measured for the same `src`
+ * before a reload emptied it; NaN.
+ */
 export function sourceLengthOf(media: { duration: number; src?: string }): number {
   if (Number.isFinite(media.duration)) return media.duration;
   const fromSource = supplied.get(media)?.();
