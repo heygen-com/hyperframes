@@ -4,6 +4,7 @@
   "src/regression-harness-psnr.test.ts",
   "src/regression-harness-audio.test.ts",
   "src/services/bundleScriptPolicy.test.ts",
+  "src/services/audioVolumeWalk.integration.test.ts",
   "src/services/coreRuntimeBrowser.test.ts",
   "src/services/renderPageEditingPort.test.ts",
   "src/services/runtimeLayoutWait.test.ts",
