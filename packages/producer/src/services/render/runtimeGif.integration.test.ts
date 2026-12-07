@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GSAP_CDN } from "@hyperframes/core";
 import { resolveHeadlessShellPath } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
@@ -182,12 +182,24 @@ describe.skipIf(!CAN_RUN)("a GIF set after load from a server the page cannot re
     server.close();
   });
 
-  it("renders as it did before when the page can't read the GIF's bytes", async () => {
+  // Fails without the fix: the render finished with no word that the GIF could follow its own clock.
+  it("renders as it did before, warning once, when the page can't read the GIF's bytes", async () => {
     const html = film(
       `src="still.png"`,
       `document.getElementById("pic").src = "${origin}/open.gif";`,
     );
-    expect(await render(html)).toHaveLength(60);
+    const printed = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await render(html)).toHaveLength(60);
+      const lines = printed.mock.calls.map(([line]) => String(line));
+      expect(lines.filter((line) => line.includes("unreadable GIF"))).toEqual([
+        expect.stringContaining(
+          `${origin}/open.gif, a GIF set by a script or a variable that this page cannot read; if it animates it will not follow the timeline: put it in the src attribute of the <img> in the HTML.`,
+        ),
+      ]);
+    } finally {
+      printed.mockRestore();
+    }
   }, 120_000);
 
   it("fails with its own sentence, not a hang, when the GIF never answers", async () => {

@@ -16,6 +16,11 @@ export const runtimeGifCheckMessage = ({ selector, src, read }: RuntimeGifFindin
     ? `${selector} shows ${src}, an animated GIF set by a script or a variable, so it cannot follow the timeline. Put ${src} in the src attribute of this <img> in the HTML, or use a still image.`
     : `${selector} shows ${src}, a GIF set by a script or a variable that this page cannot read, so check cannot tell whether it animates. If it does, it will not follow the timeline: put ${src} in the src attribute of this <img> in the HTML, or use a still image.`;
 
+export const RUNTIME_GIF_UNREADABLE_PREFIX = "[hyperframes] unreadable GIF:";
+
+const unreadableWarning = (src: string) =>
+  `${RUNTIME_GIF_UNREADABLE_PREFIX} ${src}, a GIF set by a script or a variable that this page cannot read; if it animates it will not follow the timeline: put it in the src attribute of the <img> in the HTML.`;
+
 export type RuntimeGif = { src: string; prepared: boolean };
 export type RuntimeGifElement = { selector: string; src: string };
 type GifRead = "animated" | "still" | "unreadable" | "stalled";
@@ -109,5 +114,6 @@ export function holdRenderUntilRuntimeGifsAreRead(list: () => Promise<RuntimeGif
   (hf.buildReady ??= {})["hf-runtime-gif"] = list().then((gifs) => {
     const error = runtimeGifRenderError(gifs);
     if (error) win.__hfStartupError = error;
+    for (const gif of gifs) if (gif.read === "unreadable") console.warn(unreadableWarning(gif.src));
   });
 }

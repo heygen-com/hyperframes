@@ -33,6 +33,7 @@ import {
   AUTHORED_SOURCE_END,
   RUNTIME_BOOTSTRAP_ATTR,
   SCENE_CALLBACK_ERROR_PREFIX,
+  RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
   terminalText,
 } from "@hyperframes/core";
@@ -3254,9 +3255,11 @@ function recordConsoleScriptError(session: CaptureSession, detail: string | null
   recordCaptureWarnings(session, [{ code: "vfx_failure", message, details: { sources: [error] } }]);
 }
 
+const ONCE_PER_RENDER = [SCENE_CALLBACK_ERROR_PREFIX, RUNTIME_GIF_UNREADABLE_PREFIX];
+
 // Every worker page hits the same scene callback error; the render log names it once.
 function loggedEarlierInRender(session: CaptureSession, text: string): boolean {
-  if (!text.startsWith(SCENE_CALLBACK_ERROR_PREFIX)) return false;
+  if (!ONCE_PER_RENDER.some((prefix) => text.startsWith(prefix))) return false;
   const logged = (session.subTimelineWaitMemo.loggedSceneCallbackErrors ??= []);
   const kept = boundedPageText(text);
   if (logged.includes(kept) || logged.length >= PAGE_LIST_MAX) return true;
