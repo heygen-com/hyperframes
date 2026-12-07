@@ -712,6 +712,28 @@ describe("HyperframesRenderStack — snapshot", () => {
     }
   });
 
+  it("stops retrying a worker check whose function has no browser, in CDK and SAM", () => {
+    const warmTasks = (states: Record<string, unknown>) =>
+      Object.entries(lambdaTasks(states)).filter(([, task]) => sentPayload(task).Action === "warm");
+    for (const [definition, names] of [
+      [SYNTHED.definition, ["CheckVideoWorker"]],
+      [readSamDefinition(), ["WarmRender", "CheckVideoWorker"]],
+    ] as const) {
+      const checks = warmTasks(definition.States);
+      expect(checks.map(([name]) => name)).toEqual(names);
+      for (const [name, task] of checks) {
+        // Step Functions applies the first retrier that matches.
+        const retriers = requireRecord(task, name).Retry as Record<string, unknown>[];
+        const applied = retriers.find(({ ErrorEquals }) =>
+          ["ChromeBinaryUnavailableError", "States.ALL"].some((error) =>
+            (ErrorEquals as string[]).includes(error),
+          ),
+        );
+        expect({ name, attempts: applied?.MaxAttempts }).toEqual({ name, attempts: 0 });
+      }
+    }
+  });
+
   it("stops retrying a chunk whose receipt can't be joined, in CDK and SAM", () => {
     for (const definition of [SYNTHED.definition, readSamDefinition()]) {
       const chunkErrors = new Set<string>();

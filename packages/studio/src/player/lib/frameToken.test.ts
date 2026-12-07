@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import { loadLimitMs } from "@hyperframes/player/load-limit";
 import {
-  FRAME_TOKEN_DEADLINE_MS,
+  PRIMED_TICKET_MS,
   fetchDocumentTicket,
   previewUnderFrameToken,
   primeFrameToken,
 } from "./frameToken";
+
+const LOOKUP_DEADLINE_MS = loadLimitMs();
 
 const PRIMED = "P".repeat(43);
 const CURRENT = "C".repeat(43);
@@ -91,7 +94,7 @@ it("gives up on a token lookup that never answers at the deadline, and hands bac
   try {
     answer("pending");
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBeNull();
   } finally {
     vi.useRealTimers();
@@ -111,7 +114,7 @@ it("asks again past an answer without a usable token, and loads under the next o
   try {
     answerInTurn(["", "short", CURRENT]);
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBe(`/api/projects/demo/preview/~${CURRENT}`);
   } finally {
     vi.useRealTimers();
@@ -124,7 +127,7 @@ it("never puts a token outside the server's form into the address", async () => 
   try {
     answerInTurn(Array.from({ length: 10 }, () => "not/a token"));
     const loaded = previewUnderFrameToken("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBeNull();
   } finally {
     vi.useRealTimers();
@@ -143,7 +146,7 @@ it("asks again past a ticket outside the server's form, and takes the next one t
       async () => ({ ok: true, json: async () => answers.shift() ?? null }) as Response,
     );
     const ticket = fetchDocumentTicket("/api/projects/demo/preview");
-    await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(ticket).resolves.toEqual({ ticket: PRIMED, secret: CURRENT });
   } finally {
     vi.useRealTimers();
@@ -157,4 +160,53 @@ it("never loads under a primed token outside the server's form", async () => {
   await expect(previewUnderFrameToken("/api/projects/demo/preview")).resolves.toBe(
     `/api/projects/demo/preview/~${CURRENT}`,
   );
+});
+
+const TICKET = { ticket: "K".repeat(43), secret: "S".repeat(43) };
+
+// fails without the fix: a sealed preview always waited for the ticket endpoint, which never answers here.
+it("takes the ticket a host primed beside the token once, without asking the ticket endpoint", async () => {
+  const fetch = answer("pending");
+  primeFrameToken({ projectId: "my film", token: PRIMED, ticket: TICKET });
+  await expect(fetchDocumentTicket("/api/projects/my%20film/preview")).resolves.toEqual(TICKET);
+  expect(fetch).not.toHaveBeenCalled();
+
+  void fetchDocumentTicket("/api/projects/my%20film/preview");
+  expect(fetch).toHaveBeenCalledWith("/api/projects/my%20film/preview-ticket", expect.anything());
+});
+
+it("asks for a fresh ticket in place of one primed for another project, misshapen, or held too long", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = answer("pending");
+    const asks = () =>
+      fetch.mock.calls.filter(([url]) => String(url).endsWith("/preview-ticket")).length;
+    primeFrameToken({ projectId: "old", token: PRIMED, ticket: TICKET });
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    primeFrameToken({ projectId: "demo", token: PRIMED, ticket: { ticket: "t", secret: "s" } });
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    primeFrameToken({ projectId: "demo", token: PRIMED, ticket: TICKET });
+    vi.advanceTimersByTime(PRIMED_TICKET_MS);
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    expect(asks()).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a host that primed a spent ticket again had it handed out again, and the page loaded refused.
+it("never hands out a ticket it already handed out, even when a host primes it again", async () => {
+  const SPENT = { ticket: "D".repeat(43), secret: "E".repeat(43) };
+  const fetch = answer("pending");
+  primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
+  await expect(fetchDocumentTicket("/api/projects/demo/preview")).resolves.toEqual(SPENT);
+  primeFrameToken({
+    projectId: "other",
+    token: PRIMED,
+    ticket: { ...SPENT, ticket: "O".repeat(43) },
+  });
+  await fetchDocumentTicket("/api/projects/other/preview");
+  primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
+  void fetchDocumentTicket("/api/projects/demo/preview");
+  expect(fetch).toHaveBeenCalledWith("/api/projects/demo/preview-ticket", expect.anything());
 });

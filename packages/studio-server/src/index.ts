@@ -79,6 +79,7 @@ export {
 } from "./helpers/screenshotClip.js";
 export {
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   type ThumbnailOutputDimensions,
 } from "./helpers/thumbnailOutput.js";
 export {

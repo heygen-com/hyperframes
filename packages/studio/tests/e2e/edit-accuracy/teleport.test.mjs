@@ -461,6 +461,26 @@ describe("frameSamplerScript in a sealed preview", () => {
     }
   });
 
+  // fails without the fix: each corner re-read the frame's box and every ancestor's transform, 8 reads a push.
+  it("reads the frame's geometry once for a push, however many corners it lifts", async () => {
+    const { iframe, on, asked, push, close } = sealedFrame([]);
+    const { rec, tick, settle, watching, move } = samplerFor(iframe, on);
+    try {
+      move(150);
+      await watching(asked);
+      push(1_000);
+      await settle();
+      let reads = 0;
+      const rect = iframe.getBoundingClientRect;
+      iframe.getBoundingClientRect = () => (reads++, rect());
+      tick();
+      expect(rec.samples.filter((s) => s.quad)).toHaveLength(1);
+      expect(reads).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
   it("pairs each push with the pointer at its own stamp, not where the pointer is when it lands", async () => {
     const { iframe, on, asked, push, close } = sealedFrame([]);
     const { rec, tick, clock, settle, watching, move } = samplerFor(iframe, on);
