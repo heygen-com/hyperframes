@@ -180,7 +180,11 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
   const uid = `hf-trim-${useId().replace(/:/g, "")}`;
   const disabled =
     Boolean(rest.disabled) || rest["aria-disabled"] === true || rest["aria-disabled"] === "true";
-  const ringRef = useRef<ReturnType<typeof buildAuroraRing> | null>(null);
+  const liveRef = useRef<{
+    aurora: ReturnType<typeof buildAuroraRing>;
+    onEnter: () => void;
+    onLeave: () => void;
+  } | null>(null);
   const wasDisabled = useRef(false);
 
   const setRef = (node: HTMLButtonElement | null) => {
@@ -193,7 +197,6 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
     const btn = innerRef.current;
     if (!btn) return;
     const aurora = buildAuroraRing(btn);
-    ringRef.current = aurora;
     let size: PillSize | null = null;
     let timer = 0;
     let live = true;
@@ -271,6 +274,7 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
 
     btn.addEventListener("mouseenter", onEnter);
     btn.addEventListener("mouseleave", onLeave);
+    liveRef.current = { aurora, onEnter, onLeave };
     buildChrome();
     void document.fonts?.ready?.then(buildChrome);
 
@@ -286,13 +290,19 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
       btn.removeEventListener("mouseleave", onLeave);
       btn.querySelectorAll(".hf-trim-edge, .hf-trim-wisps").forEach((el) => el.remove());
       aurora.destroy();
-      ringRef.current = null;
+      liveRef.current = null;
     };
   }, [uid]);
 
   useEffect(() => {
-    if (disabled) ringRef.current?.seek(0);
-    else if (ringRef.current && wasDisabled.current) ringRef.current.play();
+    const live = liveRef.current;
+    if (disabled) {
+      live?.aurora.seek(0);
+      live?.onLeave();
+    } else if (live && wasDisabled.current) {
+      live.aurora.play();
+      if (innerRef.current?.matches(":hover")) live.onEnter();
+    }
     wasDisabled.current = disabled;
   }, [disabled]);
 

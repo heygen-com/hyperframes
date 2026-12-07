@@ -41,3 +41,24 @@ it("an enabled pill is never held", () => {
   mountHost(<AuroraPill>Update</AuroraPill>);
   expect(ring.seek).not.toHaveBeenCalled();
 });
+
+// fails without the fix: a pill disabled with the pointer on it (a press that disables it) kept redrawing its hover.
+it("a pill disabled under the pointer ends its hover, its redraw timer cleared, and resumes it once enabled", () => {
+  const set = vi.spyOn(window, "setInterval");
+  const clear = vi.spyOn(window, "clearInterval");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = trackedRoot(host);
+  act(() => root.render(<AuroraPill>Export</AuroraPill>));
+  const button = host.querySelector("button")!;
+  act(() => void button.dispatchEvent(new MouseEvent("mouseenter")));
+  const hovering = set.mock.results.at(-1)?.value;
+  expect(hovering).toBeDefined();
+  act(() => root.render(<AuroraPill disabled>Export</AuroraPill>));
+  expect(clear).toHaveBeenCalledWith(hovering);
+  const before = set.mock.calls.length;
+  vi.spyOn(button, "matches").mockImplementation((selector) => selector === ":hover");
+  act(() => root.render(<AuroraPill>Export</AuroraPill>));
+  expect(set.mock.calls.length).toBe(before + 1);
+  host.remove();
+});

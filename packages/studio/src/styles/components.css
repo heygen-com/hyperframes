@@ -1308,7 +1308,7 @@
 .hf-trim:is(:disabled, [aria-disabled="true"]):hover {
   text-shadow: none;
 }
-.hf-trim:is(:disabled, [aria-disabled="true"]) :is(.hf-trim-shine, .hf-trim-heat) {
+.hf-trim:is(:disabled, [aria-disabled="true"]) :is(.hf-trim-shine, .hf-trim-heat, .hf-trim-wisps) {
   display: none;
 }
 .hf-trim-wisps {
