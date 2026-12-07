@@ -178,11 +178,10 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
 ) {
   const innerRef = useRef<HTMLButtonElement | null>(null);
   const uid = `hf-trim-${useId().replace(/:/g, "")}`;
-  // A pill that cannot be pressed holds still: no drift, no crackle (the CSS drops its shine and glow).
-  const off =
+  const disabled =
     Boolean(rest.disabled) || rest["aria-disabled"] === true || rest["aria-disabled"] === "true";
   const ringRef = useRef<ReturnType<typeof buildAuroraRing> | null>(null);
-  const wasOff = useRef(false);
+  const wasDisabled = useRef(false);
 
   const setRef = (node: HTMLButtonElement | null) => {
     innerRef.current = node;
@@ -292,10 +291,10 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
   }, [uid]);
 
   useEffect(() => {
-    if (off) ringRef.current?.seek(0);
-    else if (ringRef.current && wasOff.current) ringRef.current.play();
-    wasOff.current = off;
-  }, [off]);
+    if (disabled) ringRef.current?.seek(0);
+    else if (ringRef.current && wasDisabled.current) ringRef.current.play();
+    wasDisabled.current = disabled;
+  }, [disabled]);
 
   return (
     <button ref={setRef} type={type} className={cn("hf-trim", className)} {...rest}>
