@@ -1,92 +1,198 @@
-// What a page can load, call or run beyond what it shows. An edit may change what is shown, never add to this.
-import { tokenizer } from "acorn";
+// An allow-list: an edit may add addresses on the page's own origin, and script names the page already uses or tween
+// words. Every other address, loading element, handler, script name or computed lookup it adds is refused.
+import { tokenizer, type Token } from "acorn";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 
-const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
-const SOURCE =
-  /<(script|i?frame|embed|object|portal)\b[^>]*?\s(?:src|data)\s*=\s*["']?([^"'\s>]+)/gi;
+const BASE = new URL("http://page.invalid/effect/index.html");
+const LOADERS = new Set([
+  "script",
+  "iframe",
+  "frame",
+  "frameset",
+  "object",
+  "embed",
+  "portal",
+  "applet",
+  "link",
+  "base",
+  "meta",
+  "form",
+]);
+const ADDRESS_ATTRS = new Set([
+  "src",
+  "href",
+  "xlink:href",
+  "action",
+  "formaction",
+  "poster",
+  "data",
+  "background",
+  "cite",
+  "longdesc",
+  "manifest",
+  "codebase",
+  "lowsrc",
+  "dynsrc",
+  "usemap",
+  "icon",
+]);
+const LIST_ATTRS = new Set(["srcset", "imagesrcset", "ping", "archive"]);
+const DESCRIPTOR = /^\d*\.?\d+[wxh]$/i;
+const TWEEN_WORDS = new Set(
+  (
+    "const let var function return if else for of in while do break continue true false null undefined this new " +
+    "typeof void switch case default gsap tl timeline to from fromTo set add addLabel delay duration ease x y z " +
+    "xPercent yPercent scale scaleX scaleY rotation rotate rotationX rotationY skewX skewY opacity autoAlpha stagger " +
+    "each amount repeat yoyo repeatDelay transformOrigin width height top left right bottom color backgroundColor " +
+    "borderColor borderRadius fontSize letterSpacing lineHeight filter clipPath paused immediateRender overwrite " +
+    "position display visibility zIndex textContent Math min max round floor ceil abs PI sin cos sqrt"
+  ).split(" "),
+);
+const EXPRESSION_END = new Set(["name", "this", ")", "]", "string", "num", "regexp", "`", "?."]);
+const NOT_AN_OBJECT = new Set(["of", "yield", "await", "async", "let"]);
 
-const IN_PAGE: [string, RegExp][] = [
-  ["a script element", /<script\b/gi],
-  ["a frame or embedded document", /<(?:i?frame|frameset|object|embed|portal)\b/gi],
-  ["a link, base, meta or form element", /<(?:link|base|meta|form)\b/gi],
-  [
-    "an address with a scheme",
-    /\b(?:https?|wss?|ftp|file|data|blob):(?!\s|\/\/www\.w3\.org\/)|\b(?:javascript|vbscript)\s*:/gi,
-  ],
-  [
-    "an address on another host",
-    /(?:\b(?:src|href|action|formaction|poster|data|srcset|background|ping)\s*=\s*["']?|url\(\s*["']?|@import\s+["']?)\s*(?:\/\/|\\\\)/gi,
-  ],
-  ["an escaped address", /url\(\s*["']?[^)]*\\/gi],
-  ["a character reference in a tag", /<[^>]*&(?:#|colon;|tab;|newline;)[^>]*>/gi],
-  ["an @import", /@import\b/gi],
-];
+interface Reach {
+  loaders: Map<string, number>;
+  exact: Set<string>;
+  offsite: Set<string>;
+  names: Map<string, number>;
+  computed: number;
+}
 
-const IN_MARKUP: [string, RegExp][] = [["an event-handler attribute", /[\s"'/]on[a-z]+\s*=/gi]];
+const bump = (counts: Map<string, number>, key: string) =>
+  counts.set(key, (counts.get(key) ?? 0) + 1);
 
-const IN_CODE: [string, RegExp][] = [
-  [
-    "a network call",
-    /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|RTCPeerConnection|Worker|SharedWorker|serviceWorker|importScripts|postMessage)\b|\bopen\s*\(/g,
-  ],
-  [
-    "a dynamic-code call",
-    /\b(?:eval|Function|constructor|setTimeout|setInterval|import|require|Reflect|Proxy)\b/g,
-  ],
-  [
-    "new markup or a new address",
-    /\b(?:innerHTML|outerHTML|insertAdjacentHTML|createContextualFragment|DOMParser|srcdoc|createElement|createElementNS|setAttribute|setAttributeNS|location)\b|\.(?:write|writeln|src|href|srcset|poster|action|formAction)\b/g,
-  ],
-  ["a handler set in code", /\.on[a-z]+\s*=/g],
-  [
-    "a name built from text",
-    /\b(?:fromCharCode|fromCodePoint|atob|unescape|decodeURI|decodeURIComponent)\b|\bString\s*\.\s*raw\b|\\u|\\x/g,
-  ],
-  [
-    "a global looked up by name",
-    /(?<![.\w$])(?:window|globalThis|self|top|parent|frames)\b(?!\s*:)|\b(?:document|this)\s*(?:\?\.)?\s*\[/g,
-  ],
-];
-
-const isText = (type: string) => type === "string" || type === "template";
-
-/** The script with strings and comments blanked: what a person says is never read as a call. */
-function codeOf(script: string): string {
-  const out = script.split("");
-  const blank = (start: number, end: number) => out.fill(" ", start, end);
+function offsite(address: string): string | null {
   try {
-    const tokens = tokenizer(script, {
-      ecmaVersion: "latest",
-      allowHashBang: true,
-      onComment: (_block, _text, start, end) => blank(start, end),
-    });
-    for (const token of tokens) if (isText(token.type.label)) blank(token.start, token.end);
+    const url = new URL(address, BASE);
+    return url.origin === BASE.origin ? null : url.href;
   } catch {
-    return script;
+    return null;
   }
-  return out.join("");
 }
 
-function counted(into: Map<string, number>, text: string, rules: [string, RegExp][]): void {
-  for (const [kind, rule] of rules)
-    into.set(kind, (into.get(kind) ?? 0) + (text.match(rule)?.length ?? 0));
+const decodedCss = (css: string) =>
+  css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) =>
+      String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff) || 0xfffd),
+    )
+    .replace(/\\\n/g, "")
+    .replace(/\\(.)/g, "$1");
+
+const FROM_TEXT = [
+  /url\(\s*([^)'"]*?)\s*\)/gi,
+  /"([^"]*)"|'([^']*)'/g,
+  /(?:\b(?:https?|wss?|ftp|file|data|blob|javascript|vbscript|filesystem|about):|[/\\]{2})[^\s'"()]*/gi,
+];
+
+/** Every piece of CSS or attribute text a browser could read as an address, read loosely. */
+function textAddresses(text: string): string[] {
+  const out: string[] = [];
+  for (const form of [text, decodedCss(text)].map((one) => one.replace(/[\t\n\r]/g, "")))
+    for (const rule of FROM_TEXT)
+      for (const m of form.matchAll(rule)) out.push(m[2] ?? m[1] ?? m[0]);
+  return out;
 }
 
-function reachOf(page: string): Map<string, number> {
-  const out = new Map<string, number>();
-  counted(out, page, IN_PAGE);
-  counted(out, page.replace(SCRIPT, "<script$1></script>"), IN_MARKUP);
-  for (const m of page.matchAll(SCRIPT)) counted(out, codeOf(m[2] ?? ""), IN_CODE);
-  for (const m of page.matchAll(SOURCE)) {
-    const kind = `the source of a ${m[1]?.toLowerCase()} (${m[2]})`;
-    out.set(kind, (out.get(kind) ?? 0) + 1);
+function addressesOf(name: string, value: string): string[] {
+  if (/^xmlns(?::|$)/.test(name)) return [];
+  if (ADDRESS_ATTRS.has(name)) return [value];
+  if (LIST_ATTRS.has(name)) return value.split(/[\s,]+/).filter((one) => !DESCRIPTOR.test(one));
+  return textAddresses(value);
+}
+
+const offsiteInto = (address: string, into: Reach) => {
+  const href = offsite(address);
+  if (href) into.offsite.add(href);
+};
+
+const kept = (tag: string, name: string) =>
+  /^on|^srcdoc$/.test(name) ||
+  (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
+
+function markupReach(el: Element, into: Reach): void {
+  const tag = el.localName.toLowerCase();
+  if (LOADERS.has(tag)) bump(into.loaders, tag);
+  for (const raw of el.getAttributeNames()) {
+    const name = raw.toLowerCase();
+    const value = el.getAttribute(raw) ?? "";
+    if (kept(tag, name)) into.exact.add(`<${tag} ${name}="${value}">`);
+    for (const address of addressesOf(name, value)) offsiteInto(address, into);
+  }
+  if (tag === "style")
+    for (const one of textAddresses(el.textContent ?? "")) offsiteInto(one, into);
+}
+
+const lookedUp = (before: Token | undefined) =>
+  !!before &&
+  EXPRESSION_END.has(before.type.label) &&
+  !(before.type.label === "name" && NOT_AN_OBJECT.has(String(before.value)));
+
+const isKey = (tokens: Token[], k: number) =>
+  tokens[k + 1]?.type.label === ":" && ["{", ","].includes(tokens[k - 1]?.type.label ?? "");
+
+function scriptReach(code: string, into: Reach): void {
+  let tokens: Token[];
+  try {
+    tokens = [...tokenizer(code, { ecmaVersion: "latest", allowHashBang: true })];
+  } catch {
+    into.exact.add(`<script>${code}</script>`);
+    return;
+  }
+  tokens.forEach((token, k) => {
+    const label = token.type.label;
+    if (label === "[" && lookedUp(tokens[k - 1])) into.computed += 1;
+    const name =
+      token.type.keyword ?? (label === "name" || label === "privateId" ? token.value : null);
+    if (typeof name === "string" && !isKey(tokens, k)) bump(into.names, name);
+  });
+}
+
+function elementsOf(html: string): Element[] {
+  const whole = /<html[\s>]/i.test(html)
+    ? html
+    : `<!doctype html><html><body>${html}</body></html>`;
+  const all = [...parseHTML(whole).document.querySelectorAll("*")];
+  const inside = all
+    .filter((el) => el.localName.toLowerCase() === "template")
+    .flatMap((el) => elementsOf(el.innerHTML));
+  return [...all, ...inside];
+}
+
+function reachOf(page: string): Reach {
+  const out: Reach = {
+    loaders: new Map(),
+    exact: new Set(),
+    offsite: new Set(),
+    names: new Map(),
+    computed: 0,
+  };
+  for (const el of elementsOf(page)) {
+    markupReach(el, out);
+    if (el.localName.toLowerCase() === "script") scriptReach(el.textContent ?? "", out);
   }
   return out;
 }
 
-/** What `after` can do that `before` could not, or null. */
+const grown = (before: Map<string, number>, after: Map<string, number>, free = new Set<string>()) =>
+  [...after].find(([key, count]) => !free.has(key) && count > (before.get(key) ?? 0))?.[0];
+
+const added = (before: Set<string>, after: Set<string>) =>
+  [...after].find((one) => !before.has(one));
+
+/** What `after` can load or run that `before` could not, or null. */
 export function reachAdded(before: string, after: string): string | null {
-  const had = reachOf(before);
-  for (const [kind, count] of reachOf(after)) if (count > (had.get(kind) ?? 0)) return kind;
+  const was = reachOf(before);
+  const now = reachOf(after);
+  const loader = grown(was.loaders, now.loaders);
+  if (loader) return `a <${loader}> element`;
+  const address = added(was.offsite, now.offsite);
+  if (address) return `an address off the page's own origin (${address.slice(0, 120)})`;
+  const exact = added(was.exact, now.exact);
+  if (exact) return `a handler, source or script the page did not have (${exact.slice(0, 120)})`;
+  const name = grown(was.names, now.names, TWEEN_WORDS);
+  if (name) return `the name "${name}" in a script, which the page did not use as often`;
+  if (now.computed > was.computed) return "a computed lookup ([...]) in a script";
   return null;
 }

@@ -3,19 +3,30 @@ import { applied } from "./editFit.js";
 import { reachAdded } from "./editReach.js";
 import { Refused } from "./refused.js";
 
-const PAGE = `<div id="root" data-composition-id="card">
-  <style>.title { color: #fff; font-size: 64px; }</style>
+const PAGE = `<!doctype html>
+<html>
+<head>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@700&display=swap" rel="stylesheet" />
+  <style>.title { color: #fff; font-size: 64px; display: flex; }</style>
+</head>
+<body>
+<div id="root" data-composition-id="card" data-start="0" data-duration="4">
   <h1 class="title">Sample title</h1>
   <p class="sub">Sample line</p>
+  <img class="pic" src="assets/pic.jpg" alt="" />
 </div>
 <script src="gsap.min.js"></script>
 <script>
-  const DEFAULTS = { title: "Sample title", hold: 1.2 };
+  const DEFAULTS = { title: "Sample title", hold: 1.2, items: ["one", "two"] };
   const root = document.getElementById("root");
   const tl = gsap.timeline({ paused: true });
   tl.from(".title", { y: 40, opacity: 0, duration: 0.6 });
-  window.__timelines = { card: tl };
-</script>`;
+  setTimeout(() => {}, 0);
+  window.__timelines = window.__timelines || {};
+  window.__timelines.card = tl;
+</script>
+</body>
+</html>`;
 
 const edit = (old: string, now: string) => () => applied(PAGE, [{ old, new: now }]);
 
@@ -24,56 +35,120 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     ["new words", "Sample title</h1>", "Open the app and fetch your location</h1>"],
     ["new words in the script's text", 'title: "Sample title"', 'title: "import, write, open"'],
     ["a number and a colour", "font-size: 64px", "font-size: 80px; color: #ffd400"],
-    ["a new tween", "duration: 0.6 });", "duration: 0.6 });\n  tl.to('.sub', { x: 10 });"],
+    ["flex", "display: flex;", "display: flex; flex-direction: column; gap: 12px;"],
+    [
+      "a transform",
+      '<p class="sub">',
+      '<p class="sub" style="transform: translateY(20px) scale(1.1)">',
+    ],
+    [
+      "the effect's times",
+      'data-start="0" data-duration="4"',
+      'data-start="0.5" data-duration="3.2"',
+    ],
+    [
+      "a new tween",
+      "duration: 0.6 });",
+      "duration: 0.6 });\n  tl.to('.sub', { x: 10, scale: 1.2 });",
+    ],
+    ["a list in the defaults", 'items: ["one", "two"]', 'items: [{ label: "a", value: 3 }]'],
+    ["a same-origin picture", 'src="assets/pic.jpg"', 'src="assets/other.png"'],
     [
       "an inline SVG icon",
       '<p class="sub">Sample line</p>',
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="#fff"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="url(#g)"/></svg>',
     ],
   ])("%s is made", (_, old, now) => {
     expect(edit(old, now)()).toContain(now);
   });
 
+  const TAB = "\t";
   it.each([
     ["a script element", "</div>", "</div><script>alert(1)</script>"],
-    ["a script element", "</div>", '</div><script src="x.js"></script>'],
-    ["the source of a script (other.js)", 'src="gsap.min.js"', 'src="other.js"'],
-    ["a frame or embedded document", "</div>", '<iframe src="page.html"></iframe></div>'],
-    ["a link, base, meta or form element", "</div>", '<link rel="stylesheet" href="a.css"></div>'],
+    ["a script element inside svg", "</div>", "<svg><script>alert(1)</script></svg></div>"],
+    ["another script source", 'src="gsap.min.js"', 'src="other.js"'],
+    ["a frame", "</div>", '<iframe srcdoc="<p>x</p>"></iframe></div>'],
+    ["a meta refresh", "<head>", '<head><meta http-equiv="refresh" content="0;url=//host/x">'],
     ["an event-handler attribute", '<h1 class="title">', '<h1 class="title" onclick="go()">'],
-    ["an event-handler attribute", '<p class="sub">', '<p class="sub"/onmouseover=go()>'],
+    ["an upper-case handler after a slash", '<p class="sub">', '<p class="sub"/ONMOUSEOVER=go()>'],
+    ["a picture on another host", 'src="assets/pic.jpg"', 'src="https://host/x.png"'],
+    ["a tab inside //", 'src="assets/pic.jpg"', `src="/${TAB}/host/x.png"`],
+    ["a tab inside the scheme", 'src="assets/pic.jpg"', `src="ht${TAB}tp://host/x.png"`],
+    ["a backslash for a slash", 'src="assets/pic.jpg"', 'src="/\\host/x.png"'],
+    ["slashes as entities", 'src="assets/pic.jpg"', 'src="&sol;&sol;host/x.png"'],
+    ["a data address", 'src="assets/pic.jpg"', 'src="data:image/png;base64,AAAA"'],
+    ["a second srcset candidate", 'alt=""', 'alt="" srcset="a.png 1x, //host/x.png 2x"'],
     [
-      "an address with a scheme",
-      '<p class="sub">',
-      '<p class="sub" style="background:url(https://a.example/x.png)">',
+      "an image-set",
+      "display: flex;",
+      "display: flex; background-image: image-set('//host/x.png' 1x);",
+    ],
+    ["an escaped url(", "display: flex;", "display: flex; background: \\75rl(//host/x.png);"],
+    ["an @import", "<style>", "<style>@import '//host/x.css';"],
+    ["// in xlink:href", "</div>", '<svg><image xlink:href="//host/x.png"/></svg></div>'],
+    ["// in a poster", "</div>", '<video poster="//host/x.png"></video></div>'],
+    [
+      "a picture inside a template",
+      "</div>",
+      '<template><img src="//host/x.png"></template></div>',
     ],
     [
-      "an address on another host",
-      '<p class="sub">',
-      '<img src="//a.example/x.png"><p class="sub">',
+      "a javascript: address with a tab entity",
+      "</div>",
+      '<a href="jav&#x09;ascript:go()">x</a></div>',
     ],
-    ["an address with a scheme", '<p class="sub">', '<a href="javascript:go()"><p class="sub">'],
-    ["an @import", "<style>", "<style>@import 'x.css';"],
-    ["a network call", "const root", 'fetch("/index.html"); const root'],
-    ["a network call", "const root", "new WebSocket(u); const root"],
-    ["a dynamic-code call", "const root", "eval(code); const root"],
-    ["a dynamic-code call", "const root", 'import("./x.js"); const root'],
-    ["new markup or a new address", "const root", 'root.innerHTML = "<b>x</b>"; const root'],
-    ["new markup or a new address", "const root", "new Image().src = u; const root"],
-    ["a handler set in code", "const root", "document.body.onclick = go; const root"],
-    ["a name built from text", "const root", "String.fromCharCode(102); const root"],
-    ["a name built from text", "const root", "\\u0066etch(u); const root"],
-    ["a global looked up by name", "const root", "globalThis.go = 1; const root"],
-    ["a global looked up by name", "const root", 'document["write"](u); const root'],
-  ])("%s is refused, and the page is left as it was", (kind, old, now) => {
+    [
+      "the fonts link moved to another host",
+      "https://fonts.googleapis.com/css2?family=Inter:wght@700&display=swap",
+      "https://host/x.css",
+    ],
+    ["a w3.org address outside xmlns", 'src="assets/pic.jpg"', 'src="https://www.w3.org/x.png"'],
+    [
+      "a lookup by a string key",
+      "setTimeout",
+      'document.querySelector(".pic")["src"] = "//host/x.png";\n  setTimeout',
+    ],
+    [
+      "window held once under another name",
+      "window.__timelines = window.__timelines || {};",
+      'const w = window; w.__timelines = w.__timelines || {}; w["fetch"]("//host/x");',
+    ],
+    ["defaultView", "setTimeout", 'document.defaultView["fetch"]("//host/x");\n  setTimeout'],
+    ["navigator", "setTimeout", 'navigator["sendBeacon"]("//host/x", "");\n  setTimeout'],
+    [
+      "a name built from strings",
+      "setTimeout",
+      'root["inner" + "HTML"] = "<img src=//host/x>";\n  setTimeout',
+    ],
+    ["eval in place of setTimeout", "setTimeout(() => {}, 0);", "eval(code);"],
+    ["fetch", "setTimeout", 'fetch("/index.html");\n  setTimeout'],
+    ["innerHTML", "setTimeout", 'root.innerHTML = "<b>x</b>";\n  setTimeout'],
+    ["a picture made in code", "setTimeout", "new Image().src = u;\n  setTimeout"],
+    ["a handler set in code", "setTimeout", "document.body.onclick = go;\n  setTimeout"],
+    ["setAttribute", "setTimeout", 'root.setAttribute("onclick", "go()");\n  setTimeout'],
+    ["an escaped name", "setTimeout", "\\u0066etch(u);\n  setTimeout"],
+    ["a dynamic import", "setTimeout", 'import("./x.js");\n  setTimeout'],
+    ["a lookup on a tween word", "tl.from(", 'tl["from"]('],
+    [
+      "a lookup in place of a dot",
+      'document.getElementById("root")',
+      'document["getElementById"]("root")',
+    ],
+  ])("%s is refused, and the page is left as it was", (_, old, now) => {
+    expect(PAGE.split(old)).toHaveLength(2);
     expect(edit(old, now)).toThrow(Refused);
-    expect(reachAdded(PAGE, PAGE.replace(old, now))).toBe(kind);
+    expect(
+      reachAdded(
+        PAGE,
+        PAGE.replace(old, () => now),
+      ),
+    ).not.toBeNull();
   });
 
   it("what the page had already may be kept and moved", () => {
     const moved = PAGE.replace('<script src="gsap.min.js"></script>\n', "").replace(
-      "<div",
-      '<script src="gsap.min.js"></script>\n<div',
+      "<body>",
+      '<body>\n<script src="gsap.min.js"></script>',
     );
     expect(reachAdded(PAGE, moved)).toBeNull();
   });
