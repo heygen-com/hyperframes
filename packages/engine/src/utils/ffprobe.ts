@@ -287,7 +287,7 @@ export interface VideoMetadata {
   isVFR: boolean;
   /** True when the stream carries an alpha channel. */
   hasAlpha: boolean;
-  /** VP8/VP9 without an alpha tag: whether a frame decoded with the alpha-aware decoder had an alpha plane.
+  /** VP8/VP9: whether a frame decoded with the alpha-aware decoder had an alpha plane, whatever the tag says.
    * Absent when not probed or the probe failed. */
   alphaPlaneDecoded?: boolean;
   /** Color space info from the video stream. Null if ffprobe didn't report it. */
@@ -1117,7 +1117,7 @@ export async function extractMediaMetadata(
     const pixelFormat = videoStream.pix_fmt || "";
     const sampleAspectRatio = parseSampleAspectRatio(videoStream.sample_aspect_ratio);
     const hasAlpha = videoStreamHasAlpha(videoStream);
-    const alphaDecoder = hasAlpha ? null : alphaDecoderFor(videoStream.codec_name);
+    const alphaDecoder = alphaDecoderFor(videoStream.codec_name);
     const alphaPlaneDecoded = alphaDecoder
       ? await probeDecodedAlphaPlane(filePath, alphaDecoder, signal)
       : undefined;
