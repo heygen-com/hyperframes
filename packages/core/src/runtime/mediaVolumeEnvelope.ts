@@ -247,23 +247,42 @@ export interface VolumeMovers {
   unknown: boolean;
 }
 
-type TimedChild = RuntimeTimelineChildLike & { endTime?: (includeRepeats?: boolean) => number };
+type TimedChild = RuntimeTimelineChildLike & {
+  endTime?: (includeRepeats?: boolean) => number;
+  timeScale?: () => number;
+  parent?: TimedChild;
+};
 
 // Points per setter tween. Times snap to the sweep's own 60 per second, so one pass never seeks more
 // than today's sweep of a single element over the same span.
 const SETTER_TWEEN_POINTS = 16;
 const SAMPLE_RATE = 60;
 
-/** A tween's start and length in the root timeline's time, or null if its timing can't be read. */
-function rootSpan(tween: TimedChild, root: unknown): { start: number; length: number } | null {
+type Span = { start: number; length: number };
+
+/** A span in a timeline's own time, mapped into its parent's; null when the timeline's timing can't be read. */
+function inParentTime(span: Span, timeline: TimedChild | undefined): Span | null {
+  if (typeof timeline?.startTime !== "function" || typeof timeline.timeScale !== "function")
+    return null;
+  const scale = timeline.timeScale();
+  if (!scale) return null;
+  return { start: timeline.startTime() + span.start / scale, length: span.length / scale };
+}
+
+/**
+ * A tween's start and length in the root timeline's time, or null if its timing can't be read. A repeating parent
+ * is mapped by its first pass, which is enough to see a setter write.
+ */
+function rootSpan(tween: TimedChild, root: unknown): Span | null {
   if (typeof tween.startTime !== "function" || typeof tween.endTime !== "function") return null;
-  let start = tween.startTime();
-  const length = tween.endTime(true) - start;
-  for (let parent = tween.parent; parent !== root; parent = parent.parent) {
-    if (typeof parent?.startTime !== "function") return null;
-    start += parent.startTime();
+  let span: Span | null = {
+    start: tween.startTime(),
+    length: tween.endTime(true) - tween.startTime(),
+  };
+  for (let parent = tween.parent; span && parent !== root; parent = parent?.parent) {
+    span = inParentTime(span, parent);
   }
-  return Number.isFinite(start) && Number.isFinite(length) ? { start, length } : null;
+  return span && Number.isFinite(span.start) && Number.isFinite(span.length) ? span : null;
 }
 
 /** The root-timeline times to sample every setter tween at, ascending, or null if a tween's timing can't be read. */

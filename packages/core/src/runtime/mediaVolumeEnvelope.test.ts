@@ -187,6 +187,26 @@ describe("volumeMoversOf with a setter tween on a plain object", () => {
     expect(Object.hasOwn(music!, "volume")).toBe(false);
   });
 
+  // Fails without the fix: a nested timeline's time was taken as the root's, so a slowed one was sampled too early.
+  it.each([0.5, 1, 4])("finds a fader in a nested timeline played at %sx", (scale) => {
+    const [music] = media(1);
+    const fader = {
+      set level(v: number) {
+        music!.volume = v;
+      },
+    };
+    const root = gsap.timeline({ paused: true });
+    const outer = gsap.timeline();
+    const inner = gsap.timeline();
+    inner.fromTo(fader, { level: 1 }, { level: 0, duration: 1, ease: "none" }, 0);
+    outer.add(inner, 20);
+    outer.timeScale(scale);
+    root.add(outer, 0);
+    root.to({}, { duration: 100 }, 0);
+
+    expect([...volumeMoversOf(root, [music!]).elements]).toEqual([music]);
+  });
+
   // Fails if each setter tween is rendered alone: the later tween records its start before the first has run.
   it("leaves chained setter tweens on one object playing as before", () => {
     const [audio] = media(1);
