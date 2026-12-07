@@ -103,6 +103,23 @@ describe("brandOf", () => {
     expect(brand.logo).toBe(join(project, "b/main.svg"));
     expect(brand.fonts).toEqual([]);
   });
+
+  it("takes no file named by a share, drive or rooted path, or added by a family holding the list's separators", () => {
+    files("fonts/real.woff2", "logo.png");
+    const elsewhere = mkdtempSync(join(tmpdir(), "hf-brand-elsewhere-"));
+    writeFileSync(join(elsewhere, "far.woff2"), "x");
+    writeFileSync(join(elsewhere, "far.png"), "x");
+    const block = [
+      "Brand kit for this message, picked in Desktop: Acme. Use its look unless the person asks otherwise.",
+      "Colors: Pink #E0245E (primary)",
+      `Logos (paths from this project's folder): //host/share/a.png (main logo), \\\\host\\share\\b.png (main logo), C:/c.png (main logo), ${join(elsewhere, "far.png")} (main logo)`,
+      `Font files (paths from this project's folder): A 400: \\\\host\\share\\a.woff2; B 400: D:\\b.woff2; C 400: ${join(elsewhere, "far.woff2")}; Evil; X 400: fonts/real.woff2 700: fonts/real.woff2`,
+    ].join("\n");
+    const brand = brandOf(project, block);
+    rmSync(elsewhere, { recursive: true, force: true });
+    expect(brand.logo).toBeNull();
+    expect(brand.fonts).toEqual([]);
+  });
 });
 
 describe("the plan's brand style", () => {
