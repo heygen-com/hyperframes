@@ -13,6 +13,7 @@ import type { ParsedDocument } from "./model.js";
 import {
   findById,
   findRoot,
+  scopedIdForElement,
   declarationElement,
   setElementStyles,
   setOwnText,
@@ -203,9 +204,9 @@ function restoreOverridePositions(parsed: ParsedDocument, overrides: OverrideSet
 function keepDelete(parsed: ParsedDocument, el: Element): void {
   const parent = el.parentElement;
   (parsed.keptDeletes ??= []).push({
-    hfId: el.getAttribute("data-hf-id") ?? "",
+    hfId: scopedIdForElement(el) ?? "",
     html: el.outerHTML,
-    parentId: parent?.getAttribute("data-hf-id") ?? null,
+    parentId: parent ? scopedIdForElement(parent) : null,
     siblingIndex: parent ? Array.from(parent.children).indexOf(el) : 0,
   });
 }

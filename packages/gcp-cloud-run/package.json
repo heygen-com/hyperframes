@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/gcp-cloud-run",
-  "version": "0.10.15",
+  "version": "0.10.17",
   "description": "Google Cloud Run + Workflows adapter for HyperFrames distributed rendering — request handler, client-side SDK, and Terraform module.",
   "repository": {
     "type": "git",
@@ -44,19 +44,23 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./server": {
         "import": "./dist/server.js",
-        "types": "./dist/server.d.ts"
+        "types": "./dist/server.d.ts",
+        "default": "./dist/server.js"
       },
       "./sdk": {
         "import": "./dist/sdk/index.js",
-        "types": "./dist/sdk/index.d.ts"
+        "types": "./dist/sdk/index.d.ts",
+        "default": "./dist/sdk/index.js"
       },
       "./terraform": {
         "import": "./dist/terraform.js",
-        "types": "./dist/terraform.d.ts"
+        "types": "./dist/terraform.d.ts",
+        "default": "./dist/terraform.js"
       }
     },
     "registry": "https://registry.npmjs.org/"

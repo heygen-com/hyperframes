@@ -16,11 +16,13 @@ import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../l
 import { buildMissingCompositionElements, manifestTimelines } from "../lib/timelineIframeHelpers";
 import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
+  previewClipManifest,
   previewClipParents,
-  previewDocumentCopy,
   previewFrameOpaque,
+  readPreviewDocumentCopy,
   samePreviewLoad,
 } from "../lib/previewChannel";
+import { inOrder, writesWaiting } from "../../hooks/sealedTimingQueue";
 import { useLinkedClipPreferences } from "../../utils/linkedClipPreferences";
 import {
   buildTimelineElementsFromClips,
@@ -287,7 +289,7 @@ export function useTimelineSyncCallbacks({
 
   // A sealed frame's rows bind to its document copy and clip tree from the editing port.
   const sealedReads = useRef(new WeakMap<HTMLIFrameElement, (read: () => Promise<void>) => void>());
-  const readSealedTimeline = useCallback<SealedTimelineRead>(
+  const readSealedNow = useCallback<SealedTimelineRead>(
     (iframe, manifest, previewDuration) => {
       let schedule = sealedReads.current.get(iframe);
       if (!schedule)
@@ -295,18 +297,28 @@ export function useTimelineSyncCallbacks({
       const revision = nextTimelineRevision();
       const sameLoad = samePreviewLoad(iframe);
       schedule(async () => {
-        const [data, doc, parents] = await Promise.all([
-          manifest,
-          previewDocumentCopy(iframe),
-          previewClipParents(iframe),
-        ]);
-        // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
-        if (!data || !iframe.isConnected || !sameLoad()) return;
-        if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
-          addMissingCompositions(doc, manifestTimelines(data.clips));
+        const read = readPreviewDocumentCopy(iframe, async (doc) => {
+          const [data, parents] = await facts;
+          // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
+          if (!data || !iframe.isConnected || !sameLoad()) return;
+          if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
+            addMissingCompositions(doc, manifestTimelines(data.clips));
+        });
+        const facts = Promise.all([manifest, previewClipParents(iframe)]);
+        await Promise.all([read, facts]);
       });
     },
     [applyTimelineMessage, addMissingCompositions],
+  );
+  // A manifest taken before queued timing writes reached the frame would undo them on the timeline.
+  const readSealedTimeline = useCallback<SealedTimelineRead>(
+    (iframe, manifest, previewDuration) => {
+      if (!writesWaiting(iframe)) return readSealedNow(iframe, manifest, previewDuration);
+      inOrder(iframe, async () =>
+        readSealedNow(iframe, Promise.resolve(await previewClipManifest(iframe)), previewDuration),
+      );
+    },
+    [readSealedNow],
   );
 
   const processTimelineMessage = useCallback(

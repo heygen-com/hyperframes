@@ -1,6 +1,7 @@
 // Aurora liquid fill canvas for the install pill and Catalog upsell card.
 // Coordinates are normalized to pill width u (0..1) and height v (0..1) with a 3 s slosh period.
 
+import { onPreviewGestureHeld } from "../../player/lib/previewChannel";
 import { getAuroraTables, sampleTable, smoothStep } from "./auroraTables";
 
 const PERIOD = 3;
@@ -71,6 +72,7 @@ interface InternalState {
   raf: number;
   held: boolean;
   visible: boolean;
+  previewDragging: boolean;
   img: ImageData | null;
   alpha: Uint8ClampedArray;
   add: Float32Array;
@@ -322,6 +324,7 @@ export function buildAuroraRing(
     raf: 0,
     held: false,
     visible: true,
+    previewDragging: false,
     img: null,
     alpha: new Uint8ClampedArray(0),
     add: new Float32Array(0),
@@ -335,7 +338,7 @@ export function buildAuroraRing(
     st.raf = 0;
   };
   const loop = () => {
-    if (!st.raf && !st.held && st.visible && !(reduce?.matches ?? false)) {
+    if (!st.raf && !st.held && st.visible && !st.previewDragging && !(reduce?.matches ?? false)) {
       st.raf = requestAnimationFrame(frame);
     }
   };
@@ -379,6 +382,12 @@ export function buildAuroraRing(
   };
   reduce?.addEventListener?.("change", onMotion);
 
+  const unhear = onPreviewGestureHeld((held) => {
+    st.previewDragging = held;
+    if (held) stop();
+    else loop();
+  });
+
   return {
     seek(t: number, fill: AuroraFillState = {}) {
       st.held = true;
@@ -403,6 +412,7 @@ export function buildAuroraRing(
       ro?.disconnect();
       io?.disconnect();
       reduce?.removeEventListener?.("change", onMotion);
+      unhear();
       canvas.remove();
       host.classList.remove("hf-aurora", "hf-aurora-anchor");
     },

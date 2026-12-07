@@ -8,7 +8,9 @@ import {
   detectTextBelowFloor,
   lineFloorSec,
   readingWords,
+  trackBlocks,
   typeFloorPx,
+  type BlockTrack,
 } from "./craftAudit.js";
 import type { CraftFrame, CraftTextPart } from "./checkTypes.js";
 
@@ -256,6 +258,277 @@ describe("line_unread", () => {
       { key: 2, text: "End card here", from: 4, to: 8 },
     ];
     expect(await detectLineUnread(film(8, shown), 8, CANVAS, probeFor(shown))).toEqual([]);
+  });
+});
+
+interface ReferenceBlockFrame {
+  text: string;
+  rect: { left: number; top: number; right: number; bottom: number };
+}
+
+interface ReferenceTrack {
+  blockKeys: Set<number>;
+  selector: string;
+  sourceFile: string;
+  seen: Map<number, ReferenceBlockFrame>;
+}
+
+function referenceSameBox(a: ReferenceBlockFrame["rect"], b: ReferenceBlockFrame["rect"]): boolean {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (width <= 0 || height <= 0) return false;
+  const area = (rect: ReferenceBlockFrame["rect"]) =>
+    (rect.right - rect.left) * (rect.bottom - rect.top);
+  return (width * height) / Math.max(area(a), area(b)) >= 0.9;
+}
+
+function referenceReadableBlocks(
+  frame: CraftFrame,
+  readHeight: number,
+): Map<number, ReferenceBlockFrame & { selector: string; sourceFile: string }> {
+  const blocks = new Map<number, ReferenceBlockFrame & { selector: string; sourceFile: string }>();
+  for (const entry of frame.parts) {
+    if (entry.captions || entry.opacity < 0.5) continue;
+    const rect = {
+      left: entry.rect.left,
+      top: entry.rect.top,
+      right: entry.rect.left + entry.rect.width,
+      bottom: entry.rect.top + entry.rect.height,
+    };
+    const block = blocks.get(entry.block);
+    if (!block) {
+      blocks.set(entry.block, {
+        text: entry.blockText,
+        rect,
+        selector: entry.blockSelector,
+        sourceFile: entry.sourceFile,
+      });
+      continue;
+    }
+    block.rect = {
+      left: Math.min(block.rect.left, rect.left),
+      top: Math.min(block.rect.top, rect.top),
+      right: Math.max(block.rect.right, rect.right),
+      bottom: Math.max(block.rect.bottom, rect.bottom),
+    };
+  }
+  for (const [key, block] of blocks) {
+    if (block.rect.bottom - block.rect.top < readHeight) blocks.delete(key);
+  }
+  return blocks;
+}
+
+function referenceTrackBlocks(frames: CraftFrame[], readHeight: number): ReferenceTrack[] {
+  const tracks: ReferenceTrack[] = [];
+  const byKey = new Map<number, ReferenceTrack>();
+  frames.forEach((frame, index) => {
+    for (const [key, block] of referenceReadableBlocks(frame, readHeight)) {
+      let track =
+        byKey.get(key) ??
+        tracks.find((candidate) => {
+          const last = candidate.seen.get(index) ?? candidate.seen.get(index - 1);
+          return !!last && last.text === block.text && referenceSameBox(last.rect, block.rect);
+        });
+      if (!track) {
+        track = {
+          blockKeys: new Set(),
+          selector: block.selector,
+          sourceFile: block.sourceFile,
+          seen: new Map(),
+        };
+        tracks.push(track);
+      }
+      track.blockKeys.add(key);
+      byKey.set(key, track);
+      track.seen.set(index, { text: block.text, rect: block.rect });
+    }
+  });
+  return tracks;
+}
+
+function serializeTracks(
+  tracks: readonly Pick<BlockTrack, "blockKeys" | "selector" | "sourceFile" | "seen">[],
+): string {
+  return JSON.stringify(
+    tracks.map((track) => ({
+      blockKeys: [...track.blockKeys],
+      selector: track.selector,
+      sourceFile: track.sourceFile,
+      seen: [...track.seen.entries()],
+    })),
+  );
+}
+
+function makePart(
+  key: number,
+  text: string,
+  rect: { left: number; top: number; width: number; height: number },
+  extra: Partial<CraftTextPart> = {},
+): CraftTextPart {
+  return {
+    key,
+    block: key,
+    selector: `#t${key}`,
+    blockSelector: `#t${key}`,
+    sourceFile: "compositions/scene.html",
+    text,
+    blockText: text,
+    opacity: 1,
+    fontPx: 48,
+    rect,
+    captions: false,
+    ...extra,
+  };
+}
+
+function rawFrame(time: number, parts: CraftTextPart[]): CraftFrame {
+  return {
+    time,
+    parts,
+    held: false,
+    painted: parts.length > 0,
+    presence: parts.length > 0 ? 1 : 0,
+    signature: `f-${time}`,
+  };
+}
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const GENERATED_TEXTS = ["Alpha line", "Beta line", "Gamma line", "Delta line"] as const;
+const GENERATED_SLOTS = [
+  { left: 80, top: 120, width: 320, height: 50 },
+  { left: 80, top: 240, width: 320, height: 50 },
+  { left: 500, top: 120, width: 320, height: 50 },
+] as const;
+
+function pickBlockKey(
+  rand: () => number,
+  activeKeys: number[],
+  nextKey: { value: number },
+): number {
+  const reuse = activeKeys.length > 0 && rand() < 0.45;
+  if (reuse) {
+    return activeKeys[Math.floor(rand() * activeKeys.length)] ?? nextKey.value++;
+  }
+  const key = nextKey.value++;
+  activeKeys.push(key);
+  if (activeKeys.length > 18) activeKeys.shift();
+  return key;
+}
+
+function randomPart(rand: () => number, blockKey: number): CraftTextPart {
+  const slot = GENERATED_SLOTS[Math.floor(rand() * GENERATED_SLOTS.length)] ?? GENERATED_SLOTS[0];
+  const smallShift = rand() < 0.6;
+  const dx = Math.round((rand() - 0.5) * (smallShift ? 16 : 80));
+  const dy = Math.round((rand() - 0.5) * (smallShift ? 4 : 40));
+  const text = GENERATED_TEXTS[Math.floor(rand() * GENERATED_TEXTS.length)] ?? GENERATED_TEXTS[0];
+  const partKey = blockKey * 10 + (rand() < 0.2 ? 1 : 0);
+  return makePart(
+    partKey,
+    text,
+    {
+      left: slot.left + dx,
+      top: slot.top + dy,
+      width: slot.width,
+      height: rand() < 0.1 ? 18 : slot.height,
+    },
+    {
+      block: blockKey,
+      blockSelector: `#b${blockKey}`,
+      opacity: rand() < 0.1 ? 0.3 : 1,
+      captions: rand() < 0.1,
+    },
+  );
+}
+
+function generateRandomFrames(seed: number): CraftFrame[] {
+  const rand = mulberry32(seed);
+  const nextKey = { value: 1 };
+  const activeKeys: number[] = [];
+  return Array.from({ length: 35 }, (_, frameIndex) => {
+    const count = Math.floor(rand() * 8);
+    const parts = Array.from({ length: count }, () =>
+      randomPart(rand, pickBlockKey(rand, activeKeys, nextKey)),
+    );
+    return rawFrame(frameIndex * STEP, parts);
+  });
+}
+
+describe("trackBlocks", () => {
+  const READ_HEIGHT = 30;
+  const SLOT_A = { left: 100, top: 200, width: 400, height: 60 };
+  const SLOT_B = { left: 100, top: 500, width: 400, height: 60 };
+
+  it("picks the earliest-created track when two earlier tracks can both continue a block", () => {
+    // Track 0 (key 1) is created before track 1 (key 2). On frame 1, key 2 moves into
+    // SLOT_A ahead of key 1 so track 1 is recorded in frame 1 before key 3 arrives,
+    // and on frame 2 both tracks are in frame 1 with track 1 listed first.
+    const frames = [
+      rawFrame(0, [makePart(1, "Shared headline", SLOT_A), makePart(2, "Shared headline", SLOT_B)]),
+      rawFrame(0.125, [
+        makePart(2, "Shared headline", SLOT_A),
+        makePart(3, "Shared headline", SLOT_A),
+        makePart(1, "Shared headline", SLOT_A),
+      ]),
+      rawFrame(0.25, [makePart(4, "Shared headline", SLOT_A)]),
+    ];
+
+    const tracks = trackBlocks(frames, READ_HEIGHT);
+    expect(tracks).toHaveLength(2);
+    expect(tracks[0]?.selector).toBe("#t1");
+    expect([...(tracks[0]?.blockKeys ?? [])]).toEqual([1, 3, 4]);
+    expect([...(tracks[1]?.blockKeys ?? [])]).toEqual([2]);
+    expect(serializeTracks(tracks)).toBe(
+      serializeTracks(referenceTrackBlocks(frames, READ_HEIGHT)),
+    );
+  });
+
+  it("continues a block across a key change on consecutive frames", () => {
+    const nudged = { left: 104, top: 201, width: 400, height: 60 };
+    const frames = [
+      rawFrame(0, [makePart(10, "Ship faster today", SLOT_A)]),
+      rawFrame(0.125, [makePart(20, "Ship faster today", nudged)]),
+      rawFrame(0.25, [makePart(30, "Ship faster today", SLOT_A)]),
+    ];
+
+    const tracks = trackBlocks(frames, READ_HEIGHT);
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]?.selector).toBe("#t10");
+    expect([...(tracks[0]?.blockKeys ?? [])]).toEqual([10, 20, 30]);
+    expect([...(tracks[0]?.seen.keys() ?? [])]).toEqual([0, 1, 2]);
+  });
+
+  it("does not continue a block after a one-frame gap", async () => {
+    const frames = [
+      rawFrame(0, [makePart(1, "Every team gets one shared calendar now", SLOT_A)]),
+      rawFrame(0.125, []),
+      rawFrame(0.25, [makePart(2, "Every team gets one shared calendar now", SLOT_A)]),
+    ];
+
+    const tracks = trackBlocks(frames, READ_HEIGHT);
+    expect(tracks).toHaveLength(2);
+    expect([...(tracks[0]?.blockKeys ?? [])]).toEqual([1]);
+    expect([...(tracks[1]?.blockKeys ?? [])]).toEqual([2]);
+
+    const findings = await detectLineUnread(frames, 1, CANVAS);
+    expect(findings.map((finding) => finding.selector)).toEqual(["#t1", "#t2"]);
+  });
+
+  it("matches the linear reference implementation on generated frame sets", () => {
+    for (const seed of [1, 7, 42, 1337, 9214]) {
+      const frames = generateRandomFrames(seed);
+      expect(serializeTracks(trackBlocks(frames, READ_HEIGHT))).toBe(
+        serializeTracks(referenceTrackBlocks(frames, READ_HEIGHT)),
+      );
+    }
   });
 });
 
