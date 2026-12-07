@@ -4,7 +4,7 @@
 import { type ChildProcess, execFile } from "node:child_process";
 import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { type Clip, cutPart, span, storedCut } from "./clip.js";
+import { type Clip, cutPart, keptCutout, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
@@ -138,13 +138,8 @@ export class Cutouts {
   }
 
   private async made(p: Seconds, kept: string): Promise<string> {
-    if (
-      await stat(kept).then(
-        () => true,
-        () => false,
-      )
-    )
-      return kept;
+    if (await keptCutout(kept)) return kept;
+    await rm(kept, { force: true });
     const at = join(this.workDir, `cut-out-${p.id}`);
     const cutFrom = Date.now();
     const sent = await busyWith(async () => {

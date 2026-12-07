@@ -21,7 +21,7 @@ import {
   facesIn,
   looksOf,
 } from "./captions.js";
-import { type Clip, clipReadArgs, cutOf, exec, ownStills, span } from "./clip.js";
+import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
 import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
@@ -64,7 +64,7 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 /** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
 async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
   const file = work.file(`stand-in-${span(p)}.webm`);
-  if (existsSync(file)) return file;
+  if (await keptCutout(file)) return file;
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
       ...["-v", "error", "-y", "-f", "lavfi"],
@@ -94,7 +94,7 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
     await copyOver(
-      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
+      (await keptCutout(cutoutAt(work, p))) ? cutoutAt(work, p) : await standIn(work, p, clip),
       join(at, MATTE),
     );
   if (work.brand) await brandFilesIn(at, p.params, work.brand);
