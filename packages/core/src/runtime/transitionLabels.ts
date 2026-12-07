@@ -12,9 +12,11 @@ function transitionParts(label: string): [string, string] | null {
   return [parts[0], parts[1]];
 }
 
-/** A clip `markerId` names within `scope`: the whole document, or a composition, whose own clips (not its nested
- * compositions') are the ones its timeline's labels can name. */
-function findTimedElement(doc: Document, scope: Element | null, markerId: string): Element | null {
+function findTimedElementWithin(
+  doc: Document,
+  scope: Element | null,
+  markerId: string,
+): Element | null {
   const own = (element: Element) =>
     element.hasAttribute("data-start") &&
     (!scope || element.parentElement?.closest("[data-composition-id]") === scope);
@@ -32,8 +34,7 @@ function findTimedElement(doc: Document, scope: Element | null, markerId: string
   );
 }
 
-/** The composition a timeline belongs to, by the id it is registered under; null when no element carries it. */
-function compositionOf(doc: Document, timelineId: string): Element | null {
+function compositionRegisteredAs(doc: Document, timelineId: string): Element | null {
   return (
     Array.from(doc.querySelectorAll("[data-composition-id]")).find(
       (element) => element.getAttribute("data-composition-id") === timelineId,
@@ -59,12 +60,12 @@ export function transitionLabelsForDocument(
   for (const [timelineId, timeline] of Object.entries(timelines) as Array<
     [string, TimelineWithLabels | undefined]
   >) {
-    const scope = compositionOf(doc, timelineId);
+    const scope = compositionRegisteredAs(doc, timelineId);
     for (const label of Object.keys(labelsOf(timeline))) {
       const pair = transitionParts(label);
       if (!pair) continue;
-      const outgoing = findTimedElement(doc, scope, pair[0]);
-      const incoming = findTimedElement(doc, scope, pair[1]);
+      const outgoing = findTimedElementWithin(doc, scope, pair[0]);
+      const incoming = findTimedElementWithin(doc, scope, pair[1]);
       if (outgoing && incoming) {
         labels.set(outgoing, label);
         labels.set(incoming, label);
