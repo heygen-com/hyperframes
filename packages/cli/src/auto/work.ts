@@ -13,6 +13,7 @@ import { projectEnvForChild } from "../utils/dotEnv.js";
 import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
 import {
   appendTo,
+  folderIn,
   isOwnFile,
   ownOrMissing,
   refuseLinksBelow,
@@ -289,7 +290,7 @@ export class Work {
     const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
     if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));
     const now = Date.now();
-    await mkdir(this.file(CLOCKS), { recursive: true });
+    folderIn(this.dir, this.file(CLOCKS));
     await writeOver(this.file(name), String(now));
     return now;
   }
