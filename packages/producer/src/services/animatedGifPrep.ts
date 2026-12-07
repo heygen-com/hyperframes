@@ -11,7 +11,12 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { parseAnimatedGifMetadata, type AnimatedGifMetadata } from "@hyperframes/core";
+import {
+  GIF_SOURCE_ATTR,
+  GIF_VIDEO_ATTR,
+  parseAnimatedGifMetadata,
+  type AnimatedGifMetadata,
+} from "@hyperframes/core";
 import {
   DEFAULT_VP9_CPU_USED,
   isPrivateUnderAssetRoots,
@@ -411,6 +416,8 @@ function replaceImageWithVideo(input: {
   video.setAttribute("preload", "auto");
   video.setAttribute("data-has-audio", "false");
   video.setAttribute("data-hf-prepared-gif", "true");
+  video.setAttribute(GIF_SOURCE_ATTR, input.img.getAttribute("src") ?? "");
+  video.setAttribute(GIF_VIDEO_ATTR, input.outputSrc);
   if (input.loop) {
     video.setAttribute("loop", "");
   } else {

@@ -1,0 +1,201 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { GSAP_CDN } from "@hyperframes/core";
+import { resolveHeadlessShellPath } from "@hyperframes/engine";
+import type { ProducerLogger } from "../../logger.js";
+import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+
+const chromePath = resolveHeadlessShellPath();
+const CAN_RUN =
+  chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0 && !NO_FFMPEG;
+
+const W = 64;
+const H = 36;
+const REFUSED = /An animated GIF set by a script or a variable cannot follow the timeline/;
+const quiet = () => {};
+const logger: ProducerLogger = { error: quiet, warn: quiet, info: quiet, debug: quiet };
+
+// bar.gif: 10 frames at 10 fps; a white bar moves 6 px right each frame, so its place names the frame.
+function ffmpeg(args: string[]): void {
+  const run = spawnSync(FFMPEG, ["-v", "error", "-y", ...args]);
+  if (run.status !== 0) throw new Error(run.stderr.toString());
+}
+
+function film(img: string, script: string, variables = ""): string {
+  const declared = variables ? ` data-composition-variables='${variables}'` : "";
+  return `<!doctype html>
+<html${declared}><head><meta charset="utf-8"><script src="${GSAP_CDN}"></script></head>
+<body style="margin:0;background:#000">
+  <div id="root" data-composition-id="main" data-width="${W}" data-height="${H}" data-start="0" data-duration="2">
+    <img id="pic" class="clip" data-start="0" data-duration="2" data-track-index="0" ${img} style="width:${W}px;height:${H}px" />
+  </div>
+  <script>
+    ${script}
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to({}, { duration: 2 });
+    window.__timelines["main"] = tl;
+  </script>
+</body></html>`;
+}
+
+const VARIABLE = (value: string) =>
+  JSON.stringify([{ id: "pic", type: "string", label: "Picture", default: value }]);
+
+/** One raw grey frame after another. */
+function grey(path: string): Buffer[] {
+  const raw = spawnSync(
+    FFMPEG,
+    ["-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+    {
+      maxBuffer: 1 << 28,
+    },
+  ).stdout;
+  const frames: Buffer[] = [];
+  for (let at = 0; at + W * H <= raw.length; at += W * H) frames.push(raw.subarray(at, at + W * H));
+  return frames;
+}
+
+const barX = (frame: Buffer) => {
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < frame.length; i++) {
+    if (frame[i]! > 128) {
+      sum += i % W;
+      count++;
+    }
+  }
+  return count ? sum / count : -1;
+};
+
+let root: string;
+let gifFrames: number[];
+const savedRendersDir = process.env.PRODUCER_RENDERS_DIR;
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "hf-runtime-gif-"));
+  process.env.PRODUCER_RENDERS_DIR = join(root, "renders");
+  const bar =
+    "color=black:s=64x36:r=10:d=1[bg];color=white:s=4x36:r=10:d=1[bar];[bg][bar]overlay=x='n*6':y=0," +
+    "split[a][b];[a]palettegen[p];[b][p]paletteuse";
+  ffmpeg(["-filter_complex", bar, "-loop", "0", join(root, "bar.gif")]);
+  ffmpeg(["-i", join(root, "bar.gif"), "-frames:v", "1", join(root, "still.png")]);
+  gifFrames = grey(join(root, "bar.gif")).map(barX);
+});
+afterAll(() => {
+  if (savedRendersDir === undefined) delete process.env.PRODUCER_RENDERS_DIR;
+  else process.env.PRODUCER_RENDERS_DIR = savedRendersDir;
+  rmSync(root, { recursive: true, force: true });
+});
+
+let projects = 0;
+async function render(html: string, variables?: Record<string, unknown>): Promise<Buffer[]> {
+  const project = join(root, `film-${projects++}`);
+  mkdirSync(project, { recursive: true });
+  for (const asset of ["bar.gif", "still.png"])
+    writeFileSync(join(project, asset), readFileSync(join(root, asset)));
+  writeFileSync(join(project, "index.html"), html);
+  const out = join(project, "out.mp4");
+  await executeRenderJob(
+    createRenderJob({ fps: 30, quality: "draft", logger, variables }),
+    project,
+    out,
+  );
+  return grey(out);
+}
+
+/** The GIF frame on screen in each video frame, by the bar's place. */
+const gifFrameOn = (frames: Buffer[]) =>
+  frames
+    .map((frame) => {
+      const x = barX(frame);
+      return gifFrames.reduce(
+        (best, at, index) => (Math.abs(at - x) < Math.abs(gifFrames[best]! - x) ? index : best),
+        0,
+      );
+    })
+    .join("");
+
+// At 30 fps each GIF frame holds for 3 video frames, and the 1 s GIF plays twice in 2 s.
+const ON_THE_TIMELINE = Array.from({ length: 60 }, (_, frame) => Math.floor(frame / 3) % 10).join(
+  "",
+);
+
+describe.skipIf(!CAN_RUN)("an animated GIF whose src the page sets after load", () => {
+  it("plays on the timeline when only the HTML names it", async () => {
+    expect(gifFrameOn(await render(film(`src="bar.gif"`, "")))).toBe(ON_THE_TIMELINE);
+  }, 120_000);
+
+  // Fails without the fix: the render stopped with "do not match their authored media element type".
+  it("plays on the timeline, the same each render, when a script sets the same GIF again", async () => {
+    const html = film(`src="bar.gif"`, `document.getElementById("pic").src = "bar.gif";`);
+    const first = await render(html);
+    expect(gifFrameOn(first)).toBe(ON_THE_TIMELINE);
+    expect(Buffer.concat(await render(html)).equals(Buffer.concat(first))).toBe(true);
+  }, 240_000);
+
+  // Fails without the fix: the render stopped with "do not match their authored media element type".
+  it("plays on the timeline, the same each render, when a variable names the same GIF", async () => {
+    const html = film(`data-var-src="pic" src="bar.gif"`, "", VARIABLE("bar.gif"));
+    const first = await render(html);
+    expect(gifFrameOn(first)).toBe(ON_THE_TIMELINE);
+    expect(Buffer.concat(await render(html)).equals(Buffer.concat(first))).toBe(true);
+  }, 240_000);
+
+  // Fails without the fix: the render finished with the GIF on the browser's clock, different each time.
+  it("is refused when a script sets it on a still image", async () => {
+    const html = film(`src="still.png"`, `document.getElementById("pic").src = "bar.gif";`);
+    await expect(render(html)).rejects.toThrow(REFUSED);
+  }, 120_000);
+
+  // Fails without the fix: as above, through a variable given at render time.
+  it("is refused when a render's variable sets it on a still image", async () => {
+    const html = film(`data-var-src="pic" src="still.png"`, "", VARIABLE("still.png"));
+    await expect(render(html, { pic: "bar.gif" })).rejects.toThrow(REFUSED);
+  }, 120_000);
+});
+
+describe.skipIf(!CAN_RUN)("a GIF set after load from a server the page cannot read", () => {
+  let server: Server;
+  let origin: string;
+  let stalled = false;
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      if (request.url === "/slow.gif") {
+        stalled = true;
+        return;
+      }
+      response.writeHead(200, { "content-type": "image/gif" });
+      response.end(readFileSync(join(root, "bar.gif")));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+  });
+  afterAll(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  it("renders as it did before when the page can't read the GIF's bytes", async () => {
+    const html = film(
+      `src="still.png"`,
+      `document.getElementById("pic").src = "${origin}/open.gif";`,
+    );
+    expect(await render(html)).toHaveLength(60);
+  }, 120_000);
+
+  it("fails with its own sentence, not a hang, when the GIF never answers", async () => {
+    const html = film(
+      `src="still.png"`,
+      `document.getElementById("pic").src = "${origin}/slow.gif";`,
+    );
+    await expect(render(html)).rejects.toThrow(/did not load within 15 seconds/);
+    expect(stalled).toBe(true);
+  }, 120_000);
+});

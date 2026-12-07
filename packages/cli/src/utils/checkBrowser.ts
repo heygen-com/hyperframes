@@ -1,4 +1,5 @@
 import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
 import { publicRequest } from "@hyperframes/engine/public-network";
 import { CheckCopiesUnfinishedError, COPY_BUDGET_MS, type CheckDeadline } from "./checkDeadline.js";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
@@ -525,6 +526,8 @@ export async function runBrowserCheck(
     drafts.push(...(await collectNestedVisibilityDrafts(page)));
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
+    const reportedGifs = new Set<string>();
+    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
     const driver = createPageDriver(page, clock, sampleLog, project.dir);
     const result = await runGrid(
@@ -537,6 +540,7 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
+    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     helperSession?.stop();
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
@@ -563,6 +567,29 @@ export async function runBrowserCheck(
     await helperOpen?.catch(() => undefined);
     await closeCheckResources([chromeBrowser, helperSession?.browser()], server, failure);
   }
+}
+
+/** GIFs the page set after compile that animate or can't be read; asked again after sampling, for later ones. */
+async function runtimeGifDrafts(
+  page: import("puppeteer-core").Page,
+  reported: Set<string>,
+): Promise<RuntimeDraft[]> {
+  type GifWindow = Window & { __hfRuntimeGifs?: () => Promise<RuntimeGifFinding[]> };
+  const gifs = (await page.evaluate(() => (window as GifWindow).__hfRuntimeGifs?.())) ?? [];
+  const drafts: RuntimeDraft[] = [];
+  for (const gif of gifs) {
+    const key = `${gif.selector} ${gif.src}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    const severity = gif.read === "animated" ? "error" : "warning";
+    drafts.push({
+      code: "runtime_animated_gif",
+      severity,
+      message: runtimeGifCheckMessage(gif),
+      time: 0,
+    });
+  }
+  return drafts;
 }
 
 function createRuntimeClock(): RuntimeClock {

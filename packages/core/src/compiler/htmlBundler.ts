@@ -1,4 +1,5 @@
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
+import { GIF_SOURCE_ATTR, isGifSrc } from "../runtime/runtimeGif";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -1591,7 +1592,12 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       // Keep the project-relative URL; render/check servers already expose it.
       if (isExternalSvgFragmentUse(el, attr, value)) continue;
       const inlined = inlineAsset(value);
-      if (inlined) el.setAttribute(attr, inlined);
+      if (!inlined) continue;
+      // The runtime tells a GIF the page sets again from one it sets anew by the path in the HTML.
+      if (attr === "src" && el.tagName.toLowerCase() === "img" && isGifSrc(value)) {
+        el.setAttribute(GIF_SOURCE_ATTR, value);
+      }
+      el.setAttribute(attr, inlined);
     }
   }
   for (const el of [...document.querySelectorAll("[srcset]")]) {
