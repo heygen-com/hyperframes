@@ -1,5 +1,6 @@
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parsers";
-import { statSync } from "node:fs";
+import { type BigIntStats, statSync } from "node:fs";
+import { sourceVersion } from "./proxyCacheKey.js";
 import { realpath } from "./safePath.js";
 import { sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -279,12 +280,11 @@ async function toneMapsHdr(hdrTransfer: string | null): Promise<boolean> {
 interface CachedAssetProbe {
   /** The file a symlinked path pointed at, so retargeting the link is a miss. */
   target: string;
-  mtimeMs: number;
-  size: number;
+  version: string;
   facts: AssetCodecFacts | null;
 }
 
-/** Per (path, mtime) probe cache. Construct one per project/server lifetime
+/** Per (path, file version) probe cache. Construct one per project/server lifetime
  * and reuse it across scans; a fresh instance defeats the caching benefit. */
 export type MediaCodecProbeCache = Map<string, CachedAssetProbe>;
 
@@ -310,36 +310,35 @@ function rememberProbeResult(
   cache.set(filePath, result);
 }
 
+function fileState(path: string): { target: string; version: string } | null {
+  try {
+    return { target: realpath(path), version: sourceVersion(statSync(path, { bigint: true })) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Codec facts for one video, cached per path until its target, mtime or size changes; a hit skips
- * `runner`. Never throws: no video stream or a failed probe gives `null`, and a failed probe is not cached.
+ * Codec facts for one video, cached per path until its target or version changes; a hit skips `runner`. Never
+ * throws: no video stream, a failed probe or a file other than `checked` gives `null`; only a steady file is cached.
  */
 export async function probeAssetCodec(
   filePath: string,
   runner?: FfprobeRunner,
   cache: MediaCodecProbeCache = defaultProbeCache,
+  checked?: BigIntStats,
 ): Promise<AssetCodecFacts | null> {
-  let stat: ReturnType<typeof statSync>;
-  let target: string;
-  try {
-    stat = statSync(filePath);
-    target = realpath(filePath);
-  } catch {
-    return null;
-  }
+  const now = fileState(filePath);
+  if (!now || (checked && now.version !== sourceVersion(checked))) return null;
   const cached = cache.get(filePath);
-  if (
-    cached &&
-    cached.target === target &&
-    cached.mtimeMs === stat.mtimeMs &&
-    cached.size === stat.size
-  ) {
+  if (cached && cached.target === now.target && cached.version === now.version) {
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
   const facts = await probeCodecFacts(filePath, runner);
   if (facts === undefined) return null;
-  rememberProbeResult(cache, filePath, { target, mtimeMs: stat.mtimeMs, size: stat.size, facts });
+  if (fileState(filePath)?.version !== now.version) return checked ? null : facts;
+  rememberProbeResult(cache, filePath, { ...now, facts });
   return facts;
 }
 

@@ -25,6 +25,25 @@ export const examples: Example[] = [
   ["Sign out", "hyperframes auth logout"],
 ];
 
+const ENV_VARS: [string, string][] = [
+  [
+    "HEYGEN_API_KEY",
+    "API key; used when no login is active (or it can't refresh), before a saved key. A project's .env key is used only when no login or key is saved and the shell sets none.",
+  ],
+  ["HYPERFRAMES_API_KEY", "Alias for HEYGEN_API_KEY."],
+  ["HEYGEN_ACCESS_TOKEN", "OAuth token from a host app; used first, never refreshed or saved."],
+  ["HEYGEN_API_URL", "Override the API base URL (default https://api.heygen.com)."],
+  [
+    "HEYGEN_API_BASE",
+    "A host app's gateway; with HEYGEN_API_KEY set, every HeyGen call goes there with that key.",
+  ],
+  ["HYPERFRAMES_ENV", "prod (default) or dev; dev keeps credentials in a separate directory."],
+  ["HYPERFRAMES_CONFIG_DIR", "Override the credentials directory (default ~/.hyperframes)."],
+  ["HYPERFRAMES_OAUTH_CLIENT_ID", "Override the OAuth client_id (for dev/test)."],
+  ["HYPERFRAMES_OAUTH_DEVICE_URL", "Override the RFC 8628 device endpoint (for dev/test)."],
+];
+const ENV_WIDTH = Math.max(...ENV_VARS.map(([name]) => name.length));
+
 const HELP = `
 ${c.bold("hyperframes auth")} ${c.dim("<subcommand> [args]")}
 
@@ -38,14 +57,7 @@ ${c.bold("SUBCOMMANDS:")}
   ${c.accent("logout")}   ${c.dim("Remove the stored credential (--keep-api-key for OAuth-only).")}
 
 ${c.bold("ENV VARS:")}
-  ${c.accent("HEYGEN_API_KEY")}              API key; used when no login is active (or it can't refresh), before a saved key. A project's .env key is used only when no login or key is saved and the shell sets none.
-  ${c.accent("HYPERFRAMES_API_KEY")}         Alias for HEYGEN_API_KEY.
-  ${c.accent("HEYGEN_ACCESS_TOKEN")}         OAuth token from a host app; used first, never refreshed or saved.
-  ${c.accent("HEYGEN_API_URL")}              Override the API base URL (default https://api.heygen.com).
-  ${c.accent("HYPERFRAMES_ENV")}           prod (default) or dev; dev keeps credentials in a separate directory.
-  ${c.accent("HYPERFRAMES_CONFIG_DIR")}           Override the credentials directory (default ~/.hyperframes).
-  ${c.accent("HYPERFRAMES_OAUTH_CLIENT_ID")} Override the OAuth client_id (for dev/test).
-  ${c.accent("HYPERFRAMES_OAUTH_DEVICE_URL")} Override the RFC 8628 device endpoint (for dev/test).
+${ENV_VARS.map(([name, what]) => `  ${c.accent(name.padEnd(ENV_WIDTH))} ${what}`).join("\n")}
 `;
 
 export default defineCommand({

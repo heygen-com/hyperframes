@@ -461,9 +461,12 @@ describe("registerPreviewRoutes", () => {
       location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
     };
     let raise: (event: object) => void = () => undefined;
-    new Function("window", "addEventListener", body)(
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body)(
       previewWindow,
       (_type: string, listener: typeof raise) => (raise = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
     );
     class Custom extends Error {}
     raise({
@@ -493,6 +496,14 @@ describe("registerPreviewRoutes", () => {
       { name: "ReferenceError", origin: "unknown" },
     ]);
     expect(JSON.stringify(previewWindow[STUDIO_PREVIEW_ERROR_KINDS])).not.toContain("secret");
+    // A parent that cannot read the page (a sealed preview) learns the same origins from its posts.
+    expect(posted.map((post) => (post as { origin: string }).origin)).toEqual([
+      "runtime",
+      "project",
+      "studio",
+      "unknown",
+      "unknown",
+    ]);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {
@@ -2043,6 +2054,44 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         "h264",
         undefined,
         { priority: true, waitMs: 0 },
+      );
+    });
+
+    // fails without the fix: X-HF-Proxy-Priority only recognized bare "0"/"1" and dropped the playing signal.
+    it("forwards the playing flag from X-HF-Proxy-Priority to resolveProxy", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "1;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { priority: true, playing: true, waitMs: 0 },
+      );
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, playing: true, waitMs: 0 },
       );
     });
 

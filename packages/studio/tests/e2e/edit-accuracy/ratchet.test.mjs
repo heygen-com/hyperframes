@@ -148,6 +148,29 @@ describe("gate", () => {
     expect(g.unstable.map((u) => u.id)).toEqual(["a"]);
   });
 
+  describe("against the base build's runs of the same cases", () => {
+    const head = [run("a", 3), run("a", 3), run("a"), run("b")];
+    const judged = (baseRuns) => gate(base, base, head, QUARANTINED, null, baseRuns);
+
+    // fails without the fix: the sealed gate ignored the base build and ejected a case main misses as often.
+    it("passes a case the base build also misses, measured as many times", () => {
+      const g = judged([run("a", 3), run("a"), run("a")]);
+      expect(g).toMatchObject({ ok: true, regressed: [], missedOnBase: ["a"] });
+      expect(comment(g)).toContain("Missed as often on the base build");
+    });
+
+    it("still fails a case the head misses at least twice more than the base build", () => {
+      expect(judged([run("a"), run("a"), run("a")])).toMatchObject({ ok: false, regressed: ["a"] });
+      const always = [run("a", 3), run("a", 3), run("a", 3), run("b")];
+      const g = gate(base, base, always, QUARANTINED, null, [run("a", 3), run("a"), run("a")]);
+      expect(g).toMatchObject({ ok: false, regressed: ["a"], missedOnBase: [] });
+    });
+
+    it("judges a case with no base runs as before", () => {
+      expect(judged([run("b", 3)])).toMatchObject({ ok: false, regressed: ["a"] });
+    });
+  });
+
   it("passes a case that fails 1 of 3 runs but still lists it as unstable", () => {
     const g = gate(base, base, [run("a", 3), run("a"), run("a"), run("b")]);
     expect(g.regressed).toEqual([]);

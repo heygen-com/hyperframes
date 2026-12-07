@@ -43,14 +43,15 @@ import {
   type EngineConfig,
   type HdrTransfer,
   type StreamingEncoder,
+  type VideoEncoderSettings,
   closeCaptureSession,
   cloneCaptureWarnings,
   createCaptureSession,
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
-  spawnStreamingEncoder,
 } from "@hyperframes/engine";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -136,6 +137,7 @@ export interface CaptureHdrStageResult {
   /** ffmpeg-reported encode duration; overlapped with capture. */
   encodeMs: number;
   encoderDrainWaitMs?: number;
+  videoEncoder: VideoEncoderSettings | undefined;
   warnings: CaptureWarning[];
 }
 
@@ -182,6 +184,7 @@ export async function runCaptureHdrStage(
   let captureDurationMs = 0;
   let encodeMs = 0;
   let encoderDrainWaitMs: number | undefined;
+  let videoEncoder: VideoEncoderSettings | undefined;
   const nativeHdrIds = new Set([...nativeHdrVideoIds, ...nativeHdrImageIds]);
 
   log.info(
@@ -281,7 +284,7 @@ export async function runCaptureHdrStage(
       });
     }
 
-    hdrEncoder = await spawnStreamingEncoder(
+    hdrEncoder = await spawnCaptureEncoder(
       videoOnlyPath,
       {
         fps: job.config.fps,
@@ -473,6 +476,7 @@ export async function runCaptureHdrStage(
     captureDurationMs = Date.now() - stageStart;
     encodeMs = hdrEncodeResult.durationMs;
     encoderDrainWaitMs = hdrEncodeResult.drainWaitMs;
+    videoEncoder = hdrEncodeResult.encoder;
   } catch (error) {
     lastBrowserConsole = domSession.browserConsoleBuffer;
     throw wrapCaptureStageError(error, lastBrowserConsole);
@@ -509,6 +513,7 @@ export async function runCaptureHdrStage(
     captureDurationMs,
     encodeMs,
     encoderDrainWaitMs,
+    videoEncoder,
     warnings: cloneCaptureWarnings(domSession.warnings),
   };
 }

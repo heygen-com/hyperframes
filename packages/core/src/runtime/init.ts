@@ -43,7 +43,13 @@ import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
-import { installRuntimeControlBridge, postRuntimeMessage, setRuntimeProtocolFps } from "./bridge";
+import {
+  installRuntimeControlBridge,
+  postPageStep,
+  postRuntimeMessage,
+  recordStartupFailure,
+  setRuntimeProtocolFps,
+} from "./bridge";
 import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
@@ -135,8 +141,10 @@ import {
   playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
+  pausedFrameMaxWidth,
   retryPreviewCopies,
   setPreviewQuality,
+  setProxyPlayingReader,
   setCopiesAhead,
   setProxyDisplayScale,
 } from "./mediaProxy";
@@ -238,12 +246,7 @@ import type {
 } from "./types";
 import type { PlayerAPI } from "../core.types";
 import { parseFps } from "../fps";
-import {
-  recordBuildReadyRejection,
-  recordStartupError,
-  SCENE_CALLBACK_ERROR_PREFIX,
-  swallow,
-} from "./diagnostics";
+import { recordBuildReadyRejection, SCENE_CALLBACK_ERROR_PREFIX, swallow } from "./diagnostics";
 import { readTimelineDurationSeconds } from "./timelineDuration";
 import {
   CHANGE_DRIVEN_SERVICE_MIN_INTERVAL_MS,
@@ -368,6 +371,8 @@ class BuildReadyRejection extends Error {
   constructor(
     readonly key: string,
     readonly reason: unknown,
+    /** The other keys that had not settled when this one rejected. */
+    readonly pending: string[],
   ) {
     super(`window.__hf.buildReady[${JSON.stringify(key)}] rejected`);
   }
@@ -4342,6 +4347,7 @@ export function initSandboxRuntimeModular(): void {
   // Each entry is wrapped once and cached so the tracker sees the same promise set on every poll.
   const keyedBuildReadyPromises = new WeakMap<object, PromiseLike<unknown>>();
   let buildReadyRejectionMessage: string | null = null;
+  const unsettledBuildReadyKeys = new Set<string>();
   const isBuildReadinessSettled = createSettledTracker(
     () => {
       const registry = window.__hf?.buildReady;
@@ -4351,9 +4357,20 @@ export function initSandboxRuntimeModular(): void {
         if (p == null || typeof (p as PromiseLike<unknown>).then !== "function") continue;
         let keyed = keyedBuildReadyPromises.get(p);
         if (!keyed) {
-          keyed = Promise.resolve(p).then(undefined, (reason: unknown) => {
-            throw new BuildReadyRejection(key, reason);
-          });
+          unsettledBuildReadyKeys.add(key);
+          keyed = Promise.resolve(p).then(
+            (value) => {
+              unsettledBuildReadyKeys.delete(key);
+              return value;
+            },
+            (reason: unknown) => {
+              unsettledBuildReadyKeys.delete(key);
+              const rejection = new BuildReadyRejection(key, reason, []);
+              // Read after the handlers already queued, so a key that had settled by now is not counted.
+              queueMicrotask(() => rejection.pending.push(...unsettledBuildReadyKeys));
+              throw rejection;
+            },
+          );
           keyedBuildReadyPromises.set(p, keyed);
         }
         promises.push(keyed);
@@ -4363,7 +4380,8 @@ export function initSandboxRuntimeModular(): void {
     () => maybePublishRenderReady(),
     (err) => {
       if (err instanceof BuildReadyRejection) {
-        buildReadyRejectionMessage = recordBuildReadyRejection(err.key, err.reason);
+        buildReadyRejectionMessage = recordBuildReadyRejection(err.key, err.reason, err.pending);
+        postPageStep("startup-error");
         return;
       }
       swallow("runtime.init.buildReady", err);
@@ -5243,7 +5261,7 @@ export function initSandboxRuntimeModular(): void {
       hold: (videos) => {
         if (pausedFrames.available()) return pausedFrames.holdNative(videos);
       },
-      prepare: (clips, time, signal, settled) => {
+      prepare: (clips, time, signal, settled, seekMode) => {
         moveSceneWindow(time);
         moveMediaWindow(time, clips);
         for (const { el } of clips) {
@@ -5251,18 +5269,20 @@ export function initSandboxRuntimeModular(): void {
           if (el.preload === "none") setRuntimePreload(el, "metadata");
           if (el.networkState !== 2) runtimeLoad(el);
         }
-        const requests = clips.flatMap((clip) =>
-          isVideoElement(clip.el)
-            ? [
-                {
-                  video: clip.el,
-                  source: clip.el.src || clip.el.currentSrc,
-                  time: mediaSourceTimeAt(clip, time),
-                  settled,
-                },
-              ]
-            : [],
-        );
+        const requests = clips.flatMap((clip) => {
+          if (!isVideoElement(clip.el)) return [];
+          const maxWidth = pausedFrameMaxWidth(clip.el);
+          return [
+            {
+              video: clip.el,
+              source: clip.el.src || clip.el.currentSrc,
+              time: mediaSourceTimeAt(clip, time),
+              settled,
+              ...(seekMode ? { seekMode } : {}),
+              ...(maxWidth !== undefined ? { maxWidth } : {}),
+            },
+          ];
+        });
         return pausedFrames.prepare(requests, signal);
       },
       suspend: pausedFrames.suspendProvider,
@@ -5335,7 +5355,10 @@ export function initSandboxRuntimeModular(): void {
     },
   });
 
-  const seekWhenReady = (time: number, options?: { keepPlaying?: boolean; settled?: boolean }) => {
+  const seekWhenReady = (
+    time: number,
+    options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
+  ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
     nativePlayGeneration++;
     nativePlayTime = undefined;
@@ -5363,7 +5386,11 @@ export function initSandboxRuntimeModular(): void {
     for (const { el } of transportMovableClips(clips) ?? []) {
       if (!el.paused) el.pause();
     }
-    const landed = options?.settled ? previewSeek?.refine(time) : previewSeek?.seek(time);
+    const seekMode: "drag" | "commit" =
+      options?.seekMode ?? (options?.settled === false ? "drag" : "commit");
+    const landed = options?.settled
+      ? previewSeek?.refine(time)
+      : previewSeek?.seek(time, false, false, seekMode);
     if (landed) registerSeekCompletion(landed, "video-frame");
     postState(true);
     return landed;
@@ -5706,7 +5733,7 @@ export function initSandboxRuntimeModular(): void {
       postTimeline();
     } catch (err) {
       window.__renderReady = false;
-      recordStartupError(err);
+      recordStartupFailure(err);
       throw err;
     }
     postState(true);
@@ -6392,7 +6419,13 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
-  type HoldWithoutData = { src: string; buffered: number; sinceMs: number; checkedTick: number };
+  type HoldWithoutData = {
+    src: string;
+    buffered: number;
+    sinceMs: number;
+    checkedTick: number;
+    gaveUp?: boolean;
+  };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
     const now = performance.now();
@@ -6404,7 +6437,7 @@ export function initSandboxRuntimeModular(): void {
       hold !== undefined &&
       hold.src === el.currentSrc &&
       buffered <= hold.buffered &&
-      hold.checkedTick >= transportTickCount - 1;
+      (hold.gaveUp === true || hold.checkedTick >= transportTickCount - 1);
     if (!heldLastTick) {
       holdsWithoutData.set(el, {
         src: el.currentSrc,
@@ -6415,7 +6448,8 @@ export function initSandboxRuntimeModular(): void {
       return false;
     }
     hold.checkedTick = transportTickCount;
-    return now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
+    hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
+    return hold.gaveUp;
   };
 
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>
@@ -6851,6 +6885,8 @@ export function initSandboxRuntimeModular(): void {
   // a not-yet-initialized helper (the 'before initialization' TDZ this fixes).
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
+  setProxyPlayingReader(() => clock.isPlaying());
+  registerRuntimeCleanup(() => setProxyPlayingReader(() => false));
   state.controlBridgeHandler = installRuntimeControlBridge({
     onPlay: (playSeq) => {
       if (playSeq !== undefined) lastHandledPlaySeq = playSeq;
@@ -6874,10 +6910,10 @@ export function initSandboxRuntimeModular(): void {
         if (isMediaElement(el) && !el.paused) el.pause();
       }
     },
-    onSeek: (timeSeconds, _seekMode) => {
+    onSeek: (timeSeconds, seekMode) => {
       // The parent's clock was anchored before the seek; it re-posts one once its buffers start again.
       state.parentAudioClock = null;
-      player.seek(timeSeconds);
+      player.seek(timeSeconds, { seekMode });
       emitAnalyticsEvent("composition_seeked", { time: timeSeconds });
     },
     onSetMuted: (muted) => {
@@ -7126,7 +7162,9 @@ export function initSandboxRuntimeModular(): void {
     ) {
       delete window.__hfStartupError;
     }
+    delete window.__hfBuildReadyRejection;
     buildReadyRejectionMessage = null;
+    unsettledBuildReadyKeys.clear();
     for (const cleanup of runtimeCleanupCallbacks.splice(0)) {
       try {
         cleanup();

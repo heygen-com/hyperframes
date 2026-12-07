@@ -4,7 +4,7 @@
 `--provider` or `--words` flag. For HeyGen audio plus word timestamps, use the
 bundled `heygen-tts.mjs` script below.
 
-> **Run the Preflight first — no credential is not a green light to silently use the local voice.** Before generating a voiceover, complete the sign-in **Preflight** (see `../../SKILL.md` → Preflight): run `npx hyperframes auth status`, recommend signing in, and **STOP for the user's choice** (sign in for HeyGen voices, or continue offline with local Kokoro). This applies to a one-off "generate a voiceover" request just as much as inside a full workflow.
+> **Run the sign-in check first — no credential is not a green light to silently use the local voice.** Before generating a voiceover, complete the sign-in check (see `../../references/setup-providers.md` → Setup, Providers): run `npx hyperframes auth status`, recommend signing in, and **STOP for the user's choice** (sign in for HeyGen voices, or continue offline with local Kokoro). This applies to a one-off "generate a voiceover" request just as much as inside a full workflow.
 
 ## Narrating a HyperFrames docs video
 
@@ -40,11 +40,11 @@ Gemini is an explicit alternative to the automatic provider order below. A
 request to use Gemini already chooses the provider; do not redirect that user
 to HeyGen sign-in. Read the Gemini section for its credential requirement.
 
-| Order | Provider          | Env trigger                                                               | Voice IDs                                                                                  | Word timestamps                           | Audio format         |
-| ----- | ----------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- | -------------------- |
-| 1     | HeyGen (Starfish) | `$HEYGEN_ACCESS_TOKEN` / `$HEYGEN_API_KEY` / `~/.hyperframes/credentials` | UUIDs from `GET /v3/voices?engine=starfish`, or your cloned voice ids (`heygen-voice.mjs`) | **Yes** (`word_timestamps[]` in response) | mp3 → wav via ffmpeg |
-| 2     | ElevenLabs        | `$ELEVENLABS_API_KEY`                                                     | UUIDs from elevenlabs.io dashboard                                                         | No                                        | mp3 → wav via ffmpeg |
-| 3     | Kokoro-82M        | always (local fallback)                                                   | `am_michael`, `af_heart`, … (54 voices)                                                    | No                                        | wav direct           |
+| Order | Provider          | Env trigger                                                               | Voice IDs                                                                      | Word timestamps                           | Audio format         |
+| ----- | ----------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------- | -------------------- |
+| 1     | HeyGen (Starfish) | `$HEYGEN_ACCESS_TOKEN` / `$HEYGEN_API_KEY` / `~/.hyperframes/credentials` | ids from `--list` / `GET /v3/voices?engine=starfish`, or your cloned voice ids | **Yes** (`word_timestamps[]` in response) | mp3 → wav via ffmpeg |
+| 2     | ElevenLabs        | `$ELEVENLABS_API_KEY`                                                     | UUIDs from elevenlabs.io dashboard                                             | No                                        | mp3 → wav via ffmpeg |
+| 3     | Kokoro-82M        | always (local fallback)                                                   | `am_michael`, `af_heart`, … (54 voices)                                        | No                                        | wav direct           |
 
 ```bash
 # Local Kokoro CLI
@@ -87,7 +87,7 @@ node <SKILL_DIR>/audio/scripts/heygen-tts.mjs --list   # public starfish voices
 node <SKILL_DIR>/audio/scripts/heygen-tts.mjs -o aside.wav -- "--and then it stopped."
 ```
 
-- **Text:** the first word that is not a flag or a flag's value. A word starting with `--` is read as a flag, so when the text comes from somewhere else (a script line, a variable), pass the flags first, then a lone `--`, then the text: the word after `--` is always the text. It is the last word; a flag written after it stops the script with a message.
+- **Text:** the one word that is not a flag or a flag's value (quote text with spaces; a second text stops the script). A word starting with `-` is read as a flag, and an unknown flag stops the script before any request, so when the text comes from somewhere else (a script line, a variable), pass the flags first, then a lone `--`, then the text: the word after `--` is always the text. It is the last word; a flag written after it stops the script with a message. `--help` prints the flags and makes no request.
 
 - **Voice:** `--voice <id>` must be a **starfish** voice_id (`--list`, or `GET /v3/voices?engine=starfish`) or one of your cloned voice ids (below). v2-catalog ids are rejected with HTTP 400. Omit `--voice` (English) and it defaults to **Marcia** (`05f19352e8f74b0392a8f411eba40de1`, a fixed default so the choice is deterministic). Non-English with no `--voice` falls back to the first matching catalog voice.
 - **Output:** `.wav` → transcoded to 44.1k mono via ffmpeg; `.mp3` → raw bytes (no ffmpeg needed).

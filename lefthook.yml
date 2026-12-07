@@ -24,7 +24,7 @@ pre-commit:
             run: bun packages/cli/scripts/gen-skills-manifest.ts && git add skills-manifest.json
     - name: typecheck
       glob: "*.{ts,tsx}"
-      run: cd packages/core && node_modules/.bin/tsc --noEmit && cd ../studio && node_modules/.bin/tsc --noEmit -p tsconfig.check.json && cd ../.. && node_modules/.bin/tsc --noEmit -p scripts/tsconfig.json
+      run: node scripts/typecheck-staged.mjs {staged_files}
     # Mirrors the CI gate (same `--base origin/main` so the local hook can't
     # pass on a branch CI would fail). Audits the working tree, which means
     # unstaged WIP in `packages/**` is part of the diff — stash before

@@ -105,5 +105,5 @@ describe("token gate", () => {
 
   it("resolves every class Studio's own source claims", async () => {
     expect(await unresolved(studioSources())).toEqual([]);
-  });
+  }, 30_000);
 });

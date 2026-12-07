@@ -23,7 +23,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -74,6 +73,7 @@ import {
   type PlanVideosJson,
 } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 const PLAN_V2_HASH_PREFIX = "hyperframes-plan-manifest-hash-v2\x00";
 // The engine's content-addressed extraction cache keeps this ownership marker
@@ -523,7 +523,7 @@ function writeBlob(sourcePath: string, destinationPath: string): void {
     copyFileSync(sourcePath, temporaryPath);
     renameWithRetry(temporaryPath, destinationPath);
   } finally {
-    rmSync(temporaryDir, { recursive: true, force: true });
+    removeWorkDir(temporaryDir);
   }
 }
 
@@ -695,7 +695,7 @@ export function createPlanV2FromExecutionPlan(
     renameWithRetry(tempDir, planV2Dir);
     return resultFromManifest(planV2Dir, publication.manifest);
   } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true });
+    removeWorkDir(tempDir);
     throw error;
   }
 }
@@ -806,7 +806,7 @@ export async function planV2WithPublisher(
     }
     throw error;
   } finally {
-    rmSync(stagingRoot, { recursive: true, force: true });
+    removeWorkDir(stagingRoot, config.logger);
   }
 }
 
@@ -1103,7 +1103,7 @@ export function materializePlanV2Target(
     );
     renameWithRetry(tempDir, destinationDir);
   } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true });
+    removeWorkDir(tempDir);
     throw error;
   }
   return {

@@ -111,6 +111,30 @@ describe("onsets", () => {
   it("finds nothing in silence", () => {
     expect(onsets(signal(0.5, () => 0)).events).toEqual([]);
   });
+
+  it("ignores edge splatter in the final truncated FFT frame and handles empty signals", () => {
+    const empty: AudioSignal = { sampleRate: RATE, channels: [new Float32Array(0)] };
+    expect(onsets(empty).events).toEqual([]);
+    expect(onsets({ sampleRate: RATE, channels: [] }).events).toEqual([]);
+
+    const samples = new Float32Array(signal(1, impact(0.2, 0.003, 0.05)).channels[0]!);
+    for (let i = RATE - 100; i < RATE; i++) samples[i] = 0.8;
+    const events = onsets(
+      { sampleRate: RATE, channels: [samples] },
+      { method: "spectral-flux" },
+    ).events;
+    expect(events).toHaveLength(1);
+    expect(Math.abs(events[0]!.t - 0.2)).toBeLessThan(0.015);
+  });
+
+  it("finds an onset in a recording with 200k frames without overflowing the stack", () => {
+    const sampleRate = 1_000;
+    const samples = new Float32Array(1_000_000);
+    for (let i = 0; i < 40; i++) samples[500 + i] = 0.8;
+    const found = onsets({ sampleRate, channels: [samples] }, { method: "energy", hopMs: 5 });
+    expect(found.events).toHaveLength(1);
+    expect(found.events[0]!.t).toBeCloseTo(0.5, 2);
+  });
 });
 
 describe("envelope", () => {
@@ -129,21 +153,53 @@ describe("envelope", () => {
     expect(inBand).toBeCloseTo(20 * Math.log10(0.5 / Math.SQRT2), 0);
     expect(outOfBand).toBeLessThan(inBand - 40);
   });
+
+  it("keeps opposite-polarity stereo energy in band envelopes and handles empty signals", () => {
+    const tone = signal(0.5, (t) => 0.5 * Math.sin(2 * Math.PI * 440 * t));
+    const stereo: AudioSignal = {
+      sampleRate: RATE,
+      channels: [tone.channels[0]!, Float32Array.from(tone.channels[0]!, (s) => -s)],
+    };
+    const monoVal = envelope(tone, { band: [300, 600], hopMs: 10 }).values[25]!;
+    const stereoVal = envelope(stereo, { band: [300, 600], hopMs: 10 }).values[25]!;
+    expect(stereoVal).toBeCloseTo(monoVal, 6);
+    expect(
+      envelope({ sampleRate: RATE, channels: [new Float32Array(0)] }, { band: [300, 600] }).values,
+    ).toEqual([]);
+  });
 });
 
 describe("loudness", () => {
-  it("reads a full-scale 997 Hz sine in one channel at -3.01 LUFS, as BS.1770 specifies", () => {
-    const sine = signal(3, (t) => Math.sin(2 * Math.PI * 997 * t));
+  it("reads a full-scale 997 Hz sine on both channels at 0 LUFS, -3.01 per channel as BS.1770 specifies", () => {
+    const sine = signal(3, (t) => Math.sin(2 * Math.PI * 997 * t), 2);
     const measured = loudness(sine);
-    expect(measured.lufsIntegrated).toBeCloseTo(-3.0, 1);
+    expect(measured.lufsIntegrated).toBeCloseTo(0, 1);
     expect(measured.samplePeakDb).toBeCloseTo(0, 1);
     expect(measured.clipping.count).toBeGreaterThan(0);
   });
 
-  it("sums channels: the same sine in two channels is 3 dB louder", () => {
-    const one = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t)));
-    const two = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t), 2));
-    expect(two.lufsIntegrated! - one.lufsIntegrated!).toBeCloseTo(3.01, 1);
+  it("reports negative short-term max loudness for a quiet tone", () => {
+    const quiet = signal(4, (t) => 0.1 * Math.sin(2 * Math.PI * 997 * t));
+    const measured = loudness(quiet);
+    expect(measured.lufsShortTermMax).not.toBeNull();
+    expect(measured.lufsShortTermMax!).toBeLessThan(-15);
+    expect(measured.lufsShortTermMax!).toBeGreaterThan(-30);
+  });
+
+  // fails without the fix: a mono clip read 3 dB below the same clip copied to both channels, as renders play it.
+  it("reads a mono clip like its stereo render, which plays it on both channels", () => {
+    const mono = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t)));
+    const stereo = loudness(signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t), 2));
+    expect(mono.lufsIntegrated).toBeCloseTo(stereo.lufsIntegrated!, 1);
+  });
+
+  it("sums channels: a sine on one channel of two is 3 dB below the same sine on both", () => {
+    const both = signal(3, (t) => 0.5 * Math.sin(2 * Math.PI * 997 * t), 2);
+    const oneSide = {
+      ...both,
+      channels: [both.channels[0]!, new Float32Array(both.channels[0]!.length)],
+    };
+    expect(loudness(both).lufsIntegrated! - loudness(oneSide).lufsIntegrated!).toBeCloseTo(3.01, 1);
   });
 
   it("sees an inter-sample peak above the sample peak", () => {
@@ -233,6 +289,16 @@ describe("classify", () => {
     expect(speech.features.syllables).toBeLessThan(0.35);
     expect(speech.value).toBe("voice");
     expect(classify(signal(10, pad)).value).toBe("music");
+  });
+
+  // fails without the fix: a held tone's framing ripple read as syllable-rate modulation, and it was pitched.
+  it("does not call a steady pure tone voice", () => {
+    for (const seconds of [2, 4, 10])
+      for (const hz of [100, 300, 440, 700]) {
+        const tone = classify(signal(seconds, (t) => 0.5 * Math.sin(2 * Math.PI * hz * t)));
+        expect(tone.value, `${seconds} s at ${hz} Hz`).not.toBe("voice");
+        expect(tone.features.syllables).toBe(0);
+      }
   });
 
   it("reports what the guess was made from", () => {

@@ -2691,6 +2691,328 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, ready: 1, failed: 0 } });
       expect(isProxied(el)).toBe(true);
     });
+
+    // fails without the fix: stepping down queued every video in the film at once and blocked copiesReady()
+    // until all off-screen clips finished transcoding.
+    it("steps down on-screen clips first and drains off-screen clips one at a time without blocking copiesReady", async () => {
+      vi.useFakeTimers();
+      const readyUrls = new Set<string>();
+      const asked: Array<{ path: string; priority: string | undefined }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const parsed = new URL(String(url), document.baseURI);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          asked.push({ path: parsed.pathname, priority: headers["X-HF-Proxy-Priority"] });
+          if (readyUrls.has(parsed.pathname)) return new Response("x", { status: 206 });
+          return new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/on.mp4": HEAVY, "/off1.mp4": HEAVY, "/off2.mp4": HEAVY });
+      const { syncRuntimeMedia } = await import("./media");
+      const { copiesReady } = await import("./previewCopies");
+      const on = staged.video("/on.mp4");
+      const off1 = staged.video("/off1.mp4");
+      const off2 = staged.video("/off2.mp4");
+      for (const el of [on, off1, off2]) {
+        el.play = vi.fn(() => Promise.resolve());
+      }
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: off1,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: off2,
+            start: 40,
+            mediaStart: 0,
+            duration: 10,
+            end: 50,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+      });
+
+      staged.setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(new Set(asked.map((a) => a.path))).toEqual(new Set(["/on.mp4"]));
+      expect(lastCopies(staged.posted)).toMatchObject({
+        copies: { total: 1, ready: 0, failed: 0 },
+      });
+      expect(copiesReady()).toBe(false);
+
+      readyUrls.add("/on.mp4");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(copiesReady()).toBe(true);
+      expect(lastCopies(staged.posted)).toMatchObject({
+        copies: { total: 1, ready: 1, failed: 0 },
+      });
+
+      // Off-screen clips drain one at a time in the background without un-readying previewCopies.
+      await vi.advanceTimersByTimeAsync(0);
+      const offAsks1 = asked.filter((a) => a.path !== "/on.mp4");
+      expect(new Set(offAsks1.map((a) => a.path))).toEqual(new Set(["/off1.mp4"]));
+      expect(offAsks1[0]?.priority).toBe("0");
+      expect(copiesReady()).toBe(true);
+
+      readyUrls.add("/off1.mp4");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(isProxied(off1)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const off2Asks = asked.filter((a) => a.path === "/off2.mp4");
+      expect(off2Asks.length).toBeGreaterThan(0);
+      expect(off2Asks[0]?.priority).toBe("0");
+      expect(copiesReady()).toBe(true);
+    });
+
+    it("keeps deferred off-screen clips queued when an in-flight higher-quality copy exits on step-down", async () => {
+      vi.useFakeTimers();
+      const readyBoxes = new Set<string>();
+      const asked: Array<{ path: string; box: string | null; priority: string | undefined }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const parsed = new URL(String(url), document.baseURI);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          const box = parsed.searchParams.get("hf-proxy-box");
+          asked.push({ path: parsed.pathname, box, priority: headers["X-HF-Proxy-Priority"] });
+          if (readyBoxes.has(`${parsed.pathname}@${box}`))
+            return new Response("x", { status: 206 });
+          return new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/on.mp4": HEAVY, "/off.mp4": HEAVY });
+      staged.setProxyDisplayScale(0.25);
+      const { syncRuntimeMedia } = await import("./media");
+      const { copiesReady } = await import("./previewCopies");
+      const on = staged.video("/on.mp4");
+      const off = staged.video("/off.mp4");
+      for (const el of [on, off]) {
+        el.play = vi.fn(() => Promise.resolve());
+        staged.maybeProxyProactively(el);
+      }
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: off,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      const fullBox = asked.find((a) => a.path === "/off.mp4")?.box;
+      expect(fullBox).toBeTruthy();
+
+      asked.length = 0;
+      staged.setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(1100);
+
+      const onHalfAsks = asked.filter((a) => a.path === "/on.mp4" && a.box !== fullBox);
+      const offHalfAsks = asked.filter((a) => a.path === "/off.mp4" && a.box !== fullBox);
+      expect(onHalfAsks.length).toBeGreaterThan(0);
+      expect(offHalfAsks).toHaveLength(0);
+
+      readyBoxes.add(`/on.mp4@${onHalfAsks[0]!.box}`);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(copiesReady()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const offDrained = asked.filter((a) => a.path === "/off.mp4" && a.box !== fullBox);
+      expect(offDrained.length).toBeGreaterThan(0);
+      expect(offDrained[0]?.priority).toBe("0");
+    });
+
+    // fails without the fix: an aborted copy whose src changed mid-wait stayed in previewCopies forever.
+    it("clears previewCopies when a clip's src changes while its copy is being made", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(null, { status: 202, headers: { "Retry-After": "1" } })),
+      );
+      const { video, setPreviewQuality, posted } = await stage({ "/video.mp4": HEAVY });
+      const { copiesReady } = await import("./previewCopies");
+      const el = video();
+
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(copiesReady()).toBe(false);
+
+      el.setAttribute("src", "/other.mp4");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(copiesReady()).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: null });
+    });
+
+    // fails without the fix: restoreOriginal never deleted el from previewCopies.
+    it("clears previewCopies when restoreOriginal puts a clip back on its source", async () => {
+      vi.useFakeTimers();
+      let upgradeReady = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (String(url).includes("hf-proxy-box=1024")) return new Response("x", { status: 206 });
+          return upgradeReady
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const { video, setPreviewQuality, setProxyDisplayScale, posted } = await stage({
+        "/video.mp4": HEAVY,
+      });
+      const { copiesReady } = await import("./previewCopies");
+      video();
+
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(copiesReady()).toBe(true);
+
+      // Grow display scale to start an upgrade copy, then past heavy threshold so restoreOriginal runs.
+      setProxyDisplayScale(1.5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(copiesReady()).toBe(false);
+
+      setProxyDisplayScale(4);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(copiesReady()).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: null });
+    });
+
+    // fails without the fix: polls while playing carried bare "1"/"0", so the server did not cap concurrency to 1.
+    it("tags proxy polls with playing while the preview plays and promotes an off-screen clip when it enters screen", async () => {
+      vi.useFakeTimers();
+      const asked: Array<{ path: string; priority: string | undefined }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const parsed = new URL(String(url), document.baseURI);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          asked.push({ path: parsed.pathname, priority: headers["X-HF-Proxy-Priority"] });
+          return new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/on.mp4": HEAVY, "/later.mp4": HEAVY });
+      const { syncRuntimeMedia } = await import("./media");
+      const { setProxyPlayingReader, decideFileTurn } = await import("./mediaProxy");
+      const on = staged.video("/on.mp4");
+      const later = staged.video("/later.mp4");
+      for (const el of [on, later]) el.play = vi.fn(() => Promise.resolve());
+      setProxyPlayingReader(() => true);
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: later,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+      });
+
+      staged.setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual([{ path: "/on.mp4", priority: "1;playing" }]);
+
+      // Scrubbing to `later` promotes it out of the deferred queue immediately.
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: later,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 22,
+        playing: true,
+        playbackRate: 1,
+        getCompositionDuration: () => 60,
+      });
+      decideFileTurn(later, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked.some((a) => a.path === "/later.mp4" && a.priority === "1;playing")).toBe(true);
+    });
   });
 
   it("sends the retry flag on the first ask only, so a copy that fails again is not remade on every poll", async () => {

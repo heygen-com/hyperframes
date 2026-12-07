@@ -207,7 +207,7 @@ function pathsDownTo(root: string, dir: string): string[] | null {
 const linkFreeSoFar = (stat: Stats | undefined): boolean | undefined =>
   stat?.isSymbolicLink() ? false : stat?.isDirectory() ? undefined : true;
 
-const missingAsUndefined = (error: unknown): undefined => {
+export const missingAsUndefined = (error: unknown): undefined => {
   if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
   throw error;
 };

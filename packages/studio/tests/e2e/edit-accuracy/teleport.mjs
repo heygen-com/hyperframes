@@ -71,16 +71,20 @@ function styleBoxSize(s) {
   return [px(s.width) + edges("Left", "Right"), px(s.height) + edges("Top", "Bottom")];
 }
 
-/** A point in the viewport px of iframe `f`'s page, in the px of the page holding `f`. */
-function throughFrame(f, [x, y]) {
+/** Maps a point in the viewport px of iframe `f`'s page to the px of the page holding `f`, reading `f` once. */
+function throughFrame(f) {
   const fr = f.getBoundingClientRect();
   const fs = f.ownerDocument.defaultView.getComputedStyle(f);
   const [fw, fh] = boxSize(f);
-  const d = apply(linear(f), [
-    x + f.clientLeft + parseFloat(fs.paddingLeft) - fw / 2,
-    y + f.clientTop + parseFloat(fs.paddingTop) - fh / 2,
-  ]);
-  return [fr.left + fr.width / 2 + d[0], fr.top + fr.height / 2 + d[1]];
+  const m = linear(f);
+  const [ox, oy] = [
+    f.clientLeft + parseFloat(fs.paddingLeft) - fw / 2,
+    f.clientTop + parseFloat(fs.paddingTop) - fh / 2,
+  ];
+  return ([x, y]) => {
+    const d = apply(m, [x + ox, y + oy]);
+    return [fr.left + fr.width / 2 + d[0], fr.top + fr.height / 2 + d[1]];
+  };
 }
 
 /** The element's quad in top-frame px, crossing each iframe through its element's own transform. */
@@ -90,7 +94,7 @@ export function quadOf(el, top = el.ownerDocument.defaultView.top) {
   let m = linear(el);
   for (let win = el.ownerDocument.defaultView; win !== top; win = win.parent) {
     const f = win.frameElement;
-    c = throughFrame(f, c);
+    c = throughFrame(f)(c);
     m = mul(linear(f), m);
   }
   const [w, h] = boxSize(el);
@@ -284,6 +288,7 @@ function frameSampler() {
   // against a later pointer, and one from before this drag started is not this drag's.
   const sampleFrom = (f) => {
     const l = linkOf(f);
+    let through;
     for (const { at, elements } of l.pushes.splice(0)) {
       const [box, rootBox] = elements;
       if (!box || !rootBox) return void forget(l);
@@ -292,7 +297,7 @@ function frameSampler() {
       )
         continue;
       if (at < rec.since || at < shown.since) continue;
-      const lift = (b) => cornersOf(b).map((p) => throughFrame(f, p));
+      const lift = (b) => cornersOf(b).map((through ??= throughFrame(f)));
       const { pointer, down } = historyAt(at);
       rec.samples.push({
         t: at - performance.timeOrigin,
