@@ -1448,10 +1448,18 @@ async function compilePlanComposition(
   // Left unset when no page could be read: every chunk then blends.
   let transitionFrames: LockedRenderConfig["transitionFrames"];
   const readTransitionFrames = async (page: CaptureSession["page"]) => {
-    const ranges = await readTransitionRanges(page, fpsToNumber(job.config.fps), (message, meta) =>
-      log.warn(message, meta),
-    );
-    transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
+    try {
+      const ranges = await readTransitionRanges(
+        page,
+        fpsToNumber(job.config.fps),
+        (message, meta) => log.warn(message, meta),
+      );
+      transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
+    } catch (error) {
+      log.warn("[plan] shader transitions unreadable; every chunk blends", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
   if (!probeResult.probeSession) {
     stageStarted = Date.now();

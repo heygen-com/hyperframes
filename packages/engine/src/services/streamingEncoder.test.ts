@@ -1474,3 +1474,26 @@ describe("buildStreamingArgs video layer", () => {
     );
   });
 });
+
+describe("raw frames encoded as a chunk", () => {
+  const raw = { ...baseSdr, codec: "h264" as const, rawInputFormat: "rgb48le" as const };
+  const tags = (args: string[]) => [
+    args[args.indexOf("-sar") + 1],
+    args[args.indexOf("-chroma_sample_location") + 1],
+  ];
+
+  it("tags pixel aspect and chroma siting as the JPEG-frame chunks it joins", () => {
+    const args = buildStreamingArgs(
+      { ...raw, lockGopForChunkConcat: true, gopSize: 30 },
+      "/tmp/out.mp4",
+      null,
+    );
+    expect(tags(args)).toEqual(["1", "center"]);
+  });
+
+  it("leaves a single-pass raw-frame encode untagged", () => {
+    const args = buildStreamingArgs(raw, "/tmp/out.mp4", null);
+    expect(args).not.toContain("-sar");
+    expect(args).not.toContain("-chroma_sample_location");
+  });
+});

@@ -66,13 +66,12 @@ export async function readPlanReferenceBackground(
       '!!(window.__hf && typeof window.__hf.seek === "function" && window.__hf.duration > 0)',
       { timeout: input.cfg.playerReadyTimeout, polling: 100 },
     );
-    const background = await readReferenceBackground(page);
     await input.alsoRead?.(page).catch((error: unknown) => {
       input.log.warn("Plan page read failed", {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    return referenceBackgroundResult(background);
+    return referenceBackgroundResult(await readReferenceBackground(page));
   } catch (error) {
     input.log.debug("Reference background unavailable", {
       error: error instanceof Error ? error.message : String(error),
