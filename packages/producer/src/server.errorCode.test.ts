@@ -9,7 +9,10 @@ import {
   VariablesInvalidError,
   type ExtractionResult,
 } from "@hyperframes/engine";
-import { AssetMediaTypeMismatchError } from "./services/assetMediaType.js";
+import {
+  AssetMediaTypeMismatchError,
+  UnpreparedAnimatedGifError,
+} from "./services/assetMediaType.js";
 import { EncoderInterruptedError } from "./services/render/encoderInterruption.js";
 import { RenderStageStalledError } from "./services/render/observability.js";
 import { EscapedRejectionError, RenderQualityError } from "./services/renderOrchestrator.js";
@@ -64,6 +67,21 @@ describe("extractSafeRenderErrorCode", () => {
     ]);
     expect(extractSafeRenderErrorMetadata(error)).toEqual({
       errorCode: "ASSET_MEDIA_TYPE_MISMATCH",
+      errorOwner: "user",
+      retryable: false,
+    });
+  });
+
+  it("transports stable ownership and retry policy for unprepared animated GIFs", () => {
+    const error = new UnpreparedAnimatedGifError(["0123456789abcdef"]);
+    expect([error.code, error.owner, error.retryable]).toEqual([
+      "UNPREPARED_ANIMATED_GIF",
+      "user",
+      false,
+    ]);
+    expect(extractSafeRenderErrorCode(error)).toBe("UNPREPARED_ANIMATED_GIF");
+    expect(extractSafeRenderErrorMetadata(error)).toEqual({
+      errorCode: "UNPREPARED_ANIMATED_GIF",
       errorOwner: "user",
       retryable: false,
     });

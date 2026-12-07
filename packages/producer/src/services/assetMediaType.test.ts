@@ -17,6 +17,8 @@ import {
   AssetMediaTypeMismatchError,
   dropMediaOutsideProject,
   preflightCompositionAssetMediaTypes,
+  UNPREPARED_ANIMATED_GIF,
+  UnpreparedAnimatedGifError,
 } from "./assetMediaType.js";
 import { synthesizeMediaFixture } from "./mediaTypeTestFixtures.js";
 
@@ -314,6 +316,98 @@ describe("preflightCompositionAssetMediaTypes", () => {
       // ffprobe reads SVG through its svg_pipe demuxer, so an XML body is a
       // legitimate <img> payload and must not be swept up by the sniff.
       await expect(run({ imageSrc: "brand-mark.svg" })).resolves.toBeUndefined();
+    });
+  });
+
+  // A GIF under a <video> (or an animated GIF under an <img>) at preflight
+  // time was never prepared at compile time: it only appeared once the page
+  // ran, so the render cannot seek-sync it. Fail fast with an actionable
+  // error instead of the cryptic type mismatch (video case) or silent wrong
+  // timing (image case).
+  describe("unprepared animated GIFs", () => {
+    function u16(value: number): number[] {
+      return [value & 0xff, (value >> 8) & 0xff];
+    }
+
+    function ascii(value: string): number[] {
+      return Array.from(value).map((char) => char.charCodeAt(0));
+    }
+
+    function gifFrame(delayCentiseconds: number): number[] {
+      return [
+        0x21,
+        0xf9,
+        0x04,
+        0x00,
+        ...u16(delayCentiseconds),
+        0x00,
+        0x00,
+        0x2c,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x02,
+        0x02,
+        0x4c,
+        0x01,
+        0x00,
+      ];
+    }
+
+    function gifBytes(frames: number[][]): Buffer {
+      return Buffer.from([
+        ...ascii("GIF89a"),
+        ...u16(1),
+        ...u16(1),
+        0x00,
+        0x00,
+        0x00,
+        ...frames.flat(),
+        0x3b,
+      ]);
+    }
+
+    beforeAll(() => {
+      writeFileSync(join(projectDir, "animated.gif"), gifBytes([gifFrame(5), gifFrame(15)]));
+      writeFileSync(join(projectDir, "still.gif"), gifBytes([gifFrame(10)]));
+      copyFileSync(videoPath, join(projectDir, "misnamed.gif"));
+    });
+
+    it.each([
+      { name: "a GIF under a video element", input: { videoSrc: "animated.gif" } },
+      { name: "an animated GIF under an image element", input: { imageSrc: "animated.gif" } },
+    ])("refuses $name", async ({ input }) => {
+      let caught: unknown;
+      try {
+        await run(input);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(UnpreparedAnimatedGifError);
+      expect(caught).toMatchObject({
+        code: UNPREPARED_ANIMATED_GIF,
+        owner: "user",
+        retryable: false,
+      });
+      const serialized = JSON.stringify(caught);
+      expect(serialized).not.toContain(fixtureDir);
+      expect(serialized).not.toContain("animated.gif");
+      expect((caught as Error).message).not.toContain("video-element");
+      expect((caught as Error).message).not.toContain("image-element");
+    });
+
+    it("leaves a still GIF under an image element alone", async () => {
+      await expect(run({ imageSrc: "still.gif" })).resolves.toBeUndefined();
+    });
+
+    it("leaves a misnamed MP4 under a video element alone", async () => {
+      await expect(run({ videoSrc: "misnamed.gif" })).resolves.toBeUndefined();
     });
   });
 

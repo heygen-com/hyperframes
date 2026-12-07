@@ -2758,7 +2758,9 @@ function bindVariableMediaSources(
   }
   const values = { ...declared, ...variables };
   let changed = false;
-  for (const el of document.querySelectorAll("video[data-var-src], audio[data-var-src]")) {
+  for (const el of document.querySelectorAll(
+    "img[data-var-src], video[data-var-src], audio[data-var-src]",
+  )) {
     if (el.closest("[data-variable-values]")) continue;
     const bound = boundMediaSrc(el, values);
     if (bound === null) continue;

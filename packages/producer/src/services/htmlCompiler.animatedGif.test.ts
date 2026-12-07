@@ -124,4 +124,68 @@ describe("compileForRender animated GIF inputs", () => {
     expect(compiled.externalAssets.has(src)).toBe(true);
     expect(existsSync(join(projectDir, src))).toBe(true);
   });
+
+  it.each([
+    {
+      name: "a GIF bound through data-var-src",
+      imgSrc: "reaction.gif",
+      variables: { pic: "reaction.gif" },
+    },
+    {
+      name: "a still image rebound to a GIF through data-var-src",
+      imgSrc: "still.png",
+      variables: { pic: "reaction.gif" },
+    },
+  ])(
+    "prepares $name instead of leaving it for the runtime to rebind",
+    async ({ imgSrc, variables }) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-compiler-gif-var-"));
+      const cacheDir = join(projectDir, "gif-cache");
+      mkdirSync(cacheDir, { recursive: true });
+
+      const bytes = gif([...frame(5), ...frame(15)], 0);
+      writeFileSync(join(projectDir, "reaction.gif"), bytes);
+      writeFileSync(
+        join(projectDir, "still.png"),
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      );
+      // 0.2s source in a 2s clip window: prep bakes 10 loop iterations (pad 0).
+      writeFileSync(preparedGifCachePath(cacheDir, bytes, 10, 0), "webm");
+      writeFileSync(
+        join(projectDir, "index.html"),
+        `<!doctype html>
+<html data-composition-variables='[{"id":"pic","type":"string","default":"reaction.gif"}]'><body>
+  <div data-composition-id="root" data-width="1920" data-height="1080" data-duration="3">
+    <img id="reaction" class="clip sticker" data-start="1" data-duration="2" data-var-src="pic" src="${imgSrc}" />
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines.root = { duration: function() { return 3; } };
+    </script>
+  </div>
+</body></html>`,
+      );
+
+      const compiled = await compileForRender(
+        projectDir,
+        join(projectDir, "index.html"),
+        projectDir,
+        {
+          animatedGifCacheDir: cacheDir,
+          variables,
+        },
+      );
+      const { document } = parseHTML(compiled.html);
+      const video = document.querySelector("video#reaction");
+      const src = video?.getAttribute("src") ?? "";
+
+      expect(document.querySelector("img#reaction")).toBeNull();
+      expect(video?.getAttribute("data-hf-prepared-gif")).toBe("true");
+      expect(video?.hasAttribute("data-var-src")).toBe(false);
+      expect(src).toMatch(/^_animated_gif\/hfgif-v1-/);
+      expect(compiled.videos.some((entry) => entry.id === "reaction")).toBe(true);
+    },
+  );
 });

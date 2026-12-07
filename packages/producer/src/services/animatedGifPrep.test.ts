@@ -289,6 +289,27 @@ describe("prepareAnimatedGifInputs", () => {
     expect(calls[0]?.args.join(" ")).toContain("-stream_loop 19");
   });
 
+  it("drops data-var-src from the prepared video so the runtime cannot rebind it to the raw GIF", async () => {
+    const projectDir = makeProject();
+    writeFileSync(join(projectDir, "reaction.gif"), gif([...frame(5), ...frame(15)], 0));
+    const result = await prepareAnimatedGifInputs(
+      `<img id="reaction" data-start="1" data-duration="2" data-var-src="pic" src="reaction.gif" />`,
+      {
+        projectDir,
+        downloadDir: projectDir,
+        transcode: async (request) => {
+          writeFileSync(request.outputPath, "webm");
+        },
+      },
+    );
+
+    const { document } = parseHTML(result.html);
+    const video = document.querySelector("video#reaction");
+    expect(video?.getAttribute("src")).toMatch(/^_animated_gif\/hfgif-v1-/);
+    expect(video?.getAttribute("data-hf-prepared-gif")).toBe("true");
+    expect(video?.hasAttribute("data-var-src")).toBe(false);
+  });
+
   for (const { name, loopCount, expectedLoops, expectedPad } of [
     { name: "looping", loopCount: 0, expectedLoops: 10, expectedPad: 0 },
     { name: "held", loopCount: undefined, expectedLoops: 1, expectedPad: 1.8 },

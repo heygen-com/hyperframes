@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parseAnimatedGifMetadata } from "@hyperframes/core";
 import {
   fingerprintElementId,
   isHttpUrl,
@@ -50,6 +51,24 @@ export class AssetMediaTypeMismatchError extends Error {
     );
     this.name = "AssetMediaTypeMismatchError";
     this.mismatches = mismatches;
+  }
+}
+
+export const UNPREPARED_ANIMATED_GIF = "UNPREPARED_ANIMATED_GIF" as const;
+
+export class UnpreparedAnimatedGifError extends Error {
+  readonly code = UNPREPARED_ANIMATED_GIF;
+  readonly owner = "user" as const;
+  readonly retryable = false as const;
+  readonly elementFingerprints: readonly string[];
+
+  constructor(elementFingerprints: readonly string[]) {
+    super(
+      `${elementFingerprints.length} composition asset(s) use an animated GIF that appeared at runtime and was never prepared for render. ` +
+        "Put the GIF on an <img> or bind it with data-var-src instead of setting it from a script.",
+    );
+    this.name = "UnpreparedAnimatedGifError";
+    this.elementFingerprints = elementFingerprints;
   }
 }
 
@@ -155,6 +174,58 @@ function pngCutShort(references: MediaReference[]): AssetMediaTypeMismatch[] {
     }));
 }
 
+function hasGifMagic(header: Buffer): boolean {
+  const magic = header.toString("ascii", 0, 6);
+  return magic === "GIF87a" || magic === "GIF89a";
+}
+
+/** First bytes of a local file, or undefined when it cannot be read. */
+function readFileHeader(path: string, length: number): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(length);
+    return readSync(fd, buffer, 0, length, 0) === length ? buffer : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Whether a local file parses as an animated GIF. Unreadable files are not. */
+function isAnimatedGifFile(path: string): boolean {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch {
+    return false;
+  }
+  return parseAnimatedGifMetadata(bytes)?.animated ?? false;
+}
+
+/**
+ * Fingerprints of elements whose local file is a GIF that compile-time
+ * preparation never saw: a GIF under a <video> is a prepared video rebound
+ * to the raw GIF at runtime, and an animated GIF under an <img> was set
+ * from a script after compile. Still GIFs under <img> stay valid images.
+ */
+function unpreparedAnimatedGifFingerprints(byPath: Map<string, MediaReference[]>): string[] {
+  const fingerprints: string[] = [];
+  for (const [resolvedPath, pathReferences] of byPath) {
+    const videoRefs = pathReferences.filter((reference) => reference.expected === "video");
+    const imageRefs = pathReferences.filter((reference) => reference.expected === "image");
+    if (videoRefs.length === 0 && imageRefs.length === 0) continue;
+    const header = readFileHeader(resolvedPath, 6);
+    if (!header || !hasGifMagic(header)) continue;
+    fingerprints.push(...videoRefs.map((reference) => fingerprintElementId(reference.id)));
+    if (imageRefs.length > 0 && isAnimatedGifFile(resolvedPath)) {
+      fingerprints.push(...imageRefs.map((reference) => fingerprintElementId(reference.id)));
+    }
+  }
+  return fingerprints;
+}
+
 /**
  * Fail early when a probed local asset cannot satisfy its HTML element, a PNG
  * cut short under a <video> included. Other missing, corrupt, remote-at-runtime
@@ -195,6 +266,14 @@ export async function preflightCompositionAssetMediaTypes(input: {
     );
     if (!existsSync(resolvedPath)) continue;
     byPath.set(resolvedPath, [...(byPath.get(resolvedPath) ?? []), reference]);
+  }
+
+  // A GIF that only appeared once the page ran cannot be seek-synced, so
+  // refuse it here with an actionable error instead of letting the probe
+  // below report a cryptic mismatch or silently mistime it.
+  const unpreparedGifFingerprints = unpreparedAnimatedGifFingerprints(byPath);
+  if (unpreparedGifFingerprints.length > 0) {
+    throw new UnpreparedAnimatedGifError(unpreparedGifFingerprints);
   }
 
   const mismatches: AssetMediaTypeMismatch[] = [];
