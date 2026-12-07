@@ -2881,55 +2881,57 @@ export function splitAnimationsInScript(
 ): SplitAnimationsResult {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, skippedSelectors: [] };
-
   const originalSelector = `#${opts.originalId}`;
-  const newSelector = `#${opts.newId}`;
+  const retarget =
+    opts.retarget ??
+    ((selector: string) => (selector === originalSelector ? `#${opts.newId}` : null));
 
-  const animations = parsed.located.map((l) => l.animation);
   const skippedSelectors: string[] = [];
-
-  for (const a of animations) {
-    if (a.targetSelector !== originalSelector && a.targetSelector.includes(opts.originalId)) {
-      skippedSelectors.push(a.targetSelector);
-    }
+  const groups = new Map<string, string>();
+  for (const { animation } of parsed.located) {
+    const selector = animation.targetSelector;
+    const next = retarget(selector);
+    if (next !== null) groups.set(selector, next);
+    else if (!opts.retarget && selector.includes(opts.originalId)) skippedSelectors.push(selector);
   }
 
-  const matching = animations.filter((a) => a.targetSelector === originalSelector);
-  if (matching.length === 0) return { script, skippedSelectors };
-
   let result = script;
-  const newElementStart = opts.splitTime;
+  for (const [selector, next] of groups) {
+    result = splitSelectorTweens(result, selector, next, opts.splitTime, skippedSelectors);
+  }
+  return { script: result, skippedSelectors };
+}
 
-  // Forward pre-pass: compute the inherited-props baseline available BEFORE each
-  // matching tween, in source/timeline order. The write loop below runs in
-  // REVERSE (so updateAnimationSelectorInScript's selector edits can't shift the
-  // count-based IDs of not-yet-processed tweens), but the spanning-tween midpoint
-  // interpolation needs the baseline from EARLIER tweens — which a reverse
-  // accumulator hasn't seen yet. Decoupling the two fixes the wrong midpoint.
+/** Splits the tweens on one selector at `splitTime`, handing what follows it to `newSelector`. */
+function splitSelectorTweens(
+  script: string,
+  originalSelector: string,
+  newSelector: string,
+  splitTime: number,
+  skippedSelectors: string[],
+): string {
+  const matching = (parseGsapScriptAcornForWrite(script)?.located ?? [])
+    .map((l) => l.animation)
+    .filter((a) => a.targetSelector === originalSelector);
+  if (matching.length === 0) return script;
+
+  // Forward pre-pass: the inherited-props baseline before each tween, in timeline order. The write loop runs in
+  // reverse so selector edits can't shift the count-based ids of tweens not yet written.
   const { before: baselineBefore, final: finalInheritedProps } = computeForwardBaselines(
     matching,
-    opts.splitTime,
+    splitTime,
   );
-
-  // Reverse iteration: updateAnimationSelectorInScript mutates selectors which
-  // can shift count-based ID suffixes for later animations.
-  const ctx = { splitTime: opts.splitTime, originalSelector, newSelector, newElementStart };
+  const ctx = { splitTime, originalSelector, newSelector, newElementStart: splitTime };
+  let result = script;
   for (let i = matching.length - 1; i >= 0; i--) {
     const anim = matching[i];
     if (!anim) continue;
     result = applyTweenSplit(result, anim, baselineBefore[i] ?? {}, ctx, skippedSelectors);
   }
-
   if (Object.keys(finalInheritedProps).length > 0) {
-    result = insertInheritedStateSetInScript(
-      result,
-      newSelector,
-      newElementStart,
-      finalInheritedProps,
-    );
+    result = insertInheritedStateSetInScript(result, newSelector, splitTime, finalInheritedProps);
   }
-
-  return { script: result, skippedSelectors };
+  return result;
 }
 
 // ── Unroll dynamic animations ────────────────────────────────────────────────
