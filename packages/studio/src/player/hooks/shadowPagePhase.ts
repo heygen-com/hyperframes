@@ -31,12 +31,31 @@ const givenAddress = (iframe: HTMLIFrameElement | null) =>
 const frameAddedAt = new WeakMap<HTMLIFrameElement, number>();
 export const noteFrameAdded = (iframe: HTMLIFrameElement) => frameAddedAt.set(iframe, Date.now());
 
-/** A frame still holding the blank document it began with while it waits for the server's answer, short of the
- * server's own page deadline plus `graceMs`. */
-export const waitsOnServer = (iframe: HTMLIFrameElement | null, graceMs: number) =>
-  givenAddress(iframe) &&
-  shadowPagePhase(iframe) === "blank" &&
-  Date.now() - frameAddedAt.get(iframe!)! < STUDIO_PREVIEW_PAGE_DEADLINE_MS + graceMs;
+export type PreviewPageAwaited = (frameSrc: string, frameAddedAt: number) => boolean;
+let pageAwaited: PreviewPageAwaited | null = null;
+
+export function setPreviewPageAwaited(probe: PreviewPageAwaited): () => void {
+  pageAwaited = probe;
+  return () => {
+    if (pageAwaited === probe) pageAwaited = null;
+  };
+}
+
+/** A frame still waiting for the server's answer, short of the server's own page deadline plus `graceMs`: a readable
+ * one still holds its first blank document; for one Studio cannot read into, the host says (no host: never). */
+export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number): boolean {
+  if (!iframe || !givenAddress(iframe)) return false;
+  const since = frameAddedAt.get(iframe);
+  if (since === undefined || Date.now() - since >= STUDIO_PREVIEW_PAGE_DEADLINE_MS + graceMs)
+    return false;
+  if (!previewFrameOpaque(iframe)) return shadowPagePhase(iframe) === "blank";
+  try {
+    return pageAwaited?.(iframe.getAttribute("src")!, since) === true;
+  } catch {
+    // expected: a host answer that throws counts as answered, so the reload keeps its own time limit
+    return false;
+  }
+}
 export function pageGotTo(iframe: HTMLIFrameElement | null): string {
   if (iframe && previewFrameOpaque(iframe)) {
     const step = previewPageStep(iframe);

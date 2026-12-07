@@ -3,7 +3,7 @@
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SHADOW_READY_BUDGETS, SHADOW_READY_TIMEOUT_MS } from "./useShadowPreviewReload";
 import {
   refusedPreviewMessage,
@@ -22,6 +22,7 @@ import {
 } from "./timelinePlayerTestHarness";
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
+import { setPreviewPageAwaited } from "./shadowPagePhase";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -554,6 +555,54 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain(
       "Its page had got to: blank. Its frame was given a page address",
     );
+    unmount(root);
+  });
+
+  function sealedShadowWhileHostSays(unanswered: () => boolean) {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(setPreviewPageAwaited(unanswered));
+    const onPreviewReloadFailed = vi.fn();
+    const harness = beginReload({ onPreviewReloadFailed });
+    const { iframe: sealed } = sealedPreviewFrame();
+    sealed.setAttribute("src", "/api/projects/demo/preview/~abc/index.html");
+    act(() => harness.getApi().setShadowIframeNode(sealed));
+    return { ...harness, sealed, onPreviewReloadFailed };
+  }
+
+  // fails without the fix: a sealed reload gave up after its budgets while the server was still building its page.
+  it("keeps a sealed reload pending while the server has not answered its page, then gives it its own budgets", () => {
+    let unanswered = true;
+    const { getApi, live, onPreviewReloadFailed, root } = sealedShadowWhileHostSays(
+      () => unanswered,
+    );
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS + 16_000));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    expect(getApi().previewSlots).toHaveLength(2);
+    expect(getApi().iframeRef.current).toBe(live);
+
+    unanswered = false;
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    unmount(root);
+  });
+
+  it("fails a sealed reload at its budgets once the server has answered its page", () => {
+    const { onPreviewReloadFailed, root } = sealedShadowWhileHostSays(() => false);
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    unmount(root);
+  });
+
+  it("gives up on a sealed reload the host calls unanswered forever, once the server's page deadline has passed", () => {
+    const { onPreviewReloadFailed, root } = sealedShadowWhileHostSays(() => true);
+    act(() => void vi.advanceTimersByTime(STUDIO_PREVIEW_PAGE_DEADLINE_MS));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS + FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
     unmount(root);
   });
 
