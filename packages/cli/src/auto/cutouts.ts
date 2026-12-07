@@ -3,8 +3,8 @@
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
 import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { type Clip, cutPart, span, storedCut } from "./clip.js";
+import { dirname, isAbsolute, join } from "node:path";
+import { type Clip, cutPart, keptCutout, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
@@ -53,17 +53,29 @@ export function timed(stdout: string, cut: number, trim: number): string {
   return JSON.stringify({ ...said, ms: { cut, ...legs, trim } }, null, 2);
 }
 
-let cli: [string, string[]] | null = null;
+let cli: ((projectFolders: string[]) => [string, string[]]) | null = null;
+let projectFolders: string[] = [];
+let found: [string, string[]] | null = null;
 
-export const useCli = (command: string, args: string[] = []): void => {
-  cli = [command, args];
+export const useCli = (find: (projectFolders: string[]) => [string, string[]]): void => {
+  cli = find;
+  found = null;
+};
+
+export const useProjectFolders = (...folders: string[]): void => {
+  projectFolders = folders;
+  found = null;
 };
 
 /** The CLI as a child: the one `useCli` named, else this process's own runtime, loader and script. */
-export const selfCommand = (args: string[]): [string, string[]] =>
-  cli
-    ? [cli[0], [...cli[1], ...args]]
-    : [process.execPath, [...process.execArgv, process.argv[1] ?? "", ...args]];
+export const selfCommand = (args: string[]): [string, string[]] => {
+  if (!cli) return [process.execPath, [...process.execArgv, process.argv[1] ?? "", ...args]];
+  found ??= cli(projectFolders);
+  const [command, lead] = found;
+  if (!isAbsolute(command))
+    throw new Error(`the CLI is started only by absolute path, not ${command}`);
+  return [command, [...lead, ...args]];
+};
 
 const TAKEN_MS = 25_000;
 const TAKEN_MB_MS = 1_000;
@@ -126,13 +138,8 @@ export class Cutouts {
   }
 
   private async made(p: Seconds, kept: string): Promise<string> {
-    if (
-      await stat(kept).then(
-        () => true,
-        () => false,
-      )
-    )
-      return kept;
+    if (await keptCutout(kept)) return kept;
+    await rm(kept, { force: true });
     const at = join(this.workDir, `cut-out-${p.id}`);
     const cutFrom = Date.now();
     const sent = await busyWith(async () => {

@@ -7,9 +7,8 @@ import {
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
-import { exec } from "./clip.js";
+import { exec, pictureInput, smallerPicture } from "./clip.js";
 import { round } from "./json.js";
-import { makeFile } from "./output.js";
 import { onOwnPage } from "./ownPage.js";
 
 export const EVERY = 0.5;
@@ -176,7 +175,7 @@ async function lightOf(
   const high = GREY_HIGH;
   const wide = Math.max(2, Math.round((high * frame.width) / frame.height));
   const { stdout } = await exec("ffmpeg", [
-    ...["-v", "error", "-i", file, "-frames:v", "1"],
+    ...["-v", "error", ...pictureInput(file), "-frames:v", "1"],
     ...["-vf", `scale=${wide}:${high},format=gray`, "-f", "rawvideo", "-"],
   ]);
   if (stdout.length < wide * high) return { light: 0, grounds: boxes.map(() => 0) };
@@ -198,14 +197,7 @@ async function lightOf(
   return { light: Math.round(sum / (wide * high)), grounds };
 }
 
-const smaller = (from: string, file: string) =>
-  makeFile(file, (fresh) =>
-    exec("ffmpeg", [
-      ...["-v", "error", "-y", "-i", from],
-      ...["-vf", `scale=w='trunc(min(1,${LONGEST}/max(iw,ih))*iw/2)*2':h=-2`],
-      ...["-frames:v", "1", "-q:v", "5", fresh],
-    ]),
-  );
+const smaller = (from: string, file: string) => smallerPicture(from, file, LONGEST, 5);
 
 /** Every stretch's frames as the film plays, read: one browser for the stretches given. */
 export async function filmFrames(

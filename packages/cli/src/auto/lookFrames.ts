@@ -7,10 +7,9 @@ import {
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
-import { exec } from "./clip.js";
+import { smallerPicture } from "./clip.js";
 import { round } from "./json.js";
 import { shownInPage } from "./layoutShown.js";
-import { makeFile } from "./output.js";
 import { onOwnPage } from "./ownPage.js";
 
 export const MOST_FRAMES = 3;
@@ -85,14 +84,7 @@ function momentsShown(times: number[], shown: string[][], most = MOST_FRAMES): n
 }
 
 /** A screenshot made small enough to send. */
-const smaller = (from: string, file: string) =>
-  makeFile(file, (fresh) =>
-    exec("ffmpeg", [
-      ...["-v", "error", "-y", "-i", from],
-      ...["-vf", `scale=w='trunc(min(1,${LONGEST}/max(iw,ih))*iw/2)*2':h=-2`],
-      ...["-frames:v", "1", "-q:v", "4", fresh],
-    ]),
-  );
+const smaller = (from: string, file: string) => smallerPicture(from, file, LONGEST, 4);
 
 async function framedIn(page: Page, one: LookAt, dir: string): Promise<Framed> {
   const root = `[data-composition-id="auto-${one.id}"]`;
