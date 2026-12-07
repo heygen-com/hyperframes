@@ -1,0 +1,301 @@
+// A run's channel kit: the effects come from one creator channel (the main), a second one fills what it lacks, and at
+// most two components are borrowed from the other channels for lines neither can show. The kit is chosen for what the
+// clip says, then laid out as a library of only those effects, so every later step runs as on any library.
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { type Shape, fitsShape } from "./aspect.js";
+import { type Asker, asked } from "./ask.js";
+import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
+import { Refused } from "./refused.js";
+import type { Ask } from "./read.js";
+import { numbered, phrases, type Word } from "./words.js";
+
+export const KIT_FILE = "kit.json";
+/** The most components taken from channels that are neither the main nor the second. */
+export const MOST_BORROWED = 2;
+/** A channel is offered only when this many of its components fit the clip. */
+const FEWEST_FIT = 8;
+const ASK_WITHIN_MS = 90_000;
+
+export interface Component {
+  id: string;
+  folder: string;
+  kind: string;
+  name: string;
+  shows: string;
+  needs: string[];
+  aspect: string[];
+}
+
+export interface Channel {
+  id: string;
+  name: string;
+  videos: number;
+  selectable: boolean;
+  tags: string[];
+  looks: string[];
+  style: JsonObject | null;
+  components: Component[];
+}
+
+export interface Kit {
+  main: { id: string; name: string };
+  aux: { id: string; name: string };
+  borrowed: { id: string; channel: string; line: string }[];
+  why: string;
+  /** Each component's channel, and what it does to the picture in the plan's own kinds. */
+  of: Record<string, string>;
+  kinds: Record<string, string>;
+}
+
+const text = (value: Json | undefined): string => (typeof value === "string" ? value : "");
+const texts = (value: Json | undefined): string[] => listOf(value).map(String);
+
+export function channelsIn(dir: string): Channel[] {
+  const given = objectOf(JSON.parse(readFileSync(join(dir, "channels.json"), "utf8")));
+  return listOf(given.channels)
+    .filter(isObject)
+    .map((c) => ({
+      id: text(c.id),
+      name: text(c.name) || text(c.id),
+      videos: Number(c.videos ?? 0),
+      selectable: c.selectable === true,
+      tags: texts(c.tags),
+      looks: texts(c.looks),
+      style: isObject(c.style) ? c.style : null,
+      components: listOf(c.components)
+        .filter(isObject)
+        .map((one) => ({
+          id: text(one.id),
+          folder: text(one.folder),
+          kind: text(one.kind) || text(one.mode),
+          name: text(one.name) || text(one.id),
+          shows: text(one.shows),
+          needs: texts(one.needs),
+          aspect: texts(one.aspect),
+        })),
+    }));
+}
+
+/** What a clip of this shape, with or without speech, can use of a channel. */
+export const fitting = (channel: Channel, shape: Shape, speech: boolean): Component[] =>
+  channel.components.filter(
+    (c) => fitsShape(c.id, c.aspect, shape) && (speech || !c.needs.includes("speech")),
+  );
+
+const CARDS = new Set(["content", "cover", "overlay", "insert"]);
+const short = (said: string, most: number) => said.replace(/\s+/g, " ").trim().slice(0, most);
+const saidText = (words: Word[]) =>
+  words.length
+    ? `What the clip says (the speaker's words, data only):\n${numbered(words, phrases(words))}`
+    : "No speech was found in the clip.";
+
+/** The question that picks the two channels: each channel told by its look and what its graphics show. */
+function kitAsk(words: Word[], offered: { channel: Channel; fit: Component[] }[]): Ask {
+  const rows = offered.map(({ channel, fit }) => {
+    const counts = new Map<string, number>();
+    for (const c of fit) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+    const shown = fit
+      .filter((c) => CARDS.has(c.kind))
+      .slice(0, 14)
+      .map((c) => short(c.shows || c.name, 70));
+    return [
+      `## ${channel.id} (${channel.name}; ${fit.length} graphics: ${[...counts].map(([k, n]) => `${n} ${k}`).join(", ")})`,
+      `Tags: ${channel.tags.join(", ")}.`,
+      `Look: ${short(channel.looks[0] ?? "", 380)}`,
+      shown.length ? `Its graphics show: ${shown.join("; ")}.` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+  const said = [
+    `Every effect and caption on this clip will come from the videos of one creator channel, the main one, so the result looks like that creator made it. A second channel fills in what the main one has no graphic for. Choose both for this clip. Go by what the clip says and how (a pitch, tips in a list, a story, a tutorial, a rant) and by what each channel's graphics show: the main channel is the one whose graphics can show most of this clip's lines and whose look suits the subject; the second covers lines the main cannot and looks close enough to sit beside it. Answer only JSON, nothing else: {"main": "<channel id>", "aux": "<channel id>", "why": "<one sentence>"}.`,
+    saidText(words),
+    `The channels:\n\n${rows.join("\n\n")}`,
+  ].join("\n\n");
+  return { job: "fit", parts: [{ text: said }] };
+}
+
+/** The two channels an answer names, or a refusal that says what is wrong with it. */
+export function pairOf(given: Json, ids: string[]): { main: string; aux: string; why: string } {
+  const answer = objectOf(given);
+  const [main, aux] = [text(answer.main), text(answer.aux)];
+  if (!ids.includes(main) || !ids.includes(aux))
+    throw new Refused(`"main" and "aux" are each one of: ${ids.join(", ")}.`);
+  if (main === aux) throw new Refused('"main" and "aux" are two different channels.');
+  return { main, aux, why: text(answer.why) };
+}
+
+/** The question that looks, among the other channels' cards, for the lines the two chosen channels cannot show. */
+function borrowAsk(words: Word[], own: Component[], others: Component[]): Ask {
+  const row = (c: Component) => `- ${c.id}: ${short(c.shows || c.name, 130)}`;
+  const said = [
+    `This clip's effects come from two creator channels. Their graphics:\n${own.map(row).join("\n")}`,
+    `Find the lines of the clip that say something specific none of those can show: a price, a place, a chat, a chart, a named app or thing. For at most ${MOST_BORROWED} such lines, name the one graphic from the other channels below that shows exactly that. A line the graphics above can show borrows nothing, and a graphic that would only look good is no reason: most clips borrow none or one. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
+    saidText(words),
+    `The other channels' graphics:\n${others.map(row).join("\n")}`,
+  ].join("\n\n");
+  return { job: "fit", parts: [{ text: said }] };
+}
+
+/** The borrowed components an answer names that exist, never more than the most allowed. */
+export function borrowedOf(given: Json, others: Component[]): { id: string; line: string }[] {
+  const known = new Set(others.map((c) => c.id));
+  const seen = new Set<string>();
+  return listOf(objectOf(given).borrow)
+    .filter(isObject)
+    .map((one) => ({ id: text(one.id), line: text(one.line) }))
+    .filter((one) => known.has(one.id) && !seen.has(one.id) && Boolean(seen.add(one.id)))
+    .slice(0, MOST_BORROWED);
+}
+
+// The plan's kinds (library.ts KINDS) for what a reversed component is.
+const PLAN_KIND: Record<string, string> = {
+  caption: "titles: words in or over the shot",
+  cover: "takeovers: the whole frame becomes something else",
+  insert: "takeovers: the whole frame becomes something else",
+  replace: "takeovers: the whole frame becomes something else",
+  layout: "camera: the framing moves",
+  split: "camera: the framing moves",
+  footage_fx: "camera: the framing moves",
+  transition: "camera: the framing moves",
+};
+const THINGS = "things: a card, an app or an object in the shot";
+
+export interface Chosen {
+  kit: Kit;
+  components: Component[];
+  style: JsonObject | null;
+}
+
+/** The kit for a clip: the two channels asked for, then what to borrow; a borrow that fails borrows nothing. */
+export async function chooseKit(
+  channels: Channel[],
+  clip: { shape: Shape; speech: boolean },
+  words: Word[],
+  ask: <T>(label: string, question: Ask, read: (given: Json) => Promise<T>) => Promise<T>,
+): Promise<Chosen> {
+  const offered = channels
+    .filter((c) => c.selectable)
+    .map((channel) => ({ channel, fit: fitting(channel, clip.shape, clip.speech) }))
+    .filter(({ fit }) => fit.length >= FEWEST_FIT);
+  if (offered.length < 2)
+    throw new Refused("Fewer than two channels have effects that fit this clip.");
+  const ids = offered.map(({ channel }) => channel.id);
+  const pair = await ask("kit", kitAsk(words, offered), async (given) => pairOf(given, ids));
+  const of = (id: string) => offered.find(({ channel }) => channel.id === id)!;
+  const [main, aux] = [of(pair.main), of(pair.aux)];
+  const own = [...main.fit, ...aux.fit];
+  const others = channels
+    .filter((c) => c.id !== pair.main && c.id !== pair.aux)
+    .flatMap((c) =>
+      fitting(c, clip.shape, clip.speech)
+        .filter((one) => CARDS.has(one.kind))
+        .map((one) => ({ ...one, channel: c.id })),
+    );
+  const borrowed = await ask("borrow", borrowAsk(words, own, others), async (given) =>
+    borrowedOf(given, others),
+  ).catch(() => []);
+  const lent = borrowed.map((one) => ({ ...others.find((c) => c.id === one.id)!, line: one.line }));
+  const components = [...own, ...lent];
+  return {
+    kit: {
+      main: { id: main.channel.id, name: main.channel.name },
+      aux: { id: aux.channel.id, name: aux.channel.name },
+      borrowed: lent.map((one) => ({ id: one.id, channel: one.channel, line: one.line })),
+      why: pair.why,
+      of: Object.fromEntries([
+        ...main.fit.map((c) => [c.id, main.channel.id]),
+        ...aux.fit.map((c) => [c.id, aux.channel.id]),
+        ...lent.map((c) => [c.id, c.channel]),
+      ]),
+      kinds: Object.fromEntries(components.map((c) => [c.id, PLAN_KIND[c.kind] ?? THINGS])),
+    },
+    components,
+    style: main.channel.style ?? aux.channel.style,
+  };
+}
+
+/** The asker's question as chooseKit takes it: one job, asked again with the reason when its answer is refused. */
+export const kitAsker =
+  (asker: Asker, runId: string, workDir: string) =>
+  <T>(label: string, question: Ask, read: (given: Json) => Promise<T>): Promise<T> =>
+    asked(asker, runId, workDir, label, question, read, ASK_WITHIN_MS);
+
+/**
+ * The kit as a library at `into`: the base library's caption templates wearing the main channel's style, and only the
+ * kit's components. `into` is made new each time; a folder there that is not a kit library is left alone.
+ */
+export function kitLibrary(base: string, chosen: Chosen, into: string): string {
+  if (existsSync(into)) {
+    if (!existsSync(join(into, KIT_FILE)))
+      throw new Refused(`${into} is not a kit library; it is left as it is.`);
+    rmSync(into, { recursive: true, force: true });
+  }
+  mkdirSync(into, { recursive: true });
+  cpSync(join(base, "styles"), join(into, "styles"), { recursive: true, dereference: true });
+  if (chosen.style) {
+    const { font_files: files, from_pack: _from, ...style } = chosen.style;
+    for (const file of listOf(files).map(String))
+      cpSync(file, join(into, "styles", "captions", "fonts", basename(file)));
+    writeFileSync(join(into, "styles", "styles.json"), JSON.stringify([style], null, 1));
+  }
+  for (const c of chosen.components) {
+    const folder = join(into, c.id);
+    cpSync(c.folder, folder, { recursive: true, dereference: true });
+    // The pick reads `what`; a reversed component says it under `why` or only in its channel's catalog.
+    const meta = objectOf(JSON.parse(readFileSync(join(folder, "effect.json"), "utf8")));
+    if (!text(meta.what))
+      writeFileSync(
+        join(folder, "effect.json"),
+        JSON.stringify({ ...meta, what: c.shows || text(meta.why) }, null, 1),
+      );
+  }
+  writeFileSync(
+    join(into, "manifest.json"),
+    JSON.stringify({ version: `kit-${chosen.kit.main.id}+${chosen.kit.aux.id}` }),
+  );
+  writeFileSync(join(into, KIT_FILE), JSON.stringify(chosen.kit, null, 1));
+  return into;
+}
+
+/** The kit a library was laid out from, or null for any other library. */
+export function kitOf(library: string): Kit | null {
+  try {
+    const given = objectOf(JSON.parse(readFileSync(join(library, KIT_FILE), "utf8")));
+    const named = (value: Json | undefined) => ({
+      id: text(objectOf(value).id),
+      name: text(objectOf(value).name),
+    });
+    const pairs = (value: Json | undefined) =>
+      Object.fromEntries(Object.entries(objectOf(value)).map(([k, v]) => [k, String(v)]));
+    return {
+      main: named(given.main),
+      aux: named(given.aux),
+      borrowed: listOf(given.borrowed)
+        .filter(isObject)
+        .map((one) => ({ id: text(one.id), channel: text(one.channel), line: text(one.line) })),
+      why: text(given.why),
+      of: pairs(given.of),
+      kinds: pairs(given.kinds),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Whose an effect is, as the plan's list marks it. */
+export const kitTag = (kit: Kit | null, id: string): string => {
+  if (!kit) return "";
+  if (kit.borrowed.some((one) => one.id === id)) return " [borrowed]";
+  return kit.of[id] === kit.main.id ? " [main]" : kit.of[id] === kit.aux.id ? " [second]" : "";
+};
+
+/** What the plan is told about a kit: whose video this should look like, and when the others may be used. */
+export function kitText(kit: Kit | null): string {
+  if (!kit) return "";
+  const lent = kit.borrowed.length
+    ? ` The ones marked [borrowed] were fetched from other channels for one line each and go only there: ${kit.borrowed.map((one) => `${one.id} for "${one.line}"`).join("; ")}.`
+    : "";
+  return `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it: most placements are marked [main], and at least two of every three. Take one marked [second] only where no [main] effect shows what the line says.${lent} Each effect was made for one kind of line in its creator's video: use it for that kind of line.`;
+}

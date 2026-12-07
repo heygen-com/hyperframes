@@ -1,11 +1,12 @@
 // The effects library Auto chooses from: one folder per effect with effect.json, SKILL.md and template/index.html. The
 // library is passed in (--library); this file never knows where it came from.
-import { fitsShape } from "./aspect.js";
+import { fitsShape, type Shape } from "./aspect.js";
 import { framesLine, shownRule } from "./frames.js";
 import { pageTexts, pageWordsLine } from "./pageText.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
+import { kitOf } from "./kit.js";
 import { onlyRealEntries } from "./output.js";
 import { SLOT_TAG, tags, TEXT_SLOT_TAG } from "./tags.js";
 
@@ -139,15 +140,10 @@ const slotsOf = (template: string): string[] => [
   ...new Set([...tags(SLOT_TAG, template)].map((m) => m[1] ?? "")),
 ];
 
-/** Every effect of the library a clip can use: its footage slots fillable, its aspect and needs met. */
-// fallow-ignore-next-line complexity
-export function pool(
-  library: string,
-  clip: { width: number; height: number },
-  speech: boolean,
-): Effect[] {
+/** The frame shape a clip is nearest to. */
+export function shapeOf(clip: { width: number; height: number }): Shape {
   const ratio = clip.height / clip.width;
-  const shape = (
+  return (
     [
       ["9:16", 9 / 16],
       ["1:1", 1],
@@ -156,6 +152,18 @@ export function pool(
   )
     .map(([name, value]) => [name, Math.abs(Math.log(value * ratio))] as const)
     .sort((a, b) => a[1] - b[1])[0]![0];
+}
+
+/** Every effect of the library a clip can use: its footage slots fillable, its aspect and needs met. */
+// fallow-ignore-next-line complexity
+export function pool(
+  library: string,
+  clip: { width: number; height: number },
+  speech: boolean,
+): Effect[] {
+  const shape = shapeOf(clip);
+  // A kit library names each of its effects' kind itself: no list in code knows a reversed component's id.
+  for (const [id, kind] of Object.entries(kitOf(library)?.kinds ?? {})) KIND_OF.set(id, kind);
   const found: Effect[] = [];
   for (const entry of readdirSync(library, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;

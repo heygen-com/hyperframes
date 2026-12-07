@@ -2,6 +2,7 @@ import { terminalLines, terminalText } from "@hyperframes/core";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { AskError, HttpAsker } from "../../auto/ask.js";
+import { kitWork } from "../../auto/kitWork.js";
 import { Refused } from "../../auto/refused.js";
 import { type Event, run } from "../../auto/run.js";
 import { Work } from "../../auto/work.js";
@@ -21,6 +22,42 @@ export const examples: Example[] = [
   ],
 ];
 
+interface Begin {
+  dir: string;
+  project: string;
+  library: string;
+  clip: string;
+  style: string;
+  channels: string;
+}
+
+const onStatus = (message: string) => console.error(terminalText(message));
+
+/** The run's work: on a kit chosen from the channels when a folder of them is given, else on the library as it is. */
+async function begun(given: Begin, asker: HttpAsker, json: boolean): Promise<Work> {
+  const { dir, project, library, clip, style, channels } = given;
+  const say = (line: object) => json && console.log(JSON.stringify(line));
+  if (!channels)
+    return Work.create(
+      dir,
+      { project, library, clip, run_id: randomUUID(), ...(style ? { style } : {}) },
+      onStatus,
+    );
+  say({ type: "step", step: "kit", message: "Choosing a creator's look for your clip" });
+  const { work, kit } = await kitWork({
+    dir,
+    project,
+    base: library,
+    channels,
+    clip,
+    runId: randomUUID(),
+    asker,
+    onStatus,
+  });
+  say({ type: "kit", main: kit.main, aux: kit.aux, borrowed: kit.borrowed, why: kit.why });
+  return work;
+}
+
 export default defineCommand({
   meta: {
     name: "run",
@@ -37,6 +74,11 @@ export default defineCommand({
     style: {
       type: "string",
       description: "A style preset of the library (<library>/presets/<id>)",
+    },
+    channels: {
+      type: "string",
+      description:
+        "A folder with channels.json: the effects come from one creator channel chosen for the clip, a second to fill in, and at most two components borrowed from the others; --library then gives only the caption templates",
     },
     note: { type: "string", description: "What the person asks for, in their own words" },
     out: { type: "string", description: "The run's work folder (default .hyperframes/auto)" },
@@ -81,18 +123,20 @@ export default defineCommand({
     };
     let work: Work | null = null;
     try {
-      work = await Work.create(
-        resolve(String(args.out ?? join(project, ".hyperframes", "auto"))),
+      const asker = new HttpAsker();
+      work = await begun(
         {
+          dir: resolve(String(args.out ?? join(project, ".hyperframes", "auto"))),
           project,
           library,
           clip: String(args.clip),
-          run_id: randomUUID(),
-          ...(args.style ? { style: String(args.style) } : {}),
+          style: args.style ? String(args.style) : "",
+          channels: args.channels ? resolve(String(args.channels)) : "",
         },
-        (message) => console.error(terminalText(message)),
+        asker,
+        json,
       );
-      await run(work, new HttpAsker(), tell, {
+      await run(work, asker, tell, {
         note: String(args.note ?? ""),
         look: args.look !== false,
         layoutCheck: args["layout-check"] !== false,

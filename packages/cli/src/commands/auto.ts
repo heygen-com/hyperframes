@@ -25,6 +25,7 @@ const subCommands = {
   look: () => import("./auto/look.js").then((m) => m.default),
   faults: () => import("./auto/faults.js").then((m) => m.default),
   finish: () => import("./auto/finish.js").then((m) => m.default),
+  kit: () => import("./auto/kit.js").then((m) => m.default),
   run: () => import("./auto/run.js").then((m) => m.default),
   next: () => import("./auto/next.js").then((m) => m.default),
 };
