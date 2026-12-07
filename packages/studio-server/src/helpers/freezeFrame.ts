@@ -119,7 +119,6 @@ function spans(el: Element, time: number): boolean {
   return time > start + EPSILON && time < start + duration - EPSILON;
 }
 
-/** Pushes every clip on `tracks` from `from` on later by `by`, its tweens with it. */
 function shiftTracks(document: Document, tracks: Set<number>, from: number, by: number): void {
   const moved: string[] = [];
   for (const el of document.querySelectorAll("[data-start]")) {
