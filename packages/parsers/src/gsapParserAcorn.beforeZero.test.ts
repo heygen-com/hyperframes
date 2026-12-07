@@ -26,4 +26,13 @@ describe("a tween that lands before 0", () => {
       ["#b", 1.5, undefined],
     ]);
   });
+
+  it("sets nothing when the start isn't certain, and leaves the resolved start alone", () => {
+    expect(
+      placed(`tl.to("#a", { x: 1, duration: 0.2, repeat: 3 }); tl.to("#b", { x: 1 }, "-=0.5");`),
+    ).toEqual([
+      ["#a", 0, undefined],
+      ["#b", 0, undefined],
+    ]);
+  });
 });
