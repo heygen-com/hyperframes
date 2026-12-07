@@ -2,7 +2,7 @@
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
-import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { type Clip, cutPart, keptCutout, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
@@ -240,7 +240,7 @@ export class Cutouts {
   private async fromServer(p: Seconds, at: string, kept: string): Promise<string> {
     // Outside the job's folder, which each round empties before it cuts the seconds again.
     const made = join(this.mailbox!.dir, "made", `${p.id}-${span(p)}.webm`);
-    await mkdir(dirname(made), { recursive: true });
+    folderIn(dirname(this.mailbox!.dir), dirname(made));
     const answer = await this.mailbox!.need("cutout", p.id, {
       input: this.mailbox!.inProject(join(at, "clip.mp4")),
       out: this.mailbox!.inProject(made),
@@ -252,7 +252,7 @@ export class Cutouts {
     const failed = failureIn(answer);
     if (failed) throw failed;
     await writeOver(join(at, "job.json"), JSON.stringify(answer));
-    await copyFile(made, kept);
+    await this.mailbox!.takeMade(made, kept);
     return kept;
   }
 }

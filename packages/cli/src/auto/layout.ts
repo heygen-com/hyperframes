@@ -1,6 +1,6 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
@@ -8,6 +8,7 @@ import {
   copyOver,
   copyRealTree,
   folderIn,
+  isOwnFile,
   makeFile,
   writeOver,
   writeProjectFile,
@@ -184,7 +185,7 @@ async function composed(
       effect.meta,
       params,
       join(folder, MATTE),
-      existsSync(cutoutAt(work, p)),
+      hasCutout(work, p),
       round(p.end - p.start),
       clip.height / clip.width,
     );
@@ -533,4 +534,4 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
   );
 }
 
-export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));
+export const hasCutout = (work: Work, p: Placed): boolean => isOwnFile(cutoutAt(work, p));
