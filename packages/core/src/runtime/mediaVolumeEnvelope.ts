@@ -265,7 +265,7 @@ function inParentTime(span: Span, timeline: TimedChild | undefined): Span | null
   if (typeof timeline?.startTime !== "function" || typeof timeline.timeScale !== "function")
     return null;
   const scale = timeline.timeScale();
-  if (!scale) return null;
+  if (!(scale > 0)) return null;
   return { start: timeline.startTime() + span.start / scale, length: span.length / scale };
 }
 

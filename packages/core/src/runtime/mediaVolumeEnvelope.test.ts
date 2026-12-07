@@ -207,6 +207,30 @@ describe("volumeMoversOf with a setter tween on a plain object", () => {
     expect([...volumeMoversOf(root, [music!]).elements]).toEqual([music]);
   });
 
+  // Fails without the fix: a reversed timeline's negative time scale put every sample at 0, so the fader was missed.
+  it.each([
+    ["a reversed nested timeline", (outer: gsap.core.Timeline) => outer.reverse()],
+    ["a nested timeline made reversed", null],
+    ["a reversed tween", (_outer: gsap.core.Timeline, tween: gsap.core.Tween) => tween.reverse()],
+  ] as const)("sweeps a fader in %s", (_name, turn) => {
+    const [music] = media(1);
+    const fader = {
+      set level(v: number) {
+        music!.volume = v;
+      },
+    };
+    const root = gsap.timeline({ paused: true });
+    const outer = gsap.timeline(turn ? {} : { reversed: true });
+    outer.fromTo(fader, { level: 1 }, { level: 0, duration: 1, ease: "none" }, 0);
+    outer.to({}, { duration: 10 }, 0);
+    turn?.(outer, outer.getChildren()[0] as gsap.core.Tween);
+    root.add(outer, 0);
+    root.to({}, { duration: 100 }, 0);
+
+    const movers = volumeMoversOf(root, [music!]);
+    expect(movers.unknown || movers.elements.has(music)).toBe(true);
+  });
+
   // Fails if each setter tween is rendered alone: the later tween records its start before the first has run.
   it("leaves chained setter tweens on one object playing as before", () => {
     const [audio] = media(1);
