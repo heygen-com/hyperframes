@@ -88,9 +88,9 @@ export const copyOver = (from: string, file: string): Promise<void> =>
 export const copyOwn = async (
   from: string,
   file: string,
-  refusal = `${from} is missing, a link or shares its data with another file; Auto copies only its own files.`,
+  refusal = `${from} is a link or shares its data with another file; Auto copies only its own files.`,
 ): Promise<void> => {
-  if (!isOwnFile(from)) throw new Refused(refusal);
+  if (lstatSync(from, { throwIfNoEntry: false }) && !isOwnFile(from)) throw new Refused(refusal);
   return copyOver(from, file);
 };
 

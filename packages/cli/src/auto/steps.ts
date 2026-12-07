@@ -374,7 +374,7 @@ export async function cutoutStep(work: Work, id: string, file: string): Promise<
   await copyOwn(
     file,
     cutoutAt(work, p),
-    `--file ${file} is missing, a link or shares its data with another file: give the cut-out as a plain file.`,
+    `--file ${file} is a link or shares its data with another file: give the cut-out as a plain file.`,
   );
   const out: Omit<Placing, "layers"> = { placed: [], cutouts: [], dropped: [] };
   try {
