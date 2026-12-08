@@ -404,6 +404,17 @@ describe("livePage", () => {
     expect(restore).toBeLessThan(live.indexOf("const frame"));
   });
 
+  it("ends with a script that gives the filters its own script made ids of this placement, not the authored ones", () => {
+    const made = `<!doctype html><html><head></head><body>
+<div id="root" data-composition-id="main"><svg><filter id="grain"></filter></svg></div>
+<script>window.__timelines["main"] = 1;</script>
+</body></html>`;
+    const live = livePage(made, "auto-p3", "effects/p3", []) ?? "";
+    const own = live.lastIndexOf("<script>");
+    expect(live.slice(own)).toContain('new Set(["grain"])');
+    expect(live.slice(own)).toContain('"auto-p3-" + one.id');
+  });
+
   it("is null for a page whose root is not the body's own", () => {
     expect(
       livePage("<body><main><div data-composition-id='x'></div></main></body>", "a", "f", []),

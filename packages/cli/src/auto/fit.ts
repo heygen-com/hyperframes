@@ -199,6 +199,39 @@ const isElement = (node: ChildNode): node is Element => node.nodeType === 1;
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
  * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
  * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
+const SVG_NAMED = [
+  "filter",
+  "lineargradient",
+  "radialgradient",
+  "clippath",
+  "mask",
+  "pattern",
+  "marker",
+];
+
+/** A script for the end of a mounted page: the filters, gradients and masks its own script made get ids of this
+ * placement, and what points at them follows. url(#id) is found in the whole document, so two placements of one
+ * effect that each make "blur-0" would both draw with the first one's. */
+function ownSvgIds(id: string, rootId: string | null, authored: string[]): string {
+  return `<script>(() => {
+  const root = ${rootId ? `document.getElementById(${JSON.stringify(rootId)}) || ` : ""}document.querySelector('[data-composition-id="${id}"]');
+  if (!root) return;
+  const authored = new Set(${JSON.stringify(authored)});
+  const kinds = new Set(${JSON.stringify(SVG_NAMED)});
+  const made = [...root.querySelectorAll("svg [id]")].filter((one) => kinds.has(one.tagName.toLowerCase()) && !authored.has(one.id));
+  if (!made.length) return;
+  const fresh = new Map(made.map((one) => [one.id, ${JSON.stringify(`${id}-`)} + one.id]));
+  for (const one of made) one.id = fresh.get(one.id);
+  const ref = /(url\\(\\s*["']?#|^#)([^"')\\s]+)/g;
+  for (const one of root.querySelectorAll("*"))
+    for (const attr of [...one.attributes]) {
+      if (!attr.value.includes("#")) continue;
+      const next = attr.value.replace(ref, (whole, open, name) => (fresh.has(name) ? open + fresh.get(name) : whole));
+      if (next !== attr.value) one.setAttribute(attr.name, next);
+    }
+})();</script>`;
+}
+
 export function livePage(html: string, id: string, folder: string, names: string[]): string | null {
   const { document } = parseHTML(html);
   const rootNode = document.querySelector("[data-composition-id]");
@@ -238,7 +271,8 @@ export function livePage(html: string, id: string, folder: string, names: string
         `<script>(() => { const root = document.getElementById(${JSON.stringify(rootId)}); if (root) for (const [name, value] of Object.entries(${JSON.stringify(data)})) root.dataset[name] ??= value; })();</script>`,
       ]
     : [];
-  const page = [...styles, root.outerHTML, ...restored, ...scripts]
+  const authored = [...root.querySelectorAll("[id]")].map((one) => one.getAttribute("id") ?? "");
+  const page = [...styles, root.outerHTML, ...restored, ...scripts, ownSvgIds(id, rootId, authored)]
     .join("\n")
     .replace(
       new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),
